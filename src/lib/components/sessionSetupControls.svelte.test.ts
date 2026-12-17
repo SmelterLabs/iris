@@ -6,6 +6,7 @@
  */
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FallbackMarker } from '../modelNotices';
 import type { FolderCheck } from '../projectFolder';
 import { createInitialRunState } from '../runs';
 import { AGENT_FIXED_NOTE, FOLDER_FIXED_NOTE, type FolderChoice } from '../sessionSetup';
@@ -105,6 +106,7 @@ function renderChat(overrides: Record<string, unknown> = {}) {
     session: session(),
     hostName: 'Host Local',
     activeRun: null,
+    fallbackMarker: null as FallbackMarker | null,
     historyVersion: 0,
     draft: '',
     attachments: [],
@@ -463,6 +465,48 @@ describe('a session that exists on a gateway', () => {
     await settle();
     expect(clean(modelTrigger())).toMatch(/^Alpha Small\s*▴$/);
     expect(modelTrigger().getAttribute('aria-label')).toContain('Alpha Small');
+  });
+
+  it('marks the model answering a turn after a fallback without changing the chosen model', async () => {
+    const run = createInitialRunState({
+      runId: 'run-1',
+      agentId: EXISTING.agentId,
+      sessionId: EXISTING.id,
+      userText: 'Review the project.',
+    });
+    const props = renderChat({
+      session: EXISTING,
+      reasoningEffort: 'high',
+      activeRun: { ...run, status: 'running', servedModel: 'beta-one', servedProvider: 'provider-beta' },
+      fallbackMarker: {
+        runId: 'run-1',
+        primary: { model: 'alpha-large', provider: 'provider-alpha' },
+        serving: { model: 'beta-one', provider: 'provider-beta' },
+        reason: 'rate limited',
+      },
+    });
+    await settle();
+    const button = modelTrigger();
+    expect(button.hasAttribute('data-model-picker-fallback')).toBe(true);
+    expect(clean(button)).toMatch(/^⚠\s*Beta One\s*·\s*fallback\s*▴$/);
+    expect(button.querySelector('[data-model-id]')?.getAttribute('data-model-id')).toBe('beta-one');
+    expect(button.getAttribute('title')).toContain("Alpha Large couldn't respond; this turn is using Beta One");
+    // The session's model is still the one chosen.
+    expect(button.getAttribute('aria-label')).toMatch(/^Session model: Alpha Large\. Alpha Large couldn't respond; this turn is using Beta One\./);
+
+    // The list opens as usual, with the chosen model marked.
+    button.click();
+    await settle();
+    const current = document.querySelector<HTMLElement>('[data-model-row][data-current="true"]')!;
+    expect(current.querySelector('[data-model-id]')?.getAttribute('data-model-id')).toBe('alpha-large');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+
+    // Without the marker (a model was picked, or a new turn started) the trigger is plain again.
+    props.fallbackMarker = null;
+    await settle();
+    expect(modelTrigger().hasAttribute('data-model-picker-fallback')).toBe(false);
+    expect(clean(modelTrigger())).not.toContain('fallback');
   });
 
   it('shows the reasoning effort in effect beside the model and applies another level at once', async () => {

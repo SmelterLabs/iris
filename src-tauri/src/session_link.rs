@@ -284,6 +284,60 @@ pub(crate) fn hermes_candidates(hermes_home: Option<&str>) -> Vec<std::path::Pat
 // Event translation (pure)
 // ---------------------------------------------------------------------------------------
 
+/// What Hermes's fallback notice says: `⚠️ Model fallback: <model> via <provider> could not
+/// respond (<reason>); using <model> via <provider>.`, optionally followed by a retry note.
+/// Providers may be absent. Model ids and providers carry no spaces; the reason may contain
+/// brackets, so it runs to the last `); using`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FallbackNoticeText {
+    from_model: Option<String>,
+    from_provider: Option<String>,
+    to_model: Option<String>,
+    to_provider: Option<String>,
+    reason: Option<String>,
+}
+
+/// A model and optional provider from `<model> via <provider>`; a trailing full stop is
+/// punctuation, not part of the id.
+fn model_via(text: &str) -> (Option<String>, Option<String>) {
+    let mut words = text.split_whitespace();
+    let clean = |w: &str| {
+        let w = w.trim_end_matches('.');
+        (!w.is_empty()).then(|| w.to_string())
+    };
+    let model = words.next().and_then(clean);
+    let provider = match words.next() {
+        Some("via") => words.next().and_then(clean),
+        _ => None,
+    };
+    (model, provider)
+}
+
+fn parse_fallback_notice(text: &str) -> Option<FallbackNoticeText> {
+    const LEAD: &str = "Model fallback:";
+    const FAILED: &str = " could not respond";
+    let rest = &text[text.find(LEAD)? + LEAD.len()..];
+    let failed_at = rest.find(FAILED)?;
+    let (from_model, from_provider) = model_via(&rest[..failed_at]);
+    let after = rest[failed_at + FAILED.len()..].trim_start();
+    let inner = after.strip_prefix('(')?;
+    // The last `using` preceded by `)` and `;` ends the reason.
+    let (reason, target) = inner.rmatch_indices("using").find_map(|(at, _)| {
+        let before = inner[..at].trim_end().strip_suffix(';')?.trim_end().strip_suffix(')')?;
+        let next = inner[at + "using".len()..].chars().next();
+        next.is_some_and(char::is_whitespace)
+            .then(|| (before.trim().to_string(), &inner[at + "using".len()..]))
+    })?;
+    let (to_model, to_provider) = model_via(target);
+    Some(FallbackNoticeText {
+        from_model,
+        from_provider,
+        to_model,
+        to_provider,
+        reason: (!reason.is_empty()).then(|| cap(&reason.split_whitespace().collect::<Vec<_>>().join(" "))),
+    })
+}
+
 fn cap(text: &str) -> String {
     if text.chars().count() <= DETAIL_LIMIT {
         return text.to_string();
@@ -2202,19 +2256,25 @@ impl HostLink {
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     if status_kind == "fallback" || msg.contains("could not respond (") {
-                        let from_model = track.model.clone();
-                        let from_provider = track.provider.clone();
+                        // The notice names both models; the session's own model is only the
+                        // failed one, never the target (Hermes moves the agent before it
+                        // announces the switch).
+                        let parsed = parse_fallback_notice(msg).unwrap_or_default();
+                        let from_model = parsed.from_model.or_else(|| track.model.clone());
+                        let from_provider = parsed.from_provider.or_else(|| track.provider.clone());
                         let to_model = payload
                             .get("model")
                             .and_then(Value::as_str)
                             .map(str::to_string)
-                            .or_else(|| track.model.clone());
+                            .or(parsed.to_model);
                         let to_provider = payload
                             .get("provider")
                             .and_then(Value::as_str)
                             .map(str::to_string)
-                            .or_else(|| track.provider.clone());
-                        let reason = (!msg.trim().is_empty()).then(|| cap(msg.trim()));
+                            .or(parsed.to_provider);
+                        let reason = parsed
+                            .reason
+                            .or_else(|| (!msg.trim().is_empty()).then(|| cap(msg.trim())));
                         self.record_fallback_notice(
                             session_id,
                             from_model.as_deref(),

@@ -146,6 +146,7 @@
   import {
     anchorModelNotice,
     deriveModelNotice,
+    fallbackMarkerFor,
     switchesOfRun,
     claimSwitches,
     type SwitchOwners,
@@ -629,6 +630,19 @@
   let agentSettings = $state<AgentSettings>(EMPTY_AGENT_SETTINGS);
   /** Notices that a turn ran on another model than it started on, by session. In memory only. */
   let modelNoticesBySession = $state<Record<string, readonly ModelNotice[]>>({});
+  /**
+   * The newest run seen for each session, and the run whose fallback marker the user ended by
+   * picking a model. The composer's fallback marker follows the latest run only (see
+   * `fallbackMarkerFor`). In memory only.
+   */
+  let latestRunIdBySession = $state<Record<string, string>>({});
+  let fallbackDismissedBySession = $state<Record<string, string>>({});
+
+  function noteLatestRun(key: string, runId: string) {
+    if (latestRunIdBySession[key] !== runId) {
+      latestRunIdBySession = { ...latestRunIdBySession, [key]: runId };
+    }
+  }
 
   // The Settings view is mounted only while open; the last section is remembered.
   let settingsOpen = $state(false);
@@ -1779,6 +1793,13 @@
     Object.values(activeRuns).filter((r) => !isRunTerminal(r.status)).length,
   );
 
+  /** Of the in-flight runs, those waiting on an approval or an answer (a subset of the count above). */
+  const inFlightWaitingRunsCount = $derived(
+    Object.values(activeRuns).filter(
+      (r) => !isRunTerminal(r.status) && (r.status === 'waiting_for_approval' || isAwaitingAnswer(r)),
+    ).length,
+  );
+
   // Reflect what waits for the user in the window title so the taskbar flags background attention
   $effect(() => {
     if (typeof document === 'undefined') return;
@@ -2112,6 +2133,7 @@
     priorMetricsCapturedAtByRunId.set(turn.runId, lastTurnCapturedAt(key));
     pendingRateFallbackBySession.delete(key);
     activeRuns = { ...activeRuns, [key]: run };
+    noteLatestRun(key, turn.runId);
     void subscribeRunEvents(turn.agentId, turn.runId, null).catch(() => {
       // The run is still brought up to date when its state is asked for.
     });
@@ -3641,6 +3663,7 @@
     priorMetricsCapturedAtByRunId.set(runId, lastTurnCapturedAt(key));
     pendingRateFallbackBySession.delete(key);
     activeRuns = { ...activeRuns, [key]: initial };
+    noteLatestRun(key, runId);
     await subscribeRunEvents(target.agentId, runId, null);
   }
 
@@ -3983,6 +4006,10 @@
       body.model_options = { reasoning_effort: selection.reasoningEffort };
     }
     await setSessionModel(s.agentId, s.id, body);
+    // A model picked by hand ends the fallback marker of the latest turn.
+    const pickedKey = sessionKey(s);
+    const latestRun = latestRunIdBySession[pickedKey];
+    if (latestRun) fallbackDismissedBySession = { ...fallbackDismissedBySession, [pickedKey]: latestRun };
     replaceSession({
       ...rawOf(s),
       model: selection.model,
@@ -4477,6 +4504,11 @@
           bind:loadingHistory
           onReloadTranscript={reloadTranscript}
           modelNotices={modelNoticesBySession[selKey] ?? []}
+          fallbackMarker={fallbackMarkerFor(
+            modelNoticesBySession[selKey] ?? [],
+            latestRunIdBySession[selKey],
+            fallbackDismissedBySession[selKey],
+          )}
           onNoticeAnchored={(runId, turnId) => handleNoticeAnchored(selKey, runId, turnId)}
           {activityDetail}
           showTimestamps={showMessageTimestamps}
@@ -4811,6 +4843,8 @@
   hermesVersion={activeHermesHost?.version ?? null}
   hermesHostName={activeHermesHost?.name ?? null}
   activeRuns={inFlightRunsCount}
+  waitingRuns={inFlightWaitingRunsCount}
+  {autoResumeAfterRestart}
   onClose={() => (updateDialogOpen = false)}
   onRecheck={() => refreshAppUpdateCheck(updateChannel)}
   onUpdateStarted={() => {

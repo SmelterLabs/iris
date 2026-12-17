@@ -138,6 +138,27 @@ def test_raw_profile_file_round_trip_preserves_templates_and_refuses_broken_yaml
     assert path.read_text(encoding="utf-8") == "custom_providers: [broken"
 
 
+def test_profile_file_reads_with_hermes_yaml_when_pyyaml_is_absent(tmp_path, monkeypatch):
+    import yaml as real_yaml
+
+    path = tmp_path / "config.yaml"
+    path.write_text("providers:\n  lab-local:\n    base_url: http://127.0.0.1:8001/v1\n    model: demo/a\n", encoding="utf-8")
+    cli = types.ModuleType("hermes_cli")
+    config = types.ModuleType("hermes_cli.config")
+    config.get_config_path = lambda: path
+    config._CONFIG_LOCK = threading.RLock()
+    config.save_config = lambda data: pytest.fail("list must not save")
+    cli.config = config
+    hermes_yaml = types.ModuleType("hermes_yaml")
+    hermes_yaml.safe_load = real_yaml.safe_load
+    monkeypatch.setitem(sys.modules, "hermes_cli", cli)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", config)
+    monkeypatch.setitem(sys.modules, "hermes_yaml", hermes_yaml)
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    listed = endpoints.execute({"action": "list"})["endpoints"]
+    assert [row["id"] for row in listed] == ["lab-local"]
+
+
 def test_probe_reads_models_and_never_follows_redirects():
     visited = []
 

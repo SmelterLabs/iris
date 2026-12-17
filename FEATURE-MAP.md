@@ -388,8 +388,9 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/models.md#model-notices-in-the-chat)
 
-- **Fallback notice** — Show a line under a turn naming the models that failed and the one that answered.
-- **No-model-answered notice** — List every model tried when no model could answer a turn.
+- **Fallback notice** — Show an amber warning line under a turn, as soon as the backup answers, naming the model that answered, the models that failed and a short reason (the full reason on hover).
+- **No-model-answered notice** — List every model tried, in the same warning style, when no model could answer a turn.
+- **Fallback marker on the model button** — While a chat's latest turn is answered by a fallback, the composer's model button shows that model with `⚠ · fallback`, without changing the chosen model; cleared by the next turn or by picking a model.
 - **Computer-use routed notice** — Show a quiet `↪ Used <Model> (<Effort>) for computer use` line outside collapsible activity when a turn uses a temporary tool route, never triggering fallback failure wording.
 
 ## Sign in to providers
@@ -584,7 +585,8 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Web server** — `iris-web` serves the Iris interface and supported commands over HTTP, with live events over SSE.
 - **Installable web app** — The manifest and a cache-free service worker make Iris installable. An installed copy still needs the server.
 - **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network, and unfinished runs catch up.
-- **Desktop-only features explained** — Terminal, Browser tab, device attachments, sign-in import and desktop rebuilds require the native app.
+- **Desktop-only features explained** — Terminal, Browser tab, sign-in import and desktop rebuilds require the native app.
+- **Attachments from a browser** — a phone, tablet or other browser attaches its own photos and files through the device's picker, paste or drop; each is sent to the server and then handled like any other attachment.
 
 ## Extending a gateway with the bridge plugin
 

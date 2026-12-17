@@ -6,15 +6,16 @@
 
 use crate::attachment_commands::{self, AttachmentState};
 use crate::{account_pool, agent_models, folders, provider_auth, restart_resume, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, workspace_settings, AppState, IrisState};
-use axum::extract::{Path as AxumPath, State as AxumState};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::body::Body;
+use axum::extract::{Path as AxumPath, Query, State as AxumState};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::Stream;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -22,6 +23,7 @@ use std::path::{Path, PathBuf};
 #[cfg(not(feature = "desktop"))]
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
@@ -91,6 +93,7 @@ pub fn build_router(ctx: WebContext, dist_dir: Option<PathBuf>) -> Router {
         .route("/api/health", get(handle_health))
         .route("/api/events", get(handle_events))
         .route("/api/cmd/{name}", post(handle_command))
+        .route(UPLOAD_ROUTE, post(handle_attachment_upload))
         .with_state(ctx);
 
     if let Some(dir) = dist_dir {
@@ -200,6 +203,132 @@ async fn handle_command(
             resp
         }
         Err((status, message)) => (status, Json(json!({ "error": message }))).into_response(),
+    }
+}
+
+/// Where a browser sends a file of its own device to attach (see `handle_attachment_upload`).
+pub const UPLOAD_ROUTE: &str = "/api/attachments/upload";
+/// Largest file a browser may send. The same ceiling as the bridge plugin's default for the
+/// next hop, from this computer to an agent's host.
+pub const MAX_DEVICE_UPLOAD_BYTES: u64 = 256 * 1024 * 1024;
+/// The one body type the upload route takes. It is not a type a web form can send, so a page
+/// of another site cannot post here without a preflight, which this server never grants.
+const UPLOAD_CONTENT_TYPE: &str = "application/octet-stream";
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    name: String,
+    #[serde(default)]
+    source: Option<String>,
+}
+
+fn upload_error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": message.into() }))).into_response()
+}
+
+/// `POST /api/attachments/upload?name=<file name>&source=<where from>` with the file as the
+/// raw body: stages a file of the browser's device beside the server's config, as a clipboard
+/// picture is staged in the desktop app, and answers with its `StagedAttachment`. The body is
+/// written to disk as it arrives and never held whole in memory. From there the attachment
+/// is previewed, uploaded to a remote agent host and sent by the ordinary commands.
+async fn handle_attachment_upload(
+    AxumState(ctx): AxumState<WebContext>,
+    Query(query): Query<UploadQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
+    if content_type.as_deref() != Some(UPLOAD_CONTENT_TYPE) {
+        return upload_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            format!("Send the file as {UPLOAD_CONTENT_TYPE}."),
+        );
+    }
+    let too_large = || {
+        upload_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "\"{}\" is too large to attach from this device (over {} MB).",
+                query.name,
+                MAX_DEVICE_UPLOAD_BYTES / (1024 * 1024)
+            ),
+        )
+    };
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|len| len > MAX_DEVICE_UPLOAD_BYTES) {
+        return too_large();
+    }
+
+    let store = std::sync::Arc::clone(&ctx.attachment_state().store);
+    let (id, path) = match store.begin_upload() {
+        Ok(started) => started,
+        Err(message) => return upload_error(StatusCode::INTERNAL_SERVER_ERROR, message),
+    };
+    let mut file = match tokio::fs::File::create(&path).await {
+        Ok(file) => file,
+        Err(e) => {
+            return upload_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Could not keep \"{}\": {e}", query.name),
+            )
+        }
+    };
+    let mut received: u64 = 0;
+    let mut stream = body.into_data_stream();
+    let mut failure: Option<Response> = None;
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(_) => {
+                failure = Some(upload_error(StatusCode::BAD_REQUEST, "The upload was interrupted."));
+                break;
+            }
+        };
+        received += chunk.len() as u64;
+        if received > MAX_DEVICE_UPLOAD_BYTES {
+            failure = Some(too_large());
+            break;
+        }
+        if let Err(e) = file.write_all(&chunk).await {
+            failure = Some(upload_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Could not keep \"{}\": {e}", query.name),
+            ));
+            break;
+        }
+    }
+    if failure.is_none() {
+        if let Err(e) = file.flush().await {
+            failure = Some(upload_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Could not keep \"{}\": {e}", query.name),
+            ));
+        }
+    }
+    drop(file);
+    if let Some(response) = failure {
+        store.abandon_upload(&id);
+        return response;
+    }
+
+    let name = query.name;
+    let source = query.source.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "upload".to_string());
+    let staged = tokio::task::spawn_blocking(move || store.finish_upload(&id, &name, &source)).await;
+    match staged {
+        Ok(Ok(staged)) => {
+            let mut resp = Json(staged).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Ok(Err(err)) => upload_error(StatusCode::BAD_REQUEST, err.message),
+        Err(e) => upload_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -1205,6 +1334,109 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(run_resp.status(), reqwest::StatusCode::OK);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_browser_can_attach_a_file_of_its_own_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let store = Arc::clone(&att_state.store);
+        let router = build_router(WebContext::from_headless(app_state, att_state), None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}{UPLOAD_ROUTE}");
+        let staged_files = || {
+            std::fs::read_dir(store.dir()).map(|d| d.count()).unwrap_or(0)
+        };
+
+        // The bytes arrive, are staged under a cleaned name, and can be previewed by id.
+        let sent = client
+            .post(&url)
+            .query(&[("name", "../notes from phone.txt"), ("source", "device")])
+            .header("content-type", "application/octet-stream")
+            .body("hello from the phone")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sent.status(), reqwest::StatusCode::OK);
+        assert_eq!(sent.headers()["cache-control"], "no-store");
+        let staged: Value = sent.json().await.unwrap();
+        assert_eq!(staged["name"], "notes from phone.txt");
+        assert_eq!(staged["kind"], "text");
+        assert_eq!(staged["size"], 20);
+        assert_eq!(staged["owned"], true);
+        assert_eq!(staged["source"], "device");
+        let id = staged["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            std::fs::read(store.get(&id).unwrap().path).unwrap(),
+            b"hello from the phone"
+        );
+        let preview = client
+            .post(format!("http://{addr}/api/cmd/attachments_preview"))
+            .json(&json!({ "id": id }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(preview.json::<Value>().await.unwrap()["text"], "hello from the phone");
+        assert_eq!(staged_files(), 2);
+
+        // A body a web form of another site could send is refused before anything is written.
+        for content_type in ["text/plain", "multipart/form-data; boundary=x", "application/x-www-form-urlencoded"] {
+            let refused = client
+                .post(&url)
+                .query(&[("name", "x.txt")])
+                .header("content-type", content_type)
+                .body("x")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE, "{content_type}");
+        }
+
+        // An empty file and a missing name are refused with a message; nothing is left behind.
+        let empty = client
+            .post(&url)
+            .query(&[("name", "empty.txt")])
+            .header("content-type", "application/octet-stream")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(empty.json::<Value>().await.unwrap()["error"].as_str().unwrap().contains("empty"));
+        let nameless = client
+            .post(&url)
+            .header("content-type", "application/octet-stream")
+            .body("x")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(nameless.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // A file over the limit is refused from its declared size alone.
+        // (Written by hand: a client library will not declare a size it does not send.)
+        use tokio::io::AsyncReadExt;
+        let mut raw = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let request = format!(
+            "POST {UPLOAD_ROUTE}?name=huge.bin HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            MAX_DEVICE_UPLOAD_BYTES + 1
+        );
+        raw.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = vec![0u8; 64];
+        let read = raw.read(&mut answer).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&answer[..read]).starts_with("HTTP/1.1 413"),
+            "{}",
+            String::from_utf8_lossy(&answer[..read])
+        );
+        assert_eq!(staged_files(), 2);
 
         server.abort();
     }

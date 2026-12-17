@@ -66,13 +66,96 @@ function sameId(a: string | null | undefined, b: string | null | undefined): boo
   return Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
 }
 
+/** What Hermes's fallback notice text says: the model that failed, the one used and why. */
+export interface ParsedFallbackText {
+  from: NoticeModel | null;
+  to: NoticeModel | null;
+  reason: string | null;
+}
+
+/**
+ * Hermes's switch notice: `⚠️ Model fallback: <model> via <provider> could not respond
+ * (<reason>); using <model> via <provider>.`, optionally followed by a retry note. The
+ * providers may be missing. Model ids can contain dots, so a model ends only at ` via ` or at a
+ * dot followed by a space or the end; the reason is everything up to the last `); using`, so a
+ * provider error with brackets in it survives.
+ */
+const FALLBACK_TEXT_RE =
+  /Model fallback:\s*(?<from>.+?)(?:\s+via\s+(?<fromProvider>\S+))?\s+could not respond\s*\((?<reason>.*)\)\s*;\s*using\s+(?<to>.+?)(?:\s+via\s+(?<toProvider>\S+?))?\.?(?=\s|$)/s;
+
+function cleanPart(value: string | undefined): string | null {
+  const text = value?.trim().replace(/\s+/g, ' ');
+  return text ? text : null;
+}
+
+/** Read Hermes's fallback notice text; null when the text is not one. */
+export function parseFallbackText(text: string | null | undefined): ParsedFallbackText | null {
+  if (!text) return null;
+  const match = FALLBACK_TEXT_RE.exec(text);
+  if (!match?.groups) return null;
+  const g = match.groups;
+  const fromModel = cleanPart(g.from);
+  const toModel = cleanPart(g.to);
+  return {
+    from: fromModel ? { model: fromModel, provider: cleanPart(g.fromProvider) } : null,
+    to: toModel ? { model: toModel, provider: cleanPart(g.toProvider) } : null,
+    reason: cleanPart(g.reason),
+  };
+}
+
+/** Longest reason shown in the line itself; the whole one is in its tooltip. */
+const SHORT_REASON_MAX = 80;
+
+/**
+ * A reason short enough for one line: the bracketed reason when the whole notice sentence was
+ * recorded, without a trailing full stop, cut at a word near `SHORT_REASON_MAX` characters.
+ */
+export function shortFallbackReason(reason: string | null | undefined): string | null {
+  const full = fullFallbackReason(reason);
+  if (!full) return null;
+  const text = full.replace(/[.\s]+$/, '');
+  if (text.length <= SHORT_REASON_MAX) return text || null;
+  const cut = text.slice(0, SHORT_REASON_MAX);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > SHORT_REASON_MAX / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/** The reason itself, out of a recorded notice sentence when that is what was recorded. */
+export function fullFallbackReason(reason: string | null | undefined): string | null {
+  const raw = reason?.trim();
+  if (!raw) return null;
+  return parseFallbackText(raw)?.reason ?? raw.replace(/\s+/g, ' ');
+}
+
+/**
+ * A fallback switch with what its notice text says filled in. A recorder that only had the
+ * session's own model to go on can report the failed model as the target too (or no target at
+ * all); the notice names both, so the text wins there. The reason becomes the bracketed part.
+ */
+export function normalizeFallbackSwitch(event: ModelSwitchEvent): ModelSwitchEvent {
+  const parsed = parseFallbackText(event.reason);
+  if (!parsed) return event;
+  const from: FavoriteModel = event.from?.model
+    ? event.from
+    : parsed.from
+      ? { model: parsed.from.model, provider: parsed.from.provider ?? '' }
+      : event.from;
+  const targetMissing = !event.to?.model || sameId(event.to.model, from?.model);
+  const to: FavoriteModel =
+    targetMissing && parsed.to && !sameId(parsed.to.model, from?.model)
+      ? { model: parsed.to.model, provider: parsed.to.provider ?? '' }
+      : event.to;
+  return { ...event, from, to, reason: parsed.reason };
+}
+
 /** The models a run went through according to the recorded switches, in order. */
 export function triedFromSwitches(events: readonly ModelSwitchEvent[]): NoticeModel[] {
   const tried: NoticeModel[] = [];
   const push = (m: FavoriteModel) => {
     const last = tried[tried.length - 1];
-    if (last && sameId(last.model, m.model) && sameId(last.provider, m.provider)) return;
-    tried.push({ model: m.model, provider: m.provider });
+    if (!m?.model) return;
+    if (last && sameId(last.model, m.model) && (sameId(last.provider, m.provider) || !last.provider || !m.provider)) return;
+    tried.push({ model: m.model, provider: m.provider || null });
   };
   for (const event of events) {
     push(event.from);
@@ -107,7 +190,9 @@ export function deriveModelNotice(
   >,
   switches: readonly ModelSwitchEvent[],
 ): ModelNotice | null {
-  const fallbackSwitches = switches.filter((event) => event.kind !== 'routed');
+  const fallbackSwitches = switches
+    .filter((event) => event.kind !== 'routed')
+    .map(normalizeFallbackSwitch);
   if (fallbackSwitches.length > 0) {
     return {
       runId: run.runId,
@@ -210,6 +295,40 @@ export function anchorModelNotice(
 ): readonly ModelNotice[] {
   if (!list.some((n) => n.runId === runId && n.turnId !== turnId)) return list;
   return list.map((n) => (n.runId === runId ? { ...n, turnId } : n));
+}
+
+/** A session whose latest turn is answered by a fallback model rather than the one chosen. */
+export interface FallbackMarker {
+  runId: string;
+  /** The model the turn started on, which could not respond. */
+  primary: NoticeModel;
+  /** The model actually answering. */
+  serving: NoticeModel;
+  reason: string | null;
+}
+
+/**
+ * The composer's fallback marker for a session. Hermes keeps a fallback to the turn it happened
+ * in: the next turn starts on the chosen model again (unless that model is still in a quota
+ * cooldown, when it stays on the fallback, which the next turn then reports itself). So the
+ * marker follows the session's latest run only:
+ * - shown while the latest run's notice says a fallback answered (`switched`);
+ * - gone as soon as a new run starts, and back if that run falls back too;
+ * - gone for a run the user picked a model during (`dismissedRunId`), and for a run where every
+ *   model failed (nothing is answering).
+ */
+export function fallbackMarkerFor(
+  notices: readonly ModelNotice[],
+  latestRunId: string | null | undefined,
+  dismissedRunId?: string | null,
+): FallbackMarker | null {
+  if (!latestRunId || latestRunId === dismissedRunId) return null;
+  const notice = notices.find((n) => n.runId === latestRunId);
+  if (!notice || notice.kind !== 'switched' || notice.tried.length < 2) return null;
+  const primary = notice.tried[0];
+  const serving = notice.tried[notice.tried.length - 1];
+  if (sameId(primary.model, serving.model) && sameId(primary.provider, serving.provider)) return null;
+  return { runId: latestRunId, primary, serving, reason: notice.reason };
 }
 
 /** The notices shown under a turn: by stored turn id, or by the live turn of their run. */

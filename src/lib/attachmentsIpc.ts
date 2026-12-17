@@ -9,6 +9,7 @@ import {
   hasBackendRuntime,
   invokeCommand,
   isTauriRuntime as isNativeTauriRuntime,
+  isWebBackendRuntime,
   listenEvent,
   type TransportUnlistenFn as UnlistenFn,
 } from './transport';
@@ -41,6 +42,57 @@ export interface StageOutcome {
 }
 
 const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
+
+/**
+ * True when Iris is open in a browser and served by `iris-web`: files then come from the
+ * browser's device and are sent to the server, since a path on this device means nothing there.
+ */
+export function attachesFromBrowser(): boolean {
+  return isWebBackendRuntime();
+}
+
+/** Largest file the server takes from a browser (`MAX_DEVICE_UPLOAD_BYTES` in `web_server.rs`). */
+export const MAX_DEVICE_UPLOAD_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Send files of the browser's device to the server to be staged, one after another, keeping
+ * going after one fails. The answer has the shape of `stagePaths`, so the caller treats files
+ * from a phone and files picked in the desktop app alike.
+ */
+export async function uploadDeviceFiles(files: readonly File[], source: string): Promise<StageOutcome> {
+  if (!attachesFromBrowser()) throw new Error(NEEDS_APP);
+  const outcome: StageOutcome = { attachments: [], folders: [], errors: [] };
+  const fail = (file: File, code: string, message: string) =>
+    outcome.errors.push({ name: file.name, path: null, code, message });
+  for (const file of files) {
+    if (file.size > MAX_DEVICE_UPLOAD_BYTES) {
+      fail(file, 'too_large', `"${file.name}" is too large to attach from this device (over 256 MB).`);
+      continue;
+    }
+    try {
+      const query = new URLSearchParams({ name: file.name || 'attachment', source });
+      const resp = await fetch(`/api/attachments/upload?${query}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file,
+      });
+      const body: unknown = await resp.json().catch(() => null);
+      if (resp.ok && body && typeof body === 'object' && 'id' in body) {
+        outcome.attachments.push(body as StagedAttachment);
+      } else {
+        const message =
+          body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string'
+            ? (body as { error: string }).error
+            : `"${file.name}" could not be sent to Iris (${resp.status}).`;
+        fail(file, 'upload_failed', message);
+      }
+    } catch {
+      // A folder dropped on the page arrives as a file that cannot be read.
+      fail(file, 'upload_failed', `"${file.name}" could not be sent to Iris. Check the connection and try again.`);
+    }
+  }
+  return outcome;
+}
 
 /**
  * Open the system file dialog for one or more files. Resolves to the chosen paths; an empty

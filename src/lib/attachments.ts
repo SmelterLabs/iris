@@ -366,6 +366,12 @@ export interface AttachMenuContext {
   /** The session's project folder on the agent's host. */
   projectFolder: string | null;
   hints?: Partial<Record<AttachActionId, string>>;
+  /**
+   * Iris is open in a browser, served by another computer. Files and photos come from the
+   * browser's device; the clipboard and the screen Iris could read are the server's, so
+   * those two entries are left out (pasting into the message box still attaches).
+   */
+  inBrowser?: boolean;
 }
 
 /**
@@ -392,8 +398,10 @@ export function buildAttachMenu(ctx: AttachMenuContext): AttachMenuEntry[] {
   const needsFolder = (e: AttachMenuEntry): AttachMenuEntry =>
     noFolder ? { ...e, disabled: true, reason: 'This session has no project folder.' } : e;
   if (canSearchProject) entries.push(needsFolder(entry('project', 'Add folder or files from the project', 'folder')));
-  entries.push(entry('clipboard', 'Paste from clipboard', 'clipboard'));
-  entries.push(entry('screenshot', 'Take a screenshot', 'screenshot'));
+  if (!ctx.inBrowser) {
+    entries.push(entry('clipboard', 'Paste from clipboard', 'clipboard'));
+    entries.push(entry('screenshot', 'Take a screenshot', 'screenshot'));
+  }
   if (canSearchProject) entries.push(needsFolder(entry('mention', 'Reference an item with @', 'at')));
   entries.push(entry('url', 'Attach a web page', 'link'));
   return entries;

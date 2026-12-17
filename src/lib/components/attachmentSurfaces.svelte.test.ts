@@ -28,6 +28,8 @@ const REMOTE: HostCapabilities = { ...LOCAL, local: false, bridge: true, uploads
 
 const rust = vi.hoisted(() => ({
   isTauriRuntime: vi.fn(() => true),
+  attachesFromBrowser: vi.fn(() => false),
+  uploadDeviceFiles: vi.fn(),
   pickFiles: vi.fn(),
   stagePaths: vi.fn(),
   stageText: vi.fn(),
@@ -538,6 +540,77 @@ describe('the composer', () => {
       ['shot', 'image', 'upload'],
     ]);
     expect(qa('[data-chip]')).toHaveLength(2);
+  });
+
+  it('in a browser, attaches the device\'s own files: picked, pasted or dropped', async () => {
+    rust.attachesFromBrowser.mockReturnValue(true);
+    rust.uploadDeviceFiles.mockImplementation(async (files: File[], source: string) => ({
+      attachments: files.map((file) => staged(file.name, { name: file.name, owned: true, source })),
+      folders: [],
+      errors: [],
+    }));
+    const { state } = renderComposer();
+    await settle();
+
+    // The menu offers the device's picker, and neither the server's clipboard nor its screen.
+    click(q('[data-attach-trigger]'));
+    await settle();
+    expect(qa('[data-attach-action]').map((el) => el.getAttribute('data-attach-action'))).toEqual(
+      buildAttachMenu({ caps: LOCAL, projectFolder: '/workspace/demo-app', inBrowser: true }).map((e) => e.id),
+    );
+    expect(q('[data-attach-action="clipboard"]')).toBeNull();
+    expect(q('[data-attach-action="screenshot"]')).toBeNull();
+
+    // Photos: the hidden input is limited to pictures and opened; the system dialog is not.
+    const input = q('[data-device-file-input]') as HTMLInputElement;
+    const opened = vi.spyOn(input, 'click').mockImplementation(() => {});
+    click(q('[data-attach-action="images"]'));
+    await settle();
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(input.accept).toBe('image/*');
+    expect(rust.pickFiles).not.toHaveBeenCalled();
+    const photo = new File(['p'], 'IMG_0042.jpg', { type: 'image/jpeg' });
+    Object.defineProperty(input, 'files', { configurable: true, value: [photo] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(rust.uploadDeviceFiles).toHaveBeenLastCalledWith([photo], 'photos');
+
+    // Paste: the files of the paste itself, a nameless picture under a name of its own.
+    const pasted = new File(['c'], 'image.png', { type: 'image/png' });
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, 'clipboardData', {
+      value: { files: [pasted], items: [{ kind: 'file' }], getData: () => '' },
+    });
+    q('textarea')!.dispatchEvent(paste);
+    await settle();
+    expect(paste.defaultPrevented).toBe(true);
+    expect(rust.readClipboard).not.toHaveBeenCalled();
+    const [pastedFiles, pastedSource] = rust.uploadDeviceFiles.mock.lastCall!;
+    expect(pastedSource).toBe('clipboard');
+    expect(pastedFiles[0].name).toMatch(/^Pasted image .*\.png$/);
+
+    // Drop: an overlay while files hover, then the dropped files.
+    const dropped = new File(['d'], 'report.pdf');
+    const drag = (type: string) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files: [dropped] } });
+      q('[data-folder-drop="chat"]')!.dispatchEvent(event);
+      flushSync();
+      return event;
+    };
+    drag('dragenter');
+    expect(q('[data-chat-drop-overlay]')).not.toBeNull();
+    expect(drag('dragover').defaultPrevented).toBe(true);
+    drag('drop');
+    await settle();
+    expect(q('[data-chat-drop-overlay]')).toBeNull();
+    expect(rust.uploadDeviceFiles).toHaveBeenLastCalledWith([dropped], 'drop');
+
+    expect(state.chips.map((c) => [c.name.replace(/^Pasted image .*/, 'pasted'), c.source])).toEqual([
+      ['IMG_0042.jpg', 'photos'],
+      ['pasted', 'clipboard'],
+      ['report.pdf', 'drop'],
+    ]);
   });
 
   it('filters the system dialog to images for photos', async () => {
