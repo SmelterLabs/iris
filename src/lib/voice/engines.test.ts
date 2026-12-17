@@ -5,6 +5,14 @@ import { parseVoiceLiveStatus } from './types'
 
 const READY = { auth: 'auto', available: true, credentials: { api_key: false, subscription: true }, reason: null }
 const KEY_ONLY = { auth: 'auto', available: true, credentials: { api_key: true, subscription: false }, reason: null }
+/** The gateway's answer for a host without a Gemini key. */
+const NO_GEMINI_KEY = {
+  auth: 'api_key',
+  available: false,
+  credentials: { api_key: false, subscription: false },
+  reason: 'no Gemini API key (set GEMINI_API_KEY, GOOGLE_API_KEY, or voice.gemini_live.api_key)',
+  source: null
+}
 const MISSING = {
   auth: 'auto',
   available: false,
@@ -22,17 +30,18 @@ beforeEach(() => vi.stubGlobal('RTCPeerConnection', class {}))
 afterEach(() => vi.unstubAllGlobals())
 
 describe('engineChoices', () => {
-  it('offers GPT-Live and Grok Voice only, whatever else the gateway reports', () => {
+  it('offers GPT-Live, Grok Voice and Gemini Live only, whatever else the gateway reports', () => {
     const { choices } = choose('gpt-live', {
       'elevenlabs-live': READY,
-      'gemini-live': READY,
+      'gemini-live': { ...KEY_ONLY, auth: 'api_key', source: 'Gemini API key' },
       'gpt-live': { ...READY, source: 'ChatGPT subscription' },
       'grok-live': { ...READY, source: 'SuperGrok sign-in' }
     })
 
     expect(choices.map(choice => [choice.engine, choice.name, choice.source])).toEqual([
       ['gpt-live', 'GPT-Live', 'ChatGPT subscription'],
-      ['grok-live', 'Grok Voice', 'SuperGrok sign-in']
+      ['grok-live', 'Grok Voice', 'SuperGrok sign-in'],
+      ['gemini-live', 'Gemini Live', 'Gemini API key']
     ])
     expect(Object.keys(CALL_ENGINES)).toEqual(choices.map(choice => choice.engine))
   })
@@ -45,7 +54,7 @@ describe('engineChoices', () => {
   })
 
   it('defaults to the first ready engine when the gateway resolved one that is not offered', () => {
-    expect(choose('gemini-live', { 'gpt-live': MISSING, 'grok-live': READY }).chosen?.engine).toBe('grok-live')
+    expect(choose('elevenlabs-live', { 'gpt-live': MISSING, 'grok-live': READY }).chosen?.engine).toBe('grok-live')
     expect(choose('chained', { 'gpt-live': READY, 'grok-live': READY }).chosen?.engine).toBe('gpt-live')
   })
 
@@ -64,7 +73,27 @@ describe('engineChoices', () => {
       [false, 'no credential']
     ])
     expect(chosen?.engine).toBe('gpt-live')
-    expect(choose('chained', { 'gemini-live': READY }).chosen).toBeNull()
+    expect(choose('chained', { 'elevenlabs-live': READY }).chosen).toBeNull()
+  })
+
+  it('offers Gemini Live without a key as unavailable with the reason, and leaves the others as they are', () => {
+    const { choices, chosen } = choose('gpt-live', {
+      'gemini-live': NO_GEMINI_KEY,
+      'gpt-live': READY,
+      'grok-live': READY
+    })
+
+    expect(choices.map(choice => [choice.engine, choice.available, choice.onPlan])).toEqual([
+      ['gpt-live', true, true],
+      ['grok-live', true, true],
+      ['gemini-live', false, false]
+    ])
+    expect(choices[2].reason).toBe(NO_GEMINI_KEY.reason)
+    expect(chosen?.engine).toBe('gpt-live')
+    // Resolved by the gateway or picked by the user, an engine without its key is never the call's.
+    expect(choose('gemini-live', { 'gemini-live': NO_GEMINI_KEY, 'grok-live': READY }, 'gemini-live').chosen?.engine).toBe(
+      'grok-live'
+    )
   })
 
   it('knows when a call starts on the subscription sign-in', () => {
