@@ -121,6 +121,21 @@ describe('VoiceControl', () => {
     expect(onStart).not.toHaveBeenCalled();
   });
 
+  it('lists the engines with their reasons on a right-click when none is set up', () => {
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': NO_GROK, 'grok-live': NO_GROK }) });
+    expect(startButton()?.disabled).toBe(true);
+    startButton()?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSync();
+    expect(menuRows().map((row) => row.getAttribute('aria-disabled'))).toEqual(['true', 'true']);
+  });
+
+  it('names an engine that is ready without a named credential by its name alone', () => {
+    const ready = { ...GPT, source: null };
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': ready, 'grok-live': { ...GROK, source: null } }) });
+    press(startButton() ?? undefined);
+    expect(menuRows().map((row) => row.textContent?.trim())).toEqual(['GPT-Live', 'Grok Voice']);
+  });
+
   it('names the engine and the credential of the call under way', () => {
     const call = new VoiceCall(host);
     call.engine = 'grok-live';

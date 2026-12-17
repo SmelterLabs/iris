@@ -968,6 +968,19 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     expect(session.connected).toBe(false)
   })
 
+  it('plays nothing that arrives after the hang-up', async () => {
+    installApi('')
+    const { session, socket } = await connect()
+    const clock = playbackClock()
+    clock.install()
+    socket.receive({ delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
+    expect(clock.started).toBe(1)
+
+    session.close()
+    socket.receive({ delta: ONE_SECOND, item_id: 'item_2', type: 'response.output_audio.delta' })
+    expect(clock.started).toBe(1)
+  })
+
   it('sends no keep-alive on an idle call, and tells a normal close from a lost connection', async () => {
     const closeWith = async (code: number) => {
       vi.useFakeTimers({ now: 1_000_000 })

@@ -632,6 +632,8 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
     if (socket) {
       socket.onclose = null
+      // Frames still on the way while the socket closes belong to a call that is over.
+      socket.onmessage = null
 
       try {
         socket.close(1000, 'closed')

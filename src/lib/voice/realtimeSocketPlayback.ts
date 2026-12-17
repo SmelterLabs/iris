@@ -195,5 +195,7 @@ export class RealtimePlayback {
     this.flush()
     void this.context?.close().catch(() => undefined)
     this.context = null
+    // The gain node belongs to the closed context.
+    this.output = null
   }
 }

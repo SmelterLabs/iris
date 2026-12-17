@@ -50,7 +50,9 @@
   function engineMenu(): MenuItem[] {
     return engines.choices.map((choice) => ({
       id: choice.engine,
-      label: `${choice.name} · ${choice.available ? choice.source : (choice.reason ?? 'not set up on this host')}`,
+      label: [choice.name, choice.available ? choice.source : (choice.reason ?? 'not set up on this host')]
+        .filter(Boolean)
+        .join(' · '),
       icon: choice === engines.chosen ? 'check' : undefined,
       disabled: !choice.available,
       title: choice.reason ?? undefined,
