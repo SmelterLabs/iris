@@ -1325,6 +1325,15 @@ pub fn resolve_dist_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
     if cwd_dist.is_dir() {
         return Some(cwd_dist.to_path_buf());
     }
+    if let Some(repo) = crate::deploy::resolve_repo_dir(
+        crate::deploy::BuildStamps::compiled().repo_dir.as_deref(),
+        std::env::current_exe().ok().as_deref(),
+    ) {
+        let repo_dist = repo.join("dist");
+        if repo_dist.is_dir() {
+            return Some(repo_dist);
+        }
+    }
     if let Some(repo) = option_env!("IRIS_REPO_DIR") {
         let repo_dist = Path::new(repo).join("dist");
         if repo_dist.is_dir() {

@@ -39,6 +39,10 @@ pub(crate) fn valid_identity(value: &str) -> bool {
         && value.chars().all(|c| c.is_alphanumeric() || " :._-()[]".contains(c))
 }
 
+fn valid_display_name(value: &str) -> bool {
+    !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+}
+
 fn valid_model(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
 }
@@ -86,7 +90,9 @@ fn parse(raw: &Value) -> EndpointReply {
             let id = row.get("id")?.as_str()?;
             let name = row.get("name")?.as_str()?;
             let model = row.get("model")?.as_str()?;
-            if !valid_identity(id) || !valid_identity(name) || (!model.is_empty() && !valid_model(model)) { return None; }
+            // The name is display text only. Named providers in the Hermes configuration may use
+            // any punctuation there (a comma, for one), and rejecting it hides the endpoint.
+            if !valid_identity(id) || !valid_display_name(name) || (!model.is_empty() && !valid_model(model)) { return None; }
             Some(Endpoint {
                 id: id.into(), name: name.into(), model: model.into(),
                 api_url: validate_url(row.get("api_url")?.as_str()?).ok()?,
@@ -181,6 +187,11 @@ mod tests {
         ]}));
         assert_eq!(response.endpoints.len(), 1);
         assert!(!serde_json::to_string(&response).unwrap().contains("hidden"));
+        let named = parse(&json!({"endpoints":[
+            {"id":"lab-local","name":"Lab 35B (local GPU, trial)","model":"demo/a","api_url":"http://127.0.0.1:8002/v1","read_only":true},
+            {"id":"lab-bad","name":"Bad\nname","model":"demo/a","api_url":"http://127.0.0.1:8003/v1"}
+        ]}));
+        assert_eq!(named.endpoints.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["lab-local"]);
     }
 
     #[test]

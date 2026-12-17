@@ -7,6 +7,9 @@
   import HostFilterStrip from './lib/components/HostFilterStrip.svelte';
   import ChatArea from './lib/components/ChatArea.svelte';
   import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
+  import { historyFromMessages, VoiceCall } from './lib/voice/call.svelte';
+  import { engineChoices, type CallEngine } from './lib/voice/engines';
+  import { fetchVoiceLiveStatus, type VoiceLiveStatus } from './lib/voice/types';
   import ConfirmDialogHost from './lib/components/ConfirmDialogHost.svelte';
   import GatewayRestartGuardHost from './lib/components/GatewayRestartGuardHost.svelte';
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
@@ -797,6 +800,55 @@
    * or background process finishes, and Iris is told about it.
    */
   let connectionAgents = $state<ReadonlySet<string>>(new Set());
+  /** What each agent's gateway says about live voice; null when it offers none. */
+  let voiceStatusByAgent = $state<Record<string, VoiceLiveStatus | null>>({});
+  /** The chat the voice call talks to, from the call's start until it ends. */
+  let voiceSessionKey = $state<string | null>(null);
+  const voiceSession = () => sessionsWithLiveStatus.find((s) => sessionKey(s) === voiceSessionKey) ?? null;
+  /** The call's chat, for a request it makes; gone only if the chat was removed under the call. */
+  function voiceTarget(): SessionSummary {
+    const target = voiceSession();
+    if (!target) throw new Error('The chat of this voice call is no longer open.');
+    return target;
+  }
+  const voiceCall = new VoiceCall({
+    get agentId() {
+      return voiceTarget().agentId;
+    },
+    seedHistory: async () => {
+      const target = voiceTarget();
+      if (target.localOnly) return [];
+      return historyFromMessages(messagesFromResponse(await getSessionMessages(target.agentId, target.id, 30)));
+    },
+    submit: (text, voiceContext) => handleSendTurn(voiceTarget(), text, [], voiceContext),
+    steer: (text) => handleSteerTurn(voiceTarget(), text),
+    stop: () => handleStopTurn(voiceTarget()),
+  });
+  // The call follows its chat's turn: a hand-off's reply is read out from it.
+  $effect(() => {
+    voiceCall.observeRun(voiceSessionKey ? (activeRuns[voiceSessionKey] ?? null) : null);
+  });
+  // Leaving the chat hangs up: the call belongs to the chat on screen.
+  $effect(() => {
+    if (voiceSessionKey && selectedSessionKey !== voiceSessionKey) voiceCall.end();
+  });
+  $effect(() => {
+    if (!voiceCall.active) voiceSessionKey = null;
+  });
+  // Why the last call ended is said in the chat it was in, not in the next one opened.
+  $effect(() => {
+    void selectedSessionKey;
+    untrack(() => {
+      if (!voiceCall.active) voiceCall.notice = null;
+    });
+  });
+  /** The engine the user last started a call on; it is offered first until the app closes. */
+  let voiceEnginePick = $state<CallEngine | null>(null);
+  function startVoiceCall(s: SessionSummary, engine: CallEngine) {
+    voiceSessionKey = sessionKey(s);
+    voiceEnginePick = engine;
+    void voiceCall.start(engine);
+  }
   /** Agents whose gateway is known to take attachments with a steer. Unknown means no. */
   let steerAttachmentAgents = $state<ReadonlySet<string>>(new Set());
   /** When the transcript of a turn followed from the middle was last reloaded, by session. */
@@ -1161,6 +1213,25 @@
   const selectedSession = $derived(
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
   );
+  // Ask the gateway whether it has live voice each time a chat is opened: a sign-in or a key
+  // added on the host since the last look then shows without a restart.
+  // Plain values, so the question is asked when the chat changes and not with every update of
+  // the session list or of the connections.
+  const voiceAgentId = $derived(selectedSession?.agentId ?? null);
+  const voiceAgentConnected = $derived(voiceAgentId !== null && connectionAgents.has(voiceAgentId));
+  /** The call and the engines the open chat's gateway reports; null when it offers no live voice. */
+  const chatVoice = $derived.by(() => {
+    const status = voiceAgentId ? voiceStatusByAgent[voiceAgentId] : null;
+    return status ? { call: voiceCall, engines: engineChoices(status, voiceEnginePick) } : null;
+  });
+  $effect(() => {
+    void selectedSessionKey;
+    const agentId = voiceAgentId;
+    if (!agentId || !voiceAgentConnected) return;
+    void fetchVoiceLiveStatus(agentId).then((status) => {
+      voiceStatusByAgent = { ...voiceStatusByAgent, [agentId]: status };
+    });
+  });
 
   // What the right rail's tabs are told about the chat: the session on screen, and whether
   // its agent runs on this computer (so that the session's folder exists here).
@@ -3633,6 +3704,8 @@
     target: Pick<SessionSummary, 'agentId' | 'id' | 'cwd'>,
     text: string,
     attachments: ChatAttachment[],
+    /** Set for a request a voice call hands off: the spoken exchange, for the model only. */
+    voiceContext?: string,
   ): Promise<AcceptedRun> {
     const idempotencyKey = `iris-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const res = await sendTurn(target.agentId, {
@@ -3641,6 +3714,7 @@
       items: sendItems(attachments),
       cwd: target.cwd?.trim() || null,
       idempotencyKey,
+      voiceContext: voiceContext ?? null,
     });
     if (!res.runId) {
       throw new Error('Gateway did not return a run_id.');
@@ -3692,7 +3766,7 @@
    * only then swap the local placeholder for the real session. If the run cannot be started
    * the placeholder stays as it was and the session just created is removed again.
    */
-  async function sendFirstTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
+  async function sendFirstTurn(s: SessionSummary, text: string, attachments: ChatAttachment[], voiceContext?: string) {
     const oldKey = sessionKey(s);
     let pending = findPending(oldKey);
     if (!pending) throw new Error('This session is no longer open. Start a new one.');
@@ -3757,7 +3831,7 @@
         );
         if (levelAccepted) effort = level;
       }
-      accepted = await requestRun(created, text, attachments);
+      accepted = await requestRun(created, text, attachments, voiceContext);
     } catch (err) {
       endFirstTurnSend();
       if (created) void removeUnusedGatewaySession(created.agentId, created.id);
@@ -3791,6 +3865,8 @@
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
     createdHereAtMs.set(newKey, Date.now());
     sessions = [real, ...sessions];
+    // A voice call that sent this first message stays with the session under its new key.
+    if (voiceSessionKey === oldKey) voiceSessionKey = newKey;
     if (wasSelected) selectedSessionKey = newKey;
 
     if (pending.pinned && !created.pinned) {
@@ -3810,8 +3886,13 @@
     return rawSession(sessionKey(s)) ?? s;
   }
 
-  async function handleSendTurn(s: SessionSummary, text: string, attachments: ChatAttachment[]) {
-    if (s.localOnly) return sendFirstTurn(s, text, attachments);
+  async function handleSendTurn(
+    s: SessionSummary,
+    text: string,
+    attachments: ChatAttachment[],
+    voiceContext?: string,
+  ) {
+    if (s.localOnly) return sendFirstTurn(s, text, attachments, voiceContext);
     const nowSec = Math.floor(Date.now() / 1000);
     let target = s;
     if (!canSendDirectly(target, connectionAgents)) {
@@ -3827,6 +3908,8 @@
       };
       // Replace the ended/branched parent row in-place so no duplicate ghost session appears
       sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
+      // A voice call that asked for this message stays with the chat it became.
+      if (voiceSessionKey === oldKey) voiceSessionKey = sessionKey(mergedFork);
       selectedSessionKey = sessionKey(mergedFork);
       target = mergedFork;
     } else {
@@ -3837,7 +3920,7 @@
     const sentAtMs = Date.now();
     let accepted: AcceptedRun;
     try {
-      accepted = await requestRun(target, text, attachments);
+      accepted = await requestRun(target, text, attachments, voiceContext);
     } catch (err) {
       // The session connection may have gone; the next message is then sent the other way.
       void refreshSessionLinks();
@@ -4565,6 +4648,8 @@
           steerAttachments={steerAttachmentAgents.has(selectedSession.agentId) &&
             runsOverSessionConnection(selectedSession, connectionAgents)}
           onStop={() => handleStopTurn(selectedSession)}
+          voice={chatVoice}
+          onVoiceStart={(engine) => startVoiceCall(selectedSession, engine)}
           onApprove={(choice) => handleApproveTurn(selectedSession, choice)}
           onAnswerQuestion={(answer) => handleAnswerQuestion(selectedSession, answer)}
           directSend={canSendDirectly(selectedSession, connectionAgents)}

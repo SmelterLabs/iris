@@ -406,6 +406,25 @@ fn a_session_is_routed_by_the_source_the_gateway_reports() {
 // --- against the scripted gateway ---------------------------------------------------------
 
 #[tokio::test]
+async fn a_voice_hand_off_is_submitted_as_a_spoken_turn_with_its_exchange() {
+    let fake = Fake::start(basic(|_, _| None)).await;
+    let bench = bench(&fake);
+    bench
+        .link
+        .send_voice_turn(SID, "Check the date", None, "sub-voice", "User: Check the date")
+        .await
+        .expect("send");
+    bench.link.send_turn(SID, "Typed", Vec::new(), None, "sub-typed").await.expect("send");
+
+    let submitted = fake.calls("prompt.submit");
+    assert_eq!(submitted[0]["text"], "Check the date");
+    assert_eq!(submitted[0]["surface"], "voice-live");
+    assert_eq!(submitted[0]["voice_context"], "User: Check the date");
+    // A typed message carries neither.
+    assert!(submitted[1].get("surface").is_none() && submitted[1].get("voice_context").is_none());
+}
+
+#[tokio::test]
 async fn a_turn_streams_once_the_interface_follows_it() {
     let fake = Fake::start(basic(|_, _| None)).await;
     let mut bench = bench(&fake);

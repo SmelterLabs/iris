@@ -11,7 +11,7 @@ Iris is a client, not a bundled model or agent server. Your gateways run the age
 ## Start here
 
 1. Have a running local [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateway (native connection works out of the box), or a remote Hermes gateway's base address and access token. A model must be available on the gateway to get a reply.
-2. On Windows, download **Iris_0.3.3_x64-setup.exe** from [Releases](https://github.com/SmelterLabs/iris/releases) and run it — or click **Update available** inside an existing Iris install. Want Iris on your phone too? Once it runs on your computer, see [Use your own Iris from a phone or tablet](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet). Using someone else's `iris-web` server instead? Open the private address its operator gave you.
+2. On Windows, download **Iris_0.3.5_x64-setup.exe** from [Releases](https://github.com/SmelterLabs/iris/releases) and run it — or click **Update available** inside an existing Iris install. Want Iris on your phone too? Once it runs on your computer, see [Use your own Iris from a phone or tablet](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet). Using someone else's `iris-web` server instead? Open the private address its operator gave you.
 3. In **Settings → Hosts & gateways**, review **Local Gateway** or add a remote host, test the connection, and save it. In **Agents & projects**, verify your agents and project folders.
 4. Choose **Sessions → + New**, pick the agent, folder, model, and effort level, and send a message. See [First conversation](USER-GUIDE.md#first-conversation) for the full setup.
 

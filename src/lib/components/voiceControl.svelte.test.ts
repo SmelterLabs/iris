@@ -1,0 +1,167 @@
+// @vitest-environment jsdom
+/**
+ * The composer's voice button: what it offers while no call runs, the engines it lets the user
+ * choose from, why it is disabled when the host has no credential, and what replaces it during
+ * a call.
+ */
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { closeContextMenu } from '../contextMenu.svelte';
+import { VoiceCall, type VoiceCallHost } from '../voice/call.svelte';
+import { engineChoices, type CallEngine } from '../voice/engines';
+import { parseVoiceLiveStatus } from '../voice/types';
+import VoiceControl from './VoiceControl.svelte';
+
+const host: VoiceCallHost = {
+  agentId: 'agent-alpha',
+  seedHistory: async () => [],
+  submit: async () => {},
+  steer: async () => {},
+  stop: async () => {},
+};
+
+const GPT = {
+  available: true,
+  reason: null,
+  source: 'ChatGPT subscription',
+  auth: 'auto',
+  credentials: { subscription: true, api_key: false },
+};
+const GROK = {
+  available: true,
+  reason: null,
+  source: 'SuperGrok sign-in',
+  auth: 'auto',
+  credentials: { subscription: true, api_key: false },
+};
+const NO_GROK = {
+  available: false,
+  reason: 'Sign in with your xAI account or add an xAI API key',
+  source: null,
+  auth: 'auto',
+  credentials: { subscription: false, api_key: false },
+};
+
+/** What the button is given for a gateway reporting `engines`, after the user picked `pick`. */
+function engines(reported: Record<string, unknown>, pick: CallEngine | null = null, mode = 'gpt-live') {
+  return engineChoices(parseVoiceLiveStatus({ ok: true, mode, engines: reported }), pick);
+}
+
+let mounted: ReturnType<typeof mount> | null = null;
+
+function show(props: {
+  call: VoiceCall;
+  engines?: ReturnType<typeof engines>;
+  onStart?: (engine: CallEngine) => void;
+}) {
+  mounted = mount(VoiceControl, {
+    target: document.body,
+    props: { engines: engines({ 'gpt-live': GPT }), onStart: () => {}, ...props },
+  });
+  flushSync();
+}
+
+afterEach(() => {
+  closeContextMenu();
+  if (mounted) unmount(mounted);
+  mounted = null;
+  document.body.innerHTML = '';
+});
+
+const startButton = () => document.querySelector<HTMLButtonElement>('[data-voice-start]');
+const menuRows = () => [...document.querySelectorAll<HTMLButtonElement>('[data-context-menu] [role="menuitem"]')];
+
+function press(row: HTMLButtonElement | undefined) {
+  row?.click();
+  flushSync();
+}
+
+describe('VoiceControl', () => {
+  it('starts a call at once when one engine is ready, and names its credential', () => {
+    const onStart = vi.fn();
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': GPT, 'grok-live': NO_GROK }), onStart });
+    expect(startButton()?.title).toBe('Talk to this chat with GPT-Live on your ChatGPT subscription');
+    press(startButton() ?? undefined);
+    expect(onStart).toHaveBeenCalledExactlyOnceWith('gpt-live');
+    expect(menuRows()).toEqual([]);
+  });
+
+  it('is disabled with the reason when the host has no credential', () => {
+    show({
+      call: new VoiceCall(host),
+      engines: engines({ 'gpt-live': { ...NO_GROK, reason: 'no OpenAI credential' } }),
+    });
+    expect(startButton()?.disabled).toBe(true);
+    expect(startButton()?.title).toBe('GPT-Live is not set up on this host: no OpenAI credential.');
+  });
+
+  it('offers the engines when more than one is ready, and starts the call on the one chosen', () => {
+    const onStart = vi.fn();
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': GPT, 'grok-live': GROK }), onStart });
+    press(startButton() ?? undefined);
+    expect(onStart).not.toHaveBeenCalled();
+    expect(menuRows().map((row) => row.textContent?.trim())).toEqual([
+      'GPT-Live · ChatGPT subscription',
+      'Grok Voice · SuperGrok sign-in',
+    ]);
+    press(menuRows()[1]);
+    expect(onStart).toHaveBeenCalledExactlyOnceWith('grok-live');
+  });
+
+  it('shows an engine that is not set up greyed out, with the reason of the host', () => {
+    const onStart = vi.fn();
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': GPT, 'grok-live': NO_GROK }), onStart });
+    startButton()?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSync();
+    const [gpt, grok] = menuRows();
+    expect(gpt.getAttribute('aria-disabled')).toBeNull();
+    expect(grok.getAttribute('aria-disabled')).toBe('true');
+    expect(grok.textContent).toContain('Grok Voice · Sign in with your xAI account or add an xAI API key');
+    press(grok);
+    expect(onStart).not.toHaveBeenCalled();
+  });
+
+  it('lists the engines with their reasons on a right-click when none is set up', () => {
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': NO_GROK, 'grok-live': NO_GROK }) });
+    expect(startButton()?.disabled).toBe(true);
+    startButton()?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSync();
+    expect(menuRows().map((row) => row.getAttribute('aria-disabled'))).toEqual(['true', 'true']);
+  });
+
+  it('names an engine that is ready without a named credential by its name alone', () => {
+    const ready = { ...GPT, source: null };
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': ready, 'grok-live': { ...GROK, source: null } }) });
+    press(startButton() ?? undefined);
+    expect(menuRows().map((row) => row.textContent?.trim())).toEqual(['GPT-Live', 'Grok Voice']);
+  });
+
+  it('names the engine and the credential of the call under way', () => {
+    const call = new VoiceCall(host);
+    call.engine = 'grok-live';
+    call.status = 'listening';
+    show({ call, engines: engines({ 'gpt-live': GPT, 'grok-live': GROK }) });
+    expect(document.querySelector('[data-voice-call]')?.getAttribute('title')).toBe(
+      "Grok Voice on your SuperGrok sign-in, using your plan's allowance",
+    );
+  });
+
+  it('shows the state of a call with mute and hang-up in place of the button', () => {
+    const call = new VoiceCall(host);
+    call.status = 'working';
+    show({ call });
+    expect(startButton()).toBeNull();
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('Hermes is working');
+    const labels = [...document.querySelectorAll('button')].map((button) => button.textContent?.trim());
+    expect(labels).toEqual(['Mute', 'End call']);
+  });
+
+  it('says Muted while the microphone is off', () => {
+    const call = new VoiceCall(host);
+    call.status = 'listening';
+    call.muted = true;
+    show({ call });
+    expect(document.querySelector('[role="status"]')?.textContent).toContain('Muted');
+    expect(document.querySelector('button[aria-pressed="true"]')?.textContent?.trim()).toBe('Unmute');
+  });
+});

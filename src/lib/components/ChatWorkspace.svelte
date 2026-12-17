@@ -154,6 +154,10 @@
   import type { SessionMetricsView } from '../statusBar';
   import ActivityStream from './ActivityStream.svelte';
   import ContextRing from './ContextRing.svelte';
+  import VoiceCallLine from './VoiceCallLine.svelte';
+  import VoiceControl from './VoiceControl.svelte';
+  import type { VoiceCall } from '../voice/call.svelte';
+  import type { CallEngine, EngineChoice } from '../voice/engines';
   import { isNearScrollEnd } from '../textZoom';
   import ApprovalCard from './ApprovalCard.svelte';
   import AttachMenu from './AttachMenu.svelte';
@@ -270,6 +274,12 @@
      */
     steerAttachments?: boolean;
     onStop: () => Promise<void>;
+    /**
+     * The live voice call of this chat and the engines its host reports; null when the host
+     * offers no live voice. `onVoiceStart` starts a call on an engine.
+     */
+    voice?: { call: VoiceCall; engines: { choices: EngineChoice[]; chosen: EngineChoice | null } } | null;
+    onVoiceStart?: (engine: CallEngine) => void;
     onApprove: (choice: string) => Promise<void>;
     /** Answer the question the agent asked in the running turn; empty skips it. */
     onAnswerQuestion?: (answer: string) => Promise<void>;
@@ -375,6 +385,8 @@
     onSteer,
     steerAttachments = false,
     onStop,
+    voice = null,
+    onVoiceStart = () => {},
     onApprove,
     onAnswerQuestion,
     directSend,
@@ -2106,11 +2118,12 @@
     void tick().then(handleTranscriptScroll);
   }
 
-  function toggleItem(id: string) {
-    const next = { ...expandedItems };
-    if (next[id]) delete next[id];
-    else next[id] = true;
-    expandedItems = next;
+  /**
+   * Show or hide the details of an activity line. A closed choice is kept as well: the
+   * reasoning step that is still arriving is open unless the user closed it.
+   */
+  function toggleItem(id: string, open: boolean = !expandedItems[id]) {
+    expandedItems = { ...expandedItems, [id]: open };
     void tick().then(handleTranscriptScroll);
   }
 
@@ -3359,6 +3372,9 @@
           class="h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] max-h-[672px] w-full resize-none overflow-x-hidden overflow-y-hidden whitespace-pre-wrap break-words bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink focus:outline-none compact:text-base"
         ></div>
 
+        {#if voice}
+          <VoiceCallLine call={voice.call} />
+        {/if}
         <!-- On a phone held upright the setup controls take a line of their own, full size
              and scrolling sideways if they must; the send actions follow on the next line. -->
         <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5 max-sm:flex-wrap" data-composer-bar>
@@ -3460,6 +3476,9 @@
 
           <div class="flex shrink-0 items-center gap-1.5 compact:gap-2.5 max-sm:ml-auto" data-composer-actions>
             <ContextRing metrics={sessionMetrics} {lastUsage} sessionModel={session.model} {onOpenUsage} />
+            {#if voice}
+              <VoiceControl call={voice.call} engines={voice.engines} onStart={onVoiceStart} />
+            {/if}
             {#if isRunning}
               <button
                 type="button"

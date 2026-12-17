@@ -45,6 +45,7 @@ pub mod session_titles;
 #[cfg(feature = "desktop")]
 pub mod terminal;
 pub mod updater;
+pub mod voice;
 #[cfg(feature = "desktop")]
 pub mod keep_running;
 #[cfg(feature = "web")]
@@ -1803,6 +1804,7 @@ pub fn run() {
             restart_resume::run_restart_resume,
             account_pool::get_account_pool,
             gpu::get_host_gpus,
+            voice::voice_live,
             account_pool::set_account_pool_priority,
             account_pool::reset_account_pool_cooldowns,
             account_pool::rename_account_pool_credential,
