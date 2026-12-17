@@ -130,18 +130,21 @@
 
   const nextCall = $derived.by(() => {
     if (!status) return '';
-    const { chosen } = engineChoices(status, null);
+    const { choices, chosen } = engineChoices(status, null);
     const inIris = chosen?.available
       ? `The next call in Iris runs on ${chosen.name}, on ${chosen.source ?? 'its credential'}.`
       : 'No engine Iris can call is ready, so the microphone button cannot start a call.';
     if (chosen?.available && chosen.engine === status.mode) return inIris;
     // What Hermes resolved is not what the microphone button starts: say why.
+    const stored = choices.find((choice) => choice.engine === status?.mode);
     const resolved =
       status.mode === 'chained'
         ? 'Hermes resolves this choice to no live engine; other Hermes clients then use speech-to-text and text-to-speech.'
-        : status.engines[status.mode]?.available
+        : !stored
           ? `Iris cannot place a call on ${ENGINES[status.mode].name} yet.`
-          : `${ENGINES[status.mode].name} is not ready.`;
+          : stored.webviewLimit
+            ? `${stored.reason}.`
+            : `${stored.name} is not ready.`;
     return `${resolved} ${inIris}`;
   });
 </script>

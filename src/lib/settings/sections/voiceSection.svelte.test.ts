@@ -96,12 +96,15 @@ beforeEach(() => {
   document.body.append(target);
   transport.invokeCommand.mockReset();
   onOpenSection.mockReset();
+  // GPT-Live is offered only where the webview has WebRTC.
+  vi.stubGlobal('RTCPeerConnection', class {});
 });
 
 afterEach(() => {
   if (section) void unmount(section);
   section = null;
   target.remove();
+  vi.unstubAllGlobals();
 });
 
 describe('Settings → Voice', () => {
@@ -137,7 +140,7 @@ describe('Settings → Voice', () => {
     const gemini = rowOf('Gemini Live');
     expect(gemini.textContent).toContain('Not ready: no Gemini API key.');
     expect(gemini.textContent).toContain('Needs a Gemini API key');
-    expect(gemini.textContent).toContain('Iris cannot place a call on this engine yet');
+    expect(gemini.textContent).not.toContain('Iris cannot place a call on this engine yet');
     expect([...gemini.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Add Google API key']);
     // No sign-in runs Gemini Live, so there is no credential to prefer.
     expect(() => rowOf('Gemini Live credential')).toThrow();
@@ -163,6 +166,7 @@ describe('Settings → Voice', () => {
 
     const row = rowOf('ElevenLabs');
     expect(row.textContent).toContain('Ready on ElevenLabs API key. API key held. Model: realtime-model-four, voice: brian.');
+    expect(row.textContent).toContain('Iris cannot place a call on this engine yet');
     expect(() => rowOf('ElevenLabs voice')).toThrow();
     expect(rowOf('GPT-Live').textContent).not.toContain('voice: cedar');
   });
