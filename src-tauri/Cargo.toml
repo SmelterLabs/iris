@@ -36,6 +36,7 @@ desktop = [
     "tauri/unstable",
     "dep:webview2-com",
     "dep:windows-core",
+    "dep:webkit2gtk",
     "dep:zip",
     # Sign-in import of the Browser tab: the public suffix list that tells one site from
     # another (its one WebSocket call uses `tokio-tungstenite`, which every build has).
@@ -87,6 +88,11 @@ psl = { version = "2", optional = true }
 [target.'cfg(windows)'.dependencies]
 webview2-com = { version = "0.39", optional = true }
 windows-core = { version = "0.62", optional = true }
+
+# Voice calls: the webview setting and permission request for microphone capture. The same
+# version and feature level Tauri's runtime already builds with.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "3", features = ["v2_40"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"
