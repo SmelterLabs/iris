@@ -24,6 +24,8 @@ const LOCAL: HostCapabilities = {
 
 const rust = vi.hoisted(() => ({
   isTauriRuntime: vi.fn(() => true),
+  attachesFromBrowser: vi.fn(() => false),
+  uploadDeviceFiles: vi.fn(),
   pickFiles: vi.fn(),
   stagePaths: vi.fn(),
   stageText: vi.fn(),
