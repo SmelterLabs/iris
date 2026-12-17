@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Voice calls:** Talk to a chat on a gateway that runs on this computer. The microphone button beside **Send** starts a call on Hermes' GPT-Live engine, using the host's ChatGPT sign-in or OpenAI API key. Requests you speak are sent into the chat as your own message and the reply is read back; you can mute, correct a running turn by voice, and hang up without stopping it. Approvals and questions are announced and still answered in the chat.
+
 ## [0.3.5] - 2026-12-17
 
 ### Added

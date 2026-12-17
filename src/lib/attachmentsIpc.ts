@@ -264,6 +264,8 @@ export interface SendTurnRequest {
   /** The session's project folder; `@file:` mentions are resolved in it. */
   cwd: string | null;
   idempotencyKey: string | null;
+  /** Set for a request a live voice call hands off: the spoken exchange, for the model only. */
+  voiceContext?: string | null;
 }
 
 export interface SendTurnResult {

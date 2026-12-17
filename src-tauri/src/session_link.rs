@@ -3355,6 +3355,7 @@ impl HostLink {
         images: Vec<OutgoingImage>,
         pick: Option<&ModelPick>,
         submission_id: &str,
+        voice_context: Option<&str>,
     ) -> Result<(String, String), LinkError> {
         self.attach_session(agent_id, profile, session_id).await?;
         let conn = self.connection().await?;
@@ -3447,6 +3448,12 @@ impl HostLink {
             submission_id: Some(submission_id.to_string()),
             ..Default::default()
         };
+        // A request handed off by a live voice call: the gateway routes the turn as spoken and
+        // gives the model the recent exchange, which the stored message does not carry.
+        if let Some(context) = voice_context {
+            submit_req.surface = Some("voice-live".to_string());
+            submit_req.voice_context = Some(context.to_string());
+        }
         if !attachments.is_empty() {
             submit_req.attachments = Some(attachments);
         }
@@ -4156,6 +4163,31 @@ impl AgentLink {
                 images,
                 pick,
                 submission_id,
+                None,
+            )
+            .await
+    }
+
+    /// Send what the user said on a live voice call as a turn. `voice_context` is the recent
+    /// spoken exchange, for the model only.
+    pub async fn send_voice_turn(
+        self: &Arc<Self>,
+        session_id: &str,
+        text: &str,
+        pick: Option<&ModelPick>,
+        submission_id: &str,
+        voice_context: &str,
+    ) -> Result<(String, String), LinkError> {
+        self.host
+            .send_turn(
+                &self.agent_id,
+                self.profile.as_deref(),
+                session_id,
+                text,
+                Vec::new(),
+                pick,
+                submission_id,
+                Some(voice_context),
             )
             .await
     }

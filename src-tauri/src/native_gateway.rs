@@ -116,7 +116,7 @@ impl SessionCacheStore {
 // Helpers
 // ---------------------------------------------------------------------------------------
 
-fn profile_query(profile: Option<&str>) -> String {
+pub(crate) fn profile_query(profile: Option<&str>) -> String {
     match profile
         .map(str::trim)
         .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("default"))

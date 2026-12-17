@@ -351,6 +351,10 @@ pub struct SendTurnRequest {
     /// The session's project folder on the agent's host; `@file:` mentions are resolved in it.
     pub cwd: Option<String>,
     pub idempotency_key: Option<String>,
+    /// Set when a live voice call hands this request off: the recent spoken exchange, which
+    /// the model reads and the stored message does not carry.
+    #[serde(default)]
+    pub voice_context: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -428,7 +432,7 @@ pub async fn send_turn(
     }
 
     let store = Arc::clone(&attachments.store);
-    let SendTurnRequest { mut body, text, items, cwd, idempotency_key } = request;
+    let SendTurnRequest { mut body, text, items, cwd, idempotency_key, voice_context } = request;
     let aid = agent_id.clone();
     let (composed, staged) = blocking(move || {
         prepare_turn(&store, &text, &items, cwd.as_deref(), on_this_computer, &aid)
@@ -472,14 +476,20 @@ pub async fn send_turn(
             .filter(|key| !key.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("iris-{}", crate::attachment_send::image_hash(input_text.as_bytes())));
-        link.send_turn(session_id, &input_text, pictures, pick.as_ref(), &submission)
-            .await
-            .map_err(|e| match e {
+        let sent = match voice_context.as_deref() {
+            Some(context) => {
+                link.send_voice_turn(session_id, &input_text, pick.as_ref(), &submission, context).await
+            }
+            None => link.send_turn(session_id, &input_text, pictures, pick.as_ref(), &submission).await,
+        };
+        sent.map_err(|e| match e {
                 crate::session_link::LinkError::Unavailable(reason) => {
                     crate::session_link::format_native_unavailable_error(&reason)
                 }
                 other => other.to_string(),
             })?
+    } else if voice_context.is_some() {
+        return Err("Live voice needs a host that uses the session connection.".to_string());
     } else {
         body["input"] = input;
         let answer = state
