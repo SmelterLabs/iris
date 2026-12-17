@@ -427,7 +427,8 @@ A chat on a gateway that runs on this computer can be talked to. The microphone 
 - **While the agent works** you can keep talking. A correction is added to the running turn; a new request stops the turn and starts another. Ask "how's it going?" and the voice tells you without interrupting the work.
 - **Approvals and questions** are never answered by voice. The voice tells you once that the chat is waiting, and you answer with the buttons in the chat.
 - **Mute** stops sending your microphone without ending the call. **End call** hangs up; a turn that is still running carries on in the chat. Saying "stop", "goodbye" or "that's all" on its own also hangs up. Opening another chat ends the call.
-- **Cost:** a call on a ChatGPT sign-in draws on that plan's allowance. If the plan cannot take the call and an API key is set, Hermes uses the key instead, which is billed per minute, and Iris says so for that call.
+- **Cost:** hover over the microphone button to see which credential a call will run on. A call on a ChatGPT sign-in draws on that plan's allowance. If the plan cannot take the call and an API key is set, Hermes uses the key instead, which is billed per minute, and Iris says so for that call.
+- **ChatGPT sign-in or API key:** the API key is the route OpenAI documents for other apps. Calls on a ChatGPT sign-in go the way OpenAI's own Codex app does; OpenAI does not document that route for other apps and may change or close it. Which one Hermes uses is a Hermes setting (`voice.gpt_live.auth`).
 
 ### When the connection drops
 

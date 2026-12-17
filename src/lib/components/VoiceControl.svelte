@@ -9,10 +9,12 @@
     call: VoiceCall;
     /** Why a call cannot start here (no credential on the host); null when it can. */
     unavailable?: string | null;
+    /** The credential the host's Hermes runs a call on, in its own words; null when unknown. */
+    credential?: string | null;
     onStart: () => void;
   }
 
-  let { call, unavailable = null, onStart }: Props = $props();
+  let { call, unavailable = null, credential = null, onStart }: Props = $props();
 
   const LABEL: Record<VoiceCallStatus, string> = {
     idle: '',
@@ -24,6 +26,7 @@
   };
 
   const label = $derived(call.muted && call.status !== 'connecting' ? 'Muted' : LABEL[call.status]);
+  const paidBy = $derived(credential ? `${call.engineName} on your ${credential}` : call.engineName);
 </script>
 
 {#if call.active}
@@ -31,6 +34,7 @@
     class="flex shrink-0 items-center gap-1.5 compact:gap-2.5"
     role="group"
     aria-label="Voice call"
+    title={paidBy}
     data-voice-call={call.status}
   >
     <span
@@ -74,7 +78,7 @@
     class="iris-pill inline-flex h-6 w-6 shrink-0 items-center justify-center disabled:opacity-40 compact:h-10 compact:w-10"
     disabled={unavailable !== null}
     aria-label="Start a voice call"
-    title={unavailable ?? `Talk to this chat with ${call.engineName}`}
+    title={unavailable ?? `Talk to this chat with ${paidBy}`}
     onclick={onStart}
     data-voice-start
   >

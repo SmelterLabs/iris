@@ -279,6 +279,8 @@
      */
     voice?: VoiceCall | null;
     voiceUnavailable?: string | null;
+    /** The credential a call would run on, as the host names it. */
+    voiceCredential?: string | null;
     onVoiceStart?: () => void;
     onApprove: (choice: string) => Promise<void>;
     /** Answer the question the agent asked in the running turn; empty skips it. */
@@ -387,6 +389,7 @@
     onStop,
     voice = null,
     voiceUnavailable = null,
+    voiceCredential = null,
     onVoiceStart = () => {},
     onApprove,
     onAnswerQuestion,
@@ -3477,7 +3480,12 @@
           <div class="flex shrink-0 items-center gap-1.5 compact:gap-2.5 max-sm:ml-auto" data-composer-actions>
             <ContextRing metrics={sessionMetrics} {lastUsage} sessionModel={session.model} {onOpenUsage} />
             {#if voice}
-              <VoiceControl call={voice} unavailable={voiceUnavailable} onStart={onVoiceStart} />
+              <VoiceControl
+                call={voice}
+                unavailable={voiceUnavailable}
+                credential={voiceCredential}
+                onStart={onVoiceStart}
+              />
             {/if}
             {#if isRunning}
               <button

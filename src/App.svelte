@@ -4627,6 +4627,7 @@
           onStop={() => handleStopTurn(selectedSession)}
           voice={voiceStatusByAgent[selectedSession.agentId] ? voiceCall : null}
           voiceUnavailable={voiceUnavailableReason(selectedSession)}
+          voiceCredential={voiceStatusByAgent[selectedSession.agentId]?.engines[voiceCall.engine]?.source ?? null}
           onVoiceStart={() => startVoiceCall(selectedSession)}
           onApprove={(choice) => handleApproveTurn(selectedSession, choice)}
           onAnswerQuestion={(answer) => handleAnswerQuestion(selectedSession, answer)}
