@@ -370,8 +370,9 @@
           <div
             class="iris-card iris-card-hover p-3.5 {isBusy ? 'opacity-60' : ''}"
           >
+            <!-- In a compact window the job takes the full width and its actions the line below. -->
             <div class="flex flex-wrap items-start justify-between gap-3">
-              <div class="min-w-0 flex-1">
+              <div class="min-w-0 flex-1 compact:basis-full">
                 <div class="flex flex-wrap items-center gap-2">
                   <span
                     class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium {paused
@@ -434,7 +435,7 @@
               </div>
 
               <!-- Row Actions -->
-              <div class="flex shrink-0 items-center gap-1.5 text-[11px]">
+              <div class="flex shrink-0 items-center gap-1.5 text-[11px] compact:gap-2 compact:text-xs compact:[&>button]:px-3.5 compact:[&>button]:py-2">
                 <button
                   type="button"
                   disabled={isBusy}

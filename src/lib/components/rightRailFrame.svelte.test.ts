@@ -366,10 +366,24 @@ describe('narrow window', () => {
     expect(rail()?.dataset.labels).toBe('shown');
   });
 
+  it('covers the workspace in a window too short for three panes: a phone on its side', () => {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 390 });
+    setWindowWidth(844);
+    try {
+      render();
+      expect(rail()?.dataset.rightRail).toBe('overlay');
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 768 });
+    }
+  });
+
   it('shows icons only when the window itself is too narrow for the labels', () => {
     setWindowWidth(390);
     render();
     expect(rail()?.dataset.labels).toBe('icons');
+    // One name fits: the tab that is open.
+    const named = tabs().filter((tab) => tab.querySelector('span'));
+    expect(named.map((tab) => tab.getAttribute('aria-selected'))).toEqual(['true']);
   });
 
   it('docks again, at the saved width, when the window grows', () => {

@@ -174,6 +174,37 @@ describe('AgentWorkingPane', () => {
     expect(row('sub-a')).not.toBeNull();
   });
 
+  it('waits tucked at the edge in a compact window and comes out only when asked', () => {
+    const resize = (width: number) => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+      window.dispatchEvent(new Event('resize'));
+      flushSync();
+    };
+    resize(390);
+    try {
+      const view = render([]);
+      view.setItems([running()]);
+
+      expect(tucked()).toBe(true);
+      expect(inert()).toBe(true);
+      expect(handle()?.textContent?.trim()).toBe('1');
+
+      handle()!.click();
+      flushSync();
+      expect(tucked()).toBe(false);
+      expect(row('sub-a')).not.toBeNull();
+
+      tuckBtn().click();
+      flushSync();
+      expect(tucked()).toBe(true);
+      // Tucking on a phone is not a dismissal: a wide window still shows the run.
+      resize(1024);
+      expect(tucked()).toBe(false);
+    } finally {
+      resize(1024);
+    }
+  });
+
   it('shows the latest run even when it finished before the chat opened', () => {
     render([running()]);
     expect(tucked()).toBe(false);

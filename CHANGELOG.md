@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Local & custom endpoints:** Create, edit and delete named OpenAI-compatible endpoints for a Hermes profile under Settings → Models & providers, discover model IDs or enter one while the server is offline, and see each custom model's availability when opening the model picker.
 - **Desktop local model lifecycle:** Configure local start and stop executables, group mutually exclusive GPU models and optionally check another application's TCP port. Confirm load, swap and unload in chat, see inline progress, and switch models after verified readiness.
+- **Phone layout:** In a phone-sized window, upright or on its side, Iris is now one column with thumb-sized controls. The top bar keeps Sessions, Crons, New session and Settings; hosts and Accounts move to the foot of the session drawer; messages take the full width with their time and copy button underneath; wide tables scroll sideways and no longer break one letter per line; the message box puts agent, folder and model on their own line; and the sub-agent and background-task drawers wait tucked at the edge as a count. On any touch screen, session and project actions are visible without hovering and menu and model-picker rows are finger-sized.
 - **GPU status:** See NVIDIA utilization and video memory for the current chat host in the status bar. Open its upward panel for device readings across connected hosts, with memory pressure highlighting and temperatures where available.
 
 ## [0.3.3] - 2026-12-16

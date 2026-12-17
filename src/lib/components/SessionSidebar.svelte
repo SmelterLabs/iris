@@ -1254,7 +1254,7 @@
 {#snippet sessionsHeaderActions()}
   <button
     type="button"
-    class="iris-focus-ring iris-wash-hover grid size-6 place-items-center rounded-md iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/section:opacity-100"
+    class="iris-focus-ring iris-wash-hover grid size-6 place-items-center rounded-md iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/section:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100"
     aria-label={groupBy === 'project' ? 'New project' : 'New session'}
     title={groupBy === 'project' ? 'New project' : 'New session (Ctrl+N)'}
     onclick={() => {
@@ -1386,7 +1386,7 @@
       <button
         type="button"
         data-no-drag
-        class="iris-focus-ring iris-wash-hover grid size-5 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100"
+        class="iris-focus-ring iris-wash-hover grid size-5 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100"
         aria-label="New session in {group.label}"
         title="New session in {group.label}"
         onclick={() => quickNewForGroup(group)}
@@ -1425,7 +1425,7 @@
     {#if groupBy === 'updated'}
       <button
         type="button"
-        class="iris-focus-ring iris-wash-hover grid size-5 shrink-0 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100"
+        class="iris-focus-ring iris-wash-hover grid size-5 shrink-0 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100"
         aria-label="New session"
         title="New session"
         onclick={() => onNewSession({ preferredAgentId: agentFilter ?? undefined })}

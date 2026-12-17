@@ -89,12 +89,6 @@ export const RIGHT_RAIL_WIDE_FRACTION = 0.5;
  */
 export const RIGHT_RAIL_LABELS_MIN_WIDTH = 568;
 
-/**
- * Below this window width the rail does not sit beside the chat: it covers the workspace,
- * as the sidebar becomes a drawer there. A rail at its minimum width would leave the chat
- * almost nothing.
- */
-export const RIGHT_RAIL_OVERLAY_BELOW = 768;
 
 export type RightRailPreset = 'normal' | 'wide';
 
@@ -218,11 +212,6 @@ export function nextRightRailPreset(
     reservedWidth,
   );
   return shownWidth >= wide ? 'normal' : 'wide';
-}
-
-/** Whether the rail covers the workspace instead of sitting beside the chat. */
-export function rightRailIsOverlay(viewportWidth?: number | null): boolean {
-  return isUsableSize(viewportWidth) && viewportWidth < RIGHT_RAIL_OVERLAY_BELOW;
 }
 
 /** Whether a rail of this width shows the tab labels next to the icons. */

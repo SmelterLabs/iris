@@ -3,6 +3,7 @@
   import { bubbleAreaStyle } from '../chatBubbles';
   import { chatAreaStyle, type ChatWidthMode } from '../chatWidth';
   import { textScaleStyle } from '../textZoom';
+  import { viewport } from '../compactViewport.svelte';
 
   /**
    * Root box of the chat area. It is a flex child that may shrink (`min-width: 0`), and it
@@ -27,7 +28,9 @@
   class="iris-chat-area iris-text-scale flex min-h-0 flex-1 flex-col"
   data-chat-width={chatWidth}
   data-zoom-region="chat"
-  style="{chatAreaStyle(chatWidth)} {bubbleAreaStyle()} {textScaleStyle(textSize)}"
+  style="{chatAreaStyle(chatWidth)} {bubbleAreaStyle()} {textScaleStyle(textSize)}{viewport.compact
+    ? ' --iris-chat-gutter: 0.75rem;'
+    : ''}"
 >
   {@render children()}
 </div>

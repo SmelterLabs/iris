@@ -1175,6 +1175,19 @@
       opacity: 1;
     }
   }
+  /* Finger-sized rows on a touch screen. */
+  @media (pointer: coarse) {
+    .iris-picker-row-main,
+    .iris-picker-provider {
+      padding-block: 11px;
+    }
+    .iris-picker-search {
+      height: 40px;
+    }
+    .iris-picker-search input {
+      font-size: 16px;
+    }
+  }
 
   .iris-picker-provider {
     display: flex;
