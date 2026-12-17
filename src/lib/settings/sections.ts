@@ -9,6 +9,7 @@ import KeyboardShortcutsSection from './sections/KeyboardShortcutsSection.svelte
 import ModelsProvidersSection from './sections/ModelsProvidersSection.svelte';
 import NewSessionDefaultsSection from './sections/NewSessionDefaultsSection.svelte';
 import SidebarSection from './sections/SidebarSection.svelte';
+import VoiceSection from './sections/VoiceSection.svelte';
 import BrowserSection from './BrowserSection.svelte';
 import SandboxesSection from './SandboxesSection.svelte';
 import type { SettingsSectionProps } from './types';
@@ -86,6 +87,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     label: 'Models & providers',
     summary: 'Which providers each host is signed in to, their models, and how to sign in.',
     component: ModelsProvidersSection,
+  },
+  {
+    id: 'voice',
+    label: 'Voice',
+    summary: 'The voice engines each agent can be called on, and the engine, voice and credential a call uses.',
+    component: VoiceSection,
   },
   {
     id: 'accounts',

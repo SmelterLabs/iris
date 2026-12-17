@@ -88,4 +88,6 @@ export interface SettingsSectionProps {
   onUiChange: (patch: Partial<SettingsUiState>) => void | Promise<void>;
   /** Open the shared UpdateDialog confirmation flow, optionally seeded with a fresh check. */
   onOpenUpdate?: (check?: UpdateCheckResult | null) => void;
+  /** Show another section of Settings, by its id in the registry. */
+  onOpenSection?: (id: string) => void;
 }
