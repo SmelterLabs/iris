@@ -1257,6 +1257,8 @@ const handlers: Record<string, Handler> = {
     const incoming = record(ui) as unknown as UiPreferences;
     const kept = state.config.ui.newSessionDefaults;
     state.config.ui = {
+      // As the real backend: a key that is not sent keeps its value.
+      ...state.config.ui,
       ...incoming,
       smartFolders: incoming.smartFolders ?? state.config.ui.smartFolders,
       startupAgentId:

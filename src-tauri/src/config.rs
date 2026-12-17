@@ -403,6 +403,27 @@ impl UiPreferences {
         count - rules.len()
     }
 
+    /// These preferences with the keys of `patch` laid over them: what `save_ui_preferences`
+    /// stores. A key the patch leaves out keeps its saved value, so a client can save the
+    /// keys that are its to save (a browser client never sends the layout of its screen)
+    /// without knowing or disturbing the rest.
+    pub fn patched(&self, patch: Value) -> Result<UiPreferences, String> {
+        let Value::Object(patch) = patch else {
+            return Err("Interface preferences must be an object of settings.".to_string());
+        };
+        let mut merged = serde_json::to_value(self).expect("ui preferences serialize");
+        merged
+            .as_object_mut()
+            .expect("ui preferences serialize as an object")
+            .extend(patch);
+        let mut ui: UiPreferences = serde_json::from_value(merged)
+            .map_err(|e| format!("Iris could not read the interface preferences: {e}"))?;
+        if ui.normalize_smart_folders() != 0 {
+            return Err("Each Smart Folder needs a unique ID, a name and a title prefix.".to_string());
+        }
+        Ok(ui.carrying_over(self))
+    }
+
     /// Keep omitted settings and unknown fields when a caller replaces the UI section.
     pub fn carrying_over(mut self, previous: &UiPreferences) -> Self {
         fn keep_extra(
@@ -1254,6 +1275,72 @@ mod tests {
         )
         .unwrap();
         assert_eq!(kept.web_access, WebAccessConfig { enabled: true, port: 8760 });
+    }
+
+    #[test]
+    fn a_patch_changes_the_keys_it_names_and_keeps_every_other_saved_value() {
+        let saved: UiPreferences = serde_json::from_value(serde_json::json!({
+            "groupBy": "project",
+            "orderBy": "updated",
+            "orderDirection": "desc",
+            "density": "compact",
+            "sidebarWidth": 412,
+            "sidebarCollapsed": true,
+            "rightRailOpen": true,
+            "rightRailWidth": 520,
+            "chatTextSize": 130,
+            "statusBarVisible": false,
+            "statusBarHiddenItems": ["gpu"],
+            "smartFolders": [{ "id": "f1", "name": "Reviews", "titlePrefix": "Review:", "futureField": 1 }],
+            "startupAgentId": "agent-alpha",
+            "newSessionDefaults": { "hostId": "host-local", "agentId": null, "projectId": null },
+            "futureSetting": 42
+        }))
+        .unwrap();
+
+        // What a browser client sends: shared keys only, and only the ones it changed.
+        let patched = saved
+            .patched(serde_json::json!({
+                "groupBy": "agent",
+                "smartFolders": [
+                    { "id": "f1", "name": "Reviews", "titlePrefix": "Review:" },
+                    { "id": "f2", "name": "Drafts", "titlePrefix": "Draft:" }
+                ]
+            }))
+            .unwrap();
+        assert_eq!(patched.group_by, "agent");
+        let folders = patched.smart_folders.as_ref().unwrap();
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].extra["futureField"], 1);
+        // The layout of the desktop's own screen, and everything else, is as it was.
+        let mut expected = saved.clone();
+        expected.group_by = patched.group_by.clone();
+        expected.smart_folders = patched.smart_folders.clone();
+        assert_eq!(patched, expected);
+        assert_eq!((patched.sidebar_width, patched.right_rail_width, patched.chat_text_size), (412, 520, 130));
+        assert_eq!(patched.extra["futureSetting"], 42);
+
+        // Nothing named, nothing changed.
+        assert_eq!(saved.patched(serde_json::json!({})).unwrap(), saved);
+        // The whole section, as the desktop window sends it, replaces every key it names.
+        let mut whole = serde_json::to_value(&saved).unwrap();
+        whole["density"] = "comfortable".into();
+        whole["sidebarWidth"] = 300.into();
+        whole["startupAgentId"] = "".into();
+        let replaced = saved.patched(whole).unwrap();
+        assert_eq!((replaced.density.as_str(), replaced.sidebar_width), ("comfortable", 300));
+        assert_eq!(replaced.startup_agent_id, None);
+        assert_eq!(replaced.new_session_defaults, saved.new_session_defaults);
+
+        // A bad patch is refused whole.
+        for bad in [
+            serde_json::json!(["groupBy"]),
+            serde_json::json!("groupBy"),
+            serde_json::json!({ "sidebarWidth": "wide" }),
+            serde_json::json!({ "smartFolders": [{ "id": "", "name": "x", "titlePrefix": "y" }] }),
+        ] {
+            assert!(saved.patched(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

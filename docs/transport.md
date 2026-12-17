@@ -379,7 +379,7 @@ The web app is the same interface; what differs is what a browser and a headless
 - **Updating.** A browser served by the desktop app cannot apply an update; update Iris from its own window.
 - **Access itself.** Switching Web and mobile access, pairing a device and removing one are done on the computer; the browser client has no such section.
 - **Paths are the server's.** Folder choosers, local file previews, project file search and "this computer" all mean the computer `iris-web` runs on, not the device in your hand. **Sync & Restart Gateway** restarts the gateway on the server.
-- **Shared state.** All browsers share one backend: the same config, unread markers, staged attachments, run streams and events.
+- **Shared state.** All browsers share one backend: the same config, unread markers, staged attachments, run streams and events. The arrangement of each screen is the exception: a browser keeps it in its own storage ([per device or shared](workspace.md#saved-preferences-per-device-or-shared)).
 
 ## Security notes
 

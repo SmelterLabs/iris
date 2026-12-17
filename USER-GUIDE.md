@@ -1081,7 +1081,7 @@ If Iris runs on your computer, you can open it from the browser of a phone, a ta
 
 A code works once and for five minutes. **Show a new code** replaces it. After five wrong tries a code stops working; after several wrong codes the device is asked to wait before trying again.
 
-**That's it.** The device stays signed in. You do not pair it again unless you remove it, it stays away for more than about a year, or your computer's address on the network changes. Add Iris to the device's home screen to open it like an app (see below).
+**That's it.** The device stays signed in, and it keeps its own layout (see [What's different in the browser](#whats-different-in-the-browser)). You do not pair it again unless you remove it, it stays away for more than about a year, or your computer's address on the network changes. Add Iris to the device's home screen to open it like an app (see below).
 
 **Your devices.** The same Settings section lists every paired device with when it was paired and last used. **Rename** gives one a name you recognise. **Remove** signs a device out at once, even if Iris is open on it; **Remove all devices** does that for every device. Turning the switch off stops all access and keeps the list, so nobody has to pair again when you turn it back on.
 
@@ -1124,4 +1124,6 @@ Chats, approvals, jobs and project views use the server's resources. File paths 
 
 **"This computer" means the server.** Folder choosers, local file previews and **Sync & Restart Gateway** act on the computer that runs `iris-web`, not on the device in your hand.
 
-**Everyone shares one Iris.** All browsers connected to the same `iris-web` share its settings, unread markers and live replies. Refresh if a change from another device is missing.
+**Everyone shares one Iris.** All browsers connected to the same Iris share its settings, unread markers and live replies. Refresh if a change from another device is missing.
+
+**Each device keeps its own layout.** How a screen is arranged belongs to that device: whether the sidebar and the workspace rail are open and how wide they are, the rail's tab, the text sizes, compact rows, the chat width, the status bar and what it shows, and menu transparency. Opening the rail or enlarging the text on your phone changes nothing on your computer. A browser remembers its layout itself, so clearing that browser's site data puts it back to the computer's layout. Everything about your work stays the same everywhere and follows you while the devices are open: Smart Folders, grouping and sorting, the order of projects and agents, collapsed groups, favorite models, new-session defaults, the host filter, message times and usage, and the update channel.

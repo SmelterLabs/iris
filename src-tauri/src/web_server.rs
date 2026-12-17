@@ -427,7 +427,11 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
     match name {
         // --- Bootstrap, config & local UI state ---
         "get_app_bootstrap" => map_cmd(super::get_app_bootstrap(state)),
-        "save_ui_preferences" => map_cmd(super::save_ui_preferences(state, req_arg(&args, "ui")?)),
+        "save_ui_preferences" => map_cmd(super::save_ui_preferences(
+            state,
+            req_arg(&args, "ui")?,
+            opt_arg(&args, "by")?,
+        )),
         "save_new_session_defaults" => {
             map_cmd(super::save_new_session_defaults(state, req_arg(&args, "defaults")?))
         }
@@ -1403,6 +1407,82 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(run_resp.status(), reqwest::StatusCode::OK);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn saving_some_preferences_keeps_the_rest_and_tells_every_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        std::fs::write(
+            &cfg_path,
+            r#"{"version":1,"hosts":[],"agents":[],"projects":[],"ui":{"groupBy":"project","orderBy":"updated","orderDirection":"desc","density":"compact","sidebarWidth":412,"rightRailOpen":true,"chatTextSize":130}}"#,
+        )
+        .unwrap();
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let mut events = app_state.web_events.subscribe();
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let save = |body: Value| {
+            client
+                .post(format!("http://{addr}/api/cmd/save_ui_preferences"))
+                .json(&body)
+                .send()
+        };
+        let on_disk = || -> Value {
+            serde_json::from_str::<Value>(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap()["ui"].clone()
+        };
+
+        // A browser client saves a shared key and names itself.
+        let saved = save(json!({ "ui": { "groupBy": "agent" }, "by": "client-1" })).await.unwrap();
+        assert_eq!(saved.status(), reqwest::StatusCode::OK);
+        let stored: Value = saved.json().await.unwrap();
+        assert_eq!(stored["groupBy"], "agent");
+        for ui in [&stored, &on_disk()] {
+            assert_eq!(ui["groupBy"], "agent");
+            assert_eq!(ui["density"], "compact");
+            assert_eq!(ui["sidebarWidth"], 412);
+            assert_eq!(ui["rightRailOpen"], true);
+            assert_eq!(ui["chatTextSize"], 130);
+        }
+        let event = events.try_recv().expect("an event for the change");
+        assert_eq!(event.event, crate::UI_CHANGED_EVENT);
+        assert_eq!(event.payload["by"], "client-1");
+        assert_eq!(event.payload["ui"], stored);
+
+        // Saving what is already saved writes nothing and tells nobody.
+        let before = std::fs::read_to_string(&cfg_path).unwrap();
+        for body in [json!({ "ui": { "groupBy": "agent" } }), json!({ "ui": {} })] {
+            assert_eq!(save(body).await.unwrap().status(), reqwest::StatusCode::OK);
+        }
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), before);
+        assert!(events.try_recv().is_err());
+
+        // A patch that cannot be read is refused and changes nothing.
+        let refused = save(json!({ "ui": { "sidebarWidth": "wide" } })).await.unwrap();
+        assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), before);
+
+        // New-session defaults reach every client too.
+        let defaults = client
+            .post(format!("http://{addr}/api/cmd/save_new_session_defaults"))
+            .json(&json!({ "defaults": { "hostId": null, "agentId": null, "projectId": null, "autoName": false } }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(defaults.status(), reqwest::StatusCode::OK);
+        let event = events.try_recv().expect("an event for the defaults");
+        assert_eq!(event.event, crate::UI_CHANGED_EVENT);
+        assert_eq!(event.payload["by"], Value::Null);
+        assert_eq!(event.payload["ui"]["newSessionDefaults"]["autoName"], false);
+        assert_eq!(event.payload["ui"]["sidebarWidth"], 412);
 
         server.abort();
     }

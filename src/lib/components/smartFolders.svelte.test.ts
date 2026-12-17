@@ -277,8 +277,8 @@ it('writes removal after a pending expansion and leaves the last rule cleared on
   let finish!: () => void;
   vi.mocked(ipc.saveUiPreferences).mockImplementationOnce((ui) => new Promise((resolve) => {
     finish = () => {
-      saved = ui;
-      resolve(ui);
+      saved = ui as UiPreferences;
+      resolve(saved);
     };
   }));
   query(folder + ' button').click();

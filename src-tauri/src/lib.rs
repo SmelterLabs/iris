@@ -310,21 +310,30 @@ fn get_app_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrap, String>
     })
 }
 
+/// Sent to every client when the saved interface preferences changed: `{ ui, by }`, the
+/// whole `ui` section and the `by` the saving client gave, so it can tell its own save
+/// from another device's.
+pub const UI_CHANGED_EVENT: &str = "iris://ui-changed";
+
+/// Save interface preferences. `ui` holds the keys to change; a key it leaves out keeps
+/// its saved value (`UiPreferences::patched`). Returns the whole section as stored.
 #[cfg_attr(feature = "desktop", tauri::command)]
 fn save_ui_preferences(
     state: State<'_, AppState>,
-    mut ui: UiPreferences,
+    ui: Value,
+    by: Option<String>,
 ) -> Result<UiPreferences, String> {
-    if ui.normalize_smart_folders() != 0 {
-        return Err("Each Smart Folder needs a unique ID, a name and a title prefix.".into());
-    }
     let mut cfg = state.snapshot_config()?;
-    let ui = ui.carrying_over(&cfg.ui);
+    let ui = cfg.ui.patched(ui)?;
+    if ui == cfg.ui {
+        return Ok(ui);
+    }
     cfg.ui = ui.clone();
     save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
     if let Ok(mut guard) = state.config.write() {
         *guard = cfg;
     }
+    state.emit_event(UI_CHANGED_EVENT, &serde_json::json!({ "ui": ui, "by": by }));
     Ok(ui)
 }
 
@@ -368,9 +377,12 @@ fn save_new_session_defaults(
     let defaults = defaults.normalized();
     cfg.ui.new_session_defaults = Some(defaults.clone());
     save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
+    let ui = cfg.ui.clone();
     if let Ok(mut guard) = state.config.write() {
         *guard = cfg;
     }
+    // New-session defaults belong to the person, so every open device takes them over.
+    state.emit_event(UI_CHANGED_EVENT, &serde_json::json!({ "ui": ui, "by": null }));
     Ok(defaults)
 }
 
