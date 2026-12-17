@@ -209,6 +209,10 @@ mod tests {
         // recorded choice. `f` has no known model and is assumed to use the server.
         assert_eq!(turns_using(&models, &listed, ["a", "e", "f"].into_iter(), chosen), 4);
         assert_eq!(turns_using(&models, &listed, std::iter::empty(), |_| Some("hosted/elsewhere".into())), 1);
+        let keys = ["agent-a:run-1".to_string(), "agent-ab:run-2".to_string(), "agent-a:run-3".to_string()];
+        assert_eq!(streams_of(keys.iter(), "agent-a"), 2);
+        assert_eq!(streams_of(keys.iter(), "agent-ab"), 1);
+        assert_eq!(streams_of(keys.iter(), "agent-b"), 0);
         // Consent to interrupt is explicit: a request without the field does not carry it.
         let apply: Request = serde_json::from_value(json!({"action":"apply","binding":{"endpointId":"lab","apiUrl":"http://127.0.0.1:8001/v1","model":"small"},
             "unload":true,"token":"t","allowConflict":false})).unwrap();
@@ -345,18 +349,28 @@ fn turns_using<'a>(models: &HashSet<&str>, listed: &'a HashMap<String, (bool, Op
     }).count()
 }
 
+/// The streams of one profile among the stream keys (`<agentId>:<runId>`).
+fn streams_of<'a>(keys: impl Iterator<Item = &'a String>, agent_id: &str) -> usize {
+    let prefix = format!("{agent_id}:");
+    keys.filter(|key| key.starts_with(&prefix)).count()
+}
+
 /// How many turns are running on one of `models` across the local profiles. Sessions on any other
 /// model (a cloud provider, another GPU group) talk to a different server and are not counted.
 async fn active_turns(state: &AppState, cfg: &IrisConfig, models: &HashSet<&str>) -> Result<usize, String> {
     let unknown = || "Could not verify that every local session is idle.".to_string();
     let local_agents: Vec<_> = cfg.agents.iter().filter(|agent| cfg.host_for_agent(&agent.id)
         .is_some_and(|(_, host)| crate::deploy::is_local_base_url(&host.base_url))).collect();
-    // A stream is keyed by run, not session, so its model is not known here.
-    let mut count = state.active_streams.lock().map_err(|_| unknown())?.keys()
-        .filter(|key| local_agents.iter().any(|agent| key.starts_with(&format!("{}:", agent.id)))).count();
+    // A stream is keyed by run, not session, so its model is not known here and it cannot be
+    // matched to a session row.
+    let streams: Vec<usize> = {
+        let active = state.active_streams.lock().map_err(|_| unknown())?;
+        local_agents.iter().map(|agent| streams_of(active.keys(), &agent.id)).collect()
+    };
+    let mut count = 0;
     let linked = state.links.active_non_terminal_sessions();
-    for agent in local_agents {
-        let Some((_, host)) = cfg.host_for_agent(&agent.id) else { continue; };
+    for (agent, streaming) in local_agents.into_iter().zip(streams) {
+        let Some((_, host)) = cfg.host_for_agent(&agent.id) else { count += streaming; continue; };
         let mut listed = HashMap::new();
         if host.uses_legacy_http_api() {
             let raw = timeout(PROBE, state.gateway.agent_json(cfg, &agent.id, reqwest::Method::GET, "/api/iris/sessions/running", None))
@@ -371,7 +385,10 @@ async fn active_turns(state: &AppState, cfg: &IrisConfig, models: &HashSet<&str>
         }
         // A turn Iris just started may not be marked running by the gateway yet.
         let started = linked.iter().filter(|session| session.agent_id == agent.id).map(|session| session.session_id.as_str());
-        count += turns_using(models, &listed, started, |id| state.gateway.session_model_choice(&agent.id, id).map(|choice| choice.model));
+        let sessions = turns_using(models, &listed, started, |id| state.gateway.session_model_choice(&agent.id, id).map(|choice| choice.model));
+        // A streamed turn is also one of the profile's running sessions: the same turn seen
+        // twice. The larger figure counts each turn once.
+        count += streaming.max(sessions);
     }
     Ok(count)
 }
