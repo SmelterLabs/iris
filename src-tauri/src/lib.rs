@@ -58,7 +58,7 @@ use config::{
 use deploy::{BuildStamps, DeployActionResult, DeployManager, DeployStatus};
 use gateway::{
     AllJobsResponse, AllSessionsResponse, CreateSessionRequest, GatewayClient,
-    GatewayPendingApproval, HostHealthStatus, ModelOptionsResponse, NormalizedSession,
+    GatewayPendingApproval, HostHealthStatus, JobRecord, ModelOptionsResponse, NormalizedSession,
     PatchSessionRequest, RespondPendingApprovalRequest, SessionListPage, SessionListQuery,
     SkillInfo, SseFrame,
 };
@@ -950,6 +950,16 @@ async fn list_all_jobs(state: State<'_, AppState>) -> Result<AllJobsResponse, St
     Ok(native_gateway::list_all_jobs_hybrid(&state, &cfg).await)
 }
 
+/// One agent's scheduled jobs: what a chat reads to find the jobs it created.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn list_agent_jobs(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<Vec<JobRecord>, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::list_agent_jobs_hybrid(&state, &cfg, &agent_id).await
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn create_job(
     state: State<'_, AppState>,
@@ -1729,6 +1739,7 @@ pub fn run() {
             get_model_options,
             set_session_model,
             list_all_jobs,
+            list_agent_jobs,
             create_job,
             patch_job,
             delete_job,

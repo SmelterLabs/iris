@@ -32,6 +32,7 @@ import type {
   GatewayPendingApproval,
   GatewayToolRoutes,
   HostHealthStatus,
+  JobRecord,
   LocalSessionState,
   ModelOptionsResponse,
   NewSessionDefaults,
@@ -329,6 +330,12 @@ export async function setSessionModel(
 export async function listAllJobs(): Promise<AllJobsResponse> {
   if (!isTauriRuntime()) return { jobs: [], errors: [] };
   return invokeCommand<AllJobsResponse>('list_all_jobs');
+}
+
+/** One agent's scheduled jobs (what a chat reads to find the jobs it created). */
+export async function listAgentJobs(agentId: string): Promise<JobRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return invokeCommand<JobRecord[]>('list_agent_jobs', { agentId });
 }
 
 export async function createJob(

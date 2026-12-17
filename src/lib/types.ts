@@ -737,6 +737,17 @@ export interface JobRecord {
   nextRunAt: string | null;
   lastRunAt: string | null;
   pausedReason: string | null;
+  /** Outcome of the last finished run as the gateway records it (`ok`, `error`, …). */
+  lastStatus?: string | null;
+  lastError?: string | null;
+  /** The gateway lists a claimed or running execution of the job. Never inferred from the schedule. */
+  running?: boolean;
+  /**
+   * The conversation the job was created from (the gateway's `origin.chat_id`). For a chat on
+   * the gateway's own surfaces, Iris included, this is the creating session's id.
+   */
+  originChatId?: string | null;
+  originPlatform?: string | null;
 }
 
 export interface AllJobsResponse {

@@ -759,6 +759,12 @@ export interface SampleJob {
   /** Hours from load time to the next run; null for a paused job. */
   nextInHours: number | null;
   lastHoursAgo: number | null;
+  /** The chat an agent created the job from (its session id), when it was. */
+  originSessionId?: string;
+  lastStatus?: string;
+  lastError?: string;
+  /** A run is in progress. */
+  running?: boolean;
 }
 
 export const SAMPLE_JOBS: SampleJob[] = [
@@ -781,6 +787,33 @@ export const SAMPLE_JOBS: SampleJob[] = [
     enabled: true,
     nextInHours: 11,
     lastHoursAgo: 13,
+    originSessionId: 'session-ingest-triage',
+    lastStatus: 'error',
+    lastError: 'Ingest log not found at /workspace/data-pipeline/logs/ingest.log',
+  },
+  {
+    id: 'job-csv-bench-1',
+    agentId: 'agent-beta',
+    name: 'CSV benchmark: large files',
+    prompt: 'Run the parsing benchmark on the large sample files and record the timings.',
+    expr: 'once in 2h',
+    enabled: true,
+    nextInHours: 2.5,
+    lastHoursAgo: null,
+    originSessionId: 'session-csv-libraries',
+  },
+  {
+    id: 'job-csv-bench-2',
+    agentId: 'agent-beta',
+    name: 'CSV benchmark: malformed rows',
+    prompt: 'Feed each library the malformed sample rows and note how each one fails.',
+    expr: 'once in 30m',
+    enabled: true,
+    nextInHours: 5,
+    lastHoursAgo: 0.1,
+    originSessionId: 'session-csv-libraries',
+    lastStatus: 'ok',
+    running: true,
   },
   {
     id: 'job-link-sweep',

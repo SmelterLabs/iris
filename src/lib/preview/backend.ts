@@ -197,6 +197,11 @@ function freshState(): PreviewState {
       nextRunAt: job.nextInHours === null ? null : new Date(now * 1000 + job.nextInHours * hour).toISOString(),
       lastRunAt: job.lastHoursAgo === null ? null : new Date(now * 1000 - job.lastHoursAgo * hour).toISOString(),
       pausedReason: job.enabled ? null : 'Paused by the user.',
+      lastStatus: job.lastStatus ?? null,
+      lastError: job.lastError ?? null,
+      running: Boolean(job.running),
+      originChatId: job.originSessionId ?? null,
+      originPlatform: job.originSessionId ? 'local' : null,
     };
   });
   const toolRoutes = new Map<string, GatewayToolRoutes>([
@@ -1835,6 +1840,10 @@ const handlers: Record<string, Handler> = {
     })),
     errors: [],
   }),
+  list_agent_jobs: ({ agentId }) =>
+    clone(state.jobs)
+      .filter((job) => job.agentId === agentId)
+      .map((job) => ({ ...job, agentName: agentOf(job.agentId).name })),
   create_job: ({ agentId, body }) => {
     const agent = agentOf(agentId);
     const job = applyJobBody(

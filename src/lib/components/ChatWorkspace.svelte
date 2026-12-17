@@ -140,6 +140,7 @@
     HostCapabilities,
     ModelNotice,
     HostConfig,
+    JobRecord,
     ModelOptionsResponse,
     ProjectConfig,
     PersistedMessage,
@@ -164,6 +165,8 @@
   import AttachUrlDialog from './AttachUrlDialog.svelte';
   import ScreenshotPicker from './ScreenshotPicker.svelte';
   import RailToggleButton from './RailToggleButton.svelte';
+  import ChatJobsChip from './ChatJobsChip.svelte';
+  import { isJobTool } from '../chatJobs';
   import SidebarIcon from './SidebarIcon.svelte';
   import type { ModelPickerSelection } from '../modelPicker';
   import ModelNoticeLine from './ModelNoticeLine.svelte';
@@ -316,6 +319,8 @@
     railOpen?: boolean;
     /** Open or close the workspace rail. Without it the header has no toggle. */
     onToggleRail?: (() => void) | null;
+    /** Show one of the chat's scheduled jobs in the Crons view. Without it the popover has no link. */
+    onOpenJobInCrons?: ((job: JobRecord) => void) | null;
   }
 
   let {
@@ -387,7 +392,13 @@
     lastUsage = null,
     railOpen = false,
     onToggleRail = null,
+    onOpenJobInCrons = null,
   }: Props = $props();
+
+  /** Finished job tool calls of the live turn: each one may have created or changed a job. */
+  const jobToolsDone = $derived(
+    activeRun?.toolCalls.filter((call) => isJobTool(call.tool) && call.status !== 'running').length ?? 0,
+  );
 
   let messages = $state<PersistedMessage[]>([]);
   let historyError = $state<string | null>(null);
@@ -2568,6 +2579,17 @@
         {/if}
       </div>
     </div>
+
+    {#if !session.localOnly}
+      <ChatJobsChip
+        agentId={session.agentId}
+        hostId={session.hostId}
+        sessionId={session.id}
+        turnActive={isRunning || session.status === 'running' || session.status === 'needs_approval'}
+        {jobToolsDone}
+        onOpenInCrons={onOpenJobInCrons}
+      />
+    {/if}
 
     {#if onToggleRail}
       <RailToggleButton open={railOpen} onToggle={onToggleRail} />

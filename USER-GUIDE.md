@@ -459,12 +459,22 @@ A dash (`—`) means Iris does not have the figure, never that it is zero. The c
 Click **Crons** in the top bar (`Ctrl+2`) to see the scheduled jobs of every connected agent on one screen, **Scheduled Jobs (All Hosts)**. The gateways run the jobs; Iris lists and edits them.
 
 - **Find jobs:** type in **Search jobs…** (matches name, prompt, agent, schedule and id), or narrow by **All hosts**, **All agents** and **All states** (**Active** or **Paused**). Click **↻ Refresh** to read the jobs again; the list does not update by itself.
-- **Each job** shows its state (**Paused**, or the gateway's state), name, agent, host, schedule, the start of its prompt, the pause reason if any, **Next** and **Last** run times, and its model.
+- **Each job** shows its state (**Paused**, **Running** while a run is in progress, or the gateway's state), name, agent, host, schedule, the start of its prompt, the pause reason if any, **Next** and **Last** run times, and its model.
 - **Actions on a job:** **▶ Run Now** runs it once now; **Pause** and **Resume**; **Edit**; **Delete**. Delete asks first, naming the job and its agent; a deleted job cannot be restored.
 - **New job:** click **+ New Job** and fill in **Target Agent**, **Name**, **Schedule (cron or interval)** (for example `0 9 * * 1-5`), **Timezone (optional)** (for example `America/New_York`) and **Prompt**, then **Create Job**. Name, schedule and prompt are required.
 - **Editing:** the agent cannot be changed. The timezone field opens with the job's saved timezone (if any); leave it as is to keep it, type a new IANA timezone to change it, or clear it to fall back to the agent's default timezone. Click **Save Changes**, or **Cancel** (or press `Esc` / click outside the dialog) to leave it.
 - **Models:** a job's model is not chosen in Iris. A job without its own model runs on its agent's default model and fallback models.
 - If some agents cannot be reached, a note names them and the other agents' jobs still show.
+
+#### Jobs a chat created
+
+When an agent in a chat schedules jobs (for example, research batches to run overnight in their own sessions), the chat header shows a small chip at its right end, such as **🕐 2 scheduled · next 1:40 AM**, so you can tell the chat is waiting on a timer and has not stalled.
+
+- **What it counts:** only the jobs this chat created that are still scheduled or running. **running** appears only while the gateway reports a run in progress, never just because a run time has come. **due** instead of **next** means the run time has passed and the gateway has not started it yet. The chip turns red and adds **· 1 failed** when the last run of one of the jobs failed. Once nothing is left scheduled or running, the chip turns quiet for six hours to say what happened, such as **✓ 2 ended · ran 3:10 AM** (red with **✕** if a run failed), and then goes away. Paused jobs alone do not show the chip. On a phone the chip shows only the counts.
+- **Click it** for the list: each job's state (**Running**, **Scheduled**, **Paused**, or **Ended** for a job that finished in the last six hours), name, schedule, **Next** run, **Last** run with its result (**ok**, or **error:** and the gateway's message), and the pause reason. `Esc` or a click elsewhere closes it.
+- **Open in Crons** switches to the Crons view showing only that job, where you can run, pause, edit or delete it. **Show all jobs** returns to the full list.
+- **When it updates:** when you open the chat, when you come back to the Iris window, when a turn ends, right after the agent creates or changes a job, and (for gateways on this computer) when the gateway reports a job change. It also checks once just after the next run time, then about once a minute while a job is running or past due; otherwise it does not poll.
+- Jobs created outside a chat (in Crons, on the command line, from a messaging app) do not appear on any chat. On a gateway reached over the older HTTP API, paused jobs are not listed.
 
 ## Models and accounts
 

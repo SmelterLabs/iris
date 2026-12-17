@@ -631,6 +631,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
 
         // --- Crons / jobs ---
         "list_all_jobs" => map_cmd(super::list_all_jobs(state).await),
+        "list_agent_jobs" => {
+            map_cmd(super::list_agent_jobs(state, req_arg(&args, "agentId")?).await)
+        }
         "create_job" => map_cmd(
             super::create_job(state, req_arg(&args, "agentId")?, req_arg(&args, "body")?).await,
         ),
