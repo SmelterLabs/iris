@@ -1686,9 +1686,52 @@ pub fn run() {
                 .cloned()
             {
                 let download_app = app.handle().clone();
-                tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
-                    .on_download(move |_webview, event| downloads::handle(&download_app, event))
-                    .build()?;
+                #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+                let main_window =
+                    tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
+                        .on_download(move |_webview, event| downloads::handle(&download_app, event))
+                        .build()?;
+                // Voice calls on Linux: WebKitGTK captures no microphone until the setting is
+                // on, and refuses a permission request nobody answers. Both are done for this
+                // webview alone, and the request is granted to the Iris page for audio only.
+                #[cfg(target_os = "linux")]
+                {
+                    let dev_url = app.config().build.dev_url.clone();
+                    main_window.with_webview(move |webview| {
+                        use webkit2gtk::glib::prelude::Cast;
+                        use webkit2gtk::{
+                            PermissionRequestExt, SettingsExt, UserMediaPermissionRequest,
+                            UserMediaPermissionRequestExt, WebViewExt,
+                        };
+                        let webview = webview.inner();
+                        if let Some(settings) = WebViewExt::settings(&webview) {
+                            settings.set_enable_media_stream(true);
+                        }
+                        webview.connect_permission_request(move |webview, request| {
+                            let Some(media) = request.downcast_ref::<UserMediaPermissionRequest>()
+                            else {
+                                return false;
+                            };
+                            let iris_page = webview
+                                .uri()
+                                .and_then(|uri| tauri::Url::parse(&uri).ok())
+                                .is_some_and(|url| {
+                                    (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+                                        || (tauri::is_dev()
+                                            && dev_url
+                                                .as_ref()
+                                                .is_some_and(|dev| dev.origin() == url.origin()))
+                                });
+                            if iris_page && media.is_for_audio_device() && !media.is_for_video_device()
+                            {
+                                request.allow();
+                            } else {
+                                request.deny();
+                            }
+                            true
+                        });
+                    })?;
+                }
             }
             browser_extensions::init(app.handle());
             tauri::async_runtime::spawn(async move {

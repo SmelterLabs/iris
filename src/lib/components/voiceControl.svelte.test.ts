@@ -5,7 +5,7 @@
  * a call.
  */
 import { flushSync, mount, unmount } from 'svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeContextMenu } from '../contextMenu.svelte';
 import { VoiceCall, type VoiceCallHost } from '../voice/call.svelte';
 import { engineChoices, type CallEngine } from '../voice/engines';
@@ -61,7 +61,11 @@ function show(props: {
   flushSync();
 }
 
+// The test page has no WebRTC of its own; these tests stand for a webview that has it.
+beforeEach(() => vi.stubGlobal('RTCPeerConnection', class {}));
+
 afterEach(() => {
+  vi.unstubAllGlobals();
   closeContextMenu();
   if (mounted) unmount(mounted);
   mounted = null;
@@ -127,6 +131,28 @@ describe('VoiceControl', () => {
     startButton()?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     flushSync();
     expect(menuRows().map((row) => row.getAttribute('aria-disabled'))).toEqual(['true', 'true']);
+  });
+
+  it('says what the webview lacks when it has no WebRTC, and still calls on Grok Voice', () => {
+    vi.stubGlobal('RTCPeerConnection', undefined);
+    const reason = "GPT-Live needs WebRTC, which this system's webview does not have";
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': GPT }) });
+    expect(startButton()?.disabled).toBe(true);
+    expect(startButton()?.title).toBe(`${reason}.`);
+    if (mounted) unmount(mounted);
+
+    const onStart = vi.fn();
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': GPT, 'grok-live': GROK }), onStart });
+    startButton()?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSync();
+    const [gpt, grok] = menuRows();
+    expect(gpt.getAttribute('aria-disabled')).toBe('true');
+    expect(gpt.textContent).toContain('GPT-Live · needs WebRTC');
+    expect(gpt.title).toBe(reason);
+    expect(grok.getAttribute('aria-disabled')).toBeNull();
+    closeContextMenu();
+    press(startButton() ?? undefined);
+    expect(onStart).toHaveBeenCalledExactlyOnceWith('grok-live');
   });
 
   it('names an engine that is ready without a named credential by its name alone', () => {

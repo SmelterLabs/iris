@@ -29,8 +29,10 @@ export interface EngineChoice {
   available: boolean
   /** The credential a call would run on, in the gateway's words; null without one. */
   source: null | string
-  /** Why a call cannot run on it, in the gateway's words. */
+  /** Why a call cannot run on it: in the gateway's words, or what the webview lacks. */
   reason: null | string
+  /** This webview cannot run it, whatever the host has set up. */
+  webviewLimit: boolean
   /** A call starts on the subscription sign-in, so it draws on the plan's allowance. */
   onPlan: boolean
 }
@@ -46,17 +48,20 @@ export function engineChoices(
 ): { choices: EngineChoice[]; chosen: EngineChoice | null } {
   const choices = (Object.keys(CALL_ENGINES) as CallEngine[]).flatMap((engine): EngineChoice[] => {
     const row = status.engines[engine]
+    // What the page can do, never which system it runs on: a webview that gains WebRTC gets GPT-Live.
+    const webviewLimit = engine === 'gpt-live' && typeof RTCPeerConnection === 'undefined'
 
     return row
       ? [
           {
-            available: row.available,
+            available: row.available && !webviewLimit,
             engine,
             name: CALL_ENGINES[engine].name,
             // Auto tries the subscription first (`speech/voice/live_auth.py`).
             onPlan: row.credentials?.subscription === true && (row.auth === 'auto' || row.auth === 'subscription'),
-            reason: row.reason,
-            source: row.source
+            reason: webviewLimit ? "GPT-Live needs WebRTC, which this system's webview does not have" : row.reason,
+            source: row.source,
+            webviewLimit
           }
         ]
       : []

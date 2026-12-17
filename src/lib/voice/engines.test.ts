@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { CALL_ENGINES, type CallEngine, engineChoices } from './engines'
 import { parseVoiceLiveStatus } from './types'
@@ -16,6 +16,10 @@ const MISSING = {
 function choose(mode: string, engines: Record<string, unknown>, pick: CallEngine | null = null) {
   return engineChoices(parseVoiceLiveStatus({ engines, mode, ok: true }), pick)
 }
+
+// The test page has no WebRTC of its own; these tests stand for a webview that has it.
+beforeEach(() => vi.stubGlobal('RTCPeerConnection', class {}))
+afterEach(() => vi.unstubAllGlobals())
 
 describe('engineChoices', () => {
   it('offers GPT-Live and Grok Voice only, whatever else the gateway reports', () => {
@@ -71,5 +75,17 @@ describe('engineChoices', () => {
 
     expect(choices.map(choice => choice.onPlan)).toEqual([false, true])
     expect(choose('grok-live', { 'grok-live': KEY_ONLY }).choices[0].onPlan).toBe(false)
+  })
+
+  it('offers GPT-Live as unavailable in a webview without WebRTC, and calls on Grok Voice instead', () => {
+    vi.stubGlobal('RTCPeerConnection', undefined)
+
+    const { choices, chosen } = choose('gpt-live', { 'gpt-live': READY, 'grok-live': READY }, 'gpt-live')
+
+    expect(choices.map(choice => [choice.engine, choice.available, choice.webviewLimit, choice.reason])).toEqual([
+      ['gpt-live', false, true, "GPT-Live needs WebRTC, which this system's webview does not have"],
+      ['grok-live', true, false, null]
+    ])
+    expect(chosen?.engine).toBe('grok-live')
   })
 })

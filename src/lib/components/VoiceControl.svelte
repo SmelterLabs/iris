@@ -33,7 +33,11 @@
       ? null
       : engines.choices.length > 0
         ? engines.choices
-            .map((choice) => `${choice.name} is not set up on this host: ${choice.reason ?? 'update Hermes to use it'}.`)
+            .map((choice) =>
+              choice.webviewLimit
+                ? `${choice.reason}.`
+                : `${choice.name} is not set up on this host: ${choice.reason ?? 'update Hermes to use it'}.`,
+            )
             .join(' ')
         : 'No voice engine that Iris can use is set up on this host: update Hermes to use one.',
   );
@@ -50,9 +54,12 @@
   function engineMenu(): MenuItem[] {
     return engines.choices.map((choice) => ({
       id: choice.engine,
-      label: [choice.name, choice.available ? choice.source : (choice.reason ?? 'not set up on this host')]
-        .filter(Boolean)
-        .join(' · '),
+      // Short enough to be read whole in the menu; the row's title gives the full reason.
+      label: choice.webviewLimit
+        ? `${choice.name} · needs WebRTC`
+        : [choice.name, choice.available ? choice.source : (choice.reason ?? 'not set up on this host')]
+            .filter(Boolean)
+            .join(' · '),
       icon: choice === engines.chosen ? 'check' : undefined,
       disabled: !choice.available,
       title: choice.reason ?? undefined,
