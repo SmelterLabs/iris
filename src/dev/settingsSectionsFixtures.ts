@@ -182,6 +182,28 @@ export const CHECK_MODEL_NOTICES: ModelNotice[] = [
     ],
     reason: 'rate limited',
   },
+  {
+    // The whole Hermes sentence was recorded as the reason: the line shows only the bracketed part.
+    runId: 'check-switched-local',
+    turnId: 'turn-3',
+    kind: 'switched',
+    tried: [
+      { provider: 'custom', model: 'local-27b' },
+      { provider: 'anthropic', model: 'claude-opus-5-5' },
+    ],
+    reason:
+      '⚠️ Model fallback: local-27b via custom could not respond (request timeout: Connection error.); using claude-opus-5-5 via anthropic.',
+  },
+  {
+    runId: 'check-exhausted',
+    turnId: 'turn-4',
+    kind: 'exhausted',
+    tried: [
+      { provider: 'custom', model: 'local-27b' },
+      { provider: 'anthropic', model: 'claude-opus-5-5' },
+    ],
+    reason: 'provider overloaded',
+  },
 ];
 
 /** What each agent's gateway offers; `agent-gamma` is offline and has no entry. */

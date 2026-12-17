@@ -386,8 +386,9 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/models.md#model-notices-in-the-chat)
 
-- **Fallback notice** — Show a line under a turn naming the models that failed and the one that answered.
-- **No-model-answered notice** — List every model tried when no model could answer a turn.
+- **Fallback notice** — Show an amber warning line under a turn, as soon as the backup answers, naming the model that answered, the models that failed and a short reason (the full reason on hover).
+- **No-model-answered notice** — List every model tried, in the same warning style, when no model could answer a turn.
+- **Fallback marker on the model button** — While a chat's latest turn is answered by a fallback, the composer's model button shows that model with `⚠ · fallback`, without changing the chosen model; cleared by the next turn or by picking a model.
 - **Computer-use routed notice** — Show a quiet `↪ Used <Model> (<Effort>) for computer use` line outside collapsible activity when a turn uses a temporary tool route, never triggering fallback failure wording.
 
 ## Sign in to providers

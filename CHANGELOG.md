@@ -11,6 +11,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Local & custom endpoints:** Create, edit and delete named OpenAI-compatible endpoints for a Hermes profile under Settings → Models & providers, discover model IDs or enter one while the server is offline, and see each custom model's availability when opening the model picker.
 - **Desktop local model lifecycle:** Configure local start and stop executables, group mutually exclusive GPU models and optionally check another application's TCP port. Confirm load, swap and unload in chat, see inline progress, and switch models after verified readiness.
 - **GPU status:** See NVIDIA utilization and video memory for the current chat host in the status bar. Open its upward panel for device readings across connected hosts, with memory pressure highlighting and temperatures where available.
+- **Fallback marker on the model button:** While a chat's latest turn is answered by a fallback model, the model button beside the message box shows that model with an amber `⚠ · fallback` marker. Your chosen model is unchanged; the marker clears on the next turn or when you pick a model.
+
+### Changed
+
+- **Louder fallback notice:** A turn that fell back to another model now gets an amber warning line ("Fell back to … — … couldn't respond (reason)") as soon as the backup answers, with the full reason on hover. The computer-use route line stays quiet.
+
+### Fixed
+
+- **Fallback notice named the wrong model:** On gateways using the session connection, a fallback was recorded with the failed model as its target, so the notice named the failed model as the one used and repeated Hermes's whole notice sentence as the reason. The notice now names the model that answered and shows only the reason.
 
 ## [0.3.3] - 2026-12-16
 

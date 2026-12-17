@@ -75,6 +75,12 @@
     triggerAriaLabel?: string | null;
     triggerTitle?: string | null;
     disabled?: boolean;
+    /**
+     * The model actually answering when it is not the chosen one (a fallback). The trigger
+     * shows it with a warning-tinted `fallback` marker; the popover still marks the chosen
+     * model, and the choice itself is not changed.
+     */
+    serving?: { model: string; provider: string | null } | null;
     /** Element that takes focus when the picker closes; the trigger when not given. */
     focusOnClose?: (() => HTMLElement | null) | null;
     onClose?: (() => void) | null;
@@ -115,6 +121,7 @@
     triggerAriaLabel = null,
     triggerTitle = null,
     disabled = false,
+    serving = null,
     focusOnClose = null,
     onClose = null,
     onRefresh = null,
@@ -180,9 +187,20 @@
     : ''}"
   title={triggerTitle ?? undefined}
   data-model-picker-trigger
+  data-model-picker-fallback={serving ? '' : undefined}
   onclick={() => (open ? close(false) : (open = true))}
 >
-  {#if currentModel}
+  {#if serving}
+    <span class="picker-fallback-icon shrink-0" aria-hidden="true">⚠</span>
+    <!-- Hovers pass through to the button, so its tooltip (why a fallback is answering) shows
+         instead of the label's raw model id. -->
+    <span class="picker-fallback-model inline-flex min-w-0">
+      <ModelLabel model={serving.model} provider={serving.provider} size={triggerSize} />
+    </span>
+    <span class="picker-fallback-tag shrink-0" data-model-picker-fallback-tag>
+      <span aria-hidden="true">·</span> fallback
+    </span>
+  {:else if currentModel}
     <ModelLabel
       model={currentModel}
       provider={currentProvider}
@@ -217,7 +235,7 @@
       </span>
     {/if}
   {/if}
-  {#if effortLabel}
+  {#if effortLabel && !serving}
     <span class="shrink-0 iris-dim" data-picker-trigger-effort title="Reasoning effort: {effortLabel.name}">
       <span aria-hidden="true">·</span>
       {effortLabel.label}
@@ -254,3 +272,19 @@
   {onToggleFavorite}
   {onSelect}
 />
+
+<style>
+  [data-model-picker-fallback] {
+    box-shadow: inset 0 0 0 1px var(--warn-edge);
+    background: var(--warn-soft);
+  }
+  .picker-fallback-model {
+    pointer-events: none;
+  }
+  .picker-fallback-icon {
+    color: var(--warn);
+  }
+  .picker-fallback-tag {
+    color: var(--warn-ink);
+  }
+</style>

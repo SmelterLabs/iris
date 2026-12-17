@@ -130,6 +130,11 @@ def test_fallback_reason_reads_the_bracketed_part_of_the_notice():
     notice = ("Model fallback: alpha-large via provider-alpha could not respond "
               "(rate limited); using beta-one via provider-beta.")
     assert mc.fallback_reason(notice) == "rate limited"
+    nested = ("⚠️ Model fallback: local-27b via custom could not respond "
+              "(provider server error: upstream (502) failed); using omega-large-5.5 via provider-omega."
+              " Primary retry eligible in ~30 s; recovery is not guaranteed.")
+    assert mc.fallback_reason(nested) == "provider server error: upstream (502) failed"
+    assert mc.fallback_reason("x could not respond (timeout) and stopped") == "timeout"
     assert mc.fallback_reason("Something else happened.") is None
     assert mc.fallback_reason(None) is None
 
