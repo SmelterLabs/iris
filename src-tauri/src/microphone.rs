@@ -49,9 +49,11 @@ pub async fn reset_microphone_permission(webview: tauri::Webview) -> Result<(), 
                             })),
                         )
                     });
-                let unanswered = reply.borrow_mut().take();
-                if let (Err(err), Some(tx)) = (started, unanswered) {
-                    let _ = tx.send(Err(err.to_string()));
+                // Taken only when the call failed: on success the handler above answers later.
+                if let Err(err) = started {
+                    if let Some(tx) = reply.borrow_mut().take() {
+                        let _ = tx.send(Err(err.to_string()));
+                    }
                 }
             })
             .map_err(|err| err.to_string())?;
