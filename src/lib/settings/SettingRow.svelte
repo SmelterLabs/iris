@@ -24,7 +24,7 @@
       <p class="mt-0.5 text-xs leading-relaxed iris-muted">{description}</p>
     {/if}
   </div>
-  <div class="flex min-w-0 shrink-0 flex-wrap items-center gap-1.5">
+  <div class="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5">
     {@render children()}
   </div>
 </div>

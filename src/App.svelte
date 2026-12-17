@@ -844,6 +844,16 @@
   });
   /** The engine the user last started a call on; it is offered first until the app closes. */
   let voiceEnginePick = $state<CallEngine | null>(null);
+  /** Settings → Voice stored a choice: the button shows the new status. An earlier pick gives
+   *  way when the engine was chosen there, or when the choice moved the engine Hermes resolves
+   *  (a credential preference under Automatic). */
+  function applyVoiceSettings(event: Event) {
+    const { agentId, key, status } = (
+      event as CustomEvent<{ agentId: string; key: string; status: VoiceLiveStatus | null }>
+    ).detail;
+    if (key === 'voice.voice_chat_mode' || voiceStatusByAgent[agentId]?.mode !== status?.mode) voiceEnginePick = null;
+    voiceStatusByAgent = { ...voiceStatusByAgent, [agentId]: status };
+  }
   function startVoiceCall(s: SessionSummary, engine: CallEngine) {
     voiceSessionKey = sessionKey(s);
     voiceEnginePick = engine;
@@ -2780,6 +2790,7 @@
 
   onMount(async () => {
     window.addEventListener('iris-endpoints-changed', refreshEndpointModels);
+    window.addEventListener('iris-voice-settings-changed', applyVoiceSettings);
     textZoomInput = installTextZoomInput(window, {
       onStep: (region, direction) => nudgeTextZoom(region, { kind: 'step', steps: direction }),
     });
@@ -2855,6 +2866,7 @@
 
   onDestroy(() => {
     window.removeEventListener('iris-endpoints-changed', refreshEndpointModels);
+    window.removeEventListener('iris-voice-settings-changed', applyVoiceSettings);
     window.removeEventListener('beforeunload', flushLocalSessionState);
     flushLocalSessionState();
     unlistenRunEvents?.();

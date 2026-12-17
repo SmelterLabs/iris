@@ -127,6 +127,8 @@ interface PreviewState {
   notes: Map<string, string>;
   fallbackChains: Map<string, FavoriteModel[]>;
   delegationDefaults: Map<string, SubagentModelConfig>;
+  /** The `voice` keys Settings → Voice stored, per agent. */
+  voiceSettings: Map<string, Record<string, string>>;
   toolRoutes: Map<string, GatewayToolRoutes>;
   customEndpoints: Map<string, CustomEndpoint[]>;
   localModels: LocalModelEntry[];
@@ -289,6 +291,7 @@ function freshState(): PreviewState {
     notes: new Map([['demo-app', 'Ship dark mode behind the settings toggle first.\n- [x] theme storage\n- [ ] first paint']]),
     fallbackChains: new Map(),
     delegationDefaults: new Map(),
+    voiceSettings: new Map(),
     toolRoutes,
     customEndpoints: new Map(config.agents.map((agent) => [agent.id, [
       { id: 'custom:local-demo', name: 'Local demo', apiUrl: 'http://127.0.0.1:8080/v1', model: 'demo/loaded' },
@@ -1671,6 +1674,50 @@ const handlers: Record<string, Handler> = {
     } finally { state.localModelBusy = false; }
   },
   get_provider_auth: () => previewProviderAuth(),
+  // Live voice as Settings → Voice and the microphone button read it: a profile with a ChatGPT
+  // sign-in and no API key. The stored choices are kept; a call cannot be placed.
+  voice_live: ({ agentId, action, body }) => {
+    const stored = state.voiceSettings.get(String(agentId)) ?? {};
+    if (action === 'configure') {
+      const { key, value } = body as { key: string; value: string };
+      state.voiceSettings.set(String(agentId), { ...stored, [key]: value });
+      return { ok: true };
+    }
+    if (action !== 'status') unavailable('voice_live');
+    const selected = stored['voice.voice_chat_mode'] ?? 'auto';
+    const gptAuth = stored['voice.gpt_live.auth'] ?? 'auto';
+    const engines = {
+      'gpt-live': {
+        available: gptAuth !== 'api_key',
+        reason: gptAuth === 'api_key' ? 'no OpenAI API key' : null,
+        source: gptAuth === 'api_key' ? null : 'ChatGPT subscription',
+        model: 'gpt-live-1.1',
+        voice: stored['voice.gpt_live.voice'] ?? 'cedar',
+        auth: gptAuth,
+        credentials: { subscription: true, api_key: false },
+      },
+      'grok-live': {
+        available: false,
+        reason: 'no xAI sign-in or API key',
+        source: null,
+        model: 'grok-voice-latest',
+        voice: stored['voice.grok_live.voice'] ?? 'ara',
+        auth: stored['voice.grok_live.auth'] ?? 'auto',
+        credentials: { subscription: false, api_key: false },
+      },
+      'gemini-live': {
+        available: false,
+        reason: 'no Gemini API key',
+        source: null,
+        model: 'gemini-3.8-live',
+        voice: stored['voice.gemini_live.voice'] ?? 'Kore',
+        auth: 'api_key',
+        credentials: { subscription: false, api_key: false },
+      },
+    };
+    const mode = selected === 'auto' ? (engines['gpt-live'].available ? 'gpt-live' : 'chained') : selected;
+    return { ok: true, selected, mode, greeting: true, ...engines[mode as keyof typeof engines], engines };
+  },
   get_agent_fallback_chain: ({ agentId }) => ({
     bridgeAvailable: true,
     writable: true,
