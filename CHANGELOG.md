@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Voice calls:** Talk to a chat on a gateway that runs on this computer. The microphone button beside **Send** starts a call on Hermes' GPT-Live engine, using the host's ChatGPT sign-in or OpenAI API key. Requests you speak are sent into the chat as your own message and the reply is read back; you can mute, correct a running turn by voice, and hang up without stopping it. Approvals and questions are announced and still answered in the chat.
 - **Grok Voice for voice calls:** A voice call can now run on Hermes' Grok Voice engine as well as GPT-Live, on the host's SuperGrok / X Premium+ sign-in or xAI API key. When both engines are set up, the microphone button lists them with the credential each would run on and starts the call on the one you choose; right-click the button to see the list at any time, including why an engine is not set up. A call on a sign-in draws on that plan's allowance.
+- **Gemini Live for voice calls:** A voice call can now run on Hermes' Gemini Live engine. It needs a Gemini API key in Hermes on the host (no Google plan covers it; the key has a free tier), and is listed greyed out with the reason when the host has none. When Google ends a connection at its time limit, the call carries on over a new one; a call that cannot be carried over says it reached the time limit.
 
 ## [0.3.5] - 2026-12-17
 

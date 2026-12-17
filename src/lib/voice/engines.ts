@@ -1,4 +1,5 @@
 // Adapted from the Hermes Agent desktop client (MIT, see NOTICE.md in this folder).
+import { GeminiLiveSession } from './geminiLive'
 import { VoiceLiveSession } from './gptLive'
 import { RealtimeSocketLiveSession } from './realtimeSocket'
 import type { VoiceLiveHandlers, VoiceLiveStatus, VoiceLiveTransport } from './types'
@@ -17,6 +18,10 @@ export const CALL_ENGINES = {
     create: (handlers: VoiceLiveHandlers, agentId: string): VoiceLiveTransport =>
       new RealtimeSocketLiveSession('grok-live', handlers, agentId),
     name: 'Grok Voice'
+  },
+  'gemini-live': {
+    create: (handlers: VoiceLiveHandlers, agentId: string): VoiceLiveTransport => new GeminiLiveSession(handlers, agentId),
+    name: 'Gemini Live'
   }
 }
 

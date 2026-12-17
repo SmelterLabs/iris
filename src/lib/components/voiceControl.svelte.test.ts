@@ -42,6 +42,21 @@ const NO_GROK = {
   credentials: { subscription: false, api_key: false },
 };
 
+const GEMINI = {
+  available: true,
+  reason: null,
+  source: 'Gemini API key',
+  auth: 'api_key',
+  credentials: { subscription: false, api_key: true },
+};
+const NO_GEMINI = {
+  available: false,
+  reason: 'no Gemini API key (set GEMINI_API_KEY, GOOGLE_API_KEY, or voice.gemini_live.api_key)',
+  source: null,
+  auth: 'api_key',
+  credentials: { subscription: false, api_key: false },
+};
+
 /** What the button is given for a gateway reporting `engines`, after the user picked `pick`. */
 function engines(reported: Record<string, unknown>, pick: CallEngine | null = null, mode = 'gpt-live') {
   return engineChoices(parseVoiceLiveStatus({ ok: true, mode, engines: reported }), pick);
@@ -119,6 +134,40 @@ describe('VoiceControl', () => {
     expect(grok.textContent).toContain('Grok Voice · Sign in with your xAI account or add an xAI API key');
     press(grok);
     expect(onStart).not.toHaveBeenCalled();
+  });
+
+  it('shows Gemini Live without a key greyed out with the reason, and starts the ready engine at once', () => {
+    const onStart = vi.fn();
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': GPT, 'gemini-live': NO_GEMINI }), onStart });
+    startButton()?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSync();
+    const [gpt, gemini] = menuRows();
+    expect(gpt.getAttribute('aria-disabled')).toBeNull();
+    expect(gemini.getAttribute('aria-disabled')).toBe('true');
+    expect(gemini.textContent).toContain(`Gemini Live · ${NO_GEMINI.reason}`);
+    press(gemini);
+    expect(onStart).not.toHaveBeenCalled();
+    closeContextMenu();
+    flushSync();
+    press(startButton() ?? undefined);
+    expect(onStart).toHaveBeenCalledExactlyOnceWith('gpt-live');
+  });
+
+  it('offers Gemini Live on its API key beside the other engines', () => {
+    const onStart = vi.fn();
+    show({
+      call: new VoiceCall(host),
+      engines: engines({ 'gpt-live': GPT, 'grok-live': GROK, 'gemini-live': GEMINI }),
+      onStart,
+    });
+    press(startButton() ?? undefined);
+    expect(menuRows().map((row) => row.textContent?.trim())).toEqual([
+      'GPT-Live · ChatGPT subscription',
+      'Grok Voice · SuperGrok sign-in',
+      'Gemini Live · Gemini API key',
+    ]);
+    press(menuRows()[2]);
+    expect(onStart).toHaveBeenCalledExactlyOnceWith('gemini-live');
   });
 
   it('lists the engines with their reasons on a right-click when none is set up', () => {
