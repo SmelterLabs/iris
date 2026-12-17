@@ -594,6 +594,7 @@ impl DeployManager {
         let flags = evaluate_staleness(
             &stamps,
             &repo_shas,
+            commits_behind,
             binary_newer_on_disk,
             plugin_install,
             local_probe,
@@ -1076,13 +1077,19 @@ fn format_duration(d: Duration) -> String {
 pub fn evaluate_staleness(
     stamps: &BuildStamps,
     repo: &RepoShas,
+    commits_behind: Option<u32>,
     binary_newer_on_disk: bool,
     plugin_install: PluginInstall,
     local_probe: Option<GatewayProbe>,
     iris_restart_in_flight: bool,
 ) -> StalenessFlags {
-    let ui_stale = is_sha_newer(&stamps.ui_source_sha, repo.ui_source_sha.as_deref());
-    let rust_stale = is_sha_newer(&stamps.rust_source_sha, repo.rust_source_sha.as_deref());
+    // When git confirms HEAD has 0 commits absent from the running build (same commit or an
+    // older checkout), differing source SHAs come from the build being newer, not the checkout.
+    let checkout_has_newer_commits = commits_behind != Some(0);
+    let ui_stale =
+        checkout_has_newer_commits && is_sha_newer(&stamps.ui_source_sha, repo.ui_source_sha.as_deref());
+    let rust_stale = checkout_has_newer_commits
+        && is_sha_newer(&stamps.rust_source_sha, repo.rust_source_sha.as_deref());
     let app_stale = ui_stale || rust_stale || binary_newer_on_disk;
     let ui_only_stale = ui_stale && !rust_stale && !binary_newer_on_disk;
 
@@ -1091,6 +1098,7 @@ pub fn evaluate_staleness(
         PluginInstall::Differs => true,
         PluginInstall::Absent { installable } => {
             installable
+                && checkout_has_newer_commits
                 && is_sha_newer(&stamps.plugin_source_sha, repo.plugin_source_sha.as_deref())
         }
     };
@@ -2428,12 +2436,49 @@ mod tests {
             rust_source_sha: Some("222222222222".to_string()),
             plugin_source_sha: Some("333333333333".to_string()),
         };
-        let flags = evaluate_staleness(&stamps, &repo, false, MATCHES, HEALTHY, false);
+        let flags = evaluate_staleness(&stamps, &repo, Some(0), false, MATCHES, HEALTHY, false);
         assert!(!flags.app_stale);
         assert!(!flags.ui_only_stale);
         assert!(!flags.rust_stale);
         assert!(!flags.plugin_stale);
         assert!(!flags.gateway_needs_restart);
+    }
+
+    #[test]
+    fn older_checkout_at_zero_commits_behind_is_not_app_stale() {
+        let stamps = sample_stamps();
+        // Checkout sits on an older commit whose UI, Rust, and plugin SHAs differ from the
+        // running build, while `git rev-list --count build..HEAD` reports 0.
+        let repo = RepoShas {
+            head_sha: Some("0000aaaa1111".to_string()),
+            ui_source_sha: Some("000011111111".to_string()),
+            rust_source_sha: Some("000022222222".to_string()),
+            plugin_source_sha: Some("000033333333".to_string()),
+        };
+        let flags = evaluate_staleness(&stamps, &repo, Some(0), false, MATCHES, HEALTHY, false);
+        assert!(!flags.app_stale);
+        assert!(!flags.ui_only_stale);
+        assert!(!flags.rust_stale);
+        assert!(!flags.plugin_stale);
+
+        // An absent installable plugin is not treated as newer either when HEAD is older.
+        let installable = PluginInstall::Absent { installable: true };
+        let flags = evaluate_staleness(&stamps, &repo, Some(0), false, installable, HEALTHY, false);
+        assert!(!flags.plugin_stale);
+
+        // A newer binary on disk or differing installed plugin bytes still surface.
+        let flags = evaluate_staleness(
+            &stamps,
+            &repo,
+            Some(0),
+            true,
+            PluginInstall::Differs,
+            HEALTHY,
+            false,
+        );
+        assert!(flags.app_stale);
+        assert!(!flags.ui_only_stale);
+        assert!(flags.plugin_stale);
     }
 
     #[test]
@@ -2445,7 +2490,7 @@ mod tests {
             rust_source_sha: Some("222222222222".to_string()),
             plugin_source_sha: Some("333333333333".to_string()),
         };
-        let flags = evaluate_staleness(&stamps, &repo, false, MATCHES, HEALTHY, false);
+        let flags = evaluate_staleness(&stamps, &repo, Some(1), false, MATCHES, HEALTHY, false);
         assert!(flags.app_stale);
         assert!(flags.ui_only_stale);
         assert!(!flags.rust_stale);
@@ -2462,7 +2507,7 @@ mod tests {
             rust_source_sha: Some("dddd4444eeee".to_string()),
             plugin_source_sha: Some("333333333333".to_string()),
         };
-        let flags = evaluate_staleness(&stamps, &repo, false, MATCHES, HEALTHY, false);
+        let flags = evaluate_staleness(&stamps, &repo, Some(2), false, MATCHES, HEALTHY, false);
         assert!(flags.app_stale);
         assert!(!flags.ui_only_stale);
         assert!(flags.rust_stale);
@@ -2477,7 +2522,7 @@ mod tests {
             rust_source_sha: Some("222222222222".to_string()),
             plugin_source_sha: Some("333333333333".to_string()),
         };
-        let flags = evaluate_staleness(&stamps, &repo, true, MATCHES, HEALTHY, false);
+        let flags = evaluate_staleness(&stamps, &repo, Some(0), true, MATCHES, HEALTHY, false);
         assert!(flags.app_stale);
         assert!(!flags.ui_only_stale);
     }
@@ -2499,7 +2544,7 @@ mod tests {
 
         // Installed copy is byte-identical: the stamp/commit mismatch alone must not ask for
         // a restart, because no restart could ever clear it.
-        let matching = evaluate_staleness(&stamps, &repo, false, MATCHES, HEALTHY, false);
+        let matching = evaluate_staleness(&stamps, &repo, Some(1), false, MATCHES, HEALTHY, false);
         assert!(!matching.plugin_stale);
         assert!(!matching.gateway_needs_restart);
 
@@ -2511,6 +2556,7 @@ mod tests {
         let differing = evaluate_staleness(
             &stamps,
             &same_commit,
+            Some(0),
             false,
             PluginInstall::Differs,
             HEALTHY,
@@ -2526,12 +2572,12 @@ mod tests {
         let repo = repo_with_newer_plugin_commit();
 
         let installable = PluginInstall::Absent { installable: true };
-        let flags = evaluate_staleness(&stamps, &repo, false, installable, HEALTHY, false);
+        let flags = evaluate_staleness(&stamps, &repo, Some(1), false, installable, HEALTHY, false);
         assert!(flags.plugin_stale);
         assert!(flags.gateway_needs_restart);
 
         let not_installable = PluginInstall::Absent { installable: false };
-        let flags = evaluate_staleness(&stamps, &repo, false, not_installable, HEALTHY, false);
+        let flags = evaluate_staleness(&stamps, &repo, Some(1), false, not_installable, HEALTHY, false);
         assert!(!flags.plugin_stale);
         assert!(!flags.gateway_needs_restart);
     }
@@ -2541,7 +2587,7 @@ mod tests {
         let stamps = sample_stamps();
         let repo = RepoShas::default();
         let needs = |probe: Option<GatewayProbe>, in_flight: bool| {
-            evaluate_staleness(&stamps, &repo, false, MATCHES, probe, in_flight)
+            evaluate_staleness(&stamps, &repo, None, false, MATCHES, probe, in_flight)
                 .gateway_needs_restart
         };
 
@@ -2557,6 +2603,7 @@ mod tests {
         let stale_plugin_in_flight = evaluate_staleness(
             &stamps,
             &repo,
+            None,
             false,
             PluginInstall::Differs,
             Some(GatewayProbe::Offline),
@@ -2625,6 +2672,7 @@ mod tests {
         let flags = evaluate_staleness(
             &sample_stamps(),
             &RepoShas::default(),
+            None,
             false,
             MATCHES,
             Some(probe),
@@ -2994,7 +3042,7 @@ mod tests {
             repo_dir: None,
         };
         let repo = RepoShas::default();
-        let flags = evaluate_staleness(&stamps, &repo, false, MATCHES, HEALTHY, false);
+        let flags = evaluate_staleness(&stamps, &repo, None, false, MATCHES, HEALTHY, false);
         assert!(!flags.app_stale);
         assert!(!flags.ui_only_stale);
         assert!(!flags.plugin_stale);

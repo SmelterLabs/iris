@@ -425,7 +425,11 @@ async fn check_main(
             } else {
                 None
             };
-            let plugin_changed = git_plugin_changed_between(&dir_owned, &current_sha_owned, target_ref);
+            let plugin_changed = if commits_behind == Some(0) {
+                false
+            } else {
+                git_plugin_changed_between(&dir_owned, &current_sha_owned, target_ref)
+            };
             (target_sha, target_date, commits_behind, plugin_changed)
         })
         .await
@@ -436,10 +440,15 @@ async fn check_main(
             (Some(t), cur) if !cur.is_empty() => !t.starts_with(cur) && !current_sha.starts_with(t),
             _ => false,
         };
-        let update_available = local_app_stale
-            || commits_behind.map(|c| c > 0).unwrap_or(false)
-            || sha_differs
-            || local_plugin_stale;
+        // Only fall back to raw SHA mismatch when git could not count commits (e.g. shallow clone
+        // or an unstamped build). When `commits_behind == Some(0)`, the running build already
+        // contains `target_ref`, so a different SHA means the build is ahead of main.
+        let target_has_newer_commits = match commits_behind {
+            Some(c) => c > 0,
+            None => sha_differs,
+        };
+        let update_available =
+            local_app_stale || target_has_newer_commits || local_plugin_stale;
         let plugin_changed = local_plugin_stale || git_plugin_changed;
         let gateway_restart_needed = plugin_changed || base_gateway_needed;
         let target_short = target_sha.as_deref().map(short_sha).filter(|s| !s.is_empty());
@@ -461,7 +470,7 @@ async fn check_main(
                     .map(|s| format!(" ({s})"))
                     .unwrap_or_default()
             )
-        } else if local_plugin_stale && !local_app_stale && !sha_differs {
+        } else if local_plugin_stale && !local_app_stale && !target_has_newer_commits {
             "Gateway plugin (iris-gateway-bridge) has updates ready to sync.".to_string()
         } else {
             format!(
@@ -1028,6 +1037,39 @@ mod tests {
         assert_eq!(UpdateChannel::parse(Some("unknown")), UpdateChannel::Stable);
         assert_eq!(UpdateChannel::parse(Some("main")), UpdateChannel::Main);
         assert_eq!(UpdateChannel::parse(Some("MAIN")), UpdateChannel::Main);
+    }
+
+    #[tokio::test]
+    async fn main_check_reports_up_to_date_when_build_is_ahead_of_origin_main() {
+        let origin = test_repo();
+        let checkout = tempfile::tempdir().unwrap();
+        let copy = checkout.path();
+        run_git(copy, &["clone", origin.path().to_str().unwrap(), "."]).unwrap();
+
+        // Add a local commit ahead of origin/main that also touches the gateway plugin.
+        let plugin_dir = copy.join("plugins").join("iris-gateway-bridge");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("__init__.py"), "VERSION = 99\n").unwrap();
+        run_git(copy, &["add", "plugins/iris-gateway-bridge/__init__.py"]).unwrap();
+        run_git(copy, &["commit", "-m", "Ahead of origin/main"]).unwrap();
+        let ahead_sha = run_git(copy, &["rev-parse", "--short=12", "HEAD"]).unwrap();
+
+        let result = check_main(
+            "0.3.5",
+            &ahead_sha,
+            Some(copy),
+            false,
+            false,
+            false,
+            1,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.commits_behind, Some(0));
+        assert!(!result.update_available);
+        assert!(!result.plugin_changed);
+        assert_eq!(result.mode, "up_to_date");
     }
 
     #[test]
