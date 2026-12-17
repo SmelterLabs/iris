@@ -376,10 +376,30 @@ mod desktop {
         })
         .map_err(|e| e.message)?;
         // A new port means a new listener.
+        let access = app.state::<WebAccess>();
+        let before = access.status();
         if moved {
-            app.state::<WebAccess>().stop().await;
+            access.stop().await;
         }
-        apply_saved(app).await
+        apply_saved(app).await?;
+        // A private address goes where the server went, instead of being left pointing at a
+        // port nothing answers on. Only when one was seen: otherwise there is nothing to ask
+        // the provider. If the provider refuses, the next look shows what is really there.
+        let had_private = matches!(
+            *app.state::<PrivateAddressSeen>().0.lock().unwrap_or_else(|e| e.into_inner()),
+            Some(PrivateAddress::Ready { .. })
+        );
+        if let (true, WebAccessStatus::On { port: from }, WebAccessStatus::On { port: to }) =
+            (had_private, before, access.status())
+        {
+            if from != to {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    private_address::move_port(&private_address::run_tool, from, to)
+                })
+                .await;
+            }
+        }
+        Ok(())
     }
 
     #[tauri::command]

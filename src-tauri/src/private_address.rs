@@ -4,7 +4,7 @@
 //! This module asks a private-network tool already on the computer to give the embedded
 //! server one that only the person's own devices can open. It never asks for a public one.
 //!
-//! The interface is `detect`, `set_up` and `remove`, each answering with a
+//! The interface is `detect`, `set_up`, `remove` and `move_port`, each answering with a
 //! `PrivateAddress`. Everything about the one provider there is today, Tailscale, is inside
 //! this file: which commands are run and how their output is read. The tool is run through
 //! a `Run` function, so tests hand in a fake and never start the real tool. A tool that is
@@ -196,6 +196,18 @@ pub fn remove(run: Run, port: u16) -> Result<PrivateAddress, String> {
         ));
     }
     Ok(detect(run, port))
+}
+
+/// The server moved from port `from` to port `to`: take its private address along, so no
+/// entry is left pointing at a port nothing answers on. The old entry is removed first,
+/// which frees its https port for the new one, so the address usually stays the same.
+/// Does nothing but look when the old port had no private address.
+pub fn move_port(run: Run, from: u16, to: u16) -> Result<PrivateAddress, String> {
+    if !matches!(detect(run, from), PrivateAddress::Ready { .. }) {
+        return Ok(detect(run, to));
+    }
+    remove(run, from)?;
+    set_up(run, to)
 }
 
 /// Run the real tool: the one on the `PATH`, or where its installer puts it. Gives up on a
@@ -466,6 +478,46 @@ mod tests {
         // And removing never touches an entry that points somewhere else.
         assert_eq!(remove(&|args| full.run(args), 8760), Ok(PrivateAddress::Available));
         assert!(full.changes().is_empty());
+    }
+
+    #[test]
+    fn a_server_that_moves_to_another_port_takes_its_private_address_along() {
+        // On 443: the address stays the same, and nothing points at the old port any more.
+        let tool = FakeTool::signed_in();
+        let run = |args: &[&str]| tool.run(args);
+        set_up(&run, 8760).unwrap();
+        assert_eq!(move_port(&run, 8760, 8765), Ok(ready(&format!("https://{HOST}"))));
+        assert_eq!(
+            tool.changes()[1..],
+            ["serve --https=443 off", "serve --bg --https=443 http://127.0.0.1:8765"]
+        );
+        assert_eq!(detect(&run, 8760), PrivateAddress::Available);
+        assert_eq!(
+            *tool.serving.borrow(),
+            json!({ "TCP": { "443": { "HTTPS": true } }, "Web": { format!("{HOST}:443"): { "Handlers": { "/": { "Proxy": "http://127.0.0.1:8765" } } } } })
+        );
+
+        // With 443 taken by something else, the address was on the server's own port number
+        // and moves with it; the other entry is untouched.
+        let shared = FakeTool::signed_in().sharing(443, "http://127.0.0.1:3000");
+        let run = |args: &[&str]| shared.run(args);
+        set_up(&run, 8760).unwrap();
+        assert_eq!(move_port(&run, 8760, 8765), Ok(ready(&format!("https://{HOST}:8765"))));
+        let serving = shared.serving.borrow().clone();
+        assert!(serving["Web"][format!("{HOST}:8760")].is_null());
+        assert_eq!(serving["Web"][format!("{HOST}:443")]["Handlers"]["/"]["Proxy"], "http://127.0.0.1:3000");
+
+        // No private address on the old port: nothing is changed, whatever the tool's state.
+        let plain = FakeTool::signed_in();
+        assert_eq!(move_port(&|args| plain.run(args), 8760, 8765), Ok(PrivateAddress::Available));
+        assert!(plain.changes().is_empty());
+        let absent = FakeTool { installed: false, ..FakeTool::signed_in() };
+        assert_eq!(move_port(&|args| absent.run(args), 8760, 8765), Ok(PrivateAddress::Missing));
+
+        // A refusal to remove leaves the old entry as it was and says so.
+        let stuck = FakeTool { refuse: Some("handler is locked"), ..FakeTool::signed_in().sharing(443, "http://127.0.0.1:8760") };
+        assert!(move_port(&|args| stuck.run(args), 8760, 8765).unwrap_err().contains("did not remove the address"));
+        assert_eq!(detect(&|args| stuck.run(args), 8760), ready(&format!("https://{HOST}")));
     }
 
     #[test]

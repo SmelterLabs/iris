@@ -127,6 +127,7 @@ A phone installs a web app, and keeps a `Secure` cookie, only on an `https` addr
 | `detect(run, port)` | Says what this computer has for the server on `port`. Changes nothing. |
 | `set_up(run, port)` | Gives that server a private https address. Does nothing when it has one. |
 | `remove(run, port)` | Takes it away again. Removes only the entry that points at this server. |
+| `move_port(run, from, to)` | The server moved to another port: removes the entry for the old port and sets one up for the new. The https port freed by the removal is taken again, so the address usually stays the same. |
 
 | `PrivateAddress` | Meaning | Settings shows |
 |---|---|---|
@@ -154,7 +155,7 @@ A phone installs a web app, and keeps a `Secure` cookie, only on an `https` addr
 - **Where the tool is looked for:** `tailscale` on the `PATH`, then where its installer puts it on Windows and macOS. A run is given 20 seconds and no console window.
 - **What reaches the server.** The tool answers https itself and passes requests to `127.0.0.1`, with the name it was reached by in `Host` and `X-Forwarded-Host` and with `X-Forwarded-Proto: https` (read in its source, `ipn/ipnlocal/serve.go`). The [guard](#device-pairing) accepts exactly that: `Origin` is checked against either host header, and the cookie is marked `Secure`. All such requests come from `127.0.0.1`, so the per-address pairing limit is the overall one there.
 
-**When it is looked at.** Only when the Settings section asks: `get_web_access` (the section was opened, **Check again**, a device paired) and `set_web_access` run `detect`; the two buttons run `set_up` and `remove`. The answer is kept in memory (`PrivateAddressSeen`) for the other commands. Nothing runs at launch, on a timer, or while the server is off.
+**When it is looked at.** Only when the Settings section asks: `get_web_access` (the section was opened, **Check again**, a device paired) and `set_web_access` run `detect`; the two buttons run `set_up` and `remove`; changing the port while a private address is in use runs `move_port`. The answer is kept in memory (`PrivateAddressSeen`) for the other commands. Nothing runs at launch, on a timer, or while the server is off.
 
 **The best address.** `WebAccessInfo.address` is the private address when it is `ready` and the home-network address otherwise; the QR code and the pairing steps use it. `homeAddress` is always the home-network one. The server keeps listening on the computer's network either way.
 
@@ -486,7 +487,7 @@ What the tests cover:
 
 - `iris-web` without `--pairing` has no authentication, CSRF protection or `Origin` check (see [Security notes](#security-notes)).
 - Without a [private address](#a-private-address), the desktop app's web access speaks plain HTTP and is tied to the computer's current network address: see what the [threat model](#threat-model) leaves open. The server also keeps listening on the home network after a private address is set up.
-- A private address that was set up for one port is not moved when the server's port changes; remove it first, or it keeps pointing at the old port.
+- When the port is changed while a private address is in use and the provider refuses to move it, the address is left as the provider has it and Settings shows what is really there; set it up again from there.
 - `iris-web` has no command to list or remove paired devices.
 - Files looked up from the embedded frontend are sent whole on every request without `ETag` or `Last-Modified`; only `/assets/*` is cached by the browser.
 - `approvals.py` serves its routes without a check when the gateway adapter lacks `_check_auth`; do not rely on this fallback for access control. Its tests cover a denied check but not a missing one.
