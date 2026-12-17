@@ -630,7 +630,7 @@ In the desktop app, a saved loopback endpoint on a local gateway has a **Local c
 
 In chat, select a managed model. If it is already verified as ready, Iris applies the normal model choice. Otherwise, review **Load & Switch** or **Swap**, which names the current chat model, any running model in the GPU group, and the requested model. If another app is listening on the configured port, **Cancel** is focused by default and **Load Anyway** explicitly accepts the warning. A ready model with a stop command also offers **Unload**, with its own confirmation.
 
-Iris checks that local sessions are idle, verifies the current endpoint and model, and checks the GPU group again after confirmation. During a swap it shows **Unloading…** followed by **Starting…**. It waits for the old server's port to close and for the new server to report the exact single model ID before changing the chat's selection. A failed command or unverifiable server leaves the selection as it was and refreshes availability. A change of chat while loading prevents the completed operation from changing the newly opened chat's model.
+Iris checks that no chat is mid-turn on a model of the same GPU group, verifies the current endpoint and model, and checks the GPU group again after confirmation. During a swap it shows **Unloading…** followed by **Starting…**. It waits for the old server's port to close and for the new server to report the exact single model ID before changing the chat's selection. A failed command or unverifiable server leaves the selection as it was and refreshes availability. A change of chat while loading prevents the completed operation from changing the newly opened chat's model.
 
 Local command configuration is available only in the trusted native desktop app for loopback hosts and endpoints. A listening endpoint with an unverified or multiple-model response cannot be managed. `localhost` probes use IPv4 loopback. Keep separate GPU groups for servers that can coexist, and review stale command settings when changing or deleting a profile's endpoint.
 
@@ -1094,13 +1094,80 @@ What happens to running chats depends on what the update restarts. The dialog sh
 
 ## Using Iris on the web
 
-Open the private address supplied by your operator. The server runs the workspace, not your phone. Its configuration decides which agents and sessions you see. Desktop credentials do not carry over. If you operate the service, see [server setup](TECHNICAL-GUIDE.md#web-server).
+Iris also runs in a web browser, on a phone, a tablet or another computer. There are two ways to get there:
 
-**Use a trusted, access-controlled connection.** Iris itself has no web sign-in screen. People who can reach the server can use its agents and change its settings. The server may store gateway keys in an unencrypted file. Never expose it directly to the public internet or a shared network.
+- **Your own Iris.** If Iris runs on your computer, turn on **Web and mobile access** and pair your devices: see [Use your own Iris from a phone or tablet](#use-your-own-iris-from-a-phone-or-tablet). Nothing else is needed.
+- **A server someone runs for you.** Open the private address supplied by its operator. The server runs the workspace, not your phone. Its configuration decides which agents and sessions you see. Desktop credentials do not carry over. If you operate the service, see [server setup](TECHNICAL-GUIDE.md#web-server).
+
+Either way the browser shows the same Iris, with [a few differences](#whats-different-in-the-browser).
+
+**For an operator's server, use a trusted, access-controlled connection.** Such a server has no sign-in of its own unless it was started with device pairing (it then asks for a six-digit code the operator gives you). People who can reach the server can use its agents and change its settings. The server may store gateway keys in an unencrypted file. Never expose it directly to the public internet or a shared network.
+
+### Use your own Iris from a phone or tablet
+
+If Iris runs on your computer, you can open it from the browser of a phone, a tablet or another computer. It is the same Iris: the same sessions, unread marks and settings.
+
+**Turn it on.** On the computer, open **Settings → Web and mobile access** and switch it on. The first time, your computer's firewall may ask whether Iris may accept connections; allow it for private networks.
+
+**Choose how you connect.** Under the switch, **How will you connect?** looks at what your computer has and offers what works:
+
+- **Private address (recommended).** If Tailscale is on the computer and signed in, **Set up private address** gives Iris an `https` address that only your own devices can open, at home or away, and that a phone can install Iris from. If Tailscale is signed out, or your account does not hand out secure addresses yet, Iris says so and what to do. See [Set up a private address](#set-up-a-private-address).
+- **Home network.** Otherwise Iris shows your computer's address on your home network. It works in the browser of a phone or tablet on the same Wi-Fi. It cannot be installed as an app, and it does not work away from home.
+
+**Pair a device.** Only devices you pair can open Iris. Choose **Pair a device**, then either:
+
+- point the device's camera at the code on the screen and open the link it shows, or
+- open the address in the device's browser and type the six digits.
+
+A code works once and for five minutes. **Show a new code** replaces it. After five wrong tries a code stops working; after several wrong codes the device is asked to wait before trying again.
+
+**That's it.** The device stays signed in, and it keeps its own layout (see [What's different in the browser](#whats-different-in-the-browser)). You do not pair it again unless you remove it, it stays away for more than about a year, or, on the home network, your computer's address there changes. Add Iris to the device's home screen to open it like an app (see below).
+
+**Iris keeps running for your devices.** A phone can reach Iris only while this computer is on, you are signed in to it, and Iris is running. So while Web and mobile access is on:
+
+- **Closing the window does not quit Iris.** It keeps running, with an Iris icon in the tray (next to the clock on Windows, in the menu bar on a Mac). The first time, Iris tells you so. Click the icon to open Iris again, or start Iris as usual.
+- **To quit,** right-click the Iris icon and choose **Quit Iris**. The same menu can turn Web and mobile access off.
+- **Start Iris when I sign in to this computer** (off unless you turn it on) starts Iris quietly in the tray after the computer restarts, without opening its window.
+
+When Web and mobile access is off, none of this applies: closing the window quits Iris as it always did, and Iris does not start by itself.
+
+**Your devices.** The same Settings section lists every paired device with when it was paired and last used. **Rename** gives one a name you recognise. **Remove** signs a device out at once, even if Iris is open on it; **Remove all devices** does that for every device. Turning the switch off stops all access and keeps the list, so nobody has to pair again when you turn it back on.
+
+**Keep in mind**
+
+- Iris on the computer has to be running. With a private address the device can be anywhere; on the home-network address it has to be on the same Wi-Fi.
+- The home-network address is not encrypted, so use it only on a network you trust, such as your home Wi-Fi. A private address is encrypted.
+- Never forward a port on your router to Iris or give it a public address.
+- A paired device can do what you can do in Iris: run agents, change settings and read your project files. Pair only devices that are yours, and remove one you lose.
+- If the page says the device is not paired, it was removed or the code ran out: pair it again from the computer.
+
+### Set up a private address
+
+A private address is a web address for your Iris that only your own devices can open, wherever they are. It starts with `https`, which is what lets a phone install Iris as an app and keeps the connection private.
+
+Iris gets it from [Tailscale](https://tailscale.com), a free app that links your own devices into a private network. Nothing is opened to the internet.
+
+1. **On the computer:** install Tailscale from tailscale.com/download and sign in. A free personal account is enough.
+2. **On the phone or tablet:** install the Tailscale app and sign in with the same account.
+3. **Once, in Tailscale's settings on the web** (login.tailscale.com, **DNS**): turn on **MagicDNS** and **HTTPS Certificates**.
+4. **In Iris:** open **Settings → Web and mobile access**, choose **Check again**, then **Set up private address**. Iris shows the address and puts it in the pairing code.
+5. Pair the phone as usual. Then add Iris to its home screen.
+
+**Remove private address** takes it away again. Turning Web and mobile access off stops Iris answering there without removing it.
+
+**If Iris cannot set it up for you** (Settings says why), do step 4 by hand. Open a terminal as an administrator and run this, with the port number shown under **Port** in Iris in place of `8760`:
+
+```
+tailscale serve --bg --https=443 http://127.0.0.1:8760
+```
+
+If you already share something else with Tailscale, use another number after `--https=`, for example `--https=8760`. Back in Iris, choose **Check again**: Iris recognises the address. To remove it, run the same line with `off` in place of the `http://…` part.
+
+> **Never open Iris to the internet.** Do not forward a port on your router to Iris, do not use `tailscale funnel`, and do not put Iris behind any service that gives it a public address. Iris is built for your own devices only. A private address, or your home network, is all it needs.
 
 ### Install it on a phone or tablet
 
-On a supported device, use the browser's **Add to Home Screen** or **Install app** on the secure Iris site. You still need a network connection. Reopen the site after a server update. Pull down from the top of the session list to refresh. If your device suspends the app, Iris tries to reconnect and catch up when you return. Check the conversation before sending again.
+On a supported device, use the browser's **Add to Home Screen** or **Install app** on the secure Iris site: an address that starts with `https`, such as a [private address](#set-up-a-private-address). You still need a network connection. Reopen the site after a server update. Pull down from the top of the session list to refresh. If your device suspends the app, Iris tries to reconnect and catch up when you return. Check the conversation before sending again.
 
 ### On a phone
 
@@ -1127,7 +1194,12 @@ Chats, approvals, jobs and project views use the server's resources. File paths 
 | Right-click menus | Sessions, project headings, agent chips, the model button, files, rail tabs, the status bar and sub-agents have the Iris menu. Text, links, pictures and text fields keep your browser's own menu. |
 | `iris://session/...` links | Open the desktop app, not the web app. |
 | Desktop rebuild | Not available. A server update in About can still interrupt all connected users. |
+| Updating Iris, when the browser is connected to Iris on your own computer | Done on the computer. The browser says so if you try. |
+| **Settings → Web and mobile access** (the switch, pairing, the device list, the private address, starting with the computer) | On the computer only. A paired device cannot pair or remove devices or turn access on or off. |
+| A host's **restart command** and **Hermes folder**, when the browser is connected to Iris on your own computer | Shown, but can be changed on the computer only. Everything else about hosts, agents and projects can be changed from the browser. |
 
-**"This computer" means the server.** Folder choosers, local file previews and **Sync & Restart Gateway** act on the computer that runs `iris-web`, not on the device in your hand.
+**"This computer" means the computer Iris runs on.** Folder choosers, local file previews and **Sync & Restart Gateway** act on that computer (your own, with Web and mobile access; the server, with `iris-web`), not on the device in your hand.
 
-**Everyone shares one Iris.** All browsers connected to the same `iris-web` share its settings, unread markers and live replies. Refresh if a change from another device is missing.
+**Everyone shares one Iris.** All browsers connected to the same Iris share its settings, unread markers and live replies. Refresh if a change from another device is missing.
+
+**Each device keeps its own layout.** How a screen is arranged belongs to that device: whether the sidebar and the workspace rail are open and how wide they are, the rail's tab, the text sizes, compact rows, the chat width, the status bar and what it shows, and menu transparency. Opening the rail or enlarging the text on your phone changes nothing on your computer. A browser remembers its layout itself, so clearing that browser's site data puts it back to the computer's layout. Everything about your work stays the same everywhere and follows you while the devices are open: Smart Folders, grouping and sorting, the order of projects and agents, collapsed groups, favorite models, new-session defaults, the host filter, message times and usage, and the update channel.

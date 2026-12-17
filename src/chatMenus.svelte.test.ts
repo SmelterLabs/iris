@@ -11,7 +11,7 @@ import * as attachmentsIpc from './lib/attachmentsIpc';
 import { _resetContextMenuForTest } from './lib/contextMenu.svelte';
 import { registerChatMenus } from './lib/contextMenus/chat';
 import * as saveFile from './lib/saveFile';
-import type { SessionSummary } from './lib/types';
+import type { SessionSummary, UiPreferences } from './lib/types';
 
 vi.mock('./lib/ipc', { spy: true });
 vi.mock('./lib/attachmentsIpc', { spy: true });
@@ -266,7 +266,7 @@ it('the model button stars the model of the session and makes it the default of 
   const withModel = { ...sessions[0], model: 'model-one', provider: 'provider-a' };
   vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions: [withModel], errors: [] });
   vi.mocked(ipc.getSession).mockImplementation(async () => withModel);
-  vi.mocked(ipc.saveUiPreferences).mockImplementation(async (ui) => ui);
+  vi.mocked(ipc.saveUiPreferences).mockImplementation(async (ui) => ui as UiPreferences);
   await start();
   const button = () => document.querySelector<HTMLButtonElement>('[data-composer] [data-model-picker-trigger]')!;
   rightClick(button());
