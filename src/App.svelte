@@ -791,18 +791,6 @@
       if (!voiceCall.active) voiceCall.notice = null;
     });
   });
-  // Ask the gateway whether it has live voice each time a chat is opened: a sign-in or a key
-  // added on the host since the last look then shows without a restart.
-  const voiceAgentId = $derived(selectedSession?.agentId ?? null);
-  $effect(() => {
-    void selectedSessionKey;
-    // The agent's id, not the session: the session object changes with every update of the list.
-    const agentId = voiceAgentId;
-    if (!agentId || !connectionAgents.has(agentId)) return;
-    void fetchVoiceLiveStatus(agentId).then((status) => {
-      voiceStatusByAgent = { ...voiceStatusByAgent, [agentId]: status };
-    });
-  });
   function startVoiceCall(s: SessionSummary) {
     voiceSessionKey = sessionKey(s);
     void voiceCall.start();
@@ -1177,6 +1165,18 @@
   const selectedSession = $derived(
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
   );
+  // Ask the gateway whether it has live voice each time a chat is opened: a sign-in or a key
+  // added on the host since the last look then shows without a restart.
+  const voiceAgentId = $derived(selectedSession?.agentId ?? null);
+  $effect(() => {
+    void selectedSessionKey;
+    // The agent's id, not the session: the session object changes with every update of the list.
+    const agentId = voiceAgentId;
+    if (!agentId || !connectionAgents.has(agentId)) return;
+    void fetchVoiceLiveStatus(agentId).then((status) => {
+      voiceStatusByAgent = { ...voiceStatusByAgent, [agentId]: status };
+    });
+  });
 
   // What the right rail's tabs are told about the chat: the session on screen, and whether
   // its agent runs on this computer (so that the session's folder exists here).
