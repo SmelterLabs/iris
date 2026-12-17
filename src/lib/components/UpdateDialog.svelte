@@ -2,8 +2,9 @@
   import { confirmGatewayRestart } from '../gatewayRestartGuard.svelte';
   import { applyAppUpdate, openExternalUrl } from '../ipc';
   import { portal } from '../menuKeys';
+  import { isWebBackendRuntime } from '../transport';
   import type { DeployStatus, UpdateChannel, UpdateCheckResult } from '../types';
-  import { channelLabel, describeUpdatePlan } from '../updater';
+  import { channelLabel, describeUpdatePlan, type UpdateNoticeTone } from '../updater';
 
   interface Props {
     open: boolean;
@@ -15,6 +16,12 @@
     hermesVersion: string | null;
     hermesHostName: string | null;
     activeRuns: number;
+    /** Of `activeRuns`, the runs waiting on an approval or an answer. */
+    waitingRuns?: number;
+    /** `ui.autoResumeAfterRestart`. */
+    autoResumeAfterRestart?: boolean;
+    /** Served by `iris-web`; detected when not given. */
+    web?: boolean;
     onClose: () => void;
     onRecheck: () => void | Promise<void>;
     onUpdateStarted: () => void;
@@ -31,6 +38,9 @@
     hermesVersion,
     hermesHostName,
     activeRuns,
+    waitingRuns = 0,
+    autoResumeAfterRestart = true,
+    web,
     onClose,
     onRecheck,
     onUpdateStarted,
@@ -41,7 +51,25 @@
   let applyError = $state<string | null>(null);
   let applyNotice = $state<string | null>(null);
 
-  const plan = $derived(describeUpdatePlan(check, deployStatus, activeRuns));
+  const plan = $derived(
+    describeUpdatePlan(check, deployStatus, {
+      activeRuns,
+      waitingRuns,
+      autoResume: autoResumeAfterRestart,
+      web: web ?? isWebBackendRuntime(),
+    }),
+  );
+
+  const NOTICE_CLASS: Record<UpdateNoticeTone, string> = {
+    neutral: 'iris-card-subtle iris-text',
+    info: 'iris-tint-info',
+    warn: 'iris-tint-warn',
+  };
+
+  function openSettingsAbout() {
+    onClose();
+    onOpenSettingsAbout();
+  }
 
   $effect(() => {
     if (open) {
@@ -64,8 +92,9 @@
     applyError = null;
     applyNotice = null;
     try {
-      // An update that restarts the local gateway interrupts its background tasks.
-      if (plan.gatewayWarning && check?.mode === 'git_rebuild') {
+      // An update that restarts the local gateway interrupts its background tasks, which
+      // auto-resume does not bring back.
+      if (plan.restartsGateway) {
         const proceed = await confirmGatewayRestart({
           hostId: deployStatus?.localGatewayHostId ?? null,
           hostName: deployStatus?.localGatewayHostName ?? null,
@@ -165,17 +194,24 @@
           </div>
         {/if}
 
-        {#if plan.gatewayWarning}
-          <div class="iris-tint-warn rounded-lg px-3 py-2 text-xs">
-            {plan.gatewayWarning}
+        {#each plan.notices as notice}
+          <div
+            class="{NOTICE_CLASS[notice.tone]} rounded-lg px-3 py-2 text-xs"
+            data-update-notice={notice.tone}
+          >
+            {notice.text}
+            {#if notice.linksResumeSetting}
+              <button
+                type="button"
+                class="ml-1 font-medium underline underline-offset-2 disabled:opacity-50"
+                disabled={applying}
+                onclick={openSettingsAbout}
+              >
+                Open Settings
+              </button>
+            {/if}
           </div>
-        {/if}
-
-        {#if plan.activeRunsWarning}
-          <div class="iris-tint-warn rounded-lg px-3 py-2 text-xs">
-            {plan.activeRunsWarning}
-          </div>
-        {/if}
+        {/each}
 
         {#if applyNotice}
           <p class="iris-card-subtle rounded-lg px-3 py-2 text-xs iris-text">{applyNotice}</p>
@@ -191,10 +227,7 @@
           type="button"
           class="text-xs iris-muted underline-offset-2 hover:underline"
           disabled={applying}
-          onclick={() => {
-            onClose();
-            onOpenSettingsAbout();
-          }}
+          onclick={openSettingsAbout}
         >
           Change channel in Settings
         </button>

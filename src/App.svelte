@@ -4800,6 +4800,8 @@
   hermesVersion={activeHermesHost?.version ?? null}
   hermesHostName={activeHermesHost?.name ?? null}
   activeRuns={inFlightRunsCount}
+  waitingRuns={waitingForUserCount}
+  {autoResumeAfterRestart}
   onClose={() => (updateDialogOpen = false)}
   onRecheck={() => refreshAppUpdateCheck(updateChannel)}
   onUpdateStarted={() => {
