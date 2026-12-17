@@ -1,0 +1,1224 @@
+//! Device sign-in for the web server: nothing is reachable without a paired device.
+//!
+//! A browser becomes a paired device by sending a one-time six-digit code, shown on the
+//! computer, to `POST /api/pair`. It gets back a random 256-bit device key in a cookie. Only
+//! the SHA-256 of the key is kept, in `web-devices.json` beside the config file. `guard` is
+//! the one middleware in front of every route: without a valid key only the pairing page,
+//! the pairing exchange and `/api/health` answer.
+//!
+//! The pending code lives in `web-pairing-code.json` beside the config file, so a code can
+//! be issued by another process (`iris-web pair`) for a server that is already running.
+
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use base64::Engine;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use subtle::ConstantTimeEq;
+use tokio_util::sync::CancellationToken;
+
+/// Where a browser exchanges a pairing code for a device key.
+pub const PAIR_ROUTE: &str = "/api/pair";
+/// Answers 200 to a paired device and 401 to anyone else; a page asks it whether it is
+/// still paired.
+pub const DEVICE_ROUTE: &str = "/api/device";
+pub const COOKIE_NAME: &str = "iris_device";
+
+/// A code is good for this long, and for one use.
+pub const CODE_LIFETIME_SECS: u64 = 5 * 60;
+/// A code is thrown away after this many wrong tries, whoever made them.
+const CODE_TRIES: u32 = 5;
+/// Wrong tries one address may make before it is locked out.
+const ADDRESS_FREE_TRIES: u32 = 3;
+/// Wrong tries all addresses together may make before pairing is locked for everyone.
+const OVERALL_FREE_TRIES: u32 = 10;
+/// The first lockout. Each further wrong try doubles it, up to `LOCKOUT_MAX_SECS`.
+const LOCKOUT_BASE_SECS: u64 = 30;
+const LOCKOUT_MAX_SECS: u64 = 60 * 60;
+/// Wrong tries are forgotten after this long without another.
+const STRIKES_FORGOTTEN_SECS: u64 = 60 * 60;
+/// How often a device's "last seen" is written and its cookie renewed.
+const SEEN_INTERVAL_SECS: u64 = 60 * 60;
+/// The longest life a browser gives a cookie. Renewed while the device is in use, so a
+/// device that stays away for less than this never has to pair again.
+const COOKIE_MAX_AGE_SECS: u64 = 400 * 24 * 60 * 60;
+/// Length of a device key in the cookie: 32 random bytes in URL-safe base64.
+const KEY_LEN: usize = 43;
+const NAME_MAX_CHARS: usize = 60;
+
+const PAIR_PAGE: &str = include_str!("web_pair_page.html");
+/// The pairing page is one fixed file with nothing of the visitor's in it.
+const PAIR_PAGE_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; \
+     style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
+     frame-ancestors 'none'";
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).expect("the operating system's random source");
+    bytes
+}
+
+fn key_hash(key: &str) -> String {
+    Sha256::digest(key.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A name as it is stored: one line, single spaces, no control characters, at most
+/// `NAME_MAX_CHARS`.
+fn clean_name(name: &str) -> String {
+    name.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(NAME_MAX_CHARS)
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct StoredDevice {
+    id: String,
+    name: String,
+    /// SHA-256 of the device key, in hex. The key itself is never stored.
+    key_hash: String,
+    paired_at_secs: u64,
+    last_seen_secs: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct DevicesFile {
+    #[serde(default)]
+    devices: Vec<StoredDevice>,
+}
+
+/// A paired device as Settings shows it. Holds nothing that grants access.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub paired_at_secs: u64,
+    pub last_seen_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingCode {
+    /// Six digits.
+    pub code: String,
+    pub expires_at_secs: u64,
+    /// Wrong tries this code still survives.
+    tries_left: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PairError {
+    /// Too many wrong tries; nothing is checked until the lockout ends.
+    Locked { retry_after_secs: u64 },
+    /// There is no code to check against: none was asked for, or it expired or was used up.
+    NoCode,
+    Wrong,
+}
+
+/// Wrong tries of one address, or of everyone together.
+#[derive(Default)]
+struct Strikes {
+    count: u32,
+    last_secs: u64,
+    locked_until_secs: u64,
+}
+
+impl Strikes {
+    fn locked_for(&self, now: u64) -> u64 {
+        self.locked_until_secs.saturating_sub(now)
+    }
+
+    fn add(&mut self, free: u32, now: u64) {
+        if now.saturating_sub(self.last_secs) > STRIKES_FORGOTTEN_SECS {
+            self.count = 0;
+        }
+        self.count += 1;
+        self.last_secs = now;
+        if self.count > free {
+            let doublings = (self.count - free - 1).min(16);
+            self.locked_until_secs = now + (LOCKOUT_BASE_SECS << doublings).min(LOCKOUT_MAX_SECS);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    devices: Vec<StoredDevice>,
+    /// Cancelled when the device is removed, which ends every answer still being sent to it.
+    revoked: HashMap<String, CancellationToken>,
+    by_address: HashMap<IpAddr, Strikes>,
+    overall: Strikes,
+}
+
+/// What a valid device key is allowed.
+pub struct Access {
+    revoked: CancellationToken,
+    /// True about once an hour: the moment to send the cookie again with a fresh lifetime.
+    renew: bool,
+}
+
+pub struct DeviceAuth {
+    devices_path: PathBuf,
+    code_path: PathBuf,
+    state: Mutex<Inner>,
+    /// Called after the list of devices or the pending code changed.
+    changed: Box<dyn Fn() + Send + Sync>,
+}
+
+impl DeviceAuth {
+    /// The devices paired with the Iris whose config file is `config_path`. A missing or
+    /// unreadable devices file is no devices: everyone pairs again.
+    pub fn beside_config(config_path: &Path, changed: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        let devices_path = config_path.with_file_name("web-devices.json");
+        let devices = std::fs::read_to_string(&devices_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<DevicesFile>(&raw).ok())
+            .unwrap_or_default()
+            .devices;
+        Arc::new(Self {
+            devices_path,
+            code_path: config_path.with_file_name("web-pairing-code.json"),
+            state: Mutex::new(Inner { devices, ..Inner::default() }),
+            changed: Box::new(changed),
+        })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn write(path: &Path, body: &impl Serialize) -> Result<(), String> {
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(body).expect("serializes"))
+            .and_then(|()| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+                }
+                std::fs::rename(&tmp, path)
+            })
+            .map_err(|e| format!("Iris could not save {}: {e}", path.display()))
+    }
+
+    fn save_devices(&self, state: &Inner) -> Result<(), String> {
+        Self::write(&self.devices_path, &DevicesFile { devices: state.devices.clone() })
+    }
+
+    /// The code a browser may pair with right now, if there is one. A code that has run
+    /// out is taken off the disk the first time it is looked at.
+    pub fn current_code(&self, now: u64) -> Option<PairingCode> {
+        let raw = std::fs::read_to_string(&self.code_path).ok()?;
+        let code = serde_json::from_str::<PairingCode>(&raw)
+            .ok()
+            .filter(|code| now < code.expires_at_secs && code.tries_left > 0);
+        if code.is_none() {
+            let _ = std::fs::remove_file(&self.code_path);
+        }
+        code
+    }
+
+    /// Replace the pending code with a new one.
+    pub fn new_code(&self, now: u64) -> Result<PairingCode, String> {
+        // Six digits with every value equally likely: numbers past the last whole million
+        // that fits in 32 bits are drawn again.
+        let digits = loop {
+            let draw = u32::from_le_bytes(random_bytes());
+            if draw < 4_294_000_000 {
+                break draw % 1_000_000;
+            }
+        };
+        let code = PairingCode {
+            code: format!("{digits:06}"),
+            expires_at_secs: now + CODE_LIFETIME_SECS,
+            tries_left: CODE_TRIES,
+        };
+        let _state = self.state();
+        Self::write(&self.code_path, &code)?;
+        Ok(code)
+    }
+
+    /// Exchange a pairing code for a new device's key. The key is returned once and never
+    /// stored. Every failure counts against `peer` and against everyone together.
+    pub fn pair(&self, peer: IpAddr, code: &str, name: &str, now: u64) -> Result<String, PairError> {
+        let mut state = self.state();
+        let locked = state
+            .overall
+            .locked_for(now)
+            .max(state.by_address.get(&peer).map_or(0, |s| s.locked_for(now)));
+        if locked > 0 {
+            return Err(PairError::Locked { retry_after_secs: locked });
+        }
+
+        let pending = self.current_code(now);
+        let matches = pending
+            .as_ref()
+            .is_some_and(|p| bool::from(p.code.as_bytes().ct_eq(code.as_bytes())));
+        if !matches {
+            state.overall.add(OVERALL_FREE_TRIES, now);
+            state.by_address.retain(|_, s| now.saturating_sub(s.last_secs) <= STRIKES_FORGOTTEN_SECS);
+            state.by_address.entry(peer).or_default().add(ADDRESS_FREE_TRIES, now);
+            let Some(mut pending) = pending else {
+                return Err(PairError::NoCode);
+            };
+            pending.tries_left -= 1;
+            if pending.tries_left == 0 {
+                let _ = std::fs::remove_file(&self.code_path);
+                drop(state);
+                (self.changed)();
+            } else {
+                let _ = Self::write(&self.code_path, &pending);
+            }
+            return Err(PairError::Wrong);
+        }
+
+        let _ = std::fs::remove_file(&self.code_path);
+        state.by_address.remove(&peer);
+        let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes::<32>());
+        let name = clean_name(name);
+        state.devices.push(StoredDevice {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: if name.is_empty() { "Browser".to_string() } else { name },
+            key_hash: key_hash(&key),
+            paired_at_secs: now,
+            last_seen_secs: now,
+        });
+        // A device that could not be written down would be forgotten at the next start, so
+        // it is not let in now either.
+        if self.save_devices(&state).is_err() {
+            state.devices.pop();
+            return Err(PairError::NoCode);
+        }
+        drop(state);
+        (self.changed)();
+        Ok(key)
+    }
+
+    /// The access a device key grants, or `None` when it belongs to no paired device.
+    pub fn verify(&self, key: &str, now: u64) -> Option<Access> {
+        if key.len() != KEY_LEN {
+            return None;
+        }
+        let hash = key_hash(key);
+        let mut state = self.state();
+        // Every stored hash is compared, in constant time, whether or not one matched.
+        let mut found = None;
+        for (index, device) in state.devices.iter().enumerate() {
+            if bool::from(device.key_hash.as_bytes().ct_eq(hash.as_bytes())) {
+                found = Some(index);
+            }
+        }
+        let index = found?;
+        let renew = now.saturating_sub(state.devices[index].last_seen_secs) >= SEEN_INTERVAL_SECS;
+        if renew {
+            state.devices[index].last_seen_secs = now;
+            let _ = self.save_devices(&state);
+        }
+        let id = state.devices[index].id.clone();
+        let revoked = state.revoked.entry(id).or_default().clone();
+        Some(Access { revoked, renew })
+    }
+
+    pub fn devices(&self) -> Vec<Device> {
+        self.state()
+            .devices
+            .iter()
+            .map(|d| Device {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                paired_at_secs: d.paired_at_secs,
+                last_seen_secs: d.last_seen_secs,
+            })
+            .collect()
+    }
+
+    pub fn rename(&self, id: &str, name: &str) -> Result<(), String> {
+        let name = clean_name(name);
+        if name.is_empty() {
+            return Err("Type a name for the device.".to_string());
+        }
+        let mut state = self.state();
+        let device = state
+            .devices
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or("That device is no longer paired.")?;
+        device.name = name;
+        self.save_devices(&state)
+    }
+
+    /// Remove one device, or every device with `None`. Its access ends at once: the key
+    /// stops working and every answer still being sent to it, an event stream included,
+    /// is cut.
+    pub fn remove(&self, id: Option<&str>) -> Result<(), String> {
+        let mut state = self.state();
+        let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.devices)
+            .into_iter()
+            .partition(|d| id.is_none_or(|id| d.id == id));
+        state.devices = kept;
+        for device in &removed {
+            if let Some(revoked) = state.revoked.remove(&device.id) {
+                revoked.cancel();
+            }
+        }
+        self.save_devices(&state)
+    }
+}
+
+fn answer(status: StatusCode, body: serde_json::Value) -> Response {
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+
+fn refuse(status: StatusCode, message: &str) -> Response {
+    answer(status, json!({ "error": message }))
+}
+
+/// Whether a request that changes something was made by a page of this server itself. A
+/// browser names the page's address in `Origin` on every such request; it has to be the
+/// address this server was reached on. A request without `Origin` is not from a page of
+/// another site unless the browser says so in `Sec-Fetch-Site`.
+fn from_this_address(headers: &HeaderMap) -> bool {
+    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    match text("origin") {
+        Some(origin) => {
+            let address = origin
+                .strip_prefix("http://")
+                .or_else(|| origin.strip_prefix("https://"));
+            address.is_some_and(|address| {
+                [text("host"), text("x-forwarded-host")]
+                    .into_iter()
+                    .flatten()
+                    .any(|reached| reached.eq_ignore_ascii_case(address))
+            })
+        }
+        None => text("sec-fetch-site").is_none_or(|site| site == "same-origin" || site == "none"),
+    }
+}
+
+fn device_cookie(key: &str, headers: &HeaderMap) -> HeaderValue {
+    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let https = text("origin").starts_with("https://")
+        || text("referer").starts_with("https://")
+        || text("x-forwarded-proto").eq_ignore_ascii_case("https");
+    let secure = if https { "; Secure" } else { "" };
+    HeaderValue::from_str(&format!(
+        "{COOKIE_NAME}={key}; Path=/; Max-Age={COOKIE_MAX_AGE_SECS}; HttpOnly; SameSite=Strict{secure}"
+    ))
+    .expect("a device key is plain ASCII")
+}
+
+#[derive(Deserialize)]
+struct PairRequest {
+    code: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// The one middleware in front of every route of the web server.
+pub async fn guard(State(auth): State<Arc<DeviceAuth>>, request: Request, next: Next) -> Response {
+    let now = now_secs();
+    let path = request.uri().path().to_string();
+    let reads = request.method() == Method::GET || request.method() == Method::HEAD;
+    let headers = request.headers().clone();
+
+    // A request that changes something has to come from a page of this server, in a form
+    // a page of another site cannot send without asking first.
+    if !reads {
+        if !from_this_address(&headers) {
+            return refuse(StatusCode::FORBIDDEN, "This request did not come from Iris.");
+        }
+        let json = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"));
+        // The upload route checks for its own body type.
+        if !json && path != crate::web_server::UPLOAD_ROUTE {
+            return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Send the request as application/json.");
+        }
+    }
+
+    if reads && path == "/api/health" {
+        return next.run(request).await;
+    }
+
+    if path == PAIR_ROUTE && request.method() == Method::POST {
+        let peer = request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |info| info.0.ip());
+        let Some(asked) = axum::body::to_bytes(request.into_body(), 4096)
+            .await
+            .ok()
+            .and_then(|body| serde_json::from_slice::<PairRequest>(&body).ok())
+        else {
+            return refuse(StatusCode::BAD_REQUEST, "Type the six digits shown on your computer.");
+        };
+        return match auth.pair(peer, &asked.code, &asked.name, now) {
+            Ok(key) => {
+                let mut response = answer(StatusCode::OK, json!({}));
+                response
+                    .headers_mut()
+                    .insert(header::SET_COOKIE, device_cookie(&key, &headers));
+                response
+            }
+            Err(PairError::Locked { retry_after_secs }) => {
+                let wait = match retry_after_secs {
+                    1 => "a second".to_string(),
+                    2..=90 => format!("{retry_after_secs} seconds"),
+                    _ => format!("{} minutes", retry_after_secs.div_ceil(60)),
+                };
+                let mut response = refuse(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    &format!("Too many wrong codes. Wait {wait}, then try again."),
+                );
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_secs));
+                response
+            }
+            Err(PairError::NoCode) => refuse(
+                StatusCode::FORBIDDEN,
+                "That code is no longer good. On your computer, open Settings → Web and mobile \
+                 access and choose Pair a device to get a new one.",
+            ),
+            Err(PairError::Wrong) => refuse(
+                StatusCode::FORBIDDEN,
+                "That code is not right. Check the six digits on your computer and try again.",
+            ),
+        };
+    }
+
+    let key = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|pair| pair.trim().strip_prefix(COOKIE_NAME)?.strip_prefix('='));
+    let Some(access) = key.and_then(|key| auth.verify(key, now)) else {
+        // A person opening the address gets the pairing page; anything else gets an answer
+        // a program can read.
+        if reads && !path.starts_with("/api/") {
+            return (
+                StatusCode::UNAUTHORIZED,
+                [
+                    (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                    (header::CACHE_CONTROL, "no-store"),
+                    (header::CONTENT_SECURITY_POLICY, PAIR_PAGE_POLICY),
+                    (header::REFERRER_POLICY, "no-referrer"),
+                ],
+                PAIR_PAGE,
+            )
+                .into_response();
+        }
+        return answer(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "This device is not paired with Iris.", "pairing": "required" }),
+        );
+    };
+
+    let response = if path == DEVICE_ROUTE {
+        answer(StatusCode::OK, json!({}))
+    } else {
+        next.run(request).await
+    };
+    let (mut parts, body) = response.into_parts();
+    if let (true, Some(key)) = (access.renew, key) {
+        parts.headers.append(header::SET_COOKIE, device_cookie(key, &headers));
+    }
+    let body = body.into_data_stream().take_until(access.revoked.cancelled_owned());
+    Response::from_parts(parts, Body::from_stream(body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::{get, post};
+    use axum::Router;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    const PEER: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+    const OTHER: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 11));
+    const T0: u64 = 1_800_000_000;
+
+    fn auth_in(dir: &Path) -> Arc<DeviceAuth> {
+        DeviceAuth::beside_config(&dir.join("config.json"), || {})
+    }
+
+    /// A code that is certainly not `code`.
+    fn wrong(code: &str) -> String {
+        if code == "000000" { "000001".into() } else { "000000".into() }
+    }
+
+    #[test]
+    fn a_code_is_six_digits_pairs_once_and_is_replaced_by_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        assert_eq!(auth.current_code(T0), None);
+        assert_eq!(auth.pair(PEER, "123456", "Phone", T0), Err(PairError::NoCode));
+
+        let first = auth.new_code(T0).unwrap();
+        assert!(first.code.len() == 6 && first.code.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(first.expires_at_secs, T0 + CODE_LIFETIME_SECS);
+        assert_eq!(auth.current_code(T0 + 10), Some(first.clone()));
+
+        // Asking again replaces the code: the earlier one no longer pairs.
+        let second = loop {
+            let next = auth.new_code(T0 + 20).unwrap();
+            if next.code != first.code {
+                break next;
+            }
+        };
+        assert_eq!(auth.pair(PEER, &first.code, "Phone", T0 + 21), Err(PairError::Wrong));
+
+        let key = auth.pair(PEER, &second.code, "Phone", T0 + 30).unwrap();
+        assert_eq!(key.len(), KEY_LEN);
+        // Single use.
+        assert_eq!(auth.current_code(T0 + 31), None);
+        assert_eq!(auth.pair(OTHER, &second.code, "Tablet", T0 + 31), Err(PairError::NoCode));
+        assert_eq!(auth.devices().len(), 1);
+    }
+
+    #[test]
+    fn a_code_expires() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let code = auth.new_code(T0).unwrap();
+        let late = T0 + CODE_LIFETIME_SECS;
+        assert_eq!(auth.current_code(late - 1), Some(code.clone()));
+        assert!(dir.path().join("web-pairing-code.json").exists());
+        assert_eq!(auth.current_code(late), None);
+        // An expired code does not stay on disk.
+        assert!(!dir.path().join("web-pairing-code.json").exists());
+        assert_eq!(auth.pair(PEER, &code.code, "Phone", late), Err(PairError::NoCode));
+        assert!(auth.devices().is_empty());
+    }
+
+    #[test]
+    fn a_code_is_thrown_away_after_five_wrong_tries_from_anywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let code = auth.new_code(T0).unwrap();
+        // Five different addresses, so no address is locked out; the code still dies.
+        for n in 0..CODE_TRIES {
+            let peer = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 100 + n as u8));
+            assert_eq!(auth.pair(peer, &wrong(&code.code), "x", T0 + 1), Err(PairError::Wrong));
+        }
+        assert_eq!(auth.current_code(T0 + 2), None);
+        assert_eq!(auth.pair(PEER, &code.code, "Phone", T0 + 2), Err(PairError::NoCode));
+    }
+
+    #[test]
+    fn wrong_tries_lock_an_address_out_for_longer_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let mut now = T0;
+        for _ in 0..ADDRESS_FREE_TRIES {
+            assert_eq!(auth.pair(PEER, "000000", "x", now), Err(PairError::NoCode));
+        }
+        // The next wrong try starts the first lockout, and each one after doubles it.
+        let mut expected = LOCKOUT_BASE_SECS;
+        for _ in 0..4 {
+            assert_eq!(auth.pair(PEER, "000000", "x", now), Err(PairError::NoCode));
+            assert_eq!(
+                auth.pair(PEER, "000000", "x", now + 1),
+                Err(PairError::Locked { retry_after_secs: expected - 1 })
+            );
+            now += expected;
+            expected *= 2;
+        }
+        // While one address is locked out, another can still pair, and so can the first
+        // once its lockout has passed.
+        let code = auth.new_code(now).unwrap();
+        assert!(auth.pair(OTHER, &code.code, "Tablet", now).is_ok());
+        let code = auth.new_code(now).unwrap();
+        assert!(auth.pair(PEER, &code.code, "Phone", now).is_ok());
+    }
+
+    #[test]
+    fn a_lockout_never_grows_past_an_hour_and_is_forgotten_after_a_quiet_hour() {
+        let mut strikes = Strikes::default();
+        let mut now = T0;
+        for _ in 0..40 {
+            strikes.add(0, now);
+            assert!(strikes.locked_for(now) <= LOCKOUT_MAX_SECS);
+            now += strikes.locked_for(now);
+        }
+        assert_eq!(strikes.locked_for(now - 1), 1);
+        strikes.add(0, now);
+        assert_eq!(strikes.locked_for(now), LOCKOUT_MAX_SECS);
+        now += STRIKES_FORGOTTEN_SECS + 1;
+        strikes.add(0, now);
+        assert_eq!(strikes.locked_for(now), LOCKOUT_BASE_SECS);
+    }
+
+    #[test]
+    fn many_addresses_together_lock_pairing_for_everyone() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        for n in 0..=OVERALL_FREE_TRIES {
+            let peer = IpAddr::V4(Ipv4Addr::new(198, 51, 100, n as u8));
+            assert_eq!(auth.pair(peer, "000000", "x", T0), Err(PairError::NoCode));
+        }
+        // An address that never tried is locked out too, even with the right code.
+        let code = auth.new_code(T0).unwrap();
+        assert_eq!(
+            auth.pair(PEER, &code.code, "Phone", T0),
+            Err(PairError::Locked { retry_after_secs: LOCKOUT_BASE_SECS })
+        );
+        assert!(auth.pair(PEER, &code.code, "Phone", T0 + LOCKOUT_BASE_SECS).is_ok());
+    }
+
+    /// The most guesses anyone can make at one code: the code's own limit, whatever the
+    /// lockouts allow. Five in a million.
+    #[test]
+    fn a_code_cannot_be_guessed_within_its_lifetime() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let code = auth.new_code(T0).unwrap();
+        let mut checked = 0;
+        for second in 0..CODE_LIFETIME_SECS {
+            for n in 0..50u32 {
+                let peer = IpAddr::V4(Ipv4Addr::from(0xC633_6400 + (second as u32 * 50 + n) % 250));
+                if auth.pair(peer, &wrong(&code.code), "x", T0 + second) == Err(PairError::Wrong) {
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, CODE_TRIES);
+    }
+
+    #[test]
+    fn only_a_hash_of_the_key_is_written_and_it_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let code = auth.new_code(T0).unwrap();
+        let key = auth.pair(PEER, &code.code, "  Kitchen\ttablet\n ", T0).unwrap();
+
+        let written = std::fs::read_to_string(dir.path().join("web-devices.json")).unwrap();
+        assert!(!written.contains(&key));
+        assert!(written.contains(&key_hash(&key)));
+        assert!(!dir.path().join("web-pairing-code.json").exists());
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let body = std::fs::read(entry.unwrap().path()).unwrap();
+            assert!(!String::from_utf8_lossy(&body).contains(&key));
+        }
+
+        // A new process reads the file and knows the device by its key.
+        let restarted = auth_in(dir.path());
+        assert!(restarted.verify(&key, T0 + 5).is_some());
+        assert_eq!(
+            restarted.devices(),
+            vec![Device {
+                id: auth.devices()[0].id.clone(),
+                name: "Kitchen tablet".into(),
+                paired_at_secs: T0,
+                last_seen_secs: T0,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_key_is_checked_against_every_device_and_anything_else_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let keys: Vec<String> = (0..3)
+            .map(|n| {
+                let code = auth.new_code(T0).unwrap();
+                auth.pair(PEER, &code.code, &format!("Device {n}"), T0).unwrap()
+            })
+            .collect();
+        for key in &keys {
+            assert!(auth.verify(key, T0).is_some());
+        }
+        let hash_of_first = auth.state().devices[0].key_hash.clone();
+        let mut one_off = keys[0].clone().into_bytes();
+        one_off[KEY_LEN - 1] ^= 1;
+        for bad in [
+            "",
+            "short",
+            &hash_of_first,                              // the stored hash is not a key
+            &hash_of_first[..KEY_LEN],
+            std::str::from_utf8(&one_off).unwrap(),      // one bit away from a real key
+            &"A".repeat(KEY_LEN),
+            &format!("{} ", &keys[0][..KEY_LEN - 1]),
+        ] {
+            assert!(auth.verify(bad, T0).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn last_seen_is_written_about_once_an_hour_and_renews_the_cookie_then() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let code = auth.new_code(T0).unwrap();
+        let key = auth.pair(PEER, &code.code, "Phone", T0).unwrap();
+        assert!(!auth.verify(&key, T0 + SEEN_INTERVAL_SECS - 1).unwrap().renew);
+        assert_eq!(auth.devices()[0].last_seen_secs, T0);
+        let later = T0 + 200 * 24 * 60 * 60; // half a year in a drawer
+        assert!(auth.verify(&key, later).unwrap().renew);
+        assert_eq!(auth_in(dir.path()).devices()[0].last_seen_secs, later);
+        assert!(!auth.verify(&key, later + 1).unwrap().renew);
+    }
+
+    #[test]
+    fn devices_are_renamed_and_removed_one_by_one_or_all_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let keys: Vec<String> = ["Phone", "Tablet", "Laptop"]
+            .iter()
+            .map(|name| {
+                let code = auth.new_code(T0).unwrap();
+                auth.pair(PEER, &code.code, name, T0).unwrap()
+            })
+            .collect();
+        let ids: Vec<String> = auth.devices().into_iter().map(|d| d.id).collect();
+
+        auth.rename(&ids[0], "  Hallway phone ").unwrap();
+        assert_eq!(auth.rename(&ids[0], " \n "), Err("Type a name for the device.".into()));
+        assert_eq!(auth.rename("gone", "x"), Err("That device is no longer paired.".into()));
+        assert_eq!(auth.rename(&ids[1], &"n".repeat(200)), Ok(()));
+        let names: Vec<String> = auth_in(dir.path()).devices().into_iter().map(|d| d.name).collect();
+        assert_eq!(names, ["Hallway phone".to_string(), "n".repeat(NAME_MAX_CHARS), "Laptop".into()]);
+
+        auth.remove(Some(&ids[1])).unwrap();
+        assert!(auth.verify(&keys[1], T0).is_none());
+        assert!(auth.verify(&keys[0], T0).is_some() && auth.verify(&keys[2], T0).is_some());
+        assert_eq!(auth_in(dir.path()).devices().len(), 2);
+
+        auth.remove(None).unwrap();
+        assert!(keys.iter().all(|key| auth.verify(key, T0).is_none()));
+        assert!(auth_in(dir.path()).devices().is_empty());
+    }
+
+    #[test]
+    fn the_desktop_is_told_when_a_device_pairs_and_when_a_code_is_used_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let told = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&told);
+        let auth = DeviceAuth::beside_config(&dir.path().join("config.json"), move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let code = auth.new_code(T0).unwrap();
+        auth.pair(PEER, &code.code, "Phone", T0).unwrap();
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+        let code = auth.new_code(T0).unwrap();
+        for n in 0..CODE_TRIES {
+            let peer = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 100 + n as u8));
+            let _ = auth.pair(peer, &wrong(&code.code), "x", T0);
+        }
+        assert_eq!(told.load(Ordering::SeqCst), 2);
+    }
+
+    // --- The guard, over HTTP ----------------------------------------------------------
+
+    /// The routes of the real server, each answering with its own name.
+    fn guarded(auth: &Arc<DeviceAuth>) -> Router {
+        Router::new()
+            .route("/api/health", get(|| async { "health" }))
+            .route("/api/cmd/{name}", post(|| async { "cmd" }))
+            .route("/api/media/{token}", get(|| async { "media" }))
+            .route(crate::web_server::UPLOAD_ROUTE, post(|| async { "upload" }))
+            .route(
+                "/api/events",
+                get(|| async {
+                    Body::from_stream(futures_util::stream::unfold((), |()| async {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                        Some((Ok::<_, std::convert::Infallible>("tick\n"), ()))
+                    }))
+                }),
+            )
+            .fallback(|| async { "page" })
+            .layer(axum::middleware::from_fn_with_state(Arc::clone(auth), guard))
+    }
+
+    async fn serve(router: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await;
+        });
+        base
+    }
+
+    /// Pair over HTTP as a browser does and return the cookie it was given.
+    async fn pair_over_http(auth: &DeviceAuth, base: &str) -> String {
+        let code = auth.new_code(now_secs()).unwrap().code;
+        let answer = reqwest::Client::new()
+            .post(format!("{base}{PAIR_ROUTE}"))
+            .header("origin", base)
+            .json(&json!({ "code": code, "name": "Phone" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 200);
+        let cookie = answer.headers()["set-cookie"].to_str().unwrap().to_string();
+        assert!(cookie.starts_with("iris_device="), "{cookie}");
+        for part in ["Path=/", "Max-Age=34560000", "HttpOnly", "SameSite=Strict"] {
+            assert!(cookie.split("; ").any(|p| p == part), "{cookie} lacks {part}");
+        }
+        assert!(!cookie.contains("Secure"), "{cookie}");
+        assert!(!cookie.contains("Expires"), "{cookie}");
+        cookie.split(';').next().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn every_route_refuses_without_a_key_and_answers_with_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let base = serve(guarded(&auth)).await;
+        let client = reqwest::Client::new();
+        let upload = crate::web_server::UPLOAD_ROUTE;
+        let routes = [
+            ("POST", "/api/cmd/get_app_bootstrap", "cmd"),
+            ("GET", "/api/events", "tick\n"),
+            ("POST", upload, "upload"),
+            ("GET", "/api/media/some-token", "media"),
+            ("GET", DEVICE_ROUTE, "{}"),
+            ("GET", "/api/anything-else", "page"),
+            ("GET", "/", "page"),
+            ("GET", "/assets/app.js", "page"),
+            ("GET", "/sw.js", "page"),
+        ];
+        let ask = |method: &str, path: &str, cookie: Option<&str>| {
+            let mut request = client.request(method.parse().unwrap(), format!("{base}{path}"));
+            if method == "POST" {
+                let kind = if path == upload { "application/octet-stream" } else { "application/json" };
+                request = request.header("content-type", kind).header("origin", &base).body("{}");
+            }
+            if let Some(cookie) = cookie {
+                request = request.header("cookie", cookie);
+            }
+            request.send()
+        };
+
+        for (method, path, _) in routes {
+            for cookie in [None, Some("iris_device=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"), Some("other=1")] {
+                let refused = ask(method, path, cookie).await.unwrap();
+                assert_eq!(refused.status(), 401, "{method} {path} {cookie:?}");
+                assert_eq!(refused.headers()["cache-control"], "no-store");
+                let body = refused.text().await.unwrap();
+                if method == "GET" && !path.starts_with("/api/") {
+                    assert!(body.contains("Pair this device with Iris"), "{path}");
+                } else {
+                    assert!(body.contains("not paired"), "{path}: {body}");
+                }
+            }
+        }
+
+        let cookie = pair_over_http(&auth, &base).await;
+        for (method, path, answer) in routes {
+            // Among other cookies too, as a browser sends them.
+            let mut accepted = ask(method, path, Some(&format!("theme=dark; {cookie}; x=y"))).await.unwrap();
+            assert_eq!(accepted.status(), 200, "{method} {path}");
+            let first = accepted.chunk().await.unwrap().unwrap();
+            assert_eq!(&first[..], answer.as_bytes(), "{method} {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn health_and_pairing_stay_open_to_a_browser_that_is_not_paired() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let base = serve(guarded(&auth)).await;
+        let client = reqwest::Client::new();
+
+        let health = client.get(format!("{base}/api/health")).send().await.unwrap();
+        assert_eq!(health.status(), 200);
+        assert_eq!(health.text().await.unwrap(), "health");
+
+        let page = client.get(format!("{base}/")).send().await.unwrap();
+        assert!(page.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
+        let policy = page.headers()["content-security-policy"].to_str().unwrap();
+        assert!(policy.contains("default-src 'none'") && policy.contains("frame-ancestors 'none'"));
+        // The page is complete in itself: it asks this server for nothing but the exchange.
+        let html = page.text().await.unwrap();
+        assert!(!html.contains("src=") && !html.contains("href="));
+        assert!(html.contains("fetch('/api/pair'"));
+        // It speaks to a new device and to one that was removed alike.
+        assert!(html.contains("This device is not paired with the Iris on your computer."));
+        assert!(html.contains("Was this device paired before?"));
+
+        // The exchange answers a wrong code in plain words, and the right one with a key.
+        auth.new_code(now_secs()).unwrap();
+        let pair = |code: String| {
+            client
+                .post(format!("{base}{PAIR_ROUTE}"))
+                .header("origin", &base)
+                .json(&json!({ "code": code, "name": "Phone" }))
+                .send()
+        };
+        let code = auth.current_code(now_secs()).unwrap().code;
+        let refused = pair(wrong(&code)).await.unwrap();
+        assert_eq!(refused.status(), 403);
+        assert!(refused.headers().get("set-cookie").is_none());
+        assert!(refused.text().await.unwrap().contains("That code is not right"));
+        assert_eq!(pair(code).await.unwrap().status(), 200);
+        let stale = pair("123456".into()).await.unwrap();
+        assert_eq!(stale.status(), 403);
+        assert!(stale.text().await.unwrap().contains("no longer good"));
+        for body in ["", "{}", "[1]", r#"{"code":123456}"#] {
+            let malformed = client
+                .post(format!("{base}{PAIR_ROUTE}"))
+                .header("origin", &base)
+                .header("content-type", "application/json")
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(malformed.status(), 400, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn too_many_wrong_codes_over_http_are_told_how_long_to_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let base = serve(guarded(&auth)).await;
+        let client = reqwest::Client::new();
+        let code = auth.new_code(now_secs()).unwrap().code;
+        let mut last = None;
+        for _ in 0..=ADDRESS_FREE_TRIES + 1 {
+            last = Some(
+                client
+                    .post(format!("{base}{PAIR_ROUTE}"))
+                    .header("origin", &base)
+                    .json(&json!({ "code": wrong(&code) }))
+                    .send()
+                    .await
+                    .unwrap(),
+            );
+        }
+        let locked = last.unwrap();
+        assert_eq!(locked.status(), 429);
+        let wait: u64 = locked.headers()["retry-after"].to_str().unwrap().parse().unwrap();
+        assert!((1..=LOCKOUT_BASE_SECS).contains(&wait));
+        let message = locked.text().await.unwrap();
+        assert!(message.contains("Too many wrong codes. Wait") && message.contains("seconds"), "{message}");
+        // The right code is not even looked at while the address is locked out.
+        let right = client
+            .post(format!("{base}{PAIR_ROUTE}"))
+            .header("origin", &base)
+            .json(&json!({ "code": code }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(right.status(), 429);
+        assert!(auth.devices().is_empty());
+    }
+
+    #[tokio::test]
+    async fn requests_from_another_site_or_in_a_form_another_site_can_send_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let base = serve(guarded(&auth)).await;
+        let cookie = pair_over_http(&auth, &base).await;
+        let client = reqwest::Client::new();
+        let host = base.strip_prefix("http://").unwrap().to_string();
+        let post = |path: &str, headers: Vec<(&'static str, String)>| {
+            let mut request = client.post(format!("{base}{path}")).header("cookie", &cookie).body("{}");
+            for (name, value) in headers {
+                request = request.header(name, value);
+            }
+            request.send()
+        };
+        let json = || ("content-type", "application/json".to_string());
+
+        // The page's own address, whichever name the server was reached by.
+        for origin in [base.clone(), format!("https://{host}"), base.to_uppercase().replace("HTTP", "http")] {
+            assert_eq!(post("/api/cmd/x", vec![json(), ("origin", origin)]).await.unwrap().status(), 200);
+        }
+        let proxied = vec![json(), ("origin", "https://iris.example".to_string()), ("x-forwarded-host", "iris.example".to_string())];
+        assert_eq!(post("/api/cmd/x", proxied).await.unwrap().status(), 200);
+        // A program that is not a browser sends no Origin.
+        assert_eq!(post("/api/cmd/x", vec![json()]).await.unwrap().status(), 200);
+
+        for origin in ["https://other.example", "http://127.0.0.1:1", "null", "", &host] {
+            for path in ["/api/cmd/x", PAIR_ROUTE, crate::web_server::UPLOAD_ROUTE] {
+                let refused = post(path, vec![json(), ("origin", origin.to_string())]).await.unwrap();
+                assert_eq!(refused.status(), 403, "{origin} {path}");
+            }
+        }
+        let cross = vec![json(), ("sec-fetch-site", "cross-site".to_string())];
+        assert_eq!(post("/api/cmd/x", cross).await.unwrap().status(), 403);
+        let preflight = client
+            .request(reqwest::Method::OPTIONS, format!("{base}/api/cmd/x"))
+            .header("origin", "https://other.example")
+            .header("access-control-request-method", "POST")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(preflight.status(), 403);
+        assert!(preflight.headers().get("access-control-allow-origin").is_none());
+
+        // The body types a form of another site can send without asking, and none at all.
+        for kind in ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"] {
+            for path in ["/api/cmd/x", PAIR_ROUTE] {
+                let refused = post(path, vec![("content-type", kind.to_string()), ("origin", base.clone())]).await.unwrap();
+                assert_eq!(refused.status(), 415, "{kind} {path}");
+            }
+        }
+        let bare = client
+            .post(format!("{base}/api/cmd/x"))
+            .header("cookie", &cookie)
+            .header("origin", &base)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bare.status(), 415);
+        let charset = vec![("content-type", "application/json; charset=utf-8".to_string()), ("origin", base.clone())];
+        assert_eq!(post("/api/cmd/x", charset).await.unwrap().status(), 200);
+    }
+
+    #[tokio::test]
+    async fn removing_a_device_cuts_its_open_event_stream_and_refuses_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let base = serve(guarded(&auth)).await;
+        let phone = pair_over_http(&auth, &base).await;
+        let tablet = pair_over_http(&auth, &base).await;
+        let client = reqwest::Client::new();
+        let mut streams = Vec::new();
+        for cookie in [&phone, &tablet] {
+            let mut stream = client
+                .get(format!("{base}/api/events"))
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap()
+                .bytes_stream();
+            assert_eq!(&stream.next().await.unwrap().unwrap()[..], b"tick\n");
+            streams.push(stream);
+        }
+        let mut tablet_stream = streams.pop().unwrap();
+        let mut phone_stream = streams.pop().unwrap();
+
+        let phone_id = auth.devices()[0].id.clone();
+        auth.remove(Some(&phone_id)).unwrap();
+
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while let Some(Ok(_)) = phone_stream.next().await {}
+        })
+        .await;
+        assert!(ended.is_ok(), "the removed device's stream stayed open");
+        let again = client.get(format!("{base}/api/events")).header("cookie", &phone).send().await.unwrap();
+        assert_eq!(again.status(), 401);
+        // The other device is untouched.
+        assert_eq!(&tablet_stream.next().await.unwrap().unwrap()[..], b"tick\n");
+        let still = client.get(format!("{base}{DEVICE_ROUTE}")).header("cookie", &tablet).send().await.unwrap();
+        assert_eq!(still.status(), 200);
+    }
+
+    /// A private-address provider answers https itself and passes each request on to this
+    /// server with the name it was reached by in `Host` and `X-Forwarded-Host`, and
+    /// `X-Forwarded-Proto: https`. Pairing and everything after it has to work that way.
+    #[tokio::test]
+    async fn pairing_and_commands_work_through_a_private_https_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let base = serve(guarded(&auth)).await;
+        let client = reqwest::Client::new();
+        let name = "my-computer.example-net.ts.net";
+        let through = |request: reqwest::RequestBuilder| {
+            request
+                .header("host", name)
+                .header("x-forwarded-host", name)
+                .header("x-forwarded-proto", "https")
+                .header("x-forwarded-for", "100.64.0.7")
+        };
+
+        let page = through(client.get(format!("{base}/"))).send().await.unwrap();
+        assert_eq!(page.status(), 401);
+        assert!(page.text().await.unwrap().contains("Pair this device with Iris"));
+
+        let code = auth.new_code(now_secs()).unwrap().code;
+        let paired = through(client.post(format!("{base}{PAIR_ROUTE}")))
+            .header("origin", format!("https://{name}"))
+            .json(&json!({ "code": code, "name": "iPhone" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(paired.status(), 200);
+        let cookie = paired.headers()["set-cookie"].to_str().unwrap().to_string();
+        assert!(cookie.ends_with("; Secure"), "{cookie}");
+        let key = cookie.split(';').next().unwrap().to_string();
+
+        let command = through(client.post(format!("{base}/api/cmd/x")))
+            .header("origin", format!("https://{name}"))
+            .header("cookie", &key)
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(command.status(), 200);
+        // A page of another site is still refused, whatever it is forwarded as.
+        let other = through(client.post(format!("{base}/api/cmd/x")))
+            .header("origin", "https://other.example")
+            .header("cookie", &key)
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(other.status(), 403);
+        // A renewed cookie stays Secure although the request itself names no page.
+        auth.state().devices[0].last_seen_secs -= SEEN_INTERVAL_SECS;
+        let renewed = through(client.get(format!("{base}{DEVICE_ROUTE}"))).header("cookie", &key).send().await.unwrap();
+        assert!(renewed.headers()["set-cookie"].to_str().unwrap().ends_with("; Secure"));
+    }
+
+    #[tokio::test]
+    async fn the_cookie_is_secure_on_an_https_page_and_renewed_while_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let base = serve(guarded(&auth)).await;
+        let host = base.strip_prefix("http://").unwrap();
+        let client = reqwest::Client::new();
+        let code = auth.new_code(now_secs()).unwrap().code;
+        let paired = client
+            .post(format!("{base}{PAIR_ROUTE}"))
+            .header("origin", format!("https://{host}"))
+            .json(&json!({ "code": code }))
+            .send()
+            .await
+            .unwrap();
+        let cookie = paired.headers()["set-cookie"].to_str().unwrap().to_string();
+        assert!(cookie.ends_with("; HttpOnly; SameSite=Strict; Secure"), "{cookie}");
+        assert_eq!(auth.devices()[0].name, "Browser");
+
+        let key = cookie.split(';').next().unwrap().to_string();
+        let fresh = client.get(format!("{base}{DEVICE_ROUTE}")).header("cookie", &key).send().await.unwrap();
+        assert!(fresh.headers().get("set-cookie").is_none());
+        // An hour or more since it was last seen: the same key again, with a new lifetime.
+        auth.state().devices[0].last_seen_secs -= SEEN_INTERVAL_SECS;
+        let renewed = client.get(format!("{base}{DEVICE_ROUTE}")).header("cookie", &key).send().await.unwrap();
+        let again = renewed.headers()["set-cookie"].to_str().unwrap();
+        assert!(again.starts_with(&key) && again.contains("Max-Age=34560000"), "{again}");
+    }
+}

@@ -115,9 +115,14 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
   return invokeCommand<AppBootstrap>('get_app_bootstrap');
 }
 
-export async function saveUiPreferences(ui: UiPreferences): Promise<UiPreferences> {
-  if (!isTauriRuntime()) return ui;
-  return invokeCommand<UiPreferences>('save_ui_preferences', { ui });
+/**
+ * Save the keys of `ui`; a key left out keeps its saved value. Answers with the whole
+ * section as stored. `by` names this page, and comes back in `iris://ui-changed`. Call it
+ * through `saveUi` (`uiPreferences.ts`), which decides which keys this client may send.
+ */
+export async function saveUiPreferences(ui: Partial<UiPreferences>, by: string): Promise<UiPreferences> {
+  if (!isTauriRuntime()) return ui as UiPreferences;
+  return invokeCommand<UiPreferences>('save_ui_preferences', { ui, by });
 }
 
 /** Show the folder that holds the Iris config file in the system file manager. */

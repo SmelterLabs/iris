@@ -10,8 +10,10 @@ import ModelsProvidersSection from './sections/ModelsProvidersSection.svelte';
 import NewSessionDefaultsSection from './sections/NewSessionDefaultsSection.svelte';
 import SidebarSection from './sections/SidebarSection.svelte';
 import VoiceSection from './sections/VoiceSection.svelte';
+import WebAccessSection from './sections/WebAccessSection.svelte';
 import BrowserSection from './BrowserSection.svelte';
 import SandboxesSection from './SandboxesSection.svelte';
+import { isTauriRuntime } from '../transport';
 import type { SettingsSectionProps } from './types';
 
 export interface SettingsSection {
@@ -25,12 +27,28 @@ export interface SettingsSection {
 }
 
 /**
+ * "Web and mobile access" is switched, and devices are paired and removed, from the desktop
+ * window only, so the section is never listed in the browser client.
+ */
+const WEB_ACCESS_SECTION: SettingsSection = {
+  id: 'web-access',
+  label: 'Web and mobile access',
+  summary: 'Use this Iris from a phone, tablet or another browser, and choose which devices may.',
+  // Reads and writes through its own commands; the shared section props are unused.
+  component: WebAccessSection as unknown as Component<SettingsSectionProps>,
+};
+
+/**
  * Every section of the Settings view, in display order.
  *
  * To add a section: create a component under `sections/` that takes
  * `SettingsSectionProps`, then add one entry here.
  */
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
+export function listSettingsSections(webAccess: boolean): readonly SettingsSection[] {
+  return ALL_SETTINGS_SECTIONS.filter((section) => webAccess || section !== WEB_ACCESS_SECTION);
+}
+
+const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'appearance',
     label: 'Appearance',
@@ -76,6 +94,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     // Reads and writes through its own commands; the shared section props are unused.
     component: BrowserSection as unknown as Component<SettingsSectionProps>,
   },
+  WEB_ACCESS_SECTION,
   {
     id: 'new-session',
     label: 'New session defaults',
@@ -114,6 +133,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     component: AboutSection,
   },
 ];
+
+export const SETTINGS_SECTIONS = listSettingsSections(isTauriRuntime());
 
 export const DEFAULT_SETTINGS_SECTION_ID = SETTINGS_SECTIONS[0].id;
 

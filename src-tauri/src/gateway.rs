@@ -2644,6 +2644,7 @@ mod tests {
             sandboxes: Vec::new(),
             ui: Default::default(),
             agent_settings: Default::default(),
+            web_access: Default::default(),
         }
     }
 

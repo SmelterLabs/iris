@@ -27,6 +27,33 @@ Settings has two pages that belong to the rail: **Sandboxes** ([`SandboxesSectio
 - **Every refused or failed read is an answer with a status, not an error.** Preview, listing, changes and diff commands return a `status` field. The tab renders it as a sentence with **Try again** where retrying can help. An `Err` is reserved for an agent that no longer exists, and in the IPC wrappers for a missing backend.
 - **Credentials stay out of the webview.** Remote reads go through Rust, which attaches the host's bearer token. Files that usually hold secrets are refused by the same rules on every route ([Path safety](#path-safety-shared-by-artifacts-files-and-changes)).
 
+## Saved preferences: per device or shared
+
+The saved interface state is the `ui` section of the config file. Since one Iris can be open in the desktop window and in several browsers at once, every key is either **shared** (it belongs to the person, and every device shows the same value) or **device** (it describes how one screen is arranged). [`uiPreferences.ts`](../src/lib/uiPreferences.ts) is the one place that decides: `UI_KEY_SCOPE` lists every key, and the type checker refuses a key of `UiPreferences` that is not in it.
+
+| Scope | Keys |
+|---|---|
+| **Device**: this screen's arrangement | `sidebarCollapsed`, `sidebarWidth`, `rightRailOpen`, `rightRailTab`, `rightRailWidth`, `rightRailSplit`, `rightRailSecondaryTab`, `environmentHiddenSections`, `chatTextSize`, `sidebarTextSize`, `density`, `chatWidth`, `statusBarVisible`, `statusBarHiddenItems`, `statusBarAccountUsage`, `menuTransparency` |
+| **Shared**: the person's workspace | `smartFolders`, `groupBy`, `orderBy`, `orderDirection`, `projectOrder`, `projectOrderMode`, `agentOrder`, `collapsedGroups`, `favoriteModels`, `newSessionDefaults`, `folderStartDirs`, `hostFilter`, `startupAgentId`, `activityDetail`, `showMessageTimestamps`, `showMessageUsage`, `updateChannel`, `autoResumeAfterRestart` |
+
+The rail's maximised state and the sandbox sessions are not saved at all.
+
+| Client | Device keys | Shared keys |
+|---|---|---|
+| Desktop window | Read from and saved to the config file, as before. | Read from and saved to the config file. |
+| Browser client (`iris-web`, Web and mobile access) | Kept in the browser's own storage (`localStorage`, key `iris.deviceLayout`) and never sent. Until the device has saved an arrangement of its own, it starts from the config file's values, except that the workspace rail starts closed (on a phone an open rail covers the whole screen). | Read from the config file. A save sends only the shared keys this device changed, so a page that was asleep does not write old values back. |
+| Preview mode | In memory, like everything else there. | In memory. |
+
+How it is wired:
+
+- `App.svelte` knows nothing of the split. It hands `connectUi` two functions: `applyUi`, which sets only the keys it is given, and `currentUi`, which returns the whole state. The connection applies the starting values (`start`), re-reads shared ones (`refresh`), saves (`save`) and follows other devices by itself.
+- A browser client compares against the shared values as the app held them when they last matched the server, so arranging the screen sends nothing at all, and the defaults the app fills in for unset keys are not written back.
+- The backend does not know the split either. `save_ui_preferences(ui, by)` lays the keys it is sent over the stored section (`UiPreferences::patched`); a key that is not sent keeps its value. It writes and announces only when something changed.
+- A change is announced to every client as `iris://ui-changed` with `{ ui, by }`: the whole section and the id the saving page gave. A page ignores its own save and takes the **shared** keys from anyone else's; device keys in the event are dropped on every client, the desktop window included. `save_new_session_defaults` announces the same way. `iris://config-changed` and a reconnected event stream also re-read the shared keys only.
+- A browser whose storage is blocked or unreadable starts from the config file each time and keeps its arrangement until the page is closed.
+
+Tests: [`uiPreferences.test.ts`](../src/lib/uiPreferences.test.ts) holds the key list against the fields of the Rust struct, so a key added on either side fails until it is classified, and covers what each kind of client sends, stores and takes from an event. `config.rs` and `web_server.rs` cover the patch and the event.
+
 ## Rail frame
 
 Source: [`rightRail.ts`](../src/lib/rightRail.ts) (plain TypeScript, tests in [`rightRail.test.ts`](../src/lib/rightRail.test.ts)), [`RightRailFrame.svelte`](../src/lib/components/RightRailFrame.svelte) (tests in [`rightRailFrame.svelte.test.ts`](../src/lib/components/rightRailFrame.svelte.test.ts)), [`RightRailIcon.svelte`](../src/lib/components/RightRailIcon.svelte).

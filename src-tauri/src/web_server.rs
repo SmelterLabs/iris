@@ -1,10 +1,13 @@
-//! Optional HTTP + SSE web server (`iris-web` and in-app Web & Mobile Access).
+//! Optional HTTP + SSE web server (`iris-web`, and the desktop app's Web and mobile access,
+//! which `web_access` starts and stops).
 //!
-//! Serves the built Iris frontend (`dist/`) and exposes the same Rust backend
-//! commands over `POST /api/cmd/{name}` plus real-time `GET /api/events` SSE
-//! streaming. All gateway bearer tokens remain strictly inside Rust.
+//! Serves the built Iris frontend (a `dist/` folder, or the files embedded in the desktop
+//! binary) and exposes the same Rust backend commands over `POST /api/cmd/{name}` plus
+//! real-time `GET /api/events` SSE streaming. All gateway bearer tokens remain strictly
+//! inside Rust.
 
 use crate::attachment_commands::{self, AttachmentState};
+use crate::web_auth::DeviceAuth;
 use crate::{account_pool, agent_models, folders, provider_auth, restart_resume, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, workspace_settings, AppState, IrisState};
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State as AxumState};
@@ -20,7 +23,6 @@ use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-#[cfg(not(feature = "desktop"))]
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -86,26 +88,70 @@ impl WebContext {
     }
 }
 
-/// Build the Axum router serving `/api/*` and (when provided) the static frontend `dist_dir`.
-pub fn build_router(ctx: WebContext, dist_dir: Option<PathBuf>) -> Router {
-    let mut router = Router::new()
+/// Where the files of the frontend come from. Either way an address that names no file
+/// answers with `index.html`, and every file gets the `static_cache_control` rules.
+pub enum Frontend {
+    /// A folder of built files on disk (`iris-web`).
+    Dir(PathBuf),
+    /// Files found by request path, such as those embedded in the desktop binary. The path
+    /// starts with `/` and never holds `..`, `\` or `:`.
+    Lookup(Arc<dyn Fn(&str) -> Option<FrontendFile> + Send + Sync>),
+}
+
+pub struct FrontendFile {
+    pub bytes: Vec<u8>,
+    pub mime_type: String,
+}
+
+/// Build the Axum router serving `/api/*` and (when provided) the static frontend. With
+/// `devices`, every route is behind `web_auth::guard`: only a paired device gets past the
+/// pairing page.
+pub fn build_router(
+    ctx: WebContext,
+    frontend: Option<Frontend>,
+    devices: Option<Arc<DeviceAuth>>,
+) -> Router {
+    let router = Router::new()
         .merge(ctx.app_state().media.router("/api/media/{token}"))
         .route("/api/health", get(handle_health))
         .route("/api/events", get(handle_events))
         .route("/api/cmd/{name}", post(handle_command))
         .route(UPLOAD_ROUTE, post(handle_attachment_upload))
         .with_state(ctx);
-
-    if let Some(dir) = dist_dir {
-        let index = dir.join("index.html");
-        let service = ServeDir::new(&dir).fallback(ServeFile::new(index));
-        let frontend = Router::new()
-            .fallback_service(service)
-            .layer(axum::middleware::from_fn(static_cache_headers));
-        router = router.merge(frontend);
+    let router = match frontend {
+        Some(frontend) => router.merge(frontend_router(frontend)),
+        None => router,
+    };
+    match devices {
+        Some(devices) => router.layer(axum::middleware::from_fn_with_state(devices, crate::web_auth::guard)),
+        None => router,
     }
+}
 
-    router
+fn frontend_router(frontend: Frontend) -> Router {
+    let files = match frontend {
+        Frontend::Dir(dir) => {
+            let index = dir.join("index.html");
+            Router::new().fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(index)))
+        }
+        Frontend::Lookup(lookup) => Router::new().fallback_service(get(
+            move |uri: axum::http::Uri| {
+                let path = uri.path();
+                let named = path
+                    .split('/')
+                    .all(|part| part != ".." && !part.contains(['\\', ':']));
+                let file = Some(path)
+                    .filter(|path| named && *path != "/")
+                    .and_then(|path| lookup(path))
+                    .or_else(|| lookup("/index.html"));
+                std::future::ready(match file {
+                    Some(file) => ([(header::CONTENT_TYPE, file.mime_type)], file.bytes).into_response(),
+                    None => StatusCode::NOT_FOUND.into_response(),
+                })
+            },
+        )),
+    };
+    files.layer(axum::middleware::from_fn(static_cache_headers))
 }
 
 /// `Cache-Control` for a file of the frontend. Vite puts a content hash in every name under
@@ -138,13 +184,14 @@ async fn static_cache_headers(
 pub async fn serve(
     addr: SocketAddr,
     ctx: WebContext,
-    dist_dir: Option<PathBuf>,
+    frontend: Option<Frontend>,
+    devices: Option<Arc<DeviceAuth>>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|e| format!("Could not bind Iris web server on {addr}: {e}"))?;
-    let router = build_router(ctx, dist_dir);
-    axum::serve(listener, router)
+    let router = build_router(ctx, frontend, devices);
+    axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
         .await
         .map_err(|e| format!("Iris web server stopped with an error: {e}"))
 }
@@ -375,12 +422,31 @@ fn opt_arg<T: DeserializeOwned>(args: &Value, key: &str) -> Result<Option<T>, (S
     }
 }
 
+/// In the desktop app, a browser's edit of a host must leave alone what decides which
+/// command Iris runs on the computer and where it writes; those are set in the app's own
+/// window. (`iris-web` has no window, so there its own Settings page stays the place.)
+#[cfg(feature = "desktop")]
+fn computer_only(kept: bool) -> Result<(), (StatusCode, String)> {
+    if kept {
+        return Ok(());
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        "The gateway restart command and the Hermes folder can only be changed in Iris on the computer itself."
+            .to_string(),
+    ))
+}
+
 async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResult {
     let state = ctx.app_state();
     match name {
         // --- Bootstrap, config & local UI state ---
         "get_app_bootstrap" => map_cmd(super::get_app_bootstrap(state)),
-        "save_ui_preferences" => map_cmd(super::save_ui_preferences(state, req_arg(&args, "ui")?)),
+        "save_ui_preferences" => map_cmd(super::save_ui_preferences(
+            state,
+            req_arg(&args, "ui")?,
+            opt_arg(&args, "by")?,
+        )),
         "save_new_session_defaults" => {
             map_cmd(super::save_new_session_defaults(state, req_arg(&args, "defaults")?))
         }
@@ -885,16 +951,23 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
 
         // --- Workspace settings & folders ---
         "settings_get_workspace" => map_settings(workspace_settings::settings_get_workspace(state)),
-        "settings_create_host" => map_settings(workspace_settings::settings_create_host(
-            state,
-            req_arg(&args, "input")?,
-            opt_arg(&args, "token")?,
-        )),
-        "settings_update_host" => map_settings(workspace_settings::settings_update_host(
-            state,
-            req_arg(&args, "hostId")?,
-            req_arg(&args, "input")?,
-        )),
+        "settings_create_host" => {
+            let input: workspace_settings::HostInput = req_arg(&args, "input")?;
+            #[cfg(feature = "desktop")]
+            computer_only(workspace_settings::keeps_computer_only_host_settings(None, &input))?;
+            map_settings(workspace_settings::settings_create_host(state, input, opt_arg(&args, "token")?))
+        }
+        "settings_update_host" => {
+            let host_id: String = req_arg(&args, "hostId")?;
+            let input: workspace_settings::HostInput = req_arg(&args, "input")?;
+            #[cfg(feature = "desktop")]
+            {
+                let cfg = state.snapshot_config().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                let stored = cfg.hosts.iter().find(|host| host.id == host_id);
+                computer_only(workspace_settings::keeps_computer_only_host_settings(stored, &input))?;
+            }
+            map_settings(workspace_settings::settings_update_host(state, host_id, input))
+        }
         "settings_remove_host" => map_settings(workspace_settings::settings_remove_host(
             state,
             req_arg(&args, "hostId")?,
@@ -1181,6 +1254,14 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "check_app_updates" => {
             map_cmd(super::check_app_updates(state, opt_arg(&args, "channel")?).await)
         }
+        // The desktop app updates itself from its own window. The rebuild below is the one of
+        // `iris-web` and ends the process it runs in.
+        #[cfg(feature = "desktop")]
+        "apply_app_update" => Err((
+            StatusCode::NOT_IMPLEMENTED,
+            "Update Iris from the desktop app on your computer.".to_string(),
+        )),
+        #[cfg(not(feature = "desktop"))]
         "apply_app_update" => {
             let cfg = state.snapshot_config().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             let active = state.active_stream_count();
@@ -1272,7 +1353,7 @@ mod tests {
         let cfg_path = dir.path().join("config.json");
         let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
         let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
-        let router = build_router(WebContext::from_headless(app_state, att_state), None);
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1318,6 +1399,20 @@ mod tests {
             .unwrap();
         assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
 
+        // Web and mobile access is switched from the desktop window only: a browser can
+        // neither read nor change it, and asking leaves the config file as it was.
+        let config_before = std::fs::read_to_string(&cfg_path).unwrap();
+        for command in crate::web_access::DESKTOP_COMMANDS {
+            let refused = client
+                .post(format!("{base}/api/cmd/{command}"))
+                .json(&json!({ "enabled": true, "port": 9100 }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), reqwest::StatusCode::NOT_FOUND, "{command}");
+        }
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), config_before);
+
         // Restart-resume IPC commands are exposed over HTTP too.
         let hint_resp = client
             .post(format!("{base}/api/cmd/set_active_session_hint"))
@@ -1348,13 +1443,170 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saving_some_preferences_keeps_the_rest_and_tells_every_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        std::fs::write(
+            &cfg_path,
+            r#"{"version":1,"hosts":[],"agents":[],"projects":[],"ui":{"groupBy":"project","orderBy":"updated","orderDirection":"desc","density":"compact","sidebarWidth":412,"rightRailOpen":true,"chatTextSize":130}}"#,
+        )
+        .unwrap();
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let mut events = app_state.web_events.subscribe();
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let save = |body: Value| {
+            client
+                .post(format!("http://{addr}/api/cmd/save_ui_preferences"))
+                .json(&body)
+                .send()
+        };
+        let on_disk = || -> Value {
+            serde_json::from_str::<Value>(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap()["ui"].clone()
+        };
+
+        // A browser client saves a shared key and names itself.
+        let saved = save(json!({ "ui": { "groupBy": "agent" }, "by": "client-1" })).await.unwrap();
+        assert_eq!(saved.status(), reqwest::StatusCode::OK);
+        let stored: Value = saved.json().await.unwrap();
+        assert_eq!(stored["groupBy"], "agent");
+        for ui in [&stored, &on_disk()] {
+            assert_eq!(ui["groupBy"], "agent");
+            assert_eq!(ui["density"], "compact");
+            assert_eq!(ui["sidebarWidth"], 412);
+            assert_eq!(ui["rightRailOpen"], true);
+            assert_eq!(ui["chatTextSize"], 130);
+        }
+        let event = events.try_recv().expect("an event for the change");
+        assert_eq!(event.event, crate::UI_CHANGED_EVENT);
+        assert_eq!(event.payload["by"], "client-1");
+        assert_eq!(event.payload["ui"], stored);
+
+        // Saving what is already saved writes nothing and tells nobody.
+        let before = std::fs::read_to_string(&cfg_path).unwrap();
+        for body in [json!({ "ui": { "groupBy": "agent" } }), json!({ "ui": {} })] {
+            assert_eq!(save(body).await.unwrap().status(), reqwest::StatusCode::OK);
+        }
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), before);
+        assert!(events.try_recv().is_err());
+
+        // A patch that cannot be read is refused and changes nothing.
+        let refused = save(json!({ "ui": { "sidebarWidth": "wide" } })).await.unwrap();
+        assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), before);
+
+        // New-session defaults reach every client too.
+        let defaults = client
+            .post(format!("http://{addr}/api/cmd/save_new_session_defaults"))
+            .json(&json!({ "defaults": { "hostId": null, "agentId": null, "projectId": null, "autoName": false } }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(defaults.status(), reqwest::StatusCode::OK);
+        let event = events.try_recv().expect("an event for the defaults");
+        assert_eq!(event.event, crate::UI_CHANGED_EVENT);
+        assert_eq!(event.payload["by"], Value::Null);
+        assert_eq!(event.payload["ui"]["newSessionDefaults"]["autoName"], false);
+        assert_eq!(event.payload["ui"]["sidebarWidth"], 412);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn with_pairing_on_the_real_routes_answer_a_paired_device_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let dist = dir.path().join("dist");
+        std::fs::create_dir_all(dist.join("assets")).unwrap();
+        std::fs::write(dist.join("index.html"), "<!doctype html>app").unwrap();
+        std::fs::write(dist.join("assets").join("app.js"), "console.log(1)").unwrap();
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let devices = DeviceAuth::beside_config(&cfg_path, || {});
+        let router = build_router(
+            WebContext::from_headless(app_state, att_state),
+            Some(Frontend::Dir(dist)),
+            Some(Arc::clone(&devices)),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await;
+        });
+        let client = reqwest::Client::new();
+        let ask = |method: &str, path: &str, cookie: Option<&str>| {
+            let mut request = client.request(method.parse().unwrap(), format!("{base}{path}"));
+            if method == "POST" {
+                let kind = if path.starts_with(UPLOAD_ROUTE) { "application/octet-stream" } else { "application/json" };
+                request = request.header("content-type", kind).header("origin", &base).body("{}");
+            }
+            if let Some(cookie) = cookie {
+                request = request.header("cookie", cookie);
+            }
+            request.send()
+        };
+        let upload = format!("{UPLOAD_ROUTE}?name=note.txt");
+        // (method, path, status for a paired device)
+        let routes = [
+            ("POST", "/api/cmd/get_app_bootstrap", 200),
+            ("POST", "/api/cmd/list_running_sessions", 200),
+            ("GET", "/api/events", 200),
+            ("POST", upload.as_str(), 200),
+            ("GET", "/api/media/no-such-token", 404),
+            ("GET", "/", 200),
+            ("GET", "/index.html", 200),
+            ("GET", "/assets/app.js", 200),
+            ("GET", "/sessions/any-route", 200),
+        ];
+
+        for (method, path, _) in routes {
+            let refused = ask(method, path, None).await.unwrap();
+            assert_eq!(refused.status(), 401, "{method} {path}");
+            let body = refused.text().await.unwrap();
+            assert!(!body.contains("<!doctype html>app") && !body.contains("console.log"), "{path}");
+        }
+        assert_eq!(ask("GET", "/api/health", None).await.unwrap().status(), 200);
+        assert!(!cfg_path.with_file_name("attachments").join("note.txt").exists());
+
+        let code = devices.new_code(crate::web_auth::now_secs()).unwrap().code;
+        let paired = client
+            .post(format!("{base}{}", crate::web_auth::PAIR_ROUTE))
+            .header("origin", &base)
+            .json(&json!({ "code": code, "name": "Phone" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(paired.status(), 200);
+        let cookie = paired.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+
+        for (method, path, status) in routes {
+            let answered = ask(method, path, Some(&cookie)).await.unwrap();
+            assert_eq!(answered.status().as_u16(), status, "{method} {path}");
+        }
+        // A paired browser still cannot reach the commands that switch access or manage devices.
+        for command in crate::web_access::DESKTOP_COMMANDS {
+            let refused = ask("POST", &format!("/api/cmd/{command}"), Some(&cookie)).await.unwrap();
+            assert_eq!(refused.status(), 404, "{command}");
+        }
+        assert_eq!(devices.devices().len(), 1);
+
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn a_browser_can_attach_a_file_of_its_own_device() {
         let dir = tempfile::tempdir().unwrap();
         let cfg_path = dir.path().join("config.json");
         let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
         let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
         let store = Arc::clone(&att_state.store);
-        let router = build_router(WebContext::from_headless(app_state, att_state), None);
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -1452,8 +1704,101 @@ mod tests {
 }
 
 #[cfg(test)]
-mod static_cache_tests {
-    use super::static_cache_control;
+mod frontend_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// The dispatcher is one `match` on the command name, so a name that is not written in
+    /// it cannot be reached from a browser. Holds in the desktop build too, where no test
+    /// can stand up a whole `WebContext`.
+    #[test]
+    fn the_access_commands_are_not_in_the_web_dispatcher() {
+        let source = include_str!("web_server.rs");
+        let dispatcher = &source[source.find("async fn dispatch_command").unwrap()
+            ..source.find("pub fn resolve_dist_dir").unwrap()];
+        assert!(dispatcher.contains("\"get_app_bootstrap\" =>"));
+        for command in crate::web_access::DESKTOP_COMMANDS {
+            assert!(!dispatcher.contains(command), "{command}");
+        }
+    }
+
+    /// In the desktop app a browser must not be able to hand Iris a command to run. Both
+    /// ways of saving a host check the edit first, and the check is compiled into exactly
+    /// the build that has a desktop window.
+    #[test]
+    fn a_browser_cannot_set_what_iris_runs_on_the_computer_in_the_desktop_app() {
+        let source = include_str!("web_server.rs");
+        let dispatcher = &source[source.find("async fn dispatch_command").unwrap()
+            ..source.find("pub fn resolve_dist_dir").unwrap()];
+        for arm in ["\"settings_create_host\" =>", "\"settings_update_host\" =>"] {
+            let body = &dispatcher[dispatcher.find(arm).unwrap()..];
+            let body = &body[..body.find("map_settings(").unwrap()];
+            assert!(body.contains("#[cfg(feature = \"desktop\")]"), "{arm}");
+            assert!(body.contains("computer_only(workspace_settings::keeps_computer_only_host_settings("), "{arm}");
+        }
+        #[cfg(feature = "desktop")]
+        {
+            assert!(computer_only(true).is_ok());
+            let (status, message) = computer_only(false).unwrap_err();
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert!(message.contains("only be changed in Iris on the computer itself"), "{message}");
+        }
+    }
+
+    #[tokio::test]
+    async fn looked_up_files_get_the_folder_rules_index_fallback_and_cache_headers() {
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&asked);
+        let router = frontend_router(Frontend::Lookup(Arc::new(move |path| {
+            seen.lock().unwrap().push(path.to_string());
+            let (body, mime_type) = match path {
+                "/index.html" => ("<!doctype html>app", "text/html"),
+                "/assets/app-AbC123.js" => ("console.log(1)", "text/javascript"),
+                _ => return None,
+            };
+            Some(FrontendFile { bytes: body.into(), mime_type: mime_type.into() })
+        })));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+
+        let asset = client.get(format!("http://{addr}/assets/app-AbC123.js")).send().await.unwrap();
+        assert_eq!(asset.headers()["content-type"], "text/javascript");
+        assert_eq!(asset.headers()["cache-control"], "public, max-age=31536000, immutable");
+        assert_eq!(asset.text().await.unwrap(), "console.log(1)");
+
+        for path in ["/", "/index.html", "/sessions/any-route", "/assets/gone.js"] {
+            let page = client.get(format!("http://{addr}{path}")).send().await.unwrap();
+            assert_eq!(page.status(), reqwest::StatusCode::OK, "{path}");
+            assert_eq!(page.headers()["content-type"], "text/html", "{path}");
+            assert_eq!(page.text().await.unwrap(), "<!doctype html>app", "{path}");
+        }
+        let page = client.get(format!("http://{addr}/")).send().await.unwrap();
+        assert_eq!(page.headers()["cache-control"], "no-cache");
+        let posted = client.post(format!("http://{addr}/")).send().await.unwrap();
+        assert_eq!(posted.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
+
+        // A path that could leave the frontend's folder never reaches the lookup; the page
+        // is served instead. (Written by hand: a client library tidies such a path first.)
+        use tokio::io::AsyncReadExt;
+        asked.lock().unwrap().clear();
+        for path in ["/../secret.txt", "/assets/..\\..\\secret.txt", "/C:/secret.txt"] {
+            let mut raw = tokio::net::TcpStream::connect(addr).await.unwrap();
+            raw.write_all(format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut answer = String::new();
+            raw.read_to_string(&mut answer).await.unwrap();
+            assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer}");
+            assert!(answer.ends_with("<!doctype html>app"), "{path}: {answer}");
+        }
+        assert_eq!(*asked.lock().unwrap(), ["/index.html"; 3]);
+
+        server.abort();
+    }
 
     #[test]
     fn hashed_assets_are_kept_and_everything_else_is_rechecked() {

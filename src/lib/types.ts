@@ -184,6 +184,11 @@ export interface UiPreferences {
    * saving the rest of the preferences and the stored value is kept.
    */
   newSessionDefaults?: NewSessionDefaults | null;
+  /**
+   * Folder the folder chooser last picked from, per host id. Saved through its own
+   * command (`remember_folder_start_dir`); never sent with the rest.
+   */
+  folderStartDirs?: Record<string, string> | null;
 }
 
 /** Each field is optional; null keeps the built-in behavior for that field. */

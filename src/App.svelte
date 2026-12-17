@@ -75,7 +75,6 @@
     saveLocalSessionState,
     saveNewSessionDefaults,
     saveSessionSeen,
-    saveUiPreferences,
     setActiveSessionHint,
     setSessionModel,
     steerRun,
@@ -197,6 +196,7 @@
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { listenConfigChanged, removeProject, updateProject } from './lib/settings/workspaceIpc';
+  import { connectUi } from './lib/uiPreferences';
   import { overlayRunOnSession } from './lib/sessionStatus';
   import { inlineMediaCache } from './lib/inlineMedia';
   import { isPreviewRuntime, onEventStreamReconnected } from './lib/transport';
@@ -481,7 +481,57 @@
     }
   }
 
-  /** The complete `ui` section as it stands now; every save writes all of it. */
+  /**
+   * Take over saved interface preferences: all of them at startup, and afterwards the
+   * shared ones another device changed. Only the keys present in `ui` are applied, so
+   * which keys arrive is decided in `uiPreferences.ts` and nowhere here.
+   */
+  function applyUi(ui: Partial<UiPreferences>) {
+    if (!bootstrap) return;
+    const { config } = bootstrap;
+    if ('groupBy' in ui && ui.groupBy) groupBy = ui.groupBy;
+    if ('orderBy' in ui && ui.orderBy) orderBy = ui.orderBy;
+    if ('orderDirection' in ui && ui.orderDirection) orderDirection = ui.orderDirection;
+    if ('density' in ui && ui.density) density = ui.density;
+    if ('projectOrder' in ui) projectOrder = ui.projectOrder ?? [];
+    if ('smartFolders' in ui) smartFolders = ui.smartFolders ?? [];
+    if ('projectOrderMode' in ui) projectOrderMode = parseProjectOrderMode(ui.projectOrderMode, projectOrder);
+    if ('agentOrder' in ui) agentOrder = parseAgentOrder(ui.agentOrder);
+    if ('favoriteModels' in ui) favoriteModels = parseFavorites(ui.favoriteModels);
+    if ('chatWidth' in ui) chatWidth = parseChatWidth(ui.chatWidth);
+    if ('activityDetail' in ui) activityDetail = parseActivityDetail(ui.activityDetail);
+    if ('showMessageTimestamps' in ui) showMessageTimestamps = parseShowMessageTimestamps(ui.showMessageTimestamps);
+    if ('showMessageUsage' in ui) showMessageUsage = parseShowMessageUsage(ui.showMessageUsage);
+    if ('sidebarWidth' in ui) sidebarWidth = parseSidebarWidth(ui.sidebarWidth);
+    if ('sidebarCollapsed' in ui) sidebarCollapsed = ui.sidebarCollapsed === true;
+    if ('collapsedGroups' in ui) collapsedGroups = parseCollapsedGroups(ui.collapsedGroups);
+    if ('rightRailOpen' in ui) {
+      railState = initialRailState(parseRightRailOpen(ui.rightRailOpen), parseRightRailTab(ui.rightRailTab));
+    }
+    if ('rightRailWidth' in ui) rightRailWidth = parseRightRailWidth(ui.rightRailWidth);
+    if ('rightRailSplit' in ui) rightRailSplit = parseRightRailSplit(ui.rightRailSplit);
+    if ('rightRailSecondaryTab' in ui) {
+      rightRailSecondaryTab = parseRightRailSecondaryTab(ui.rightRailSecondaryTab, railState.tab);
+    }
+    if ('environmentHiddenSections' in ui) {
+      environmentHiddenSections = parseHiddenEnvironmentSections(ui.environmentHiddenSections);
+    }
+    if ('chatTextSize' in ui) ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(ui));
+    if ('statusBarVisible' in ui) statusBarVisible = ui.statusBarVisible !== false;
+    if ('statusBarHiddenItems' in ui) statusBarHiddenItems = parseHiddenStatusItems(ui.statusBarHiddenItems);
+    if ('statusBarAccountUsage' in ui) statusBarAccountUsage = parseStatusBarAccountUsage(ui.statusBarAccountUsage);
+    if ('menuTransparency' in ui) menuTransparency = parseMenuTransparency(ui.menuTransparency);
+    if ('updateChannel' in ui) updateChannel = parseUpdateChannel(ui.updateChannel);
+    if ('autoResumeAfterRestart' in ui) autoResumeAfterRestart = parseAutoResumeAfterRestart(ui.autoResumeAfterRestart);
+    if ('startupAgentId' in ui) startupAgentId = parseStartupAgentId(ui.startupAgentId);
+    if ('hostFilter' in ui) hostFilter = parseHostFilter(ui.hostFilter, config.hosts);
+    if ('newSessionDefaults' in ui) newSessionDefaults = parseNewSessionDefaults(ui.newSessionDefaults);
+  }
+
+  /** Reads, saves and follows the preferences, each key where it lives (device or shared). */
+  const uiConnection = connectUi({ apply: applyUi, current: currentUi });
+
+  /** The complete `ui` section as it stands now. */
   function currentUi(): UiPreferences {
     return {
       groupBy,
@@ -615,7 +665,7 @@
   let uiWrites = Promise.resolve();
   function saveCurrentUi() {
     const write = uiWrites.then(async () => {
-      await saveUiPreferences(currentUi());
+      await uiConnection.save();
     });
     uiWrites = write.catch(() => {});
     return write;
@@ -2563,6 +2613,12 @@
       void recoverStreamDisconnect(key, fresh);
     }
     void refreshAll();
+    // Shared preferences changed on another device while this page was away.
+    void getAppBootstrap()
+      .then((data) => uiConnection.refresh(data.config.ui))
+      .catch(() => {
+        // Still unreachable; the next reconnect asks again.
+      });
   }
 
   async function recoverStreamDisconnect(key: string, run: ActiveRunState) {
@@ -2704,10 +2760,7 @@
   function handleConfigChanged(config: IrisConfig) {
     if (!bootstrap) return;
     bootstrap = { ...bootstrap, config };
-    projectOrder = config.ui.projectOrder ?? [];
-    agentOrder = parseAgentOrder(config.ui.agentOrder);
-    smartFolders = config.ui.smartFolders ?? [];
-    autoResumeAfterRestart = parseAutoResumeAfterRestart(config.ui.autoResumeAfterRestart);
+    uiConnection.refresh(config.ui);
     agentSettings = parseAgentSettings(config.agentSettings);
 
     const agentIds = new Set(config.agents.map((a) => a.id));
@@ -2770,46 +2823,13 @@
       // Known once the first command was answered: sample data, or a real backend.
       previewMode = isPreviewRuntime();
       bootstrap = data;
-      groupBy = data.config.ui.groupBy;
-      orderBy = data.config.ui.orderBy;
-      orderDirection = data.config.ui.orderDirection;
-      density = data.config.ui.density;
-      projectOrder = data.config.ui.projectOrder ?? [];
-      smartFolders = data.config.ui.smartFolders ?? [];
-      projectOrderMode = parseProjectOrderMode(data.config.ui.projectOrderMode, projectOrder);
-      agentOrder = parseAgentOrder(data.config.ui.agentOrder);
-      favoriteModels = parseFavorites(data.config.ui.favoriteModels);
-      chatWidth = parseChatWidth(data.config.ui.chatWidth);
-      activityDetail = parseActivityDetail(data.config.ui.activityDetail);
-      showMessageTimestamps = parseShowMessageTimestamps(data.config.ui.showMessageTimestamps);
-      showMessageUsage = parseShowMessageUsage(data.config.ui.showMessageUsage);
-      sidebarWidth = parseSidebarWidth(data.config.ui.sidebarWidth);
-      sidebarCollapsed = data.config.ui.sidebarCollapsed === true;
-      collapsedGroups = parseCollapsedGroups(data.config.ui.collapsedGroups);
-      railState = initialRailState(
-        parseRightRailOpen(data.config.ui.rightRailOpen),
-        parseRightRailTab(data.config.ui.rightRailTab),
-      );
-      rightRailWidth = parseRightRailWidth(data.config.ui.rightRailWidth);
-      rightRailSplit = parseRightRailSplit(data.config.ui.rightRailSplit);
-      rightRailSecondaryTab = parseRightRailSecondaryTab(
-        data.config.ui.rightRailSecondaryTab,
-        railState.tab,
-      );
-      environmentHiddenSections = parseHiddenEnvironmentSections(
-        data.config.ui.environmentHiddenSections,
-      );
-      ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(data.config.ui));
-      statusBarVisible = data.config.ui.statusBarVisible !== false;
-      statusBarHiddenItems = parseHiddenStatusItems(data.config.ui.statusBarHiddenItems);
-      statusBarAccountUsage = parseStatusBarAccountUsage(data.config.ui.statusBarAccountUsage);
-      menuTransparency = parseMenuTransparency(data.config.ui.menuTransparency);
-      updateChannel = parseUpdateChannel(data.config.ui.updateChannel);
-      autoResumeAfterRestart = parseAutoResumeAfterRestart(data.config.ui.autoResumeAfterRestart);
-      startupAgentId = parseStartupAgentId(data.config.ui.startupAgentId);
+      // The config file's preferences, with this device's own screen arrangement over
+      // them when it keeps one (a browser client). A shared preference changed on another
+      // device is taken over while this one is open.
+      await uiConnection.start(data.config.ui);
       ({ hostFilter, agentFilter: sidebarAgentFilter } = resolveStartupView(
         startupAgentId,
-        parseHostFilter(data.config.ui.hostFilter, data.config.hosts),
+        hostFilter,
         data.config.agents,
       ));
       void refreshAppUpdateCheck(updateChannel);
@@ -2817,7 +2837,6 @@
       updateCheckTimer = setInterval(() => {
         void refreshAppUpdateCheck(updateChannel);
       }, 5 * 60 * 1000);
-      newSessionDefaults = parseNewSessionDefaults(data.config.ui.newSessionDefaults);
       agentSettings = parseAgentSettings(data.config.agentSettings);
       await restoreLocalSessionState(data.config);
       window.addEventListener('beforeunload', flushLocalSessionState);
@@ -2863,6 +2882,7 @@
     if (remoteRunningTimer) clearTimeout(remoteRunningTimer);
     unlistenDeepLink?.();
     unlistenConfigChanged?.();
+    uiConnection.stop();
     textZoomInput?.destroy();
     if (zoomIndicatorTimer) clearTimeout(zoomIndicatorTimer);
     if (zoomSaveTimer) clearTimeout(zoomSaveTimer);
