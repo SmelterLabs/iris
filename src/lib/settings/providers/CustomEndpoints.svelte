@@ -2,6 +2,7 @@
   import { customEndpoints } from '../../ipc';
   import type { CustomEndpoint, CustomEndpointReply, CustomEndpointRequest } from '../../types';
   import ModelLabel from '../../components/ModelLabel.svelte';
+  import { bindingFor, localModelRuntime, matchesBinding, type LocalModelList, type LocalProgram } from '../../localModels';
 
   let { agentId, onChanged }: { agentId: string; onChanged: (target: string) => Promise<void> } = $props();
   let snapshot = $state<CustomEndpointReply | null>(null);
@@ -15,16 +16,70 @@
   let busy = $state(false);
   let error = $state('');
   let removing = $state<string | null>(null);
+  let runtime = $state<LocalModelList | null>(null);
+  let runtimeEndpoint = $state<CustomEndpoint | null>(null);
+  let startExecutable = $state('');
+  let startArgs = $state('[]');
+  let stopExecutable = $state('');
+  let stopArgs = $state('[]');
+  let gpuGroup = $state('');
+  let conflictPort = $state<number | undefined>(undefined);
 
-  async function load() {
+  function isLoopback(url: string) {
+    return /^https?:\/\/(localhost|127(?:\.\d{1,3}){3}|\[::1\])(?=[:/]|$)/i.test(url);
+  }
+
+  function editRuntime(endpoint: CustomEndpoint) {
+    const settings = runtime?.entries.find((entry) => !entry.stale && matchesBinding(entry.binding, bindingFor(endpoint)))?.settings;
+    startExecutable = settings?.start?.executable ?? '';
+    startArgs = JSON.stringify(settings?.start?.args ?? []);
+    stopExecutable = settings?.stop?.executable ?? '';
+    stopArgs = JSON.stringify(settings?.stop?.args ?? []);
+    gpuGroup = settings?.group ?? '';
+    conflictPort = settings?.conflictPort ?? undefined;
+    runtimeEndpoint = endpoint;
+    error = '';
+  }
+
+  function program(executable: string, rawArgs: string): LocalProgram | null {
+    if (!executable.trim()) return null;
+    const args: unknown = JSON.parse(rawArgs);
+    if (!Array.isArray(args) || !args.every((arg) => typeof arg === 'string')) throw new Error('Arguments must be a JSON array of strings.');
+    return { executable: executable.trim(), args };
+  }
+
+  async function saveRuntime(remove = false) {
+    if (!runtimeEndpoint || busy) return;
+    const target = agentId;
     busy = true;
     error = '';
     try {
-      snapshot = await customEndpoints(agentId, { action: 'list' });
+      const binding = bindingFor(runtimeEndpoint);
+      const settings = remove ? null : { start: program(startExecutable, startArgs), stop: program(stopExecutable, stopArgs), group: gpuGroup.trim(), conflictPort: conflictPort ?? null };
+      const result = await localModelRuntime(target, { action: 'save', binding, settings });
+      if (target === agentId) { runtime = result; runtimeEndpoint = null; }
+    } catch (err) { if (target === agentId) error = String(err); }
+    finally { if (target === agentId) busy = false; }
+  }
+
+  async function load() {
+    const target = agentId;
+    busy = true;
+    error = '';
+    runtimeEndpoint = null;
+    editing = false;
+    removing = null;
+    runtime = null;
+    try {
+      const result = await customEndpoints(target, { action: 'list' });
+      if (target !== agentId) return;
+      snapshot = result;
+      const local = await localModelRuntime(target, { action: 'list' });
+      if (target === agentId) runtime = local;
     } catch (err) {
-      error = String(err);
+      if (target === agentId) error = String(err);
     } finally {
-      busy = false;
+      if (target === agentId) busy = false;
     }
   }
 
@@ -47,6 +102,7 @@
     error = '';
     try {
       const result = await customEndpoints(target, request);
+      if (target !== agentId) return;
       if (!result.bridgeAvailable) {
         snapshot = result;
         editing = false;
@@ -63,9 +119,9 @@
         await onChanged(target);
       }
     } catch (err) {
-      error = String(err);
+      if (target === agentId) error = String(err);
     } finally {
-      busy = false;
+      if (target === agentId) busy = false;
     }
   }
 </script>
@@ -74,7 +130,7 @@
   <div class="flex items-center justify-between gap-2">
     <h3 class="text-xs font-medium iris-ink">Local &amp; custom endpoints</h3>
     <button type="button" class="iris-control px-2.5 py-1 text-[11px]"
-      disabled={busy || !snapshot?.writable || editing} onclick={() => edit()}>Add endpoint</button>
+      disabled={busy || !snapshot?.writable || editing || runtimeEndpoint !== null} onclick={() => edit()}>Add endpoint</button>
   </div>
   {#if error}
     <p role="alert" class="iris-tint-err rounded-lg px-3 py-2 text-xs">{error}</p>
@@ -100,7 +156,7 @@
             <p class="iris-muted">No model ID configured</p>
           {/if}
         </div>
-        {#if removing === endpoint.id}
+      {#if removing === endpoint.id}
           <div class="flex items-center gap-2 text-xs">
             <span class="iris-muted">Delete endpoint?</span>
             <button type="button" class="iris-control px-2 py-1" disabled={busy}
@@ -110,9 +166,13 @@
           </div>
         {:else}
           <div class="flex gap-1.5">
-            <button type="button" class="iris-control px-2 py-1 text-[11px]" disabled={busy || editing || !snapshot.writable}
+            {#if runtime?.available && isLoopback(endpoint.apiUrl) && endpoint.model}
+              <button type="button" class="iris-control px-2 py-1 text-[11px]" disabled={busy || editing || runtimeEndpoint !== null}
+                aria-label="Local commands for {endpoint.name}" onclick={() => editRuntime(endpoint)}>Local commands</button>
+            {/if}
+            <button type="button" class="iris-control px-2 py-1 text-[11px]" disabled={busy || editing || runtimeEndpoint !== null || !snapshot.writable}
               aria-label="Edit {endpoint.name}" onclick={() => edit(endpoint)}>Edit</button>
-            <button type="button" class="iris-control px-2 py-1 text-[11px]" disabled={busy || editing || !snapshot.writable}
+            <button type="button" class="iris-control px-2 py-1 text-[11px]" disabled={busy || editing || runtimeEndpoint !== null || !snapshot.writable}
               aria-label="Delete {endpoint.name}" onclick={() => removing = endpoint.id}>Delete</button>
           </div>
         {/if}
@@ -120,6 +180,42 @@
     {:else}
       <p class="text-xs iris-muted">No custom endpoints configured.</p>
     {/each}
+    {#each runtime?.entries.filter((entry) => entry.stale || !snapshot?.endpoints.some((endpoint) => matchesBinding(entry.binding, bindingFor(endpoint)))) ?? [] as entry}
+      <div class="iris-hairline-t flex flex-wrap items-center justify-between gap-2 pt-2 text-xs">
+        <p class="iris-muted">Local commands for {entry.binding.endpointId} are out of date.</p>
+        <button type="button" class="iris-control px-2 py-1" disabled={busy || editing || runtimeEndpoint !== null}
+          onclick={() => editRuntime({ id: entry.binding.endpointId, name: entry.binding.endpointId, apiUrl: entry.binding.apiUrl, model: entry.binding.model })}>Review commands</button>
+      </div>
+    {/each}
+    {#if runtimeEndpoint}
+      <form class="iris-hairline-t space-y-2 pt-3" onsubmit={(event) => { event.preventDefault(); void saveRuntime(); }}>
+        <h4 class="text-xs font-medium iris-ink">Local commands · {runtimeEndpoint.name}</h4>
+        <p class="text-xs iris-muted">Trusted executables on this computer. Commands are optional and run only after confirmation in chat. Enter arguments as a JSON array of strings.</p>
+        <label class="block text-xs iris-muted">Start executable (absolute path)
+          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" bind:value={startExecutable} disabled={busy} />
+        </label>
+        <label class="block text-xs iris-muted">Start arguments
+          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" bind:value={startArgs} disabled={busy} />
+        </label>
+        <label class="block text-xs iris-muted">Stop executable (absolute path)
+          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" bind:value={stopExecutable} disabled={busy} />
+        </label>
+        <label class="block text-xs iris-muted">Stop arguments
+          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" bind:value={stopArgs} disabled={busy} />
+        </label>
+        <label class="block text-xs iris-muted">GPU exclusivity group
+          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" bind:value={gpuGroup} disabled={busy} required />
+        </label>
+        <label class="block text-xs iris-muted">Other app TCP port (optional)
+          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" type="number" min="1" max="65535" bind:value={conflictPort} disabled={busy} />
+        </label>
+        <div class="flex flex-wrap gap-2">
+          <button class="iris-control px-3 py-1.5 text-xs" disabled={busy || (!startExecutable.trim() && !stopExecutable.trim())} type="submit">Save local commands</button>
+          <button class="iris-control px-3 py-1.5 text-xs" type="button" disabled={busy} onclick={() => void saveRuntime(true)}>Remove local commands</button>
+          <button class="iris-control px-3 py-1.5 text-xs" type="button" disabled={busy} onclick={() => runtimeEndpoint = null}>Cancel</button>
+        </div>
+      </form>
+    {/if}
     {#if editing}
       <form class="iris-hairline-t space-y-2 pt-3" onsubmit={(event) => {
         event.preventDefault();

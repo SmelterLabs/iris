@@ -49,12 +49,24 @@ Discovery makes a bounded, unauthenticated HTTP(S) GET to the base's `/models` r
 
 Both native and legacy catalog responses use the same Rust parser for safe `api_url` and `aliases` metadata. The IPC client attaches the originating profile to custom provider rows. The composer does not merge custom model lists between profiles on the same host. After a successful edit, Settings refreshes the profile's catalog and updates the composer's cached answer. Preview has two independently editable sample endpoints per profile, one responding with a model and one offline.
 
+### Desktop local model lifecycle
+
+[local_models.rs](../src-tauri/src/local_models.rs) owns the desktop-only `local_model_runtime` IPC command. `list` and `save` manage a separate, atomically replaced `local-models.json` beside Iris's configuration. Each entry binds trusted start/stop executable paths and argv, a GPU group and optional conflict port to the exact agent, host address, profile, saved endpoint identity, URL and model ID. The saved endpoint must still match the authenticated bridge list before any command can run. Native and explicitly selected legacy HTTP gateway connections use their existing endpoint and running-session contracts. The HTTP web dispatcher returns unavailable for lifecycle listing and forbids all other lifecycle requests.
+
+The chat picker supplies its agent and session identity via [localModels.ts](../src/lib/localModels.ts). The optional managed rows use direct, bounded, proxy-free loopback model-list probes, with redirects disabled. A refused TCP connection establishes stopped state. An exact singleton model list establishes ready state. A live listener with a failed, malformed, or ambiguous model response is unverified. The GPU group spans the desktop's stored entries, and a swap is possible only when exactly one known running member can be stopped. The target and all other group members are freshly verified before starting.
+
+The read-only `plan` returns the current and requested model, warning port, and a token covering the configuration and observed conflict state. The confirm button sends `apply` with that token and explicit conflict acceptance if required. Apply takes the exclusive lifecycle lock, recomputes the plan, rejects changed state, and fails closed on active or unverifiable local sessions. Local turn admissions hold a shared lock, including restart continuations. The gate covers Iris admissions, while independent clients of Hermes or the model server can initiate work outside Iris's process. Native session entry checks and HTTP bridge running-session checks cover the configured local profiles.
+
+The process runner passes argv directly to the executable, uses null standard streams, and hides the console on Windows. Stop must exit successfully and close its endpoint's port before start is admitted. Each command and verification phase has a 90-second wait budget with three-second network checks. The progress event `iris://local-model-progress` reports Unloading and Starting inline. A successful start requires the exact singleton served model ID. Errors refresh the status and leave the chat selection as it was. The picker discards late selections if the session or picker generation changes. Unload requires a verified running model and a stop command.
+
+In standalone Preview, the first agent has two managed sample models in one GPU group. The offline model uses a simulated conflict on port 9000. Try cancellation, swapping, unloading, loading again, and a scripted active turn in another local session. Enter `["fail"]` in the start or stop arguments to simulate an error. Preview changes affect only the in-memory sample fixtures.
+
 ## Model picker
 
 **Rule: every place where the user chooses a model renders [`ModelPicker.svelte`](../src/lib/components/ModelPicker.svelte).** No surface adds its own `<select>` of models or copies the picker's markup.
 
 - **One component:** a trigger button showing the current choice, plus the popover it opens ([`ModelPickerPopover.svelte`](../src/lib/components/ModelPickerPopover.svelte), a non-modal `role="dialog"` used only through `ModelPicker`). Search, favorites, provider groups, the fold of providers that are not connected, the reasoning effort control and keyboard handling live there once.
-- **Nothing is staged.** Every click applies at once and closes the popover: a model row, a level on a row, a level of the effort control, the no-selection row.
+- Ordinary model and effort choices apply immediately and close the popover. A managed local model that requires a lifecycle action opens an inline confirmation and applies the normal selection only after successful readiness verification.
 - **The surface owns the catalog data.** A surface passes `options`, `loading`, `loadError`, `onRefresh`, the shared `favorites` with `onToggleFavorite`, the current choice and `onSelect`. The shared popover checks custom model availability on open using the originating profile. `onSelect` may reject: the popover then stays open and shows the surface's `error`.
 
 ### Picker surfaces

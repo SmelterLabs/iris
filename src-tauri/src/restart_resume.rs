@@ -800,6 +800,7 @@ pub struct RestartResumeContext {
     pub links: Arc<SessionLinks>,
     pub manager: Arc<RestartResumeManager>,
     pub active_streams: Arc<Mutex<std::collections::HashMap<String, AbortHandle>>>,
+    pub local_model_lock: Arc<tokio::sync::RwLock<()>>,
     pub emitter: EventEmitter,
 }
 
@@ -811,6 +812,7 @@ impl RestartResumeContext {
             links: Arc::clone(&state.links),
             manager: Arc::clone(&state.restart_resume),
             active_streams: Arc::clone(&state.active_streams),
+            local_model_lock: Arc::clone(&state.local_model_lock),
             emitter: state.event_emitter(),
         }
     }
@@ -1552,6 +1554,9 @@ async fn reconcile_claimed_entry(
     }
 
     // Step 3.4: Submit a single continuation turn preserving saved model & reasoning effort.
+    let _model_guard = if cfg.host_for_agent(&entry.agent_id).is_some_and(|(_, host)| crate::deploy::is_local_base_url(&host.base_url)) {
+        Some(ctx.local_model_lock.read().await)
+    } else { None };
     let idempotency_key = resume_idempotency_key(&journal.restart_id, &entry.session_id);
     if let Some(ref link) = link_opt {
         let pick = ctx
@@ -2038,6 +2043,7 @@ mod tests {
             links,
             manager,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
+            local_model_lock: Default::default(),
             emitter,
         };
         (ctx, rx)

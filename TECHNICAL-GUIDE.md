@@ -10,7 +10,7 @@ Start with the [feature map](FEATURE-MAP.md) for change impact, the [user guide]
 | Sidebar, local session state, folder resolution, naming, deep links | [Sessions](docs/sessions.md) |
 | Composer, content, tools, approvals, run recovery, telemetry and scheduled jobs | [Conversation](docs/conversation.md) |
 | Model choice, profiles, provider access, account pools and fallback policy | [Models](docs/models.md) |
-| Local and custom endpoint configuration, discovery and picker availability | [Local and custom endpoints](docs/models.md#local-and-custom-endpoints) |
+| Local and custom endpoint configuration, discovery, picker availability and desktop model lifecycle | [Local and custom endpoints](docs/models.md#local-and-custom-endpoints) |
 | Artifacts, Files, Changes, terminal, sandbox and native browser | [Workspace](docs/workspace.md) |
 | Hosts, storage, settings, shortcuts and update lifecycle | [Configuration](#configuration-and-storage), [interface](#interface-contracts) and [updates](#updates-and-recovery) below |
 
@@ -94,6 +94,8 @@ Renaming retains IDs. Changing a project path updates dependent defaults; remova
 [Secrets](src-tauri/src/secrets.rs): desktop resolves references in the OS keyring under `dev.iris.desktop`; headless uses **unencrypted** `secrets.json` next to the config, and attempts to set mode `0600` on Unix. Restrict the containing directory as well; the permissions change is best effort. Either can resolve `env:VARIABLE` from the process environment; those references cannot be set or cleared through the UI. A token typed into a form is transient input to Rust, not part of the returned workspace snapshot. For web, protect it in transit too. Keep the configuration directory, local state, downloads, browser profile, notes and attachments private. Backing up `config.json` does not back up the desktop keyring or gateway transcripts.
 
 The same directory scopes [session state](src-tauri/src/local_state.rs), [seen markers](src-tauri/src/session_seen.rs), folder associations, [model choices](src-tauri/src/session_models.rs), the local startup metadata cache ([native_gateway.rs](src-tauri/src/native_gateway.rs)), and the transient post-restart session recovery journal ([restart_resume.rs](src-tauri/src/restart_resume.rs)). The primary files are `session-state.json`, `session-seen.json`, `session-folders.json`, `session-models.json`, `session-cache.json`, and `restart-resume.json` (metadata only, zero secrets; `restart-resume.json` is pruned once settled or past its TTL). The [sessions guide](docs/sessions.md) explains precedence. Local display grouping and actual run directories can differ; test both. On web, “local” refers to the server, not the device viewing it.
+
+The desktop-only [local model lifecycle](docs/models.md#desktop-local-model-lifecycle) stores explicit executable and argv settings in `local-models.json` beside the configuration. The native command revalidates the exact profile and endpoint binding and serializes confirmed process operations against local turn admissions. The web dispatcher exposes only an unavailable capability response for lifecycle listing.
 
 ## Interface contracts
 

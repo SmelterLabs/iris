@@ -705,6 +705,13 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "custom_endpoints" => map_cmd(crate::custom_endpoints::custom_endpoints(
             state, req_arg(&args, "agentId")?, req_arg(&args, "request")?
         ).await),
+        "local_model_runtime" => {
+            if args.get("request").and_then(|r| r.get("action")).and_then(Value::as_str) == Some("list") {
+                Ok(serde_json::json!({"available": false, "entries": []}))
+            } else {
+                Err((StatusCode::FORBIDDEN, "Local model commands are available only in the desktop app.".into()))
+            }
+        },
         "refresh_model_options" => {
             map_cmd(provider_auth::refresh_model_options(state, req_arg(&args, "agentId")?).await)
         }
@@ -1147,6 +1154,20 @@ mod tests {
         assert_eq!(boot.status(), reqwest::StatusCode::OK);
         let boot_json: Value = boot.json().await.unwrap();
         assert!(boot_json.get("appVersion").is_some());
+
+        let local_models = format!("{base}/api/cmd/local_model_runtime");
+        let listing = client.post(&local_models)
+            .json(&json!({"agentId":"local-root","request":{"action":"list"}}))
+            .send().await.unwrap();
+        assert_eq!(listing.status(), reqwest::StatusCode::OK);
+        assert_eq!(listing.json::<Value>().await.unwrap(), json!({"available":false,"entries":[]}));
+        for action in ["save", "plan", "apply"] {
+            let response = client.post(&local_models)
+                .json(&json!({"agentId":"local-root","request":{"action":action}}))
+                .send().await.unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+        assert!(!cfg_path.with_file_name("local-models.json").exists());
 
         let missing = client
             .post(format!("{base}/api/cmd/not_a_real_command"))

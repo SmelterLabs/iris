@@ -56,20 +56,20 @@ pub enum EndpointRequest {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Endpoint {
-    id: String,
-    name: String,
-    api_url: String,
-    model: String,
-    models: Option<Vec<String>>,
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) api_url: String,
+    pub(crate) model: String,
+    pub(crate) models: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EndpointReply {
-    bridge_available: bool,
-    writable: bool,
-    endpoints: Vec<Endpoint>,
-    models: Vec<String>,
+    pub(crate) bridge_available: bool,
+    pub(crate) writable: bool,
+    pub(crate) endpoints: Vec<Endpoint>,
+    pub(crate) models: Vec<String>,
 }
 
 fn models(raw: Option<&Value>) -> Vec<String> {
@@ -101,6 +101,18 @@ fn parse(raw: &Value) -> EndpointReply {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn custom_endpoints(
     state: State<'_, AppState>,
+    agent_id: String,
+    request: EndpointRequest,
+) -> Result<EndpointReply, String> {
+    let local = state.snapshot_config()?.host_for_agent(&agent_id).is_some_and(|(_, host)| crate::deploy::is_local_base_url(&host.base_url));
+    let _guard = if local && matches!(&request, EndpointRequest::Save { .. } | EndpointRequest::Delete { .. }) {
+        Some(state.local_model_lock.write().await)
+    } else { None };
+    request_endpoints(&state, agent_id, request).await
+}
+
+pub(crate) async fn request_endpoints(
+    state: &AppState,
     agent_id: String,
     request: EndpointRequest,
 ) -> Result<EndpointReply, String> {

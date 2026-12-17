@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - **Local & custom endpoints:** Create, edit and delete named OpenAI-compatible endpoints for a Hermes profile under Settings → Models & providers, discover model IDs or enter one while the server is offline, and see each custom model's availability when opening the model picker.
+- **Desktop local model lifecycle:** Configure local start and stop executables, group mutually exclusive GPU models and optionally check another application's TCP port. Confirm load, swap and unload in chat, see inline progress, and switch models after verified readiness.
 - **GPU status:** See NVIDIA utilization and video memory for the current chat host in the status bar. Open its upward panel for device readings across connected hosts, with memory pressure highlighting and temperatures where available.
 
 ## [0.3.3] - 2026-12-16

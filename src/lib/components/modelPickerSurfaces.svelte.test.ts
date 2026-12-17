@@ -22,6 +22,15 @@ import ModelPicker from './ModelPicker.svelte';
 
 const getModelOptions = vi.hoisted(() => vi.fn());
 const customEndpoints = vi.hoisted(() => vi.fn());
+const localRuntime = vi.hoisted(() => vi.fn());
+vi.mock('../localModels', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../localModels')>(),
+  localModelRuntime: localRuntime,
+}));
+vi.mock('../transport', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../transport')>(),
+  listenEvent: vi.fn(async () => () => {}),
+}));
 vi.mock('../ipc', () => ({
   getModelOptions,
   customEndpoints,
@@ -163,6 +172,8 @@ function modelRows(panel: HTMLElement): string[] {
 
 beforeEach(() => {
   customEndpoints.mockReset();
+  localRuntime.mockReset();
+  localRuntime.mockResolvedValue({ available: false, entries: [] });
   getModelOptions.mockReset();
   getModelOptions.mockImplementation(async (agentId: string) => {
     if (agentId === 'agent-alpha') return ALPHA_OPTIONS;
@@ -201,6 +212,84 @@ describe('shared model picker', () => {
     expect(trigger().textContent).toContain('Provider Beta');
     expect(trigger().getAttribute('aria-expanded')).toBe('false');
     expect(popover()).toBeNull();
+  });
+
+  it('confirms a managed swap with cancel focused and selects only after exact readiness', async () => {
+    const binding = { endpointId: 'custom:demo', apiUrl: 'http://127.0.0.1:8080/v1', model: 'demo/offline' };
+    const settings = { start: { executable: '/example/server', args: [] }, stop: { executable: '/example/stop', args: [] }, group: 'demo-gpu', conflictPort: 9000 };
+    const custom = provider({ slug: binding.endpointId, isUserDefined: true, apiUrl: binding.apiUrl, endpointAgentIds: ['agent-alpha'], models: [binding.model] });
+    customEndpoints.mockResolvedValue({ bridgeAvailable: true, endpoints: [{ id: custom.slug, models: [] }] });
+    let complete: (result: { ready: boolean }) => void = () => {};
+    localRuntime.mockImplementation(async (_agent, request) => {
+      if (request.action === 'list') return { available: true, entries: [{ agentId: 'agent-alpha', binding, settings, status: 'Stopped' }] };
+      if (request.action === 'plan') return { token: 'confirmed-plan', currentModel: 'demo/loaded', requestedModel: binding.model, unload: false, ready: false, conflictPort: 9000 };
+      return new Promise<{ ready: boolean }>((resolve) => { complete = resolve; });
+    });
+    const onSelect = vi.fn();
+    renderPicker({ currentModel: 'alpha-large', currentProvider: 'provider-alpha', options: { ...ALPHA_OPTIONS, providers: [custom, ...ALPHA_OPTIONS.providers] },
+      localModelContext: { agentId: 'agent-alpha', sessionKey: 'agent-alpha:session-1' }, onSelect });
+    const panel = await openPicker();
+    buttonByText(panel, custom.name).click();
+    await settle();
+    const row = panel.querySelector<HTMLButtonElement>('button[data-model-row] [data-model-id="demo/offline"]')!.closest('button')!;
+    row.click();
+    await settle();
+    expect(panel.textContent).toContain('Swap models?');
+    expect(panel.textContent).toContain('9000');
+    expect(document.activeElement).toBe(buttonByText(panel, 'Cancel'));
+    buttonByText(panel, 'Cancel').click();
+    await settle();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(localRuntime.mock.calls.some(([, request]) => request.action === 'apply')).toBe(false);
+    row.click();
+    await settle();
+    buttonByText(panel, 'Load Anyway').click();
+    await settle();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(localRuntime).toHaveBeenCalledWith('agent-alpha', { action: 'apply', binding, unload: false, token: 'confirmed-plan', allowConflict: true });
+    complete({ ready: true });
+    await settle();
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ provider: custom.slug, model: binding.model }));
+    expect(popover()).toBeNull();
+  });
+
+  it('keeps the chat selection on a failed start and ignores readiness after session navigation', async () => {
+    const binding = { endpointId: 'custom:demo', apiUrl: 'http://127.0.0.1:8080/v1', model: 'demo/requested' };
+    const custom = provider({ slug: binding.endpointId, isUserDefined: true, apiUrl: binding.apiUrl, endpointAgentIds: ['agent-alpha'], models: [binding.model] });
+    const entry = { agentId: 'agent-alpha', binding, status: 'Stopped', settings: { start: { executable: '/example/server', args: [] }, stop: null, group: 'demo-gpu', conflictPort: null } };
+    customEndpoints.mockResolvedValue({ bridgeAvailable: true, endpoints: [{ id: custom.slug, models: [] }] });
+    let finish: (result: { ready: boolean }) => void = () => {};
+    let fail = true;
+    localRuntime.mockImplementation(async (_agent, request) => {
+      if (request.action === 'list') return { available: true, entries: [entry] };
+      if (request.action === 'plan') return { token: 'confirmed-plan', currentModel: null, requestedModel: binding.model, unload: false, ready: false, conflictPort: null };
+      if (fail) throw new Error('Timed out waiting for the exact model ID.');
+      return new Promise<{ ready: boolean }>((resolve) => { finish = resolve; });
+    });
+    const onSelect = vi.fn();
+    const props = renderPicker({ currentModel: 'alpha-large', currentProvider: 'provider-alpha', options: { model: 'alpha-large', provider: 'provider-alpha', providers: [custom, ...ALPHA_OPTIONS.providers] },
+      localModelContext: { agentId: 'agent-alpha', sessionKey: 'agent-alpha:session-1' }, onSelect });
+    const panel = await openPicker();
+    buttonByText(panel, custom.name).click();
+    await settle();
+    const row = () => panel.querySelector<HTMLButtonElement>('button[data-model-row] [data-model-id="demo/requested"]')!.closest('button')!;
+    row().click();
+    await settle();
+    panel.querySelector<HTMLElement>('[aria-label="Confirm local model action"]')!.querySelectorAll('button')[1].click();
+    await settle();
+    expect(panel.querySelector('[role="alert"]')?.textContent).toContain('Timed out');
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(trigger().textContent).toContain('Alpha Large');
+    fail = false;
+    row().click();
+    await settle();
+    panel.querySelector<HTMLElement>('[aria-label="Confirm local model action"]')!.querySelectorAll('button')[1].click();
+    await settle();
+    Object.assign(props, { localModelContext: { agentId: 'agent-alpha', sessionKey: 'agent-alpha:session-2' } });
+    flushSync();
+    finish({ ready: true });
+    await settle();
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it('probes custom endpoints only while open and marks the actual returned model', async () => {

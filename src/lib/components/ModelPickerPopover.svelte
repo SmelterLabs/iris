@@ -36,6 +36,8 @@
   } from '../reasoningEffort';
   import { matchesShortcut } from '../shortcuts';
   import { customEndpoints } from '../ipc';
+  import { localModelRuntime, managedModel, type LocalModelEntry, type LocalModelPlan, type LocalModelProgress } from '../localModels';
+  import { listenEvent } from '../transport';
   import type { FavoriteModel, ModelOptionsResponse, ModelProviderOption } from '../types';
   import LabIcon from './LabIcon.svelte';
   import ModelLabel from './ModelLabel.svelte';
@@ -90,6 +92,7 @@
     onToggleFavorite: (fav: FavoriteModel) => void;
     /** `null` means the no-selection row was chosen. */
     onSelect: (selection: ModelPickerSelection | null) => Promise<void> | void;
+    localModelContext?: { agentId: string; sessionKey: string } | null;
   }
 
   let {
@@ -118,6 +121,7 @@
     onRefresh,
     onToggleFavorite,
     onSelect,
+    localModelContext = null,
   }: Props = $props();
 
   /** One model row: where it is offered and how it is labelled in its list. */
@@ -156,11 +160,54 @@
   const otherGroups = $derived(groups.filter((g) => !g.connected));
   const providerBySlug = $derived(new Map((options?.providers ?? []).map((p) => [p.slug, p])));
   let endpointModels = $state<Record<string, string[]>>({});
+  let localEntries = $state<LocalModelEntry[]>([]);
+  let localLoading = $state(false);
+  let localListFailed = $state(false);
+  let localError = $state('');
+  let localProgress = $state('');
+  let localBusy = $state(false);
+  let refreshStatus = $state(0);
+  let pending = $state<{ entry: LocalModelEntry; plan: LocalModelPlan; selection: ModelPickerSelection | null; scope: string; generation: number } | null>(null);
+  let cancelButton = $state<HTMLButtonElement | null>(null);
+  let generation = 0;
+
+  $effect(() => {
+    const scope = localModelContext?.sessionKey;
+    if (!open || !scope || !options?.providers.some((provider) => provider.isUserDefined)) return;
+    void refreshStatus;
+    const agentId = localModelContext!.agentId;
+    const epoch = ++generation;
+    localLoading = true;
+    localListFailed = false;
+    void localModelRuntime(agentId, { action: 'list', probe: true }).then((reply) => {
+      if (generation === epoch) { localEntries = reply.entries; localLoading = false; }
+    }).catch((err) => { if (generation === epoch) { localLoading = false; localListFailed = true; localError = String(err); } });
+    return () => { generation++; };
+  });
+
+  $effect(() => {
+    void localModelContext?.sessionKey;
+    if (!open) { pending = null; localError = ''; localEntries = []; }
+  });
+
+  $effect(() => { if (pending && !localBusy) cancelButton?.focus(); });
+
+  $effect(() => {
+    if (!open || !localModelContext || !options?.providers.some((provider) => provider.isUserDefined)) return;
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    void listenEvent<LocalModelProgress>('iris://local-model-progress', ({ payload }) => {
+      if (!disposed && localBusy && payload.agentId === localModelContext?.agentId) localProgress = `${payload.phase}…`;
+    }).then((stop) => { if (disposed) stop(); else unsubscribe = stop; })
+      .catch((err) => { if (!disposed) localError = String(err); });
+    return () => { disposed = true; unsubscribe?.(); };
+  });
 
   // One request per represented profile, only while the picker is open. A late response
   // from a closed picker or a previous profile cannot mark a different endpoint ready.
   $effect(() => {
     if (!open) return;
+    void refreshStatus;
     const providers = (options?.providers ?? []).filter((p) => p.isUserDefined);
     endpointModels = {};
     const byAgent = new Map<string, ModelProviderOption[]>();
@@ -313,6 +360,7 @@
     if (!open) return;
 
     const handlePointerDown = (e: PointerEvent) => {
+      if (localBusy) return;
       const target = e.target as Node | null;
       if (!target) return;
       if (panelEl?.contains(target) || anchor?.contains(target)) return;
@@ -322,7 +370,8 @@
       if (matchesShortcut(e, 'modelPicker.close')) {
         e.preventDefault();
         e.stopPropagation();
-        onClose(true);
+        if (pending && !localBusy) { pending = null; searchEl?.focus(); }
+        else if (!localBusy) onClose(true);
       }
     };
 
@@ -362,25 +411,63 @@
     level?: ReasoningEffort | null,
     levelChosen = false,
   ) {
-    if (saving) return;
+    if (saving || localBusy || pending) return;
+    if (localModelContext && providerBySlug.get(providerSlug ?? '')?.isUserDefined && (localLoading || localListFailed)) return;
+    const selection = providerSlug && modelId
+      ? {
+          provider: providerSlug,
+          model: modelId,
+          reasoningEffort: showReasoning ? (level ?? undefined) : undefined,
+          ...(showReasoning && (level || (allowInheritEffort && level === null)) && levelChosen
+            ? { effortChosen: true as const } : {}),
+        } : null;
+    const entry = selection && localModelContext && managedModel(localEntries, localModelContext.agentId, providerBySlug.get(selection.provider), selection.model);
+    if (entry) { await prepareLocal(entry, false, selection); return; }
+    await select(selection);
+  }
+
+  async function select(selection: ModelPickerSelection | null) {
     try {
-      await onSelect(
-        providerSlug && modelId
-          ? {
-              provider: providerSlug,
-              model: modelId,
-              reasoningEffort: showReasoning ? (level ?? undefined) : undefined,
-              ...(showReasoning && (level || (allowInheritEffort && level === null)) && levelChosen
-                ? { effortChosen: true as const }
-                : {}),
-            }
-          : null,
-      );
+      await onSelect(selection);
     } catch {
       // The caller surfaces the failure through `error`; stay open so it can be read.
       return;
     }
     onClose(true);
+  }
+
+  function stillHere(scope: string, epoch: number) {
+    return open && localModelContext?.sessionKey === scope && generation === epoch;
+  }
+
+  async function prepareLocal(entry: LocalModelEntry, unload: boolean, selection: ModelPickerSelection | null) {
+    if (!localModelContext || localBusy || pending || localLoading || localListFailed) return;
+    const scope = localModelContext.sessionKey;
+    const epoch = generation;
+    localBusy = true;
+    localError = '';
+    localProgress = 'Checking model and conflicts…';
+    try {
+      const plan = await localModelRuntime(entry.agentId, { action: 'plan', binding: entry.binding, unload });
+      if (!stillHere(scope, epoch)) return;
+      if (plan.ready && !unload) { await select(selection); return; }
+      pending = { entry, plan, selection, scope, generation: epoch };
+    } catch (err) { if (stillHere(scope, epoch)) localError = String(err); }
+    finally { localBusy = false; localProgress = ''; if (!pending) refreshStatus++; }
+  }
+
+  async function applyLocal() {
+    if (!pending || localBusy) return;
+    const { entry, plan, selection, scope, generation: epoch } = pending;
+    if (!stillHere(scope, epoch)) { pending = null; return; }
+    localBusy = true;
+    localError = '';
+    localProgress = 'Checking model and conflicts…';
+    try {
+      const result = await localModelRuntime(entry.agentId, { action: 'apply', binding: entry.binding, unload: plan.unload, token: plan.token, allowConflict: plan.conflictPort !== null });
+      if (result.ready && !plan.unload && stillHere(scope, epoch)) await select(selection);
+    } catch (err) { if (stillHere(scope, epoch)) localError = String(err); }
+    finally { pending = null; localBusy = false; localProgress = ''; refreshStatus++; }
   }
 
   function levelTitle(level: ReasoningEffort, levels: readonly ReasoningEffort[]): string {
@@ -396,7 +483,7 @@
    */
   function handlePanelKeydown(e: KeyboardEvent) {
     // A key that belongs to an input method composing text in the search box is not ours.
-    if (!panelEl || e.isComposing) return;
+    if (!panelEl || e.isComposing || pending || localBusy) return;
     const target = e.target as HTMLElement;
 
     if (target === searchEl) {
@@ -454,6 +541,7 @@
   {@const wanted =
     allowInheritEffort && reasoningEffort === null ? null : effortInEffect(levels, carried)}
   {@const marked = isActive ? (effort?.current ?? null) : wanted}
+  {@const managed = localModelContext && managedModel(localEntries, localModelContext.agentId, row.provider, row.model)}
   <div
     class="iris-picker-row {isActive ? 'iris-row-selected' : row.available ? 'iris-row' : ''}"
     data-picker-row
@@ -463,7 +551,7 @@
       data-nav
       data-model-row
       data-current={isActive}
-      disabled={saving || !selectable}
+      disabled={saving || localBusy || !!pending || !selectable || (!!localModelContext && !!row.provider?.isUserDefined && (localLoading || localListFailed))}
       title={!row.available ? 'No longer offered by the gateway' : (blocked?.reason ?? undefined)}
       class="iris-picker-row-main iris-focus-ring"
       onclick={() => pick(row.providerSlug, row.model, wanted)}
@@ -477,9 +565,12 @@
       />
       {#if row.provider?.isUserDefined}
         {@const models = endpointModels[row.providerSlug]}
-        {@const status = models === undefined ? 'Status unavailable' : models.includes(row.model) ? 'Ready' : 'Stopped'}
+        {@const status = localModelContext && localLoading ? 'Checking' : localModelContext && localListFailed ? 'Unverified' : managed ? (localBusy ? 'Checking' : managed.status ?? 'Unverified') : models === undefined ? 'Status unavailable' : models.includes(row.model) ? 'Ready' : 'Stopped'}
         <span class="h-2 w-2 shrink-0 rounded-full" style:background={status === 'Ready' ? 'var(--ok)' : 'var(--text-dim)'}
           role="img" aria-label={status} title={status}></span>
+        {#if managed?.settings.start && status !== 'Ready'}
+          <span class="shrink-0 text-[10px] iris-muted">Load &amp; Switch</span>
+        {/if}
       {/if}
       {#if !row.available}
         <span class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-dim">unavailable</span>
@@ -499,7 +590,7 @@
             tabindex="-1"
             data-level={level}
             data-marked={level === marked}
-            disabled={saving}
+            disabled={saving || localBusy || !!pending || (!!localModelContext && !!row.provider?.isUserDefined && (localLoading || localListFailed))}
             aria-label="{name}: {levelTitle(level, levels)}"
             title={level !== marked
               ? levelTitle(level, levels)
@@ -512,6 +603,10 @@
           </button>
         {/each}
       </div>
+    {/if}
+    {#if managed?.settings.stop && managed.status === 'Ready'}
+      <button type="button" class="iris-control shrink-0 px-2 py-1 text-[10px]" disabled={localBusy || localLoading || localListFailed || !!pending || saving}
+        aria-label="Unload {modelAccessibleName(row.model, { provider: row.providerSlug })}" onclick={() => prepareLocal(managed, true, null)}>Unload</button>
     {/if}
     <button
       type="button"
@@ -565,7 +660,8 @@
         {/if}
         {#if group.provider.isUserDefined}
           {@const models = endpointModels[group.provider.slug]}
-          {@const status = models === undefined ? 'Status unavailable' : group.models.some((model) => models.includes(model)) ? 'Ready' : 'Stopped'}
+          {@const managed = localModelContext ? group.models.map((model) => managedModel(localEntries, localModelContext!.agentId, group.provider, model)).filter((entry) => entry !== undefined) : []}
+          {@const status = localModelContext && localLoading ? 'Checking' : localModelContext && localListFailed ? 'Unverified' : managed.length ? (localBusy ? 'Checking' : managed.some((entry) => entry.status === 'Ready') ? 'Ready' : managed[0].status ?? 'Unverified') : models === undefined ? 'Status unavailable' : group.models.some((model) => models.includes(model)) ? 'Ready' : 'Stopped'}
           <span class="h-2 w-2 rounded-full" style:background={status === 'Ready' ? 'var(--ok)' : 'var(--text-dim)'}
             role="img" aria-label={status} title={status}></span>
         {/if}
@@ -655,8 +751,8 @@
           <button
             type="button"
             class="iris-picker-refresh iris-wash-hover iris-focus-ring"
-            onclick={onRefresh}
-            disabled={loading}
+            onclick={() => { localError = ''; refreshStatus++; onRefresh?.(); }}
+            disabled={loading || localBusy || !!pending}
             aria-label="Refresh providers and models"
             title="Reload the model list"
             data-loading={loading}
@@ -677,6 +773,38 @@
         {error}
       </div>
     {/if}
+    {#if localError}
+      <div class="iris-tint-err shrink-0 px-3 py-2 text-[11px]" role="alert">{localError}</div>
+    {/if}
+    {#if localProgress}
+      <p role="status" aria-live="polite" class="iris-hairline-b shrink-0 px-3 py-2 text-xs iris-ink">{localProgress}</p>
+    {:else if localLoading}
+      <p role="status" class="shrink-0 px-3 py-1.5 text-xs iris-muted">Checking local model availability…</p>
+    {/if}
+    {#if pending && !localBusy}
+      {@const swapping = !!pending.plan.currentModel}
+      <section aria-label="Confirm local model action" class="iris-hairline-b shrink-0 space-y-2 px-3 py-3 text-xs">
+        <p class="font-medium iris-ink">{pending.plan.unload ? 'Unload model?' : swapping ? 'Swap models?' : 'Load & Switch?'}</p>
+        <div class="flex flex-wrap items-center gap-1 iris-muted">Current chat model:
+          {#if currentModel ?? defaultOption?.model ?? options?.model}
+            <ModelLabel model={(currentModel ?? defaultOption?.model ?? options?.model)!} provider={currentProvider ?? defaultOption?.provider ?? options?.provider} size="dense" />
+          {:else}Agent default{/if}
+        </div>
+        <div class="flex flex-wrap items-center gap-1 iris-muted">Running in GPU group:
+          {#if pending.plan.currentModel}<ModelLabel model={pending.plan.currentModel} size="dense" />{:else}None{/if}
+        </div>
+        <div class="flex flex-wrap items-center gap-1 iris-ink">{pending.plan.unload ? 'Unload' : 'Load and select'}
+          <ModelLabel model={pending.plan.requestedModel} provider={pending.entry.binding.endpointId} size="dense" />
+        </div>
+        {#if pending.plan.conflictPort !== null}
+          <p class="iris-tint-err rounded-lg p-2">Another app is listening on TCP port {pending.plan.conflictPort}. Loading may exceed available GPU memory.</p>
+        {/if}
+        <div class="flex flex-wrap gap-2">
+          <button bind:this={cancelButton} type="button" class="iris-control px-3 py-1.5" onclick={() => { pending = null; searchEl?.focus(); }}>Cancel</button>
+          <button type="button" class="iris-control px-3 py-1.5" onclick={applyLocal}>{pending.plan.conflictPort !== null ? 'Load Anyway' : pending.plan.unload ? 'Unload' : swapping ? 'Swap' : 'Load & Switch'}</button>
+        </div>
+      </section>
+    {/if}
 
     <!-- Default choice, favorites and providers (scrolls internally) -->
     <div class="iris-picker-list">
@@ -687,7 +815,7 @@
             data-nav
             data-picker-default
             data-current={noSelection}
-            disabled={saving}
+            disabled={saving || localBusy || !!pending}
             aria-pressed={noSelection}
             class="iris-picker-row-main iris-focus-ring w-full"
             onclick={() => pick()}
@@ -817,7 +945,7 @@
                 data-nav={effortStop === 'inherit' ? '' : undefined}
                 tabindex={effortStop === 'inherit' ? 0 : -1}
                 aria-pressed={effort.current === null}
-                disabled={saving}
+                disabled={saving || localBusy || !!pending}
                 title="Inherit reasoning effort from the parent agent"
                 onclick={() => pick(effort.provider, effort.model, null, true)}
               >
@@ -832,7 +960,7 @@
                 data-nav={level === effortStop ? '' : undefined}
                 tabindex={level === effortStop ? 0 : -1}
                 aria-pressed={level === effort.current}
-                disabled={saving}
+                disabled={saving || localBusy || !!pending}
                 title={levelTitle(level, effort.levels)}
                 onclick={() => pick(effort.provider, effort.model, level, true)}
               >

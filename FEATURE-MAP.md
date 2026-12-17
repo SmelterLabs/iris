@@ -397,6 +397,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Provider status per host** — See each provider's sign-in state, model count, source and expiry per host and profile.
 - **Refresh providers** — Ask a gateway to re-check every provider and its models.
 - **Local & custom endpoints** — Create, edit and delete a profile's named OpenAI-compatible endpoint, test model discovery and save a manually entered model ID while the endpoint is offline. [Technical details](docs/models.md#local-and-custom-endpoints).
+- **Desktop local model lifecycle** — Configure trusted loopback start and stop commands, GPU exclusivity and an optional conflict port, then confirm load, swap or unload in the chat model picker. [Technical details](docs/models.md#desktop-local-model-lifecycle).
 - **One-time code sign-in** — Sign in with a device code shown in Iris and approved in the browser.
 - **API key entry** — Send an API key to the gateway's environment file, confirming before a replace.
 - **Host command** — Copy the exact terminal command for sign-ins that only work on the host, then re-check.

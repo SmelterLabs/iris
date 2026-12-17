@@ -3,10 +3,15 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { _resetPreviewBackendForTest, handlePreviewCommand } from '../../preview/backend';
 import type { CustomEndpointRequest } from '../../types';
+import type { LocalModelList } from '../../localModels';
 import CustomEndpoints from './CustomEndpoints.svelte';
 
 const customEndpoints = vi.hoisted(() => vi.fn());
 vi.mock('../../ipc', () => ({ customEndpoints }));
+vi.mock('../../transport', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../transport')>(),
+  invokeCommand: (command: string, args: Record<string, unknown>) => handlePreviewCommand(command, args),
+}));
 
 let component: ReturnType<typeof mount> | undefined;
 let root: HTMLDivElement;
@@ -87,5 +92,38 @@ describe('custom endpoint settings', () => {
     await settle();
     expect(root.textContent).toContain('requires a newer iris-gateway-bridge');
     expect(button('Add endpoint').disabled).toBe(true);
+  });
+
+  it('stores local executable arguments separately and can remove management without deleting the endpoint', async () => {
+    component = mount(CustomEndpoints, { target: root, props: { agentId: 'agent-alpha', onChanged: async () => {} } });
+    await settle();
+    button('Local commands for Offline demo').click();
+    await settle();
+    const inputs = root.querySelectorAll('input');
+    fill(inputs[0], '/preview/launcher');
+    fill(inputs[1], '["model with spaces", "literal;argument"]');
+    fill(inputs[2], '');
+    fill(inputs[4], 'demo-gpu');
+    fill(inputs[5], '9010');
+    root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    const listing = () => handlePreviewCommand('local_model_runtime', { agentId: 'agent-alpha', request: { action: 'list' } }) as Promise<LocalModelList>;
+    expect((await listing()).entries.find((entry) => entry.binding.endpointId === 'custom:offline-demo')?.settings).toEqual({
+      start: { executable: '/preview/launcher', args: ['model with spaces', 'literal;argument'] },
+      stop: null, group: 'demo-gpu', conflictPort: 9010,
+    });
+    button('Local commands for Offline demo').click();
+    await settle();
+    button('Remove local commands').click();
+    await settle();
+    expect((await listing()).entries.some((entry) => entry.binding.endpointId === 'custom:offline-demo')).toBe(false);
+    expect(button('Edit Offline demo')).toBeDefined();
+  });
+
+  it('offers no local command editor for a remote profile', async () => {
+    component = mount(CustomEndpoints, { target: root, props: { agentId: 'agent-gamma', onChanged: async () => {} } });
+    await settle();
+    expect(button('Local commands for Local demo')).toBeUndefined();
+    expect(button('Edit Local demo')).toBeDefined();
   });
 });
