@@ -61,6 +61,8 @@ pub struct Endpoint {
     pub(crate) api_url: String,
     pub(crate) model: String,
     pub(crate) models: Option<Vec<String>>,
+    /// Declared in the profile's named `providers` mapping: usable, not editable from Iris.
+    pub(crate) read_only: bool,
 }
 
 #[derive(Serialize)]
@@ -89,6 +91,7 @@ fn parse(raw: &Value) -> EndpointReply {
                 id: id.into(), name: name.into(), model: model.into(),
                 api_url: validate_url(row.get("api_url")?.as_str()?).ok()?,
                 models: row.get("models").map(|v| models(Some(v))),
+                read_only: row.get("read_only").and_then(Value::as_bool).unwrap_or(false),
             })
         }).collect();
     EndpointReply {

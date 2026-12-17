@@ -575,6 +575,8 @@ Open **Settings → Models & providers**. Each host has a card listing every pro
 
 In **Settings → Models & providers**, choose the agent profile on the relevant host and open **Local & custom endpoints**. Choose **Add endpoint**, give it a name, enter the OpenAI-compatible base URL (for example, `http://127.0.0.1:8080/v1`), and choose **Test / Discover**. A bare host URL uses the `/v1` API path. The gateway checks the endpoint's models list from its own machine. Select a discovered model ID or type one into **Model ID**, then choose **Save endpoint**. You can save an endpoint while its model server is offline.
 
+Models you already declared in the profile's Hermes configuration under `providers:` with a loopback address (for example `http://127.0.0.1:8001/v1`) also appear here, marked **From Hermes config**. Iris cannot edit or delete them; change them in the Hermes configuration. You can still give them **Local commands** so the model picker can load and swap them.
+
 Use **Edit** to change an existing entry or **Delete** and confirm to remove it. Changes are saved on that Hermes profile and refresh Iris's model list. Existing sessions and saved defaults still refer to their chosen provider and model, so choose a new model if you remove or rename their endpoint.
 
 When you open a model picker, custom models have an availability dot, green for **Ready** when the endpoint reports the exact model ID, grey for **Stopped** when it does not. The dot has a descriptive tooltip and accessible name. If the bridge cannot report status, the dot reads **Status unavailable**. Discovery and availability checks are unauthenticated model-list requests and may report no models when an endpoint requires authorization.

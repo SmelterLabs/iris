@@ -65,6 +65,39 @@ def test_unsafe_urls_refused_before_discovery(url):
         endpoints.execute({"action": "discover", "api_url": url}, probe=lambda _: pytest.fail("unexpected probe"))
 
 
+def test_named_loopback_providers_are_listed_read_only_and_probed():
+    cfg = {
+        "providers": {
+            "lab-local": {"name": "Lab (local)", "api": "http://127.0.0.1:8090/v1", "default_model": "lab-27b",
+                          "models": {"lab-27b": {"context_length": 4096}}},
+            "lab-alt": {"name": "Lab alt", "api": "http://localhost:8091/v1", "models": {"alt-9b": {}}},
+            "remote": {"name": "Remote", "api": "https://models.example.test/v1", "default_model": "remote-x"},
+            "no-model": {"name": "No model", "api": "http://127.0.0.1:8092/v1"},
+            "broken": "not-a-mapping",
+        },
+        "custom_providers": [{"name": "Edited", "base_url": "http://localhost:8080/v1", "model": "demo/loaded"}],
+    }
+    no_write = lambda _: pytest.fail("unexpected write")
+    listed = endpoints.execute({"action": "list"}, lambda: cfg, no_write, lambda: True)["endpoints"]
+    named = {row["id"]: row for row in listed if row.get("read_only")}
+    assert set(named) == {"lab-local", "lab-alt"}
+    assert named["lab-local"] == {"id": "lab-local", "name": "Lab (local)", "api_url": "http://127.0.0.1:8090/v1",
+                                  "model": "lab-27b", "read_only": True}
+    assert named["lab-alt"]["model"] == "alt-9b"
+    assert [row["id"] for row in listed if not row.get("read_only")] == ["custom:edited"]
+
+    probed = []
+    status = endpoints.execute({"action": "status", "ids": ["lab-local"]}, lambda: cfg, no_write, lambda: True,
+                               probe=lambda url: probed.append(url) or ["lab-27b"])
+    assert probed == ["http://127.0.0.1:8090/v1"]
+    assert status["endpoints"][0]["models"] == ["lab-27b"]
+
+    for body in ({"action": "delete", "id": "lab-local"},
+                 {"action": "save", "id": "lab-local", "name": "x", "api_url": "http://127.0.0.1:1/v1", "model": "y"}):
+        with pytest.raises(ValueError, match="Hermes configuration"):
+            endpoints.execute(body, lambda: cfg, no_write, lambda: True)
+
+
 def test_status_checks_only_requested_saved_endpoints():
     cfg = {"custom_providers": [
         {"name": "Ready", "base_url": "http://localhost:8080/v1", "model": "demo/loaded"},
