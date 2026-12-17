@@ -1785,6 +1785,13 @@
     Object.values(activeRuns).filter((r) => !isRunTerminal(r.status)).length,
   );
 
+  /** Of the in-flight runs, those waiting on an approval or an answer (a subset of the count above). */
+  const inFlightWaitingRunsCount = $derived(
+    Object.values(activeRuns).filter(
+      (r) => !isRunTerminal(r.status) && (r.status === 'waiting_for_approval' || isAwaitingAnswer(r)),
+    ).length,
+  );
+
   // Reflect what waits for the user in the window title so the taskbar flags background attention
   $effect(() => {
     if (typeof document === 'undefined') return;
@@ -4825,6 +4832,8 @@
   hermesVersion={activeHermesHost?.version ?? null}
   hermesHostName={activeHermesHost?.name ?? null}
   activeRuns={inFlightRunsCount}
+  waitingRuns={inFlightWaitingRunsCount}
+  {autoResumeAfterRestart}
   onClose={() => (updateDialogOpen = false)}
   onRecheck={() => refreshAppUpdateCheck(updateChannel)}
   onUpdateStarted={() => {

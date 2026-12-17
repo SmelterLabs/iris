@@ -243,9 +243,9 @@
   </SettingRow>
 
   {#if updateCheck?.gatewayRestartNeeded || updateCheck?.pluginChanged}
-    <p class="iris-tint-warn rounded-lg px-3 py-2 text-xs">
-      This update includes changes to <code class="font-mono">iris-gateway-bridge</code> and will
-      require restarting your local Hermes gateway.
+    <p class="iris-card-subtle rounded-lg px-3 py-2 text-xs iris-text">
+      This update also needs your local Hermes gateway to restart. Select <strong>Update</strong>
+      to see what happens to active runs.
     </p>
   {/if}
 

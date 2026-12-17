@@ -1032,7 +1032,14 @@ Use **Settings → About** to see the Iris build and configuration location. **O
 
 Choose **Stable** for tagged releases (default), or **Main** to follow the latest source. **Check** looks for an update; changing channels alone isn't an install. A standalone installation may open GitHub instead of rebuilding. A Main rebuild needs an accessible source checkout and build tools.
 
-Select **Update available** on the status bar or **Update** in **Settings → About** to open the update dialog. Review the versions, action, active runs and gateway warning before confirming, or select **Check** to refresh the result. Finish important work first: an app restart interrupts viewing; a gateway restart can interrupt work for everyone using that gateway. A web update affects the shared server, not just your tab.
+Select **Update available** on the status bar or **Update** in **Settings → About** to open the update dialog. Review the versions, the steps and the notice about active runs before confirming, or select **Check** to refresh the result. A web update affects the shared server, not just your tab.
+
+What happens to running chats depends on what the update restarts. The dialog shows at most one notice about them:
+
+- **Only Iris relaunches** (an installer, or a rebuild that leaves the gateway alone): runs keep going on the gateway. Iris re-attaches to them when it opens again, so only the display pauses. The notice is a plain line.
+- **The local Hermes gateway restarts** (the update changes the `iris-gateway-bridge` plugin, including **Sync & Restart Gateway**): turns that are running stop mid-step. With **Resume active sessions after restarts** on, Iris continues each one once the gateway is back, and the notice says so. With it off, the notice is an amber warning: those turns stay interrupted until you send another message, and **Open Settings** takes you to the setting.
+- **A run waiting on your approval or answer** is never continued on its own: you answer it again after the restart.
+- Background tasks an agent started (a dev server, a test run) are not brought back by resuming. Iris lists them before a gateway restart, as described below.
 
 **Reload UI** refreshes a development window. **Restart Iris** starts an available build; **Rebuild & Restart** builds from source first. **Sync & Restart Gateway** copies the local bridge and restarts the local gateway. **Restart Gateway** is not a way to fix an incorrect key. If agents on that gateway still have background tasks running, Iris lists them before a restart (also before an update that restarts the gateway) and lets you cancel, stop them first, or continue without stopping them; a restart can end such a task or leave it running where its output can no longer be read. If the gateway is still starting, Iris keeps checking. Don't issue another restart. If a build fails, read the error and check the checkout and build prerequisites before retrying.
 
