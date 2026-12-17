@@ -173,7 +173,12 @@ def execute(body, load=None, save=None, writable=None, probe=discover):
     lock = _write_lock
     if load is None:
         from hermes_cli import config as hermes_config
-        import yaml
+        # Current Hermes ships its own YAML module instead of PyYAML; use whichever
+        # one the running gateway reads its own configuration with.
+        try:
+            import hermes_yaml as yaml
+        except ImportError:
+            import yaml
 
         # Runtime load_config expands environment references and merges defaults. Round-trip
         # only the raw user mapping, refusing malformed YAML so an edit cannot erase it.

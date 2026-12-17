@@ -41,8 +41,10 @@
     getModelVision,
     getSentImagePreview,
     getSentImageThumbnails,
+    attachesFromBrowser,
     listenUploadProgress,
     pickFiles,
+    uploadDeviceFiles,
     previewAttachment,
     readClipboard,
     searchProjectFiles,
@@ -169,7 +171,7 @@
   import ModelNoticeLine from './ModelNoticeLine.svelte';
   import ModelPicker from './ModelPicker.svelte';
   import ReplyMarkdown from './ReplyMarkdown.svelte';
-  import { noticesForTurn } from '../modelNotices';
+  import { noticesForTurn, type FallbackMarker } from '../modelNotices';
   import SessionAgentControl from './SessionAgentControl.svelte';
   import SessionFolderControl from './SessionFolderControl.svelte';
   import SlashPalette from './SlashPalette.svelte';
@@ -197,6 +199,11 @@
     onReloadTranscript?: (session: SessionSummary) => void;
     /** Turns of this session that ran on another model than they started on. */
     modelNotices?: readonly ModelNotice[];
+    /**
+     * The session's latest turn is answered by a fallback model: the composer's model button
+     * shows that model with a `fallback` marker. The session's chosen model is unchanged.
+     */
+    fallbackMarker?: FallbackMarker | null;
     /** A run's live turn was replaced by its stored turn; the notice moves with it. */
     onNoticeAnchored?: (runId: string, turnId: string) => void;
     /** How much agent activity the transcript lists (Settings, Appearance). */
@@ -331,6 +338,7 @@
     loadingHistory = $bindable(false),
     onReloadTranscript,
     modelNotices = [],
+    fallbackMarker = null,
     onNoticeAnchored,
     activityDetail = 'compact',
     showTimestamps = true,
@@ -642,12 +650,32 @@
   const isRunning = $derived(activeRun !== null && !isRunTerminal(activeRun.status));
   /** The session's model as assistive technology reads it on the composer's model button. */
   const composerModelName = $derived.by(() => {
-    const model = activeRun?.servedModel ?? session.model;
-    if (model) return modelAccessibleName(model, { provider: activeRun?.servedProvider ?? session.provider });
+    // While a fallback answers, this names the chosen model; the button says which answers.
+    const served = fallbackMarker ? null : activeRun;
+    const model = served?.servedModel ?? session.model;
+    if (model) return modelAccessibleName(model, { provider: served?.servedProvider ?? session.provider });
     if (!session.localOnly) return 'default';
     return modelOptions?.model
       ? `${modelAccessibleName(modelOptions.model, { provider: modelOptions.provider })} (agent default)`
       : 'agent default';
+  });
+  /**
+   * While a fallback answers, the model button shows the model answering with a marker, and
+   * its list keeps the chosen model marked (the choice is unchanged).
+   */
+  const pickerModel = $derived(fallbackMarker ? session.model : (activeRun?.servedModel ?? session.model));
+  const pickerProvider = $derived(
+    fallbackMarker ? session.provider : (activeRun?.servedProvider ?? session.provider),
+  );
+  const fallbackSentence = $derived.by(() => {
+    if (!fallbackMarker) return null;
+    const primary = modelAccessibleName(fallbackMarker.primary.model, {
+      provider: fallbackMarker.primary.provider,
+    });
+    const serving = modelAccessibleName(fallbackMarker.serving.model, {
+      provider: fallbackMarker.serving.provider,
+    });
+    return `${primary} couldn't respond; this turn is using ${serving}`;
   });
   const needsAutoFork = $derived(!(directSend ?? isWritableApiSession(session)));
 
@@ -698,10 +726,15 @@
   let storedThumbs = $state<Record<string, string | null>>({});
 
   const sessionFolder = $derived(session.cwd?.trim() || null);
+  // In a browser, files come from the browser's own device (see `attachDeviceFiles`).
+  const inBrowser = attachesFromBrowser();
+  let deviceFileInput = $state<HTMLInputElement | null>(null);
+  let deviceDropDepth = $state(0);
   const attachMenuEntries = $derived(
     buildAttachMenu({
       caps,
       projectFolder: sessionFolder,
+      inBrowser,
       hints: {
         clipboard: shortcutLabel('composer.pasteAttachment'),
         screenshot: shortcutLabel('composer.screenshot'),
@@ -907,7 +940,49 @@
     }
   }
 
+  /** Attach files of the browser's device: picked, pasted or dropped on the page. */
+  async function attachDeviceFiles(files: File[], source: string) {
+    if (files.length === 0) return;
+    const key = viewKey;
+    const agentId = session.agentId;
+    attachBusy += 1;
+    try {
+      addStaged(key, agentId, await uploadDeviceFiles(files, source), source);
+    } catch (err) {
+      reportFor(key, errorText(err));
+    } finally {
+      attachBusy -= 1;
+    }
+  }
+
+  function handleDeviceFilesPicked(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    const source = input.accept ? 'photos' : 'upload';
+    // Cleared so picking the same file again is a change.
+    input.value = '';
+    composerError = null;
+    void attachDeviceFiles(files, source);
+  }
+
+  const dragHasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+  function handleDeviceDrop(e: DragEvent) {
+    if (!inBrowser || !dragHasFiles(e)) return;
+    e.preventDefault();
+    deviceDropDepth = 0;
+    composerError = null;
+    void attachDeviceFiles(Array.from(e.dataTransfer?.files ?? []), 'drop');
+  }
+
   async function attachFromDialog(imagesOnly: boolean) {
+    if (inBrowser) {
+      // The browser's own picker: on a phone it offers the camera, the gallery and files.
+      if (!deviceFileInput) return;
+      deviceFileInput.accept = imagesOnly ? 'image/*' : '';
+      deviceFileInput.click();
+      return;
+    }
     const key = viewKey;
     try {
       const paths = await pickFiles(imagesOnly);
@@ -978,6 +1053,11 @@
 
   /** Attach what the system clipboard holds: copied files, a picture, or text. */
   async function attachFromClipboard() {
+    if (inBrowser) {
+      // The clipboard Rust could read is the server's, not this device's.
+      reportFor(viewKey, 'Paste into the message box to attach from this device.');
+      return;
+    }
     const key = viewKey;
     const agentId = session.agentId;
     attachBusy += 1;
@@ -1492,7 +1572,8 @@
   function handleWindowKeydown(e: KeyboardEvent) {
     if (e.defaultPrevented) return;
     const openMenu = matchesShortcut(e, 'composer.openAttachMenu');
-    const screenshot = !openMenu && matchesShortcut(e, 'composer.screenshot');
+    // In a browser the screen Iris could capture is the server's.
+    const screenshot = !openMenu && !inBrowser && matchesShortcut(e, 'composer.screenshot');
     if (!openMenu && !screenshot) return;
     // A dialog owns the keyboard while it is open.
     if (document.querySelector('[aria-modal="true"]')) return;
@@ -2083,9 +2164,17 @@
     if (!data) return;
     const hasFiles = data.files.length > 0 || Array.from(data.items).some((item) => item.kind === 'file');
     if (hasFiles) {
-      // The webview only gets a copy of the bytes; Rust reads the clipboard itself, with paths.
       e.preventDefault();
       composerError = null;
+      if (inBrowser) {
+        // A copied picture arrives as "image.png" every time; give it a name of its own.
+        const files = Array.from(data.files).map((file) =>
+          file.name === 'image.png' ? new File([file], clipboardImageName(), { type: file.type }) : file,
+        );
+        void attachDeviceFiles(files, 'clipboard');
+        return;
+      }
+      // The webview only gets a copy of the bytes; Rust reads the clipboard itself, with paths.
       void attachFromClipboard();
       return;
     }
@@ -2470,9 +2559,37 @@
 <svelte:window onkeydown={handleWindowKeydown} />
 
 <!-- Files dragged in from the file manager are followed by the app shell, which finds this
-     area by its `data-folder-drop` mark and hands the dropped paths over. -->
-<div bind:this={workspaceEl} class="relative flex min-h-0 flex-1 flex-col" data-folder-drop="chat">
-  {#if dropActive}
+     area by its `data-folder-drop` mark and hands the dropped paths over. In a browser there
+     is no app shell and no path: the page takes the dropped files itself and sends them. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  bind:this={workspaceEl}
+  class="relative flex min-h-0 flex-1 flex-col"
+  data-folder-drop="chat"
+  ondragenter={(e) => {
+    if (inBrowser && dragHasFiles(e)) deviceDropDepth += 1;
+  }}
+  ondragleave={(e) => {
+    if (inBrowser && dragHasFiles(e)) deviceDropDepth = Math.max(0, deviceDropDepth - 1);
+  }}
+  ondragover={(e) => {
+    if (inBrowser && dragHasFiles(e)) e.preventDefault();
+  }}
+  ondrop={handleDeviceDrop}
+>
+  {#if inBrowser}
+    <input
+      bind:this={deviceFileInput}
+      type="file"
+      multiple
+      hidden
+      tabindex="-1"
+      aria-hidden="true"
+      data-device-file-input
+      onchange={handleDeviceFilesPicked}
+    />
+  {/if}
+  {#if dropActive || deviceDropDepth > 0}
     <div
       class="iris-drag-overlay pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center gap-1 rounded-xl text-sm font-medium"
       data-chat-drop-overlay
@@ -2616,7 +2733,7 @@
         <p class="font-medium iris-ink">Fresh session with {session.agentName}</p>
         <p class="mt-1.5 leading-relaxed iris-dim">
           {#if viewport.compact}
-            Send a message below, or type <code class="iris-accent-ink">/</code> for this agent's skills and commands.
+            Send a message below, type <code class="iris-accent-ink">/</code> for this agent's skills and commands, or tap <strong class="iris-ink">+</strong> to attach a photo or file.
           {:else}
             Send a message below, type <code class="iris-accent-ink">/</code> for this agent's skills and commands, or attach files with the plus button, by pasting, or by dropping them on the chat.
           {/if}
@@ -3288,8 +3405,9 @@
                     provider: modelOptions?.provider ?? null,
                   }
                 : null}
-              currentModel={activeRun?.servedModel ?? session.model}
-              currentProvider={activeRun?.servedProvider ?? session.provider}
+              currentModel={pickerModel}
+              currentProvider={pickerProvider}
+              serving={fallbackMarker?.serving ?? null}
               options={modelOptions}
               localModelContext={{ agentId: session.agentId, sessionKey: viewKey }}
               favorites={favoriteModels}
@@ -3301,8 +3419,12 @@
               showProvider={false}
               triggerClass="iris-control inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
               triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
-              triggerAriaLabel="Session model: {composerModelName}. Change model"
-              triggerTitle="Change model or reasoning effort for this session (/model)"
+              triggerAriaLabel={fallbackSentence
+                ? `Session model: ${composerModelName}. ${fallbackSentence}. Change model`
+                : `Session model: ${composerModelName}. Change model`}
+              triggerTitle={fallbackSentence
+                ? fallbackSentence
+                : 'Change model or reasoning effort for this session (/model)'}
               focusOnClose={() => composerField}
               onClose={() => (modelError = null)}
               onRefresh={onRefreshModels}

@@ -3,7 +3,12 @@ import {
   anchorModelNotice,
   claimSwitches,
   deriveModelNotice,
+  fallbackMarkerFor,
+  fullFallbackReason,
+  normalizeFallbackSwitch,
   noticesForTurn,
+  parseFallbackText,
+  shortFallbackReason,
   switchesOfRun,
   triedFromSwitches,
   rememberNoticeAnchor,
@@ -255,6 +260,111 @@ describe('model notices', () => {
     // A run without an anchor stays on its live turn.
     const other = upsertModelNotice(list, { ...late, runId: 'run-2' }, anchors);
     expect(noticesForTurn(other, 'run:run-2', live)).toHaveLength(1);
+  });
+
+  describe('Hermes fallback notice text', () => {
+    // The shape Hermes posts when a switch happens, with invented names.
+    const SENTENCE =
+      '⚠️ Model fallback: local-27b via custom could not respond (request timeout: Connection error.); using omega-large-5.5 via provider-omega.';
+    const LOCAL: FavoriteModel = { provider: 'custom', model: 'local-27b' };
+
+    it('reads both models and the bracketed reason', () => {
+      expect(parseFallbackText(SENTENCE)).toEqual({
+        from: { model: 'local-27b', provider: 'custom' },
+        to: { model: 'omega-large-5.5', provider: 'provider-omega' },
+        reason: 'request timeout: Connection error.',
+      });
+      // A retry note after the sentence and brackets inside the reason are both kept apart.
+      expect(
+        parseFallbackText(
+          'Model fallback: alpha-large via provider-alpha could not respond (provider server error: upstream (502)); using beta-one via provider-beta. Primary retry eligible in ~30 s; recovery is not guaranteed.',
+        ),
+      ).toEqual({
+        from: { model: 'alpha-large', provider: 'provider-alpha' },
+        to: { model: 'beta-one', provider: 'provider-beta' },
+        reason: 'provider server error: upstream (502)',
+      });
+      // Without providers.
+      expect(parseFallbackText('Model fallback: alpha-large could not respond (rate limited); using gamma-backup')).toEqual({
+        from: { model: 'alpha-large', provider: null },
+        to: { model: 'gamma-backup', provider: null },
+        reason: 'rate limited',
+      });
+      expect(parseFallbackText('rate limited')).toBeNull();
+      expect(parseFallbackText(null)).toBeNull();
+    });
+
+    it('names the fallback when the recorded switch only knew the failed model', () => {
+      // A recorder that took the session's own model as the target and the whole sentence as
+      // the reason: the notice still names both models, in order.
+      const recorded: ModelSwitchEvent = { ...hop(1, 100, LOCAL, LOCAL, SENTENCE), kind: 'fallback' };
+      const notice = deriveModelNotice(run, [recorded])!;
+      expect(notice.kind).toBe('switched');
+      expect(notice.tried).toEqual([LOCAL, { model: 'omega-large-5.5', provider: 'provider-omega' }]);
+      expect(notice.reason).toBe('request timeout: Connection error.');
+      // A target that is missing altogether is filled the same way.
+      const noTarget = { ...recorded, to: { model: '', provider: '' } };
+      expect(deriveModelNotice(run, [noTarget])!.tried.map((m) => m.model)).toEqual([
+        'local-27b',
+        'omega-large-5.5',
+      ]);
+      // A recorded target that differs from the failed model is kept.
+      const precise = { ...recorded, to: GAMMA };
+      expect(normalizeFallbackSwitch(precise).to).toEqual(GAMMA);
+    });
+
+    it('shortens the reason for the line and keeps the whole one for the tooltip', () => {
+      expect(shortFallbackReason(SENTENCE)).toBe('request timeout: Connection error');
+      expect(fullFallbackReason(SENTENCE)).toBe('request timeout: Connection error.');
+      expect(shortFallbackReason('rate limited')).toBe('rate limited');
+      expect(shortFallbackReason(null)).toBeNull();
+      expect(shortFallbackReason('   ')).toBeNull();
+      const long = `provider server error: ${'the upstream service answered with a very long message '.repeat(4)}`;
+      const short = shortFallbackReason(long)!;
+      expect(short.length).toBeLessThanOrEqual(81);
+      expect(short.endsWith('…')).toBe(true);
+      expect(fullFallbackReason(long)).toBe(long.trim());
+    });
+  });
+
+  describe('fallback marker', () => {
+    const switched: ModelNotice = {
+      runId: 'run-1',
+      turnId: null,
+      kind: 'switched',
+      tried: [LARGE, BETA],
+      reason: 'rate limited',
+    };
+
+    it('shows the model answering while the latest run is on a fallback', () => {
+      expect(fallbackMarkerFor([switched], 'run-1')).toEqual({
+        runId: 'run-1',
+        primary: LARGE,
+        serving: BETA,
+        reason: 'rate limited',
+      });
+      // Three models tried: the last one answers, the first one was chosen.
+      expect(fallbackMarkerFor([{ ...switched, tried: [LARGE, BETA, GAMMA] }], 'run-1')).toMatchObject({
+        primary: LARGE,
+        serving: GAMMA,
+      });
+    });
+
+    it('clears when a new turn starts, since Hermes retries the chosen model then', () => {
+      expect(fallbackMarkerFor([switched], 'run-2')).toBeNull();
+      // The new turn fell back again: the marker comes back for it.
+      const again = { ...switched, runId: 'run-2' };
+      expect(fallbackMarkerFor([switched, again], 'run-2')?.runId).toBe('run-2');
+    });
+
+    it('clears when the user picks a model, and for routed or exhausted turns', () => {
+      expect(fallbackMarkerFor([switched], 'run-1', 'run-1')).toBeNull();
+      expect(fallbackMarkerFor([switched], 'run-1', 'run-0')).not.toBeNull();
+      expect(fallbackMarkerFor([{ ...switched, kind: 'exhausted' }], 'run-1')).toBeNull();
+      expect(fallbackMarkerFor([{ ...switched, kind: 'routed', tried: [BETA] }], 'run-1')).toBeNull();
+      expect(fallbackMarkerFor([{ ...switched, tried: [LARGE] }], 'run-1')).toBeNull();
+      expect(fallbackMarkerFor([switched], undefined)).toBeNull();
+    });
   });
 
   it('remembers a bounded number of anchors, dropping the oldest', () => {

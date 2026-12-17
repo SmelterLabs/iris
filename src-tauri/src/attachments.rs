@@ -483,6 +483,43 @@ impl AttachmentStore {
         Ok(staged)
     }
 
+    /// Where the bytes of an upload from another device are written as they arrive (the web
+    /// server streams a browser's file here). Follow with `finish_upload` or `abandon_upload`.
+    pub fn begin_upload(&self) -> Result<(String, PathBuf), String> {
+        fs::create_dir_all(&self.dir).map_err(|e| format!("Could not prepare the attachment folder: {e}"))?;
+        let id = self.new_id();
+        let path = self.data_path(&id);
+        Ok((id, path))
+    }
+
+    /// Stage the file `begin_upload` named, once all of it is written. Iris owns it, as it owns
+    /// a clipboard picture. A file that cannot be staged is removed.
+    pub fn finish_upload(&self, id: &str, name: &str, source: &str) -> Result<StagedAttachment, StageError> {
+        let name = clean_file_name(name, "attachment");
+        let path = self.data_path(id);
+        let fail = |err: StageError| {
+            let _ = fs::remove_file(&path);
+            err
+        };
+        if !is_safe_id(id) {
+            return Err(StageError::new(&name, None, "staging_failed", "This upload is not valid."));
+        }
+        if fs::metadata(&path).map(|m| m.len()).unwrap_or(0) == 0 {
+            return Err(fail(StageError::new(&name, None, "empty", format!("\"{name}\" is empty."))));
+        }
+        let staged = self.describe(id.to_string(), name, &path, true, source).map_err(fail)?;
+        self.save_meta(&staged)
+            .map_err(|m| fail(StageError::new(&staged.name, None, "staging_failed", m)))?;
+        Ok(staged)
+    }
+
+    /// Remove what an upload that did not finish left behind.
+    pub fn abandon_upload(&self, id: &str) {
+        if is_safe_id(id) {
+            let _ = fs::remove_file(self.data_path(id));
+        }
+    }
+
     /// The staged attachment with this id, if it is still on record.
     pub fn get(&self, id: &str) -> Option<StagedAttachment> {
         if !is_safe_id(id) {
@@ -805,6 +842,39 @@ mod tests {
             .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
             .unwrap();
         out
+    }
+
+    #[test]
+    fn an_upload_from_another_device_is_staged_as_a_file_iris_owns() {
+        let dir = tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path().join("attachments"));
+
+        let (id, path) = store.begin_upload().unwrap();
+        fs::write(&path, png_bytes(8, 6, 255)).unwrap();
+        let staged = store.finish_upload(&id, "C:\\Users\\alex\\Camera/IMG 0042.png", "device").unwrap();
+        assert_eq!(staged.id, id);
+        assert_eq!(staged.name, "IMG 0042.png");
+        assert_eq!(staged.kind, AttachmentKind::Image);
+        assert_eq!((staged.width, staged.height), (Some(8), Some(6)));
+        assert!(staged.owned);
+        assert_eq!(staged.source, "device");
+        assert_eq!(store.get(&id), Some(staged));
+        store.discard(&id);
+        assert!(!path.exists());
+
+        // An empty upload is refused and leaves nothing behind.
+        let (id, path) = store.begin_upload().unwrap();
+        fs::write(&path, b"").unwrap();
+        assert_eq!(store.finish_upload(&id, "empty.txt", "device").unwrap_err().code, "empty");
+        assert!(!path.exists());
+        assert!(store.get(&id).is_none());
+
+        // So is one that stopped part of the way.
+        let (id, path) = store.begin_upload().unwrap();
+        fs::write(&path, b"half").unwrap();
+        store.abandon_upload(&id);
+        assert!(!path.exists());
+        assert!(store.finish_upload("../outside", "x.txt", "device").is_err());
     }
 
     #[test]

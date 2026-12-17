@@ -551,11 +551,12 @@ Below that is one card per agent, grouped by host when you have more than one ho
 
 ### What a fallback does
 
-The switching is done by the agent's host (Hermes) in the middle of a turn: when the model in use is rate limited, out of quota, overloaded or no longer available, the host moves to the next model in the list and continues the same turn, without running any tool a second time. Models it cannot use are skipped, and it never goes back to one it already tried. When the list is used up, the turn ends with an error. The next turn starts on the session's own model again.
+The switching is done by the agent's host (Hermes) in the middle of a turn: when the model in use is rate limited, out of quota, overloaded or no longer available, the host moves to the next model in the list and continues the same turn, without running any tool a second time. Models it cannot use are skipped, and it never goes back to one it already tried. When the list is used up, the turn ends with an error. The next turn starts on the session's own model again, unless that model is still waiting out a rate limit, in which case the host keeps using the fallback until the limit resets.
 
 - **The list is stored on the host,** so it also applies to turns started outside Iris and to the agent's scheduled jobs that name no model.
 - **Reading and changing the list from Iris needs the optional `iris-gateway-bridge` plugin** on that host. Without it the card says the host keeps its own fallback configuration; default models still work.
-- **You are always told.** A turn that fell back to another model gets a quiet line under it, for example "… could not answer (rate limited). This turn used …", or "No model could answer this turn. Tried, in order: …". A turn that temporarily switched for a configured tool route (such as computer use) shows a distinct, quiet line — for example `↪ Used <Model> (Medium) for computer use` — and never shows fallback failure wording. Both lines stay outside collapsible activity and are kept until Iris restarts.
+- **You are always told.** A turn that fell back to another model gets an amber warning line under it as soon as the backup starts answering, for example "⚠ **Fell back to** Opus 5.5 — Local 27B couldn't respond (request timeout: Connection error)". Hover it for the full reason. When no model could answer, the line reads "⚠ **No model could answer this turn.** Tried, in order: …". A turn that temporarily switched for a configured tool route (such as computer use) keeps a separate quiet grey line, for example `↪ Used <Model> (Medium) for computer use`, and never shows fallback wording. These lines are not hidden when you collapse a turn's activity, and they stay until Iris restarts.
+- **The model button shows who is answering.** While the latest turn of a chat is answered by a fallback, the model button beside the message box shows that model with an amber marker, for example **⚠ Opus 5.5 · fallback**. Hover it to see which model couldn't respond. Your chosen model is not changed: open the picker and it is still the one marked. The marker goes away when you send the next message (the host tries your chosen model again) or pick a model. If the next turn falls back too, the marker comes back.
 
 ### Provider sign-in
 
@@ -1069,6 +1070,7 @@ In a phone-sized window Iris is one column, with controls sized for a thumb.
 - **Sessions:** tap the sidebar button, or **Browse sessions** on the start screen, to open the session drawer. The host pills and **Accounts** are at its foot.
 - **Chat:** messages take the full width, with the time and the copy button on a line under each one. A wide table or code block scrolls sideways inside the message.
 - **Message box:** agent, folder and model are on a line of their own above **Send**; swipe that line sideways if a name is cut short.
+- **Photos and files:** tap **+**, then **Upload photos or images** to take a picture or choose one, or **Upload files** for anything else.
 - **Workspace rail:** opens over the whole chat. Tap **×** to return.
 - **On its side:** a phone held sideways keeps the same single column and hides the status bar to leave room for the conversation.
 
@@ -1080,7 +1082,7 @@ Chats, approvals, jobs and project views use the server's resources. File paths 
 |---|---|
 | **Terminal** and **Browser** tabs, **Import sign-ins** | Not available; the tab says it's part of the desktop app. |
 | Sandbox opened in its own window | Opens in a new browser window instead. |
-| Attaching a file or picture from your device (paste, drop, file picker, screenshot) | Not available. Long pasted text is still attached, and project files on the server can be added by path or with `@`. |
+| Attaching a file or picture from your device | Works: **+** → **Upload files** or **Upload photos or images** opens your device's own picker (on a phone: camera, gallery and files), and you can paste a copied picture into the message box or drop files on the chat. Each file is sent to the server first, up to 256 MB. An agent on a different computer from the server receives pictures and small text files directly; other files need the bridge plugin on that agent's gateway, and the chip says so when it is missing. **Paste from clipboard** and **Take a screenshot** are not in the menu, because they would read the server's clipboard and screen. |
 | Opening a folder or file in your file manager, opening the config folder | Not available. |
 | Right-click menus | Sessions, project headings, agent chips, the model button, files, rail tabs, the status bar and sub-agents have the Iris menu. Text, links, pictures and text fields keep your browser's own menu. |
 | `iris://session/...` links | Open the desktop app, not the web app. |

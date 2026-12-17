@@ -724,6 +724,10 @@ function startApprovalReply(session: StoredSession, run: PreviewRun): PreviewRun
   return run;
 }
 
+/** The backup that answers a scripted fallback turn (another one when it is the chosen model). */
+const PREVIEW_FALLBACK_MODEL = { provider: 'anthropic', model: 'claude-opus-5-5' };
+const PREVIEW_FALLBACK_ALT_MODEL = { provider: 'openrouter', model: 'google/gemini-4-neon' };
+
 /** Store the user's message and stream a scripted reply to it, as a gateway run would. */
 function startReply(agentId: string, sessionId: string, prompt: string) {
   const session = findSession(agentId, sessionId);
@@ -773,6 +777,33 @@ function startReply(agentId: string, sessionId: string, prompt: string) {
   };
 
   later(0, () => emitRunFrame(run, { event: 'run.started' }));
+  // "fallback" in the message: the chosen model cannot respond and a backup answers, as a
+  // gateway reports it (a recorded switch whose reason is the gateway's whole notice).
+  const chosen = { provider: session.provider ?? 'anthropic', model: session.model ?? 'claude-fable-5-2' };
+  const fellBackTo = /\bfallback\b/i.test(prompt)
+    ? chosen.model === PREVIEW_FALLBACK_MODEL.model
+      ? PREVIEW_FALLBACK_ALT_MODEL
+      : PREVIEW_FALLBACK_MODEL
+    : null;
+  if (fellBackTo) {
+    later(900, () => {
+      const key = `${agentId}:${sessionId}`;
+      const existing = state.modelEvents.get(key) ?? [];
+      state.modelEvents.set(key, [
+        ...existing,
+        {
+          seq: existing.length + 1,
+          at: nowSecs(),
+          kind: 'fallback',
+          from: chosen,
+          to: { ...fellBackTo },
+          reason:
+            `⚠️ Model fallback: ${chosen.model} via ${chosen.provider} could not respond ` +
+            `(request timeout: Connection error.); using ${fellBackTo.model} via ${fellBackTo.provider}.`,
+        },
+      ]);
+    });
+  }
   if (withTool) {
     const callId = `${run.runId}-call`;
     const lead = 'Looking through the sample files first.';
@@ -874,7 +905,9 @@ function startReply(agentId: string, sessionId: string, prompt: string) {
         output_tokens: Math.ceil(reply.length / 4),
         total_tokens: 1200 + session.messages.length * 180 + Math.ceil(reply.length / 4),
       },
-      runtime: { model: session.model, provider: session.provider },
+      runtime: fellBackTo
+        ? { ...fellBackTo, requested: chosen }
+        : { model: session.model, provider: session.provider },
     });
   });
   return run;
