@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Local model lifecycle:** Local models declared in a profile's Hermes `providers:` configuration can now be given start and stop commands and loaded or swapped from the model picker; they are listed read-only under Local & custom endpoints. Starts may take up to 10 minutes, so large models are no longer reported as timed out while they are still loading.
+
 ### Added
 
 - **Local & custom endpoints:** Create, edit and delete named OpenAI-compatible endpoints for a Hermes profile under Settings → Models & providers, discover model IDs or enter one while the server is offline, and see each custom model's availability when opening the model picker.

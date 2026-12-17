@@ -8,7 +8,8 @@ use tokio::{net::TcpStream, time::{sleep, timeout, Instant}};
 
 const POLL: Duration = Duration::from_millis(500);
 const PROBE: Duration = Duration::from_secs(3);
-const WAIT: Duration = Duration::from_secs(90);
+// Large local models can take several minutes to map weights and warm up on a cold start.
+const WAIT: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

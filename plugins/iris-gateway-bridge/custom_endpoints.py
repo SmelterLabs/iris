@@ -73,6 +73,40 @@ def public_entry(entry):
     return {"id": slug(identity), "name": name, "api_url": url, "model": model}
 
 
+def named_local_rows(cfg):
+    """Loopback models declared under Hermes's named ``providers`` mapping, listed read-only.
+
+    Hermes reports these as user-defined providers keyed by their mapping key, so local
+    lifecycle commands can bind to them exactly like ``custom_providers`` entries.
+    """
+    providers = cfg.get("providers")
+    if not isinstance(providers, dict):
+        return []
+    rows = []
+    for key, entry in providers.items():
+        if not isinstance(key, str) or not isinstance(entry, dict):
+            continue
+        row = public_entry({
+            "name": entry.get("name") or key,
+            "base_url": entry.get("api") or entry.get("base_url") or entry.get("url"),
+            "model": entry.get("default_model") or entry.get("model"),
+            "models": entry.get("models"),
+        })
+        if row is not None and row["model"] and is_loopback(row["api_url"]):
+            rows.append({**row, "id": key.strip(), "read_only": True})
+    return rows
+
+
+def is_loopback(url):
+    host = urlsplit(url).hostname
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def discover(url):
     """A single bounded, unauthenticated GET, with pinned DNS and no redirects or proxies."""
     try:
@@ -169,11 +203,15 @@ def execute(body, load=None, save=None, writable=None, probe=discover):
         rows = [(i, row) for i, entry in enumerate(entries) if (row := public_entry(entry))]
         if len({row["id"] for _, row in rows}) != len(rows):
             raise ValueError("Gateway configuration contains duplicate endpoint identities.")
+        custom_ids = {row["id"] for _, row in rows}
+        named = [row for row in named_local_rows(cfg) if row["id"] not in custom_ids]
         can_write = bool(writable())
         if action in ("save", "delete"):
             if not can_write:
                 raise ValueError("Gateway configuration is read-only.")
             original = body.get("id")
+            if any(row["id"] == original for row in named):
+                raise ValueError("This provider is defined in the Hermes configuration; edit it there.")
             matches = [
                 i for i, entry in enumerate(entries)
                 if isinstance(entry, dict) and isinstance(entry.get("provider_key") or entry.get("name"), str)
@@ -218,13 +256,14 @@ def execute(body, load=None, save=None, writable=None, probe=discover):
             if stored != entries:
                 raise ValueError("Gateway did not save the requested endpoints.")
             rows = [(i, row) for i, entry in enumerate(entries) if (row := public_entry(entry))]
-        result = {"writable": can_write, "endpoints": [row for _, row in rows]}
+        listed = [row for _, row in rows] + named
+        result = {"writable": can_write, "endpoints": listed}
     if action == "status":
         # Avoid probing unrelated profiles or any URL supplied by a picker.
         ids = body.get("ids")
         if not isinstance(ids, list) or len(ids) > 100 or not all(isinstance(v, str) and len(v) <= 256 for v in ids):
             raise ValueError("Invalid endpoint IDs.")
-        selected = [row for _, row in rows if row["id"] in ids]
+        selected = [row for row in listed if row["id"] in ids]
         with ThreadPoolExecutor(max_workers=8) as pool:
             result["endpoints"] = [
                 {**row, "models": found} for row, found in zip(
