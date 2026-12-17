@@ -1088,6 +1088,14 @@ A code works once and for five minutes. **Show a new code** replaces it. After f
 
 **That's it.** The device stays signed in, and it keeps its own layout (see [What's different in the browser](#whats-different-in-the-browser)). You do not pair it again unless you remove it, it stays away for more than about a year, or, on the home network, your computer's address there changes. Add Iris to the device's home screen to open it like an app (see below).
 
+**Iris keeps running for your devices.** A phone can reach Iris only while this computer is on, you are signed in to it, and Iris is running. So while Web and mobile access is on:
+
+- **Closing the window does not quit Iris.** It keeps running, with an Iris icon in the tray (next to the clock on Windows, in the menu bar on a Mac). The first time, Iris tells you so. Click the icon to open Iris again, or start Iris as usual.
+- **To quit,** right-click the Iris icon and choose **Quit Iris**. The same menu can turn Web and mobile access off.
+- **Start Iris when I sign in to this computer** (off unless you turn it on) starts Iris quietly in the tray after the computer restarts, without opening its window.
+
+When Web and mobile access is off, none of this applies: closing the window quits Iris as it always did, and Iris does not start by itself.
+
 **Your devices.** The same Settings section lists every paired device with when it was paired and last used. **Rename** gives one a name you recognise. **Remove** signs a device out at once, even if Iris is open on it; **Remove all devices** does that for every device. Turning the switch off stops all access and keeps the list, so nobody has to pair again when you turn it back on.
 
 **Keep in mind**

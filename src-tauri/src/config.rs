@@ -960,6 +960,11 @@ pub struct WebAccessConfig {
     pub enabled: bool,
     /// The port to listen on. When it is taken, the next few ports are tried.
     pub port: u16,
+    /// Whether Iris starts, hidden in the tray, when the person signs in to the computer.
+    /// Only ever on while `enabled` is.
+    pub start_at_login: bool,
+    /// Whether the person has been told, once, that closing the window keeps Iris running.
+    pub close_notice_shown: bool,
 }
 
 impl WebAccessConfig {
@@ -973,6 +978,8 @@ impl Default for WebAccessConfig {
         Self {
             enabled: false,
             port: Self::DEFAULT_PORT,
+            start_at_login: false,
+            close_notice_shown: false,
         }
     }
 }
@@ -983,8 +990,11 @@ fn lenient_web_access<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<WebAccessConfig, D::Error> {
     let raw = Option::<Value>::deserialize(deserializer)?.unwrap_or(Value::Null);
+    let flag = |key: &str| raw.get(key).and_then(Value::as_bool).unwrap_or(false);
     Ok(WebAccessConfig {
-        enabled: raw.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+        enabled: flag("enabled"),
+        start_at_login: flag("startAtLogin"),
+        close_notice_shown: flag("closeNoticeShown"),
         port: raw
             .get("port")
             .and_then(Value::as_u64)
@@ -1242,14 +1252,20 @@ mod tests {
             .expect("write config");
 
         let mut cfg = load_or_init_config(&path).expect("load config");
-        assert_eq!(cfg.web_access, WebAccessConfig { enabled: false, port: 8760 });
+        assert_eq!(
+            cfg.web_access,
+            WebAccessConfig { enabled: false, port: 8760, start_at_login: false, close_notice_shown: false }
+        );
         // Loading alone leaves the older file as it was.
         assert!(!fs::read_to_string(&path).unwrap().contains("webAccess"));
 
-        cfg.web_access = WebAccessConfig { enabled: true, port: 9100 };
+        cfg.web_access = WebAccessConfig { enabled: true, port: 9100, start_at_login: true, close_notice_shown: true };
         save_config(&path, &cfg).expect("save config");
         let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved["webAccess"], serde_json::json!({ "enabled": true, "port": 9100 }));
+        assert_eq!(
+            saved["webAccess"],
+            serde_json::json!({ "enabled": true, "port": 9100, "startAtLogin": true, "closeNoticeShown": true })
+        );
         assert_eq!(load_or_init_config(&path).expect("reload").web_access, cfg.web_access);
     }
 
@@ -1262,6 +1278,7 @@ mod tests {
             "{}",
             r#"{"enabled":"yes","port":"9100"}"#,
             r#"{"enabled":1,"port":80}"#,
+            r#"{"startAtLogin":"yes","closeNoticeShown":1}"#,
             r#"{"port":70000}"#,
         ] {
             let raw = format!(
@@ -1274,7 +1291,13 @@ mod tests {
             r#"{"version":1,"hosts":[],"agents":[],"projects":[],"webAccess":{"enabled":true,"port":"x"}}"#,
         )
         .unwrap();
-        assert_eq!(kept.web_access, WebAccessConfig { enabled: true, port: 8760 });
+        assert_eq!(kept.web_access, WebAccessConfig { enabled: true, ..WebAccessConfig::default() });
+        // A file written before the two newer settings existed keeps what it has.
+        let older: IrisConfig = serde_json::from_str(
+            r#"{"version":1,"hosts":[],"agents":[],"projects":[],"webAccess":{"enabled":true,"port":9100}}"#,
+        )
+        .unwrap();
+        assert_eq!(older.web_access, WebAccessConfig { enabled: true, port: 9100, ..WebAccessConfig::default() });
     }
 
     #[test]

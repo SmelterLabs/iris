@@ -55,6 +55,8 @@ export interface WebAccessInfo {
   enabled: boolean;
   /** The saved port. */
   port: number;
+  /** Whether Iris starts, hidden in the tray, when the person signs in to the computer. */
+  startAtLogin: boolean;
   status: WebAccessStatus;
   /** The best address another device can open right now; the pairing code leads here. */
   address: string | null;
@@ -98,6 +100,11 @@ export function removeDevices(deviceId: string | null): Promise<WebAccessInfo> {
   return invokeCommand<WebAccessInfo>('web_access_remove_devices', { deviceId });
 }
 
+/** Start Iris, hidden in the tray, when the person signs in to this computer, or stop. */
+export function setStartAtLogin(enabled: boolean): Promise<WebAccessInfo> {
+  return invokeCommand<WebAccessInfo>('web_access_set_start_at_login', { enabled });
+}
+
 /** Ask the provider for a private https address for the running server. */
 export function setUpPrivateAddress(): Promise<WebAccessInfo> {
   return invokeCommand<WebAccessInfo>('web_access_set_up_private_address');
@@ -133,7 +140,7 @@ export function describeWebAccess(info: WebAccessInfo): WebAccessSummary {
         tone: 'on',
         headline: 'On',
         detail: info.address
-          ? `${moved}Paired devices can open Iris. Choose below how they reach this computer.`
+          ? `${moved}Paired devices can open Iris while this computer is on and you are signed in to it. Closing this window keeps Iris running: open or quit it from the Iris icon in the tray.`
           : `${moved}This computer is not connected to a network right now, so no other device can reach it.`,
       };
     }

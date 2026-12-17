@@ -34,6 +34,7 @@ const STATES: Record<string, PrivateAddress> = {
 };
 
 let enabled = !query.has('off');
+let startAtLogin = false;
 let privateAddress: PrivateAddress = STATES[scenario] ?? STATES.missing;
 let code: { code: string; expiresAtSecs: number } | null = query.has('code')
   ? { code: '042917', expiresAtSecs: now() + 290 }
@@ -62,6 +63,7 @@ function info(): WebAccessInfo {
   return {
     enabled,
     port: 8760,
+    startAtLogin: enabled && startAtLogin,
     status: enabled ? { state: 'on', port: 8760 } : { state: 'off' },
     address: enabled ? (ready ?? HOME) : null,
     homeAddress: enabled ? HOME : null,
@@ -81,6 +83,7 @@ const fakeBackend = {
   invoke: async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
     if (command === 'plugin:event|listen') return 0;
     if (command === 'set_web_access') enabled = Boolean(args?.enabled);
+    if (command === 'web_access_set_start_at_login') startAtLogin = Boolean(args?.enabled);
     if (command === 'web_access_new_code') code = { code: '586103', expiresAtSecs: now() + 300 };
     if (command === 'web_access_rename_device') {
       devices = devices.map((d) => (d.id === args?.deviceId ? { ...d, name: String(args?.name) } : d));

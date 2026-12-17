@@ -22,7 +22,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 /// The commands of this module. None of them may ever be answered by the web dispatcher.
-pub const DESKTOP_COMMANDS: [&str; 7] = [
+pub const DESKTOP_COMMANDS: [&str; 8] = [
     "get_web_access",
     "set_web_access",
     "web_access_new_code",
@@ -30,6 +30,7 @@ pub const DESKTOP_COMMANDS: [&str; 7] = [
     "web_access_remove_devices",
     "web_access_set_up_private_address",
     "web_access_remove_private_address",
+    "web_access_set_start_at_login",
 ];
 
 /// How many ports are tried, counting up from the chosen one, before giving up.
@@ -166,7 +167,7 @@ mod desktop {
     use crate::workspace_settings::apply_and_save;
     use crate::AppState;
     use std::sync::{Arc, Mutex, OnceLock};
-    use tauri::{AppHandle, Emitter, Manager, State};
+    use tauri::{AppHandle, Emitter, Manager};
 
     /// Sent to the desktop window when a device pairs or a pairing code is used up, so an
     /// open Settings section shows it without asking on a timer.
@@ -233,6 +234,8 @@ mod desktop {
     pub struct WebAccessInfo {
         pub enabled: bool,
         pub port: u16,
+        /// Whether Iris starts, hidden in the tray, when the person signs in to the computer.
+        pub start_at_login: bool,
         pub status: WebAccessStatus,
         /// The best address another device can open Iris at right now: the private one when
         /// it is set up, otherwise the home-network one. The pairing code leads here.
@@ -252,7 +255,8 @@ mod desktop {
     }
 
     fn info(app: &AppHandle) -> Result<WebAccessInfo, String> {
-        let WebAccessConfig { enabled, port } = app.state::<AppState>().snapshot_config()?.web_access;
+        let WebAccessConfig { enabled, port, start_at_login, .. } =
+            app.state::<AppState>().snapshot_config()?.web_access;
         let status = app.state::<WebAccess>().status();
         let paired = devices(app);
         let home_address = match status {
@@ -293,6 +297,7 @@ mod desktop {
         Ok(WebAccessInfo {
             enabled,
             port,
+            start_at_login,
             status,
             address,
             home_address,
@@ -310,7 +315,7 @@ mod desktop {
 
     /// Bring the server in line with the saved setting: at launch and after each change.
     pub async fn apply_saved(app: &AppHandle) -> Result<(), String> {
-        let WebAccessConfig { enabled, port } = app.state::<AppState>().snapshot_config()?.web_access;
+        let WebAccessConfig { enabled, port, .. } = app.state::<AppState>().snapshot_config()?.web_access;
         let access = app.state::<WebAccess>();
         if enabled {
             let files = app.clone();
@@ -325,6 +330,8 @@ mod desktop {
         } else {
             access.stop().await;
         }
+        // On means Iris stays in the tray when its window is closed; off means no tray.
+        crate::keep_running::sync_tray(app, enabled);
         Ok(())
     }
 
@@ -350,14 +357,34 @@ mod desktop {
         info(&app)
     }
 
-    /// Turn access on or off, optionally on another port. The choice is saved first, so it
-    /// survives a restart, and takes effect before this returns. The paired devices are
-    /// kept either way.
+    /// Turn access on or off, optionally on another port: from Settings, or from the tray.
+    /// The choice is saved first, so it survives a restart, and takes effect before this
+    /// returns. The paired devices are kept either way. Turning it off also stops Iris from
+    /// starting at sign-in, which exists only for access.
+    pub async fn switch(app: &AppHandle, enabled: bool, port: Option<u16>) -> Result<(), String> {
+        let state = app.state::<AppState>();
+        if !enabled && state.snapshot_config()?.web_access.start_at_login {
+            crate::keep_running::start_at_login(false)?;
+        }
+        let (moved, _) = apply_and_save(&state.config_path, &state.config, |cfg| {
+            let port = port.unwrap_or(cfg.web_access.port);
+            let moved = port != cfg.web_access.port;
+            cfg.web_access.enabled = enabled;
+            cfg.web_access.port = port;
+            cfg.web_access.start_at_login &= enabled;
+            Ok(moved)
+        })
+        .map_err(|e| e.message)?;
+        // A new port means a new listener.
+        if moved {
+            app.state::<WebAccess>().stop().await;
+        }
+        apply_saved(app).await
+    }
+
     #[tauri::command]
     pub async fn set_web_access(
         app: AppHandle,
-        state: State<'_, AppState>,
-        access: State<'_, WebAccess>,
         enabled: bool,
         port: Option<u16>,
     ) -> Result<WebAccessInfo, String> {
@@ -368,19 +395,25 @@ mod desktop {
                 WebAccessConfig::PORTS.end()
             ));
         }
-        let (moved, _) = apply_and_save(&state.config_path, &state.config, |cfg| {
-            let port = port.unwrap_or(cfg.web_access.port);
-            let moved = port != cfg.web_access.port;
-            cfg.web_access = WebAccessConfig { enabled, port };
-            Ok(moved)
+        switch(&app, enabled, port).await?;
+        look(&app, |run, port| Ok(private_address::detect(run, port))).await?;
+        info(&app)
+    }
+
+    /// Start Iris, hidden in the tray, when the person signs in to this computer, or stop
+    /// doing so. Offered only while access is on.
+    #[tauri::command]
+    pub fn web_access_set_start_at_login(app: AppHandle, enabled: bool) -> Result<WebAccessInfo, String> {
+        let state = app.state::<AppState>();
+        if enabled && !state.snapshot_config()?.web_access.enabled {
+            return Err("Turn on Web and mobile access first.".to_string());
+        }
+        crate::keep_running::start_at_login(enabled)?;
+        apply_and_save(&state.config_path, &state.config, |cfg| {
+            cfg.web_access.start_at_login = enabled;
+            Ok(())
         })
         .map_err(|e| e.message)?;
-        // A new port means a new listener.
-        if moved {
-            access.stop().await;
-        }
-        apply_saved(&app).await?;
-        look(&app, |run, port| Ok(private_address::detect(run, port))).await?;
         info(&app)
     }
 

@@ -31,6 +31,7 @@ const LINKS = {
 const OFF: WebAccessInfo = {
   enabled: false,
   port: 8760,
+  startAtLogin: false,
   status: { state: 'off' },
   address: null,
   homeAddress: null,
@@ -163,7 +164,10 @@ describe('Settings → Web and mobile access: the switch', () => {
     await finish();
     expect(toggle().getAttribute('aria-checked')).toBe('true');
     expect(status().dataset.webAccessStatus).toBe('on');
-    expect(status().textContent).toContain('Paired devices can open Iris. Choose below how they reach this computer.');
+    expect(status().textContent).toContain(
+      'Paired devices can open Iris while this computer is on and you are signed in to it.',
+    );
+    expect(status().textContent).toContain('Closing this window keeps Iris running: open or quit it from the Iris icon in the tray.');
     expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8760');
     expect(codeButton()?.textContent?.trim()).toBe('Pair a device');
     expect(devices().textContent).toContain('Choose Pair a device above to add one.');
@@ -285,6 +289,73 @@ describe('Settings → Web and mobile access: pairing', () => {
     mounted = null;
     await settle();
     expect(stopped).toBe(1);
+  });
+});
+
+describe('Settings → Web and mobile access: starting with the computer', () => {
+  const startSwitch = () => one<HTMLButtonElement>('[data-web-access-start-at-login]');
+
+  it('is offered only once access is on, and is off until chosen', async () => {
+    await render();
+    expect(startSwitch()).toBeNull();
+    toggle().click();
+    await settle();
+    expect(startSwitch()!.getAttribute('aria-checked')).toBe('false');
+    expect(startSwitch()!.textContent?.trim()).toBe('Off');
+    expect(document.body.textContent).toContain('Start Iris when I sign in to this computer');
+    expect(document.body.textContent).toContain('starts quietly in the tray, without opening its window');
+  });
+
+  it('turns on and off', async () => {
+    await render(ON);
+    answer = { ...ON, startAtLogin: true };
+    startSwitch()!.click();
+    await settle();
+    expect(calls('web_access_set_start_at_login')).toEqual([{ enabled: true }]);
+    expect(startSwitch()!.getAttribute('aria-checked')).toBe('true');
+
+    answer = ON;
+    startSwitch()!.click();
+    await settle();
+    expect(calls('web_access_set_start_at_login').at(-1)).toEqual({ enabled: false });
+    expect(startSwitch()!.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('says why when the computer does not accept the setting, and stays as it was', async () => {
+    await render(ON);
+    answer = new Error('Windows did not accept the sign-in setting: Access is denied.');
+    startSwitch()!.click();
+    await settle();
+    expect(problem()?.textContent).toBe('Windows did not accept the sign-in setting: Access is denied.');
+    expect(startSwitch()!.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('shows the answer to the last thing asked, not an older answer that arrives late', async () => {
+    await render(ON);
+    // A refresh (a device paired, the tray changed something) is still on its way...
+    let finishRefresh!: (info: WebAccessInfo) => void;
+    transport.invokeCommand.mockImplementationOnce(
+      () => new Promise<WebAccessInfo>((resolve) => (finishRefresh = resolve)),
+    );
+    onChanged!();
+    await settle();
+    // ...when the person turns the setting on, which answers at once.
+    answer = { ...ON, startAtLogin: true };
+    startSwitch()!.click();
+    await settle();
+    expect(startSwitch()!.getAttribute('aria-checked')).toBe('true');
+    // The refresh was asked before the change and still says "off". It is not shown.
+    finishRefresh(ON);
+    await settle();
+    expect(startSwitch()!.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('goes away with access, which also ends starting at sign-in', async () => {
+    await render({ ...ON, startAtLogin: true });
+    answer = OFF;
+    toggle().click();
+    await settle();
+    expect(startSwitch()).toBeNull();
   });
 });
 

@@ -45,6 +45,8 @@ pub mod session_titles;
 #[cfg(feature = "desktop")]
 pub mod terminal;
 pub mod updater;
+#[cfg(feature = "desktop")]
+pub mod keep_running;
 #[cfg(feature = "web")]
 pub mod private_address;
 #[cfg(feature = "web")]
@@ -1672,10 +1674,10 @@ pub fn run() {
                 }
                 let _ = app.emit("iris://deep-link", target);
             }
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
+            // Started again by the person: bring the window back, also from the tray. A
+            // second start at sign-in stays quiet.
+            if !args.iter().any(|arg| arg == keep_running::START_HIDDEN_ARG) {
+                keep_running::show_window(app);
             }
         }));
     }
@@ -1703,9 +1705,14 @@ pub fn run() {
                 .cloned()
             {
                 let download_app = app.handle().clone();
-                tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
+                // Started at sign-in for paired devices: Iris waits in the tray, window unseen.
+                let start_hidden = std::env::args().any(|arg| arg == keep_running::START_HIDDEN_ARG)
+                    && startup_cfg.as_ref().is_some_and(|cfg| cfg.web_access.enabled);
+                let window = tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
+                    .visible(!start_hidden)
                     .on_download(move |_webview, event| downloads::handle(&download_app, event))
                     .build()?;
+                keep_running::watch_close(&window);
             }
             browser_extensions::init(app.handle());
             // Web and mobile access costs nothing while it is off: no listener, no task.
@@ -1738,6 +1745,7 @@ pub fn run() {
         .manage(web_access::WebAccess::default())
         .manage(web_access::PairedDevices::default())
         .manage(web_access::PrivateAddressSeen::default())
+        .manage(keep_running::Quitting::default())
         .invoke_handler(main_webview_only(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
@@ -1924,6 +1932,7 @@ pub fn run() {
             web_access::web_access_remove_devices,
             web_access::web_access_set_up_private_address,
             web_access::web_access_remove_private_address,
+            web_access::web_access_set_start_at_login,
         ]))
         .build(tauri::generate_context!())
         .expect("error while running Iris application")

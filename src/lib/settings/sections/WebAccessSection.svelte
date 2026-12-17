@@ -18,6 +18,7 @@
     removeDevices,
     removePrivateAddress,
     renameDevice,
+    setStartAtLogin,
     setUpPrivateAddress,
     setWebAccess,
     spellCode,
@@ -50,15 +51,26 @@
   const secondsLeft = $derived(pairing ? pairing.expiresAtSecs - nowSecs : 0);
   const privateAddress = $derived(info?.privateAddress ?? null);
 
-  /** Run a command that answers with the new state; show its message when it is refused. */
+  /** Counts the commands sent, so an answer is shown only if nothing was asked after it. */
+  let asked = 0;
+
+  /**
+   * Run a command that answers with the new state; show its message when it is refused.
+   * Commands can overlap (a refresh after an event, then a click): the state on screen is
+   * always the answer to the one sent last, never an older answer that arrived late.
+   */
   async function run(command: () => Promise<WebAccessInfo>): Promise<boolean> {
     problem = '';
+    const mine = ++asked;
     try {
-      info = await command();
-      portText = String(info.port);
+      const answer = await command();
+      if (mine === asked) {
+        info = answer;
+        portText = String(answer.port);
+      }
       return true;
     } catch (e) {
-      problem = String(e);
+      if (mine === asked) problem = String(e);
       return false;
     }
   }
@@ -397,6 +409,27 @@
       </div>
     {/if}
   </div>
+{/if}
+
+{#if info?.enabled}
+  {@const startAtLogin = info.startAtLogin}
+  <SettingRow
+    label="Start Iris when I sign in to this computer"
+    description="Iris then starts quietly in the tray, without opening its window, so your devices can reach it after the computer restarts."
+  >
+    <button
+      type="button"
+      role="switch"
+      aria-checked={startAtLogin}
+      aria-label="Start Iris when I sign in to this computer"
+      disabled={pending !== null}
+      class="px-3 py-1.5 text-xs disabled:opacity-60 {startAtLogin ? 'iris-control-active font-medium' : 'iris-control'}"
+      onclick={() => run(() => setStartAtLogin(!startAtLogin))}
+      data-web-access-start-at-login
+    >
+      {startAtLogin ? 'On' : 'Off'}
+    </button>
+  </SettingRow>
 {/if}
 
 {#if info}
