@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
   import {
     createJob,
@@ -23,9 +23,28 @@
     railOpen?: boolean;
     /** Open or close the workspace rail. Without it the header has no toggle. */
     onToggleRail?: (() => void) | null;
+    /** One job to show on its own, asked for from a chat's job chip. Taken once. */
+    focusJob?: { agentId: string; jobId: string } | null;
+    /** Called once `focusJob` has been taken, so it is not applied again on a later visit. */
+    onFocusJobTaken?: (() => void) | null;
   }
 
-  let { hosts, agents, railOpen = false, onToggleRail = null }: Props = $props();
+  let {
+    hosts,
+    agents,
+    railOpen = false,
+    onToggleRail = null,
+    focusJob = null,
+    onFocusJobTaken = null,
+  }: Props = $props();
+
+  /** While set, the list shows only this job, with a way back to all of them. */
+  let focusedJob = $state<{ agentId: string; jobId: string } | null>(null);
+  $effect(() => {
+    if (!focusJob) return;
+    focusedJob = { agentId: focusJob.agentId, jobId: focusJob.jobId };
+    untrack(() => onFocusJobTaken?.());
+  });
 
   let jobs = $state<JobRecord[]>([]);
   let errors = $state<AgentFetchError[]>([]);
@@ -101,6 +120,8 @@
   );
 
   const filteredJobs = $derived.by(() => {
+    const focus = focusedJob;
+    if (focus) return jobs.filter((j) => j.agentId === focus.agentId && j.id === focus.jobId);
     const q = search.trim().toLowerCase();
     return jobs.filter((j) => {
       if (hostFilter && j.hostId !== hostFilter) return false;
@@ -340,6 +361,19 @@
     </div>
   {/if}
 
+  {#if focusedJob}
+    <div class="iris-tint-accent flex items-center justify-between gap-2 px-5 py-1.5 text-xs" data-crons-focus>
+      <span>Showing one job, opened from a chat.</span>
+      <button
+        type="button"
+        class="iris-wash-hover rounded px-1.5 font-medium"
+        onclick={() => (focusedJob = null)}
+      >
+        Show all jobs
+      </button>
+    </div>
+  {/if}
+
   {#if errors.length > 0}
     <div class="iris-tint-warn px-5 py-1.5 text-[11px]">
       Could not read jobs from {errors.length} agent{errors.length === 1 ? '' : 's'}: {errors.map((e) => e.agentName).join(', ')}
@@ -356,10 +390,15 @@
       </div>
     {:else if filteredJobs.length === 0}
       <div class="iris-card mx-auto mt-12 max-w-md p-6 text-center text-xs iris-muted">
-        <p class="font-medium iris-ink">No matching scheduled jobs</p>
-        <p class="mt-1 iris-dim">
-          {jobs.length > 0 ? 'Adjust your filters to see other jobs.' : 'Create a new scheduled job for any connected agent.'}
-        </p>
+        {#if focusedJob}
+          <p class="font-medium iris-ink">This job is no longer listed</p>
+          <p class="mt-1 iris-dim">It may have been deleted, or its gateway could not be read.</p>
+        {:else}
+          <p class="font-medium iris-ink">No matching scheduled jobs</p>
+          <p class="mt-1 iris-dim">
+            {jobs.length > 0 ? 'Adjust your filters to see other jobs.' : 'Create a new scheduled job for any connected agent.'}
+          </p>
+        {/if}
       </div>
     {:else}
       <div class="space-y-2.5">
@@ -382,7 +421,7 @@
                     <span
                       class="h-1.5 w-1.5 rounded-full {paused ? 'iris-dot-warn' : 'iris-dot-ok'}"
                     ></span>
-                    {paused ? 'Paused' : job.state || 'Scheduled'}
+                    {paused ? 'Paused' : job.running ? 'Running' : job.state || 'Scheduled'}
                   </span>
 
                   <span class="text-xs font-semibold iris-ink">

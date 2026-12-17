@@ -364,6 +364,14 @@
   let error = $state<string | null>(null);
   let actionError = $state<string | null>(null);
   let activeView = $state<'sessions' | 'crons'>('sessions');
+  /** A job a chat's job chip asked the Crons view to show; the view takes it once. */
+  let cronsFocusJob = $state<{ agentId: string; jobId: string } | null>(null);
+
+  function openJobInCrons(job: { agentId: string; id: string }) {
+    setSettingsOpen(false);
+    cronsFocusJob = { agentId: job.agentId, jobId: job.id };
+    activeView = 'crons';
+  }
 
   let hostHealth = $state<HostHealthStatus[]>([]);
   let sessions = $state<SessionSummary[]>([]);
@@ -4472,6 +4480,8 @@
             agents={bootstrap.config.agents}
             railOpen={shownRightRail.open}
             onToggleRail={toggleRightRail}
+            focusJob={cronsFocusJob}
+            onFocusJobTaken={() => (cronsFocusJob = null)}
           />
         {/if}
       {:else if selectedSession}
@@ -4598,6 +4608,7 @@
           lastUsage={lastUsageBySession[selKey] ?? null}
           railOpen={shownRightRail.open}
           onToggleRail={toggleRightRail}
+          onOpenJobInCrons={openJobInCrons}
         />
         </ChatArea>
       {:else}

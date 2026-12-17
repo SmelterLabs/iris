@@ -318,6 +318,22 @@ pub struct JobRecord {
     pub next_run_at: Option<String>,
     pub last_run_at: Option<String>,
     pub paused_reason: Option<String>,
+    /// Outcome of the last finished run as the gateway records it (`ok`, `error`, …).
+    #[serde(default)]
+    pub last_status: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// A run of the job is in progress: the gateway lists a live claimed or running
+    /// execution for it (`live_execution`). Never inferred from the schedule.
+    #[serde(default)]
+    pub running: bool,
+    /// The conversation the job was created from (`origin.chat_id`). For chats on the
+    /// gateway's own surfaces this is the creating session's id. Other origin fields (user,
+    /// chat name) are not carried.
+    #[serde(default)]
+    pub origin_chat_id: Option<String>,
+    #[serde(default)]
+    pub origin_platform: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -514,6 +530,54 @@ struct RawJob {
     next_run_at: Option<String>,
     last_run_at: Option<String>,
     paused_reason: Option<String>,
+    #[serde(default)]
+    last_status: Option<String>,
+    #[serde(default)]
+    last_error: Option<String>,
+    #[serde(default)]
+    live_execution: Option<Value>,
+    #[serde(default)]
+    origin: Option<Value>,
+}
+
+impl RawJob {
+    fn into_record(self, agent: &AgentConfig) -> JobRecord {
+        let origin_field = |key: &str| {
+            self.origin
+                .as_ref()
+                .and_then(|o| o.get(key))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let origin_chat_id = origin_field("chat_id");
+        let origin_platform = origin_field("platform");
+        let running = self.live_execution.as_ref().is_some_and(Value::is_object);
+        JobRecord {
+            id: self.id,
+            host_id: agent.host_id.clone(),
+            agent_id: agent.id.clone(),
+            agent_name: agent.name.clone(),
+            name: self.name,
+            prompt: self.prompt,
+            schedule_display: self.schedule_display,
+            schedule: self.schedule,
+            timezone: self.timezone,
+            enabled: self.enabled,
+            state: self.state,
+            model: self.model,
+            provider: self.provider,
+            next_run_at: self.next_run_at,
+            last_run_at: self.last_run_at,
+            paused_reason: self.paused_reason,
+            last_status: self.last_status,
+            last_error: self.last_error,
+            running,
+            origin_chat_id,
+            origin_platform,
+        }
+    }
 }
 
 pub struct GatewayClient {
@@ -709,27 +773,7 @@ impl GatewayClient {
         } else {
             serde_json::from_value::<RawJobsResponse>(raw_value)?.jobs
         };
-        Ok(raw_jobs
-            .into_iter()
-            .map(|j| JobRecord {
-                id: j.id,
-                host_id: agent.host_id.clone(),
-                agent_id: agent.id.clone(),
-                agent_name: agent.name.clone(),
-                name: j.name,
-                prompt: j.prompt,
-                schedule_display: j.schedule_display,
-                schedule: j.schedule,
-                timezone: j.timezone,
-                enabled: j.enabled,
-                state: j.state,
-                model: j.model,
-                provider: j.provider,
-                next_run_at: j.next_run_at,
-                last_run_at: j.last_run_at,
-                paused_reason: j.paused_reason,
-            })
-            .collect())
+        Ok(raw_jobs.into_iter().map(|j| j.into_record(agent)).collect())
     }
 
     pub(crate) fn forget_session_stores(&self, agent_id: &str, session_id: &str) {
@@ -1661,28 +1705,7 @@ impl GatewayClient {
         let url = format!("{base_url}/api/jobs");
         let req = self.authed_request(&self.http, Method::GET, &url, host)?;
         let raw: RawJobsResponse = Self::send_json(req).await?;
-        Ok(raw
-            .jobs
-            .into_iter()
-            .map(|j| JobRecord {
-                id: j.id,
-                host_id: agent.host_id.clone(),
-                agent_id: agent.id.clone(),
-                agent_name: agent.name.clone(),
-                name: j.name,
-                prompt: j.prompt,
-                schedule_display: j.schedule_display,
-                schedule: j.schedule,
-                timezone: j.timezone,
-                enabled: j.enabled,
-                state: j.state,
-                model: j.model,
-                provider: j.provider,
-                next_run_at: j.next_run_at,
-                last_run_at: j.last_run_at,
-                paused_reason: j.paused_reason,
-            })
-            .collect())
+        Ok(raw.jobs.into_iter().map(|j| j.into_record(agent)).collect())
     }
 
     pub async fn list_all_jobs(&self, cfg: &IrisConfig) -> AllJobsResponse {
@@ -2492,7 +2515,7 @@ mod tests {
                         ("GET", "/api/jobs") if auth_ok => (
                             "200 OK",
                             "application/json",
-                            r#"{"jobs":[{"id":"job-1","name":"Nightly Check","enabled":true,"state":"scheduled","schedule_display":"daily 9am","timezone":"America/Chicago"}]}"# .to_string(),
+                            r#"{"jobs":[{"id":"job-1","name":"Nightly Check","enabled":true,"state":"scheduled","schedule_display":"daily 9am","timezone":"America/Chicago","last_status":"error","last_error":"provider timeout","live_execution":{"id":"exec-1","status":"running"},"origin":{"platform":"local","chat_id":"sess-1","user_id":"guest","chat_name":null}},{"id":"job-2","name":"Idle","enabled":true,"state":"scheduled","live_execution":null,"origin":null}]}"# .to_string(),
                         ),
                         ("POST", "/v1/runs") if auth_ok => {
                             let has_idem = req.lines().any(|l| {
@@ -2676,9 +2699,20 @@ mod tests {
         assert_eq!(models.providers.len(), 1);
 
         let jobs = client.list_jobs(&cfg, "agent-root").await.unwrap();
-        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs.len(), 2);
         assert_eq!(jobs[0].id, "job-1");
         assert_eq!(jobs[0].timezone.as_deref(), Some("America/Chicago"));
+        // The creating chat and the run state come through; nothing else of the origin does.
+        assert_eq!(jobs[0].origin_chat_id.as_deref(), Some("sess-1"));
+        assert_eq!(jobs[0].origin_platform.as_deref(), Some("local"));
+        assert!(jobs[0].running);
+        assert_eq!(jobs[0].last_status.as_deref(), Some("error"));
+        assert_eq!(jobs[0].last_error.as_deref(), Some("provider timeout"));
+        let wire = serde_json::to_value(&jobs[0]).unwrap();
+        assert_eq!(wire["originChatId"], "sess-1");
+        assert!(wire.get("origin").is_none());
+        assert_eq!(jobs[1].origin_chat_id, None);
+        assert!(!jobs[1].running);
 
         // Durable run start + control endpoints + Last-Event-ID SSE replay
         let started = client

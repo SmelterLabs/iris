@@ -8,7 +8,7 @@ Start with the [feature map](FEATURE-MAP.md) for change impact, the [user guide]
 | --- | --- |
 | Startup, command routing, HTTP, event streams, web hosting | [Transport](docs/transport.md) and [bridge installation and API](plugins/iris-gateway-bridge/README.md) |
 | Sidebar, local session state, folder resolution, naming, deep links | [Sessions](docs/sessions.md) |
-| Composer, content, tools, approvals, run recovery, telemetry and scheduled jobs | [Conversation](docs/conversation.md) |
+| Composer, content, tools, approvals, run recovery, telemetry and scheduled jobs, including the [session-to-job link](docs/conversation.md#session-to-job-link) behind the chat header's job chip | [Conversation](docs/conversation.md) |
 | Model choice, profiles, provider access, account pools and fallback policy | [Models](docs/models.md) |
 | Local and custom endpoint configuration, discovery, picker availability and desktop model lifecycle | [Local and custom endpoints](docs/models.md#local-and-custom-endpoints) |
 | Artifacts, Files, Changes, terminal, sandbox and native browser | [Workspace](docs/workspace.md) |

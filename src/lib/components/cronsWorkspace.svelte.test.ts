@@ -141,3 +141,51 @@ describe('CronsWorkspace edit dialog', () => {
     expect(root.querySelector('[role="dialog"]')).toBeNull();
   });
 });
+
+describe('CronsWorkspace opened on one job', () => {
+  const OTHER: JobRecord = { ...JOB_WITH_TZ, id: 'job-other', name: 'Evening digest', running: true };
+
+  it('shows only that job until Show all jobs, and takes the request once', async () => {
+    ipc.listAllJobs.mockResolvedValue({ jobs: [JOB_WITH_TZ, OTHER], errors: [] });
+    const taken = vi.fn();
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    mounted.push(
+      mount(CronsWorkspace, {
+        target,
+        props: {
+          hosts: HOSTS,
+          agents: AGENTS,
+          focusJob: { agentId: 'agent-alpha', jobId: 'job-other' },
+          onFocusJobTaken: taken,
+        },
+      }),
+    );
+    await settle();
+
+    expect(taken).toHaveBeenCalledTimes(1);
+    expect(target.querySelector('[data-crons-focus]')).not.toBeNull();
+    expect(target.textContent).toContain('Evening digest');
+    expect(target.textContent).not.toContain('Morning brief');
+    // The gateway lists a run of it in progress.
+    expect(target.textContent).toContain('Running');
+
+    buttonByText(target, 'Show all jobs').click();
+    await settle();
+    expect(target.querySelector('[data-crons-focus]')).toBeNull();
+    expect(target.textContent).toContain('Morning brief');
+  });
+
+  it('says so when the job is no longer listed', async () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    mounted.push(
+      mount(CronsWorkspace, {
+        target,
+        props: { hosts: HOSTS, agents: AGENTS, focusJob: { agentId: 'agent-alpha', jobId: 'job-gone' } },
+      }),
+    );
+    await settle();
+    expect(target.textContent).toContain('This job is no longer listed');
+  });
+});

@@ -338,6 +338,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Create and edit jobs** — name, cron or interval schedule, optional timezone and prompt.
 - **Run, pause and resume** — Run Now, Pause and Resume per job.
 - **Delete jobs** — delete after a confirmation naming the job and agent.
+- **Jobs a chat created** — a chip in the chat header counts the chat's scheduled and running jobs with the next run time, turns red after a failed run, stays quietly for a few hours after the last one ended, and opens a list with **Open in Crons**. [Details](USER-GUIDE.md#jobs-a-chat-created)
 
 ## Choose a model for a session
 

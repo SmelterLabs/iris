@@ -3,6 +3,7 @@ import type { GpuDevice } from '../gpuStatus';
 import type { LocalModelList, LocalModelPlan } from '../localModels';
 import type {
   AllJobsResponse,
+  JobRecord,
   AllSessionsResponse,
   AppBootstrap,
   CustomEndpointReply,
@@ -321,6 +322,14 @@ describe('the Preview mode backend', () => {
       scheduleDisplay: '0 * * * *',
       agentName: 'Atlas',
     });
+  });
+
+  it('lists one agent’s jobs, some of them linked to the chat that created them', async () => {
+    const jobs = await call<JobRecord[]>('list_agent_jobs', { agentId: 'agent-beta' });
+    expect(jobs.every((j) => j.agentId === 'agent-beta')).toBe(true);
+    const linked = jobs.filter((j) => j.originChatId === 'session-csv-libraries');
+    expect(linked.length).toBe(2);
+    expect(linked.some((j) => j.running)).toBe(true);
   });
 
   it('applies workspace settings changes and announces the new configuration', async () => {

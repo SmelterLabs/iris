@@ -241,7 +241,7 @@ Every gateway route Iris calls, with the backend command that calls it. Bridge r
 | `POST /v1/runs`, `GET /v1/runs/{id}` | `start_run`, `send_turn`, `get_run` | |
 | `GET /v1/runs/{id}/events` | `subscribe_run_events` | SSE, `Last-Event-ID` |
 | `POST /v1/runs/{id}/approval`, `/steer`, `/stop` | `approve_run`, `steer_run`, `stop_run` | |
-| `/api/jobs` and `/pause`, `/resume`, `/run` | `list_all_jobs`, `create_job`, `patch_job`, `delete_job`, `pause_job`, `resume_job`, `run_job_now` | |
+| `/api/jobs` and `/pause`, `/resume`, `/run` | `list_all_jobs`, `list_agent_jobs`, `create_job`, `patch_job`, `delete_job`, `pause_job`, `resume_job`, `run_job_now` | |
 
 **Bridge routes** (`plugins/iris-gateway-bridge/`)
 

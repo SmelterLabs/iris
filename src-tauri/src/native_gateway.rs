@@ -1392,30 +1392,37 @@ pub async fn list_jobs_native(
         .map_err(|e| e.to_string())
 }
 
+/// One agent's jobs over the host's session connection, or the HTTP API where the host has
+/// none.
+pub async fn list_agent_jobs_hybrid(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+) -> Result<Vec<JobRecord>, String> {
+    match list_jobs_native(state, cfg, agent_id).await? {
+        Some(list) => Ok(list),
+        None => state
+            .gateway
+            .list_jobs(cfg, agent_id)
+            .await
+            .map_err(|e| e.to_string()),
+    }
+}
+
 pub async fn list_all_jobs_hybrid(state: &AppState, cfg: &IrisConfig) -> AllJobsResponse {
     let futs = cfg.agents.iter().map(|agent| {
         let agent_id = agent.id.clone();
         let host_id = agent.host_id.clone();
         let agent_name = agent.name.clone();
         async move {
-            match list_jobs_native(state, cfg, &agent_id).await {
-                Ok(Some(list)) => Ok(list),
-                Ok(None) => match state.gateway.list_jobs(cfg, &agent_id).await {
-                    Ok(list) => Ok(list),
-                    Err(err) => Err(AgentFetchError {
-                        host_id,
-                        agent_id,
-                        agent_name,
-                        message: err.to_string(),
-                    }),
-                },
-                Err(message) => Err(AgentFetchError {
+            list_agent_jobs_hybrid(state, cfg, &agent_id)
+                .await
+                .map_err(|message| AgentFetchError {
                     host_id,
                     agent_id,
                     agent_name,
                     message,
-                }),
-            }
+                })
         }
     });
     let mut jobs = Vec::new();
