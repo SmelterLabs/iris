@@ -171,14 +171,18 @@
   let cancelButton = $state<HTMLButtonElement | null>(null);
   let generation = 0;
   // Separate from the list refresh above: a background status refresh must not discard the
-  // result of a load the user started. Only closing the picker or changing chats does.
+  // result of a load the user started. Only changing chats does.
   let operation = 0;
+  // The caller may pass a new context object for the same chat on every refresh of its own
+  // state. Effects follow these values, so only a real change of chat or agent re-runs them.
+  const localScope = $derived(localModelContext?.sessionKey ?? null);
+  const localAgentId = $derived(localModelContext?.agentId ?? null);
+  const hasLocalProviders = $derived(!!options?.providers.some((provider) => provider.isUserDefined));
 
   $effect(() => {
-    const scope = localModelContext?.sessionKey;
-    if (!open || !scope || !options?.providers.some((provider) => provider.isUserDefined)) return;
+    if (!open || !localScope || !localAgentId || !hasLocalProviders) return;
     void refreshStatus;
-    const agentId = localModelContext!.agentId;
+    const agentId = localAgentId;
     const epoch = ++generation;
     localLoading = true;
     localListFailed = false;
@@ -189,19 +193,24 @@
   });
 
   $effect(() => {
-    void localModelContext?.sessionKey;
+    void localScope;
     operation++;
+    pending = null;
+  });
+
+  $effect(() => {
     if (!open) { pending = null; localError = ''; localEntries = []; }
   });
 
   $effect(() => { if (pending && !localBusy) cancelButton?.focus(); });
 
   $effect(() => {
-    if (!open || !localModelContext || !options?.providers.some((provider) => provider.isUserDefined)) return;
+    if (!open || !localAgentId || !hasLocalProviders) return;
+    const agentId = localAgentId;
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     void listenEvent<LocalModelProgress>('iris://local-model-progress', ({ payload }) => {
-      if (!disposed && localBusy && payload.agentId === localModelContext?.agentId) localProgress = `${payload.phase}…`;
+      if (!disposed && localBusy && payload.agentId === agentId) localProgress = `${payload.phase}…`;
     }).then((stop) => { if (disposed) stop(); else unsubscribe = stop; })
       .catch((err) => { if (!disposed) localError = String(err); });
     return () => { disposed = true; unsubscribe?.(); };
@@ -440,8 +449,13 @@
     onClose(true);
   }
 
+  /** The same chat is still shown. A load keeps its result when the picker was closed meanwhile. */
+  function sameChat(scope: string, epoch: number) {
+    return localScope === scope && operation === epoch;
+  }
+
   function stillHere(scope: string, epoch: number) {
-    return open && localModelContext?.sessionKey === scope && operation === epoch;
+    return open && sameChat(scope, epoch);
   }
 
   async function prepareLocal(entry: LocalModelEntry, unload: boolean, selection: ModelPickerSelection | null) {
@@ -469,8 +483,13 @@
     localProgress = 'Checking model and conflicts…';
     try {
       const result = await localModelRuntime(entry.agentId, { action: 'apply', binding: entry.binding, unload: plan.unload, token: plan.token, allowConflict: plan.conflictPort !== null });
-      if (result.ready && !plan.unload && stillHere(scope, epoch)) await select(selection);
-    } catch (err) { if (stillHere(scope, epoch)) localError = String(err); }
+      // A load can take minutes. The chat it was started for still gets the model when the
+      // picker was closed meanwhile; a closed picker is left closed.
+      if (result.ready && !plan.unload && sameChat(scope, epoch)) {
+        if (open) await select(selection);
+        else await Promise.resolve(onSelect(selection)).catch(() => {});
+      }
+    } catch (err) { if (sameChat(scope, epoch)) localError = String(err); }
     finally { pending = null; localBusy = false; localProgress = ''; refreshStatus++; }
   }
 
