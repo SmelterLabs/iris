@@ -3,6 +3,7 @@
   import type { CustomEndpoint, CustomEndpointReply, CustomEndpointRequest } from '../../types';
   import ModelLabel from '../../components/ModelLabel.svelte';
   import { bindingFor, localModelRuntime, matchesBinding, type LocalModelList, type LocalProgram } from '../../localModels';
+  import { formatCommandArgs, LOCAL_RUNTIME_PRESETS, parseCommandArgs, type LocalRuntimePreset } from './localEndpointHelpers';
 
   let { agentId, onChanged }: { agentId: string; onChanged: (target: string) => Promise<void> } = $props();
   let snapshot = $state<CustomEndpointReply | null>(null);
@@ -19,10 +20,10 @@
   let runtime = $state<LocalModelList | null>(null);
   let runtimeEndpoint = $state<CustomEndpoint | null>(null);
   let startExecutable = $state('');
-  let startArgs = $state('[]');
+  let startArgs = $state('');
   let stopExecutable = $state('');
-  let stopArgs = $state('[]');
-  let gpuGroup = $state('');
+  let stopArgs = $state('');
+  let gpuGroup = $state('default');
   let conflictPort = $state<number | undefined>(undefined);
 
   function isLoopback(url: string) {
@@ -32,10 +33,10 @@
   function editRuntime(endpoint: CustomEndpoint) {
     const settings = runtime?.entries.find((entry) => !entry.stale && matchesBinding(entry.binding, bindingFor(endpoint)))?.settings;
     startExecutable = settings?.start?.executable ?? '';
-    startArgs = JSON.stringify(settings?.start?.args ?? []);
+    startArgs = formatCommandArgs(settings?.start?.args ?? []);
     stopExecutable = settings?.stop?.executable ?? '';
-    stopArgs = JSON.stringify(settings?.stop?.args ?? []);
-    gpuGroup = settings?.group ?? '';
+    stopArgs = formatCommandArgs(settings?.stop?.args ?? []);
+    gpuGroup = settings?.group ?? 'default';
     conflictPort = settings?.conflictPort ?? undefined;
     runtimeEndpoint = endpoint;
     error = '';
@@ -43,9 +44,19 @@
 
   function program(executable: string, rawArgs: string): LocalProgram | null {
     if (!executable.trim()) return null;
-    const args: unknown = JSON.parse(rawArgs);
-    if (!Array.isArray(args) || !args.every((arg) => typeof arg === 'string')) throw new Error('Arguments must be a JSON array of strings.');
-    return { executable: executable.trim(), args };
+    return { executable: executable.trim(), args: parseCommandArgs(rawArgs) };
+  }
+
+  async function applyPreset(preset: LocalRuntimePreset) {
+    if (!name.trim() || LOCAL_RUNTIME_PRESETS.some((item) => item.name === name.trim())) {
+      name = preset.name;
+    }
+    apiUrl = preset.apiUrl;
+    model = '';
+    discovered = [];
+    tested = false;
+    error = '';
+    await run({ action: 'discover', api_url: preset.apiUrl });
   }
 
   async function saveRuntime(remove = false) {
@@ -194,21 +205,21 @@
     {#if runtimeEndpoint}
       <form class="iris-hairline-t space-y-2 pt-3" onsubmit={(event) => { event.preventDefault(); void saveRuntime(); }}>
         <h4 class="text-xs font-medium iris-ink">Local commands · {runtimeEndpoint.name}</h4>
-        <p class="text-xs iris-muted">Trusted executables on this computer. Commands are optional and run only after confirmation in chat. Enter arguments as a JSON array of strings.</p>
+        <p class="text-xs iris-muted">Optional start and stop commands on this computer so the model picker can load, unload, or swap this server after you confirm. Enter arguments as you would on a command line (quote paths with spaces).</p>
         <label class="block text-xs iris-muted">Start executable (absolute path)
-          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" bind:value={startExecutable} disabled={busy} />
+          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" placeholder="/usr/local/bin/llama-server or C:\path\to\llama-server.exe" bind:value={startExecutable} disabled={busy} />
         </label>
         <label class="block text-xs iris-muted">Start arguments
-          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" bind:value={startArgs} disabled={busy} />
+          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" placeholder="--model &quot;path/to/model.gguf&quot; --port 8080" bind:value={startArgs} disabled={busy} />
         </label>
         <label class="block text-xs iris-muted">Stop executable (absolute path)
-          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" bind:value={stopExecutable} disabled={busy} />
+          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" placeholder="Optional absolute path to a stop command" bind:value={stopExecutable} disabled={busy} />
         </label>
         <label class="block text-xs iris-muted">Stop arguments
-          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" bind:value={stopArgs} disabled={busy} />
+          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" placeholder="Optional arguments" bind:value={stopArgs} disabled={busy} />
         </label>
         <label class="block text-xs iris-muted">GPU exclusivity group
-          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" bind:value={gpuGroup} disabled={busy} required />
+          <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" placeholder="default" bind:value={gpuGroup} disabled={busy} required />
         </label>
         <label class="block text-xs iris-muted">Other app TCP port (optional)
           <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" type="number" min="1" max="65535" bind:value={conflictPort} disabled={busy} />
@@ -225,6 +236,17 @@
         event.preventDefault();
         void run({action: 'save', id: original, name, api_url: apiUrl, model});
       }}>
+        {#if !original}
+          <div class="space-y-1">
+            <p class="text-[11px] iris-muted">Quick fill for a local runtime</p>
+            <div class="flex flex-wrap gap-1.5">
+              {#each LOCAL_RUNTIME_PRESETS as preset (preset.id)}
+                <button type="button" class="iris-control px-2 py-1 text-[11px]" disabled={busy}
+                  onclick={() => void applyPreset(preset)}>{preset.label}</button>
+              {/each}
+            </div>
+          </div>
+        {/if}
         <label class="block text-xs iris-muted">Name
           <input class="iris-input mt-1 block w-full px-2.5 py-2 text-xs" required bind:value={name} disabled={busy} />
         </label>

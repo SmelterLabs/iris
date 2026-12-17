@@ -126,4 +126,42 @@ describe('custom endpoint settings', () => {
     expect(button('Local commands for Local demo')).toBeUndefined();
     expect(button('Edit Local demo')).toBeDefined();
   });
+
+  it('quick-fills a local runtime preset and runs discovery automatically', async () => {
+    component = mount(CustomEndpoints, { target: root, props: { agentId: 'agent-alpha', onChanged: async () => {} } });
+    await settle();
+    button('Add endpoint').click();
+    await settle();
+    button('llama.cpp').click();
+    await settle();
+    const inputs = root.querySelectorAll('input');
+    expect(inputs[0].value).toBe('llama.cpp');
+    expect(inputs[1].value).toBe('http://127.0.0.1:8080/v1');
+    expect(inputs[2].value).toBe('demo/loaded');
+  });
+
+  it('accepts plain command-line arguments and pre-fills the default GPU group', async () => {
+    component = mount(CustomEndpoints, { target: root, props: { agentId: 'agent-alpha', onChanged: async () => {} } });
+    await settle();
+    button('Local commands for Offline demo').click();
+    await settle();
+    button('Remove local commands').click();
+    await settle();
+    button('Local commands for Offline demo').click();
+    await settle();
+    const inputs = root.querySelectorAll('input');
+    expect(inputs[4].value).toBe('default');
+    fill(inputs[0], '/preview/launcher');
+    fill(inputs[1], '--model "path with spaces/demo.gguf" --port 8090');
+    root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    const listing = () => handlePreviewCommand('local_model_runtime', { agentId: 'agent-alpha', request: { action: 'list' } }) as Promise<LocalModelList>;
+    expect((await listing()).entries.find((entry) => entry.binding.endpointId === 'custom:offline-demo')?.settings).toEqual({
+      start: { executable: '/preview/launcher', args: ['--model', 'path with spaces/demo.gguf', '--port', '8090'] },
+      stop: null, group: 'default', conflictPort: null,
+    });
+    button('Local commands for Offline demo').click();
+    await settle();
+    expect(root.querySelectorAll('input')[1].value).toBe('--model "path with spaces/demo.gguf" --port 8090');
+  });
 });
