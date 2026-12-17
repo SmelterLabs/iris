@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { describeGpu } from './gpuStatus';
 import {
   BRIDGE_PLUGIN,
   COLLAPSE_STEPS,
@@ -564,6 +565,7 @@ describe('narrow windows', () => {
     describeTurnTokens(null, { input_tokens: 12_432, output_tokens: 830 }, false),
     describeRate({ live: null, last: rate, streaming: false }),
     describeMessageCount(201) as StatusSegment,
+    describeGpu([{ index: 0, name: 'Demo GPU', utilization: 13, memoryUsedBytes: 5734 * 1024 ** 2, memoryTotalBytes: 32 * 1024 ** 3, temperature: 48 }]) as StatusSegment,
     describeUpdate(status) as StatusSegment,
     describeBehind(status) as StatusSegment,
     describeHermesVersion('2026.12.1', 'Local') as StatusSegment,
@@ -664,6 +666,8 @@ describe('items the user takes off the bar', () => {
     expect(toggleHiddenStatusItem(hidden, 'cache')).toEqual(['cache', 'rate']);
     expect(toggleHiddenStatusItem(hidden, 'rate')).toEqual([]);
     expect(toggleHiddenStatusItem(hidden, 'unknown')).toEqual(['rate']);
+    expect(toggleHiddenStatusItem([], 'gpu')).toEqual(['gpu']);
+    expect(toggleHiddenStatusItem(['gpu'], 'gpu')).toEqual([]);
   });
 
   it('never offers to hide the update notice', () => {

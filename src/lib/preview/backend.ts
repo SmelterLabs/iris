@@ -1594,6 +1594,20 @@ const handlers: Record<string, Handler> = {
     modelMapOptions: [],
   }),
   get_account_pool: ({ agentId }) => clone(accountPool(agentId)),
+  get_host_gpus: ({ hostId }) => {
+    if (!state.config.hosts.some((host) => host.id === hostId)) return [];
+    const gb = 1024 ** 3;
+    const working = [...state.runs.values()].some((run) => run.status === 'running' &&
+      state.config.agents.some((agent) => agent.id === run.agentId && agent.hostId === hostId));
+    if (hostId === 'host-local') return [
+      { index: 0, name: 'NVIDIA Preview GPU', utilization: working ? 73 : 13, memoryUsedBytes: Math.round((working ? 19.4 : 5.6) * gb), memoryTotalBytes: 32 * gb, temperature: working ? 68 : 49 },
+    ];
+    if (hostId === 'host-studio') return [
+      { index: 0, name: 'NVIDIA Preview Compute', utilization: 83, memoryUsedBytes: 22 * gb, memoryTotalBytes: 24 * gb, temperature: 72 },
+      { index: 1, name: 'NVIDIA Preview Compute', utilization: 98, memoryUsedBytes: 23 * gb, memoryTotalBytes: 24 * gb, temperature: 79 },
+    ];
+    return [];
+  },
   set_account_pool_priority: ({ agentId, provider, credentialId }) => {
     const pool = poolProvider(agentId, provider);
     const chosen = pool.accounts.find((a) => a.id === credentialId);

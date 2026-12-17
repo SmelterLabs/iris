@@ -224,6 +224,7 @@ describe('the status bar', () => {
       'Hide turn tokens',
       'Hide tokens per second',
       'Hide message count',
+      'Hide GPU status',
       'Hide account usage',
       'Hide commits behind',
       'Hide Hermes version',

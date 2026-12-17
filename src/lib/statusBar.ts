@@ -25,9 +25,9 @@ export const DASH = '—';
 export const BRIDGE_PLUGIN = 'iris-gateway-bridge';
 
 export type SegmentTone = 'normal' | 'dim' | 'ok' | 'warn' | 'danger' | 'accent';
-export type SegmentIcon = 'flame' | 'snowflake' | 'cache' | 'bolt' | 'update' | 'behind';
+export type SegmentIcon = 'flame' | 'snowflake' | 'cache' | 'bolt' | 'update' | 'behind' | 'chevron-up';
 export type SegmentMode = 'full' | 'compact' | 'hidden';
-export type SegmentAction = 'open-update' | 'show-details';
+export type SegmentAction = 'open-update' | 'show-details' | 'open-gpus';
 
 /**
  * Semantic theme color token for status bar icons that carry their own meaning
@@ -646,6 +646,7 @@ export const HIDEABLE_STATUS_ITEMS: ReadonlyArray<{ id: string; label: string }>
   { id: 'turn-tokens', label: 'turn tokens' },
   { id: 'rate', label: 'tokens per second' },
   { id: 'messages', label: 'message count' },
+  { id: 'gpu', label: 'GPU status' },
   { id: 'account-usage', label: 'account usage' },
   { id: 'behind', label: 'commits behind' },
   { id: 'hermes-version', label: 'Hermes version' },
@@ -766,11 +767,13 @@ export const COLLAPSE_STEPS: ReadonlyArray<readonly [id: string, mode: Exclude<S
   ['hermes-version', 'hidden'],
   ['cache', 'compact'],
   ['messages', 'hidden'],
+  ['gpu', 'compact'],
   ['behind', 'hidden'],
   ['rate', 'hidden'],
   ['turn-tokens', 'hidden'],
   ['update', 'compact'],
   ['cache', 'hidden'],
+  ['gpu', 'hidden'],
 ];
 
 const CHAR_WIDTH_PX = 6.3;

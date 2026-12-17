@@ -148,6 +148,18 @@
 </SettingRow>
 
 <SettingRow
+  label="Status bar GPU status"
+  description="Show NVIDIA GPU utilization and video memory for the current chat host. Open the indicator to see all connected GPUs."
+>
+  <ChoiceGroup
+    label="Status bar GPU status"
+    value={ui.statusBarGpu === false ? 'hide' : 'show'}
+    choices={showHideChoices}
+    onChange={(choice) => onUiChange({ statusBarGpu: choice === 'show' })}
+  />
+</SettingRow>
+
+<SettingRow
   label="Status bar account usage"
   description="Show an optional Used strip on the right side of the status bar with provider icons, quota percentages, and a manual refresh button."
 >

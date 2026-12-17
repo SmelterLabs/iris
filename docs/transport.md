@@ -250,6 +250,7 @@ Every gateway route Iris calls, with the backend command that calls it. Bridge r
 | `GET /api/sessions` rows, `POST /api/sessions` | `__init__.py` | session commands | No `cwd`/git fields; Iris keeps the requested folder in `session-folders.json` and marks it inferred |
 | `GET /api/iris/sessions/running` | `running_sessions.py` | `list_running_sessions` | Turns started elsewhere appear on the next refresh |
 | `GET /api/iris/sessions/{id}/metrics` | `session_metrics.py` | `get_session_metrics` | Context and cache show a dash |
+| `GET /api/iris/system/gpu` | `system_gpu.py` | `get_host_gpus` | No GPU readings for that remote host |
 | `GET`/`PUT /api/iris/model/fallback`, `GET /api/iris/sessions/{id}/model-events` | `model_chain.py` | `get_agent_fallback_chain`, `set_agent_fallback_chain`, `get_session_model_events` | Host keeps its own chain |
 | `GET`/`POST /api/iris/titles` | `session_titles.py` | `get_title_capabilities`, `generate_session_title` | Hermes's own naming |
 | `/api/iris/providers/…` | `provider_auth.py` | `get_provider_auth`, `start_provider_login`, `poll_provider_login`, `cancel_provider_login`, `set_provider_api_key` | Status from the model list and the command to run |

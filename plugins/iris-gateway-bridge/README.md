@@ -50,6 +50,7 @@ All routes also exist under `/p/<profile>`.
 | `GET /api/iris/approvals`, `POST /api/iris/approvals/respond` | [Approval Routes](#approval-routes) |
 | `GET /api/iris/sessions/running` | [Running Sessions Route](#running-sessions-route) |
 | `GET /api/iris/sessions/{id}/metrics` | [Session Metrics Route](#session-metrics-route) |
+| `GET /api/iris/system/gpu` | [GPU Status Route](#gpu-status-route) |
 | `GET /api/iris/fs/dirs` | [Folder Listing Route](#folder-listing-route) |
 | `GET /api/iris/fs/tree`, `GET /api/iris/fs/git-status` | [File Tree Routes](#file-tree-routes) |
 | `GET /api/iris/fs/read` | [File Preview Route](#file-preview-route) |
@@ -132,6 +133,10 @@ Lets Iris act as one approval center for every turn that waits for a tool approv
 - Only ids are served, never titles or message text, behind the gateway's own bearer check.
 - A turn is counted from the moment the API server starts it until it returns, fails or is cancelled. A turn that never reports its end stops counting after six hours.
 - Turns that do not run through the API server are not listed: a terminal or desktop chat on the same machine, a scheduled job, a messaging platform.
+
+## GPU Status Route
+
+`GET /api/iris/system/gpu` is a read-only, authenticated host-level route. The gateway uses the installed NVIDIA driver utility with a two-second timeout, running the probe off its event loop. The response is `{"gpus": [...]}`, with one object per supported device containing `index`, `name`, `utilization` (percent), `memoryUsedBytes`, `memoryTotalBytes`, and `temperature` (degrees Celsius or null). A missing driver, unavailable utility or unsupported readings produce an empty list. The route accepts no device selection or executable input.
 
 ## Session Metrics Route
 

@@ -524,6 +524,12 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
     except Exception as exc:
         logger.warning("iris-gateway-bridge: account pool routes unavailable: %s", exc)
     try:
+        from . import system_gpu
+
+        system_gpu.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: GPU route unavailable: %s", exc)
+    try:
         # Native WS plugin-rpc-v1 handlers for approvals, fallback chain, account pool, and titles.
         from . import plugin_rpc
 

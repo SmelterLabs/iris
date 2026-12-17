@@ -660,6 +660,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "get_account_pool" => {
             map_cmd(account_pool::get_account_pool(state, opt_arg(&args, "agentId")?).await)
         }
+        "get_host_gpus" => {
+            map_cmd(crate::gpu::get_host_gpus(state, req_arg(&args, "hostId")?).await)
+        }
         "set_account_pool_priority" => map_cmd(
             account_pool::set_account_pool_priority(
                 state,

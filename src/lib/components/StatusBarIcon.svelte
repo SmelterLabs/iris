@@ -46,6 +46,8 @@
     <path d="M8 13V3" />
     <path d="M4 7l4-4 4 4" />
     <path d="M3.5 14h9" />
+  {:else if name === 'chevron-up'}
+    <path d="m4 10 4-4 4 4" />
   {:else if name === 'behind'}
     <circle cx="4.5" cy="4" r="1.6" />
     <circle cx="4.5" cy="12" r="1.6" />
