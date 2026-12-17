@@ -4,6 +4,8 @@ import type {
   AllJobsResponse,
   AllSessionsResponse,
   AppBootstrap,
+  CustomEndpointReply,
+  ModelOptionsResponse,
   BackgroundTaskControlResult,
   BackgroundTaskList,
   BackgroundTaskOutput,
@@ -61,6 +63,26 @@ describe('the Preview mode backend', () => {
     const first = await listSessions();
     _resetPreviewBackendForTest();
     expect(await listSessions()).toEqual(first);
+  });
+
+  it('manages endpoints per profile and discovers loaded versus offline models', async () => {
+    const agentId = 'agent-alpha';
+    const endpointCall = (request: Record<string, unknown>, target = agentId) =>
+      call<CustomEndpointReply>('custom_endpoints', { agentId: target, request });
+    const initial = await endpointCall({ action: 'list' });
+    expect(initial.endpoints).toHaveLength(2);
+    const status = await endpointCall({ action: 'status', ids: initial.endpoints.map((row) => row.id) });
+    expect(status.endpoints.map((row) => row.models)).toEqual([['demo/loaded'], []]);
+    const saved = await endpointCall({
+      action: 'save', id: null, name: 'Manual endpoint', api_url: 'http://127.0.0.1:8090/v1', model: 'demo/manual',
+    });
+    const id = saved.endpoints[2].id;
+    expect((await call<ModelOptionsResponse>('get_model_options', { agentId })).providers.find((p) => p.slug === id)?.models).toEqual(['demo/manual']);
+    expect((await endpointCall({ action: 'list' }, 'agent-gamma')).endpoints).toHaveLength(2);
+    await endpointCall({ action: 'save', id, name: 'Manual endpoint', api_url: 'http://127.0.0.1:8090/v1', model: 'demo/edited' });
+    expect((await call<ModelOptionsResponse>('refresh_model_options', { agentId })).providers.find((p) => p.slug === id)?.models).toEqual(['demo/edited']);
+    await endpointCall({ action: 'delete', id });
+    expect((await call<ModelOptionsResponse>('get_model_options', { agentId })).providers.some((p) => p.slug === id)).toBe(false);
   });
 
   it('serves multi-turn transcripts with code blocks and tool calls', async () => {

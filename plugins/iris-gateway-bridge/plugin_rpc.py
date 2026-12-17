@@ -498,7 +498,17 @@ def rpc_background_process_control(
     return background_processes.rpc_control(params, _live_session_ids())
 
 
+def rpc_custom_endpoints(params: dict[str, Any], *, session_id: Optional[str] = None) -> dict[str, Any]:
+    from . import custom_endpoints
+
+    try:
+        return custom_endpoints.execute(params)
+    except Exception:
+        raise ValueError("Custom endpoint request failed.") from None
+
+
 RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
+    ("custom_endpoints", rpc_custom_endpoints),
     ("approvals", rpc_approvals),
     ("approval_respond", rpc_approval_respond),
     ("model_fallback_get", rpc_model_fallback_get),

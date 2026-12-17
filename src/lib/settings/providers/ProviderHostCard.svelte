@@ -14,6 +14,7 @@
     summarizeProviders,
   } from '../providerAuth';
   import ProviderRow from './ProviderRow.svelte';
+  import CustomEndpoints from './CustomEndpoints.svelte';
 
   /**
    * Providers of one host. Loads once when shown and again only when asked (Refresh, Re-check,
@@ -207,5 +208,26 @@
         </div>
       {/if}
     {/if}
+  {/if}
+  {#if agent}
+    {#key agent.id}
+      <CustomEndpoints agentId={agent.id} onChanged={async (target) => {
+        const seq = agentId === target ? ++requestSeq : null;
+        if (seq !== null) {
+          loading = false;
+          refreshing = true;
+        }
+        try {
+          const updated = await refreshModelOptions(target);
+          if (seq === requestSeq && agentId === target) options = updated;
+          window.dispatchEvent(new CustomEvent('iris-endpoints-changed', { detail: { agentId: target, options: updated } }));
+        } catch {
+          window.dispatchEvent(new CustomEvent('iris-endpoints-changed', { detail: { agentId: target, options: null } }));
+          throw new Error('Endpoint saved. The model list could not be refreshed; use Refresh to try again.');
+        } finally {
+          if (seq === requestSeq) refreshing = false;
+        }
+      }} />
+    {/key}
   {/if}
 </section>

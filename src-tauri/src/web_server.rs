@@ -702,6 +702,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "get_provider_auth" => {
             map_cmd(provider_auth::get_provider_auth(state, req_arg(&args, "agentId")?).await)
         }
+        "custom_endpoints" => map_cmd(crate::custom_endpoints::custom_endpoints(
+            state, req_arg(&args, "agentId")?, req_arg(&args, "request")?
+        ).await),
         "refresh_model_options" => {
             map_cmd(provider_auth::refresh_model_options(state, req_arg(&args, "agentId")?).await)
         }

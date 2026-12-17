@@ -50,7 +50,7 @@ export function mergeSameHostModelOptions(
   const supersetBySlug = new Map<string, string[]>();
   for (const peer of peers) {
     for (const p of peer.providers) {
-      if (!isProviderConnected(p)) continue;
+      if (!isProviderConnected(p) || p.isUserDefined) continue;
       const existing = supersetBySlug.get(p.slug) ?? [];
       const seen = new Set(existing);
       for (const m of providerModels(p)) {
@@ -64,7 +64,7 @@ export function mergeSameHostModelOptions(
   }
   let changed = false;
   const mergedProviders = target.providers.map((p) => {
-    if (!isProviderConnected(p)) return p;
+    if (!isProviderConnected(p) || p.isUserDefined) return p;
     const peerModels = supersetBySlug.get(p.slug);
     if (!peerModels || peerModels.length === 0) return p;
     const current = providerModels(p);

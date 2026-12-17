@@ -18,6 +18,8 @@ import type {
   BackgroundTaskOutputOptions,
   ComputerUseRouteConfig,
   CreateSessionRequest,
+  CustomEndpointRequest,
+  CustomEndpointReply,
   DeepLinkTarget,
   DelegationRoutingResponse,
   DeployActionResult,
@@ -302,7 +304,18 @@ export async function listSkills(agentId: string): Promise<SkillInfo[]> {
 }
 
 export async function getModelOptions(agentId: string): Promise<ModelOptionsResponse> {
-  return invokeCommand<ModelOptionsResponse>('get_model_options', { agentId });
+  const options = await invokeCommand<ModelOptionsResponse>('get_model_options', { agentId });
+  return withEndpointProfile(options, agentId);
+}
+
+function withEndpointProfile(options: ModelOptionsResponse, agentId: string): ModelOptionsResponse {
+  return { ...options, providers: options.providers.map((provider) =>
+    provider.isUserDefined ? { ...provider, endpointAgentIds: [agentId] } : provider
+  ) };
+}
+
+export function customEndpoints(agentId: string, request: CustomEndpointRequest): Promise<CustomEndpointReply> {
+  return invokeCommand<CustomEndpointReply>('custom_endpoints', { agentId, request });
 }
 
 export async function setSessionModel(
@@ -756,7 +769,8 @@ export async function generateSessionTitle(
 
 /** Model catalog with every provider re-probed by the gateway; slower than `getModelOptions`. */
 export async function refreshModelOptions(agentId: string): Promise<ModelOptionsResponse> {
-  return invokeCommand<ModelOptionsResponse>('refresh_model_options', { agentId });
+  const options = await invokeCommand<ModelOptionsResponse>('refresh_model_options', { agentId });
+  return withEndpointProfile(options, agentId);
 }
 
 export async function startProviderLogin(

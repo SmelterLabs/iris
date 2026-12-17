@@ -571,6 +571,16 @@ Open **Settings → Models & providers**. Each host has a card listing every pro
 - Methods 1 and 2 need the optional `iris-gateway-bridge` plugin. Without it the card shows status and the command only, and cannot tell **Expired** or **Error** from **Not signed in**.
 - An offline host shows its error and **Try again**; other hosts are not affected.
 
+### Local and custom endpoints
+
+In **Settings → Models & providers**, choose the agent profile on the relevant host and open **Local & custom endpoints**. Choose **Add endpoint**, give it a name, enter the OpenAI-compatible base URL (for example, `http://127.0.0.1:8080/v1`), and choose **Test / Discover**. A bare host URL uses the `/v1` API path. The gateway checks the endpoint's models list from its own machine. Select a discovered model ID or type one into **Model ID**, then choose **Save endpoint**. You can save an endpoint while its model server is offline.
+
+Use **Edit** to change an existing entry or **Delete** and confirm to remove it. Changes are saved on that Hermes profile and refresh Iris's model list. Existing sessions and saved defaults still refer to their chosen provider and model, so choose a new model if you remove or rename their endpoint.
+
+When you open a model picker, custom models have an availability dot, green for **Ready** when the endpoint reports the exact model ID, grey for **Stopped** when it does not. The dot has a descriptive tooltip and accessible name. If the bridge cannot report status, the dot reads **Status unavailable**. Discovery and availability checks are unauthenticated model-list requests and may report no models when an endpoint requires authorization. Iris never starts or stops a model server from these controls.
+
+Endpoint management requires a current iris-gateway-bridge on the selected profile. The form accepts HTTP(S) URLs without embedded credentials, queries or fragments. Provider credentials and other configuration fields are kept on the gateway. To change a credentialed endpoint's URL, use Hermes configuration on the host.
+
 ### Provider accounts
 
 Hermes can hold several accounts for one provider and moves to the next one when an account hits a rate limit. Iris lets you choose which account is tried first, without restarting the gateway. This needs the `iris-gateway-bridge` plugin on the host.

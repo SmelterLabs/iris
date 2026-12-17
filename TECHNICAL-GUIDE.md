@@ -10,6 +10,7 @@ Start with the [feature map](FEATURE-MAP.md) for change impact, the [user guide]
 | Sidebar, local session state, folder resolution, naming, deep links | [Sessions](docs/sessions.md) |
 | Composer, content, tools, approvals, run recovery, telemetry and scheduled jobs | [Conversation](docs/conversation.md) |
 | Model choice, profiles, provider access, account pools and fallback policy | [Models](docs/models.md) |
+| Local and custom endpoint configuration, discovery and picker availability | [Local and custom endpoints](docs/models.md#local-and-custom-endpoints) |
 | Artifacts, Files, Changes, terminal, sandbox and native browser | [Workspace](docs/workspace.md) |
 | Hosts, storage, settings, shortcuts and update lifecycle | [Configuration](#configuration-and-storage), [interface](#interface-contracts) and [updates](#updates-and-recovery) below |
 

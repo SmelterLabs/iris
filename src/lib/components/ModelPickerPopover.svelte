@@ -35,6 +35,7 @@
     type ReasoningEffort,
   } from '../reasoningEffort';
   import { matchesShortcut } from '../shortcuts';
+  import { customEndpoints } from '../ipc';
   import type { FavoriteModel, ModelOptionsResponse, ModelProviderOption } from '../types';
   import LabIcon from './LabIcon.svelte';
   import ModelLabel from './ModelLabel.svelte';
@@ -154,6 +155,36 @@
   const connectedGroups = $derived(groups.filter((g) => g.connected));
   const otherGroups = $derived(groups.filter((g) => !g.connected));
   const providerBySlug = $derived(new Map((options?.providers ?? []).map((p) => [p.slug, p])));
+  let endpointModels = $state<Record<string, string[]>>({});
+
+  // One request per represented profile, only while the picker is open. A late response
+  // from a closed picker or a previous profile cannot mark a different endpoint ready.
+  $effect(() => {
+    if (!open) return;
+    const providers = (options?.providers ?? []).filter((p) => p.isUserDefined);
+    endpointModels = {};
+    const byAgent = new Map<string, ModelProviderOption[]>();
+    for (const p of providers) {
+      for (const id of p.endpointAgentIds ?? []) {
+        byAgent.set(id, [...(byAgent.get(id) ?? []), p]);
+      }
+    }
+    let active = true;
+    for (const [agentId, rows] of byAgent) {
+      const ids = [...new Set(rows.flatMap((p) => [p.slug, ...(p.aliases ?? [])]))];
+      void customEndpoints(agentId, { action: 'status', ids }).then((reply) => {
+        if (!active || !reply.bridgeAvailable) return;
+        const next: Record<string, string[]> = {};
+        for (const p of rows) {
+          const endpoint = reply.endpoints.find((entry) =>
+            entry.id === p.slug || (p.aliases ?? []).includes(entry.id));
+          if (endpoint) next[p.slug] = [...new Set([...(endpointModels[p.slug] ?? []), ...(endpoint.models ?? [])])];
+        }
+        endpointModels = { ...endpointModels, ...next };
+      }).catch(() => { /* Status is unavailable; the catalog remains usable. */ });
+    }
+    return () => { active = false; };
+  });
   // Favorites mix providers, so the same model can be listed twice; the labels tell them apart.
   const favoriteRows = $derived.by(() => {
     const resolved = resolveFavorites(favorites, options);
@@ -444,6 +475,12 @@
         tag={row.tag}
         class={isActive ? 'iris-ink' : row.available ? '' : 'iris-dim line-through'}
       />
+      {#if row.provider?.isUserDefined}
+        {@const models = endpointModels[row.providerSlug]}
+        {@const status = models === undefined ? 'Status unavailable' : models.includes(row.model) ? 'Ready' : 'Stopped'}
+        <span class="h-2 w-2 shrink-0 rounded-full" style:background={status === 'Ready' ? 'var(--ok)' : 'var(--text-dim)'}
+          role="img" aria-label={status} title={status}></span>
+      {/if}
       {#if !row.available}
         <span class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-dim">unavailable</span>
       {:else if blocked}
@@ -527,7 +564,10 @@
           <span title="The gateway's default provider">default</span>
         {/if}
         {#if group.provider.isUserDefined}
-          <span title="A custom endpoint">custom</span>
+          {@const models = endpointModels[group.provider.slug]}
+          {@const status = models === undefined ? 'Status unavailable' : group.models.some((model) => models.includes(model)) ? 'Ready' : 'Stopped'}
+          <span class="h-2 w-2 rounded-full" style:background={status === 'Ready' ? 'var(--ok)' : 'var(--text-dim)'}
+            role="img" aria-label={status} title={status}></span>
         {/if}
         <span class="iris-picker-count" title="{group.totalCount} models">
           {group.totalCount}

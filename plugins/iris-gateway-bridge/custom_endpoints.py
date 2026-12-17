@@ -1,0 +1,263 @@
+"""Manage a profile's OpenAI-compatible custom_providers entries and discover model IDs."""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import http.client
+import ipaddress
+import json
+import re
+import socket
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit, urlunsplit
+
+from .tool_routes import HermesConfigAccess, _denied, _error, _json
+
+ROUTE = "/api/iris/model/custom-endpoints"
+_write_lock = threading.Lock()
+
+
+def allowed_ip(ip):
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return not (ip.is_link_local or ip.is_multicast or ip.is_unspecified or (ip.is_reserved and not ip.is_loopback))
+
+
+def clean_url(value):
+    if not isinstance(value, str) or len(value) > 2048 or "${" in value or re.search(r"[\s\\\x00-\x1f]", value):
+        raise ValueError("Invalid endpoint URL.")
+    parts = urlsplit(value)
+    if (parts.scheme not in ("http", "https") or not parts.hostname or
+            parts.username is not None or parts.password is not None or
+            parts.query or parts.fragment or parts.port == 0):
+        raise ValueError("Use an HTTP(S) base URL without credentials, query or fragment.")
+    # Literal addresses can be checked even when the server is offline. DNS names
+    # are checked at connection time, when their resolved addresses are available.
+    try:
+        literal = ipaddress.ip_address(parts.hostname)
+    except ValueError:
+        literal = None
+    if literal is not None and not allowed_ip(literal):
+        raise ValueError("Endpoint address is not supported.")
+    return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+
+
+def clean_text(value, limit):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or any(ord(c) < 32 for c in value):
+        raise ValueError("Enter a name and model ID.")
+    return value.strip()
+
+
+def slug(name):
+    name = name.strip().lower().replace(" ", "-")
+    return name if name.startswith("custom:") else "custom:" + name
+
+
+def public_entry(entry):
+    if not isinstance(entry, dict):
+        return None
+    try:
+        name = clean_text(entry.get("name"), 128)
+        url = clean_url(entry.get("base_url") or entry.get("url") or entry.get("api"))
+        model = entry.get("model")
+        models = entry.get("models")
+        if not model and isinstance(models, (dict, list)) and models:
+            model = next(iter(models))
+        model = clean_text(model, 512) if isinstance(model, str) and model.strip() else ""
+        identity = clean_text(entry.get("provider_key") or name, 128)
+    except ValueError:
+        return None
+    return {"id": slug(identity), "name": name, "api_url": url, "model": model}
+
+
+def discover(url):
+    """A single bounded, unauthenticated GET, with pinned DNS and no redirects or proxies."""
+    try:
+        parts = urlsplit(clean_url(url))
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        addresses = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+        if any(not allowed_ip(ipaddress.ip_address(address[4][0])) for address in addresses):
+            raise ValueError("Endpoint address is not supported.")
+        if not addresses:
+            return []
+        cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+        conn = cls(parts.hostname, port, timeout=3)
+        # Keep the original host for TLS hostname verification and HTTP Host, but connect
+        # to the address that was validated above instead of resolving the name again.
+        def connect(_address, timeout, source_address):
+            deadline = time.monotonic() + timeout
+            for family, kind, protocol, _, sockaddr in addresses:
+                sock = socket.socket(family, kind, protocol)
+                try:
+                    sock.settimeout(max(0.01, deadline - time.monotonic()))
+                    if source_address:
+                        sock.bind(source_address)
+                    sock.connect(sockaddr)
+                    return sock
+                except OSError:
+                    sock.close()
+            raise OSError("Endpoint is unavailable.")
+
+        conn._create_connection = connect
+        try:
+            path = parts.path.rstrip("/")
+            path = path + "/models" if path else "/v1/models"
+            conn.request("GET", path, headers={"Accept": "application/json"})
+            response = conn.getresponse()
+            if response.status != 200:
+                return []
+            content = response.read(1024 * 1024 + 1)
+            if len(content) > 1024 * 1024:
+                return []
+            data = json.loads(content)
+            rows = data.get("data") if isinstance(data, dict) else None
+            if not isinstance(rows, list):
+                return []
+            return list(dict.fromkeys(
+                row["id"] for row in rows if isinstance(row, dict)
+                and isinstance(row.get("id"), str) and 0 < len(row["id"]) <= 512
+                and not any(ord(c) < 32 for c in row["id"])
+            ))[:500]
+        finally:
+            conn.close()
+    except (OSError, ValueError, http.client.HTTPException):
+        return []
+
+
+def execute(body, load=None, save=None, writable=None, probe=discover):
+    """Use Hermes's own profile-context config access; return an allow-listed response."""
+    if not isinstance(body, dict):
+        raise ValueError("Invalid endpoint request.")
+    action = body.get("action")
+    if action == "discover":
+        return {"models": probe(clean_url(body.get("api_url")))}
+    if action not in ("list", "save", "delete", "status"):
+        raise ValueError("Unknown endpoint action.")
+    lock = _write_lock
+    if load is None:
+        from hermes_cli import config as hermes_config
+        import yaml
+
+        # Runtime load_config expands environment references and merges defaults. Round-trip
+        # only the raw user mapping, refusing malformed YAML so an edit cannot erase it.
+        def load():
+            path = hermes_config.get_config_path()
+            if not path.exists():
+                return {}
+            with path.open(encoding="utf-8") as stream:
+                data = yaml.safe_load(stream)
+            if data is None:
+                return {}
+            if not isinstance(data, dict):
+                raise ValueError("Gateway configuration must be a mapping.")
+            return data
+
+        save = hermes_config.save_config
+        writable = HermesConfigAccess().can_write
+        lock = getattr(hermes_config, "_CONFIG_LOCK", _write_lock)
+    with lock:
+        cfg = load()
+        entries = cfg.get("custom_providers")
+        if entries is None:
+            entries = []
+        if not isinstance(entries, list):
+            raise ValueError("Custom provider configuration is not a list.")
+        entries = list(entries)
+        rows = [(i, row) for i, entry in enumerate(entries) if (row := public_entry(entry))]
+        if len({row["id"] for _, row in rows}) != len(rows):
+            raise ValueError("Gateway configuration contains duplicate endpoint identities.")
+        can_write = bool(writable())
+        if action in ("save", "delete"):
+            if not can_write:
+                raise ValueError("Gateway configuration is read-only.")
+            original = body.get("id")
+            matches = [
+                i for i, entry in enumerate(entries)
+                if isinstance(entry, dict) and isinstance(entry.get("provider_key") or entry.get("name"), str)
+                and slug(entry.get("provider_key") or entry["name"]) == original
+            ]
+            if original is not None and (len(matches) != 1 or not any(i in matches for i, _ in rows)):
+                raise ValueError("Endpoint changed or no longer exists.")
+            if action == "delete":
+                if not matches:
+                    raise ValueError("Choose an endpoint to delete.")
+                entries.pop(matches[0])
+            else:
+                name = clean_text(body.get("name"), 128)
+                url = clean_url(body.get("api_url"))
+                if not urlsplit(url).path:
+                    url += "/v1"
+                model = clean_text(body.get("model"), 512)
+                if not re.fullmatch(r"[\w ._:()\[\]-]+", name) or name in (".", ".."):
+                    raise ValueError("Use a supported provider name.")
+                index = matches[0] if matches else len(entries)
+                entry = dict(entries[index]) if matches else {"api_mode": "chat_completions"}
+                new_id = slug(entry.get("provider_key") or name)
+                if new_id == "custom:":
+                    raise ValueError("Enter a provider name.")
+                if any(
+                    isinstance(other, dict) and isinstance(other.get("provider_key") or other.get("name"), str)
+                    and slug(other.get("provider_key") or other["name"]) == new_id and i != index
+                    for i, other in enumerate(entries)
+                ):
+                    raise ValueError("An endpoint with that name already exists.")
+                if matches and url != public_entry(entry)["api_url"] and any(
+                    entry.get(k) for k in ("api_key", "key_env", "api_key_env", "key_cmd", "extra_headers")
+                ):
+                    raise ValueError("Change the URL of a credentialed provider on the gateway.")
+                entry.update(name=name, base_url=url, model=model)
+                if matches:
+                    entries[index] = entry
+                else:
+                    entries.append(entry)
+            save({**cfg, "custom_providers": entries})
+            stored = load().get("custom_providers", [])
+            if stored != entries:
+                raise ValueError("Gateway did not save the requested endpoints.")
+            rows = [(i, row) for i, entry in enumerate(entries) if (row := public_entry(entry))]
+        result = {"writable": can_write, "endpoints": [row for _, row in rows]}
+    if action == "status":
+        # Avoid probing unrelated profiles or any URL supplied by a picker.
+        ids = body.get("ids")
+        if not isinstance(ids, list) or len(ids) > 100 or not all(isinstance(v, str) and len(v) <= 256 for v in ids):
+            raise ValueError("Invalid endpoint IDs.")
+        selected = [row for _, row in rows if row["id"] in ids]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            result["endpoints"] = [
+                {**row, "models": found} for row, found in zip(
+                    selected, pool.map(probe, (row["api_url"] for row in selected))
+                )
+            ]
+    return result
+
+
+def install_routes(adapter_cls):
+    table = getattr(adapter_cls, "_http_route_table", None)
+    if not callable(table) or getattr(table, "_iris_custom_endpoints_patched", False):
+        return
+
+    @functools.wraps(table)
+    def wrapped(self, *args, **kwargs):
+        routes = list(table(self, *args, **kwargs))
+
+        async def handler(request):
+            if (denied := _denied(self, request)) is not None:
+                return denied
+            try:
+                body = await request.json()
+                result = await asyncio.to_thread(execute, body)
+            except ValueError:
+                return _error("Invalid endpoint or configuration change.", 400, "invalid_endpoint")
+            except Exception:
+                return _error("Custom endpoint request failed.", 500, "endpoint_failed")
+            return _json(result)
+
+        if not any(row[:2] == ("POST", ROUTE) for row in routes):
+            routes.append(("POST", ROUTE, handler))
+        return routes
+
+    wrapped._iris_custom_endpoints_patched = True
+    adapter_cls._http_route_table = wrapped

@@ -670,6 +670,10 @@ export interface DelegationRoutingResponse {
 export interface ModelProviderOption {
   slug: string;
   name: string;
+  apiUrl?: string | null;
+  aliases?: string[];
+  /** Profiles that supplied this endpoint, for on-demand availability checks. */
+  endpointAgentIds?: string[];
   isCurrent: boolean;
   isUserDefined: boolean;
   authenticated: boolean | null;
@@ -690,6 +694,28 @@ export interface ModelOptionsResponse {
   model: string | null;
   provider: string | null;
   providers: ModelProviderOption[];
+}
+
+export interface CustomEndpoint {
+  id: string;
+  name: string;
+  apiUrl: string;
+  model: string;
+  models?: string[] | null;
+}
+
+export type CustomEndpointRequest =
+  | { action: 'list' }
+  | { action: 'save'; id: string | null; name: string; api_url: string; model: string }
+  | { action: 'delete'; id: string }
+  | { action: 'discover'; api_url: string }
+  | { action: 'status'; ids: string[] };
+
+export interface CustomEndpointReply {
+  bridgeAvailable: boolean;
+  writable: boolean;
+  endpoints: CustomEndpoint[];
+  models: string[];
 }
 
 export interface JobRecord {

@@ -399,6 +399,16 @@ describe('model lists merged across profiles of one host', () => {
     expect(mergeSameHostModelOptions(warm, [cold])).toBe(warm);
     expect(mergeSameHostModelOptions(cold, [])).toBe(cold);
   });
+
+  it('keeps custom provider models scoped to their own profiles', () => {
+    const target = { model: null, provider: null, providers: [
+      provider({ slug: 'custom:demo', isUserDefined: true, models: ['demo/a'] }),
+    ] };
+    const peer = { model: null, provider: null, providers: [
+      provider({ slug: 'custom:demo', isUserDefined: true, models: ['demo/b'] }),
+    ] };
+    expect(mergeSameHostModelOptions(target, [peer])).toBe(target);
+  });
 });
 
 describe('selection shown by a picker', () => {

@@ -703,6 +703,7 @@
   let skillsByAgent = $state<Record<string, SkillInfo[]>>({});
   let loadingSkillsByAgent = $state<Record<string, boolean>>({});
   let modelOptionsByAgent = $state<Record<string, ModelOptionsResponse>>({});
+  const modelOptionsGeneration = new Map<string, number>();
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
   let subagentsBySession = $state<Record<string, SessionSubagentRoster>>({});
@@ -1821,6 +1822,16 @@
     return bootstrap?.config.hosts.find((h) => h.id === hostId)?.name ?? hostId;
   }
 
+  function refreshEndpointModels(event: Event) {
+    const { agentId, options } = (event as CustomEvent<{ agentId: string; options: ModelOptionsResponse | null }>).detail;
+    modelOptionsGeneration.set(agentId, (modelOptionsGeneration.get(agentId) ?? 0) + 1);
+    const next = { ...modelOptionsByAgent };
+    if (options) next[agentId] = options;
+    else delete next[agentId];
+    modelOptionsByAgent = next;
+    loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: false };
+  }
+
   async function ensureAgentMetadata(agentId: string, forceModels = false) {
     if (!skillsByAgent[agentId] && !loadingSkillsByAgent[agentId]) {
       loadingSkillsByAgent = { ...loadingSkillsByAgent, [agentId]: true };
@@ -1837,9 +1848,11 @@
     }
 
     if ((forceModels || !modelOptionsByAgent[agentId]) && !loadingModelsByAgent[agentId]) {
+      const generation = modelOptionsGeneration.get(agentId) ?? 0;
       loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: true };
       getModelOptions(agentId)
         .then((opts) => {
+          if ((modelOptionsGeneration.get(agentId) ?? 0) !== generation) return;
           const hostId = bootstrap?.config.agents.find((a) => a.id === agentId)?.hostId ?? null;
           const sameHostAgentIds = hostId
             ? (bootstrap?.config.agents.filter((a) => a.hostId === hostId).map((a) => a.id) ?? [])
@@ -1876,7 +1889,9 @@
           // Non-fatal
         })
         .finally(() => {
-          loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: false };
+          if ((modelOptionsGeneration.get(agentId) ?? 0) === generation) {
+            loadingModelsByAgent = { ...loadingModelsByAgent, [agentId]: false };
+          }
         });
     }
   }
@@ -2609,6 +2624,7 @@
   }
 
   onMount(async () => {
+    window.addEventListener('iris-endpoints-changed', refreshEndpointModels);
     textZoomInput = installTextZoomInput(window, {
       onStep: (region, direction) => nudgeTextZoom(region, { kind: 'step', steps: direction }),
     });
@@ -2717,6 +2733,7 @@
   });
 
   onDestroy(() => {
+    window.removeEventListener('iris-endpoints-changed', refreshEndpointModels);
     window.removeEventListener('beforeunload', flushLocalSessionState);
     flushLocalSessionState();
     unlistenRunEvents?.();
