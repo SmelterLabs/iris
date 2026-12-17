@@ -1645,7 +1645,8 @@ const handlers: Record<string, Handler> = {
     const current = running[0];
     const ready = current === target;
     const unload = req.unload === true;
-    if ((unload || !ready) && [...state.runs.values()].some((run) => run.status === 'running' && state.config.agents.some((agent) => agent.id === run.agentId && agent.hostId === 'host-local'))) throw new Error('A turn is active. Wait until all local sessions are idle.');
+    if ((unload || !ready) && [...state.runs.values()].some((run) => run.status === 'running' && state.config.agents.some((agent) => agent.id === run.agentId && agent.hostId === 'host-local')
+      && group.some((row) => row.binding.model === state.sessions.find((s) => s.agentId === run.agentId && s.id === run.sessionId)?.model))) throw new Error('A turn is active on a local model. Wait until that chat is idle.');
     if (unload && !ready) throw new Error('The requested model is not verified as running.');
     if (!unload && !ready && !target.settings.start) throw new Error('No start command is configured for this model.');
     if ((unload || !ready) && current && !current.settings.stop) throw new Error('The running model has no stop command.');
