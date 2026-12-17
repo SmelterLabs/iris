@@ -355,6 +355,10 @@ pub struct SendTurnRequest {
     /// the model reads and the stored message does not carry.
     #[serde(default)]
     pub voice_context: Option<String>,
+    /// With `voice_context`: the words corrected a turn that had ended, and the voice already
+    /// answered them aloud.
+    #[serde(default)]
+    pub voice_aside: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -432,7 +436,7 @@ pub async fn send_turn(
     }
 
     let store = Arc::clone(&attachments.store);
-    let SendTurnRequest { mut body, text, items, cwd, idempotency_key, voice_context } = request;
+    let SendTurnRequest { mut body, text, items, cwd, idempotency_key, voice_context, voice_aside } = request;
     let aid = agent_id.clone();
     let (composed, staged) = blocking(move || {
         prepare_turn(&store, &text, &items, cwd.as_deref(), on_this_computer, &aid)
@@ -478,7 +482,8 @@ pub async fn send_turn(
             .unwrap_or_else(|| format!("iris-{}", crate::attachment_send::image_hash(input_text.as_bytes())));
         let sent = match voice_context.as_deref() {
             Some(context) => {
-                link.send_voice_turn(session_id, &input_text, pick.as_ref(), &submission, context).await
+                let voice = crate::session_link::VoiceTurn { context, correction: voice_aside };
+                link.send_voice_turn(session_id, &input_text, pick.as_ref(), &submission, voice).await
             }
             None => link.send_turn(session_id, &input_text, pictures, pick.as_ref(), &submission).await,
         };

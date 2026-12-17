@@ -306,8 +306,10 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Engine choice** — with more than one engine set up the microphone button lists them with their credentials; right-click shows the list at any time, with the reason beside an engine that is not set up.
 - **Voice settings** — Settings → Voice shows each engine's readiness, credential, model and voice per agent, and stores the engine, voice and credential preference in the agent's Hermes profile.
 - **Platforms** — Windows and macOS ask for the microphone on the first call; Linux asks nothing and offers GPT-Live only where the system webview has WebRTC, with the reason shown otherwise.
+- **Refused microphone** — after a Block on Windows, **Try again** in the call's note forgets the answer and asks once more.
 - **Hand-off** — what you ask for becomes a normal turn in your words; the reply is read back, long ones from their start.
-- **While a turn runs** — corrections join the turn, a new request replaces it, status questions are answered by the voice.
+- **Spoken lines** — the voice's own lines and small talk it answered itself stay in the chat as quiet rows, shown only and kept until Iris closes.
+- **While a turn runs** — corrections join the turn marked as spoken, a new request replaces it, status questions are answered by the voice.
 - **Call state** — Connecting, Listening, Speaking, Hermes is working, Hermes needs you, Muted; a live caption line.
 - **Mute and hang up** — mute without ending; hanging up leaves a running turn alone; a spoken stop phrase hangs up.
 - **Gemini Live time limits** — the call is carried over to a new connection when Google ends one; a call that ends at the limit says so.

@@ -266,6 +266,9 @@ export interface SendTurnRequest {
   idempotencyKey: string | null;
   /** Set for a request a live voice call hands off: the spoken exchange, for the model only. */
   voiceContext?: string | null;
+  /** With `voiceContext`: the words corrected a turn that had ended, and the voice already
+   *  answered them aloud. */
+  voiceAside?: boolean;
 }
 
 export interface SendTurnResult {

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub const CONTRACT_TITLE: &str = "Hermes TUI/Desktop gateway";
 pub const CONTRACT_OPENRPC_VERSION: &str = "1.3.2";
 pub const CONTRACT_VERSION: &str = "1";
-pub const CONTRACT_SHA256: &str = "7fb0d2b4434e590ff6aacbf2017e5d2637b04581bf720fab22e07bc77a546af8";
+pub const CONTRACT_SHA256: &str = "1f7df263a6201532c515ee638068fe93860f89f980840c30b1f5039cb89081a9";
 pub const SURFACE_FINGERPRINT: &str = "3489665cda97f49bdc81f180a93a24ec9938b167d7b62775ba612270cf1ff8a8";
 
 pub const REQUIRED_CAPABILITIES: &[&str] = &[
@@ -60,6 +60,7 @@ pub const GATEWAY_EVENT_TYPES: &[&str] = &[
     "moa.phase",
     "moa.progress",
     "moa.reference",
+    "model_catalog.changed",
     "notice",
     "notification.clear",
     "notification.show",
@@ -340,6 +341,8 @@ pub struct PromptSubmitParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_turn: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_aside: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_preview: Option<String>,
@@ -394,6 +397,8 @@ pub struct SessionSteerParams {
     pub execution_generation: i64,
     #[serde(default)]
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_aside: Option<Value>,
 }
 
 /// Generated from OpenRPC schema `CanonicalInterruptParams`.
