@@ -5,16 +5,21 @@
     formatToolResult,
     type ActivityItem,
   } from '../transcript';
+  import ActivityReasoning from './ActivityReasoning.svelte';
 
   /**
    * One event of the activity stream as a single gray line. A tool call and its result
    * are the same line; clicking it shows the arguments and the result in a plain
    * monospace block underneath. Details are formatted only while they are shown.
+   *
+   * A reasoning step is one line with the start of its text; opened, the whole text is
+   * shown in a contained block that scrolls by itself (`ActivityReasoning.svelte`). The
+   * parent opens the step that is still arriving without a click.
    */
   interface Props {
     item: ActivityItem;
     expanded: boolean;
-    /** The item is the newest line of a running stream (reasoning shows its latest text). */
+    /** The item is the reasoning step that is still arriving. */
     active?: boolean;
     onToggle: () => void;
   }
@@ -32,15 +37,15 @@
     if (item.kind !== 'reasoning') return '';
     const flat = oneLine(item.text);
     if (flat.length <= REASONING_LINE) return flat;
-    // While reasoning is still arriving, follow its end; once settled, show its start.
-    return active ? `…${flat.slice(-REASONING_LINE)}` : flat;
+    // Still arriving with its block closed by the user: follow its end. Otherwise its start.
+    return active && !expanded ? `…${flat.slice(-REASONING_LINE)}` : flat;
   });
 
   const expandable = $derived(
     item.kind === 'tool'
       ? Boolean(item.args || item.result) || item.state === 'unknown'
       : item.kind === 'reasoning'
-        ? oneLine(item.text).length > 80 || item.text.includes('\n')
+        ? active || oneLine(item.text).length > 80 || item.text.includes('\n')
         : item.detail !== null,
   );
 
@@ -83,7 +88,9 @@
     {/if}
   {:else if item.kind === 'reasoning'}
     <span class="iris-activity-glyph" aria-hidden="true">·</span>
-    <span class="iris-activity-summary iris-activity-reasoning">{reasoningLine}</span>
+    <span class="iris-activity-summary iris-activity-reasoning">
+      {#if active && expanded}Thinking…{:else}{reasoningLine}{/if}
+    </span>
   {:else}
     <span class="iris-activity-glyph" aria-hidden="true">{item.tone === 'error' ? '!' : '·'}</span>
     <span class="iris-activity-summary">{item.text}</span>
@@ -94,6 +101,7 @@
   class="iris-activity-item"
   data-activity-item={item.kind}
   data-state={item.kind === 'tool' ? item.state : item.kind === 'status' ? item.tone : undefined}
+  data-live-reasoning={item.kind === 'reasoning' && active ? 'true' : undefined}
   data-error={(item.kind === 'tool' && item.state === 'error') ||
   (item.kind === 'status' && item.tone === 'error')
     ? 'true'
@@ -132,9 +140,11 @@
           <div class="iris-activity-detail-label">No result was recorded for this call.</div>
         {/if}
       </div>
+    {:else if item.kind === 'reasoning'}
+      <ActivityReasoning text={item.text} live={active} />
     {:else}
       <div class="iris-activity-detail">
-        <pre class="iris-activity-pre {item.kind === 'reasoning' ? 'iris-activity-reasoning' : ''}">{item.kind === 'status' ? (item.detail ?? item.text) : item.text}</pre>
+        <pre class="iris-activity-pre">{item.detail ?? item.text}</pre>
       </div>
     {/if}
   {/if}

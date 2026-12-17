@@ -222,16 +222,19 @@ export interface ScriptTool {
 /** One model response of a scripted run: optional reasoning and text, then tool calls. */
 export interface ScriptStep {
   reasoning?: string;
+  /** Deliver the reasoning in pieces before the text, as a session connection does. */
+  streamReasoning?: boolean;
   text?: string;
   tools?: ScriptTool[];
   /** End the run here with this error instead of going on. */
   fail?: string;
 }
 
-export type ScenarioId = 'short' | 'fences' | 'long' | 'approval' | 'failing';
+export type ScenarioId = 'short' | 'thinking' | 'fences' | 'long' | 'approval' | 'failing';
 
 export const SCENARIOS: Array<{ id: ScenarioId; label: string; prompt: string }> = [
   { id: 'short', label: 'Play a run', prompt: 'Add a `multiply` function with a test.' },
+  { id: 'thinking', label: 'Play streamed reasoning', prompt: 'Plan the move of the demo app to the new build tool.' },
   { id: 'fences', label: 'Play fenced blocks', prompt: 'Review the article and show the examples.' },
   { id: 'long', label: 'Play a long run (70 tools)', prompt: 'Rename `sum` to `add` everywhere.' },
   { id: 'approval', label: 'Play a run that needs approval', prompt: 'Clean the build folder and rebuild.' },
@@ -286,6 +289,36 @@ export function scenarioSteps(id: ScenarioId): ScriptStep[] {
         },
         { text: FINAL_SHORT },
       ];
+    case 'thinking': {
+      const plan = (topic: string, count: number) =>
+        Array.from(
+          { length: count },
+          (_, i) =>
+            `${i + 1}. ${topic}, part ${i + 1}: check what the current setup does here, write down what the new tool expects, and note anything that has to change before the two can be swapped without breaking the tests.`,
+        ).join('\n');
+      return [
+        {
+          reasoning: `The user wants a plan for moving the demo app to the new build tool. Before proposing steps I should understand how the project is built today.\n\n${plan('Build configuration', 9)}\n\nThe configuration file is the place to start.`,
+          streamReasoning: true,
+          tools: [
+            { name: 'read_file', args: { path: '/workspace/demo-app/build.config.js' }, result: { content: '1|module.exports = { entry: "src/index.ts" };' }, ms: 700 },
+            { name: 'terminal', args: { command: 'cd /workspace/demo-app && npm ls --depth=0' }, result: { output: 'demo-app@1.0.0', exit_code: 0 }, ms: 900 },
+          ],
+        },
+        {
+          reasoning: `The configuration is small, so the move is mostly about the test runner and the scripts.\n\n${plan('Scripts and tests', 7)}\n\nI will confirm the tests pass first, so the plan has a known starting point.`,
+          streamReasoning: true,
+          tools: [
+            { name: 'terminal', args: { command: 'cd /workspace/demo-app && npm test' }, result: { output: '11 passed', exit_code: 0 }, ms: 1500 },
+          ],
+        },
+        {
+          reasoning: 'Everything passes. A three-step plan is enough.',
+          streamReasoning: true,
+          text: 'Here is the plan:\n\n1. Add the new build tool next to the current one.\n2. Move the scripts over one at a time and run the tests after each.\n3. Remove the old configuration once every script has moved.',
+        },
+      ];
+    }
     case 'long': {
       const files = Array.from({ length: 70 }, (_, i) => `/workspace/demo-app/src/module-${String(i + 1).padStart(2, '0')}.ts`);
       return [

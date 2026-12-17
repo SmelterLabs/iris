@@ -51,7 +51,8 @@
     /** Status line of the running turn; only the turn's last block has one. */
     live: { status: LiveStatus; startedAtMs: number } | null;
     onToggle: (open: boolean) => void;
-    onToggleItem: (id: string) => void;
+    /** Show or hide the details of a line; without `open` the current choice is flipped. */
+    onToggleItem: (id: string, open?: boolean) => void;
   }
 
   let { block, mode, choice, expandedItems, live, onToggle, onToggleItem }: Props = $props();
@@ -75,7 +76,21 @@
           ? block.items.slice(-renderLimit)
           : block.items.slice(0, renderLimit),
   );
-  const lastItemId = $derived(block.items[block.items.length - 1]?.id ?? null);
+  const lastItem = $derived(block.items[block.items.length - 1] ?? null);
+  const lastItemId = $derived(lastItem?.id ?? null);
+  /**
+   * The reasoning step that is still arriving: the newest line of the turn's last block.
+   * Its text is shown in full without a click, and it goes back to one line as soon as
+   * anything follows it (a tool call, the reply, the end of the turn).
+   */
+  const liveReasoningId = $derived(
+    running && live !== null && lastItem?.kind === 'reasoning' ? lastItem.id : null,
+  );
+
+  /** The user's choice for a line wins; otherwise only the live reasoning step is open. */
+  function isItemExpanded(id: string): boolean {
+    return expandedItems[id] ?? id === liveReasoningId;
+  }
 
   let rootEl = $state<HTMLDivElement | null>(null);
   let windowEl = $state<HTMLDivElement | null>(null);
@@ -141,6 +156,19 @@
     measure();
   }
 
+  /**
+   * Keep a running window at its end, unless the user has moved it up since the position
+   * was last read. A scroll event arrives a frame after the scroll itself, and a line or a
+   * piece of reasoning can arrive in between; putting the window back at its end then
+   * would undo the user's scroll.
+   */
+  function followEnd() {
+    if (!windowEl) return;
+    if (windowEl.scrollTop < lastScrollTop - 0.5) handleWindowScroll();
+    if (following) pinToEnd();
+    else measure();
+  }
+
   function handleWindowScroll() {
     if (!windowEl) return;
     const m = metrics(windowEl);
@@ -156,7 +184,7 @@
     const _shown = shownItems.length;
     const follow = running && open && following;
     void tick().then(() => {
-      if (follow) pinToEnd();
+      if (follow) followEnd();
       else measure();
     });
   });
@@ -165,7 +193,7 @@
   $effect(() => {
     if (!windowEl || !linesEl || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (running && following) pinToEnd();
+      if (running && following) followEnd();
       else measure();
     });
     observer.observe(windowEl);
@@ -221,23 +249,27 @@
 
   /** Opening the details of a line is reading: a running stream stops following. */
   function toggleItem(id: string) {
-    if (running && !expandedItems[id]) following = false;
-    onToggleItem(id);
+    const openNow = isItemExpanded(id);
+    if (running && !openNow) following = false;
+    onToggleItem(id, !openNow);
   }
 
-  // When the lines are folded or listed without the user asking (the turn ended), text
-  // the user is reading further down must not move. If this block ends above the visible
+  // When the lines are folded or listed without the user asking (the turn ended), or the
+  // live reasoning step goes back to one line, text the user is reading further down must
+  // not move. If this block ends above the visible
   // part of the transcript, the transcript scroll position is corrected by the change in
   // height. (A click on the summary line needs no correction: the line stays put.)
   let bottomBefore: number | null = null;
   $effect.pre(() => {
     const _open = open;
     const _running = running;
+    const _reasoning = liveReasoningId;
     bottomBefore = rootEl ? rootEl.getBoundingClientRect().bottom : null;
   });
   $effect(() => {
     const _open = open;
     const _running = running;
+    const _reasoning = liveReasoningId;
     if (!rootEl || bottomBefore === null) return;
     const scroller = rootEl.closest<HTMLElement>('[data-transcript-scroll]');
     if (!scroller) return;
@@ -309,8 +341,8 @@
           {#each shownItems as item (item.id)}
             <ActivityLine
               {item}
-              expanded={Boolean(expandedItems[item.id])}
-              active={running && item.id === lastItemId}
+              expanded={isItemExpanded(item.id)}
+              active={item.id === liveReasoningId}
               onToggle={() => toggleItem(item.id)}
             />
           {/each}
