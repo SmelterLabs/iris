@@ -2281,6 +2281,7 @@ dependencies = [
  "tokio-util",
  "tower-http",
  "uuid",
+ "webkit2gtk",
  "webview2-com",
  "windows-core",
  "xcap",

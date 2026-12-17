@@ -5,7 +5,7 @@
  * a call.
  */
 import { flushSync, mount, unmount } from 'svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeContextMenu } from '../contextMenu.svelte';
 import { VoiceCall, type VoiceCallHost } from '../voice/call.svelte';
 import { engineChoices, type CallEngine } from '../voice/engines';
@@ -42,6 +42,21 @@ const NO_GROK = {
   credentials: { subscription: false, api_key: false },
 };
 
+const GEMINI = {
+  available: true,
+  reason: null,
+  source: 'Gemini API key',
+  auth: 'api_key',
+  credentials: { subscription: false, api_key: true },
+};
+const NO_GEMINI = {
+  available: false,
+  reason: 'no Gemini API key (set GEMINI_API_KEY, GOOGLE_API_KEY, or voice.gemini_live.api_key)',
+  source: null,
+  auth: 'api_key',
+  credentials: { subscription: false, api_key: false },
+};
+
 /** What the button is given for a gateway reporting `engines`, after the user picked `pick`. */
 function engines(reported: Record<string, unknown>, pick: CallEngine | null = null, mode = 'gpt-live') {
   return engineChoices(parseVoiceLiveStatus({ ok: true, mode, engines: reported }), pick);
@@ -61,7 +76,11 @@ function show(props: {
   flushSync();
 }
 
+// The test page has no WebRTC of its own; these tests stand for a webview that has it.
+beforeEach(() => vi.stubGlobal('RTCPeerConnection', class {}));
+
 afterEach(() => {
+  vi.unstubAllGlobals();
   closeContextMenu();
   if (mounted) unmount(mounted);
   mounted = null;
@@ -121,12 +140,68 @@ describe('VoiceControl', () => {
     expect(onStart).not.toHaveBeenCalled();
   });
 
+  it('shows Gemini Live without a key greyed out with the reason, and starts the ready engine at once', () => {
+    const onStart = vi.fn();
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': GPT, 'gemini-live': NO_GEMINI }), onStart });
+    startButton()?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSync();
+    const [gpt, gemini] = menuRows();
+    expect(gpt.getAttribute('aria-disabled')).toBeNull();
+    expect(gemini.getAttribute('aria-disabled')).toBe('true');
+    expect(gemini.textContent).toContain(`Gemini Live · ${NO_GEMINI.reason}`);
+    press(gemini);
+    expect(onStart).not.toHaveBeenCalled();
+    closeContextMenu();
+    flushSync();
+    press(startButton() ?? undefined);
+    expect(onStart).toHaveBeenCalledExactlyOnceWith('gpt-live');
+  });
+
+  it('offers Gemini Live on its API key beside the other engines', () => {
+    const onStart = vi.fn();
+    show({
+      call: new VoiceCall(host),
+      engines: engines({ 'gpt-live': GPT, 'grok-live': GROK, 'gemini-live': GEMINI }),
+      onStart,
+    });
+    press(startButton() ?? undefined);
+    expect(menuRows().map((row) => row.textContent?.trim())).toEqual([
+      'GPT-Live · ChatGPT subscription',
+      'Grok Voice · SuperGrok sign-in',
+      'Gemini Live · Gemini API key',
+    ]);
+    press(menuRows()[2]);
+    expect(onStart).toHaveBeenCalledExactlyOnceWith('gemini-live');
+  });
+
   it('lists the engines with their reasons on a right-click when none is set up', () => {
     show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': NO_GROK, 'grok-live': NO_GROK }) });
     expect(startButton()?.disabled).toBe(true);
     startButton()?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     flushSync();
     expect(menuRows().map((row) => row.getAttribute('aria-disabled'))).toEqual(['true', 'true']);
+  });
+
+  it('says what the webview lacks when it has no WebRTC, and still calls on Grok Voice', () => {
+    vi.stubGlobal('RTCPeerConnection', undefined);
+    const reason = "GPT-Live needs WebRTC, which this system's webview does not have";
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': GPT }) });
+    expect(startButton()?.disabled).toBe(true);
+    expect(startButton()?.title).toBe(`${reason}.`);
+    if (mounted) unmount(mounted);
+
+    const onStart = vi.fn();
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': GPT, 'grok-live': GROK }), onStart });
+    startButton()?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSync();
+    const [gpt, grok] = menuRows();
+    expect(gpt.getAttribute('aria-disabled')).toBe('true');
+    expect(gpt.textContent).toContain('GPT-Live · needs WebRTC');
+    expect(gpt.title).toBe(reason);
+    expect(grok.getAttribute('aria-disabled')).toBeNull();
+    closeContextMenu();
+    press(startButton() ?? undefined);
+    expect(onStart).toHaveBeenCalledExactlyOnceWith('grok-live');
   });
 
   it('names an engine that is ready without a named credential by its name alone', () => {
