@@ -668,7 +668,9 @@ export class VoiceCall {
           if (options.action === 'steer') this.forgetUnsaid();
           return noteRunningTurn(prompt, generation, submit);
         }
-        submit();
+        // A correction of this call's task that arrives after its turn has ended becomes a turn of
+        // its own, marked like one the turn refused.
+        submit((options?.action === 'aside' || options?.action === 'steer') && this.taskInCall);
       },
       onError: whileCurrent((message, fatal) => {
         this.notice = { kind: fatal ? 'error' : 'info', text: message };

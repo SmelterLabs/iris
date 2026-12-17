@@ -17,6 +17,8 @@ pub async fn reset_microphone_permission(webview: tauri::Webview) -> Result<(), 
             ICoreWebView2Profile4, ICoreWebView2_13, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
             COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
         };
+        use std::cell::RefCell;
+        use std::rc::Rc;
         use webview2_com::SetPermissionStateCompletedHandler;
         use windows_core::{Interface, HSTRING};
 
@@ -24,7 +26,10 @@ pub async fn reset_microphone_permission(webview: tauri::Webview) -> Result<(), 
         let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         webview
             .with_webview(move |platform| unsafe {
-                let mut tx = Some(tx);
+                // Shared with the completion handler: a call that fails at once never runs it,
+                // and its own error is then what is reported.
+                let reply = Rc::new(RefCell::new(Some(tx)));
+                let completed = Rc::clone(&reply);
                 let started = platform
                     .controller()
                     .CoreWebView2()
@@ -32,20 +37,20 @@ pub async fn reset_microphone_permission(webview: tauri::Webview) -> Result<(), 
                     .and_then(|core| core.Profile())
                     .and_then(|profile| profile.cast::<ICoreWebView2Profile4>())
                     .and_then(|profile| {
-                        let mut reply = tx.take();
                         profile.SetPermissionState(
                             COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
                             &HSTRING::from(origin),
                             COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
                             &SetPermissionStateCompletedHandler::create(Box::new(move |result| {
-                                if let Some(reply) = reply.take() {
-                                    let _ = reply.send(result.map_err(|err| err.to_string()));
+                                if let Some(tx) = completed.borrow_mut().take() {
+                                    let _ = tx.send(result.map_err(|err| err.to_string()));
                                 }
                                 Ok(())
                             })),
                         )
                     });
-                if let (Err(err), Some(tx)) = (started, tx.take()) {
+                let unanswered = reply.borrow_mut().take();
+                if let (Err(err), Some(tx)) = (started, unanswered) {
                     let _ = tx.send(Err(err.to_string()));
                 }
             })

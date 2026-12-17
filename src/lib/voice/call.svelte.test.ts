@@ -527,6 +527,21 @@ describe('VoiceCall', () => {
     await correct('And one in Porto.');
     expect(host.submitted.at(-1)?.text).toBe('And one in Porto.');
     expect(host.corrections).toEqual([false, true]);
+
+    // The chat already shows the turn as ended: no steer is tried, and the turn is marked too.
+    call.observeRun(run('r2', { status: 'completed' }));
+    await correct('Add prices as well.');
+    expect(host.submitted.at(-1)?.text).toBe('Add prices as well.');
+    expect(host.corrections).toEqual([false, true, true]);
+  });
+
+  it('does not mark a first request the voice handed off as a correction', async () => {
+    const call = new VoiceCall(host);
+    await call.start('gpt-live');
+    fake.window = [{ speaker: 'user', text: 'Research three hotels in Lisbon.', startMs: 1, endMs: 2 }];
+    await fake.handlers!.onDelegation('d1', fake.window, { action: 'steer', request: 'Research three hotels in Lisbon.' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.corrections).toEqual([false]);
   });
 
   it('offers to ask again for a refused microphone, after forgetting the stored refusal', async () => {
