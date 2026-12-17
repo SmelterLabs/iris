@@ -170,6 +170,9 @@
   let pending = $state<{ entry: LocalModelEntry; plan: LocalModelPlan; selection: ModelPickerSelection | null; scope: string; generation: number } | null>(null);
   let cancelButton = $state<HTMLButtonElement | null>(null);
   let generation = 0;
+  // Separate from the list refresh above: a background status refresh must not discard the
+  // result of a load the user started. Only closing the picker or changing chats does.
+  let operation = 0;
 
   $effect(() => {
     const scope = localModelContext?.sessionKey;
@@ -187,6 +190,7 @@
 
   $effect(() => {
     void localModelContext?.sessionKey;
+    operation++;
     if (!open) { pending = null; localError = ''; localEntries = []; }
   });
 
@@ -437,13 +441,13 @@
   }
 
   function stillHere(scope: string, epoch: number) {
-    return open && localModelContext?.sessionKey === scope && generation === epoch;
+    return open && localModelContext?.sessionKey === scope && operation === epoch;
   }
 
   async function prepareLocal(entry: LocalModelEntry, unload: boolean, selection: ModelPickerSelection | null) {
     if (!localModelContext || localBusy || pending || localLoading || localListFailed) return;
     const scope = localModelContext.sessionKey;
-    const epoch = generation;
+    const epoch = operation;
     localBusy = true;
     localError = '';
     localProgress = 'Checking model and conflicts…';

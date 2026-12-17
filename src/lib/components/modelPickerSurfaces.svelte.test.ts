@@ -295,6 +295,33 @@ describe('shared model picker', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it('keeps a swap check that a background status refresh overlapped', async () => {
+    const binding = { endpointId: 'custom:demo', apiUrl: 'http://127.0.0.1:8080/v1', model: 'demo/requested' };
+    const custom = provider({ slug: binding.endpointId, isUserDefined: true, apiUrl: binding.apiUrl, endpointAgentIds: ['agent-alpha'], models: [binding.model] });
+    const entry = { agentId: 'agent-alpha', binding, status: 'Stopped', settings: { start: { executable: '/example/server', args: [] }, stop: null, group: 'demo-gpu', conflictPort: null } };
+    customEndpoints.mockResolvedValue({ bridgeAvailable: true, endpoints: [{ id: custom.slug, models: [] }] });
+    let answer: (plan: unknown) => void = () => {};
+    localRuntime.mockImplementation(async (_agent, request) => {
+      if (request.action === 'list') return { available: true, entries: [entry] };
+      return new Promise((resolve) => { answer = resolve; });
+    });
+    const options = { model: 'alpha-large', provider: 'provider-alpha', providers: [custom, ...ALPHA_OPTIONS.providers] };
+    const props = renderPicker({ currentModel: 'alpha-large', currentProvider: 'provider-alpha', options,
+      localModelContext: { agentId: 'agent-alpha', sessionKey: 'agent-alpha:session-1' } });
+    const panel = await openPicker();
+    buttonByText(panel, custom.name).click();
+    await settle();
+    panel.querySelector<HTMLButtonElement>('button[data-model-row] [data-model-id="demo/requested"]')!.closest('button')!.click();
+    await settle();
+    // The model list refreshes while the check is still running (a new options object).
+    Object.assign(props, { options: { ...options } });
+    flushSync();
+    await settle();
+    answer({ token: 'confirmed-plan', currentModel: 'demo/loaded', requestedModel: binding.model, unload: false, ready: false, conflictPort: null });
+    await settle();
+    expect(panel.textContent).toContain('Swap models?');
+  });
+
   it('probes custom endpoints only while open and marks the actual returned model', async () => {
     const custom = provider({
       slug: 'custom:demo', name: 'Demo', isUserDefined: true,
