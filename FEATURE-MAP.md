@@ -583,7 +583,10 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/transport.md#web-transport-iris-web)
 
 - **Web server** — `iris-web` serves the Iris interface and supported commands over HTTP, with live events over SSE.
-- **Web and mobile access (in development, hidden)** — the desktop app can serve its own interface to a browser on the same computer, switched from a Settings section that is not listed yet because the server has no sign-in. [Details](docs/transport.md#web-and-mobile-access-desktop-app)
+- **Web and mobile access** — a switch in the desktop app's Settings serves this Iris to phones, tablets and other browsers on the same network. [Details](docs/transport.md#web-and-mobile-access-desktop-app)
+- **Device pairing** — a browser pairs once with a one-time code, scanned as a QR code or typed as six digits, and stays signed in; nothing but the pairing page answers an unpaired browser. [Details](docs/transport.md#device-pairing)
+- **Paired devices** — list, rename and remove devices in Settings; removing one signs it out at once, and turning access off keeps the list.
+- **Pairing for `iris-web`** — `--pairing` puts the same sign-in in front of the headless server; `iris-web pair` prints a code.
 - **Installable web app** — The manifest and a cache-free service worker make Iris installable. An installed copy still needs the server.
 - **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network, and unfinished runs catch up.
 - **Desktop-only features explained** — Terminal, Browser tab, sign-in import and desktop rebuilds require the native app.

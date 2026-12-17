@@ -14,7 +14,6 @@ import BrowserSection from './BrowserSection.svelte';
 import SandboxesSection from './SandboxesSection.svelte';
 import { isTauriRuntime } from '../transport';
 import type { SettingsSectionProps } from './types';
-import { WEB_ACCESS_SETTINGS_SHOWN } from './webAccess';
 
 export interface SettingsSection {
   /** Stable id, unique in the registry. */
@@ -27,13 +26,13 @@ export interface SettingsSection {
 }
 
 /**
- * "Web and mobile access" is switched from the desktop window only, so it is never listed
- * in the browser client; see `WEB_ACCESS_SETTINGS_SHOWN` for the flag that hides it for now.
+ * "Web and mobile access" is switched, and devices are paired and removed, from the desktop
+ * window only, so the section is never listed in the browser client.
  */
 const WEB_ACCESS_SECTION: SettingsSection = {
   id: 'web-access',
   label: 'Web and mobile access',
-  summary: 'Open this Iris in a web browser.',
+  summary: 'Use this Iris from a phone, tablet or another browser, and choose which devices may.',
   // Reads and writes through its own commands; the shared section props are unused.
   component: WebAccessSection as unknown as Component<SettingsSectionProps>,
 };
@@ -128,9 +127,7 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   },
 ];
 
-export const SETTINGS_SECTIONS = listSettingsSections(
-  WEB_ACCESS_SETTINGS_SHOWN && isTauriRuntime(),
-);
+export const SETTINGS_SECTIONS = listSettingsSections(isTauriRuntime());
 
 export const DEFAULT_SETTINGS_SECTION_ID = SETTINGS_SECTIONS[0].id;
 

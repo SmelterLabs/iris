@@ -1,18 +1,20 @@
 //! Web and mobile access: the desktop app serving its own interface to a browser.
 //!
 //! `WebAccess` owns the life of that server: off, starting, on with its port, or failed
-//! with a reason a person can act on. It listens on this computer only (`127.0.0.1`).
-//! The desktop commands at the end save the choice in the `webAccess` section of the config
-//! file and start or stop the server at once. They are registered with the desktop window
-//! and are deliberately absent from `web_server::dispatch_command`: a browser client can
-//! neither read nor change this setting.
+//! with a reason a person can act on. The desktop commands at the end save the choice in
+//! the `webAccess` section of the config file, start or stop the server at once, hand out
+//! pairing codes and manage the paired devices. The server they start is reachable from
+//! other devices and is always behind `web_auth::guard`: there is no way to run it without
+//! pairing. The commands are registered with the desktop window and are deliberately absent
+//! from `web_server::dispatch_command`: a browser client, paired or not, can neither switch
+//! access nor pair or remove a device.
 
 use axum::body::Body;
 use axum::response::Response;
 use axum::Router;
 use futures_util::StreamExt;
 use serde::Serialize;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{watch, Mutex};
@@ -20,7 +22,13 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 /// The commands of this module. None of them may ever be answered by the web dispatcher.
-pub const DESKTOP_COMMANDS: [&str; 2] = ["get_web_access", "set_web_access"];
+pub const DESKTOP_COMMANDS: [&str; 5] = [
+    "get_web_access",
+    "set_web_access",
+    "web_access_new_code",
+    "web_access_rename_device",
+    "web_access_remove_devices",
+];
 
 /// How many ports are tried, counting up from the chosen one, before giving up.
 const PORT_ATTEMPTS: u16 = 10;
@@ -61,9 +69,9 @@ impl WebAccess {
         self.status.borrow().clone()
     }
 
-    /// Serve `router` on `port` of this computer, or on the first free port of the next
-    /// few. Does nothing when already on.
-    pub async fn start(&self, port: u16, router: Router) -> WebAccessStatus {
+    /// Serve `router` on `port` of the address `ip` of this computer, or on the first free
+    /// port of the next few. Does nothing when already on.
+    pub async fn start(&self, ip: IpAddr, port: u16, router: Router) -> WebAccessStatus {
         let mut server = self.server.lock().await;
         if server.is_some() {
             return self.status();
@@ -73,7 +81,12 @@ impl WebAccess {
         let last = port.saturating_add(PORT_ATTEMPTS - 1);
         let mut listener = None;
         for candidate in port..=last {
-            if let Ok(bound) = TcpListener::bind((Ipv4Addr::LOCALHOST, candidate)).await {
+            // Some systems let "every address" be taken on a port another app already holds
+            // on this computer's own address, so that one is tried first.
+            if TcpListener::bind((Ipv4Addr::LOCALHOST, candidate)).await.is_err() {
+                continue;
+            }
+            if let Ok(bound) = TcpListener::bind((ip, candidate)).await {
                 listener = Some((bound, candidate));
                 break;
             }
@@ -103,7 +116,7 @@ impl WebAccess {
         }));
         let stopped = stop.clone();
         let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, router)
+            let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
                 .with_graceful_shutdown(stopped.cancelled_owned())
                 .await;
         });
@@ -125,6 +138,19 @@ impl WebAccess {
     }
 }
 
+/// The address this computer has on its network, if it is on one: the address it would
+/// send from. Nothing is sent; connecting a UDP socket only picks the route.
+pub fn network_address() -> Option<IpAddr> {
+    std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .and_then(|socket| {
+            socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9))?;
+            socket.local_addr()
+        })
+        .ok()
+        .map(|local| local.ip())
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+}
+
 #[cfg(feature = "desktop")]
 pub use desktop::*;
 
@@ -132,23 +158,96 @@ pub use desktop::*;
 mod desktop {
     use super::*;
     use crate::config::WebAccessConfig;
+    use crate::web_auth::{now_secs, Device, DeviceAuth};
     use crate::web_server::{build_router, Frontend, FrontendFile, WebContext};
     use crate::workspace_settings::apply_and_save;
     use crate::AppState;
-    use std::sync::Arc;
-    use tauri::{AppHandle, Manager, State};
+    use std::sync::{Arc, OnceLock};
+    use tauri::{AppHandle, Emitter, Manager, State};
 
-    /// What the Settings section shows: the saved choice and what the server is doing.
+    /// Sent to the desktop window when a device pairs or a pairing code is used up, so an
+    /// open Settings section shows it without asking on a timer.
+    pub const CHANGED_EVENT: &str = "iris://web-access-changed";
+    /// For development and tests: when set, the server keeps to this computer
+    /// (`127.0.0.1`), so no other device can reach it and no firewall asks about it.
+    pub const LOCAL_ONLY_ENV: &str = "IRIS_WEB_ACCESS_LOCAL_ONLY";
+
+    /// The devices paired with this Iris, read from disk the first time they are needed.
+    #[derive(Default)]
+    pub struct PairedDevices(OnceLock<Arc<DeviceAuth>>);
+
+    fn devices(app: &AppHandle) -> Arc<DeviceAuth> {
+        Arc::clone(app.state::<PairedDevices>().0.get_or_init(|| {
+            let window = app.clone();
+            DeviceAuth::beside_config(&app.state::<AppState>().config_path, move || {
+                let _ = window.emit_to(crate::browser::MAIN_LABEL, CHANGED_EVENT, ());
+            })
+        }))
+    }
+
+    fn local_only() -> bool {
+        std::env::var_os(LOCAL_ONLY_ENV).is_some()
+    }
+
+    /// The code a browser can pair with right now, and the same code as a picture.
+    #[derive(Debug, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Pairing {
+        pub code: String,
+        pub expires_at_secs: u64,
+        /// The QR code of the pairing address, one string of `1` (dark) and `0` per row.
+        /// Absent when there is no address another device could open.
+        pub qr: Option<Vec<String>>,
+    }
+
+    /// What the Settings section shows: the saved choice, what the server is doing, how to
+    /// reach it and who is paired.
     #[derive(Debug, Serialize)]
     #[serde(rename_all = "camelCase")]
     pub struct WebAccessInfo {
         pub enabled: bool,
         pub port: u16,
         pub status: WebAccessStatus,
+        /// Where another device opens Iris: while on, and while this computer is on a network.
+        pub address: Option<String>,
+        pub pairing: Option<Pairing>,
+        pub devices: Vec<Device>,
+    }
+
+    fn info(app: &AppHandle) -> Result<WebAccessInfo, String> {
+        let WebAccessConfig { enabled, port } = app.state::<AppState>().snapshot_config()?.web_access;
+        let status = app.state::<WebAccess>().status();
+        let paired = devices(app);
+        let address = match status {
+            WebAccessStatus::On { port } if local_only() => Some(format!("http://127.0.0.1:{port}")),
+            WebAccessStatus::On { port } => network_address().map(|ip| format!("http://{ip}:{port}")),
+            _ => None,
+        };
+        let pairing = paired
+            .current_code(now_secs())
+            .filter(|_| matches!(status, WebAccessStatus::On { .. }))
+            .map(|code| Pairing {
+                qr: address
+                    .as_ref()
+                    .and_then(|address| qrcode::QrCode::new(format!("{address}/#pair={}", code.code)).ok())
+                    .map(|qr| {
+                        qr.to_colors()
+                            .chunks(qr.width())
+                            .map(|row| {
+                                row.iter()
+                                    .map(|cell| if *cell == qrcode::Color::Dark { '1' } else { '0' })
+                                    .collect()
+                            })
+                            .collect()
+                    }),
+                code: code.code,
+                expires_at_secs: code.expires_at_secs,
+            });
+        Ok(WebAccessInfo { enabled, port, status, address, pairing, devices: paired.devices() })
     }
 
     /// Bring the server in line with the saved setting: at launch and after each change.
-    pub async fn apply_saved(app: &AppHandle) -> Result<WebAccessInfo, String> {
+    pub async fn apply_saved(app: &AppHandle) -> Result<(), String> {
         let WebAccessConfig { enabled, port } = app.state::<AppState>().snapshot_config()?.web_access;
         let access = app.state::<WebAccess>();
         if enabled {
@@ -157,25 +256,24 @@ mod desktop {
                 let asset = files.asset_resolver().get(path.to_string())?;
                 Some(FrontendFile { bytes: asset.bytes, mime_type: asset.mime_type })
             }));
-            let router = build_router(WebContext::from_app(app.clone()), Some(frontend));
-            access.start(port, router).await;
+            // Always behind the guard: being on means pairing is enforced.
+            let router = build_router(WebContext::from_app(app.clone()), Some(frontend), Some(devices(app)));
+            let ip = if local_only() { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+            access.start(ip.into(), port, router).await;
         } else {
             access.stop().await;
         }
-        Ok(WebAccessInfo { enabled, port, status: access.status() })
+        Ok(())
     }
 
     #[tauri::command]
-    pub fn get_web_access(
-        state: State<'_, AppState>,
-        access: State<'_, WebAccess>,
-    ) -> Result<WebAccessInfo, String> {
-        let WebAccessConfig { enabled, port } = state.snapshot_config()?.web_access;
-        Ok(WebAccessInfo { enabled, port, status: access.status() })
+    pub fn get_web_access(app: AppHandle) -> Result<WebAccessInfo, String> {
+        info(&app)
     }
 
     /// Turn access on or off, optionally on another port. The choice is saved first, so it
-    /// survives a restart, and takes effect before this returns.
+    /// survives a restart, and takes effect before this returns. The paired devices are
+    /// kept either way.
     #[tauri::command]
     pub async fn set_web_access(
         app: AppHandle,
@@ -202,7 +300,38 @@ mod desktop {
         if moved {
             access.stop().await;
         }
-        apply_saved(&app).await
+        apply_saved(&app).await?;
+        info(&app)
+    }
+
+    /// Show a new pairing code. The one shown before stops working.
+    #[tauri::command]
+    pub fn web_access_new_code(app: AppHandle) -> Result<WebAccessInfo, String> {
+        if !matches!(app.state::<WebAccess>().status(), WebAccessStatus::On { .. }) {
+            return Err("Turn on Web and mobile access first.".to_string());
+        }
+        devices(&app).new_code(now_secs())?;
+        info(&app)
+    }
+
+    #[tauri::command]
+    pub fn web_access_rename_device(
+        app: AppHandle,
+        device_id: String,
+        name: String,
+    ) -> Result<WebAccessInfo, String> {
+        devices(&app).rename(&device_id, &name)?;
+        info(&app)
+    }
+
+    /// Remove one paired device, or all of them when no device is named. Access ends at once.
+    #[tauri::command]
+    pub fn web_access_remove_devices(
+        app: AppHandle,
+        device_id: Option<String>,
+    ) -> Result<WebAccessInfo, String> {
+        devices(&app).remove(device_id.as_deref())?;
+        info(&app)
     }
 }
 
@@ -210,6 +339,8 @@ mod desktop {
 mod tests {
     use super::*;
     use axum::routing::get;
+
+    const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
     fn router() -> Router {
         Router::new().route("/ping", get(|| async { "pong" }))
@@ -249,14 +380,14 @@ mod tests {
         assert_eq!(access.status(), WebAccessStatus::Off);
         let port = free_port().await;
 
-        assert_eq!(access.start(port, router()).await, WebAccessStatus::On { port });
+        assert_eq!(access.start(LOCAL, port, router()).await, WebAccessStatus::On { port });
         assert_eq!(ping(port).await.unwrap(), "pong");
 
         access.stop().await;
         assert_eq!(access.status(), WebAccessStatus::Off);
         assert!(ping(port).await.is_err());
         // The port is free for anyone again, this app included.
-        assert_eq!(access.start(port, router()).await, WebAccessStatus::On { port });
+        assert_eq!(access.start(LOCAL, port, router()).await, WebAccessStatus::On { port });
         access.stop().await;
     }
 
@@ -268,10 +399,10 @@ mod tests {
 
         let port = free_port().await;
         let on = WebAccessStatus::On { port };
-        assert_eq!(access.start(port, router()).await, on);
+        assert_eq!(access.start(LOCAL, port, router()).await, on);
         // Neither the same port again nor another one moves a server that is on.
-        assert_eq!(access.start(port, router()).await, on);
-        assert_eq!(access.start(free_port().await, router()).await, on);
+        assert_eq!(access.start(LOCAL, port, router()).await, on);
+        assert_eq!(access.start(LOCAL, free_port().await, router()).await, on);
         assert_eq!(ping(port).await.unwrap(), "pong");
 
         access.stop().await;
@@ -287,7 +418,7 @@ mod tests {
 
         let access = WebAccess::default();
         assert_eq!(
-            access.start(asked, router()).await,
+            access.start(LOCAL, asked, router()).await,
             WebAccessStatus::On { port: asked + 2 }
         );
         assert_eq!(ping(asked + 2).await.unwrap(), "pong");
@@ -300,7 +431,7 @@ mod tests {
         let asked = held[0].local_addr().unwrap().port();
         let access = WebAccess::default();
 
-        let WebAccessStatus::Failed { reason } = access.start(asked, router()).await else {
+        let WebAccessStatus::Failed { reason } = access.start(LOCAL, asked, router()).await else {
             panic!("expected a failure, got {:?}", access.status());
         };
         assert!(reason.contains(&format!("from {asked} to {}", asked + PORT_ATTEMPTS - 1)), "{reason}");
@@ -310,7 +441,7 @@ mod tests {
         }
 
         drop(held);
-        assert_eq!(access.start(asked, router()).await, WebAccessStatus::On { port: asked });
+        assert_eq!(access.start(LOCAL, asked, router()).await, WebAccessStatus::On { port: asked });
         access.stop().await;
     }
 
@@ -327,7 +458,7 @@ mod tests {
         );
         let access = WebAccess::default();
         let port = free_port().await;
-        access.start(port, endless).await;
+        access.start(LOCAL, port, endless).await;
 
         let mut stream = reqwest::get(format!("http://127.0.0.1:{port}/stream"))
             .await
@@ -341,6 +472,15 @@ mod tests {
         })
         .await;
         assert!(drained.is_ok(), "the stream outlived the switch");
+    }
+
+    #[test]
+    fn the_network_address_is_one_another_device_could_open_or_none() {
+        // Depends on the machine: on a network it is that network's address, otherwise none.
+        if let Some(ip) = network_address() {
+            println!("network address: {ip}");
+            assert!(ip.is_ipv4() && !ip.is_loopback() && !ip.is_unspecified());
+        }
     }
 
     #[test]

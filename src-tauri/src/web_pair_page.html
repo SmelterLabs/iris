@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Pair this device with Iris</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    padding: 24px 16px; background: #15131d; color: #ece9f5;
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main {
+    width: 100%; max-width: 26rem; padding: 28px 24px; border-radius: 16px;
+    background: #211e2d; border: 1px solid rgba(255, 255, 255, 0.1);
+  }
+  h1 { margin: 0 0 4px; font-size: 1.35rem; }
+  p { margin: 0 0 16px; color: #b9b4c9; }
+  ol { margin: 0 0 20px; padding-left: 1.25rem; color: #b9b4c9; }
+  li { margin-bottom: 6px; }
+  strong { color: #ece9f5; font-weight: 600; }
+  label { display: block; margin-bottom: 6px; font-weight: 600; }
+  input {
+    width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.2);
+    background: #15131d; color: inherit; font: 600 1.6rem/1.2 ui-monospace, Menlo, Consolas, monospace;
+    letter-spacing: 0.3em; text-align: center;
+  }
+  input:focus { outline: 2px solid #8b7cf6; outline-offset: 1px; }
+  button {
+    width: 100%; margin-top: 14px; padding: 13px 16px; border: 0; border-radius: 10px;
+    background: #8b7cf6; color: #14121c; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  #problem {
+    margin: 14px 0 0; padding: 10px 12px; border-radius: 10px;
+    background: rgba(248, 113, 113, 0.12); color: #fecaca;
+  }
+  #problem:empty { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pair this device with Iris</h1>
+  <p>This device has not been paired with the Iris on your computer yet.</p>
+  <ol>
+    <li>On your computer, open Iris and go to <strong>Settings → Web and mobile access</strong>.</li>
+    <li>Choose <strong>Pair a device</strong>.</li>
+    <li>Scan the code it shows with this device's camera, or type its six digits here.</li>
+  </ol>
+  <form id="pair" novalidate>
+    <label for="code">Six-digit code</label>
+    <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7"
+           placeholder="000 000" aria-describedby="problem" required>
+    <button id="go" type="submit">Pair this device</button>
+    <p id="problem" role="alert"></p>
+  </form>
+</main>
+<script>
+  const form = document.getElementById('pair');
+  const field = document.getElementById('code');
+  const button = document.getElementById('go');
+  const problem = document.getElementById('problem');
+
+  function deviceName() {
+    const agent = navigator.userAgent;
+    if (/iPad/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)) return 'iPad';
+    if (/iPhone/.test(agent)) return 'iPhone';
+    if (/Android/.test(agent)) return /Mobile/.test(agent) ? 'Android phone' : 'Android tablet';
+    if (/Windows/.test(agent)) return 'Windows computer';
+    if (/Macintosh/.test(agent)) return 'Mac';
+    if (/Linux/.test(agent)) return 'Linux computer';
+    return 'Browser';
+  }
+
+  async function pair(code) {
+    if (!/^\d{6}$/.test(code)) {
+      problem.textContent = 'Type the six digits shown on your computer.';
+      field.focus();
+      return;
+    }
+    button.disabled = true;
+    button.textContent = 'Pairing…';
+    problem.textContent = '';
+    let message = 'Could not reach Iris on your computer. Check that it is still open, then try again.';
+    try {
+      const answer = await fetch('/api/pair', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, name: deviceName() }),
+      });
+      if (answer.ok) {
+        location.replace('/');
+        return;
+      }
+      message = (await answer.json()).error;
+    } catch {
+      // The message above stands.
+    }
+    problem.textContent = message;
+    button.disabled = false;
+    button.textContent = 'Pair this device';
+    field.select();
+  }
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    pair(field.value.replace(/\D/g, ''));
+  });
+
+  // A scanned code arrives after the `#`, which is never sent to a server or kept in a link.
+  // It can also arrive while this page is already open, as a change of the `#` alone.
+  function pairFromLink() {
+    const scanned = /^#pair=(\d{6})$/.exec(location.hash);
+    if (!scanned) return false;
+    history.replaceState(null, '', location.pathname);
+    field.value = scanned[1];
+    pair(scanned[1]);
+    return true;
+  }
+  window.addEventListener('hashchange', pairFromLink);
+  if (!pairFromLink()) field.focus();
+</script>
+</body>
+</html>

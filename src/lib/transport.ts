@@ -156,6 +156,7 @@ export async function invokeCommand<T>(
     }
   }
   if (!resp.ok) {
+    leaveIfUnpaired(resp.status, parsed);
     const errMsg =
       parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
         ? (parsed as { error: string }).error
@@ -167,6 +168,24 @@ export async function invokeCommand<T>(
   // A command the server answered settles it: this origin has an Iris API.
   browserBackend ??= 'web';
   return parsed as T;
+}
+
+/**
+ * A server with device pairing answers a browser it does not know (never paired, or removed
+ * since) with 401 and `pairing: "required"`. The page then has nothing to show: loading the
+ * address again brings up the server's pairing page. An ordinary 401 from something else in
+ * front of the server is left to surface as an error.
+ */
+function leaveIfUnpaired(status: number, answer: unknown): void {
+  if (status !== 401 || (answer as { pairing?: unknown } | null)?.pairing !== 'required') return;
+  reloadPage();
+}
+
+let reloadPage = (): void => window.location.reload();
+
+/** Test-only helper: a test page cannot be reloaded, so a test watches for the attempt. */
+export function _setReloadPageForTest(reload: () => void): void {
+  reloadPage = reload;
 }
 
 type EventHandler = (event: { payload: unknown }) => void;
@@ -208,6 +227,11 @@ function openEventSource(replacement: boolean): EventSource {
   let dropped = replacement;
   es.addEventListener('error', () => {
     dropped = true;
+    // The stream also ends when this device is removed on the computer. A stream cannot say
+    // why it ended, so ask; a server that is merely away does not answer at all.
+    void fetch('/api/device')
+      .then(async (resp) => leaveIfUnpaired(resp.status, await resp.json()))
+      .catch(() => {});
   });
   es.addEventListener('open', () => {
     lastEventAt = Date.now();

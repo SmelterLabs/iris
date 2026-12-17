@@ -1066,7 +1066,31 @@ What happens to running chats depends on what the update restarts. The dialog sh
 
 Open the private address supplied by your operator. The server runs the workspace, not your phone. Its configuration decides which agents and sessions you see. Desktop credentials do not carry over. If you operate the service, see [server setup](TECHNICAL-GUIDE.md#web-server).
 
-**Use a trusted, access-controlled connection.** Iris itself has no web sign-in screen. People who can reach the server can use its agents and change its settings. The server may store gateway keys in an unencrypted file. Never expose it directly to the public internet or a shared network.
+**Use a trusted, access-controlled connection.** A server set up by an operator has no sign-in of its own unless it was started with device pairing (it then asks for a six-digit code the operator gives you). People who can reach the server can use its agents and change its settings. The server may store gateway keys in an unencrypted file. Never expose it directly to the public internet or a shared network.
+
+### Use your own Iris from a phone or tablet
+
+If Iris runs on your computer, you can open it from the browser of a phone, a tablet or another computer on the same Wi-Fi or network. It is the same Iris: the same sessions, unread marks and settings.
+
+**Turn it on.** On the computer, open **Settings → Web and mobile access** and switch it on. The first time, your computer's firewall may ask whether Iris may accept connections; allow it for private networks. Iris shows the address other devices use.
+
+**Pair a device.** Only devices you pair can open Iris. Choose **Pair a device**, then either:
+
+- point the device's camera at the code on the screen and open the link it shows, or
+- open the address in the device's browser and type the six digits.
+
+A code works once and for five minutes. **Show a new code** replaces it. After five wrong tries a code stops working; after several wrong codes the device is asked to wait before trying again.
+
+**That's it.** The device stays signed in. You do not pair it again unless you remove it, it stays away for more than about a year, or your computer's address on the network changes. Add Iris to the device's home screen to open it like an app (see below).
+
+**Your devices.** The same Settings section lists every paired device with when it was paired and last used. **Rename** gives one a name you recognise. **Remove** signs a device out at once, even if Iris is open on it; **Remove all devices** does that for every device. Turning the switch off stops all access and keeps the list, so nobody has to pair again when you turn it back on.
+
+**Keep in mind**
+
+- Iris on the computer has to be running, and the device has to be on the same network.
+- Use it on a network you trust, such as your home Wi-Fi. The connection is not encrypted yet, so someone else on the network could read it.
+- A paired device can do what you can do in Iris: run agents, change settings and read your project files. Pair only devices that are yours, and remove one you lose.
+- If the page says the device is not paired, it was removed or the code ran out: pair it again from the computer.
 
 ### Install it on a phone or tablet
 

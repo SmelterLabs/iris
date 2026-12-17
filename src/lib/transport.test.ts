@@ -4,6 +4,7 @@ import { getAppBootstrap, listAllJobs, listAllSessions, listenRunEvents } from '
 import { _resetPreviewBackendForTest } from './preview/backend';
 import {
   _resetWebEventSourceForTest,
+  _setReloadPageForTest,
   classifyHealthProbe,
   onEventStreamReconnected,
   hasBackendRuntime,
@@ -113,6 +114,70 @@ describe('transport (web backend mode)', () => {
 
     unlisten();
     expect(FakeEventSource.instances[0].closed).toBe(true);
+  });
+
+  describe('on a server with device pairing', () => {
+    const unpaired = () => json({ error: 'This device is not paired with Iris.', pairing: 'required' }, 401);
+    let reloads = 0;
+
+    beforeEach(() => {
+      reloads = 0;
+      _setReloadPageForTest(() => (reloads += 1));
+      globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+    });
+
+    it('goes back to the pairing page when a command says this device is not paired', async () => {
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) =>
+        String(input) === '/api/health' ? healthyWeb() : unpaired(),
+      ) as typeof fetch;
+      await expect(invokeCommand('get_hosts_health')).rejects.toBe('This device is not paired with Iris.');
+      expect(reloads).toBe(1);
+    });
+
+    it('leaves any other refusal, an ordinary 401 included, as an error on the page', async () => {
+      for (const refusal of [
+        json({ error: 'Sign in first.' }, 401),
+        new Response('Unauthorized', { status: 401 }),
+        json({ error: 'Not allowed.', pairing: 'required' }, 403),
+      ]) {
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL) =>
+          String(input) === '/api/health' ? healthyWeb() : refusal,
+        ) as typeof fetch;
+        await expect(invokeCommand('get_hosts_health')).rejects.toBeTruthy();
+      }
+      expect(reloads).toBe(0);
+    });
+
+    it('asks whether it is still paired when the event stream ends, and leaves if it is not', async () => {
+      let stillPaired = true;
+      const asked: string[] = [];
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        asked.push(String(input));
+        if (String(input) === '/api/health') return healthyWeb();
+        return stillPaired ? json({}) : unpaired();
+      }) as typeof fetch;
+      const unlisten = await listenEvent('iris://run-event', () => {});
+      const stream = FakeEventSource.instances[0];
+
+      // A drop while still paired (the network blinked) changes nothing.
+      stream.emit('error', null);
+      await vi.waitFor(() => expect(asked).toContain('/api/device'));
+      expect(reloads).toBe(0);
+
+      // Removed on the computer: the stream is cut, and the page leaves.
+      stillPaired = false;
+      stream.emit('error', null);
+      await vi.waitFor(() => expect(reloads).toBe(1));
+
+      // A server that does not answer at all (it is restarting) is simply waited for.
+      globalThis.fetch = vi.fn(async () => {
+        throw new TypeError('Failed to fetch');
+      }) as typeof fetch;
+      stream.emit('error', null);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(reloads).toBe(1);
+      unlisten();
+    });
   });
 
   it('reports the event stream coming back after a drop, not its first connection', async () => {

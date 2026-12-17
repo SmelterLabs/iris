@@ -1,30 +1,71 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import type { WebAccessInfo } from '../webAccess';
+import type { PairedDevice, WebAccessInfo } from '../webAccess';
 
-const transport = vi.hoisted(() => ({ invokeCommand: vi.fn() }));
+const transport = vi.hoisted(() => ({
+  invokeCommand: vi.fn(),
+  listenEvent: vi.fn(),
+}));
 vi.mock('../../transport', () => transport);
+const dialog = vi.hoisted(() => ({
+  confirmDialog: vi.fn(),
+  quoteSubject: (name: string) => `"${name}"`,
+}));
+vi.mock('../../confirmDialog.svelte', () => dialog);
 
-import { describeWebAccess, parsePort } from '../webAccess';
+import { describeDevice, describeWebAccess, formatCountdown, parsePort, qrPath, spellCode } from '../webAccess';
 import WebAccessSection from './WebAccessSection.svelte';
 
-const OFF: WebAccessInfo = { enabled: false, port: 8760, status: { state: 'off' } };
-const ON: WebAccessInfo = { enabled: true, port: 8760, status: { state: 'on', port: 8760 } };
+const NOW = Math.floor(Date.now() / 1000);
+const PHONE: PairedDevice = { id: 'device-1', name: 'Android phone', pairedAtSecs: NOW - 5 * 86_400, lastSeenSecs: NOW - 3 * 86_400 };
+const TABLET: PairedDevice = { id: 'device-2', name: 'iPad', pairedAtSecs: NOW - 86_400, lastSeenSecs: NOW - 60 };
+
+const OFF: WebAccessInfo = { enabled: false, port: 8760, status: { state: 'off' }, address: null, pairing: null, devices: [] };
+const ON: WebAccessInfo = {
+  enabled: true,
+  port: 8760,
+  status: { state: 'on', port: 8760 },
+  address: 'http://192.0.2.20:8760',
+  pairing: null,
+  devices: [],
+};
+const WITH_CODE: WebAccessInfo = {
+  ...ON,
+  pairing: { code: '042917', expiresAtSecs: NOW + 300, qr: ['101', '010', '111'] },
+};
 
 let mounted: ReturnType<typeof mount> | null = null;
-/** What the next `set_web_access` answers: a value, or an error to reject with. */
+/** What `get_web_access` answers. */
+let current: WebAccessInfo = OFF;
+/** What the next change answers: a value, or an error to reject with. */
 let answer: WebAccessInfo | Error = ON;
+/** When set, a change waits for `finish()`. */
+let hold = false;
 let release: (() => void) | null = null;
+let onChanged: (() => void) | null = null;
+let stopped = 0;
 
 beforeEach(() => {
+  current = OFF;
   answer = ON;
+  hold = false;
   release = null;
+  onChanged = null;
+  stopped = 0;
+  dialog.confirmDialog.mockReset();
+  dialog.confirmDialog.mockResolvedValue(true);
+  transport.listenEvent.mockReset();
+  transport.listenEvent.mockImplementation(async (_event: string, handler: () => void) => {
+    onChanged = handler;
+    return () => (stopped += 1);
+  });
   transport.invokeCommand.mockReset();
   transport.invokeCommand.mockImplementation(async (command: string) => {
-    if (command === 'get_web_access') return OFF;
-    if (release === null) await new Promise<void>((resolve) => (release = resolve));
+    if (command === 'get_web_access') return current;
+    if (hold) await new Promise<void>((resolve) => (release = resolve));
     if (answer instanceof Error) throw answer.message;
+    current = answer;
     return answer;
   });
 });
@@ -33,6 +74,7 @@ afterEach(() => {
   if (mounted) void unmount(mounted);
   mounted = null;
   document.body.innerHTML = '';
+  vi.useRealTimers();
 });
 
 async function settle() {
@@ -42,23 +84,29 @@ async function settle() {
   }
 }
 
-async function render() {
+async function render(start: WebAccessInfo = OFF) {
+  current = start;
   mounted = mount(WebAccessSection, { target: document.body, props: {} });
   await settle();
 }
 
 async function finish() {
   release?.();
-  await settle();
   release = null;
+  await settle();
 }
 
-const toggle = () => document.querySelector<HTMLButtonElement>('[data-web-access-switch]')!;
-const status = () => document.querySelector<HTMLElement>('[data-web-access-status]')!;
-const problem = () => document.querySelector<HTMLElement>('[data-web-access-problem]');
-const portField = () => document.querySelector<HTMLInputElement>('#settings-web-access-port')!;
-const setCalls = () =>
-  transport.invokeCommand.mock.calls.filter(([command]) => command === 'set_web_access');
+const one = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector);
+const toggle = () => one<HTMLButtonElement>('[data-web-access-switch]')!;
+const status = () => one('[data-web-access-status]')!;
+const problem = () => one('[data-web-access-problem]');
+const portField = () => one<HTMLInputElement>('#settings-web-access-port')!;
+const codeButton = () => one<HTMLButtonElement>('[data-web-access-new-code]');
+const devices = () => one('[data-web-access-devices]')!;
+const button = (label: string) =>
+  [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === label)!;
+const calls = (command: string) =>
+  transport.invokeCommand.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
 
 async function typePort(text: string) {
   portField().value = text;
@@ -67,81 +115,79 @@ async function typePort(text: string) {
   await settle();
 }
 
-describe('Settings → Web and mobile access', () => {
-  it('starts off, and says so in plain words', async () => {
+describe('Settings → Web and mobile access: the switch', () => {
+  it('starts off, says so in plain words, and offers no pairing', async () => {
     await render();
     expect(toggle().getAttribute('aria-checked')).toBe('false');
-    expect(toggle().textContent?.trim()).toBe('Off');
     expect(status().dataset.webAccessStatus).toBe('off');
     expect(status().textContent).toContain('Iris can be used only in this window.');
-    expect(document.querySelector('[data-web-access-address]')).toBeNull();
+    expect(one('[data-web-access-address]')).toBeNull();
+    expect(one('[data-web-access-pairing]')).toBeNull();
+    expect(devices().textContent).toContain('No device is paired yet. Turn this on to pair one.');
     expect(portField().value).toBe('8760');
   });
 
-  it('turns on, shows what it is doing meanwhile, then shows the address', async () => {
+  it('turns on, shows what it is doing meanwhile, then the address and the way to pair', async () => {
     await render();
+    hold = true;
     toggle().click();
     await settle();
-    expect(setCalls()).toEqual([['set_web_access', { enabled: true, port: null }]]);
+    expect(calls('set_web_access')).toEqual([{ enabled: true, port: null }]);
     expect(status().textContent).toContain('Turning on…');
     expect(toggle().disabled).toBe(true);
+    expect(one('[data-web-access-pairing]')).toBeNull();
 
     await finish();
     expect(toggle().getAttribute('aria-checked')).toBe('true');
-    expect(toggle().disabled).toBe(false);
     expect(status().dataset.webAccessStatus).toBe('on');
-    expect(document.querySelector('[data-web-access-address]')?.textContent?.trim()).toBe(
-      'http://127.0.0.1:8760',
-    );
+    expect(status().textContent).toContain('A paired device on the same Wi-Fi or network');
+    expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8760');
+    expect(codeButton()?.textContent?.trim()).toBe('Pair a device');
+    expect(devices().textContent).toContain('Choose Pair a device above to add one.');
   });
 
-  it('turns off again', async () => {
-    await render();
-    toggle().click();
-    await finish();
-    answer = OFF;
+  it('turns off and keeps the paired devices in view', async () => {
+    await render({ ...ON, devices: [PHONE] });
+    answer = { ...OFF, devices: [PHONE] };
     toggle().click();
     await settle();
-    expect(status().textContent).toContain('Turning off…');
-    await finish();
-    expect(setCalls().at(-1)).toEqual(['set_web_access', { enabled: false, port: null }]);
-    expect(status().dataset.webAccessStatus).toBe('off');
+    expect(calls('set_web_access')).toEqual([{ enabled: false, port: null }]);
+    expect(status().textContent).toContain('Your paired devices are kept for when you turn this on again.');
+    expect(devices().textContent).toContain('Android phone');
+    expect(one('[data-web-access-pairing]')).toBeNull();
+  });
+
+  it('says so when this computer is on no network', async () => {
+    await render({ ...ON, address: null });
+    expect(status().textContent).toContain('not connected to a network right now');
+    expect(one('[data-web-access-address]')).toBeNull();
   });
 
   it('shows the reason when the server could not start, with the switch still on', async () => {
-    answer = {
-      enabled: true,
-      port: 8760,
-      status: { state: 'failed', reason: 'Iris could not use any port from 8760 to 8769 on this computer.' },
-    };
+    answer = { ...ON, address: null, status: { state: 'failed', reason: 'Iris could not use any port from 8760 to 8769 on this computer.' } };
     await render();
     toggle().click();
-    await finish();
+    await settle();
     expect(status().dataset.webAccessStatus).toBe('error');
     expect(status().textContent).toContain('Could not turn on');
     expect(status().textContent).toContain('from 8760 to 8769');
     expect(toggle().getAttribute('aria-checked')).toBe('true');
+    expect(one('[data-web-access-pairing]')).toBeNull();
   });
 
   it('says when another port is in use instead of the chosen one', async () => {
-    answer = { enabled: true, port: 8760, status: { state: 'on', port: 8762 } };
-    await render();
-    toggle().click();
-    await finish();
+    await render({ ...ON, address: 'http://192.0.2.20:8762', status: { state: 'on', port: 8762 } });
     expect(status().textContent).toContain('Port 8760 is in use by another app, so Iris is using 8762.');
-    expect(document.querySelector('[data-web-access-address]')?.textContent?.trim()).toBe(
-      'http://127.0.0.1:8762',
-    );
+    expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8762');
   });
 
   it('shows a refused change and keeps what was there', async () => {
     answer = new Error('Could not save the setting.');
     await render();
     toggle().click();
-    await finish();
+    await settle();
     expect(problem()?.textContent).toBe('Could not save the setting.');
     expect(toggle().getAttribute('aria-checked')).toBe('false');
-    expect(status().dataset.webAccessStatus).toBe('off');
   });
 
   it('saves a new port, and refuses one that is not a usable number without asking', async () => {
@@ -150,18 +196,145 @@ describe('Settings → Web and mobile access', () => {
       await typePort(bad);
       expect(problem()?.textContent, bad).toBe('Choose a port number from 1024 to 65535.');
     }
-    expect(setCalls()).toEqual([]);
-
     await typePort('8760');
     expect(problem()).toBeNull();
-    expect(setCalls()).toEqual([]);
+    expect(calls('set_web_access')).toEqual([]);
 
-    answer = { enabled: false, port: 9100, status: { state: 'off' } };
+    answer = { ...OFF, port: 9100 };
     await typePort(' 9100 ');
-    expect(setCalls()).toEqual([['set_web_access', { enabled: false, port: 9100 }]]);
-    await finish();
+    expect(calls('set_web_access')).toEqual([{ enabled: false, port: 9100 }]);
     expect(portField().value).toBe('9100');
-    expect(problem()).toBeNull();
+  });
+});
+
+describe('Settings → Web and mobile access: pairing', () => {
+  it('shows a code to scan and to type, and how long it is good for', async () => {
+    await render(ON);
+    answer = WITH_CODE;
+    codeButton()!.click();
+    await settle();
+    expect(calls('web_access_new_code')).toHaveLength(1);
+    expect(one('[data-web-access-code]')?.textContent?.trim()).toBe('042 917');
+    expect(one('[data-web-access-qr] path')?.getAttribute('d')).toBe(qrPath(['101', '010', '111'], 4));
+    expect(one('[data-web-access-qr]')?.getAttribute('viewBox')).toBe('0 0 11 11');
+    expect(one('[data-web-access-code-life]')?.textContent).toMatch(/Good for [45]:\d\d more\./);
+    const steps = one('[data-web-access-pairing]')!.textContent!;
+    expect(steps).toContain('same Wi-Fi or network');
+    expect(steps).toContain('http://192.0.2.20:8760');
+    expect(codeButton()?.textContent?.trim()).toBe('Show a new code');
+  });
+
+  it('shows the code that is still good when Settings is opened again', async () => {
+    await render(WITH_CODE);
+    expect(one('[data-web-access-code]')?.textContent?.trim()).toBe('042 917');
+    expect(calls('web_access_new_code')).toHaveLength(0);
+  });
+
+  it('shows the digits without a picture when there is no address to scan', async () => {
+    await render({ ...WITH_CODE, address: null, pairing: { ...WITH_CODE.pairing!, qr: null } });
+    expect(one('[data-web-access-qr]')).toBeNull();
+    expect(one('[data-web-access-code]')?.textContent?.trim()).toBe('042 917');
+    expect(one('[data-web-access-pairing]')!.textContent).toContain('Connect this computer to a network');
+  });
+
+  it('lists the device the moment it pairs, and takes the used code away', async () => {
+    await render(WITH_CODE);
+    expect(transport.listenEvent.mock.calls[0][0]).toBe('iris://web-access-changed');
+    current = { ...ON, devices: [PHONE] };
+    onChanged!();
+    await settle();
+    expect(one('[data-web-access-code]')).toBeNull();
+    expect(devices().textContent).toContain('Android phone');
+  });
+
+  it('takes a code off the screen when it runs out, and stops listening when closed', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    await render({ ...WITH_CODE, pairing: { ...WITH_CODE.pairing!, expiresAtSecs: Math.floor(Date.now() / 1000) + 2 } });
+    expect(one('[data-web-access-code]')).not.toBeNull();
+    current = ON;
+    vi.advanceTimersByTime(3000);
+    await settle();
+    expect(one('[data-web-access-code]')).toBeNull();
+    expect(codeButton()?.textContent?.trim()).toBe('Pair a device');
+
+    void unmount(mounted!);
+    mounted = null;
+    await settle();
+    expect(stopped).toBe(1);
+  });
+});
+
+describe('Settings → Web and mobile access: paired devices', () => {
+  it('lists each device with when it was paired and last used', async () => {
+    await render({ ...ON, devices: [PHONE, TABLET] });
+    const rows = [...document.querySelectorAll('[data-web-access-device]')].map((row) => row.textContent ?? '');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain('Android phone');
+    expect(rows[0]).toContain('Last used 3 days ago');
+    expect(rows[1]).toContain('iPad');
+    expect(rows[1]).toContain('Last used in the last hour');
+  });
+
+  it('renames a device', async () => {
+    await render({ ...ON, devices: [PHONE, TABLET] });
+    button('Rename Android phone').click();
+    await settle();
+    const field = one<HTMLInputElement>('input[aria-label="Device name"]')!;
+    expect(field.value).toBe('Android phone');
+    field.value = 'Hallway phone';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    answer = { ...ON, devices: [{ ...PHONE, name: 'Hallway phone' }, TABLET] };
+    button('Save').click();
+    await settle();
+    expect(calls('web_access_rename_device')).toEqual([{ deviceId: 'device-1', name: 'Hallway phone' }]);
+    expect(one('input[aria-label="Device name"]')).toBeNull();
+    expect(devices().textContent).toContain('Hallway phone');
+  });
+
+  it('keeps the name field open with the reason when a name is refused', async () => {
+    await render({ ...ON, devices: [PHONE] });
+    button('Rename Android phone').click();
+    await settle();
+    answer = new Error('Type a name for the device.');
+    button('Save').click();
+    await settle();
+    expect(problem()?.textContent).toBe('Type a name for the device.');
+    expect(one('input[aria-label="Device name"]')).not.toBeNull();
+    button('Cancel').click();
+    await settle();
+    expect(one('input[aria-label="Device name"]')).toBeNull();
+  });
+
+  it('removes one device after asking, and not when the answer is no', async () => {
+    await render({ ...ON, devices: [PHONE, TABLET] });
+    dialog.confirmDialog.mockResolvedValueOnce(false);
+    button('Remove Android phone').click();
+    await settle();
+    expect(dialog.confirmDialog.mock.calls[0][0]).toMatchObject({
+      title: 'Remove device?',
+      message: '"Android phone" will be signed out of Iris at once.',
+      confirmLabel: 'Remove',
+      destructive: true,
+    });
+    expect(calls('web_access_remove_devices')).toEqual([]);
+
+    answer = { ...ON, devices: [TABLET] };
+    button('Remove Android phone').click();
+    await settle();
+    expect(calls('web_access_remove_devices')).toEqual([{ deviceId: 'device-1' }]);
+    expect(devices().textContent).not.toContain('Android phone');
+    expect(devices().textContent).toContain('iPad');
+  });
+
+  it('removes all devices after asking', async () => {
+    await render({ ...ON, devices: [PHONE, TABLET] });
+    answer = ON;
+    one<HTMLButtonElement>('[data-web-access-remove-all]')!.click();
+    await settle();
+    expect(dialog.confirmDialog.mock.calls[0][0]).toMatchObject({ title: 'Remove all devices?', confirmLabel: 'Remove all' });
+    expect(calls('web_access_remove_devices')).toEqual([{ deviceId: null }]);
+    expect(devices().textContent).toContain('No device is paired yet.');
+    expect(one('[data-web-access-remove-all]')).toBeNull();
   });
 });
 
@@ -175,11 +348,34 @@ describe('web access helpers', () => {
   });
 
   it('describes a server that is still starting', () => {
-    expect(describeWebAccess({ enabled: true, port: 8760, status: { state: 'starting' } })).toEqual({
+    expect(describeWebAccess({ ...ON, status: { state: 'starting' } })).toEqual({
       tone: 'busy',
       headline: 'Turning on…',
       detail: '',
-      address: null,
     });
+  });
+
+  it('spells a code and counts its time down', () => {
+    expect(spellCode('004200')).toBe('004 200');
+    expect(formatCountdown(300)).toBe('5:00');
+    expect(formatCountdown(64.2)).toBe('1:05');
+    expect(formatCountdown(9)).toBe('0:09');
+    expect(formatCountdown(-3)).toBe('0:00');
+  });
+
+  it('draws each run of dark cells of a QR code once, inside the margin', () => {
+    expect(qrPath(['1101', '0000', '0110'], 4)).toBe('M4 4h2v1h-2zM7 4h1v1h-1zM5 6h2v1h-2z');
+    expect(qrPath([], 4)).toBe('');
+  });
+
+  it('says when a device was last used, no finer than it is known', () => {
+    const at = (secondsAgo: number) => describeDevice({ ...PHONE, lastSeenSecs: NOW - secondsAgo }, NOW);
+    expect(at(0)).toContain('Last used in the last hour');
+    expect(at(7199)).toContain('Last used in the last hour');
+    expect(at(5 * 3600)).toContain('Last used 5 hours ago');
+    expect(at(30 * 3600)).toContain('Last used yesterday');
+    expect(at(40 * 86_400)).toContain('Last used 40 days ago');
+    expect(at(200 * 86_400)).toMatch(/Last used on .*\d{4}$/);
+    expect(at(0)).toMatch(/^Paired .*\d{4} · /);
   });
 });

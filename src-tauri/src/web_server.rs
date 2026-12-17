@@ -7,6 +7,7 @@
 //! inside Rust.
 
 use crate::attachment_commands::{self, AttachmentState};
+use crate::web_auth::DeviceAuth;
 use crate::{account_pool, agent_models, folders, provider_auth, restart_resume, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, workspace_settings, AppState, IrisState};
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State as AxumState};
@@ -102,8 +103,14 @@ pub struct FrontendFile {
     pub mime_type: String,
 }
 
-/// Build the Axum router serving `/api/*` and (when provided) the static frontend.
-pub fn build_router(ctx: WebContext, frontend: Option<Frontend>) -> Router {
+/// Build the Axum router serving `/api/*` and (when provided) the static frontend. With
+/// `devices`, every route is behind `web_auth::guard`: only a paired device gets past the
+/// pairing page.
+pub fn build_router(
+    ctx: WebContext,
+    frontend: Option<Frontend>,
+    devices: Option<Arc<DeviceAuth>>,
+) -> Router {
     let router = Router::new()
         .merge(ctx.app_state().media.router("/api/media/{token}"))
         .route("/api/health", get(handle_health))
@@ -111,8 +118,12 @@ pub fn build_router(ctx: WebContext, frontend: Option<Frontend>) -> Router {
         .route("/api/cmd/{name}", post(handle_command))
         .route(UPLOAD_ROUTE, post(handle_attachment_upload))
         .with_state(ctx);
-    match frontend {
+    let router = match frontend {
         Some(frontend) => router.merge(frontend_router(frontend)),
+        None => router,
+    };
+    match devices {
+        Some(devices) => router.layer(axum::middleware::from_fn_with_state(devices, crate::web_auth::guard)),
         None => router,
     }
 }
@@ -174,12 +185,13 @@ pub async fn serve(
     addr: SocketAddr,
     ctx: WebContext,
     frontend: Option<Frontend>,
+    devices: Option<Arc<DeviceAuth>>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|e| format!("Could not bind Iris web server on {addr}: {e}"))?;
-    let router = build_router(ctx, frontend);
-    axum::serve(listener, router)
+    let router = build_router(ctx, frontend, devices);
+    axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
         .await
         .map_err(|e| format!("Iris web server stopped with an error: {e}"))
 }
@@ -1306,7 +1318,7 @@ mod tests {
         let cfg_path = dir.path().join("config.json");
         let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
         let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
-        let router = build_router(WebContext::from_headless(app_state, att_state), None);
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1396,13 +1408,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn with_pairing_on_the_real_routes_answer_a_paired_device_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let dist = dir.path().join("dist");
+        std::fs::create_dir_all(dist.join("assets")).unwrap();
+        std::fs::write(dist.join("index.html"), "<!doctype html>app").unwrap();
+        std::fs::write(dist.join("assets").join("app.js"), "console.log(1)").unwrap();
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let devices = DeviceAuth::beside_config(&cfg_path, || {});
+        let router = build_router(
+            WebContext::from_headless(app_state, att_state),
+            Some(Frontend::Dir(dist)),
+            Some(Arc::clone(&devices)),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await;
+        });
+        let client = reqwest::Client::new();
+        let ask = |method: &str, path: &str, cookie: Option<&str>| {
+            let mut request = client.request(method.parse().unwrap(), format!("{base}{path}"));
+            if method == "POST" {
+                let kind = if path.starts_with(UPLOAD_ROUTE) { "application/octet-stream" } else { "application/json" };
+                request = request.header("content-type", kind).header("origin", &base).body("{}");
+            }
+            if let Some(cookie) = cookie {
+                request = request.header("cookie", cookie);
+            }
+            request.send()
+        };
+        let upload = format!("{UPLOAD_ROUTE}?name=note.txt");
+        // (method, path, status for a paired device)
+        let routes = [
+            ("POST", "/api/cmd/get_app_bootstrap", 200),
+            ("POST", "/api/cmd/list_running_sessions", 200),
+            ("GET", "/api/events", 200),
+            ("POST", upload.as_str(), 200),
+            ("GET", "/api/media/no-such-token", 404),
+            ("GET", "/", 200),
+            ("GET", "/index.html", 200),
+            ("GET", "/assets/app.js", 200),
+            ("GET", "/sessions/any-route", 200),
+        ];
+
+        for (method, path, _) in routes {
+            let refused = ask(method, path, None).await.unwrap();
+            assert_eq!(refused.status(), 401, "{method} {path}");
+            let body = refused.text().await.unwrap();
+            assert!(!body.contains("<!doctype html>app") && !body.contains("console.log"), "{path}");
+        }
+        assert_eq!(ask("GET", "/api/health", None).await.unwrap().status(), 200);
+        assert!(!cfg_path.with_file_name("attachments").join("note.txt").exists());
+
+        let code = devices.new_code(crate::web_auth::now_secs()).unwrap().code;
+        let paired = client
+            .post(format!("{base}{}", crate::web_auth::PAIR_ROUTE))
+            .header("origin", &base)
+            .json(&json!({ "code": code, "name": "Phone" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(paired.status(), 200);
+        let cookie = paired.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+
+        for (method, path, status) in routes {
+            let answered = ask(method, path, Some(&cookie)).await.unwrap();
+            assert_eq!(answered.status().as_u16(), status, "{method} {path}");
+        }
+        // A paired browser still cannot reach the commands that switch access or manage devices.
+        for command in crate::web_access::DESKTOP_COMMANDS {
+            let refused = ask("POST", &format!("/api/cmd/{command}"), Some(&cookie)).await.unwrap();
+            assert_eq!(refused.status(), 404, "{command}");
+        }
+        assert_eq!(devices.devices().len(), 1);
+
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn a_browser_can_attach_a_file_of_its_own_device() {
         let dir = tempfile::tempdir().unwrap();
         let cfg_path = dir.path().join("config.json");
         let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
         let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
         let store = Arc::clone(&att_state.store);
-        let router = build_router(WebContext::from_headless(app_state, att_state), None);
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {

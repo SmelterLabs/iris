@@ -45,11 +45,12 @@ Rationale: Iris started as a native app because a browser-only client would need
 | `POST /api/cmd/{name}` | Runs the command `name` with the JSON body as its named arguments (camelCase, as in Tauri). Success: the command's JSON with `Cache-Control: no-store`. Failure: `{ "error": "<message>" }` with 400 (bad argument or command error), 404 (unknown command), 501 (desktop-only command) or 500. |
 | `POST /api/attachments/upload?name=<file name>&source=<origin>` | Stages a file of the browser's device. The body is the file itself as `application/octet-stream` (any other content type answers 415, which also keeps a form on another site from posting here), streamed to disk beside the config and refused past 256 MB (`MAX_DEVICE_UPLOAD_BYTES`, 413). Success: the `StagedAttachment` JSON with `Cache-Control: no-store`. Failure: `{ "error": "<message>" }`. |
 | `GET /api/events` | Server-sent events. Each backend event is one SSE event whose name is the Iris event name and whose data is the JSON payload. A named `iris://heartbeat` event (`{}`) every 10 s, plus an SSE comment `ping` every 20 s. |
+| `POST /api/pair`, `GET /api/device` | Only with [device pairing](#device-pairing) on: the exchange of a pairing code for a device key, and the check that a browser is still paired. With pairing on, every route in this table except `/api/health` and `/api/pair` answers 401 to a browser that is not paired. |
 | anything else | The files of the frontend, with `index.html` as the fallback for unknown paths. `/assets/*` is sent with `Cache-Control: public, max-age=31536000, immutable`; every other file, the page included, with `no-cache` (`static_cache_control`). |
 
-**One router, two sources of files.** `build_router(ctx, frontend)` takes a `Frontend`: `Dir(path)` serves a `dist/` folder through `ServeDir` (`iris-web`), and `Lookup(fn)` asks a function for each file by request path (the desktop app, whose frontend is embedded in the binary; see [Web and mobile access](#web-and-mobile-access-desktop-app)). Both answer an unknown path with `index.html` and pass through the same cache-header layer. For `Lookup`, a path with a `..` part, a backslash or a colon is never handed to the function; the page is served instead.
+**One router, two sources of files.** `build_router(ctx, frontend, devices)` takes a `Frontend`: `Dir(path)` serves a `dist/` folder through `ServeDir` (`iris-web`), and `Lookup(fn)` asks a function for each file by request path (the desktop app, whose frontend is embedded in the binary; see [Web and mobile access](#web-and-mobile-access-desktop-app)). Both answer an unknown path with `index.html` and pass through the same cache-header layer. For `Lookup`, a path with a `..` part, a backslash or a colon is never handed to the function; the page is served instead.
 
-**Command table.** `dispatch_command` is a hand-written `match` that mirrors the desktop handler list. A command added to `generate_handler!` is not reachable from a browser until it is also added here; desktop-only commands are listed explicitly and answer 501 with "only available in the native Iris desktop app" (`open_config_folder`, `open_local_media`, `open_workspace_folder`, `open_external_url`, `attachments_capture`, `reload_or_restart_app`). Commands that must never be offered to a browser (terminal, Browser tab, sign-in import, sandbox windows, and `get_web_access` / `set_web_access`) are simply absent and answer 404. When the dispatcher runs inside the desktop app, `apply_app_update` answers 501 as well: the update it would run is the rebuild of `iris-web`, which ends the process it runs in. `take_pending_deep_link` always answers `null`.
+**Command table.** `dispatch_command` is a hand-written `match` that mirrors the desktop handler list. A command added to `generate_handler!` is not reachable from a browser until it is also added here; desktop-only commands are listed explicitly and answer 501 with "only available in the native Iris desktop app" (`open_config_folder`, `open_local_media`, `open_workspace_folder`, `open_external_url`, `attachments_capture`, `reload_or_restart_app`). Commands that must never be offered to a browser (terminal, Browser tab, sign-in import, sandbox windows, and the [web access commands](#web-and-mobile-access-desktop-app)) are simply absent and answer 404. When the dispatcher runs inside the desktop app, `apply_app_update` answers 501 as well: the update it would run is the rebuild of `iris-web`, which ends the process it runs in. `take_pending_deep_link` always answers `null`.
 
 **Events are global.** `/api/events` subscribes to one `tokio::sync::broadcast` channel with room for 256 events. Every connected browser receives every event, including run frames of runs another client started and the full configuration in `iris://config-changed` (it holds no tokens). A client that falls more than 256 events behind silently loses the overflow: the lag is dropped by the stream filter and the page is not told.
 
@@ -66,38 +67,85 @@ src-tauri/target/release/iris-web --bind 127.0.0.1:8765 --dist dist
 | `--bind`, `-b` | `IRIS_WEB_BIND` | `127.0.0.1:8765` |
 | `--dist`, `-d` | `IRIS_WEB_DIST` | `dist/` beside the binary, then `dist/` in the working directory, then `dist/` of the checkout the binary was built from; without one the server answers the API only |
 | `--config`, `-c` | `IRIS_CONFIG_PATH` | the platform config path (`ProjectDirs` `dev`/`iris`/`Iris`, `config.json`) |
+| `--pairing` | `IRIS_WEB_PAIRING=1` | off: every client that can reach the address is let in. On: [paired devices](#iris-web) only |
+| `pair` (first argument) | | prints a pairing code for the server that uses the same config, and exits |
 
 The binary refuses to run when built with the `desktop` feature and prints the command above. `AppState::load_headless` loads the config and sets up the gateway client with the file credential store; attachments are staged beside the config file as in the desktop app.
 
 ## Web and mobile access (desktop app)
 
-The desktop app can serve the same router itself, so a browser opens the Iris that is already running: same sessions, unread marks, settings and events, because it is the same process. [`web_access.rs`](../src-tauri/src/web_access.rs) owns it.
-
-> **Status:** the server has no sign-in yet, so it listens on this computer only (`127.0.0.1`) and its Settings section is hidden. Until sign-in exists, treat it as a development feature.
+The desktop app can serve the same router itself, so a phone, tablet or other browser opens the Iris that is already running: same sessions, unread marks, settings and events, because it is the same process. [`web_access.rs`](../src-tauri/src/web_access.rs) owns the server and [`web_auth.rs`](../src-tauri/src/web_auth.rs) decides who gets in. Being on always means [device pairing](#device-pairing) is enforced: the desktop app has no way to start the server without it.
 
 | Piece | Contract |
 |---|---|
-| `WebAccess` | The life of the server: `status()` is `off`, `starting`, `on` with its port, or `failed` with a reason written for the person. `start(port, router)` does nothing when already on; `stop()` does nothing when already off. One lock is held across a whole start or stop, so the two never overlap. Managed as Tauri state; while off it holds no listener and no task. |
-| Port | `start` tries the saved port, then the next nine. The status reports the port actually in use; the saved port is not rewritten. With none free the status is `failed` and names the range and what to do. |
-| Stopping | Cancels a token that ends new connections (axum's graceful shutdown, which drops the listener) and cuts every response body still being sent, so the `/api/events` stream of an open page ends with the switch instead of keeping the connection alive. A command still running for a browser is not waited for beyond two seconds. |
+| `WebAccess` | The life of the server: `status()` is `off`, `starting`, `on` with its port, or `failed` with a reason written for the person. `start(ip, port, router)` does nothing when already on; `stop()` does nothing when already off. One lock is held across a whole start or stop, so the two never overlap. Managed as Tauri state; while off it holds no listener and no task. |
+| Address | The desktop app listens on every address of the computer (`0.0.0.0`), so devices on the same network can reach it. `IRIS_WEB_ACCESS_LOCAL_ONLY` (any value) keeps it to `127.0.0.1`, for development and tests: no other device can reach it and no firewall asks about it. The address shown to the person is the one the computer has on its default route, found by connecting a UDP socket (nothing is sent); with no network there is none and Settings says so. |
+| Port | `start` tries the saved port, then the next nine. A candidate must be free on `127.0.0.1` as well, because some systems let `0.0.0.0` be taken on a port another program holds on the loopback address. The status reports the port actually in use; the saved port is not rewritten. With none free the status is `failed` and names the range and what to do. |
+| Stopping | Cancels a token that ends new connections (axum's graceful shutdown, which drops the listener) and cuts every response body still being sent, so the `/api/events` stream of an open page ends with the switch instead of keeping the connection alive. A command still running for a browser is not waited for beyond two seconds. The paired devices are kept. |
 | Files | `Frontend::Lookup` over `AppHandle::asset_resolver()`: the assets embedded in a release binary. A development build embeds none; Tauri then reads `frontendDist` from disk, so run `pnpm run build` first. |
 | Config | `webAccess: { "enabled": false, "port": 8760 }` at the top level of `config.json`. A file without the section loads as off and is not rewritten by loading. A malformed section never fails the file and never turns access on: each bad field takes its default. Ports 1024 to 65535 are accepted. |
-| Commands | `get_web_access` returns `{ enabled, port, status }`. `set_web_access(enabled, port?)` saves the choice under the config write lock, restarts the listener when the port changed, and returns the new state once the server is up or down. At launch `apply_saved` starts the server when the saved choice is on. |
-| Not for browsers | Both commands are registered with the desktop window only (`main_webview_only`) and are absent from `dispatch_command` (`web_access::DESKTOP_COMMANDS`; a test in each build holds this), so a browser client can neither turn access on or off nor move it to another port. No other web command accepts the `webAccess` section. |
-| Interface | [`WebAccessSection.svelte`](../src/lib/settings/sections/WebAccessSection.svelte) and [`webAccess.ts`](../src/lib/settings/webAccess.ts): the switch, the status with the address, and the port. It starts no timer and listens to no event; it reads once when opened and after each change. |
-
-**The flag.** `WEB_ACCESS_SETTINGS_SHOWN` in `webAccess.ts` is the one thing that keeps the section out of the Settings list. It is true only when the frontend is built or served with `VITE_IRIS_WEB_ACCESS_SETTINGS=1`. The section is also never listed outside the desktop app. The flag hides the switch; it does not disable the server, which follows the config file.
+| Commands | `get_web_access` returns `{ enabled, port, status, address, pairing, devices }`. `set_web_access(enabled, port?)` saves the choice under the config write lock, restarts the listener when the port changed, and returns the new state once the server is up or down. `web_access_new_code` replaces the pairing code (only while on). `web_access_rename_device(deviceId, name)` and `web_access_remove_devices(deviceId?)` manage the paired devices; without an id every device is removed. At launch `apply_saved` starts the server when the saved choice is on. |
+| Not for browsers | These commands are registered with the desktop window only (`main_webview_only`) and are absent from `dispatch_command` (`web_access::DESKTOP_COMMANDS`; a test in each build holds this), so a browser client, paired or not, can neither switch access, move it to another port, mint a pairing code nor rename or remove a device. No other web command accepts the `webAccess` section. |
+| Interface | [`WebAccessSection.svelte`](../src/lib/settings/sections/WebAccessSection.svelte) and [`webAccess.ts`](../src/lib/settings/webAccess.ts): the switch, the status with the address, **Pair a device** (a QR code of `<address>/#pair=<code>` drawn from cell rows that Rust computes, and the six digits), the paired devices with **Rename**, **Remove** and **Remove all devices**, and the port. The section is listed in the desktop app only. It reads once when opened and after each change, and listens to `iris://web-access-changed` (sent to the main window only, when a device pairs or a code is used up). A one-second clock runs only while a code is on screen. |
 
 **Trying it.** With a scratch config (see [Build and run](../TECHNICAL-GUIDE.md#build-and-run)):
 
 ```sh
 pnpm run build
-VITE_IRIS_WEB_ACCESS_SETTINGS=1 pnpm run tauri dev
+IRIS_WEB_ACCESS_LOCAL_ONLY=1 pnpm run tauri dev
 ```
 
-Open **Settings → Web and mobile access**, turn it on and open the address shown. A page served this way is an ordinary browser client: it answers `/api/health` with `"mode": "web"` and uses the routes above.
+Open **Settings → Web and mobile access**, turn it on, choose **Pair a device**, open the address shown in a browser and type the six digits. A page served this way is an ordinary browser client: it answers `/api/health` with `"mode": "web"` and uses the routes above.
 
 The `desktop` Cargo feature includes `web`, so every desktop build carries the server.
+
+## Device pairing
+
+[`web_auth.rs`](../src-tauri/src/web_auth.rs) is the sign-in of the web server. `build_router(ctx, frontend, devices)` puts `web_auth::guard` in front of every route when `devices` is given: always in the desktop app, and in `iris-web` with `--pairing`.
+
+| Piece | Contract |
+|---|---|
+| Pairing code | Six digits from the operating system's random source, every value equally likely. Good for 5 minutes and one use; asking for a new one replaces it; 5 wrong tries from anywhere throw it away. It is kept in `web-pairing-code.json` beside the config file (mode `0600` on Unix), so `iris-web pair` can issue a code for a server that is already running, and removed when used, used up or replaced. |
+| Exchange | `POST /api/pair` with `{ "code": "123456", "name": "Android phone" }` answers `{}` and sets the cookie. A wrong code answers 403, too many 429 with `Retry-After`, each with an `error` written for the person. The name is the browser's guess from its user agent, cleaned to one line of at most 60 characters. |
+| Device key | 32 bytes from the operating system's random source, sent once as the cookie `iris_device` (`HttpOnly; SameSite=Strict; Path=/; Max-Age` of 400 days, the most a browser keeps; `Secure` when the page is https, told by `Origin`, `Referer` or `X-Forwarded-Proto`). About once an hour of use the cookie is sent again with a fresh lifetime, so a device stays paired as long as it comes back within 400 days. |
+| Storage | `web-devices.json` beside the config file: per device an id, the name, the SHA-256 of the key in hex, `pairedAtSecs` and `lastSeenSecs` (written about once an hour of use). The key itself is never written anywhere. A missing or unreadable file is no devices. |
+| Check | A presented key is hashed and compared with every stored hash in constant time (`subtle`), with no early exit. |
+| Guard | Without a valid key only three things answer: `GET /api/health`, `POST /api/pair`, and the pairing page. Every other request is refused with 401: a `GET` outside `/api/` gets the pairing page (one self-contained HTML file with no other assets, `Cache-Control: no-store`, a `Content-Security-Policy` that allows nothing but itself and forbids framing), anything else gets `{ "error": …, "pairing": "required" }`. `GET /api/device` answers `{}` to a paired device, for a page that wants to know whether it still is one. |
+| Requests that change something | Every request other than `GET` and `HEAD`, the exchange included, must carry `Content-Type: application/json` (the upload route keeps its own `application/octet-stream` rule), and its `Origin`, when present, must be the address in `Host` or `X-Forwarded-Host`. Without `Origin`, a `Sec-Fetch-Site` other than `same-origin` or `none` is refused. Otherwise 403 or 415. The server grants no cross-origin access, so a preflight is refused too. |
+| Limits | Wrong codes are counted per address and for everyone together. Past 3 for an address, or 10 overall, each further wrong try locks pairing out (for that address, or for everyone) for 30 seconds, doubling up to an hour; counts are forgotten after an hour without a wrong try. Nothing is checked during a lockout, the right code included. The counts live in memory. |
+| Removal | `remove` deletes the device, so its key is refused from the next request on, and cancels a token that cuts every response still being sent to it, an open event stream included. |
+| In the browser | `transport.ts` reloads the page when a command answers 401 with `pairing: "required"`, and asks `GET /api/device` when the event stream ends; the reload then lands on the pairing page. An ordinary 401 from something else in front of the server is left as an error. |
+
+### iris-web
+
+Pairing is off by default, so a deployment behind its own gate keeps working unchanged. `--pairing` (or `IRIS_WEB_PAIRING=1`) turns the same guard on. With no device paired yet the server prints a code when it starts; `iris-web pair --config <the same config>` prints a new one at any time, for the running server to honour. There is no device list for `iris-web`: stop the server, delete `web-devices.json` (or the entry) and start it again to remove a device. Behind a reverse proxy, pass `Host` through or set `X-Forwarded-Host`, and set `X-Forwarded-Proto: https` so the cookie is marked `Secure`.
+
+### Threat model
+
+A paired browser can do whatever the web command set allows: run agents, change settings, read project files. Pairing is the only thing between the network and that.
+
+**Defended against**
+
+- **Anyone who can reach the address.** Without a device key they get the pairing page, `/api/health` and the exchange, and nothing else: no command, event, upload, media or frontend file.
+- **Guessing the pairing code.** A code exists only after the person asks for one on the computer, lives 5 minutes, works once and dies after 5 wrong tries from anywhere, so each code shown can be guessed with a chance of at most 5 in a million. Lockouts per address and overall slow repeated attempts across codes.
+- **A copied devices file.** It holds SHA-256 hashes of 256-bit random keys, which cannot be turned back into keys.
+- **Another website acting through a paired browser.** The cookie is `SameSite=Strict`, so it is not sent on requests another site starts. Independently, a request that changes something must name this server's own address in `Origin` and use a body type a cross-site form cannot send; preflights are refused.
+- **A website that points its own name at the computer (DNS rebinding).** Such a page passes the `Origin` check, but the browser holds the device key for the computer's real address, not for that name, so the page is an unpaired visitor.
+- **Script reading the key.** The cookie is `HttpOnly`; the key never reaches page script, `localStorage` or the desktop webview.
+- **A device that was removed.** Its key stops working at once and its open connections are cut.
+- **A paired browser taking over access itself.** Switching access, minting codes and managing devices are desktop commands with no web route, as are the terminal, the Browser tab and the file manager.
+- **Timing.** Keys are compared as hashes, in constant time, against every device.
+- **Framing the pairing page.** It forbids being framed and loads nothing from anywhere.
+
+**Deliberately not defended against**
+
+- **Someone reading the network.** The server speaks plain HTTP. Anyone who can read the traffic between the device and the computer (an open or shared Wi-Fi, the router) can read the pairing code, the device key and everything else. Use it on a network you trust until a secure address exists.
+- **A paired device.** It is trusted like the desktop window within the web command set. There are no per-device permissions; a lost device has to be removed.
+- **Other software running as the same user on the computer.** It can already read the config, the pending pairing code and the same files Iris can.
+- **Other web servers on the same computer.** A browser sends a cookie to every port of a host, so the device key also goes to any other server the paired browser opens on the computer's address. A hostile one could keep it.
+- **Nuisance.** Someone on the network can use up a code or trigger the lockouts by guessing. Nobody gets in; pairing is delayed. The lockout counts reset when the app restarts; the 5-try limit of a code does not.
+- **Per-client limits behind a proxy.** All requests then come from the proxy's address, so the per-address limit is the overall one. `X-Forwarded-For` is not trusted.
+- **A moving address.** The key belongs to the address the device paired at. When the computer gets another network address, the device has to pair again.
 
 ## Frontend transport module
 
@@ -329,14 +377,15 @@ The web app is the same interface; what differs is what a browser and a headless
 - **Needs the desktop app:** Terminal tab, Browser tab and sign-in import (modules compiled out), opening sandbox windows (the interface opens a browser window instead), the native file dialog, reading the clipboard and screen capture (the server has no desktop), opening folders and files in the system, `iris://` deep links, and **Rebuild & Restart**.
 - **Attachments from the device.** Pasting or dropping a file or picture asks the server's clipboard, which `iris-web` cannot read, so it fails with "System clipboard access is only available in the Iris desktop app". Long pasted text is still attached (`attachments_stage_text`). There is no route that uploads a file from the browser.
 - **Updating.** A browser served by the desktop app cannot apply an update; update Iris from its own window.
+- **Access itself.** Switching Web and mobile access, pairing a device and removing one are done on the computer; the browser client has no such section.
 - **Paths are the server's.** Folder choosers, local file previews, project file search and "this computer" all mean the computer `iris-web` runs on, not the device in your hand. **Sync & Restart Gateway** restarts the gateway on the server.
 - **Shared state.** All browsers share one backend: the same config, unread markers, staged attachments, run streams and events.
 
 ## Security notes
 
-- **`iris-web` has no authentication.** Anyone who can reach its address can invoke the exposed web commands, including those that write host tokens and provider API keys, read files the server can read (attachment staging and previews), restart the local gateway and apply an update. It binds to `127.0.0.1` by default; bind it to another address only on a network where every device is trusted, or behind a reverse proxy that adds authentication and TLS.
-- **The desktop app's web access has no authentication either**, which is why it listens on `127.0.0.1` only and its switch is hidden (see [Web and mobile access](#web-and-mobile-access-desktop-app)). While it is on, any program on the computer, and any web page open in a browser on it that can get a request past the checks below, reaches the same commands.
-- **Browser requests from other sites.** The server does not validate `Origin` or `Host`. A missing CORS policy is not request authorization. Enforce authenticated access and request-origin checks at the trusted boundary, including for local deployments.
+- **`iris-web` has no authentication unless `--pairing` is given.** Without it, anyone who can reach its address can invoke the exposed web commands, including those that write host tokens and provider API keys, read files the server can read (attachment staging and previews), restart the local gateway and apply an update. It binds to `127.0.0.1` by default; bind it to another address only with `--pairing`, on a network where every device is trusted, or behind a reverse proxy that adds authentication and TLS.
+- **The desktop app's web access always requires a paired device** and is reachable from the computer's network. What that does and does not protect against is the [threat model](#threat-model). It speaks plain HTTP.
+- **Browser requests from other sites.** With pairing on, requests that change something are checked against `Origin` and must be JSON or the upload type (see [device pairing](#device-pairing)). Without pairing the server validates neither `Origin` nor `Host`, and a missing CORS policy is not request authorization: enforce authenticated access and request-origin checks at the trusted boundary, including for local deployments.
 - **Desktop app:** commands are limited to the main webview (above), and tokens stay in Rust.
 - **Session connection:** short-lived tickets from `hermes gateway tickets --serve` are used once for the loopback WebSocket handshake and are never logged, stored or sent to the interface; only a loopback `ws://` address is dialed. Running that command needs no token: being able to run `hermes` as the gateway's user is the authorization, exactly as for Hermes's own clients.
 - **Bridge routes** accept the gateway's API key only and return no credentials. The file routes refuse credential folders and files and are read-only; the inline media route accepts any absolute path on the host outside the refused folders and `.env` files, limited to image, audio and video types.
@@ -360,9 +409,10 @@ What the tests cover:
 - `src/lib/transport.test.ts`: runtime detection, `invokeCommand` over `POST /api/cmd/{name}` and its error surfacing, one shared `EventSource` closed with the last listener, and the reconnect notice firing only after a drop. For Preview mode: a browser page without an API enters it and loads the sample sessions without posting a command; 5xx, 401, 403, unknown-command and network errors of a real server surface unchanged; a redirect to a sign-in page and an inconclusive answer both stay on the server, with one health request for the whole startup; a page that has reached a server never switches; the desktop runtime neither probes nor uses sample data.
 - `src/lib/preview/backend.test.ts`: the sample data is the same on every load, session and job changes apply in memory, a sent message streams a scripted reply and can be stopped, and a command without sample data is rejected by name.
 - `src/lib/transportResume.test.ts`: replacement after background time, a short glance kept, the silent-stream watchdog, hidden pages left alone, `online`, `resume` with a stale stream, and teardown.
+- `web_auth.rs` (all builds): a code being six digits, single use, replaced by the next, expiring, and dying after five wrong tries; the growing lockout per address, the overall lockout, its one-hour ceiling and its forgetting; a count of how many guesses one code can receive over its whole life; only the hash of a key on disk and the device surviving a restart; a key checked against every device and near misses refused; last-seen writes and cookie renewal; rename and remove; and, over HTTP, every route refusing without a key and answering with one, health and the exchange staying open, the pairing page being self-contained, 429 with a wait, cross-origin and wrong-content-type requests refused, removal cutting an open event stream, and the cookie attributes.
 - `web_access.rs` (all builds): start, serve and stop with the port closed afterwards, double start and double stop, a taken port moving to the next free one, no free port failing with a plain reason and recovering, an open stream ended by stopping, and the status JSON.
 - `config.rs`: `webAccess` absent in an older file, its round trip, and malformed values loading as off.
-- `web_server.rs`: the looked-up frontend (index fallback, cache headers, unsafe paths never reaching the lookup) and the access commands missing from the dispatcher's source (all builds); the same commands answering 404 over HTTP with the config file untouched (without the `desktop` feature); `static_cache_control` (all builds); `health_and_bootstrap_work_over_http` starts the router on a loopback port and checks `/api/health`, `get_app_bootstrap` and the 404 for an unknown command, but only without the `desktop` feature, so the default `cargo test` skips it.
+- `web_server.rs`: the looked-up frontend (index fallback, cache headers, unsafe paths never reaching the lookup) and the access commands missing from the dispatcher's source (all builds); the same commands answering 404 over HTTP with the config file untouched, and the real routes answering a paired device only when pairing is on (without the `desktop` feature); `static_cache_control` (all builds); `health_and_bootstrap_work_over_http` starts the router on a loopback port and checks `/api/health`, `get_app_bootstrap` and the 404 for an unknown command, but only without the `desktop` feature, so the default `cargo test` skips it.
 - `gateway.rs`: a scripted local gateway covers the session, run, control and SSE paths, including `Last-Event-ID` replay and profile prefixes.
 - `session_link/tests.rs`: a scripted gateway on a loopback WebSocket covers the session connection (see its section).
 - `secrets.rs`: the memory and file stores, and `env:` references.
@@ -370,8 +420,9 @@ What the tests cover:
 
 ## Known gaps
 
-- `iris-web` and the desktop app's web access have no authentication, CSRF protection or `Origin` check (see [Security notes](#security-notes)).
-- The desktop app's web access listens on `127.0.0.1` only, so no other device can reach it yet.
+- `iris-web` without `--pairing` has no authentication, CSRF protection or `Origin` check (see [Security notes](#security-notes)).
+- The desktop app's web access speaks plain HTTP and is tied to the computer's current network address: see what the [threat model](#threat-model) leaves open.
+- `iris-web` has no command to list or remove paired devices.
 - Files looked up from the embedded frontend are sent whole on every request without `ETag` or `Last-Modified`; only `/assets/*` is cached by the browser.
 - `approvals.py` serves its routes without a check when the gateway adapter lacks `_check_auth`; do not rely on this fallback for access control. Its tests cover a denied check but not a missing one.
 - `SseParser` decodes each network chunk with `from_utf8_lossy`, so a multi-byte character split across two chunks becomes `U+FFFD` in streamed text.

@@ -47,7 +47,8 @@ describe('settings section registry', () => {
     ]);
   });
 
-  it('keeps Web and mobile access out of the list until it is asked for', () => {
+  it('lists Web and mobile access in the desktop app only', () => {
+    // These tests run outside the desktop app, as the browser client does.
     expect(SETTINGS_SECTIONS).toEqual(listSettingsSections(false));
     const shown = listSettingsSections(true);
     expect(shown.length).toBe(SETTINGS_SECTIONS.length + 1);
