@@ -272,12 +272,15 @@ describe('shared model picker', () => {
     const panel = await openPicker();
     buttonByText(panel, custom.name).click();
     await settle();
+    // Progress and errors share one status slot, so the list does not jump between messages.
+    expect(panel.querySelectorAll('[data-testid="local-model-status"]')).toHaveLength(1);
     const row = () => panel.querySelector<HTMLButtonElement>('button[data-model-row] [data-model-id="demo/requested"]')!.closest('button')!;
     row().click();
     await settle();
     panel.querySelector<HTMLElement>('[aria-label="Confirm local model action"]')!.querySelectorAll('button')[1].click();
     await settle();
     expect(panel.querySelector('[role="alert"]')?.textContent).toContain('Timed out');
+    expect(panel.querySelectorAll('[data-testid="local-model-status"]')).toHaveLength(1);
     expect(onSelect).not.toHaveBeenCalled();
     expect(trigger().textContent).toContain('Alpha Large');
     fail = false;

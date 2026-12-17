@@ -773,13 +773,17 @@
         {error}
       </div>
     {/if}
-    {#if localError}
+    <!-- One fixed slot for local-model progress and errors: messages replace each other in
+         place instead of inserting rows that push the model list up and down mid-click. -->
+    {#if localModelContext && options?.providers.some((provider) => provider.isUserDefined)}
+      {#if localError}
+        <div data-testid="local-model-status" class="iris-tint-err shrink-0 min-h-[2rem] px-3 py-2 text-[11px]" role="alert">{localError}</div>
+      {:else}
+        <p data-testid="local-model-status" role="status" aria-live="polite"
+          class="iris-hairline-b shrink-0 min-h-[2rem] truncate px-3 py-2 text-xs {localProgress ? 'iris-ink' : 'iris-muted'}">{localProgress || (localLoading ? 'Checking local model availability…' : 'Local models load when you pick them.')}</p>
+      {/if}
+    {:else if localError}
       <div class="iris-tint-err shrink-0 px-3 py-2 text-[11px]" role="alert">{localError}</div>
-    {/if}
-    {#if localProgress}
-      <p role="status" aria-live="polite" class="iris-hairline-b shrink-0 px-3 py-2 text-xs iris-ink">{localProgress}</p>
-    {:else if localLoading}
-      <p role="status" class="shrink-0 px-3 py-1.5 text-xs iris-muted">Checking local model availability…</p>
     {/if}
     {#if pending && !localBusy}
       {@const swapping = !!pending.plan.currentModel}
