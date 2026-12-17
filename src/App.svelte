@@ -1167,12 +1167,14 @@
   );
   // Ask the gateway whether it has live voice each time a chat is opened: a sign-in or a key
   // added on the host since the last look then shows without a restart.
+  // Plain values, so the question is asked when the chat changes and not with every update of
+  // the session list or of the connections.
   const voiceAgentId = $derived(selectedSession?.agentId ?? null);
+  const voiceAgentConnected = $derived(voiceAgentId !== null && connectionAgents.has(voiceAgentId));
   $effect(() => {
     void selectedSessionKey;
-    // The agent's id, not the session: the session object changes with every update of the list.
     const agentId = voiceAgentId;
-    if (!agentId || !connectionAgents.has(agentId)) return;
+    if (!agentId || !voiceAgentConnected) return;
     void fetchVoiceLiveStatus(agentId).then((status) => {
       voiceStatusByAgent = { ...voiceStatusByAgent, [agentId]: status };
     });
