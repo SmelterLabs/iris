@@ -143,12 +143,15 @@ describe('Settings → Web and mobile access: the switch', () => {
     await render();
     expect(toggle().getAttribute('aria-checked')).toBe('false');
     expect(status().dataset.webAccessStatus).toBe('off');
-    expect(status().textContent).toContain('Iris can be used only in this window.');
+    expect(status().textContent).toContain(
+      'Iris can be used only in this window. Turn this on to use it from your phone or tablet too.',
+    );
     expect(one('[data-web-access-address]')).toBeNull();
     expect(one('[data-web-access-pairing]')).toBeNull();
     expect(connectArea()).toBeNull();
     expect(devices().textContent).toContain('No device is paired yet. Turn this on to pair one.');
-    expect(portField().value).toBe('8760');
+    // Nothing technical before it is on.
+    expect(one('#settings-web-access-port')).toBeNull();
   });
 
   it('turns on, shows what it is doing meanwhile, then the address and the way to pair', async () => {
@@ -219,7 +222,8 @@ describe('Settings → Web and mobile access: the switch', () => {
   });
 
   it('saves a new port, and refuses one that is not a usable number without asking', async () => {
-    await render();
+    await render(ON);
+    expect(portField().value).toBe('8760');
     for (const bad of ['', 'abc', '80', '70000', '87.6', '-8760']) {
       await typePort(bad);
       expect(problem()?.textContent, bad).toBe('Choose a port number from 1024 to 65535.');
@@ -228,9 +232,9 @@ describe('Settings → Web and mobile access: the switch', () => {
     expect(problem()).toBeNull();
     expect(calls('set_web_access')).toEqual([]);
 
-    answer = { ...OFF, port: 9100 };
+    answer = { ...ON, port: 9100 };
     await typePort(' 9100 ');
-    expect(calls('set_web_access')).toEqual([{ enabled: false, port: 9100 }]);
+    expect(calls('set_web_access')).toEqual([{ enabled: true, port: 9100 }]);
     expect(portField().value).toBe('9100');
   });
 });
@@ -376,6 +380,7 @@ describe('Settings → Web and mobile access: how will you connect', () => {
     expect(text()).toContain('Home network');
     expect(text()).toContain('Works in the browser of a phone or tablet on the same Wi-Fi as this computer.');
     expect(text()).toContain('It cannot be installed as an app, and it does not work away from home.');
+    expect(text()).toContain('If your computer asks whether Iris may accept connections, allow it for private networks.');
     expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8760');
     expect(one('[data-web-access-private-setup]')).toBeNull();
     expect(text()).not.toContain('recommended');

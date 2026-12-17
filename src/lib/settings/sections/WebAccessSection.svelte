@@ -326,7 +326,8 @@
         {#if info.homeAddress}
           <p class="mt-1 text-xs leading-relaxed iris-muted">
             Works in the browser of a phone or tablet on the same Wi-Fi as this computer. It cannot be installed as
-            an app, and it does not work away from home.
+            an app, and it does not work away from home. If your computer asks whether Iris may accept connections,
+            allow it for private networks.
           </p>
           {@render addressLine(info.homeAddress)}
         {:else}
@@ -505,7 +506,10 @@
       </ul>
     {/if}
   </div>
+{/if}
 
+<!-- A setting for when something is in the way; nothing a person meets before turning this on. -->
+{#if info?.enabled}
   <SettingRow
     label="Port"
     description="The number that ends the address. Change it only if Iris says the port is in use; paired devices then open the new address."

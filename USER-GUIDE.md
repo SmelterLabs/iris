@@ -1064,9 +1064,14 @@ What happens to running chats depends on what the update restarts. The dialog sh
 
 ## Using Iris on the web
 
-Open the private address supplied by your operator. The server runs the workspace, not your phone. Its configuration decides which agents and sessions you see. Desktop credentials do not carry over. If you operate the service, see [server setup](TECHNICAL-GUIDE.md#web-server).
+Iris also runs in a web browser, on a phone, a tablet or another computer. There are two ways to get there:
 
-**Use a trusted, access-controlled connection.** A server set up by an operator has no sign-in of its own unless it was started with device pairing (it then asks for a six-digit code the operator gives you). People who can reach the server can use its agents and change its settings. The server may store gateway keys in an unencrypted file. Never expose it directly to the public internet or a shared network.
+- **Your own Iris.** If Iris runs on your computer, turn on **Web and mobile access** and pair your devices: see [Use your own Iris from a phone or tablet](#use-your-own-iris-from-a-phone-or-tablet). Nothing else is needed.
+- **A server someone runs for you.** Open the private address supplied by its operator. The server runs the workspace, not your phone. Its configuration decides which agents and sessions you see. Desktop credentials do not carry over. If you operate the service, see [server setup](TECHNICAL-GUIDE.md#web-server).
+
+Either way the browser shows the same Iris, with [a few differences](#whats-different-in-the-browser).
+
+**For an operator's server, use a trusted, access-controlled connection.** Such a server has no sign-in of its own unless it was started with device pairing (it then asks for a six-digit code the operator gives you). People who can reach the server can use its agents and change its settings. The server may store gateway keys in an unencrypted file. Never expose it directly to the public internet or a shared network.
 
 ### Use your own Iris from a phone or tablet
 
@@ -1159,8 +1164,11 @@ Chats, approvals, jobs and project views use the server's resources. File paths 
 | Right-click menus | Sessions, project headings, agent chips, the model button, files, rail tabs, the status bar and sub-agents have the Iris menu. Text, links, pictures and text fields keep your browser's own menu. |
 | `iris://session/...` links | Open the desktop app, not the web app. |
 | Desktop rebuild | Not available. A server update in About can still interrupt all connected users. |
+| Updating Iris, when the browser is connected to Iris on your own computer | Done on the computer. The browser says so if you try. |
+| **Settings → Web and mobile access** (the switch, pairing, the device list, the private address, starting with the computer) | On the computer only. A paired device cannot pair or remove devices or turn access on or off. |
+| A host's **restart command** and **Hermes folder**, when the browser is connected to Iris on your own computer | Shown, but can be changed on the computer only. Everything else about hosts, agents and projects can be changed from the browser. |
 
-**"This computer" means the server.** Folder choosers, local file previews and **Sync & Restart Gateway** act on the computer that runs `iris-web`, not on the device in your hand.
+**"This computer" means the computer Iris runs on.** Folder choosers, local file previews and **Sync & Restart Gateway** act on that computer (your own, with Web and mobile access; the server, with `iris-web`), not on the device in your hand.
 
 **Everyone shares one Iris.** All browsers connected to the same Iris share its settings, unread markers and live replies. Refresh if a change from another device is missing.
 

@@ -422,6 +422,21 @@ fn opt_arg<T: DeserializeOwned>(args: &Value, key: &str) -> Result<Option<T>, (S
     }
 }
 
+/// In the desktop app, a browser's edit of a host must leave alone what decides which
+/// command Iris runs on the computer and where it writes; those are set in the app's own
+/// window. (`iris-web` has no window, so there its own Settings page stays the place.)
+#[cfg(feature = "desktop")]
+fn computer_only(kept: bool) -> Result<(), (StatusCode, String)> {
+    if kept {
+        return Ok(());
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        "The gateway restart command and the Hermes folder can only be changed in Iris on the computer itself."
+            .to_string(),
+    ))
+}
+
 async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResult {
     let state = ctx.app_state();
     match name {
@@ -936,16 +951,23 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
 
         // --- Workspace settings & folders ---
         "settings_get_workspace" => map_settings(workspace_settings::settings_get_workspace(state)),
-        "settings_create_host" => map_settings(workspace_settings::settings_create_host(
-            state,
-            req_arg(&args, "input")?,
-            opt_arg(&args, "token")?,
-        )),
-        "settings_update_host" => map_settings(workspace_settings::settings_update_host(
-            state,
-            req_arg(&args, "hostId")?,
-            req_arg(&args, "input")?,
-        )),
+        "settings_create_host" => {
+            let input: workspace_settings::HostInput = req_arg(&args, "input")?;
+            #[cfg(feature = "desktop")]
+            computer_only(workspace_settings::keeps_computer_only_host_settings(None, &input))?;
+            map_settings(workspace_settings::settings_create_host(state, input, opt_arg(&args, "token")?))
+        }
+        "settings_update_host" => {
+            let host_id: String = req_arg(&args, "hostId")?;
+            let input: workspace_settings::HostInput = req_arg(&args, "input")?;
+            #[cfg(feature = "desktop")]
+            {
+                let cfg = state.snapshot_config().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                let stored = cfg.hosts.iter().find(|host| host.id == host_id);
+                computer_only(workspace_settings::keeps_computer_only_host_settings(stored, &input))?;
+            }
+            map_settings(workspace_settings::settings_update_host(state, host_id, input))
+        }
         "settings_remove_host" => map_settings(workspace_settings::settings_remove_host(
             state,
             req_arg(&args, "hostId")?,
@@ -1688,6 +1710,29 @@ mod frontend_tests {
         assert!(dispatcher.contains("\"get_app_bootstrap\" =>"));
         for command in crate::web_access::DESKTOP_COMMANDS {
             assert!(!dispatcher.contains(command), "{command}");
+        }
+    }
+
+    /// In the desktop app a browser must not be able to hand Iris a command to run. Both
+    /// ways of saving a host check the edit first, and the check is compiled into exactly
+    /// the build that has a desktop window.
+    #[test]
+    fn a_browser_cannot_set_what_iris_runs_on_the_computer_in_the_desktop_app() {
+        let source = include_str!("web_server.rs");
+        let dispatcher = &source[source.find("async fn dispatch_command").unwrap()
+            ..source.find("pub fn resolve_dist_dir").unwrap()];
+        for arm in ["\"settings_create_host\" =>", "\"settings_update_host\" =>"] {
+            let body = &dispatcher[dispatcher.find(arm).unwrap()..];
+            let body = &body[..body.find("map_settings(").unwrap()];
+            assert!(body.contains("#[cfg(feature = \"desktop\")]"), "{arm}");
+            assert!(body.contains("computer_only(workspace_settings::keeps_computer_only_host_settings("), "{arm}");
+        }
+        #[cfg(feature = "desktop")]
+        {
+            assert!(computer_only(true).is_ok());
+            let (status, message) = computer_only(false).unwrap_err();
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert!(message.contains("only be changed in Iris on the computer itself"), "{message}");
         }
     }
 

@@ -155,7 +155,7 @@ export function describeWebAccess(info: WebAccessInfo): WebAccessSummary {
         detail:
           info.devices.length > 0
             ? 'No device can open Iris. Your paired devices are kept for when you turn this on again.'
-            : 'Iris can be used only in this window.',
+            : 'Iris can be used only in this window. Turn this on to use it from your phone or tablet too.',
       };
   }
 }

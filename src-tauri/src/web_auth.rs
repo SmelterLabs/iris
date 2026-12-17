@@ -230,12 +230,17 @@ impl DeviceAuth {
         Self::write(&self.devices_path, &DevicesFile { devices: state.devices.clone() })
     }
 
-    /// The code a browser may pair with right now, if there is one.
+    /// The code a browser may pair with right now, if there is one. A code that has run
+    /// out is taken off the disk the first time it is looked at.
     pub fn current_code(&self, now: u64) -> Option<PairingCode> {
-        std::fs::read_to_string(&self.code_path)
+        let raw = std::fs::read_to_string(&self.code_path).ok()?;
+        let code = serde_json::from_str::<PairingCode>(&raw)
             .ok()
-            .and_then(|raw| serde_json::from_str::<PairingCode>(&raw).ok())
-            .filter(|code| now < code.expires_at_secs && code.tries_left > 0)
+            .filter(|code| now < code.expires_at_secs && code.tries_left > 0);
+        if code.is_none() {
+            let _ = std::fs::remove_file(&self.code_path);
+        }
+        code
     }
 
     /// Replace the pending code with a new one.
@@ -606,7 +611,10 @@ mod tests {
         let code = auth.new_code(T0).unwrap();
         let late = T0 + CODE_LIFETIME_SECS;
         assert_eq!(auth.current_code(late - 1), Some(code.clone()));
+        assert!(dir.path().join("web-pairing-code.json").exists());
         assert_eq!(auth.current_code(late), None);
+        // An expired code does not stay on disk.
+        assert!(!dir.path().join("web-pairing-code.json").exists());
         assert_eq!(auth.pair(PEER, &code.code, "Phone", late), Err(PairError::NoCode));
         assert!(auth.devices().is_empty());
     }
@@ -952,6 +960,9 @@ mod tests {
         let html = page.text().await.unwrap();
         assert!(!html.contains("src=") && !html.contains("href="));
         assert!(html.contains("fetch('/api/pair'"));
+        // It speaks to a new device and to one that was removed alike.
+        assert!(html.contains("This device is not paired with the Iris on your computer."));
+        assert!(html.contains("Was this device paired before?"));
 
         // The exchange answers a wrong code in plain words, and the right one with a key.
         auth.new_code(now_secs()).unwrap();

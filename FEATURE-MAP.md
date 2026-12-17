@@ -583,7 +583,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/transport.md#web-transport-iris-web)
 
 - **Web server** — `iris-web` serves the Iris interface and supported commands over HTTP, with live events over SSE.
-- **Web and mobile access** — a switch in the desktop app's Settings serves this Iris to phones, tablets and other browsers on the same network. [Details](docs/transport.md#web-and-mobile-access-desktop-app)
+- **Web and mobile access** — a switch in the desktop app's Settings serves this Iris to your phones, tablets and other browsers, over a private address or the home network. [Details](docs/transport.md#web-and-mobile-access-desktop-app)
 - **Device pairing** — a browser pairs once with a one-time code, scanned as a QR code or typed as six digits, and stays signed in; nothing but the pairing page answers an unpaired browser. [Details](docs/transport.md#device-pairing)
 - **Paired devices** — list, rename and remove devices in Settings; removing one signs it out at once, and turning access off keeps the list.
 - **A layout per device** — sidebar, rail, text sizes, density, chat width and status bar are kept by each browser for itself; Smart Folders, grouping, ordering, favorites and the other workspace settings are shared and follow to every open device. [Details](docs/workspace.md#saved-preferences-per-device-or-shared)
