@@ -1,20 +1,21 @@
 <script lang="ts">
   /**
    * The composer's voice button. Idle, it starts a live voice call in this chat; during a call it
-   * becomes the call's state, a mute switch and a hang-up button.
+   * becomes the call's state, a mute switch and a hang-up button. With one engine ready a click
+   * starts the call; with more, it offers them, and a right-click always does.
    */
+  import { menuTarget, openContextMenu, type MenuItem } from '../contextMenu.svelte';
   import type { VoiceCall, VoiceCallStatus } from '../voice/call.svelte';
+  import type { CallEngine, EngineChoice } from '../voice/engines';
 
   interface Props {
     call: VoiceCall;
-    /** Why a call cannot start here (no credential on the host); null when it can. */
-    unavailable?: string | null;
-    /** The credential the host's Hermes runs a call on, in its own words; null when unknown. */
-    credential?: string | null;
-    onStart: () => void;
+    /** The engines the host's Hermes reports, and the one the next call uses. */
+    engines: { choices: EngineChoice[]; chosen: EngineChoice | null };
+    onStart: (engine: CallEngine) => void;
   }
 
-  let { call, unavailable = null, credential = null, onStart }: Props = $props();
+  let { call, engines, onStart }: Props = $props();
 
   const LABEL: Record<VoiceCallStatus, string> = {
     idle: '',
@@ -26,7 +27,53 @@
   };
 
   const label = $derived(call.muted && call.status !== 'connecting' ? 'Muted' : LABEL[call.status]);
-  const paidBy = $derived(credential ? `${call.engineName} on your ${credential}` : call.engineName);
+  const ready = $derived(engines.choices.filter((choice) => choice.available));
+  const unavailable = $derived(
+    ready.length > 0
+      ? null
+      : engines.choices.length > 0
+        ? engines.choices
+            .map((choice) => `${choice.name} is not set up on this host: ${choice.reason ?? 'update Hermes to use it'}.`)
+            .join(' ')
+        : 'No voice engine that Iris can use is set up on this host: update Hermes to use one.',
+  );
+
+  /** The engine and the credential a call runs on, in the host's own words. */
+  function paidBy(choice: EngineChoice | null | undefined): string {
+    if (!choice?.source) return choice?.name ?? call.engineName;
+    const plan = choice.engine === 'grok-live' && choice.onPlan ? ", using your plan's allowance" : '';
+    return `${choice.name} on your ${choice.source}${plan}`;
+  }
+
+  const inUse = $derived(paidBy(engines.choices.find((choice) => choice.engine === call.engine)));
+
+  function engineMenu(): MenuItem[] {
+    return engines.choices.map((choice) => ({
+      id: choice.engine,
+      label: `${choice.name} · ${choice.available ? choice.source : (choice.reason ?? 'not set up on this host')}`,
+      icon: choice === engines.chosen ? 'check' : undefined,
+      disabled: !choice.available,
+      title: choice.reason ?? undefined,
+      run: () => onStart(choice.engine),
+    }));
+  }
+
+  function handleStart(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    if (ready.length === 1) {
+      onStart(ready[0].engine);
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    openContextMenu({
+      // From the button's top corner; the menu keeps itself inside the window.
+      x: Math.round(rect.left),
+      y: Math.round(rect.top) - 4,
+      label: 'Voice engine',
+      items: engineMenu(),
+      viaKeyboard: event.detail === 0,
+      opener: event.currentTarget,
+    });
+  }
 </script>
 
 {#if call.active}
@@ -34,7 +81,7 @@
     class="flex shrink-0 items-center gap-1.5 compact:gap-2.5"
     role="group"
     aria-label="Voice call"
-    title={paidBy}
+    title={inUse}
     data-voice-call={call.status}
   >
     <span
@@ -78,8 +125,13 @@
     class="iris-pill inline-flex h-6 w-6 shrink-0 items-center justify-center disabled:opacity-40 compact:h-10 compact:w-10"
     disabled={unavailable !== null}
     aria-label="Start a voice call"
-    title={unavailable ?? `Talk to this chat with ${paidBy}`}
-    onclick={onStart}
+    aria-haspopup={ready.length > 1 ? 'menu' : undefined}
+    title={unavailable ??
+      (ready.length > 1
+        ? 'Talk to this chat: choose a voice engine'
+        : `Talk to this chat with ${paidBy(engines.chosen)}`)}
+    onclick={handleStart}
+    use:menuTarget={{ label: 'Voice engine', exclusive: true, items: engineMenu }}
     data-voice-start
   >
     <svg viewBox="0 0 16 16" class="h-3.5 w-3.5 compact:h-5 compact:w-5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">

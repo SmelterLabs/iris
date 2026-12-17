@@ -8,6 +8,7 @@
   import ChatArea from './lib/components/ChatArea.svelte';
   import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
   import { historyFromMessages, VoiceCall } from './lib/voice/call.svelte';
+  import { engineChoices, type CallEngine } from './lib/voice/engines';
   import { fetchVoiceLiveStatus, type VoiceLiveStatus } from './lib/voice/types';
   import ConfirmDialogHost from './lib/components/ConfirmDialogHost.svelte';
   import GatewayRestartGuardHost from './lib/components/GatewayRestartGuardHost.svelte';
@@ -791,15 +792,12 @@
       if (!voiceCall.active) voiceCall.notice = null;
     });
   });
-  function startVoiceCall(s: SessionSummary) {
+  /** The engine the user last started a call on; it is offered first until the app closes. */
+  let voiceEnginePick = $state<CallEngine | null>(null);
+  function startVoiceCall(s: SessionSummary, engine: CallEngine) {
     voiceSessionKey = sessionKey(s);
-    void voiceCall.start();
-  }
-  /** Why a call cannot start in this chat, in the gateway's own words; null when it can. */
-  function voiceUnavailableReason(s: SessionSummary): string | null {
-    const engine = voiceStatusByAgent[s.agentId]?.engines[voiceCall.engine];
-    if (engine?.available) return null;
-    return `${voiceCall.engineName} is not set up on this host: ${engine?.reason ?? 'update Hermes to use it'}.`;
+    voiceEnginePick = engine;
+    void voiceCall.start(engine);
   }
   /** Agents whose gateway is known to take attachments with a steer. Unknown means no. */
   let steerAttachmentAgents = $state<ReadonlySet<string>>(new Set());
@@ -1171,6 +1169,11 @@
   // the session list or of the connections.
   const voiceAgentId = $derived(selectedSession?.agentId ?? null);
   const voiceAgentConnected = $derived(voiceAgentId !== null && connectionAgents.has(voiceAgentId));
+  /** The call and the engines the open chat's gateway reports; null when it offers no live voice. */
+  const chatVoice = $derived.by(() => {
+    const status = voiceAgentId ? voiceStatusByAgent[voiceAgentId] : null;
+    return status ? { call: voiceCall, engines: engineChoices(status, voiceEnginePick) } : null;
+  });
   $effect(() => {
     void selectedSessionKey;
     const agentId = voiceAgentId;
@@ -4625,10 +4628,8 @@
           steerAttachments={steerAttachmentAgents.has(selectedSession.agentId) &&
             runsOverSessionConnection(selectedSession, connectionAgents)}
           onStop={() => handleStopTurn(selectedSession)}
-          voice={voiceStatusByAgent[selectedSession.agentId] ? voiceCall : null}
-          voiceUnavailable={voiceUnavailableReason(selectedSession)}
-          voiceCredential={voiceStatusByAgent[selectedSession.agentId]?.engines[voiceCall.engine]?.source ?? null}
-          onVoiceStart={() => startVoiceCall(selectedSession)}
+          voice={chatVoice}
+          onVoiceStart={(engine) => startVoiceCall(selectedSession, engine)}
           onApprove={(choice) => handleApproveTurn(selectedSession, choice)}
           onAnswerQuestion={(answer) => handleAnswerQuestion(selectedSession, answer)}
           directSend={canSendDirectly(selectedSession, connectionAgents)}
