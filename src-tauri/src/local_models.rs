@@ -487,11 +487,15 @@ async fn wait_for(entry: &Entry, program: &Program, starting: bool) -> Result<()
 
 #[tauri::command]
 pub async fn local_model_runtime(state: IrisState<'_, AppState>, agent_id: String, request: Request) -> Result<Value, String> {
-    let busy = || "A turn or local model operation is in progress. Try again shortly.";
+    // A load or unload holds the write lock for as long as the server takes, which can be minutes.
+    // Listing only reads saved settings and probes ports, so it takes no lock: the picker keeps
+    // showing status and progress during an operation instead of an error.
     let _write = if matches!(&request, Request::Save { .. } | Request::Apply { .. }) {
-        Some(state.local_model_lock.try_write().map_err(|_| busy())?)
+        Some(state.local_model_lock.try_write().map_err(|_| "A message is being sent or another local model operation is in progress. Try again shortly.")?)
     } else { None };
-    let _read = if _write.is_none() { Some(state.local_model_lock.try_read().map_err(|_| busy())?) } else { None };
+    let _read = if matches!(&request, Request::Plan { .. }) {
+        Some(state.local_model_lock.try_read().map_err(|_| "A local model is loading or unloading. Wait for it to finish.")?)
+    } else { None };
     let cfg = state.snapshot_config()?;
     let path = state.config_path.with_file_name("local-models.json");
     let mut entries = read_entries(&path)?;
