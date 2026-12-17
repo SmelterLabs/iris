@@ -271,8 +271,13 @@ export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLi
   }
 }
 
-/** One live-voice request to the gateway of `agentId`'s host, for that agent's profile. */
-export function voiceLive<T>(agentId: string, action: 'release' | 'session' | 'status', body?: unknown): Promise<T> {
+/** One live-voice request to the gateway of `agentId`'s host, for that agent's profile.
+ *  `configure` stores one `voice` setting of the profile: `{ key, value }`. */
+export function voiceLive<T>(
+  agentId: string,
+  action: 'configure' | 'release' | 'session' | 'status',
+  body?: unknown
+): Promise<T> {
   return invokeCommand<T>('voice_live', { action, agentId, body: body ?? null })
 }
 

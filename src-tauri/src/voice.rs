@@ -5,12 +5,15 @@
 //! session request with what one call needs: a WebRTC answer, or a short-lived single-use grant.
 //! That answer is the only voice credential the webview ever holds. The gateway ticket and
 //! bearer token stay here.
+//!
+//! `configure` stores one of the profile's `voice` settings through the gateway's own
+//! `PUT /api/config`, which merges the one key into the profile's configuration.
 
 use crate::native_gateway::{map_native_err, profile_query};
 use crate::AppState;
 use crate::IrisState as State;
 use reqwest::Method;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::time::Duration;
 
 const ROUTE_PREFIX: &str = "/api/audio/voice-live";
@@ -35,7 +38,33 @@ fn refusal(status: u16, body: &str) -> String {
         })
 }
 
-/// One live-voice request for an agent's profile. `action` is `status`, `session` or `release`.
+/// The body of `PUT /api/config` for one `voice` setting: `{ key, value }` from the webview becomes
+/// the nested key alone, which the gateway merges over the profile's file. Only the engine, an
+/// engine's voice and an engine's credential preference can be set, each to a value Hermes knows.
+fn config_update(request: Option<&Value>) -> Result<Value, String> {
+    let field = |name| request.and_then(|r| r.get(name)).and_then(Value::as_str).unwrap_or("");
+    let (key, value) = (field("key"), field("value"));
+    let accepted = match key {
+        "voice.voice_chat_mode" => {
+            ["auto", "chained", "gpt-live", "grok-live", "gemini-live", "elevenlabs-live"].contains(&value)
+        }
+        "voice.gpt_live.auth" => ["auto", "subscription", "api_key", "nous"].contains(&value),
+        "voice.grok_live.auth" => ["auto", "subscription", "api_key"].contains(&value),
+        "voice.gpt_live.voice" | "voice.grok_live.voice" | "voice.gemini_live.voice" => {
+            (1..=64).contains(&value.len())
+                && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        }
+        _ => false,
+    };
+    if !accepted {
+        return Err("Iris cannot store this voice setting.".to_string());
+    }
+    let config = key.rsplit('.').fold(json!(value), |inner, part| json!({ part: inner }));
+    Ok(json!({ "config": config }))
+}
+
+/// One live-voice request for an agent's profile. `action` is `status`, `session`, `release` or
+/// `configure`.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn voice_live(
     state: State<'_, AppState>,
@@ -43,10 +72,11 @@ pub async fn voice_live(
     action: String,
     body: Option<Value>,
 ) -> Result<Value, String> {
-    let (method, timeout) = match action.as_str() {
-        "status" => (Method::GET, TIMEOUT),
-        "session" => (Method::POST, SESSION_TIMEOUT),
-        "release" => (Method::POST, TIMEOUT),
+    let (method, route, body, timeout) = match action.as_str() {
+        "status" => (Method::GET, format!("{ROUTE_PREFIX}/status"), body, TIMEOUT),
+        "session" => (Method::POST, format!("{ROUTE_PREFIX}/session"), body, SESSION_TIMEOUT),
+        "release" => (Method::POST, format!("{ROUTE_PREFIX}/release"), body, TIMEOUT),
+        "configure" => (Method::PUT, "/api/config".to_string(), Some(config_update(body.as_ref())?), TIMEOUT),
         _ => return Err("Unknown voice request.".to_string()),
     };
     let cfg = state.snapshot_config()?;
@@ -56,7 +86,7 @@ pub async fn voice_live(
     })?;
     let query = profile_query(profile.as_deref());
     let separator = if query.is_empty() { "" } else { "?" };
-    let path = format!("{ROUTE_PREFIX}/{action}{separator}{query}");
+    let path = format!("{route}{separator}{query}");
     let resp = host_link
         .native_http(
             state.gateway.http_client(),
@@ -77,7 +107,36 @@ pub async fn voice_live(
 
 #[cfg(test)]
 mod tests {
-    use super::refusal;
+    use super::{config_update, refusal};
+    use serde_json::json;
+
+    #[test]
+    fn a_voice_setting_becomes_the_one_nested_key() {
+        assert_eq!(
+            config_update(Some(&json!({ "key": "voice.grok_live.voice", "value": "eve" }))).unwrap(),
+            json!({ "config": { "voice": { "grok_live": { "voice": "eve" } } } })
+        );
+        assert_eq!(
+            config_update(Some(&json!({ "key": "voice.voice_chat_mode", "value": "gpt-live" }))).unwrap(),
+            json!({ "config": { "voice": { "voice_chat_mode": "gpt-live" } } })
+        );
+    }
+
+    #[test]
+    fn other_keys_and_unknown_values_are_refused() {
+        for (key, value) in [
+            ("voice.gpt_live.api_key", "secret"),
+            ("model.default", "demo"),
+            ("voice.voice_chat_mode", "loud"),
+            ("voice.grok_live.auth", "nous"),
+            ("voice.gemini_live.auth", "auto"),
+            ("voice.gpt_live.voice", ""),
+            ("voice.gpt_live.voice", "two words"),
+        ] {
+            assert!(config_update(Some(&json!({ "key": key, "value": value }))).is_err(), "{key}={value}");
+        }
+        assert!(config_update(None).is_err());
+    }
 
     #[test]
     fn refusal_reads_a_sentence_or_a_structured_detail() {

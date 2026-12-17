@@ -103,7 +103,7 @@
 
     <div class="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
       <div class="mx-auto w-full max-w-2xl space-y-3">
-        <ActiveSection {ui} {app} {config} {onUiChange} {onOpenUpdate} />
+        <ActiveSection {ui} {app} {config} {onUiChange} {onOpenUpdate} onOpenSection={onSectionChange} />
       </div>
     </div>
   </div>

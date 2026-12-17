@@ -304,6 +304,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Voice call** — talk to the open chat through Hermes' GPT-Live or Grok Voice engine, on the host's sign-in or API key.
 - **Engine choice** — with both engines set up the microphone button lists them with their credentials; right-click shows the list at any time, with the reason beside an engine that is not set up.
+- **Voice settings** — Settings → Voice shows each engine's readiness, credential, model and voice per agent, and stores the engine, voice and credential preference in the agent's Hermes profile.
 - **Hand-off** — what you ask for becomes a normal turn in your words; the reply is read back, long ones from their start.
 - **While a turn runs** — corrections join the turn, a new request replaces it, status questions are answered by the voice.
 - **Call state** — Connecting, Listening, Speaking, Hermes is working, Hermes needs you, Muted; a live caption line.

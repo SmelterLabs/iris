@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Voice calls:** Talk to a chat on a gateway that runs on this computer. The microphone button beside **Send** starts a call on Hermes' GPT-Live engine, using the host's ChatGPT sign-in or OpenAI API key. Requests you speak are sent into the chat as your own message and the reply is read back; you can mute, correct a running turn by voice, and hang up without stopping it. Approvals and questions are announced and still answered in the chat.
 - **Grok Voice for voice calls:** A voice call can now run on Hermes' Grok Voice engine as well as GPT-Live, on the host's SuperGrok / X Premium+ sign-in or xAI API key. When both engines are set up, the microphone button lists them with the credential each would run on and starts the call on the one you choose; right-click the button to see the list at any time, including why an engine is not set up. A call on a sign-in draws on that plan's allowance.
+- **Voice settings:** **Settings → Voice** shows, per agent, which voice engines its Hermes can run, on which credential, and why an engine is not ready. Choose the engine, each engine's voice, and whether GPT-Live and Grok Voice run on the sign-in or the API key. The choices are stored in the agent's Hermes profile, so every Hermes client uses them, and the microphone button starts from the stored engine.
 
 ## [0.3.5] - 2026-12-17
 
