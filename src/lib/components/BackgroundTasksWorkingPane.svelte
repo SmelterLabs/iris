@@ -16,6 +16,7 @@
   import type { BackgroundTask } from '../types';
   import BackgroundTaskRow from './BackgroundTaskRow.svelte';
   import WorkingPane from './WorkingPane.svelte';
+  import { viewport } from '../compactViewport.svelte';
 
   /** Mounted once per chat by the keyed stage. Never inherits the rail's All profiles scope. */
   interface Props {
@@ -51,7 +52,10 @@
   let dismissed = $state(untrack(readDismissal));
   let collapsed = $state(false);
   let closedOpen = $state(false);
-  const tucked = $derived(dismissed !== null);
+  // A phone has no room for the pane beside the transcript: there it waits tucked at the
+  // edge, as its count, and comes out only while it is asked for.
+  let pulledOut = $state(false);
+  const tucked = $derived(viewport.compact ? !pulledOut : dismissed !== null);
 
   function remember(keys: string[] | null) {
     dismissed = keys;
@@ -64,6 +68,10 @@
   }
 
   function toggleTuck() {
+    if (viewport.compact) {
+      pulledOut = !pulledOut;
+      return;
+    }
     const opening = tucked;
     remember(opening ? null : tasks.map(taskKey));
   }

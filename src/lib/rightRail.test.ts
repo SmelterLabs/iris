@@ -17,7 +17,6 @@ import {
   parseRightRailSplit,
   parseRightRailTab,
   parseRightRailWidth,
-  rightRailIsOverlay,
   rightRailMaxWidthFor,
   rightRailPresetWidth,
   rightRailShowsLabels,
@@ -166,20 +165,6 @@ describe('right rail width presets', () => {
   });
 });
 
-describe('right rail in a narrow window', () => {
-  it('covers the workspace below 768 pixels and docks from there up', () => {
-    expect(rightRailIsOverlay(390)).toBe(true);
-    expect(rightRailIsOverlay(767)).toBe(true);
-    expect(rightRailIsOverlay(768)).toBe(false);
-    expect(rightRailIsOverlay(1600)).toBe(false);
-  });
-
-  it('docks while the window size is unknown', () => {
-    for (const unknown of [undefined, null, 0, Number.NaN]) {
-      expect(rightRailIsOverlay(unknown)).toBe(false);
-    }
-  });
-});
 
 describe('right rail tab labels', () => {
   it('shows labels from the threshold up and icons only below it', () => {

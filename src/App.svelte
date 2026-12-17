@@ -189,6 +189,7 @@
     withPendingFolder,
   } from './lib/sessionSetup';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
+  import { viewport } from './lib/compactViewport.svelte';
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { listenConfigChanged, removeProject, updateProject } from './lib/settings/workspaceIpc';
@@ -2925,8 +2926,7 @@
     void persistUiQuietly();
   }
 
-  let viewportWidth = $state(0);
-  const isMobileViewport = $derived(viewportWidth > 0 && viewportWidth < 768);
+  const isMobileViewport = $derived(viewport.compact);
   let mobileDrawerOpen = $state(false);
 
   function toggleSidebar() {
@@ -4130,20 +4130,37 @@
 </script>
 
 <svelte:window
-  bind:innerWidth={viewportWidth}
   onkeydown={handleKeydown}
   onfocus={() => (windowFocused = true)}
   onblur={() => (windowFocused = false)}
 />
 
-<div class="flex h-[100dvh] w-screen flex-col bg-transparent pb-[env(safe-area-inset-bottom)] iris-text">
+{#snippet hostStrip()}
+  <HostFilterStrip
+    hosts={hostHealth}
+    {hostFilter}
+    configuredCount={bootstrap ? bootstrap.config.hosts.length : null}
+    onHostFilterChange={setHostFilter}
+  />
+{/snippet}
+
+{#snippet accountSwitcher()}
+  <AccountSwitcherPill
+    agentId={selectedSession?.agentId ?? null}
+    onReconnected={refreshAll}
+  />
+{/snippet}
+
+<div class="flex h-[100dvh] w-screen flex-col overflow-clip bg-transparent pb-[env(safe-area-inset-bottom)] iris-text">
   <!-- Top Header Bar -->
-  <header class="iris-topbar flex h-11 shrink-0 items-center justify-between gap-2 px-2.5 sm:px-3">
-    <div class="flex min-w-0 shrink-0 items-center gap-2 sm:gap-3">
-      <div class="flex items-center gap-2">
+  <header class="iris-topbar flex h-11 shrink-0 items-center justify-between gap-2 px-2.5 compact:h-12 compact:pl-[max(0.625rem,env(safe-area-inset-left))] compact:pr-[max(0.625rem,env(safe-area-inset-right))] sm:px-3">
+    <!-- In a compact window this side gives way (and clips) before the actions on the right
+         do, so New session and Settings are always in reach. -->
+    <div class="flex min-w-0 shrink-0 items-center gap-2 compact:shrink compact:overflow-hidden sm:gap-3">
+      <div class="flex shrink-0 items-center gap-2">
         <button
           type="button"
-          class="iris-wash-hover -ml-1 flex h-8 w-8 items-center justify-center rounded-md iris-dim sm:h-7 sm:w-7"
+          class="iris-wash-hover -ml-1 flex h-7 w-7 items-center justify-center rounded-md iris-dim compact:h-10 compact:w-10"
           onclick={toggleSidebar}
           aria-label={(isMobileViewport ? !mobileDrawerOpen : sidebarCollapsed) ? 'Show sidebar' : 'Hide sidebar'}
           aria-expanded={isMobileViewport ? mobileDrawerOpen : !sidebarCollapsed}
@@ -4168,7 +4185,7 @@
         <img
           src="/iris-icon.png"
           alt="Iris"
-          class="h-5 w-5 rounded-[5px] object-cover"
+          class="h-5 w-5 rounded-[5px] object-cover compact:hidden"
         />
         <span class="hidden text-sm font-semibold tracking-tight iris-ink sm:inline">Iris</span>
         {#if bootstrap}
@@ -4187,9 +4204,9 @@
         {/if}
       </div>
 
-      <nav class="flex items-center gap-1 text-xs sm:ml-2">
+      <nav class="flex shrink-0 items-center gap-1 text-xs sm:ml-2">
         <button
-          class="iris-tab rounded-md px-2.5 py-1 {activeView === 'sessions' ? 'iris-tab-active' : ''}"
+          class="iris-tab rounded-md px-2.5 py-1 compact:py-2.5 compact:text-[13px] {activeView === 'sessions' ? 'iris-tab-active' : ''}"
           onclick={() => {
             setSettingsOpen(false);
             activeView = 'sessions';
@@ -4198,7 +4215,7 @@
           Sessions
         </button>
         <button
-          class="iris-tab rounded-md px-2.5 py-1 {activeView === 'crons' ? 'iris-tab-active' : ''}"
+          class="iris-tab rounded-md px-2.5 py-1 compact:py-2.5 compact:text-[13px] {activeView === 'crons' ? 'iris-tab-active' : ''}"
           onclick={() => {
             setSettingsOpen(false);
             activeView = 'crons';
@@ -4211,11 +4228,12 @@
       {#if waitingForUserCount > 0}
         <button
           type="button"
-          class="iris-tint-warn inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90"
+          class="iris-tint-warn inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90 compact:px-3 compact:py-2 compact:text-xs"
+          aria-label={waitingForUserLabel}
           onclick={jumpToNextApproval}
         >
           <span class="iris-dot-warn-glow h-1.5 w-1.5 animate-pulse rounded-full"></span>
-          {waitingForUserLabel}
+          {isMobileViewport ? waitingForUserCount : waitingForUserLabel}
         </button>
       {/if}
     </div>
@@ -4224,23 +4242,36 @@
          their own slot when the window is narrow; All, Accounts and Settings keep their place,
          and the actions on the right always stand clear of the hosts. -->
     <div class="flex min-w-0 flex-1 items-center pl-1 text-[11px] sm:pl-3" data-topbar-hosts>
-      <HostFilterStrip
-        hosts={hostHealth}
-        {hostFilter}
-        configuredCount={bootstrap ? bootstrap.config.hosts.length : null}
-        onHostFilterChange={setHostFilter}
-      />
+      {#if !isMobileViewport}
+        {@render hostStrip()}
+      {/if}
     </div>
 
     <div class="ml-2 flex shrink-0 items-center gap-1.5 text-[11px] sm:ml-5" data-topbar-actions>
-      <AccountSwitcherPill
-        agentId={selectedSession?.agentId ?? null}
-        onReconnected={refreshAll}
-      />
+      {#if isMobileViewport}
+        <!-- A phone has no room for the hosts and accounts here; they are in the drawer. -->
+        <button
+          type="button"
+          class="iris-pill inline-flex h-10 w-10 shrink-0 items-center justify-center"
+          disabled={!bootstrap}
+          aria-label="New session"
+          data-topbar-new-session
+          onclick={() => {
+            setSettingsOpen(false);
+            startNewSession(null);
+          }}
+        >
+          <svg viewBox="0 0 16 16" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M8 3v10M3 8h10" />
+          </svg>
+        </button>
+      {:else}
+        {@render accountSwitcher()}
+      {/if}
 
       <button
         type="button"
-        class="inline-flex h-6 w-6 shrink-0 items-center justify-center {settingsOpen
+        class="inline-flex h-6 w-6 shrink-0 items-center justify-center compact:h-10 compact:w-10 {settingsOpen
           ? 'iris-pill-active'
           : 'iris-pill'}"
         disabled={!bootstrap}
@@ -4251,7 +4282,7 @@
       >
         <svg
           viewBox="0 0 24 24"
-          class="h-3.5 w-3.5"
+          class="h-3.5 w-3.5 compact:h-[18px] compact:w-[18px]"
           fill="none"
           stroke="currentColor"
           stroke-width="1.8"
@@ -4312,6 +4343,14 @@
       onCloseMobileDrawer={() => (mobileDrawerOpen = false)}
       onWidthChange={handleSidebarWidthChange}
     >
+    {#snippet drawerFooter()}
+      <div class="iris-hairline-t flex min-w-0 items-center gap-2 px-2.5 py-2 text-[11px]" data-drawer-footer>
+        <div class="flex min-w-0 flex-1 items-center">
+          {@render hostStrip()}
+        </div>
+        {@render accountSwitcher()}
+      </div>
+    {/snippet}
     {#if bootstrap}
       <SessionSidebar
         hosts={bootstrap.config.hosts}
@@ -4396,7 +4435,9 @@
     </SidebarFrame>
 
     <!-- Main Content Surface -->
-    <main class="relative min-h-0 min-w-0 flex-1 flex-col bg-transparent {rightRailMaximized && shownRightRail.open && !isMobileViewport ? 'hidden' : 'flex'}">
+    <!-- In a compact window an open rail covers this pane whole; hidden, nothing that floats
+         in the chat shows through it or takes the focus behind it. -->
+    <main class="relative min-h-0 min-w-0 flex-1 flex-col bg-transparent {rightRailMaximized && shownRightRail.open && !isMobileViewport ? 'hidden' : 'flex'} {isMobileViewport && shownRightRail.open ? 'invisible' : ''}">
       {#if activeView === 'crons'}
         {#if bootstrap}
           <CronsWorkspace
@@ -4538,16 +4579,40 @@
         <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
           <div class="iris-card max-w-md space-y-3 p-6">
             <h1 class="text-xl font-semibold tracking-tight iris-ink">Iris Workspace</h1>
-            <p class="text-xs leading-relaxed iris-muted">
-              Select any session on the left to chat, or press
-              <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{shortcutLabel('app.newSession')}</kbd>
-              to start a new session on any host and agent.
-            </p>
-            <p class="text-xs leading-relaxed iris-muted">
-              Press
-              <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{settingsShortcut}</kbd>
-              for Settings.
-            </p>
+            {#if isMobileViewport}
+              <!-- No keyboard and no session list in view: the two ways forward are buttons. -->
+              <p class="text-[13px] leading-relaxed iris-muted">
+                Pick up a session where you left it, or start a new one on any host and agent.
+              </p>
+              <div class="flex flex-col gap-2 pt-1" data-compact-start>
+                <button
+                  type="button"
+                  class="iris-btn-primary px-4 py-3 text-sm"
+                  disabled={!bootstrap}
+                  onclick={() => startNewSession(null)}
+                >
+                  New session
+                </button>
+                <button
+                  type="button"
+                  class="iris-control px-4 py-3 text-sm"
+                  onclick={() => (mobileDrawerOpen = true)}
+                >
+                  Browse sessions
+                </button>
+              </div>
+            {:else}
+              <p class="text-xs leading-relaxed iris-muted">
+                Select any session on the left to chat, or press
+                <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{shortcutLabel('app.newSession')}</kbd>
+                to start a new session on any host and agent.
+              </p>
+              <p class="text-xs leading-relaxed iris-muted">
+                Press
+                <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{settingsShortcut}</kbd>
+                for Settings.
+              </p>
+            {/if}
           </div>
         </div>
       {/if}

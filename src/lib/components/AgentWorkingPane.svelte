@@ -12,6 +12,7 @@
     type AnchoredSubagentBatches,
   } from '../subagentView';
   import WorkingPane from './WorkingPane.svelte';
+  import { viewport } from '../compactViewport.svelte';
   import ModelLogo from './ModelLogo.svelte';
   import SubagentRow from './SubagentRow.svelte';
 
@@ -120,7 +121,10 @@
   let collapsed = $state<string | null>(null);
   const belongsToLatest = (id: string | null) =>
     id !== null && !!latest?.items.some((item) => item.subagentId === id);
-  const tucked = $derived(belongsToLatest(dismissed));
+  // A phone has no room for the pane beside the transcript: there it waits tucked at the
+  // edge, as its count, and comes out only while it is asked for.
+  let pulledOut = $state(false);
+  const tucked = $derived(viewport.compact ? !pulledOut : belongsToLatest(dismissed));
   const listOpen = $derived(!belongsToLatest(collapsed));
 
   function setDismissal(id: string | null) {
@@ -141,6 +145,7 @@
     if (id && id !== lastInspected) {
       collapsed = null;
       setDismissal(null);
+      pulledOut = true;
     }
     lastInspected = id;
   });
@@ -151,6 +156,10 @@
   });
 
   function toggleTuck() {
+    if (viewport.compact) {
+      pulledOut = !pulledOut;
+      return;
+    }
     const opening = tucked;
     setDismissal(opening ? null : latest?.items[0]?.subagentId ?? null);
   }

@@ -401,6 +401,17 @@
       padding: 0 5px 0 6px;
       color: var(--text-dim);
     }
+    /* A compact window (the `compact:` variant in app.css): the handle is all there is of
+       the pane until it is asked for, so it is the size of a thumb. */
+    @media (max-width: 767.98px), (max-height: 499.98px) {
+      .iris-agent-pane-handle,
+      .iris-agent-pane-handle-idle {
+        height: 40px;
+        min-width: 40px;
+        padding: 0 9px 0 11px;
+        font-size: 13px;
+      }
+    }
     .iris-agent-pane-handle:hover {
       padding-right: 9px;
       border-color: var(--working-pane-border-hover);

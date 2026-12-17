@@ -82,6 +82,7 @@
   import { usageTotalTokens, watchDayChange } from '../messageTime';
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
+  import { viewport } from '../compactViewport.svelte';
   import { draftRenderer, draftSelection, draftText, placeDraftCaret, revealDraftCaret } from '../composerMentions';
   import {
     COMPOSER_DEFAULT_HEIGHT_PX,
@@ -2366,11 +2367,11 @@
 
   // The agent and folder controls take the look of the model picker's trigger beside them.
   const SETUP_TRIGGER_CLASS =
-    'iris-control inline-flex min-w-0 max-w-40 shrink items-center gap-1 px-2 py-1 text-scaled-[11px]';
+    'iris-control inline-flex min-w-0 max-w-40 shrink items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]';
   const SETUP_TRIGGER_OPEN_CLASS =
-    'iris-control-active inline-flex min-w-0 max-w-40 shrink items-center gap-1 px-2 py-1 text-scaled-[11px]';
+    'iris-control-active inline-flex min-w-0 max-w-40 shrink items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]';
   const SETUP_FIXED_CLASS =
-    'inline-flex min-w-0 max-w-40 shrink cursor-default items-center gap-1 px-1.5 py-1 text-scaled-[11px] iris-muted';
+    'inline-flex min-w-0 max-w-40 shrink cursor-default items-center gap-1 px-1.5 py-1 text-scaled-[11px] iris-muted compact:shrink-0 compact:py-2 compact:text-scaled-[12.5px]';
 
   function handleComposerKeydown(e: KeyboardEvent) {
     if (e.isComposing) return;
@@ -2488,7 +2489,7 @@
        host, agent) and only then is the title cut short. A pill that does not fit wraps to
        a second line the pill strip clips, so no pill is ever drawn in part; the tooltip of
        the title names the full set. -->
-  <div class="iris-chat-header flex shrink-0 items-center gap-2 px-4 py-1.5" data-chat-header>
+  <div class="iris-chat-header flex shrink-0 items-center gap-2 px-4 py-1.5 compact:px-3" data-chat-header>
     <div class="flex min-w-0 flex-1 items-center gap-2" data-chat-header-row>
       {#if session.titlePending}
         <!-- The name is being written: a quiet placeholder, never a truncated prompt. -->
@@ -2614,7 +2615,11 @@
       <div class="iris-card mx-auto mt-12 max-w-md p-6 text-center text-xs iris-muted">
         <p class="font-medium iris-ink">Fresh session with {session.agentName}</p>
         <p class="mt-1.5 leading-relaxed iris-dim">
-          Send a message below, type <code class="iris-accent-ink">/</code> for this agent's skills and commands, or attach files with the plus button, by pasting, or by dropping them on the chat.
+          {#if viewport.compact}
+            Send a message below, or type <code class="iris-accent-ink">/</code> for this agent's skills and commands.
+          {:else}
+            Send a message below, type <code class="iris-accent-ink">/</code> for this agent's skills and commands, or attach files with the plus button, by pasting, or by dropping them on the chat.
+          {/if}
         </p>
       </div>
     {:else}
@@ -3183,8 +3188,10 @@
           rows="2"
           placeholder={isRunning
             ? 'Type course-correction and press Enter to steer this run…'
-            : `Message ${session.agentName}… (type / for skills & commands, @ for models & files, paste or drop files)`}
-          class="h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] max-h-[672px] w-full resize-none overflow-y-hidden bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none"
+            : viewport.compact
+              ? `Message ${session.agentName}…`
+              : `Message ${session.agentName}… (type / for skills & commands, @ for models & files, paste or drop files)`}
+          class="h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] max-h-[672px] w-full resize-none overflow-y-hidden bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none compact:text-base"
         ></textarea>
         <div
           bind:this={mentionEl}
@@ -3210,11 +3217,13 @@
           onkeyup={trackCaret}
           onclick={trackCaret}
           onpaste={handlePaste}
-          class="h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] max-h-[672px] w-full resize-none overflow-x-hidden overflow-y-hidden whitespace-pre-wrap break-words bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink focus:outline-none"
+          class="h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] max-h-[672px] w-full resize-none overflow-x-hidden overflow-y-hidden whitespace-pre-wrap break-words bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink focus:outline-none compact:text-base"
         ></div>
 
-        <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5">
-          <div class="flex min-w-0 items-center gap-1.5">
+        <!-- On a phone held upright the setup controls take a line of their own, full size
+             and scrolling sideways if they must; the send actions follow on the next line. -->
+        <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5 max-sm:flex-wrap" data-composer-bar>
+          <div class="flex min-w-0 items-center gap-1.5 max-sm:w-full max-sm:overflow-x-auto max-sm:[scrollbar-width:none]" data-composer-setup>
             <AttachMenu
               bind:open={attachMenuOpen}
               entries={attachMenuEntries}
@@ -3290,8 +3299,8 @@
               placeholder="Model"
               triggerSize="dense"
               showProvider={false}
-              triggerClass="iris-control inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px]"
-              triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px]"
+              triggerClass="iris-control inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
+              triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
               triggerAriaLabel="Session model: {composerModelName}. Change model"
               triggerTitle="Change model or reasoning effort for this session (/model)"
               focusOnClose={() => composerField}
@@ -3305,13 +3314,13 @@
             </span>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5" data-composer-actions>
+          <div class="flex shrink-0 items-center gap-1.5 compact:gap-2.5 max-sm:ml-auto" data-composer-actions>
             <ContextRing metrics={sessionMetrics} {lastUsage} sessionModel={session.model} {onOpenUsage} />
             {#if isRunning}
               <button
                 type="button"
                 disabled={steering || stopSend !== null || (!draft.trim() && !(canSteerAttachments && attachments.length > 0))}
-                class="iris-btn-info px-3 py-1 text-xs font-medium disabled:opacity-40"
+                class="iris-btn-info px-3 py-1 text-xs font-medium disabled:opacity-40 compact:px-4 compact:py-2.5 compact:text-sm"
                 onclick={() => void handleSubmit()}
                 title={attachments.length > 0 && !canSteerAttachments
                   ? 'Steer with the text only; attachments stay for a normal message'
@@ -3323,7 +3332,7 @@
               <button
                 type="button"
                 disabled={stopping}
-                class="iris-btn-danger px-3 py-1 text-xs font-medium disabled:opacity-50"
+                class="iris-btn-danger px-3 py-1 text-xs font-medium disabled:opacity-50 compact:px-4 compact:py-2.5 compact:text-sm"
                 onclick={() => void handleStop()}
                 title="Stop active run (/stop)"
               >
@@ -3333,7 +3342,7 @@
               <button
                 type="button"
                 disabled={sending || attachBusy > 0 || (!draft.trim() && attachments.length === 0)}
-                class="iris-btn-primary whitespace-nowrap px-3.5 py-1 text-xs disabled:opacity-40"
+                class="iris-btn-primary whitespace-nowrap px-3.5 py-1 text-xs disabled:opacity-40 compact:px-6 compact:py-2.5 compact:text-sm"
                 onclick={() => void handleSubmit()}
               >
                 {sending ? 'Sending…' : needsAutoFork ? 'Fork & Send' : 'Send'}

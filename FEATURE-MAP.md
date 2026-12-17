@@ -38,7 +38,8 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Resize sidebar** — drag, keyboard or double-click the edge; width remembered and clamped to the window.
 - **Hide sidebar** — top-bar button or Ctrl+B; remembered across restarts.
-- **Narrow-window drawer** — below 768 pixels the sidebar slides over the chat and closes on selection.
+- **Narrow-window drawer** — in a phone-sized window (narrower than 768 pixels, or shorter than 500) the sidebar slides over the chat and closes on selection; the host pills and Accounts sit at its foot.
+- **Phone layout** — one column with thumb-sized controls: a top bar of Sessions, Crons, New session and Settings; full-width messages with time and copy underneath; setup controls on their own line of the message box; task drawers tucked to a count. [Details](USER-GUIDE.md#on-a-phone)
 - **Offline banner** — names agents whose sessions could not load, with Retry.
 - **Pull to refresh** — on touch screens, pull the list down from the top.
 
@@ -434,7 +435,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Switch tabs** — Eight tabs (Environment, Artifacts, Files, Terminal, Browser, Sandbox, Changes, Agents) by click or arrow keys, `Home` and `End`; icon-only below 568 px per pane.
 - **Resize the rail** — Drag, keyboard or double-click the left edge, from 320 px wide to a minimum of 288 px of chat beside the sidebar when space allows; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
-- **Overlay in narrow windows** — Below 768 px the rail covers the workspace and cannot be resized.
+- **Overlay in narrow windows** — In a phone-sized window the rail covers the workspace, cannot be resized, and names the open tab.
 - **Remembered rail state** — Open state, width, tab, split state and secondary tab are saved in `ui` and restored at launch; the Sandbox tab is per session and never starts open.
 
 ## Artifacts

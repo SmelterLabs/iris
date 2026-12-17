@@ -9,7 +9,6 @@
     clampRightRailWidth,
     defaultSecondaryRightRailTab,
     nextRightRailPreset,
-    rightRailIsOverlay,
     rightRailMaxWidthFor,
     rightRailPresetWidth,
     rightRailShowsLabels,
@@ -25,6 +24,7 @@
   import { railTabActions, railTabMenuItems } from '../contextMenus/rightRail';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import RightRailIcon from './RightRailIcon.svelte';
+  import { viewport } from '../compactViewport.svelte';
 
   /**
    * The right rail: a resizable pane on the right of the chat with a tab strip on top.
@@ -97,8 +97,9 @@
   const shownWidth = $derived(
     clampRightRailWidth(dragWidth ?? width, viewportWidth, reservedWidth),
   );
-  // In a narrow window the rail covers the workspace and has no width of its own.
-  const overlay = $derived(rightRailIsOverlay(viewportWidth));
+  // In a compact window the rail covers the workspace and has no width of its own: a rail
+  // at its minimum width would leave the chat almost nothing.
+  const overlay = $derived(viewport.compact);
   const isSplit = $derived(split && !overlay);
   const isMaximized = $derived(maximized && !overlay);
   const effectiveRailWidth = $derived(
@@ -414,7 +415,7 @@
     {#if !overlay}
       <button
         type="button"
-        class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md {isSplit ? 'iris-accent-ink' : 'iris-dim'}"
+        class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md compact:h-10 compact:w-10 {isSplit ? 'iris-accent-ink' : 'iris-dim'}"
         aria-label={isSplit ? 'Close split pane' : 'Split right pane'}
         aria-pressed={isSplit}
         title="{isSplit ? 'Close split pane' : 'Split right pane'} ({splitShortcut})"
@@ -425,7 +426,7 @@
       </button>
       <button
         type="button"
-        class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md {isMaximized ? 'iris-accent-ink' : 'iris-dim'}"
+        class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md compact:h-10 compact:w-10 {isMaximized ? 'iris-accent-ink' : 'iris-dim'}"
         aria-label={isMaximized ? 'Restore right rail' : 'Maximize right rail'}
         aria-pressed={isMaximized}
         title={isMaximized ? 'Restore right rail' : 'Maximize right rail'}
@@ -437,7 +438,7 @@
       {#if !isMaximized}
         <button
           type="button"
-          class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
+          class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md compact:h-10 compact:w-10 iris-dim"
           aria-label={nextPreset === 'wide' ? 'Wide rail' : 'Normal rail width'}
           title={nextPreset === 'wide'
             ? 'Wide: half the window'
@@ -452,7 +453,7 @@
     {#if isSplit}
       <button
         type="button"
-        class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
+        class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md compact:h-10 compact:w-10 iris-dim"
         aria-label="Close right pane"
         title="Close right pane"
         data-close-pane="secondary"
@@ -463,7 +464,7 @@
     {:else}
       <button
         type="button"
-        class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
+        class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md compact:h-10 compact:w-10 iris-dim"
         aria-label="Close workspace rail"
         title="Close workspace rail"
         data-close
@@ -484,9 +485,9 @@
 )}
   {@const idPrefix = pane === 'primary' ? 'right-rail' : 'right-rail-pane2'}
   <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-rail-pane={pane}>
-    <div class="iris-hairline-b flex h-9 shrink-0 items-center gap-1 px-1.5">
+    <div class="iris-hairline-b flex h-9 shrink-0 items-center gap-1 px-1.5 compact:h-12">
       <div
-        class="flex min-w-0 flex-1 items-center gap-px overflow-hidden"
+        class="flex min-w-0 flex-1 items-center gap-px overflow-hidden compact:overflow-x-auto compact:[scrollbar-width:none]"
         role="tablist"
         aria-label={pane === 'primary' ? 'Workspace rail tabs' : 'Secondary workspace rail tabs'}
         aria-orientation="horizontal"
@@ -501,7 +502,7 @@
             aria-selected={selected}
             aria-controls="{idPrefix}-panel-{item.id}"
             aria-label={item.label}
-            title={showLabels ? undefined : item.label}
+            title={showLabels || (overlay && selected) ? undefined : item.label}
             tabindex={selected ? 0 : -1}
             bind:this={tabButtons[`${paneKey}:${item.id}`]}
             use:menuTarget={{
@@ -518,7 +519,8 @@
             onkeydown={(e) => handleTabKeydown(paneKey, pane, e)}
           >
             <RightRailIcon name={item.id} />
-            {#if showLabels}
+            <!-- A covering rail has room for one name: the tab that is open. -->
+            {#if showLabels || (overlay && selected)}
               <span>{item.label}</span>
             {/if}
           </button>
@@ -531,7 +533,7 @@
         <div class="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
-            class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md iris-dim"
+            class="iris-wash-hover flex h-6 w-6 items-center justify-center rounded-md compact:h-10 compact:w-10 iris-dim"
             aria-label="Close left pane"
             title="Close left pane"
             data-close-pane="primary"
