@@ -298,6 +298,18 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Question card** — a question the agent asks mid-turn shows above the composer with its offered answers, a typed answer and Skip (local gateways, over the session connection).
 - **Question attention** — the row symbol, the top-bar pill, Ctrl+Shift+A and a desktop notification point to a waiting question.
 
+## Talk to a chat
+
+[Technical details](TECHNICAL-GUIDE.md#live-voice) · [Call loop and tests](src/lib/voice/call.svelte.ts)
+
+- **Voice call** — talk to the open chat through Hermes' GPT-Live engine, on the host's ChatGPT sign-in or API key.
+- **Hand-off** — what you ask for becomes a normal turn in your words; the reply is read back, long ones from their start.
+- **While a turn runs** — corrections join the turn, a new request replaces it, status questions are answered by the voice.
+- **Call state** — Connecting, Listening, Speaking, Hermes is working, Hermes needs you, Muted; a live caption line.
+- **Mute and hang up** — mute without ending; hanging up leaves a running turn alone; a spoken stop phrase hangs up.
+- **Approvals stay in the chat** — the voice announces a waiting approval or question once and never answers it.
+- **Credential notice** — a call moved from the subscription to a metered API key says so.
+
 ## Steer and stop
 
 [Technical details](docs/conversation.md#steering-and-stopping)

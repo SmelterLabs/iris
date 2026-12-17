@@ -417,6 +417,20 @@ On a gateway on this computer an agent can stop in the middle of a turn to ask y
 - **Stop:** click **Stop** (or type `/stop`) to cancel the turn. The summary then reads **Stopped after …**.
 - **Notes about a stopped or failed turn** have a **Dismiss** link; the turn itself stays in the conversation.
 
+### Talking to a chat (voice)
+
+A chat on a gateway that runs on this computer can be talked to. The microphone button beside **Send** starts a call; it appears when the gateway's Hermes has live voice.
+
+- **What you need:** GPT-Live set up in Hermes on that host, either a ChatGPT sign-in or an OpenAI API key. Hermes chooses which one a call runs on. When neither is there, the button is greyed out and its tooltip gives the reason. The other engines Hermes offers (Grok Voice, Gemini Live, ElevenLabs) cannot be used from Iris yet.
+- **The first call** asks for the microphone once, in a small prompt from the window itself. Choose **Allow**.
+- **During a call** the composer shows what the call is doing: **Connecting…**, **Listening**, **Speaking**, **Hermes is working**, **Hermes needs you** or **Muted**. A line above it shows what was heard from you, or what the voice is saying.
+- **Asking for work:** just ask. The voice answers small talk itself. Anything that needs the agent is sent into this chat as your message, in your words, and the agent's reply is read back to you. A long reply is read from its start; the rest is in the chat.
+- **While the agent works** you can keep talking. A correction is added to the running turn; a new request stops the turn and starts another. Ask "how's it going?" and the voice tells you without interrupting the work.
+- **Approvals and questions** are never answered by voice. The voice tells you once that the chat is waiting, and you answer with the buttons in the chat.
+- **Mute** stops sending your microphone without ending the call. **End call** hangs up; a turn that is still running carries on in the chat. Saying "stop", "goodbye" or "that's all" on its own also hangs up. Opening another chat ends the call.
+- **Cost:** hover over the microphone button to see which credential a call will run on. A call on a ChatGPT sign-in draws on that plan's allowance. If the plan cannot take the call and an API key is set, Hermes uses the key instead, which is billed per minute, and Iris says so for that call.
+- **ChatGPT sign-in or API key:** the API key is the route OpenAI documents for other apps. Calls on a ChatGPT sign-in go the way OpenAI's own Codex app does; OpenAI does not document that route for other apps and may change or close it. Which one Hermes uses is a Hermes setting (`voice.gpt_live.auth`).
+
 ### When the connection drops
 
 Turns run on the gateway, not in Iris. You can switch sessions while an agent works and come back; the turn keeps going and catches up. If the connection to the gateway drops, Iris asks the gateway how the turn stands and reconnects, replaying anything it missed. It tries up to five times over several seconds. A turn interrupted by a gateway restart says so. If a turn stays on **Reconnecting** after the gateway is back, reopen Iris and check the saved history before you try again.
