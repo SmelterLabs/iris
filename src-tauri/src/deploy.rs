@@ -252,6 +252,7 @@ impl DeployRuntimeState {
 
 pub struct DeployManager {
     stamps: BuildStamps,
+    running_exe: Option<PathBuf>,
     process_started_at: SystemTime,
     /// Modification time of this process's own executable image, captured at startup.
     /// It must not be re-read later: once a rebuild moves the running executable aside,
@@ -265,7 +266,7 @@ pub struct DeployManager {
 
 impl Default for DeployManager {
     fn default() -> Self {
-        let mgr = Self::new(BuildStamps::compiled());
+        let mgr = Self::with_running_exe(BuildStamps::compiled(), std::env::current_exe().ok());
         // Best-effort: remove executables that earlier in-app rebuilds moved aside.
         if let Some(repo_dir) = mgr.effective_repo_dir() {
             cleanup_stale_aside_binaries(&release_binary_path(&repo_dir));
@@ -276,13 +277,19 @@ impl Default for DeployManager {
 
 impl DeployManager {
     pub fn new(stamps: BuildStamps) -> Self {
+        Self::with_running_exe(stamps, None)
+    }
+
+    pub(crate) fn with_running_exe(stamps: BuildStamps, running_exe: Option<PathBuf>) -> Self {
+        let running_exe_mtime = running_exe
+            .as_deref()
+            .and_then(|p| fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
         Self {
             stamps,
+            running_exe,
             process_started_at: SystemTime::now(),
-            running_exe_mtime: std::env::current_exe()
-                .ok()
-                .and_then(|p| fs::metadata(p).ok())
-                .and_then(|m| m.modified().ok()),
+            running_exe_mtime,
             behind_cache: Mutex::new(None),
             runtime: Mutex::new(DeployRuntimeState::default()),
         }
@@ -318,12 +325,7 @@ impl DeployManager {
     }
 
     pub(crate) fn effective_repo_dir(&self) -> Option<PathBuf> {
-        let dir = self.stamps.repo_dir.as_ref()?;
-        if dir.is_dir() && dir.join(".git").exists() {
-            Some(dir.clone())
-        } else {
-            None
-        }
+        resolve_repo_dir(self.stamps.repo_dir.as_deref(), self.running_exe.as_deref())
     }
 
     pub(crate) fn running_build_sha(&self) -> &str {
@@ -1279,6 +1281,61 @@ fn parse_package_version(manifest: &str) -> Option<String> {
                 let version = value.trim().trim_matches('"').trim();
                 return (!version.is_empty()).then(|| version.to_string());
             }
+        }
+    }
+    None
+}
+
+fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            if !rest.starts_with("UNC\\") {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+fn is_iris_checkout(dir: &Path) -> bool {
+    dir.is_dir() && dir.join(".git").exists() && dir.join("src-tauri").join("Cargo.toml").is_file()
+}
+
+/// Locate the Iris git checkout containing `exe` when running from `<checkout>/src-tauri/target/...`.
+fn repo_dir_from_exe(exe: &Path) -> Option<PathBuf> {
+    let clean = strip_windows_verbatim_prefix(exe);
+    for ancestor in clean.ancestors().skip(1) {
+        if is_iris_checkout(ancestor)
+            && clean.starts_with(ancestor.join("src-tauri").join("target"))
+        {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Resolve the local Iris git checkout for this binary.
+///
+/// Prefer the checkout containing the running executable under `src-tauri/target` so a binary
+/// built in a temporary worktree (and copied or output into a main checkout) still tracks and
+/// rebuilds the checkout it runs from. Otherwise fall back to the build-time `IRIS_REPO_DIR`
+/// stamp, or its nearest enclosing Iris checkout if a nested worktree was removed.
+pub(crate) fn resolve_repo_dir(
+    stamped_repo_dir: Option<&Path>,
+    running_exe: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(exe_repo) = running_exe.and_then(repo_dir_from_exe) {
+        return Some(exe_repo);
+    }
+    let stamped = stamped_repo_dir?;
+    if stamped.is_dir() && stamped.join(".git").exists() {
+        return Some(stamped.to_path_buf());
+    }
+    for ancestor in stamped.ancestors().skip(1) {
+        if is_iris_checkout(ancestor) {
+            return Some(ancestor.to_path_buf());
         }
     }
     None
@@ -3537,5 +3594,78 @@ mod tests {
         let manifest = "[workspace]\nversion = \"9.9.9\"\n\n[package]\nname = \"iris\"\nversion = \"0.4.2\"\n\n[dependencies]\nversion = \"1\"\n";
         assert_eq!(parse_package_version(manifest).as_deref(), Some("0.4.2"));
         assert_eq!(parse_package_version("[dependencies]\nserde = \"1\"\n"), None);
+    }
+
+    fn make_fake_iris_checkout(root: &Path, worktree_git_file: bool) {
+        fs::create_dir_all(root.join("src-tauri")).unwrap();
+        fs::write(
+            root.join("src-tauri").join("Cargo.toml"),
+            "[package]\nname = \"iris\"\nversion = \"0.3.5\"\n",
+        )
+        .unwrap();
+        if worktree_git_file {
+            fs::write(root.join(".git"), "gitdir: ../.git/worktrees/wt-feature\n").unwrap();
+        } else {
+            fs::create_dir_all(root.join(".git")).unwrap();
+        }
+    }
+
+    #[test]
+    fn resolve_repo_dir_recovers_main_checkout_from_running_exe_when_worktree_stamp_is_gone() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("demo-iris");
+        make_fake_iris_checkout(&repo, false);
+
+        let deleted_wt = repo.join(".local").join("wt-deleted");
+        fs::create_dir_all(&deleted_wt).unwrap(); // empty leftover directory, no .git
+
+        let exe = release_binary_path(&repo);
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "bin").unwrap();
+
+        // Running binary inside main checkout recovers main checkout even when stamped worktree is gone.
+        assert_eq!(resolve_repo_dir(Some(&deleted_wt), Some(&exe)).as_deref(), Some(repo.as_path()));
+
+        // Even if the stamped worktree still exists, a binary running from the main target dir
+        // tracks the main checkout it actually runs from.
+        let live_wt = repo.join(".local").join("wt-live");
+        make_fake_iris_checkout(&live_wt, true);
+        assert_eq!(resolve_repo_dir(Some(&live_wt), Some(&exe)).as_deref(), Some(repo.as_path()));
+
+        // A binary running inside the live worktree itself resolves to that nearest worktree.
+        let wt_exe = live_wt.join("src-tauri").join("target").join("debug").join("iris");
+        fs::create_dir_all(wt_exe.parent().unwrap()).unwrap();
+        fs::write(&wt_exe, "bin").unwrap();
+        assert_eq!(resolve_repo_dir(Some(&live_wt), Some(&wt_exe)).as_deref(), Some(live_wt.as_path()));
+
+        // A binary copied outside the checkout with a deleted nested worktree stamp falls back
+        // to the enclosing Iris checkout.
+        let copied_exe = tmp.path().join("apps").join("iris");
+        assert_eq!(
+            resolve_repo_dir(Some(&deleted_wt), Some(&copied_exe)).as_deref(),
+            Some(repo.as_path())
+        );
+    }
+
+    #[test]
+    fn resolve_repo_dir_returns_none_for_standalone_install_and_unrelated_git_repos() {
+        let tmp = tempdir().unwrap();
+        let other_repo = tmp.path().join("other-project");
+        fs::create_dir_all(other_repo.join(".git")).unwrap();
+        let standalone_exe = other_repo
+            .join("src-tauri")
+            .join("target")
+            .join("release")
+            .join("iris");
+        fs::create_dir_all(standalone_exe.parent().unwrap()).unwrap();
+        fs::write(&standalone_exe, "bin").unwrap();
+
+        let missing_ci_stamp = tmp.path().join("ci-build").join("iris");
+        assert_eq!(resolve_repo_dir(Some(&missing_ci_stamp), Some(&standalone_exe)), None);
+        assert_eq!(resolve_repo_dir(None, Some(&standalone_exe)), None);
+
+        // DeployManager::new stays hermetic and does not inherit the test runner's checkout.
+        let mgr = DeployManager::new(sample_stamps());
+        assert_eq!(mgr.effective_repo_dir(), None);
     }
 }
