@@ -3282,6 +3282,7 @@
               currentModel={activeRun?.servedModel ?? session.model}
               currentProvider={activeRun?.servedProvider ?? session.provider}
               options={modelOptions}
+              localModelContext={{ agentId: session.agentId, sessionKey: viewKey }}
               favorites={favoriteModels}
               loading={loadingModelOptions}
               saving={savingModel}

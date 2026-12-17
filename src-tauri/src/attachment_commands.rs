@@ -420,6 +420,9 @@ pub async fn send_turn(
         .host_for_agent(&agent_id)
         .map(|(_, host)| is_local_base_url(&host.base_url))
         .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    let _guard = if on_this_computer {
+        Some(state.local_model_lock.try_read().map_err(|_| "A local model operation is in progress. Try again shortly.")?)
+    } else { None };
     if !request.body.is_object() {
         return Err("The run request is not valid.".to_string());
     }

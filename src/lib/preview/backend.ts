@@ -36,6 +36,7 @@ import type {
   UiPreferences,
 } from '../types';
 import { parseReasoningEffort } from '../reasoningEffort';
+import { bindingFor, matchesBinding, type LocalModelEntry, type LocalModelPlan, type LocalModelSettings, type ModelBinding } from '../localModels';
 import {
   PREVIEW_CONFIG_PATH,
   PREVIEW_SKILLS,
@@ -128,6 +129,9 @@ interface PreviewState {
   delegationDefaults: Map<string, SubagentModelConfig>;
   toolRoutes: Map<string, GatewayToolRoutes>;
   customEndpoints: Map<string, CustomEndpoint[]>;
+  localModels: LocalModelEntry[];
+  servedLocalModels: Map<string, string>;
+  localModelBusy: boolean;
   modelEvents: Map<string, ModelSwitchEvent[]>;
   tokensCleared: Set<string>;
   accountPools: Map<string, ReturnType<typeof previewAccountPool>>;
@@ -285,6 +289,14 @@ function freshState(): PreviewState {
       { id: 'custom:local-demo', name: 'Local demo', apiUrl: 'http://127.0.0.1:8080/v1', model: 'demo/loaded' },
       { id: 'custom:offline-demo', name: 'Offline demo', apiUrl: 'http://127.0.0.1:8081/v1', model: 'demo/offline' },
     ]])),
+    localModels: [
+      { agentId: 'agent-alpha', binding: { endpointId: 'custom:local-demo', apiUrl: 'http://127.0.0.1:8080/v1', model: 'demo/loaded' },
+        settings: { start: { executable: '/preview/model-server', args: ['loaded'] }, stop: { executable: '/preview/model-stop', args: ['loaded'] }, group: 'demo-gpu', conflictPort: null } },
+      { agentId: 'agent-alpha', binding: { endpointId: 'custom:offline-demo', apiUrl: 'http://127.0.0.1:8081/v1', model: 'demo/offline' },
+        settings: { start: { executable: '/preview/model-server', args: ['offline'] }, stop: { executable: '/preview/model-stop', args: ['offline'] }, group: 'demo-gpu', conflictPort: 9000 } },
+    ],
+    servedLocalModels: new Map([['http://127.0.0.1:8080/v1', 'demo/loaded']]),
+    localModelBusy: false,
     modelEvents: new Map(),
     tokensCleared: new Set(),
     accountPools: new Map(),
@@ -1184,6 +1196,7 @@ function previewOptionsFor(agentId: unknown) {
     options.providers.push({
       slug: endpoint.id, name: endpoint.name, apiUrl: endpoint.apiUrl,
       aliases: [endpoint.id], isCurrent: false, isUserDefined: true,
+      endpointAgentIds: [String(agentId)],
       authenticated: null, models: [endpoint.model], featuredModels: [endpoint.model],
       totalModels: 1,
     });
@@ -1507,9 +1520,16 @@ const handlers: Record<string, Handler> = {
     const agent = String(agentId);
     if (!state.config.agents.some((row) => row.id === agent)) throw new Error('Unknown agent profile.');
     const req = record(request);
+    if (state.localModelBusy && (req.action === 'save' || req.action === 'delete')) throw new Error('A local model operation is in progress. Try again shortly.');
     const rows = state.customEndpoints.get(agent) ?? [];
     const reply = { bridgeAvailable: true, writable: true, endpoints: clone(rows), models: [] as string[] };
-    const discovered = (url: string) => url.replace(/\/$/, '') === 'http://127.0.0.1:8080/v1' ? ['demo/loaded'] : [];
+    const discovered = (url: string) => {
+      const normalized = url.endsWith('/') ? url.slice(0, -1) : url;
+      const model = agentOf(agentId).hostId === 'host-local'
+        ? state.servedLocalModels.get(normalized)
+        : normalized === 'http://127.0.0.1:8080/v1' ? 'demo/loaded' : undefined;
+      return model ? [model] : [];
+    };
     if (req.action === 'discover') {
       reply.models = discovered(String(req.api_url));
     } else if (req.action === 'status') {
@@ -1537,6 +1557,78 @@ const handlers: Record<string, Handler> = {
       throw new Error('Unknown endpoint action.');
     }
     return clone(reply);
+  },
+  local_model_runtime: async ({ agentId, request }) => {
+    const agent = agentOf(agentId);
+    const req = record(request);
+    const available = agent.hostId === 'host-local';
+    const list = () => ({ available, entries: available ? state.localModels.filter((entry) => entry.agentId === agent.id).map((entry) => ({
+      ...clone(entry), status: state.servedLocalModels.get(entry.binding.apiUrl) === entry.binding.model ? 'Ready' : state.servedLocalModels.has(entry.binding.apiUrl) ? 'Unverified' : 'Stopped',
+    })) : [] });
+    if (state.localModelBusy) throw new Error('A local model operation is in progress. Try again shortly.');
+    if (req.action === 'list') return list();
+    if (!available) throw new Error('Local model commands require a loopback desktop host.');
+    const binding = req.binding as ModelBinding;
+    const verify = (entry: LocalModelEntry) => {
+      if (!state.customEndpoints.get(entry.agentId)?.some((endpoint) => matchesBinding(bindingFor(endpoint), entry.binding))) throw new Error('Local model settings no longer match the saved endpoint and model.');
+    };
+    if (req.action === 'save') {
+      const settings = req.settings as LocalModelSettings | null;
+      const entry = settings ? { agentId: agent.id, binding, settings } : null;
+      if (entry) {
+        verify(entry);
+        const url = new URL(binding.apiUrl);
+        if (!['localhost', '[::1]'].includes(url.hostname) && !/^127\.\d+\.\d+\.\d+$/.test(url.hostname)) throw new Error('Use a loopback endpoint.');
+        const { group, start, stop, conflictPort } = entry.settings;
+        if (!group.trim() || (!start && !stop) ||
+          (conflictPort !== null && (!Number.isInteger(conflictPort) || conflictPort < 1 || conflictPort > 65535))) {
+          throw new Error('Enter a GPU group and at least one command. The conflict port must be 1–65535.');
+        }
+        for (const program of [start, stop]) {
+          if (program && !program.executable.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(program.executable)) throw new Error('Use an absolute executable path and individual arguments.');
+        }
+      }
+      state.localModels = state.localModels.filter((row) => row.agentId !== agent.id || row.binding.endpointId !== binding.endpointId);
+      if (entry) state.localModels.push(clone(entry));
+      return list();
+    }
+    if (req.action !== 'plan' && req.action !== 'apply') throw new Error('Unknown local model action.');
+    const target = state.localModels.find((row) => row.agentId === agent.id && matchesBinding(row.binding, binding));
+    if (!target) throw new Error('No current local model configuration for this endpoint.');
+    const group = state.localModels.filter((row) => row.settings.group === target.settings.group);
+    group.forEach(verify);
+    const running = group.filter((row) => state.servedLocalModels.get(row.binding.apiUrl) === row.binding.model);
+    if (running.length > 1 || group.some((row) => state.servedLocalModels.has(row.binding.apiUrl) && !running.some((current) => current.binding.apiUrl === row.binding.apiUrl))) throw new Error('The endpoint is serving an unverified or ambiguous model.');
+    const current = running[0];
+    const ready = current === target;
+    const unload = req.unload === true;
+    if ((unload || !ready) && [...state.runs.values()].some((run) => run.status === 'running' && state.config.agents.some((agent) => agent.id === run.agentId && agent.hostId === 'host-local'))) throw new Error('A turn is active. Wait until all local sessions are idle.');
+    if (unload && !ready) throw new Error('The requested model is not verified as running.');
+    if (!unload && !ready && !target.settings.start) throw new Error('No start command is configured for this model.');
+    if ((unload || !ready) && current && !current.settings.stop) throw new Error('The running model has no stop command.');
+    const conflictPort = !unload && !ready && target.settings.conflictPort === 9000 ? 9000 : null;
+    const plan: LocalModelPlan = { token: JSON.stringify([group, current, target.binding, unload, conflictPort]), currentModel: current?.binding.model ?? null, requestedModel: target.binding.model, conflictPort, unload, ready };
+    if (req.action === 'plan') return plan;
+    if (req.token !== plan.token || (conflictPort !== null && !req.allowConflict)) throw new Error('Local model state changed. Review the action again.');
+    if (ready && !unload) return { ready: true };
+    state.localModelBusy = true;
+    const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 900));
+    const progress = (phase: string) => emit('iris://local-model-progress', { agentId, endpointId: binding.endpointId, phase });
+    try {
+      if (current) {
+        progress('Unloading');
+        await delay();
+        if (current.settings.stop?.args.includes('fail')) throw new Error('The configured command failed.');
+        state.servedLocalModels.delete(current.binding.apiUrl);
+      }
+      if (!unload) {
+        progress('Starting');
+        await delay();
+        if (target.settings.start?.args.includes('fail')) throw new Error('Timed out waiting for the exact model ID.');
+        state.servedLocalModels.set(binding.apiUrl, binding.model);
+      }
+      return { ready: !unload };
+    } finally { state.localModelBusy = false; }
   },
   get_provider_auth: () => previewProviderAuth(),
   get_agent_fallback_chain: ({ agentId }) => ({
@@ -1698,12 +1790,14 @@ const handlers: Record<string, Handler> = {
 
   // Turns
   send_turn: ({ agentId, request }) => {
+    if (state.localModelBusy) throw new Error('A local model operation is in progress. Try again shortly.');
     const req = record(request);
     const text = str(req.text) ?? '';
     const run = startReply(agentOf(agentId).id, String(record(req.body).session_id), text);
     return { runId: run.runId, status: 'started', inputText: text, images: [] };
   },
   start_run: ({ agentId, body }) => {
+    if (state.localModelBusy) throw new Error('A local model operation is in progress. Try again shortly.');
     const req = record(body);
     const run = startReply(agentOf(agentId).id, String(req.session_id), str(req.input) ?? '');
     return { run_id: run.runId, status: 'started' };

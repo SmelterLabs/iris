@@ -1,5 +1,7 @@
 pub mod account_pool;
 pub mod custom_endpoints;
+#[cfg(feature = "desktop")]
+pub mod local_models;
 pub mod agent_models;
 pub mod attachment_commands;
 pub mod attachment_host;
@@ -143,6 +145,7 @@ pub struct AppState {
     pub deploy: Arc<DeployManager>,
     pub restart_resume: Arc<restart_resume::RestartResumeManager>,
     pub active_streams: Arc<Mutex<HashMap<String, AbortHandle>>>,
+    pub local_model_lock: Arc<tokio::sync::RwLock<()>>,
     pub web_events: broadcast::Sender<WebEvent>,
     #[cfg(feature = "desktop")]
     pub app_handle: Arc<RwLock<Option<AppHandle>>>,
@@ -178,6 +181,7 @@ impl AppState {
             deploy: Arc::new(DeployManager::default()),
             restart_resume,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
+            local_model_lock: Default::default(),
             web_events,
             app_handle,
         })
@@ -218,6 +222,7 @@ impl AppState {
             deploy: Arc::new(DeployManager::default()),
             restart_resume,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
+            local_model_lock: Default::default(),
             web_events,
             #[cfg(feature = "desktop")]
             app_handle,
@@ -1104,6 +1109,9 @@ async fn start_run(
     idempotency_key: Option<String>,
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
+    let _guard = if cfg.host_for_agent(&agent_id).is_some_and(|(_, host)| crate::deploy::is_local_base_url(&host.base_url)) {
+        Some(state.local_model_lock.try_read().map_err(|_| "A local model operation is in progress. Try again shortly.")?)
+    } else { None };
     if session_link::session_uses_link(&cfg, &agent_id) {
         return Err(
             "start_run is only for hosts in HTTP API (older mode); native hosts send turns via send_turn."
@@ -1756,6 +1764,7 @@ pub fn run() {
             session_seen::save_session_seen,
             provider_auth::get_provider_auth,
              custom_endpoints::custom_endpoints,
+             local_models::local_model_runtime,
             provider_auth::refresh_model_options,
             provider_auth::start_provider_login,
             provider_auth::poll_provider_login,

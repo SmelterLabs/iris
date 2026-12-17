@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GpuDevice } from '../gpuStatus';
+import type { LocalModelList, LocalModelPlan } from '../localModels';
 import type {
   AllJobsResponse,
   AllSessionsResponse,
@@ -83,6 +84,59 @@ describe('the Preview mode backend', () => {
     expect((await call<ModelOptionsResponse>('refresh_model_options', { agentId })).providers.find((p) => p.slug === id)?.models).toEqual(['demo/edited']);
     await endpointCall({ action: 'delete', id });
     expect((await call<ModelOptionsResponse>('get_model_options', { agentId })).providers.some((p) => p.slug === id)).toBe(false);
+  });
+
+  it('plans, confirms, serializes and verifies a Preview model swap and unload', async () => {
+    const agentId = 'agent-alpha';
+    const runtime = <T>(request: Record<string, unknown>) => call<T>('local_model_runtime', { agentId, request });
+    const initial = await runtime<LocalModelList>({ action: 'list' });
+    const [loaded, offline] = initial.entries;
+    expect(loaded.status).toBe('Ready');
+    expect(offline.status).toBe('Stopped');
+    const plan = await runtime<LocalModelPlan>({ action: 'plan', binding: offline.binding, unload: false });
+    expect(plan).toMatchObject({ currentModel: loaded.binding.model, requestedModel: offline.binding.model, conflictPort: 9000 });
+    expect(await runtime<LocalModelList>({ action: 'list' })).toEqual(initial);
+    const apply = { action: 'apply', binding: offline.binding, unload: false, token: plan.token };
+    await expect(runtime({ ...apply, allowConflict: false })).rejects.toThrow(/review the action/i);
+    const progress: string[] = [];
+    connectPreviewEvents((name, payload) => {
+      if (name === 'iris://local-model-progress') progress.push((payload as { phase: string }).phase);
+    });
+    const swapping = runtime({ ...apply, allowConflict: true });
+    await expect(runtime({ ...apply, allowConflict: true })).rejects.toThrow(/in progress/);
+    await vi.runAllTimersAsync();
+    await expect(swapping).resolves.toEqual({ ready: true });
+    expect(progress).toEqual(['Unloading', 'Starting']);
+    expect((await runtime<LocalModelList>({ action: 'list' })).entries.map((entry) => entry.status)).toEqual(['Stopped', 'Ready']);
+    await expect(runtime({ ...apply, allowConflict: true })).rejects.toThrow(/state changed/i);
+    const unload = await runtime<LocalModelPlan>({ action: 'plan', binding: offline.binding, unload: true });
+    const unloading = runtime({ action: 'apply', binding: offline.binding, unload: true, token: unload.token, allowConflict: false });
+    await vi.runAllTimersAsync();
+    await expect(unloading).resolves.toEqual({ ready: false });
+    expect((await runtime<LocalModelList>({ action: 'list' })).entries.map((entry) => entry.status)).toEqual(['Stopped', 'Stopped']);
+    expect(await call('local_model_runtime', { agentId: 'agent-gamma', request: { action: 'list' } })).toEqual({ available: false, entries: [] });
+  });
+
+  it('blocks a turn in another session, rejects stale bindings and simulates failed startup', async () => {
+    const agentId = 'agent-alpha';
+    const runtime = <T>(request: Record<string, unknown>) => call<T>('local_model_runtime', { agentId, request });
+    const [, offline] = (await runtime<LocalModelList>({ action: 'list' })).entries;
+    const planRequest = { action: 'plan', binding: offline.binding, unload: false };
+    const session = await call<SessionSummary>('create_session', { agentId: 'agent-beta', request: {} });
+    await call('send_turn', { agentId: 'agent-beta', request: { body: { session_id: session.id }, text: 'approval', items: [], cwd: null } });
+    await expect(runtime(planRequest)).rejects.toThrow(/turn is active/i);
+    await vi.runAllTimersAsync();
+    const old = await runtime<LocalModelPlan>(planRequest);
+    await runtime({ action: 'save', binding: offline.binding, settings: { ...offline.settings, start: { executable: '/preview/model-server', args: ['fail'] } } });
+    await expect(runtime({ ...planRequest, action: 'apply', token: old.token, allowConflict: true })).rejects.toThrow(/state changed/i);
+    const plan = await runtime<LocalModelPlan>(planRequest);
+    const failing = runtime({ ...planRequest, action: 'apply', token: plan.token, allowConflict: true });
+    const rejected = expect(failing).rejects.toThrow(/exact model ID/i);
+    await vi.runAllTimersAsync();
+    await rejected;
+    expect((await runtime<LocalModelList>({ action: 'list' })).entries.map((entry) => entry.status)).toEqual(['Stopped', 'Stopped']);
+    await call('custom_endpoints', { agentId, request: { action: 'save', id: offline.binding.endpointId, name: 'Offline demo', api_url: offline.binding.apiUrl, model: 'demo/changed' } });
+    await expect(runtime(planRequest)).rejects.toThrow(/no longer match/i);
   });
 
   it('serves multi-turn transcripts with code blocks and tool calls', async () => {

@@ -79,6 +79,7 @@
     focusOnClose?: (() => HTMLElement | null) | null;
     onClose?: (() => void) | null;
     onRefresh?: (() => void) | null;
+    localModelContext?: { agentId: string; sessionKey: string } | null;
     onToggleFavorite: (fav: FavoriteModel) => void;
     /** `null` means the no-selection row was chosen. May reject to keep the picker open. */
     onSelect: (selection: ModelPickerSelection | null) => Promise<void> | void;
@@ -117,6 +118,7 @@
     focusOnClose = null,
     onClose = null,
     onRefresh = null,
+    localModelContext = null,
     onToggleFavorite,
     onSelect,
   }: Props = $props();
@@ -248,6 +250,7 @@
   {error}
   onClose={close}
   {onRefresh}
+  {localModelContext}
   {onToggleFavorite}
   {onSelect}
 />

@@ -577,9 +577,19 @@ In **Settings → Models & providers**, choose the agent profile on the relevant
 
 Use **Edit** to change an existing entry or **Delete** and confirm to remove it. Changes are saved on that Hermes profile and refresh Iris's model list. Existing sessions and saved defaults still refer to their chosen provider and model, so choose a new model if you remove or rename their endpoint.
 
-When you open a model picker, custom models have an availability dot, green for **Ready** when the endpoint reports the exact model ID, grey for **Stopped** when it does not. The dot has a descriptive tooltip and accessible name. If the bridge cannot report status, the dot reads **Status unavailable**. Discovery and availability checks are unauthenticated model-list requests and may report no models when an endpoint requires authorization. Iris never starts or stops a model server from these controls.
+When you open a model picker, custom models have an availability dot, green for **Ready** when the endpoint reports the exact model ID, grey for **Stopped** when it does not. The dot has a descriptive tooltip and accessible name. If the bridge cannot report status, the dot reads **Status unavailable**. Discovery and availability checks are unauthenticated model-list requests and may report no models when an endpoint requires authorization.
 
 Endpoint management requires a current iris-gateway-bridge on the selected profile. The form accepts HTTP(S) URLs without embedded credentials, queries or fragments. Provider credentials and other configuration fields are kept on the gateway. To change a credentialed endpoint's URL, use Hermes configuration on the host.
+
+#### Load and swap models on this computer
+
+In the desktop app, a saved loopback endpoint on a local gateway has a **Local commands** button. Give Iris an absolute path to a trusted executable for **Start**, **Stop**, or both (an `.exe` on Windows). Enter each command's arguments as a JSON array of strings, such as `["--model", "demo/model"]`. Use the same **GPU exclusivity group** for models that must not run together, and optionally enter a TCP port used by another GPU application. Choose **Save local commands**. These settings are stored on this computer alongside the Iris configuration. Use **Remove local commands** to clear them.
+
+In chat, select a managed model. If it is already verified as ready, Iris applies the normal model choice. Otherwise, review **Load & Switch** or **Swap**, which names the current chat model, any running model in the GPU group, and the requested model. If another app is listening on the configured port, **Cancel** is focused by default and **Load Anyway** explicitly accepts the warning. A ready model with a stop command also offers **Unload**, with its own confirmation.
+
+Iris checks that local sessions are idle, verifies the current endpoint and model, and checks the GPU group again after confirmation. During a swap it shows **Unloading…** followed by **Starting…**. It waits for the old server's port to close and for the new server to report the exact single model ID before changing the chat's selection. A failed command or unverifiable server leaves the selection as it was and refreshes availability. A change of chat while loading prevents the completed operation from changing the newly opened chat's model.
+
+Local command configuration is available only in the trusted native desktop app for loopback hosts and endpoints. A listening endpoint with an unverified or multiple-model response cannot be managed. `localhost` probes use IPv4 loopback. Keep separate GPU groups for servers that can coexist, and review stale command settings when changing or deleting a profile's endpoint.
 
 ### Provider accounts
 
