@@ -19,8 +19,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Spoken lines in the chat:** What the voice says itself during a call ("Sure, checking that now") and small talk it answers without the agent now stay in the chat as small grey rows under the turn they were said in. They are shown only: never sent to the agent or a model, not saved with the chat, and gone when Iris closes.
 - **Try again after a blocked microphone:** On Windows, choosing **Block** in the microphone prompt used to make every later call fail. The call's note now offers **Try again**, which forgets that answer for the Iris window and shows the prompt once more.
 - **Voice settings:** **Settings → Voice** shows, per agent, which voice engines its Hermes can run, on which credential, and why an engine is not ready. Choose the engine, each engine's voice, and whether GPT-Live and Grok Voice run on the sign-in or the API key. The choices are stored in the agent's Hermes profile, so every Hermes client uses them, and the microphone button starts from the stored engine.
+- **Unload local models from the GPU panel:** The status bar's GPU panel now lists the local models Iris manages that are loaded on each host, with **Unload** beside each, so you can free video memory without opening a model picker. The memory reading updates as soon as the model has stopped.
 
 ### Changed
+- **Unloading no longer waits for an idle chat:** When a chat is mid-turn on the model, the unload confirmation says how many chats it would interrupt and lets you go ahead, from the GPU panel and from the model picker. Loading and swapping still wait for those chats to finish.
 - **Spoken corrections are marked as spoken:** A correction you say while the agent works is now sent with a mark that the voice already answered you, so the agent applies the change without replying to it again. It needs a Hermes on the host whose gateway contract lists the mark; with an older one the correction is added as before.
 
 ### Fixed

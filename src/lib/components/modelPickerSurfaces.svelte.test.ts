@@ -23,14 +23,18 @@ import ModelPicker from './ModelPicker.svelte';
 const getModelOptions = vi.hoisted(() => vi.fn());
 const customEndpoints = vi.hoisted(() => vi.fn());
 const localRuntime = vi.hoisted(() => vi.fn());
-vi.mock('../localModels', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../localModels')>(),
-  localModelRuntime: localRuntime,
-}));
-vi.mock('../transport', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../transport')>(),
-  listenEvent: vi.fn(async () => () => {}),
-}));
+// The local model runtime is answered at the command boundary, so the shared plan and apply
+// helpers in `localModels.ts` run for real.
+vi.mock('../transport', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../transport')>();
+  return {
+    ...original,
+    listenEvent: vi.fn(async () => () => {}),
+    invokeCommand: vi.fn((name: string, args?: Record<string, unknown>) => name === 'local_model_runtime'
+      ? localRuntime(args?.agentId, args?.request)
+      : original.invokeCommand(name, args)),
+  };
+});
 vi.mock('../ipc', () => ({
   getModelOptions,
   customEndpoints,
@@ -292,6 +296,33 @@ describe('shared model picker', () => {
     flushSync();
     finish({ ready: true });
     await settle();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('unloads a ready model after naming the chats it would interrupt', async () => {
+    const binding = { endpointId: 'custom:demo', apiUrl: 'http://127.0.0.1:8080/v1', model: 'demo/loaded' };
+    const custom = provider({ slug: binding.endpointId, isUserDefined: true, apiUrl: binding.apiUrl, endpointAgentIds: ['agent-alpha'], models: [binding.model] });
+    const entry = { agentId: 'agent-alpha', binding, status: 'Ready', settings: { start: null, stop: { executable: '/example/stop', args: [] }, group: 'demo-gpu', conflictPort: null } };
+    customEndpoints.mockResolvedValue({ bridgeAvailable: true, endpoints: [{ id: custom.slug, models: [binding.model] }] });
+    localRuntime.mockImplementation(async (_agent, request) => {
+      if (request.action === 'list') return { available: true, entries: [entry] };
+      if (request.action === 'plan') return { token: 'unload-plan', currentModel: binding.model, requestedModel: binding.model, unload: true, ready: true, conflictPort: null, activeTurns: 1 };
+      return { ready: false };
+    });
+    const onSelect = vi.fn();
+    renderPicker({ currentModel: 'alpha-large', currentProvider: 'provider-alpha', options: { ...ALPHA_OPTIONS, providers: [custom, ...ALPHA_OPTIONS.providers] },
+      localModelContext: { agentId: 'agent-alpha', sessionKey: 'agent-alpha:session-1' }, onSelect });
+    const panel = await openPicker();
+    buttonByText(panel, custom.name).click();
+    await settle();
+    panel.querySelector<HTMLButtonElement>('button[aria-label^="Unload "]')!.click();
+    await settle();
+    const confirm = panel.querySelector<HTMLElement>('[aria-label="Confirm local model action"]')!;
+    expect(confirm.textContent).toContain('Unload model?');
+    expect(confirm.textContent).toContain('1 chat is using this model right now. Unloading will interrupt its turn.');
+    buttonByText(confirm, 'Unload').click();
+    await settle();
+    expect(localRuntime).toHaveBeenCalledWith('agent-alpha', { action: 'apply', binding, unload: true, token: 'unload-plan', allowConflict: false, allowActiveTurns: true });
     expect(onSelect).not.toHaveBeenCalled();
   });
 

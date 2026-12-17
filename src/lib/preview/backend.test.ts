@@ -118,6 +118,28 @@ describe('the Preview mode backend', () => {
     expect(await call('local_model_runtime', { agentId: 'agent-gamma', request: { action: 'list' } })).toEqual({ available: false, entries: [] });
   });
 
+  it('unloads under a running turn only with consent, and frees the sample video memory', async () => {
+    const agentId = 'agent-alpha';
+    const runtime = <T>(request: Record<string, unknown>) => call<T>('local_model_runtime', { agentId, request });
+    const [loaded] = (await runtime<LocalModelList>({ action: 'list' })).entries;
+    const used = async () => (await call<GpuDevice[]>('get_host_gpus', { hostId: 'host-local' }))[0].memoryUsedBytes;
+    const before = await used();
+    expect(await runtime<LocalModelPlan>({ action: 'plan', binding: loaded.binding, unload: true })).toMatchObject({ unload: true, ready: true, activeTurns: 0 });
+    const session = await call<SessionSummary>('create_session', { agentId: 'agent-beta', request: {} });
+    await call('set_session_model', { agentId: 'agent-beta', sessionId: session.id, body: { model: 'demo/loaded' } });
+    await call('send_turn', { agentId: 'agent-beta', request: { body: { session_id: session.id }, text: 'approval', items: [], cwd: null } });
+    const plan = await runtime<LocalModelPlan>({ action: 'plan', binding: loaded.binding, unload: true });
+    expect(plan.activeTurns).toBe(1);
+    const apply = { action: 'apply', binding: loaded.binding, unload: true, token: plan.token, allowConflict: false };
+    await expect(runtime(apply)).rejects.toThrow(/started a turn/i);
+    const unloading = runtime({ ...apply, allowActiveTurns: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(unloading).resolves.toEqual({ ready: false });
+    expect((await runtime<LocalModelList>({ action: 'list' })).entries[0].status).toBe('Stopped');
+    await vi.runAllTimersAsync();
+    expect(await used()).toBeLessThan(before);
+  });
+
   it('blocks a turn in another session, rejects stale bindings and simulates failed startup', async () => {
     const agentId = 'agent-alpha';
     const runtime = <T>(request: Record<string, unknown>) => call<T>('local_model_runtime', { agentId, request });

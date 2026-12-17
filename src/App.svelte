@@ -4967,6 +4967,8 @@
       gpuHostId={barSession?.hostId ?? null}
       gpuHosts={hostHealth.filter((host) => host.online)}
       gpuFocused={windowFocused}
+      gpuAgents={bootstrap.config.agents}
+      gpuAgentId={barSession?.agentId ?? null}
     />
   {/if}
 </div>

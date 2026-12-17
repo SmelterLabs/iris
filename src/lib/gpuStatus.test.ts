@@ -64,6 +64,25 @@ describe('GPU polling scope', () => {
     expect(read).toHaveBeenCalledTimes(count);
   });
 
+  it('reads a polled host again on request, and never a host it is not polling', async () => {
+    vi.useFakeTimers();
+    const read = vi.fn(async (_id: string) => [device]);
+    const poll = createGpuPoller(read, vi.fn());
+    poll.setTargets(['host-local'], GPU_IDLE_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(read).toHaveBeenCalledTimes(1);
+    poll.refresh('host-local');
+    poll.refresh('host-remote');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read.mock.calls).toEqual([['host-local'], ['host-local']]);
+    // The interval restarts from the refresh.
+    await vi.advanceTimersByTimeAsync(GPU_IDLE_INTERVAL_MS - 1);
+    expect(read).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledTimes(3);
+    poll.setTargets([], GPU_IDLE_INTERVAL_MS);
+  });
+
   it('ignores a late reading after the chat host changes and does not overlap slow reads', async () => {
     vi.useFakeTimers();
     let finish!: (devices: GpuDevice[]) => void;

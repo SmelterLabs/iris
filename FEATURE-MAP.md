@@ -419,7 +419,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Provider status per host** — See each provider's sign-in state, model count, source and expiry per host and profile.
 - **Refresh providers** — Ask a gateway to re-check every provider and its models.
 - **Local & custom endpoints** — Create, edit and delete a profile's named OpenAI-compatible endpoint, test model discovery and save a manually entered model ID while the endpoint is offline. [Technical details](docs/models.md#local-and-custom-endpoints).
-- **Desktop local model lifecycle** — Configure trusted loopback start and stop commands, GPU exclusivity and an optional conflict port, then confirm load, swap or unload in the chat model picker. [Technical details](docs/models.md#desktop-local-model-lifecycle).
+- **Desktop local model lifecycle** — Configure trusted loopback start and stop commands, GPU exclusivity and an optional conflict port, then confirm load, swap or unload in the chat model picker, or unload a loaded model from the status bar's GPU panel. [Technical details](docs/models.md#desktop-local-model-lifecycle).
 - **One-time code sign-in** — Sign in with a device code shown in Iris and approved in the browser.
 - **API key entry** — Send an API key to the gateway's environment file, confirming before a replace.
 - **Host command** — Copy the exact terminal command for sign-ins that only work on the host, then re-check.
@@ -572,7 +572,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Regional text zoom** — adjust and reset sidebar and chat independently by key, wheel or setting.
 - **Surface contrast** — select popup transparency with system accessibility overrides.
 - **Status bar layout** — show, hide or compact indicators as width changes; the message count of the open session sits with the session figures.
-- **GPU status** — follow the current chat host's NVIDIA utilization and video memory, open connected-host device details, and show or hide the item from Appearance or the status bar menu. [Polling and formatting checks](src/lib/gpuStatus.test.ts).
+- **GPU status** — follow the current chat host's NVIDIA utilization and video memory, open connected-host device details, unload a loaded local model from the panel, and show or hide the item from Appearance or the status bar menu. [Polling and formatting checks](src/lib/gpuStatus.test.ts).
 - **Keyboard navigation** — find shortcuts by area and switch views, focus search, refresh or jump to approvals.
 - **Dialog controls** — confirm consequential actions in context and cancel without committing them.
 
