@@ -10,6 +10,8 @@ const fake = vi.hoisted(() => ({
   spoken: [] as string[],
   notes: [] as string[],
   closed: 0,
+  /** The socket sessions built, as `engine:agentId`. */
+  socketSessions: [] as string[],
   startError: null as null | Error,
   window: [] as { speaker: 'assistant' | 'user'; text: string; startMs: number; endMs: number }[],
 }));
@@ -47,6 +49,18 @@ vi.mock('./gptLive', () => ({
     }
   },
 }));
+
+vi.mock('./realtimeSocket', async () => {
+  const { VoiceLiveSession } = await import('./gptLive');
+  return {
+    RealtimeSocketLiveSession: class extends VoiceLiveSession {
+      constructor(engine: string, handlers: VoiceLiveHandlers, agentId: string) {
+        super(handlers, agentId);
+        fake.socketSessions.push(`${engine}:${agentId}`);
+      }
+    },
+  };
+});
 
 import { historyFromMessages, runProgress, runResponse, VoiceCall, type VoiceCallHost } from './call.svelte';
 
@@ -126,7 +140,7 @@ describe('VoiceCall', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(100_000);
-    Object.assign(fake, { handlers: null, spoken: [], notes: [], closed: 0, startError: null, window: [] });
+    Object.assign(fake, { handlers: null, spoken: [], notes: [], closed: 0, socketSessions: [], startError: null, window: [] });
     host = {
       agentId: 'agent-alpha',
       submitted: [],
@@ -159,7 +173,7 @@ describe('VoiceCall', () => {
 
   it('listens once the session is up and is idle again after hanging up', async () => {
     const call = new VoiceCall(host);
-    const started = call.start();
+    const started = call.start('gpt-live');
     expect(call.status).toBe('connecting');
     await started;
     expect(call.status).toBe('listening');
@@ -168,10 +182,24 @@ describe('VoiceCall', () => {
     expect(fake.closed).toBe(1);
   });
 
+  it('runs the call on the engine it is started with', async () => {
+    const call = new VoiceCall(host);
+    await call.start('gpt-live');
+    expect(call.engineName).toBe('GPT-Live');
+    expect(fake.socketSessions).toEqual([]);
+    call.end();
+
+    await call.start('grok-live');
+    expect(call.engineName).toBe('Grok Voice');
+    expect(fake.socketSessions).toEqual(['grok-live:agent-alpha']);
+    expect(call.status).toBe('listening');
+    call.end();
+  });
+
   it('says why a call could not start', async () => {
     fake.startError = new DOMException('denied', 'NotAllowedError');
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     expect(call.status).toBe('idle');
     expect(call.notice?.kind).toBe('error');
     expect(call.notice?.text).toContain('microphone');
@@ -179,7 +207,7 @@ describe('VoiceCall', () => {
 
   it('sends a hand-off as a turn and speaks the reply once the turn has ended', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     await handOff('d1', 'What is the date today?');
     expect(host.submitted).toEqual([{ text: 'What is the date today?', context: 'User: What is the date today?' }]);
     expect(call.status).toBe('working');
@@ -197,7 +225,7 @@ describe('VoiceCall', () => {
 
   it('does not send a hand-off that carries no words at all', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     await fake.handlers!.onDelegation('d1', [], { utterance: 1 });
     await vi.advanceTimersByTimeAsync(0);
     expect(host.submitted).toEqual([]);
@@ -206,7 +234,7 @@ describe('VoiceCall', () => {
 
   it('never voices the turn that was in the chat before the call', async () => {
     const call = new VoiceCall(host);
-    const started = call.start();
+    const started = call.start('gpt-live');
     call.observeRun(run('r0', { status: 'completed', parts: [text('t0', 'An older answer.')] }));
     await started;
     await handOff('d1', 'Check the weather please.');
@@ -216,7 +244,7 @@ describe('VoiceCall', () => {
 
   it('reads the reply out after the chat has stopped showing the finished turn live', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     await handOff('d1', 'What is the date today?');
     call.observeRun(run('r1'));
     await vi.advanceTimersByTimeAsync(1_000);
@@ -235,7 +263,7 @@ describe('VoiceCall', () => {
       return new Promise<void>((resolve) => (accept = resolve));
     };
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     await handOff('d1', 'What is the date today?');
     // Creating a new chat for the first message can take longer than any fixed wait.
     await vi.advanceTimersByTimeAsync(40_000);
@@ -251,7 +279,7 @@ describe('VoiceCall', () => {
       throw new Error('gateway offline');
     };
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     await handOff('d1', 'What is the date today?');
     expect(call.notice?.text).toContain('gateway offline');
     expect(fake.spoken).toEqual(['Sorry, I could not send that request.']);
@@ -260,7 +288,7 @@ describe('VoiceCall', () => {
 
   it('counts a running turn that was dismissed as ended', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     await handOff('d1', 'Summarize the report.');
     call.observeRun(run('r1'));
     await vi.advanceTimersByTimeAsync(1_000);
@@ -272,7 +300,7 @@ describe('VoiceCall', () => {
 
   it('stops a running turn when a newer request replaces it', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     await handOff('d1', 'Compare Lisbon and Madrid.');
     call.observeRun(run('r1'));
     await vi.advanceTimersByTimeAsync(2_000);
@@ -286,7 +314,7 @@ describe('VoiceCall', () => {
 
   it('tells the user once that the chat waits for an approval, and never approves', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     await handOff('d1', 'Delete the old build folder.');
     call.observeRun(run('r1', {
       status: 'waiting_for_approval',
@@ -307,7 +335,7 @@ describe('VoiceCall', () => {
 
   it('does not send a status question about the running task as a new turn', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     await handOff('d1', 'Research three hotels in Lisbon.');
     call.observeRun(run('r1'));
     await handOff('d2', 'How is it going?');
@@ -317,7 +345,7 @@ describe('VoiceCall', () => {
 
   it('hangs up on a bare stop phrase and leaves the running turn alone', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     fake.handlers!.onTranscript?.({ speaker: 'user', text: 'Stop.', startMs: 1, endMs: 2, utterance: 1 });
     await vi.advanceTimersByTimeAsync(3_500);
     expect(call.status).toBe('idle');
@@ -326,7 +354,7 @@ describe('VoiceCall', () => {
 
   it('reports a call the service ended', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     fake.handlers!.onClosed('connection_lost', null);
     expect(call.status).toBe('idle');
     expect(call.notice?.text).toContain('connection');
@@ -363,7 +391,7 @@ describe('VoiceCall captions and notices', () => {
 
   it('starts a new caption line after a pause and when the voice begins reading a reply', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     voiceSays('On it, ');
     voiceSays('checking.');
     expect(call.said).toBe('On it, checking.');
@@ -376,7 +404,7 @@ describe('VoiceCall captions and notices', () => {
 
   it('shows the user\'s words in place of the voice\'s line', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     voiceSays('Hello there.');
     fake.handlers!.onTranscript?.({ speaker: 'user', text: 'What time ', startMs: 1, endMs: 2, utterance: 1 });
     fake.handlers!.onTranscript?.({ speaker: 'user', text: 'is it', startMs: 2, endMs: 3, utterance: 1 });
@@ -386,7 +414,7 @@ describe('VoiceCall captions and notices', () => {
 
   it('says so when a call runs on the API key because the subscription could not take it', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     fake.handlers!.onAuthFallback?.({ detail: '', from: 'subscription', reason: 'quota', to: 'api_key' });
     expect(call.notice).toEqual({
       kind: 'info',
@@ -396,7 +424,7 @@ describe('VoiceCall captions and notices', () => {
 
   it('stops sending the microphone while muted', async () => {
     const call = new VoiceCall(host);
-    await call.start();
+    await call.start('gpt-live');
     call.toggleMute();
     expect(call.muted).toBe(true);
     call.end();

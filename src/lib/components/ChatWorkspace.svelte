@@ -157,6 +157,7 @@
   import VoiceCallLine from './VoiceCallLine.svelte';
   import VoiceControl from './VoiceControl.svelte';
   import type { VoiceCall } from '../voice/call.svelte';
+  import type { CallEngine, EngineChoice } from '../voice/engines';
   import { isNearScrollEnd } from '../textZoom';
   import ApprovalCard from './ApprovalCard.svelte';
   import AttachMenu from './AttachMenu.svelte';
@@ -274,14 +275,11 @@
     steerAttachments?: boolean;
     onStop: () => Promise<void>;
     /**
-     * The live voice call of this chat; null when its host offers none. `voiceUnavailable` says
-     * why a call cannot start right now, and `onVoiceStart` starts one.
+     * The live voice call of this chat and the engines its host reports; null when the host
+     * offers no live voice. `onVoiceStart` starts a call on an engine.
      */
-    voice?: VoiceCall | null;
-    voiceUnavailable?: string | null;
-    /** The credential a call would run on, as the host names it. */
-    voiceCredential?: string | null;
-    onVoiceStart?: () => void;
+    voice?: { call: VoiceCall; engines: { choices: EngineChoice[]; chosen: EngineChoice | null } } | null;
+    onVoiceStart?: (engine: CallEngine) => void;
     onApprove: (choice: string) => Promise<void>;
     /** Answer the question the agent asked in the running turn; empty skips it. */
     onAnswerQuestion?: (answer: string) => Promise<void>;
@@ -388,8 +386,6 @@
     steerAttachments = false,
     onStop,
     voice = null,
-    voiceUnavailable = null,
-    voiceCredential = null,
     onVoiceStart = () => {},
     onApprove,
     onAnswerQuestion,
@@ -3377,7 +3373,7 @@
         ></div>
 
         {#if voice}
-          <VoiceCallLine call={voice} />
+          <VoiceCallLine call={voice.call} />
         {/if}
         <!-- On a phone held upright the setup controls take a line of their own, full size
              and scrolling sideways if they must; the send actions follow on the next line. -->
@@ -3481,12 +3477,7 @@
           <div class="flex shrink-0 items-center gap-1.5 compact:gap-2.5 max-sm:ml-auto" data-composer-actions>
             <ContextRing metrics={sessionMetrics} {lastUsage} sessionModel={session.model} {onOpenUsage} />
             {#if voice}
-              <VoiceControl
-                call={voice}
-                unavailable={voiceUnavailable}
-                credential={voiceCredential}
-                onStart={onVoiceStart}
-              />
+              <VoiceControl call={voice.call} engines={voice.engines} onStart={onVoiceStart} />
             {/if}
             {#if isRunning}
               <button

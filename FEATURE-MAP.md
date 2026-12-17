@@ -302,13 +302,14 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](TECHNICAL-GUIDE.md#live-voice) · [Call loop and tests](src/lib/voice/call.svelte.ts)
 
-- **Voice call** — talk to the open chat through Hermes' GPT-Live engine, on the host's ChatGPT sign-in or API key.
+- **Voice call** — talk to the open chat through Hermes' GPT-Live or Grok Voice engine, on the host's sign-in or API key.
+- **Engine choice** — with both engines set up the microphone button lists them with their credentials; right-click shows the list at any time, with the reason beside an engine that is not set up.
 - **Hand-off** — what you ask for becomes a normal turn in your words; the reply is read back, long ones from their start.
 - **While a turn runs** — corrections join the turn, a new request replaces it, status questions are answered by the voice.
 - **Call state** — Connecting, Listening, Speaking, Hermes is working, Hermes needs you, Muted; a live caption line.
 - **Mute and hang up** — mute without ending; hanging up leaves a running turn alone; a spoken stop phrase hangs up.
 - **Approvals stay in the chat** — the voice announces a waiting approval or question once and never answers it.
-- **Credential notice** — a call moved from the subscription to a metered API key says so.
+- **Credential notice** — the tooltip names the engine and credential of a call; one moved from the subscription to a metered API key says so.
 
 ## Steer and stop
 

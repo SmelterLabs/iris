@@ -15,8 +15,8 @@ import { extractMessageParts } from '../transcript';
 import type { ActiveRunState, PersistedMessage } from '../types';
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './corrections';
 import { LiveFinishedNote } from './finishedNote';
+import { CALL_ENGINES, type CallEngine } from './engines';
 import { VoiceFloor } from './floor';
-import { VoiceLiveSession } from './gptLive';
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from './progress';
 import { delegationPrompt, delegationTurn, requestKey } from './prompt';
 import { replySentences, SpokenLedger, unheardAnswerContext } from './reply';
@@ -25,7 +25,6 @@ import { sanitizeTextForSpeech } from './speechText';
 import { isVoiceStatusQuestion, isVoiceStopCommand, withoutStatusQuestions } from './stopWord';
 import {
   type LiveAuthFallback,
-  type LiveEngineMode,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
   toLiveHistory,
@@ -70,13 +69,6 @@ export interface VoiceCallHost {
   /** Stop the running turn. */
   stop(): Promise<void>;
 }
-
-const ENGINE_NAME: Record<LiveEngineMode, string> = {
-  'elevenlabs-live': 'ElevenLabs',
-  'gemini-live': 'Gemini Live',
-  'gpt-live': 'GPT-Live',
-  'grok-live': 'Grok Voice',
-};
 
 const ENDED: Record<string, string> = {
   '': 'The voice service ended the call.',
@@ -168,7 +160,8 @@ export class VoiceCall {
   /** The line the voice is saying: its own words, or the reply it is reading out. */
   said = $state('');
   notice = $state<null | VoiceCallNotice>(null);
-  readonly engine: LiveEngineMode = 'gpt-live';
+  /** The engine of the call under way, or of the last one. */
+  engine = $state<CallEngine>('gpt-live');
 
   private readonly host: VoiceCallHost;
   /** The chat's latest turn, as `observeRun` last saw it. */
@@ -233,7 +226,7 @@ export class VoiceCall {
   }
 
   get engineName(): string {
-    return ENGINE_NAME[this.engine];
+    return CALL_ENGINES[this.engine].name;
   }
 
   /**
@@ -329,9 +322,10 @@ export class VoiceCall {
     this.session?.setMuted(this.muted);
   }
 
-  async start(): Promise<void> {
+  async start(engine: CallEngine): Promise<void> {
     if (this.session || this.starting) return;
     const agentId = this.host.agentId;
+    this.engine = engine;
     this.starting = true;
     const epoch = ++this.epoch;
     this.notice = null;
@@ -579,7 +573,7 @@ export class VoiceCall {
       }),
     };
 
-    const session: VoiceLiveTransport = new VoiceLiveSession(handlers, agentId);
+    const session = CALL_ENGINES[engine].create(handlers, agentId);
     this.session = session;
     this.starting = false;
     this.muted = false;
