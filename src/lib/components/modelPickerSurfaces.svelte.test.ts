@@ -322,6 +322,81 @@ describe('shared model picker', () => {
     expect(panel.textContent).toContain('Swap models?');
   });
 
+  it('finishes a load when the same chat refreshes or the picker closes meanwhile', async () => {
+    const binding = { endpointId: 'custom:demo', apiUrl: 'http://127.0.0.1:8080/v1', model: 'demo/requested' };
+    const custom = provider({ slug: binding.endpointId, isUserDefined: true, apiUrl: binding.apiUrl, endpointAgentIds: ['agent-alpha'], models: [binding.model] });
+    const entry = { agentId: 'agent-alpha', binding, status: 'Stopped', settings: { start: { executable: '/example/server', args: [] }, stop: null, group: 'demo-gpu', conflictPort: null } };
+    customEndpoints.mockResolvedValue({ bridgeAvailable: true, endpoints: [{ id: custom.slug, models: [] }] });
+    const options = { model: 'alpha-large', provider: 'provider-alpha', providers: [custom, ...ALPHA_OPTIONS.providers] };
+    const context = { agentId: 'agent-alpha', sessionKey: 'agent-alpha:session-1' };
+    for (const closeMeanwhile of [false, true]) {
+      let complete: (result: unknown) => void = () => {};
+      localRuntime.mockReset();
+      localRuntime.mockImplementation(async (_agent, request) => {
+        if (request.action === 'list') return { available: true, entries: [entry] };
+        if (request.action === 'plan') return { token: 'confirmed-plan', currentModel: 'demo/loaded', requestedModel: binding.model, unload: false, ready: false, conflictPort: null };
+        return new Promise((resolve) => { complete = resolve; });
+      });
+      const onSelect = vi.fn();
+      const props = renderPicker({ currentModel: 'alpha-large', currentProvider: 'provider-alpha', options, localModelContext: { ...context }, onSelect });
+      const panel = await openPicker();
+      buttonByText(panel, custom.name).click();
+      await settle();
+      panel.querySelector<HTMLButtonElement>('button[data-model-row] [data-model-id="demo/requested"]')!.closest('button')!.click();
+      await settle();
+      const lists = () => localRuntime.mock.calls.filter(([, request]) => request.action === 'list').length;
+      const before = lists();
+      buttonByText(panel, 'Swap').click();
+      await settle();
+      // The caller refreshes its own state during the load: same chat, a new context object.
+      Object.assign(props, { localModelContext: { ...context } });
+      flushSync();
+      await settle();
+      expect(lists()).toBe(before);
+      expect(panel.querySelector('[data-testid="local-model-status"]')?.getAttribute('role')).toBe('status');
+      if (closeMeanwhile) {
+        // Escape and an outside click are ignored during a load; the trigger still toggles.
+        trigger().click();
+        await settle();
+        expect(popover()).toBeNull();
+      }
+      complete({ ready: true });
+      await settle();
+      expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ provider: custom.slug, model: binding.model }));
+      for (const component of mounted.splice(0)) unmount(component);
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('drops a load result when the chat changed meanwhile', async () => {
+    const binding = { endpointId: 'custom:demo', apiUrl: 'http://127.0.0.1:8080/v1', model: 'demo/requested' };
+    const custom = provider({ slug: binding.endpointId, isUserDefined: true, apiUrl: binding.apiUrl, endpointAgentIds: ['agent-alpha'], models: [binding.model] });
+    const entry = { agentId: 'agent-alpha', binding, status: 'Stopped', settings: { start: { executable: '/example/server', args: [] }, stop: null, group: 'demo-gpu', conflictPort: null } };
+    customEndpoints.mockResolvedValue({ bridgeAvailable: true, endpoints: [{ id: custom.slug, models: [] }] });
+    let complete: (result: unknown) => void = () => {};
+    localRuntime.mockImplementation(async (_agent, request) => {
+      if (request.action === 'list') return { available: true, entries: [entry] };
+      if (request.action === 'plan') return { token: 'confirmed-plan', currentModel: null, requestedModel: binding.model, unload: false, ready: false, conflictPort: null };
+      return new Promise((resolve) => { complete = resolve; });
+    });
+    const onSelect = vi.fn();
+    const options = { model: 'alpha-large', provider: 'provider-alpha', providers: [custom, ...ALPHA_OPTIONS.providers] };
+    const props = renderPicker({ currentModel: 'alpha-large', currentProvider: 'provider-alpha', options,
+      localModelContext: { agentId: 'agent-alpha', sessionKey: 'agent-alpha:session-1' }, onSelect });
+    const panel = await openPicker();
+    buttonByText(panel, custom.name).click();
+    await settle();
+    panel.querySelector<HTMLButtonElement>('button[data-model-row] [data-model-id="demo/requested"]')!.closest('button')!.click();
+    await settle();
+    buttonByText(panel, 'Load & Switch').click();
+    await settle();
+    Object.assign(props, { localModelContext: { agentId: 'agent-alpha', sessionKey: 'agent-alpha:session-2' } });
+    flushSync();
+    complete({ ready: true });
+    await settle();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it('probes custom endpoints only while open and marks the actual returned model', async () => {
     const custom = provider({
       slug: 'custom:demo', name: 'Demo', isUserDefined: true,
