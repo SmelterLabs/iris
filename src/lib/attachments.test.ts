@@ -311,6 +311,13 @@ describe('the attach menu', () => {
     expect(ids(null, '/workspace/demo-app')).toEqual(['files', 'images', 'clipboard', 'screenshot', 'url']);
   });
 
+  it('leaves out the clipboard and the screenshot in a browser, where they would be the server\'s', () => {
+    const inBrowser = (caps: HostCapabilities | null) =>
+      buildAttachMenu({ caps, projectFolder: '/workspace/demo-app', inBrowser: true }).map((e) => e.id);
+    expect(inBrowser(LOCAL)).toEqual(['files', 'images', 'project', 'mention', 'url']);
+    expect(inBrowser(REMOTE_PLAIN)).toEqual(['files', 'images', 'url']);
+  });
+
   it('disables the project entries with a reason when the session has no project folder', () => {
     const entries = buildAttachMenu({ caps: LOCAL, projectFolder: '  ' });
     const project = entries.find((e) => e.id === 'project');

@@ -43,6 +43,7 @@ Rationale: Iris started as a native app because a browser-only client would need
 |---|---|
 | `GET /api/health` | `{ "status": "ok", "version": "<Cargo version>", "mode": "web" }` |
 | `POST /api/cmd/{name}` | Runs the command `name` with the JSON body as its named arguments (camelCase, as in Tauri). Success: the command's JSON with `Cache-Control: no-store`. Failure: `{ "error": "<message>" }` with 400 (bad argument or command error), 404 (unknown command), 501 (desktop-only command) or 500. |
+| `POST /api/attachments/upload?name=<file name>&source=<origin>` | Stages a file of the browser's device. The body is the file itself as `application/octet-stream` (any other content type answers 415, which also keeps a form on another site from posting here), streamed to disk beside the config and refused past 256 MB (`MAX_DEVICE_UPLOAD_BYTES`, 413). Success: the `StagedAttachment` JSON with `Cache-Control: no-store`. Failure: `{ "error": "<message>" }`. |
 | `GET /api/events` | Server-sent events. Each backend event is one SSE event whose name is the Iris event name and whose data is the JSON payload. A named `iris://heartbeat` event (`{}`) every 10 s, plus an SSE comment `ping` every 20 s. |
 | anything else | The files of `dist/`, with `index.html` as the fallback for unknown paths. `/assets/*` is sent with `Cache-Control: public, max-age=31536000, immutable`; every other file, the page included, with `no-cache` (`static_cache_control`). |
 

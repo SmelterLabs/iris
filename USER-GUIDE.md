@@ -1063,6 +1063,7 @@ In a phone-sized window Iris is one column, with controls sized for a thumb.
 - **Sessions:** tap the sidebar button, or **Browse sessions** on the start screen, to open the session drawer. The host pills and **Accounts** are at its foot.
 - **Chat:** messages take the full width, with the time and the copy button on a line under each one. A wide table or code block scrolls sideways inside the message.
 - **Message box:** agent, folder and model are on a line of their own above **Send**; swipe that line sideways if a name is cut short.
+- **Photos and files:** tap **+**, then **Upload photos or images** to take a picture or choose one, or **Upload files** for anything else.
 - **Workspace rail:** opens over the whole chat. Tap **×** to return.
 - **On its side:** a phone held sideways keeps the same single column and hides the status bar to leave room for the conversation.
 
@@ -1074,7 +1075,7 @@ Chats, approvals, jobs and project views use the server's resources. File paths 
 |---|---|
 | **Terminal** and **Browser** tabs, **Import sign-ins** | Not available; the tab says it's part of the desktop app. |
 | Sandbox opened in its own window | Opens in a new browser window instead. |
-| Attaching a file or picture from your device (paste, drop, file picker, screenshot) | Not available. Long pasted text is still attached, and project files on the server can be added by path or with `@`. |
+| Attaching a file or picture from your device | Works: **+** → **Upload files** or **Upload photos or images** opens your device's own picker (on a phone: camera, gallery and files), and you can paste a copied picture into the message box or drop files on the chat. Each file is sent to the server first, up to 256 MB. An agent on a different computer from the server receives pictures and small text files directly; other files need the bridge plugin on that agent's gateway, and the chip says so when it is missing. **Paste from clipboard** and **Take a screenshot** are not in the menu, because they would read the server's clipboard and screen. |
 | Opening a folder or file in your file manager, opening the config folder | Not available. |
 | Right-click menus | Sessions, project headings, agent chips, the model button, files, rail tabs, the status bar and sub-agents have the Iris menu. Text, links, pictures and text fields keep your browser's own menu. |
 | `iris://session/...` links | Open the desktop app, not the web app. |
