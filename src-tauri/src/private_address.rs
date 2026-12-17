@@ -210,6 +210,16 @@ pub fn move_port(run: Run, from: u16, to: u16) -> Result<PrivateAddress, String>
     set_up(run, to)
 }
 
+/// What to tell the person when the server changed port and `move_port` failed with `why`:
+/// the port change stands, and the address needs their attention.
+pub fn not_moved(from: u16, to: u16, why: &str) -> String {
+    format!(
+        "The port is now {to}, but the private address did not move with it. {why} \
+         Check what is shown under \u{201c}How will you connect?\u{201d}: an address that still \
+         leads to port {from} no longer reaches Iris until it is set up again."
+    )
+}
+
 /// Run the real tool: the one on the `PATH`, or where its installer puts it. Gives up on a
 /// run that takes longer than a person would wait for a button.
 pub fn run_tool(args: &[&str]) -> Option<Ran> {
@@ -516,8 +526,14 @@ mod tests {
 
         // A refusal to remove leaves the old entry as it was and says so.
         let stuck = FakeTool { refuse: Some("handler is locked"), ..FakeTool::signed_in().sharing(443, "http://127.0.0.1:8760") };
-        assert!(move_port(&|args| stuck.run(args), 8760, 8765).unwrap_err().contains("did not remove the address"));
+        let why = move_port(&|args| stuck.run(args), 8760, 8765).unwrap_err();
+        assert!(why.contains("did not remove the address"), "{why}");
         assert_eq!(detect(&|args| stuck.run(args), 8760), ready(&format!("https://{HOST}")));
+        // What the person is told then: what happened, the tool's own words, what to do.
+        let told = not_moved(8760, 8765, &why);
+        assert!(told.starts_with("The port is now 8765, but the private address did not move with it."), "{told}");
+        assert!(told.contains("handler is locked"), "{told}");
+        assert!(told.contains("still leads to port 8760 no longer reaches Iris until it is set up again"), "{told}");
     }
 
     #[test]

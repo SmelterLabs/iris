@@ -490,6 +490,26 @@ describe('Settings → Web and mobile access: how will you connect', () => {
     expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8760');
   });
 
+  it('says so when the port changed but the private address could not follow', async () => {
+    await render(READY);
+    const notice =
+      'The port is now 9100, but the private address did not move with it. Tailscale did not remove the address. It answered: “handler is locked”.';
+    answer = { ...ON, port: 9100, status: { state: 'on', port: 9100 }, privateAddress: { state: 'available' }, notice };
+    await typePort('9100');
+    expect(calls('set_web_access')).toEqual([{ enabled: true, port: 9100 }]);
+    // The change itself is shown as made, with the reason beside it.
+    expect(portField().value).toBe('9100');
+    expect(problem()?.textContent).toBe(notice);
+    expect(area().dataset.webAccessConnect).toBe('available');
+
+    // The note goes away with the next change that has nothing to say.
+    answer = { ...ON, port: 9100, status: { state: 'on', port: 9100 }, privateAddress: { state: 'available' } };
+    current = answer;
+    onChanged!();
+    await settle();
+    expect(problem()).toBeNull();
+  });
+
   it('shows a refusal in plain words and leaves the choice as it was', async () => {
     await render({ ...ON, privateAddress: { state: 'available' } });
     answer = new Error('Tailscale did not set up the address. It answered: “must be an administrator”.');

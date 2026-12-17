@@ -252,6 +252,8 @@ mod desktop {
         pub guide_url: String,
         pub pairing: Option<Pairing>,
         pub devices: Vec<Device>,
+        /// Something to tell the person about the change just made, although it worked.
+        pub notice: Option<String>,
     }
 
     fn info(app: &AppHandle) -> Result<WebAccessInfo, String> {
@@ -310,6 +312,7 @@ mod desktop {
             ),
             pairing,
             devices: paired.devices(),
+            notice: None,
         })
     }
 
@@ -361,7 +364,10 @@ mod desktop {
     /// The choice is saved first, so it survives a restart, and takes effect before this
     /// returns. The paired devices are kept either way. Turning it off also stops Iris from
     /// starting at sign-in, which exists only for access.
-    pub async fn switch(app: &AppHandle, enabled: bool, port: Option<u16>) -> Result<(), String> {
+    ///
+    /// Answers with something to tell the person when the change itself worked but its
+    /// follow-up did not: the private address could not be moved to the new port.
+    pub async fn switch(app: &AppHandle, enabled: bool, port: Option<u16>) -> Result<Option<String>, String> {
         let state = app.state::<AppState>();
         if !enabled && state.snapshot_config()?.web_access.start_at_login {
             crate::keep_running::start_at_login(false)?;
@@ -384,7 +390,8 @@ mod desktop {
         apply_saved(app).await?;
         // A private address goes where the server went, instead of being left pointing at a
         // port nothing answers on. Only when one was seen: otherwise there is nothing to ask
-        // the provider. If the provider refuses, the next look shows what is really there.
+        // the provider. If the provider refuses, the port change stands, the person is told
+        // why, and the next look shows what is really there.
         let had_private = matches!(
             *app.state::<PrivateAddressSeen>().0.lock().unwrap_or_else(|e| e.into_inner()),
             Some(PrivateAddress::Ready { .. })
@@ -393,13 +400,18 @@ mod desktop {
             (had_private, before, access.status())
         {
             if from != to {
-                let _ = tauri::async_runtime::spawn_blocking(move || {
+                let moved = tauri::async_runtime::spawn_blocking(move || {
                     private_address::move_port(&private_address::run_tool, from, to)
                 })
-                .await;
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|moved| moved);
+                if let Err(why) = moved {
+                    return Ok(Some(private_address::not_moved(from, to, &why)));
+                }
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     #[tauri::command]
@@ -415,9 +427,9 @@ mod desktop {
                 WebAccessConfig::PORTS.end()
             ));
         }
-        switch(&app, enabled, port).await?;
+        let notice = switch(&app, enabled, port).await?;
         look(&app, |run, port| Ok(private_address::detect(run, port))).await?;
-        info(&app)
+        Ok(WebAccessInfo { notice, ..info(&app)? })
     }
 
     /// Start Iris, hidden in the tray, when the person signs in to this computer, or stop

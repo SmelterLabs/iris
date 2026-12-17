@@ -72,6 +72,8 @@ export interface WebAccessInfo {
   guideUrl: string;
   pairing: WebAccessPairing | null;
   devices: PairedDevice[];
+  /** Something to tell the person about the change just made, although it worked. */
+  notice?: string | null;
 }
 
 export const MIN_PORT = 1024;

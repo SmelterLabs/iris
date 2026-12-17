@@ -67,6 +67,8 @@
       if (mine === asked) {
         info = answer;
         portText = String(answer.port);
+        // The change worked, but something about it needs the person's attention.
+        problem = answer.notice ?? '';
       }
       return true;
     } catch (e) {
