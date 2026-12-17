@@ -83,12 +83,15 @@
   });
 
   // The clock runs only while a code is on screen. A code that ran out is asked about once,
-  // which takes it off the screen.
+  // which takes it off the screen: the clock stops first, so a slow answer is not asked for
+  // again every second while it is on its way.
   $effect(() => {
     if (!pairing) return;
     const timer = setInterval(() => {
       nowSecs = Math.floor(Date.now() / 1000);
-      if (pairing.expiresAtSecs <= nowSecs) void run(getWebAccess);
+      if (pairing.expiresAtSecs > nowSecs) return;
+      clearInterval(timer);
+      void run(getWebAccess);
     }, 1000);
     return () => clearInterval(timer);
   });

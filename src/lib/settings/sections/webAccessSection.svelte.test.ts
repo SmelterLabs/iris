@@ -279,6 +279,28 @@ describe('Settings → Web and mobile access: pairing', () => {
     expect(devices().textContent).toContain('Android phone');
   });
 
+  it('asks once when a code runs out, however long the answer takes', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    await render({ ...WITH_CODE, pairing: { ...WITH_CODE.pairing!, expiresAtSecs: Math.floor(Date.now() / 1000) + 2 } });
+    const before = calls('get_web_access').length;
+    // The answer is slow: looking at the computer's private address can take many seconds.
+    let finish!: (info: WebAccessInfo) => void;
+    transport.invokeCommand.mockImplementation(
+      () => new Promise<WebAccessInfo>((resolve) => (finish = resolve)),
+    );
+    vi.advanceTimersByTime(12_000);
+    await settle();
+    expect(calls('get_web_access')).toHaveLength(before + 1);
+    // The expired code stays put, counted down to zero, until the answer takes it away.
+    expect(one('[data-web-access-code-life]')?.textContent).toContain('0:00');
+    finish(ON);
+    await settle();
+    expect(one('[data-web-access-code]')).toBeNull();
+    vi.advanceTimersByTime(5_000);
+    await settle();
+    expect(calls('get_web_access')).toHaveLength(before + 1);
+  });
+
   it('takes a code off the screen when it runs out, and stops listening when closed', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
     await render({ ...WITH_CODE, pairing: { ...WITH_CODE.pairing!, expiresAtSecs: Math.floor(Date.now() / 1000) + 2 } });
