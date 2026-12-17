@@ -820,8 +820,9 @@
       if (target.localOnly) return [];
       return historyFromMessages(messagesFromResponse(await getSessionMessages(target.agentId, target.id, 30)));
     },
-    submit: (text, voiceContext) => handleSendTurn(voiceTarget(), text, [], voiceContext),
-    steer: (text) => handleSteerTurn(voiceTarget(), text),
+    chat: () => voiceSessionKey,
+    submit: (text, context, correction) => handleSendTurn(voiceTarget(), text, [], { context, correction }),
+    steer: (text) => handleSteerTurn(voiceTarget(), text, [], true),
     stop: () => handleStopTurn(voiceTarget()),
   });
   // The call follows its chat's turn: a hand-off's reply is read out from it.
@@ -3716,8 +3717,9 @@
     target: Pick<SessionSummary, 'agentId' | 'id' | 'cwd'>,
     text: string,
     attachments: ChatAttachment[],
-    /** Set for a request a voice call hands off: the spoken exchange, for the model only. */
-    voiceContext?: string,
+    /** Set for a request a voice call hands off: the spoken exchange, for the model only, and
+     *  whether the words corrected a turn that ended before it could take them. */
+    voice?: { context: string; correction: boolean },
   ): Promise<AcceptedRun> {
     const idempotencyKey = `iris-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const res = await sendTurn(target.agentId, {
@@ -3726,7 +3728,8 @@
       items: sendItems(attachments),
       cwd: target.cwd?.trim() || null,
       idempotencyKey,
-      voiceContext: voiceContext ?? null,
+      voiceContext: voice?.context ?? null,
+      voiceAside: voice?.correction ?? false,
     });
     if (!res.runId) {
       throw new Error('Gateway did not return a run_id.');
@@ -3778,7 +3781,12 @@
    * only then swap the local placeholder for the real session. If the run cannot be started
    * the placeholder stays as it was and the session just created is removed again.
    */
-  async function sendFirstTurn(s: SessionSummary, text: string, attachments: ChatAttachment[], voiceContext?: string) {
+  async function sendFirstTurn(
+    s: SessionSummary,
+    text: string,
+    attachments: ChatAttachment[],
+    voice?: { context: string; correction: boolean },
+  ) {
     const oldKey = sessionKey(s);
     let pending = findPending(oldKey);
     if (!pending) throw new Error('This session is no longer open. Start a new one.');
@@ -3843,7 +3851,7 @@
         );
         if (levelAccepted) effort = level;
       }
-      accepted = await requestRun(created, text, attachments, voiceContext);
+      accepted = await requestRun(created, text, attachments, voice);
     } catch (err) {
       endFirstTurnSend();
       if (created) void removeUnusedGatewaySession(created.agentId, created.id);
@@ -3879,6 +3887,7 @@
     sessions = [real, ...sessions];
     // A voice call that sent this first message stays with the session under its new key.
     if (voiceSessionKey === oldKey) voiceSessionKey = newKey;
+    voiceCall.chatRenamed(oldKey, newKey);
     if (wasSelected) selectedSessionKey = newKey;
 
     if (pending.pinned && !created.pinned) {
@@ -3902,9 +3911,9 @@
     s: SessionSummary,
     text: string,
     attachments: ChatAttachment[],
-    voiceContext?: string,
+    voice?: { context: string; correction: boolean },
   ) {
-    if (s.localOnly) return sendFirstTurn(s, text, attachments, voiceContext);
+    if (s.localOnly) return sendFirstTurn(s, text, attachments, voice);
     const nowSec = Math.floor(Date.now() / 1000);
     let target = s;
     if (!canSendDirectly(target, connectionAgents)) {
@@ -3922,6 +3931,7 @@
       sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
       // A voice call that asked for this message stays with the chat it became.
       if (voiceSessionKey === oldKey) voiceSessionKey = sessionKey(mergedFork);
+      voiceCall.chatRenamed(oldKey, sessionKey(mergedFork));
       selectedSessionKey = sessionKey(mergedFork);
       target = mergedFork;
     } else {
@@ -3932,7 +3942,7 @@
     const sentAtMs = Date.now();
     let accepted: AcceptedRun;
     try {
-      accepted = await requestRun(target, text, attachments, voiceContext);
+      accepted = await requestRun(target, text, attachments, voice);
     } catch (err) {
       // The session connection may have gone; the next message is then sent the other way.
       void refreshSessionLinks();
@@ -3959,7 +3969,13 @@
    * Steer the running turn. Chips go by id, as with a message, and Rust refuses them when the
    * gateway cannot take them with a steer, so they are never dropped on the way.
    */
-  async function handleSteerTurn(s: SessionSummary, text: string, attachments: ChatAttachment[] = []) {
+  async function handleSteerTurn(
+    s: SessionSummary,
+    text: string,
+    attachments: ChatAttachment[] = [],
+    /** Said aloud on a voice call, whose voice already answered it. */
+    spoken = false,
+  ) {
     const key = sessionKey(s);
     const run = activeRuns[key];
     if (!run || isRunTerminal(run.status)) {
@@ -3970,7 +3986,11 @@
     await steerRun(
       s.agentId,
       run.runId,
-      attachments.length > 0 ? { input: text, items: sendItems(attachments) } : { input: text },
+      {
+        input: text,
+        ...(attachments.length > 0 ? { items: sendItems(attachments) } : {}),
+        ...(spoken ? { spoken: true } : {}),
+      },
     );
     // Events of the turn may have arrived while the steer was on its way.
     const latest = activeRuns[key];
@@ -4661,6 +4681,7 @@
             runsOverSessionConnection(selectedSession, connectionAgents)}
           onStop={() => handleStopTurn(selectedSession)}
           voice={chatVoice}
+          spokenLines={voiceCall.spokenLines.filter((line) => line.chat === selKey)}
           onVoiceStart={(engine) => startVoiceCall(selectedSession, engine)}
           onApprove={(choice) => handleApproveTurn(selectedSession, choice)}
           onAnswerQuestion={(answer) => handleAnswerQuestion(selectedSession, answer)}

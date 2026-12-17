@@ -16,7 +16,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Grok Voice for voice calls:** A voice call can now run on Hermes' Grok Voice engine as well as GPT-Live, on the host's SuperGrok / X Premium+ sign-in or xAI API key. When both engines are set up, the microphone button lists them with the credential each would run on and starts the call on the one you choose; right-click the button to see the list at any time, including why an engine is not set up. A call on a sign-in draws on that plan's allowance.
 - **Gemini Live for voice calls:** A voice call can now run on Hermes' Gemini Live engine. It needs a Gemini API key in Hermes on the host (no Google plan covers it; the key has a free tier), and is listed greyed out with the reason when the host has none. When Google ends a connection at its time limit, the call carries on over a new one; a call that cannot be carried over says it reached the time limit.
 - **Voice calls on macOS and Linux:** The macOS app now declares its use of the microphone, so the first call shows the system's prompt instead of being blocked. On Linux the microphone is switched on for the Iris window, and GPT-Live is shown as unavailable with the reason when the system's webview has no WebRTC; Grok Voice and Gemini Live still work there. Neither has been confirmed on real hardware yet.
+- **Spoken lines in the chat:** What the voice says itself during a call ("Sure, checking that now") and small talk it answers without the agent now stay in the chat as small grey rows under the turn they were said in. They are shown only: never sent to the agent or a model, not saved with the chat, and gone when Iris closes.
+- **Try again after a blocked microphone:** On Windows, choosing **Block** in the microphone prompt used to make every later call fail. The call's note now offers **Try again**, which forgets that answer for the Iris window and shows the prompt once more.
 - **Voice settings:** **Settings → Voice** shows, per agent, which voice engines its Hermes can run, on which credential, and why an engine is not ready. Choose the engine, each engine's voice, and whether GPT-Live and Grok Voice run on the sign-in or the API key. The choices are stored in the agent's Hermes profile, so every Hermes client uses them, and the microphone button starts from the stored engine.
+
+### Changed
+- **Spoken corrections are marked as spoken:** A correction you say while the agent works is now sent with a mark that the voice already answered you, so the agent applies the change without replying to it again. It needs a Hermes on the host whose gateway contract lists the mark; with an older one the correction is added as before.
+
+### Fixed
+- **A greeting no longer opens your next request:** Words the voice answered itself, such as "Hi", were sometimes put at the start of the next request sent to the agent. They are now left out.
 
 ## [0.3.5] - 2026-12-17
 

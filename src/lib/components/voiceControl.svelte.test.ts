@@ -14,6 +14,7 @@ import VoiceControl from './VoiceControl.svelte';
 
 const host: VoiceCallHost = {
   agentId: 'agent-alpha',
+  chat: () => 'agent-alpha:session-1',
   seedHistory: async () => [],
   submit: async () => {},
   steer: async () => {},

@@ -14,6 +14,18 @@ const fake = vi.hoisted(() => ({
   socketSessions: [] as string[],
   startError: null as null | Error,
   window: [] as { speaker: 'assistant' | 'user'; text: string; startMs: number; endMs: number }[],
+  /** The commands the call sent to the backend, and what the next one is refused with. */
+  commands: [] as string[],
+  commandError: null as null | string,
+}));
+
+vi.mock('../transport', async (original) => ({
+  ...(await original<typeof import('../transport')>()),
+  invokeCommand: async (command: string) => {
+    fake.commands.push(command);
+    if (fake.commandError) throw fake.commandError;
+    return null;
+  },
 }));
 
 vi.mock('./gptLive', () => ({
@@ -62,7 +74,16 @@ vi.mock('./realtimeSocket', async () => {
   };
 });
 
-import { historyFromMessages, runProgress, runResponse, VoiceCall, type VoiceCallHost } from './call.svelte';
+import {
+  historyFromMessages,
+  runProgress,
+  runResponse,
+  spokenLinesByTurn,
+  VoiceCall,
+  type VoiceCallHost,
+  type VoiceSpokenLine,
+} from './call.svelte';
+import type { Turn } from '../transcript';
 
 function run(id: string, patch: Partial<ActiveRunState> = {}): ActiveRunState {
   return {
@@ -134,21 +155,76 @@ describe('historyFromMessages', () => {
   });
 });
 
+describe('spokenLinesByTurn', () => {
+  const turn = (id: string, patch: Partial<Turn>): Turn => ({
+    id,
+    blocks: [],
+    outcome: 'completed',
+    live: false,
+    startedAtMs: null,
+    needsInput: null,
+    ...patch,
+  });
+  const line = (id: number, at: number): VoiceSpokenLine => ({ id, at, chat: 'chat-1', speaker: 'voice', text: `line ${id}` });
+  const reply = (atMs: number | null): Turn['blocks'][number] => ({
+    kind: 'reply',
+    id: 'reply',
+    text: 'Done.',
+    images: [],
+    roleLabel: null,
+    tokenCount: null,
+    atMs,
+  });
+
+  it('puts each line under the last turn begun before it, and earlier ones before the first turn', () => {
+    const turns = [
+      turn('turn-1', { blocks: [reply(2_000)] }),
+      // A turn with no time of its own cannot be told from the one before it.
+      turn('turn-2', { blocks: [reply(null)] }),
+      turn('run:r3', { live: true, startedAtMs: 5_000 }),
+    ];
+    const placed = spokenLinesByTurn([line(1, 1_000), line(2, 2_000), line(3, 4_000), line(4, 6_000)], turns);
+    expect(placed.get(null)?.map((entry) => entry.id)).toEqual([1]);
+    expect(placed.get('turn-1')?.map((entry) => entry.id)).toEqual([2, 3]);
+    expect(placed.get('turn-2')).toBeUndefined();
+    expect(placed.get('run:r3')?.map((entry) => entry.id)).toEqual([4]);
+  });
+});
+
 describe('VoiceCall', () => {
-  let host: VoiceCallHost & { submitted: { text: string; context: string }[]; stopped: number; steered: string[] };
+  let host: VoiceCallHost & {
+    submitted: { text: string; context: string }[];
+    /** Whether each submitted turn was a spoken correction, in order. */
+    corrections: boolean[];
+    stopped: number;
+    steered: string[];
+  };
 
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(100_000);
-    Object.assign(fake, { handlers: null, spoken: [], notes: [], closed: 0, socketSessions: [], startError: null, window: [] });
+    Object.assign(fake, {
+      handlers: null,
+      spoken: [],
+      notes: [],
+      closed: 0,
+      socketSessions: [],
+      startError: null,
+      window: [],
+      commands: [],
+      commandError: null,
+    });
     host = {
       agentId: 'agent-alpha',
+      chat: () => 'agent-alpha:session-1',
       submitted: [],
+      corrections: [],
       stopped: 0,
       steered: [],
       seedHistory: async () => [],
-      submit: async (value, context) => {
+      submit: async (value, context, correction) => {
         host.submitted.push({ text: value, context });
+        host.corrections.push(correction);
       },
       steer: async (value) => {
         host.steered.push(value);
@@ -359,11 +435,148 @@ describe('VoiceCall', () => {
     expect(call.status).toBe('idle');
     expect(call.notice?.text).toContain('connection');
   });
+
+  /** Someone says `words` on the call: it reaches the call and the session's transcript. */
+  function say(speaker: 'assistant' | 'user', words: string, extra: { relayed?: true; utterance?: number } = {}) {
+    const at = Date.now();
+    const fragment = { speaker, text: words, startMs: at, endMs: at + 100, ...extra };
+    fake.window = [...fake.window, fragment];
+    fake.handlers!.onTranscript?.(fragment);
+  }
+
+  const shown = (call: VoiceCall) => call.spokenLines.map((line) => `${line.speaker}: ${line.text}`);
+
+  it('keeps what the voice said itself for the chat, and never a reply it reads out', async () => {
+    const call = new VoiceCall(host);
+    await call.start('gpt-live');
+    say('user', 'Hi.', { utterance: 1 });
+    await vi.advanceTimersByTimeAsync(500);
+    say('assistant', 'Hello!');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(shown(call)).toEqual(['user: Hi.', 'voice: Hello!']);
+    expect(call.spokenLines.every((line) => line.chat === 'agent-alpha:session-1')).toBe(true);
+
+    say('assistant', 'Today is Thursday.', { relayed: true });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(shown(call)).toHaveLength(2);
+
+    // A line still being said when the call ends is kept too, and nothing of it was sent.
+    say('assistant', 'Anything else?');
+    call.end();
+    expect(shown(call).at(-1)).toBe('voice: Anything else?');
+    expect(host.submitted).toEqual([]);
+    expect(host.steered).toEqual([]);
+
+    call.chatRenamed('agent-alpha:session-1', 'agent-alpha:session-2');
+    expect(call.spokenLines.every((line) => line.chat === 'agent-alpha:session-2')).toBe(true);
+  });
+
+  it('shows a request the voice handed off as its message only, with the voice\'s own line beside it', async () => {
+    const call = new VoiceCall(host);
+    await call.start('gpt-live');
+    say('user', 'What is the date today?', { utterance: 1 });
+    await vi.advanceTimersByTimeAsync(300);
+    say('assistant', 'Sure, checking that now.');
+    await fake.handlers!.onDelegation('d1', fake.window, { utterance: 1 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(host.submitted.map((turn) => turn.text)).toEqual(['What is the date today?']);
+    expect(shown(call)).toEqual(['voice: Sure, checking that now.']);
+  });
+
+  it('does not repeat a greeting the voice answered itself at the start of the next request', async () => {
+    const call = new VoiceCall(host);
+    await call.start('gpt-live');
+    say('user', 'Hi.', { utterance: 1 });
+    await vi.advanceTimersByTimeAsync(500);
+    say('assistant', 'Hello!');
+    await vi.advanceTimersByTimeAsync(5_000);
+    await handOff('d1', 'What is the date today?');
+    expect(host.submitted.map((turn) => turn.text)).toEqual(['What is the date today?']);
+  });
+
+  it('still sends words the voice answered itself when it hands them off after all', async () => {
+    const call = new VoiceCall(host);
+    await call.start('gpt-live');
+    say('user', 'What is the tallest mountain in Japan?', { utterance: 1 });
+    await vi.advanceTimersByTimeAsync(500);
+    say('assistant', 'Mount Fuji.');
+    await vi.advanceTimersByTimeAsync(5_000);
+    await fake.handlers!.onDelegation('d1', fake.window, { utterance: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.submitted.map((turn) => turn.text)).toEqual(['What is the tallest mountain in Japan?']);
+  });
+
+  it('marks a correction as spoken only when it becomes a turn of its own', async () => {
+    const call = new VoiceCall(host);
+    await call.start('gpt-live');
+    await handOff('d1', 'Research three hotels in Lisbon.');
+    call.observeRun(run('r1'));
+    const correct = async (words: string) => {
+      fake.window = [...fake.window, { speaker: 'user', text: words, startMs: Date.now(), endMs: Date.now() + 100 }];
+      await fake.handlers!.onDelegation('d2', fake.window, { action: 'steer', request: words });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await correct('Make it four hotels.');
+    expect(host.steered).toEqual(['Make it four hotels.']);
+    expect(host.corrections).toEqual([false]);
+
+    // The turn has ended and refuses the next correction: it is sent as a turn, marked.
+    host.steer = async () => {
+      throw new Error('The run has ended.');
+    };
+    await correct('And one in Porto.');
+    expect(host.submitted.at(-1)?.text).toBe('And one in Porto.');
+    expect(host.corrections).toEqual([false, true]);
+
+    // The chat already shows the turn as ended: no steer is tried, and the turn is marked too.
+    call.observeRun(run('r2', { status: 'completed' }));
+    await correct('Add prices as well.');
+    expect(host.submitted.at(-1)?.text).toBe('Add prices as well.');
+    expect(host.corrections).toEqual([false, true, true]);
+  });
+
+  it('does not mark a first request the voice handed off as a correction', async () => {
+    const call = new VoiceCall(host);
+    await call.start('gpt-live');
+    fake.window = [{ speaker: 'user', text: 'Research three hotels in Lisbon.', startMs: 1, endMs: 2 }];
+    await fake.handlers!.onDelegation('d1', fake.window, { action: 'steer', request: 'Research three hotels in Lisbon.' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.corrections).toEqual([false]);
+  });
+
+  it('offers to ask again for a refused microphone, after forgetting the stored refusal', async () => {
+    fake.startError = new DOMException('denied', 'NotAllowedError');
+    const call = new VoiceCall(host);
+    await call.start('grok-live');
+    expect(call.notice?.microphone).toBe(true);
+
+    const restarted: string[] = [];
+    await call.retryMicrophone((engine) => restarted.push(engine));
+    expect(fake.commands).toEqual(['reset_microphone_permission']);
+    expect(restarted).toEqual(['grok-live']);
+
+    // A refusal that could not be forgotten is said, and no call is started on it.
+    fake.commandError = 'The webview did not answer.';
+    await call.retryMicrophone((engine) => restarted.push(engine));
+    expect(restarted).toEqual(['grok-live']);
+    expect(call.notice).toEqual({
+      kind: 'error',
+      text: 'The microphone permission could not be reset: The webview did not answer.',
+    });
+  });
+
+  it('offers no retry when the call failed for another reason', async () => {
+    fake.startError = new DOMException('none', 'NotFoundError');
+    const call = new VoiceCall(host);
+    await call.start('gpt-live');
+    expect(call.notice).toEqual({ kind: 'error', text: 'No microphone was found.' });
+  });
 });
 
 describe('VoiceCall captions and notices', () => {
   const host: VoiceCallHost = {
     agentId: 'agent-alpha',
+    chat: () => 'agent-alpha:session-1',
     seedHistory: async () => [],
     submit: async () => {},
     steer: async () => {},

@@ -156,7 +156,7 @@
   import ContextRing from './ContextRing.svelte';
   import VoiceCallLine from './VoiceCallLine.svelte';
   import VoiceControl from './VoiceControl.svelte';
-  import type { VoiceCall } from '../voice/call.svelte';
+  import { spokenLinesByTurn, type VoiceCall, type VoiceSpokenLine } from '../voice/call.svelte';
   import type { CallEngine, EngineChoice } from '../voice/engines';
   import { isNearScrollEnd } from '../textZoom';
   import ApprovalCard from './ApprovalCard.svelte';
@@ -280,6 +280,11 @@
      */
     voice?: { call: VoiceCall; engines: { choices: EngineChoice[]; chosen: EngineChoice | null } } | null;
     onVoiceStart?: (engine: CallEngine) => void;
+    /**
+     * What was said on voice calls in this chat beside its messages: the voice's own words and
+     * the words of the user that it answered itself. Shown only, and gone when the app closes.
+     */
+    spokenLines?: readonly VoiceSpokenLine[];
     onApprove: (choice: string) => Promise<void>;
     /** Answer the question the agent asked in the running turn; empty skips it. */
     onAnswerQuestion?: (answer: string) => Promise<void>;
@@ -387,6 +392,7 @@
     onStop,
     voice = null,
     onVoiceStart = () => {},
+    spokenLines = [],
     onApprove,
     onAnswerQuestion,
     directSend,
@@ -2041,6 +2047,7 @@
     return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId)?.id ?? null, messages);
   });
   const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext, ephemeralTurns));
+  const spokenByTurn = $derived(spokenLinesByTurn(spokenLines, turns));
   const anchoredSubagents = $derived(
     subagentRoster && subagentRoster.items.length > 0
       ? anchorSubagentBatchesToTurns(groupSubagentBatches(subagentRoster.items), turns)
@@ -2744,6 +2751,19 @@
     </div>
   {/if}
 
+  {#snippet spokenRows(rows: VoiceSpokenLine[] | undefined)}
+    {#if rows}
+      <div class="space-y-0.5 px-1" data-spoken-lines>
+        {#each rows as row (row.id)}
+          <p class="text-scaled-[11px] leading-relaxed iris-dim" data-spoken-line={row.speaker}>
+            <span class="font-medium">{row.speaker === 'user' ? 'You said' : 'Voice'}:</span>
+            {row.text}
+          </p>
+        {/each}
+      </div>
+    {/if}
+  {/snippet}
+
   <!-- The floating worker and task lists share the transcript stage. -->
   <div bind:this={stageEl} class="relative flex min-h-0 flex-1 flex-col" data-chat-stage>
   <!-- Transcript Scroll Container -->
@@ -2763,7 +2783,7 @@
           <div class="iris-skeleton h-16 animate-pulse rounded-xl"></div>
         {/each}
       </div>
-    {:else if turns.length === 0 && historyError === null}
+    {:else if turns.length === 0 && historyError === null && spokenLines.length === 0}
       <div class="iris-card mx-auto mt-12 max-w-md p-6 text-center text-xs iris-muted">
         <p class="font-medium iris-ink">Fresh session with {session.agentName}</p>
         <p class="mt-1.5 leading-relaxed iris-dim">
@@ -2804,6 +2824,7 @@
             {/if}
           </div>
         {/if}
+        {@render spokenRows(spokenByTurn.get(null))}
         {#each turns as turn, turnIndex (turn.id)}
           {@const tail = tailBlock(turn)}
           <div class="space-y-2.5" data-turn={turn.id} data-turn-outcome={turn.outcome}>
@@ -3021,6 +3042,7 @@
             {#each noticesForTurn(modelNotices, turn.id, liveTurnId) as notice (notice.runId)}
               <ModelNoticeLine {notice} />
             {/each}
+            {@render spokenRows(spokenByTurn.get(turn.id))}
 
             {#if activeRun && turn === liveTurn}
               {#if activeRun.pendingSteer}
@@ -3373,7 +3395,7 @@
         ></div>
 
         {#if voice}
-          <VoiceCallLine call={voice.call} />
+          <VoiceCallLine call={voice.call} onRetry={onVoiceStart} />
         {/if}
         <!-- On a phone held upright the setup controls take a line of their own, full size
              and scrolling sideways if they must; the send actions follow on the next line. -->

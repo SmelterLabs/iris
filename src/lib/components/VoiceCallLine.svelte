@@ -4,8 +4,10 @@
    * say, or the voice's own line. It also carries why the last call ended or could not start.
    */
   import type { VoiceCall } from '../voice/call.svelte';
+  import type { CallEngine } from '../voice/engines';
 
-  let { call }: { call: VoiceCall } = $props();
+  /** `onRetry` starts a call in this chat, as the voice button does. */
+  let { call, onRetry }: { call: VoiceCall; onRetry: (engine: CallEngine) => void } = $props();
 
   const caption = $derived(
     call.said.trim()
@@ -23,6 +25,16 @@
     data-voice-notice
   >
     {call.notice.text}
+    {#if call.notice.microphone}
+      <button
+        type="button"
+        class="iris-btn-quiet ml-1 px-1 text-scaled-[11px]"
+        data-voice-retry
+        onclick={() => void call.retryMicrophone(onRetry)}
+      >
+        Try again
+      </button>
+    {/if}
     <button type="button" class="iris-btn-quiet ml-1 px-1 text-scaled-[11px]" onclick={() => (call.notice = null)}>
       Dismiss
     </button>

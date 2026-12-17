@@ -11,14 +11,16 @@
  * client, in the modules this one wires together.
  */
 import { isRunTerminal } from '../runs';
-import { extractMessageParts } from '../transcript';
+import { extractMessageParts, type Turn } from '../transcript';
+import { invokeCommand } from '../transport';
 import type { ActiveRunState, PersistedMessage } from '../types';
+import { LiveVoiceCaptions } from './captions';
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './corrections';
 import { LiveFinishedNote } from './finishedNote';
 import { CALL_ENGINES, type CallEngine } from './engines';
 import { VoiceFloor } from './floor';
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from './progress';
-import { delegationPrompt, delegationTurn, requestKey } from './prompt';
+import { answeredByVoice, delegationPrompt, delegationTurn, requestKey } from './prompt';
 import { replySentences, SpokenLedger, unheardAnswerContext } from './reply';
 import { capSpokenReply, cutReplyClosing } from './replyLength';
 import { sanitizeTextForSpeech } from './speechText';
@@ -48,6 +50,8 @@ const PROGRESS_NOTE_HOLD_MS = 2_500;
 /** Quiet between two stretches of the voice's words that makes the second a new caption line. */
 const CAPTION_LINE_GAP_MS = 1_200;
 const TICK_MS = 200;
+/** The newest spoken lines kept for display, across every chat, until the app closes. */
+const MAX_SPOKEN_LINES = 600;
 
 export type VoiceCallStatus = 'idle' | 'connecting' | 'listening' | 'speaking' | 'working' | 'needs-you';
 
@@ -55,16 +59,37 @@ export type VoiceCallStatus = 'idle' | 'connecting' | 'listening' | 'speaking' |
 export interface VoiceCallNotice {
   kind: 'error' | 'info';
   text: string;
+  /** The microphone was refused: the notice offers to ask for it again. */
+  microphone?: true;
+}
+
+/**
+ * Something said on a call that is no message of the chat, kept for display only: the voice's own
+ * words, or words of the user that the voice answered itself. It is never sent to a gateway or a
+ * model, and it is gone when the app closes.
+ */
+export interface VoiceSpokenLine {
+  id: number;
+  /** When the line was added to the chat, in milliseconds since the epoch. */
+  at: number;
+  /** The chat it was said in (`VoiceCallHost.chat`). */
+  chat: string;
+  speaker: 'user' | 'voice';
+  text: string;
 }
 
 /** The chat a call talks to. Read live: the chat's turn changes under a running call. */
 export interface VoiceCallHost {
   agentId: string;
+  /** What names the call's chat now, for the lines said in it; null once the chat is gone. */
+  chat(): null | string;
   /** Recent text turns of the chat, so the voice knows what was said before the call. */
   seedHistory(): Promise<LiveHistoryMessage[]>;
-  /** Send what the user said as a turn; `voiceContext` is the spoken exchange, for the model. */
-  submit(text: string, voiceContext: string): Promise<void>;
-  /** Add what the user said to the running turn. Rejects when the turn has ended. */
+  /** Send what the user said as a turn; `voiceContext` is the spoken exchange, for the model.
+   *  `correction`: the words corrected a turn that ended before it could take them, and the voice
+   *  already answered them aloud. */
+  submit(text: string, voiceContext: string, correction: boolean): Promise<void>;
+  /** Add what the user said aloud to the running turn. Rejects when the turn has ended. */
   steer(text: string): Promise<void>;
   /** Stop the running turn. */
   stop(): Promise<void>;
@@ -82,17 +107,21 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function microphoneError(error: DOMException): string {
+function microphoneNotice(error: DOMException): VoiceCallNotice {
   if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
-    return 'Iris is not allowed to use the microphone. Allow it for Iris and for desktop apps in your system settings, then try again.';
+    return {
+      kind: 'error',
+      microphone: true,
+      text: 'Iris is not allowed to use the microphone. Choose Try again to be asked for it once more. If no prompt appears, allow the microphone for Iris and for desktop apps in your system settings.',
+    };
   }
   if (error.name === 'NotFoundError' || error.name === 'OverconstrainedError') {
-    return 'No microphone was found.';
+    return { kind: 'error', text: 'No microphone was found.' };
   }
   if (error.name === 'NotSupportedError') {
-    return 'This window cannot capture a microphone.';
+    return { kind: 'error', text: 'This window cannot capture a microphone.' };
   }
-  return 'The microphone could not be opened. Another app may be using it.';
+  return { kind: 'error', text: 'The microphone could not be opened. Another app may be using it.' };
 }
 
 function fallbackNotice(fallback: LiveAuthFallback, engine: string): string {
@@ -140,6 +169,28 @@ export function historyFromMessages(messages: PersistedMessage[]): LiveHistoryMe
   );
 }
 
+/**
+ * Where a chat's spoken lines show: each under the last turn that had begun when the line was
+ * added, or under `null` when it came before the chat's first turn. A turn began when it started
+ * here, or else at the time of its first message.
+ */
+export function spokenLinesByTurn(
+  lines: readonly VoiceSpokenLine[],
+  turns: readonly Turn[],
+): Map<null | string, VoiceSpokenLine[]> {
+  const begun = turns.flatMap((turn) => {
+    const times = turn.blocks.flatMap((block) => (block.kind === 'activity' ? [] : [block.atMs]));
+    const at = turn.startedAtMs ?? times.find((time) => time !== null);
+    return at == null ? [] : [{ at, id: turn.id }];
+  });
+  const placed = new Map<null | string, VoiceSpokenLine[]>();
+  for (const line of lines) {
+    const turn = begun.filter((entry) => entry.at <= line.at).at(-1)?.id ?? null;
+    placed.set(turn, [...(placed.get(turn) ?? []), line]);
+  }
+  return placed;
+}
+
 /** How far the turn has got, for the voice's quiet status note. */
 export function runProgress(run: ActiveRunState | null): null | VoiceTurnProgress {
   if (!run) return null;
@@ -162,6 +213,8 @@ export class VoiceCall {
   notice = $state<null | VoiceCallNotice>(null);
   /** The engine of the call under way, or of the last one. */
   engine = $state<CallEngine>('gpt-live');
+  /** What was said on calls beside the chats' own messages, oldest first, for display only. */
+  spokenLines = $state<VoiceSpokenLine[]>([]);
 
   private readonly host: VoiceCallHost;
   /** The chat's latest turn, as `observeRun` last saw it. */
@@ -212,6 +265,34 @@ export class VoiceCall {
   private taskInCall = false;
   /** The last user words a hand-off took; a later request must not repeat them. */
   private delegatedThrough: LiveTranscriptFragment | null = null;
+  /** Where that boundary stood before the captions last took words as answered by the voice: a
+   *  hand-off that then arrives with no newer words is for those words after all. */
+  private captionTakenFrom: null | { from: LiveTranscriptFragment | null } = null;
+  private spokenLineId = 0;
+  /** The voice's own words as lines of the chat; what it reads out for Hermes is marked `relayed`
+   *  by the session and never becomes one. */
+  private readonly captions = new LiveVoiceCaptions({
+    begin: () => (text, speaker) => {
+      const chat = this.host.chat();
+      if (!chat) return;
+      const line = { at: Date.now(), chat, id: ++this.spokenLineId, speaker: speaker ?? ('voice' as const), text };
+      this.spokenLines = [...this.spokenLines, line].slice(-MAX_SPOKEN_LINES);
+    },
+    // Words shown as the user's with the voice's answer were the voice's to handle: like a
+    // hand-off, they are taken. Words it asked back about stay for the request they open.
+    filedHeard: (endMs) => {
+      const window = this.session?.contextWindow() ?? [];
+      const from = this.delegatedThrough ? window.indexOf(this.delegatedThrough) : -1;
+      const filed = window
+        .filter((fragment, index) => index > from && fragment.speaker === 'user' && fragment.endMs <= endMs)
+        .at(-1);
+      if (filed && answeredByVoice(window, filed)) {
+        this.captionTakenFrom = { from: this.delegatedThrough };
+        this.delegatedThrough = filed;
+      }
+    },
+    isSpeaking: () => this.speaking,
+  });
   /** The reply is being read: later sentences follow without waiting for silence. */
   private resultFlowing = false;
   /** The request the user was told about (an approval or a question waiting in the chat). */
@@ -303,6 +384,7 @@ export class VoiceCall {
     this.starting = false;
     this.clearTimers();
     this.utterance = '';
+    this.captions.flush();
     this.finishedNote.cancel();
     const session = this.session;
     this.session = null;
@@ -315,6 +397,25 @@ export class VoiceCall {
     this.heard = '';
     this.said = '';
     this.status = 'idle';
+  }
+
+  /** A chat got a new name (its first message created it, or it was continued as a branch): the
+   *  lines said in it follow. */
+  chatRenamed(from: string, to: string): void {
+    this.spokenLines = this.spokenLines.map((line) => (line.chat === from ? { ...line, chat: to } : line));
+  }
+
+  /**
+   * Ask for the microphone again after it was refused. WebView2 keeps a Block for good, so the
+   * refusal stored for this page is forgotten first; `restart` then starts the call, which asks.
+   */
+  retryMicrophone(restart: (engine: CallEngine) => void): Promise<void> {
+    return invokeCommand<null>('reset_microphone_permission').then(
+      () => restart(this.engine),
+      (error: unknown) => {
+        this.notice = { kind: 'error', text: `The microphone permission could not be reset: ${describe(error)}` };
+      },
+    );
   }
 
   toggleMute(): void {
@@ -339,6 +440,7 @@ export class VoiceCall {
     this.floor = floor;
     this.taskInCall = false;
     this.delegatedThrough = null;
+    this.captionTakenFrom = null;
     this.consume();
 
     const current = () => this.session === session;
@@ -349,7 +451,7 @@ export class VoiceCall {
       };
 
     /** Add what the user said to the running turn; when the turn cannot take it, send it anew. */
-    const noteRunningTurn = (prompt: string, generation: number, submit: () => void) => {
+    const noteRunningTurn = (prompt: string, generation: number, submit: (correction: boolean) => void) => {
       this.idleHoldMs = STEER_SETTLE_MS;
       return this.host.steer(prompt).then(
         () => {
@@ -358,7 +460,7 @@ export class VoiceCall {
           }
         },
         () => {
-          if (current() && this.generation === generation) submit();
+          if (current() && this.generation === generation) submit(true);
         },
       );
     };
@@ -391,6 +493,7 @@ export class VoiceCall {
       }),
       onTranscript: whileCurrent((fragment) => {
         if (fragment.speaker !== 'user') {
+          this.captions.voiceSaid(fragment);
           const now = Date.now();
           const relayed = fragment.relayed === true;
           if (now - this.saidAt > CAPTION_LINE_GAP_MS || relayed !== this.saidRelayed) this.said = '';
@@ -399,6 +502,7 @@ export class VoiceCall {
           this.said += fragment.text;
           return;
         }
+        this.captions.userSaid(fragment);
         floor.userHeard(Date.now());
         this.resultFlowing = false;
         this.finishedNote.send();
@@ -432,9 +536,11 @@ export class VoiceCall {
           }
         }, UTTERANCE_SETTLE_MS);
       }),
+      onTranscriptCut: whileCurrent((item, heard) => this.captions.voiceCut(item, heard)),
       onClosed: (reason) => {
         if (!current()) return;
         this.session = null;
+        this.captions.flush();
         this.clearTimers();
         this.setDelegation(null);
         this.heard = '';
@@ -446,7 +552,13 @@ export class VoiceCall {
       },
       onDelegation: async (delegationId, context, options) => {
         if (!current()) return;
-        const heard = delegationPrompt(context, this.delegatedThrough);
+        // The user words this hand-off takes: those after the boundary or, when none are newer,
+        // the ones the captions last took as answered by the voice (a hand-off still came).
+        const taken = this.captionTakenFrom;
+        this.captionTakenFrom = null;
+        const fresh = delegationPrompt(context, this.delegatedThrough);
+        const owned = !fresh.said && taken ? taken.from : this.delegatedThrough;
+        const heard = owned === this.delegatedThrough ? fresh : delegationPrompt(context, owned);
         // The chat shows what the user said, never the voice's rewrite of it.
         const { prompt: said, restatement } = delegationTurn(
           heard,
@@ -480,6 +592,9 @@ export class VoiceCall {
           return;
         }
 
+        // What the user just said became a request: its message in the chat shows it.
+        this.captions.delegated();
+
         // A hand-off whose request is a bare "stop" is "Stop. Actually, …" whose rest has not
         // transcribed yet: settle, then read the transcript again.
         const stopOnly = Boolean(heardPrompt) && isVoiceStopCommand(heardPrompt);
@@ -487,7 +602,7 @@ export class VoiceCall {
         if (stopOnly) {
           await new Promise((resolve) => window.setTimeout(resolve, UTTERANCE_SETTLE_MS));
           if (!current()) return;
-          reread = delegationPrompt(session.contextWindow(), this.delegatedThrough);
+          reread = delegationPrompt(session.contextWindow(), owned);
         }
         const voiceContext = `${reread?.context ?? heard.context}${restatement}`;
         const prompt = reread ? reread.prompt : heardPrompt;
@@ -499,7 +614,7 @@ export class VoiceCall {
 
         const request = requestKey(options?.request);
 
-        const submit = () => {
+        const submit = (correction = false) => {
           const superseding = this.busy();
           const unheard = this.unheardFinishedAnswer();
           const turnContext = unheard.length ? `${voiceContext}\n${unheardAnswerContext(unheard)}` : voiceContext;
@@ -528,7 +643,7 @@ export class VoiceCall {
           const stopped = superseding ? this.host.stop().catch(() => undefined) : Promise.resolve();
           this.sendingGeneration = generation;
           void stopped
-            .then(() => this.host.submit(prompt, turnContext))
+            .then(() => this.host.submit(prompt, turnContext, correction))
             .then(
               () => {
                 if (this.sendingGeneration === generation) this.sendingGeneration = null;
@@ -553,7 +668,9 @@ export class VoiceCall {
           if (options.action === 'steer') this.forgetUnsaid();
           return noteRunningTurn(prompt, generation, submit);
         }
-        submit();
+        // A correction of this call's task that arrives after its turn has ended becomes a turn of
+        // its own, marked like one the turn refused.
+        submit((options?.action === 'aside' || options?.action === 'steer') && this.taskInCall);
       },
       onError: whileCurrent((message, fatal) => {
         this.notice = { kind: fatal ? 'error' : 'info', text: message };
@@ -590,10 +707,8 @@ export class VoiceCall {
       session.close();
       if (this.epoch !== epoch) return;
       this.status = 'idle';
-      this.notice = {
-        kind: 'error',
-        text: error instanceof DOMException ? microphoneError(error) : describe(error),
-      };
+      this.notice =
+        error instanceof DOMException ? microphoneNotice(error) : { kind: 'error', text: describe(error) };
     }
   }
 

@@ -411,7 +411,13 @@ async fn a_voice_hand_off_is_submitted_as_a_spoken_turn_with_its_exchange() {
     let bench = bench(&fake);
     bench
         .link
-        .send_voice_turn(SID, "Check the date", None, "sub-voice", "User: Check the date")
+        .send_voice_turn(
+            SID,
+            "Check the date",
+            None,
+            "sub-voice",
+            VoiceTurn { context: "User: Check the date", correction: false },
+        )
         .await
         .expect("send");
     bench.link.send_turn(SID, "Typed", Vec::new(), None, "sub-typed").await.expect("send");
@@ -667,7 +673,7 @@ async fn stopping_withdraws_a_queued_message_and_interrupts_a_running_turn() {
     bench.next_frame().await;
     bench.link.stop(&run_id).await.expect("stop running");
     assert_eq!(fake.calls("session.interrupt")[0], json!({ "session_id": SID, "execution_generation": 12 }));
-    bench.link.steer(&run_id, "Use the other file").await.expect("steer");
+    bench.link.steer(&run_id, "Use the other file", false).await.expect("steer");
     assert_eq!(fake.calls("session.steer")[0], json!({ "session_id": SID, "execution_generation": 12, "text": "Use the other file" }));
 }
 
@@ -2075,6 +2081,56 @@ fn steer_contract(extra: Value) -> String {
     .to_string()
 }
 
+/// A contract whose `session.steer` and `prompt.submit` both declare `voice_aside`, or neither.
+fn voice_contract(declared: bool) -> String {
+    let properties = if declared { json!({ "voice_aside": { "type": "object" } }) } else { json!({}) };
+    json!({
+        "openrpc": "1.3.2",
+        "info": { "title": "Hermes TUI/Desktop gateway", "version": "1" },
+        "methods": [
+            { "name": "session.steer", "params": [{ "name": "params", "schema": { "type": "object", "properties": properties } }] },
+            { "name": "prompt.submit", "params": [{ "name": "params", "schema": { "$ref": "#/components/schemas/SubmitParams" } }] },
+        ],
+        "components": { "schemas": { "SubmitParams": { "type": "object", "properties": properties } } },
+    })
+    .to_string()
+}
+
+#[test]
+fn the_voice_aside_mark_needs_a_contract_that_declares_it_for_both_methods() {
+    assert!(schema_takes_voice_aside(&voice_contract(true)));
+    assert!(!schema_takes_voice_aside(&voice_contract(false)));
+    // Declared for a steer alone is not enough: a correction can also become a turn.
+    assert!(!schema_takes_voice_aside(&steer_contract(json!({ "voice_aside": { "type": "object" } }))));
+    assert!(!schema_takes_voice_aside("not json"));
+}
+
+#[tokio::test]
+async fn a_spoken_correction_is_marked_when_the_gateway_contract_takes_the_mark() {
+    for declared in [true, false] {
+        let fake = Fake::start(basic(|_, _| None)).await;
+        let bench = self::bench(&fake);
+        bench.link.host.set_contract_override(Some(voice_contract(declared)));
+        let request = VoiceTurn { context: "User: Compare the forecasts", correction: false };
+        let (run_id, _) =
+            bench.link.send_voice_turn(SID, "Compare the forecasts", None, "sub-1", request).await.expect("send");
+        bench.link.steer(&run_id, "Use the other city", true).await.expect("spoken steer");
+        bench.link.steer(&run_id, "A typed note", false).await.expect("typed steer");
+        let correction = VoiceTurn { context: "User: Use the other city", correction: true };
+        bench.link.send_voice_turn(SID, "Use the other city", None, "sub-2", correction).await.expect("send");
+
+        let mark = json!({ "spoken": true, "mode": "live" });
+        let expected = declared.then_some(&mark);
+        let steers = fake.calls("session.steer");
+        assert_eq!(steers[0].get("voice_aside"), expected, "declared: {declared}");
+        assert!(steers[1].get("voice_aside").is_none());
+        let turns = fake.calls("prompt.submit");
+        // An ordinary hand-off is a request the agent answers: it is never marked.
+        assert!(turns[0].get("voice_aside").is_none());
+        assert_eq!(turns[1].get("voice_aside"), expected, "declared: {declared}");
+    }
+}
+
 #[test]
 fn a_steer_carries_attachments_only_when_the_gateway_contract_declares_them() {
     // Contract version 1: text only.
@@ -2143,7 +2199,7 @@ async fn a_steer_sends_text_only_and_a_refused_one_is_reported() {
     let mut bench = self::bench(&fake);
     let (run_id, _) = bench.link.send_turn(SID, "Hello", Vec::new(), None, "sub-1").await.expect("send");
     bench.link.subscribe(&run_id, false).await.expect("subscribe");
-    let refused = bench.link.steer(&run_id, "Look").await.expect_err("rejected steer");
+    let refused = bench.link.steer(&run_id, "Look", false).await.expect_err("rejected steer");
     assert_eq!(refused.to_string(), "The turn is not taking a correction right now.");
     // The payload is the contract's: the session, its generation and the text, nothing else.
     let sent = &fake.calls("session.steer")[0];
