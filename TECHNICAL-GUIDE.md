@@ -7,6 +7,7 @@ Start with the [feature map](FEATURE-MAP.md) for change impact, the [user guide]
 | When changing… | Read next |
 | --- | --- |
 | Startup, command routing, HTTP, event streams, web hosting | [Transport](docs/transport.md) and [bridge installation and API](plugins/iris-gateway-bridge/README.md) |
+| The desktop app serving itself to a browser (Web and mobile access) | [Web and mobile access](#web-and-mobile-access) below and [its contract](docs/transport.md#web-and-mobile-access-desktop-app) |
 | Sidebar, local session state, folder resolution, naming, deep links | [Sessions](docs/sessions.md) |
 | Composer, content, tools, approvals, run recovery, telemetry and scheduled jobs, including the [session-to-job link](docs/conversation.md#session-to-job-link) behind the chat header's job chip | [Conversation](docs/conversation.md) |
 | Model choice, profiles, provider access, account pools and fallback policy | [Models](docs/models.md) |
@@ -61,6 +62,19 @@ cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features 
 
 On Windows the binary has an `.exe` suffix. Open `http://127.0.0.1:8765/` and check `/api/health`. For optimized builds add `--release` and use `release` instead of `debug`. Point `--dist` at the built assets, **not** the checkout or configuration directory. If no usable frontend is resolved the server can be API-only. Keep the listener private. The command router is not a multi-user authorization boundary: restrict access to the entire origin, including events and commands, and use authenticated HTTPS for remote access. All clients of a process share its authority, config and filesystem. See [transport](docs/transport.md) before operating the server.
 
+### Web and mobile access
+
+The desktop app can serve its own interface to a browser from the process that is already running ([web_access.rs](src-tauri/src/web_access.rs)): the same [Axum router](src-tauri/src/web_server.rs) as `iris-web`, with the frontend read from the binary's embedded assets instead of a `dist/` folder. It is off by default and holds no listener, task or timer while off. The choice is the `webAccess` section of the config file (`enabled`, `port`, default port 8760), changed only through the desktop commands `get_web_access` and `set_web_access`, which no browser client can call.
+
+**It is not finished.** The server has no sign-in, so it listens on `127.0.0.1` only and **Settings → Web and mobile access** is kept out of the Settings list by one flag, `WEB_ACCESS_SETTINGS_SHOWN` in [webAccess.ts](src/lib/settings/webAccess.ts). To see the section in development, build the frontend once and start the app with the flag:
+
+```sh
+pnpm run build
+VITE_IRIS_WEB_ACCESS_SETTINGS=1 pnpm run tauri dev
+```
+
+In PowerShell: `$env:VITE_IRIS_WEB_ACCESS_SETTINGS = '1'; pnpm run tauri dev`. `pnpm run build` is needed because a development binary embeds no frontend and Tauri's asset resolver then reads `dist/` from disk. Do not show the section to users, or listen on another address, before sign-in exists. The lifecycle, port fallback, stop behavior and tests are in [transport](docs/transport.md#web-and-mobile-access-desktop-app).
+
 ## Runtime path
 
 1. [Desktop main](src-tauri/src/main.rs) enters [iris_lib](src-tauri/src/lib.rs). The default single-instance handler focuses the existing window and forwards supported deep links. Windows protocol registration is best effort. The desktop builder registers commands, dialogs, shared state, pending links, attachment state, terminals and browser state. The web binary initializes headless state and [Axum routes](src-tauri/src/web_server.rs) instead.
@@ -85,6 +99,7 @@ Minimal isolated configuration with no gateway traffic:
 | `projects` | `id`, `name`, `path`, optional `defaultAgentId`. A project is a named path, not a repo clone, host grant or guarantee of remote access. |
 | `sandboxes` | Configured viewer URLs, names, display modes, optional descriptions and tool triggers. Do not put credentials in URLs. |
 | `ui` | Grouping, order and direction, project order, agent chip order (`agentOrder`, agent ids only), smart folders, favorites, new-session defaults, startup agent, host filter, folder starting directories, collapsed groups, layout, right rail split/secondary tab and hidden Environment sections, per-region text sizes, activity, message timestamps and usage pill, transparency, status bar (including hidden items and optional account usage strip), update channel and `autoResumeAfterRestart` (default `true`). |
+| `webAccess` | `enabled` and `port` of [Web and mobile access](#web-and-mobile-access). Absent in older files, where it is off; read by the desktop app only. |
 | `agentSettings` | Global and per-host/agent default model, fallback chain, sub-agent default model & reasoning effort (synced to profile `delegation` config via the bridge), and temporary computer-use model routing (synced to profile `tool_routes` via the bridge with read-only MCP/toolset scope discovery). Migration moves the legacy new-session model into an unset global default. A missing chain or override and an explicit empty/off override have different meanings. |
 
 [Workspace commands](src-tauri/src/workspace_settings.rs) validate a candidate under the config write lock, save before replacing live state and notify clients via `iris://config-changed`. Local UI validation in [workspace.ts](src/lib/settings/workspace.ts) is for feedback, not a replacement for backend checks. Names are trimmed and limited to 60 characters. Gateway addresses require HTTP(S), a host and no embedded user info, query or fragment. Profiles allow up to 64 ASCII letters, digits, dots, hyphens and underscores. Local profile suggestions come from the Hermes home; no suggestions is not proof a remote profile is missing.

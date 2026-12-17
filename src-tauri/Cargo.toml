@@ -23,6 +23,8 @@ required-features = ["web"]
 [features]
 default = ["desktop", "web"]
 desktop = [
+    # The desktop app can serve its own interface to a browser (Web and mobile access).
+    "web",
     "dep:tauri",
     "dep:tauri-build",
     "dep:tauri-plugin-single-instance",

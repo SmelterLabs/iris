@@ -9,9 +9,12 @@ import KeyboardShortcutsSection from './sections/KeyboardShortcutsSection.svelte
 import ModelsProvidersSection from './sections/ModelsProvidersSection.svelte';
 import NewSessionDefaultsSection from './sections/NewSessionDefaultsSection.svelte';
 import SidebarSection from './sections/SidebarSection.svelte';
+import WebAccessSection from './sections/WebAccessSection.svelte';
 import BrowserSection from './BrowserSection.svelte';
 import SandboxesSection from './SandboxesSection.svelte';
+import { isTauriRuntime } from '../transport';
 import type { SettingsSectionProps } from './types';
+import { WEB_ACCESS_SETTINGS_SHOWN } from './webAccess';
 
 export interface SettingsSection {
   /** Stable id, unique in the registry. */
@@ -24,12 +27,28 @@ export interface SettingsSection {
 }
 
 /**
+ * "Web and mobile access" is switched from the desktop window only, so it is never listed
+ * in the browser client; see `WEB_ACCESS_SETTINGS_SHOWN` for the flag that hides it for now.
+ */
+const WEB_ACCESS_SECTION: SettingsSection = {
+  id: 'web-access',
+  label: 'Web and mobile access',
+  summary: 'Open this Iris in a web browser.',
+  // Reads and writes through its own commands; the shared section props are unused.
+  component: WebAccessSection as unknown as Component<SettingsSectionProps>,
+};
+
+/**
  * Every section of the Settings view, in display order.
  *
  * To add a section: create a component under `sections/` that takes
  * `SettingsSectionProps`, then add one entry here.
  */
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
+export function listSettingsSections(webAccess: boolean): readonly SettingsSection[] {
+  return ALL_SETTINGS_SECTIONS.filter((section) => webAccess || section !== WEB_ACCESS_SECTION);
+}
+
+const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'appearance',
     label: 'Appearance',
@@ -75,6 +94,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     // Reads and writes through its own commands; the shared section props are unused.
     component: BrowserSection as unknown as Component<SettingsSectionProps>,
   },
+  WEB_ACCESS_SECTION,
   {
     id: 'new-session',
     label: 'New session defaults',
@@ -107,6 +127,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     component: AboutSection,
   },
 ];
+
+export const SETTINGS_SECTIONS = listSettingsSections(
+  WEB_ACCESS_SETTINGS_SHOWN && isTauriRuntime(),
+);
 
 export const DEFAULT_SETTINGS_SECTION_ID = SETTINGS_SECTIONS[0].id;
 

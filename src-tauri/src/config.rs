@@ -925,6 +925,52 @@ pub struct IrisConfig {
     pub ui: UiPreferences,
     #[serde(default)]
     pub agent_settings: AgentSettings,
+    /// Web and mobile access. Missing in older config files, where it is off.
+    #[serde(default, deserialize_with = "lenient_web_access")]
+    pub web_access: WebAccessConfig,
+}
+
+/// Web and mobile access: whether the desktop app serves its interface to a browser, and on
+/// which port of this computer. Read only by the desktop app; `iris-web` takes its address
+/// from the command line.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WebAccessConfig {
+    pub enabled: bool,
+    /// The port to listen on. When it is taken, the next few ports are tried.
+    pub port: u16,
+}
+
+impl WebAccessConfig {
+    pub const DEFAULT_PORT: u16 = 8760;
+    /// Ports a person may choose: above the range an operating system reserves.
+    pub const PORTS: std::ops::RangeInclusive<u16> = 1024..=u16::MAX;
+}
+
+impl Default for WebAccessConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: Self::DEFAULT_PORT,
+        }
+    }
+}
+
+/// A `webAccess` value that cannot be read never fails the whole file and never turns access
+/// on: each field that is missing or malformed takes its default.
+fn lenient_web_access<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<WebAccessConfig, D::Error> {
+    let raw = Option::<Value>::deserialize(deserializer)?.unwrap_or(Value::Null);
+    Ok(WebAccessConfig {
+        enabled: raw.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+        port: raw
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| WebAccessConfig::PORTS.contains(port))
+            .unwrap_or(WebAccessConfig::DEFAULT_PORT),
+    })
 }
 
 impl Default for IrisConfig {
@@ -953,6 +999,7 @@ impl Default for IrisConfig {
             sandboxes: Vec::new(),
             ui: UiPreferences::default(),
             agent_settings: AgentSettings::default(),
+            web_access: WebAccessConfig::default(),
         }
     }
 }
@@ -1164,6 +1211,49 @@ mod tests {
         assert_eq!(cfg.version, 1);
         assert_eq!(cfg.hosts.len(), 1);
         assert_eq!(cfg.agents.len(), 1);
+    }
+
+    #[test]
+    fn web_access_is_off_in_older_files_and_round_trips() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{"version":1,"hosts":[],"agents":[],"projects":[]}"#)
+            .expect("write config");
+
+        let mut cfg = load_or_init_config(&path).expect("load config");
+        assert_eq!(cfg.web_access, WebAccessConfig { enabled: false, port: 8760 });
+        // Loading alone leaves the older file as it was.
+        assert!(!fs::read_to_string(&path).unwrap().contains("webAccess"));
+
+        cfg.web_access = WebAccessConfig { enabled: true, port: 9100 };
+        save_config(&path, &cfg).expect("save config");
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["webAccess"], serde_json::json!({ "enabled": true, "port": 9100 }));
+        assert_eq!(load_or_init_config(&path).expect("reload").web_access, cfg.web_access);
+    }
+
+    #[test]
+    fn a_malformed_web_access_section_loads_as_off_with_the_default_port() {
+        for section in [
+            "null",
+            "true",
+            r#""on""#,
+            "{}",
+            r#"{"enabled":"yes","port":"9100"}"#,
+            r#"{"enabled":1,"port":80}"#,
+            r#"{"port":70000}"#,
+        ] {
+            let raw = format!(
+                r#"{{"version":1,"hosts":[],"agents":[],"projects":[],"webAccess":{section}}}"#
+            );
+            let cfg: IrisConfig = serde_json::from_str(&raw).expect(section);
+            assert_eq!(cfg.web_access, WebAccessConfig::default(), "{section}");
+        }
+        let kept: IrisConfig = serde_json::from_str(
+            r#"{"version":1,"hosts":[],"agents":[],"projects":[],"webAccess":{"enabled":true,"port":"x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(kept.web_access, WebAccessConfig { enabled: true, port: 8760 });
     }
 
     #[test]

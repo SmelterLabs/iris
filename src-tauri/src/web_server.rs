@@ -1,8 +1,10 @@
-//! Optional HTTP + SSE web server (`iris-web` and in-app Web & Mobile Access).
+//! Optional HTTP + SSE web server (`iris-web`, and the desktop app's Web and mobile access,
+//! which `web_access` starts and stops).
 //!
-//! Serves the built Iris frontend (`dist/`) and exposes the same Rust backend
-//! commands over `POST /api/cmd/{name}` plus real-time `GET /api/events` SSE
-//! streaming. All gateway bearer tokens remain strictly inside Rust.
+//! Serves the built Iris frontend (a `dist/` folder, or the files embedded in the desktop
+//! binary) and exposes the same Rust backend commands over `POST /api/cmd/{name}` plus
+//! real-time `GET /api/events` SSE streaming. All gateway bearer tokens remain strictly
+//! inside Rust.
 
 use crate::attachment_commands::{self, AttachmentState};
 use crate::{account_pool, agent_models, folders, provider_auth, restart_resume, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, workspace_settings, AppState, IrisState};
@@ -20,7 +22,6 @@ use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-#[cfg(not(feature = "desktop"))]
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -86,26 +87,60 @@ impl WebContext {
     }
 }
 
-/// Build the Axum router serving `/api/*` and (when provided) the static frontend `dist_dir`.
-pub fn build_router(ctx: WebContext, dist_dir: Option<PathBuf>) -> Router {
-    let mut router = Router::new()
+/// Where the files of the frontend come from. Either way an address that names no file
+/// answers with `index.html`, and every file gets the `static_cache_control` rules.
+pub enum Frontend {
+    /// A folder of built files on disk (`iris-web`).
+    Dir(PathBuf),
+    /// Files found by request path, such as those embedded in the desktop binary. The path
+    /// starts with `/` and never holds `..`, `\` or `:`.
+    Lookup(Arc<dyn Fn(&str) -> Option<FrontendFile> + Send + Sync>),
+}
+
+pub struct FrontendFile {
+    pub bytes: Vec<u8>,
+    pub mime_type: String,
+}
+
+/// Build the Axum router serving `/api/*` and (when provided) the static frontend.
+pub fn build_router(ctx: WebContext, frontend: Option<Frontend>) -> Router {
+    let router = Router::new()
         .merge(ctx.app_state().media.router("/api/media/{token}"))
         .route("/api/health", get(handle_health))
         .route("/api/events", get(handle_events))
         .route("/api/cmd/{name}", post(handle_command))
         .route(UPLOAD_ROUTE, post(handle_attachment_upload))
         .with_state(ctx);
-
-    if let Some(dir) = dist_dir {
-        let index = dir.join("index.html");
-        let service = ServeDir::new(&dir).fallback(ServeFile::new(index));
-        let frontend = Router::new()
-            .fallback_service(service)
-            .layer(axum::middleware::from_fn(static_cache_headers));
-        router = router.merge(frontend);
+    match frontend {
+        Some(frontend) => router.merge(frontend_router(frontend)),
+        None => router,
     }
+}
 
-    router
+fn frontend_router(frontend: Frontend) -> Router {
+    let files = match frontend {
+        Frontend::Dir(dir) => {
+            let index = dir.join("index.html");
+            Router::new().fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(index)))
+        }
+        Frontend::Lookup(lookup) => Router::new().fallback_service(get(
+            move |uri: axum::http::Uri| {
+                let path = uri.path();
+                let named = path
+                    .split('/')
+                    .all(|part| part != ".." && !part.contains(['\\', ':']));
+                let file = Some(path)
+                    .filter(|path| named && *path != "/")
+                    .and_then(|path| lookup(path))
+                    .or_else(|| lookup("/index.html"));
+                std::future::ready(match file {
+                    Some(file) => ([(header::CONTENT_TYPE, file.mime_type)], file.bytes).into_response(),
+                    None => StatusCode::NOT_FOUND.into_response(),
+                })
+            },
+        )),
+    };
+    files.layer(axum::middleware::from_fn(static_cache_headers))
 }
 
 /// `Cache-Control` for a file of the frontend. Vite puts a content hash in every name under
@@ -138,12 +173,12 @@ async fn static_cache_headers(
 pub async fn serve(
     addr: SocketAddr,
     ctx: WebContext,
-    dist_dir: Option<PathBuf>,
+    frontend: Option<Frontend>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|e| format!("Could not bind Iris web server on {addr}: {e}"))?;
-    let router = build_router(ctx, dist_dir);
+    let router = build_router(ctx, frontend);
     axum::serve(listener, router)
         .await
         .map_err(|e| format!("Iris web server stopped with an error: {e}"))
@@ -1181,6 +1216,14 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "check_app_updates" => {
             map_cmd(super::check_app_updates(state, opt_arg(&args, "channel")?).await)
         }
+        // The desktop app updates itself from its own window. The rebuild below is the one of
+        // `iris-web` and ends the process it runs in.
+        #[cfg(feature = "desktop")]
+        "apply_app_update" => Err((
+            StatusCode::NOT_IMPLEMENTED,
+            "Update Iris from the desktop app on your computer.".to_string(),
+        )),
+        #[cfg(not(feature = "desktop"))]
         "apply_app_update" => {
             let cfg = state.snapshot_config().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             let active = state.active_stream_count();
@@ -1308,6 +1351,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+        // Web and mobile access is switched from the desktop window only: a browser can
+        // neither read nor change it, and asking leaves the config file as it was.
+        let config_before = std::fs::read_to_string(&cfg_path).unwrap();
+        for command in crate::web_access::DESKTOP_COMMANDS {
+            let refused = client
+                .post(format!("{base}/api/cmd/{command}"))
+                .json(&json!({ "enabled": true, "port": 9100 }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), reqwest::StatusCode::NOT_FOUND, "{command}");
+        }
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), config_before);
 
         // Restart-resume IPC commands are exposed over HTTP too.
         let hint_resp = client
@@ -1443,8 +1500,78 @@ mod tests {
 }
 
 #[cfg(test)]
-mod static_cache_tests {
-    use super::static_cache_control;
+mod frontend_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// The dispatcher is one `match` on the command name, so a name that is not written in
+    /// it cannot be reached from a browser. Holds in the desktop build too, where no test
+    /// can stand up a whole `WebContext`.
+    #[test]
+    fn the_access_commands_are_not_in_the_web_dispatcher() {
+        let source = include_str!("web_server.rs");
+        let dispatcher = &source[source.find("async fn dispatch_command").unwrap()
+            ..source.find("pub fn resolve_dist_dir").unwrap()];
+        assert!(dispatcher.contains("\"get_app_bootstrap\" =>"));
+        for command in crate::web_access::DESKTOP_COMMANDS {
+            assert!(!dispatcher.contains(command), "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn looked_up_files_get_the_folder_rules_index_fallback_and_cache_headers() {
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&asked);
+        let router = frontend_router(Frontend::Lookup(Arc::new(move |path| {
+            seen.lock().unwrap().push(path.to_string());
+            let (body, mime_type) = match path {
+                "/index.html" => ("<!doctype html>app", "text/html"),
+                "/assets/app-AbC123.js" => ("console.log(1)", "text/javascript"),
+                _ => return None,
+            };
+            Some(FrontendFile { bytes: body.into(), mime_type: mime_type.into() })
+        })));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+
+        let asset = client.get(format!("http://{addr}/assets/app-AbC123.js")).send().await.unwrap();
+        assert_eq!(asset.headers()["content-type"], "text/javascript");
+        assert_eq!(asset.headers()["cache-control"], "public, max-age=31536000, immutable");
+        assert_eq!(asset.text().await.unwrap(), "console.log(1)");
+
+        for path in ["/", "/index.html", "/sessions/any-route", "/assets/gone.js"] {
+            let page = client.get(format!("http://{addr}{path}")).send().await.unwrap();
+            assert_eq!(page.status(), reqwest::StatusCode::OK, "{path}");
+            assert_eq!(page.headers()["content-type"], "text/html", "{path}");
+            assert_eq!(page.text().await.unwrap(), "<!doctype html>app", "{path}");
+        }
+        let page = client.get(format!("http://{addr}/")).send().await.unwrap();
+        assert_eq!(page.headers()["cache-control"], "no-cache");
+        let posted = client.post(format!("http://{addr}/")).send().await.unwrap();
+        assert_eq!(posted.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
+
+        // A path that could leave the frontend's folder never reaches the lookup; the page
+        // is served instead. (Written by hand: a client library tidies such a path first.)
+        use tokio::io::AsyncReadExt;
+        asked.lock().unwrap().clear();
+        for path in ["/../secret.txt", "/assets/..\\..\\secret.txt", "/C:/secret.txt"] {
+            let mut raw = tokio::net::TcpStream::connect(addr).await.unwrap();
+            raw.write_all(format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut answer = String::new();
+            raw.read_to_string(&mut answer).await.unwrap();
+            assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer}");
+            assert!(answer.ends_with("<!doctype html>app"), "{path}: {answer}");
+        }
+        assert_eq!(*asked.lock().unwrap(), ["/index.html"; 3]);
+
+        server.abort();
+    }
 
     #[test]
     fn hashed_assets_are_kept_and_everything_else_is_rechecked() {

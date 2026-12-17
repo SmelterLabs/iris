@@ -45,9 +45,11 @@ Rationale: Iris started as a native app because a browser-only client would need
 | `POST /api/cmd/{name}` | Runs the command `name` with the JSON body as its named arguments (camelCase, as in Tauri). Success: the command's JSON with `Cache-Control: no-store`. Failure: `{ "error": "<message>" }` with 400 (bad argument or command error), 404 (unknown command), 501 (desktop-only command) or 500. |
 | `POST /api/attachments/upload?name=<file name>&source=<origin>` | Stages a file of the browser's device. The body is the file itself as `application/octet-stream` (any other content type answers 415, which also keeps a form on another site from posting here), streamed to disk beside the config and refused past 256 MB (`MAX_DEVICE_UPLOAD_BYTES`, 413). Success: the `StagedAttachment` JSON with `Cache-Control: no-store`. Failure: `{ "error": "<message>" }`. |
 | `GET /api/events` | Server-sent events. Each backend event is one SSE event whose name is the Iris event name and whose data is the JSON payload. A named `iris://heartbeat` event (`{}`) every 10 s, plus an SSE comment `ping` every 20 s. |
-| anything else | The files of `dist/`, with `index.html` as the fallback for unknown paths. `/assets/*` is sent with `Cache-Control: public, max-age=31536000, immutable`; every other file, the page included, with `no-cache` (`static_cache_control`). |
+| anything else | The files of the frontend, with `index.html` as the fallback for unknown paths. `/assets/*` is sent with `Cache-Control: public, max-age=31536000, immutable`; every other file, the page included, with `no-cache` (`static_cache_control`). |
 
-**Command table.** `dispatch_command` is a hand-written `match` that mirrors the desktop handler list. A command added to `generate_handler!` is not reachable from a browser until it is also added here; desktop-only commands are listed explicitly and answer 501 with "only available in the native Iris desktop app" (`open_config_folder`, `open_local_media`, `open_workspace_folder`, `open_external_url`, `attachments_capture`, `reload_or_restart_app`). Commands of compiled-out modules (terminal, Browser tab, sign-in import, sandbox windows) are simply absent and answer 404. `take_pending_deep_link` always answers `null`.
+**One router, two sources of files.** `build_router(ctx, frontend)` takes a `Frontend`: `Dir(path)` serves a `dist/` folder through `ServeDir` (`iris-web`), and `Lookup(fn)` asks a function for each file by request path (the desktop app, whose frontend is embedded in the binary; see [Web and mobile access](#web-and-mobile-access-desktop-app)). Both answer an unknown path with `index.html` and pass through the same cache-header layer. For `Lookup`, a path with a `..` part, a backslash or a colon is never handed to the function; the page is served instead.
+
+**Command table.** `dispatch_command` is a hand-written `match` that mirrors the desktop handler list. A command added to `generate_handler!` is not reachable from a browser until it is also added here; desktop-only commands are listed explicitly and answer 501 with "only available in the native Iris desktop app" (`open_config_folder`, `open_local_media`, `open_workspace_folder`, `open_external_url`, `attachments_capture`, `reload_or_restart_app`). Commands that must never be offered to a browser (terminal, Browser tab, sign-in import, sandbox windows, and `get_web_access` / `set_web_access`) are simply absent and answer 404. When the dispatcher runs inside the desktop app, `apply_app_update` answers 501 as well: the update it would run is the rebuild of `iris-web`, which ends the process it runs in. `take_pending_deep_link` always answers `null`.
 
 **Events are global.** `/api/events` subscribes to one `tokio::sync::broadcast` channel with room for 256 events. Every connected browser receives every event, including run frames of runs another client started and the full configuration in `iris://config-changed` (it holds no tokens). A client that falls more than 256 events behind silently loses the overflow: the lag is dropped by the stream filter and the page is not told.
 
@@ -67,7 +69,35 @@ src-tauri/target/release/iris-web --bind 127.0.0.1:8765 --dist dist
 
 The binary refuses to run when built with the `desktop` feature and prints the command above. `AppState::load_headless` loads the config and sets up the gateway client with the file credential store; attachments are staged beside the config file as in the desktop app.
 
-**Not wired:** the module comment mentions "in-app Web & Mobile Access" and `WebContext::from_app` exists, but nothing in the desktop app starts the server. The web app is only available through `iris-web`.
+## Web and mobile access (desktop app)
+
+The desktop app can serve the same router itself, so a browser opens the Iris that is already running: same sessions, unread marks, settings and events, because it is the same process. [`web_access.rs`](../src-tauri/src/web_access.rs) owns it.
+
+> **Status:** the server has no sign-in yet, so it listens on this computer only (`127.0.0.1`) and its Settings section is hidden. Until sign-in exists, treat it as a development feature.
+
+| Piece | Contract |
+|---|---|
+| `WebAccess` | The life of the server: `status()` is `off`, `starting`, `on` with its port, or `failed` with a reason written for the person. `start(port, router)` does nothing when already on; `stop()` does nothing when already off. One lock is held across a whole start or stop, so the two never overlap. Managed as Tauri state; while off it holds no listener and no task. |
+| Port | `start` tries the saved port, then the next nine. The status reports the port actually in use; the saved port is not rewritten. With none free the status is `failed` and names the range and what to do. |
+| Stopping | Cancels a token that ends new connections (axum's graceful shutdown, which drops the listener) and cuts every response body still being sent, so the `/api/events` stream of an open page ends with the switch instead of keeping the connection alive. A command still running for a browser is not waited for beyond two seconds. |
+| Files | `Frontend::Lookup` over `AppHandle::asset_resolver()`: the assets embedded in a release binary. A development build embeds none; Tauri then reads `frontendDist` from disk, so run `pnpm run build` first. |
+| Config | `webAccess: { "enabled": false, "port": 8760 }` at the top level of `config.json`. A file without the section loads as off and is not rewritten by loading. A malformed section never fails the file and never turns access on: each bad field takes its default. Ports 1024 to 65535 are accepted. |
+| Commands | `get_web_access` returns `{ enabled, port, status }`. `set_web_access(enabled, port?)` saves the choice under the config write lock, restarts the listener when the port changed, and returns the new state once the server is up or down. At launch `apply_saved` starts the server when the saved choice is on. |
+| Not for browsers | Both commands are registered with the desktop window only (`main_webview_only`) and are absent from `dispatch_command` (`web_access::DESKTOP_COMMANDS`; a test in each build holds this), so a browser client can neither turn access on or off nor move it to another port. No other web command accepts the `webAccess` section. |
+| Interface | [`WebAccessSection.svelte`](../src/lib/settings/sections/WebAccessSection.svelte) and [`webAccess.ts`](../src/lib/settings/webAccess.ts): the switch, the status with the address, and the port. It starts no timer and listens to no event; it reads once when opened and after each change. |
+
+**The flag.** `WEB_ACCESS_SETTINGS_SHOWN` in `webAccess.ts` is the one thing that keeps the section out of the Settings list. It is true only when the frontend is built or served with `VITE_IRIS_WEB_ACCESS_SETTINGS=1`. The section is also never listed outside the desktop app. The flag hides the switch; it does not disable the server, which follows the config file.
+
+**Trying it.** With a scratch config (see [Build and run](../TECHNICAL-GUIDE.md#build-and-run)):
+
+```sh
+pnpm run build
+VITE_IRIS_WEB_ACCESS_SETTINGS=1 pnpm run tauri dev
+```
+
+Open **Settings → Web and mobile access**, turn it on and open the address shown. A page served this way is an ordinary browser client: it answers `/api/health` with `"mode": "web"` and uses the routes above.
+
+The `desktop` Cargo feature includes `web`, so every desktop build carries the server.
 
 ## Frontend transport module
 
@@ -298,12 +328,14 @@ The web app is the same interface; what differs is what a browser and a headless
 - **Installable.** `public/manifest.webmanifest` (standalone, icons 192 and 512) and `public/sw.js` make it installable. The service worker keeps no cache: it answers navigations with a `no-cache` fetch and reloads open windows once when a new worker takes over, so an installed app cannot stay on an old build. It is registered only outside Tauri (`index.html`). There is no offline mode.
 - **Needs the desktop app:** Terminal tab, Browser tab and sign-in import (modules compiled out), opening sandbox windows (the interface opens a browser window instead), the native file dialog, reading the clipboard and screen capture (the server has no desktop), opening folders and files in the system, `iris://` deep links, and **Rebuild & Restart**.
 - **Attachments from the device.** Pasting or dropping a file or picture asks the server's clipboard, which `iris-web` cannot read, so it fails with "System clipboard access is only available in the Iris desktop app". Long pasted text is still attached (`attachments_stage_text`). There is no route that uploads a file from the browser.
+- **Updating.** A browser served by the desktop app cannot apply an update; update Iris from its own window.
 - **Paths are the server's.** Folder choosers, local file previews, project file search and "this computer" all mean the computer `iris-web` runs on, not the device in your hand. **Sync & Restart Gateway** restarts the gateway on the server.
 - **Shared state.** All browsers share one backend: the same config, unread markers, staged attachments, run streams and events.
 
 ## Security notes
 
 - **`iris-web` has no authentication.** Anyone who can reach its address can invoke the exposed web commands, including those that write host tokens and provider API keys, read files the server can read (attachment staging and previews), restart the local gateway and apply an update. It binds to `127.0.0.1` by default; bind it to another address only on a network where every device is trusted, or behind a reverse proxy that adds authentication and TLS.
+- **The desktop app's web access has no authentication either**, which is why it listens on `127.0.0.1` only and its switch is hidden (see [Web and mobile access](#web-and-mobile-access-desktop-app)). While it is on, any program on the computer, and any web page open in a browser on it that can get a request past the checks below, reaches the same commands.
 - **Browser requests from other sites.** The server does not validate `Origin` or `Host`. A missing CORS policy is not request authorization. Enforce authenticated access and request-origin checks at the trusted boundary, including for local deployments.
 - **Desktop app:** commands are limited to the main webview (above), and tokens stay in Rust.
 - **Session connection:** short-lived tickets from `hermes gateway tickets --serve` are used once for the loopback WebSocket handshake and are never logged, stored or sent to the interface; only a loopback `ws://` address is dialed. Running that command needs no token: being able to run `hermes` as the gateway's user is the authorization, exactly as for Hermes's own clients.
@@ -328,7 +360,9 @@ What the tests cover:
 - `src/lib/transport.test.ts`: runtime detection, `invokeCommand` over `POST /api/cmd/{name}` and its error surfacing, one shared `EventSource` closed with the last listener, and the reconnect notice firing only after a drop. For Preview mode: a browser page without an API enters it and loads the sample sessions without posting a command; 5xx, 401, 403, unknown-command and network errors of a real server surface unchanged; a redirect to a sign-in page and an inconclusive answer both stay on the server, with one health request for the whole startup; a page that has reached a server never switches; the desktop runtime neither probes nor uses sample data.
 - `src/lib/preview/backend.test.ts`: the sample data is the same on every load, session and job changes apply in memory, a sent message streams a scripted reply and can be stopped, and a command without sample data is rejected by name.
 - `src/lib/transportResume.test.ts`: replacement after background time, a short glance kept, the silent-stream watchdog, hidden pages left alone, `online`, `resume` with a stale stream, and teardown.
-- `web_server.rs`: `static_cache_control` (all builds); `health_and_bootstrap_work_over_http` starts the router on a loopback port and checks `/api/health`, `get_app_bootstrap` and the 404 for an unknown command, but only without the `desktop` feature, so the default `cargo test` skips it.
+- `web_access.rs` (all builds): start, serve and stop with the port closed afterwards, double start and double stop, a taken port moving to the next free one, no free port failing with a plain reason and recovering, an open stream ended by stopping, and the status JSON.
+- `config.rs`: `webAccess` absent in an older file, its round trip, and malformed values loading as off.
+- `web_server.rs`: the looked-up frontend (index fallback, cache headers, unsafe paths never reaching the lookup) and the access commands missing from the dispatcher's source (all builds); the same commands answering 404 over HTTP with the config file untouched (without the `desktop` feature); `static_cache_control` (all builds); `health_and_bootstrap_work_over_http` starts the router on a loopback port and checks `/api/health`, `get_app_bootstrap` and the 404 for an unknown command, but only without the `desktop` feature, so the default `cargo test` skips it.
 - `gateway.rs`: a scripted local gateway covers the session, run, control and SSE paths, including `Last-Event-ID` replay and profile prefixes.
 - `session_link/tests.rs`: a scripted gateway on a loopback WebSocket covers the session connection (see its section).
 - `secrets.rs`: the memory and file stores, and `env:` references.
@@ -336,7 +370,9 @@ What the tests cover:
 
 ## Known gaps
 
-- `iris-web` has no authentication, CSRF protection or `Origin` check (see [Security notes](#security-notes)).
+- `iris-web` and the desktop app's web access have no authentication, CSRF protection or `Origin` check (see [Security notes](#security-notes)).
+- The desktop app's web access listens on `127.0.0.1` only, so no other device can reach it yet.
+- Files looked up from the embedded frontend are sent whole on every request without `ETag` or `Last-Modified`; only `/assets/*` is cached by the browser.
 - `approvals.py` serves its routes without a check when the gateway adapter lacks `_check_auth`; do not rely on this fallback for access control. Its tests cover a denied check but not a missing one.
 - `SseParser` decodes each network chunk with `from_utf8_lossy`, so a multi-byte character split across two chunks becomes `U+FFFD` in streamed text.
 - A browser client that lags more than 256 events loses them without being told; only a stream drop triggers recovery.

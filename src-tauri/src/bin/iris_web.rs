@@ -112,7 +112,7 @@ async fn main() {
     }
 
     #[cfg(not(feature = "desktop"))]
-    if let Err(err) = serve(addr, ctx, dist).await {
+    if let Err(err) = serve(addr, ctx, dist.map(iris_lib::web_server::Frontend::Dir)).await {
         eprintln!("iris-web: {err}");
         std::process::exit(1);
     }

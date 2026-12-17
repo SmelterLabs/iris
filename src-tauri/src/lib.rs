@@ -46,6 +46,8 @@ pub mod session_titles;
 pub mod terminal;
 pub mod updater;
 #[cfg(feature = "web")]
+pub mod web_access;
+#[cfg(feature = "web")]
 pub mod web_server;
 pub mod workspace_files;
 pub mod workspace_settings;
@@ -1690,6 +1692,13 @@ pub fn run() {
                     .build()?;
             }
             browser_extensions::init(app.handle());
+            // Web and mobile access costs nothing while it is off: no listener, no task.
+            if startup_cfg.as_ref().is_some_and(|cfg| cfg.web_access.enabled) {
+                let web_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = web_access::apply_saved(&web_app).await;
+                });
+            }
             tauri::async_runtime::spawn(async move {
                 restart_resume::spawn_startup_resume_listener(
                     startup_resume_ctx,
@@ -1710,6 +1719,7 @@ pub fn run() {
         .manage(browser_pane)
         .manage(browser_import::ImportState::default())
         .manage(downloads::DownloadTracker::default())
+        .manage(web_access::WebAccess::default())
         .invoke_handler(main_webview_only(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
@@ -1889,6 +1899,8 @@ pub fn run() {
             browser_import::browser_import_write,
             browser_import::browser_import_cancel,
             browser_import::browser_import_drop,
+            web_access::get_web_access,
+            web_access::set_web_access,
         ]))
         .build(tauri::generate_context!())
         .expect("error while running Iris application")

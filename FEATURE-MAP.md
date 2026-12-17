@@ -583,6 +583,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/transport.md#web-transport-iris-web)
 
 - **Web server** — `iris-web` serves the Iris interface and supported commands over HTTP, with live events over SSE.
+- **Web and mobile access (in development, hidden)** — the desktop app can serve its own interface to a browser on the same computer, switched from a Settings section that is not listed yet because the server has no sign-in. [Details](docs/transport.md#web-and-mobile-access-desktop-app)
 - **Installable web app** — The manifest and a cache-free service worker make Iris installable. An installed copy still needs the server.
 - **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network, and unfinished runs catch up.
 - **Desktop-only features explained** — Terminal, Browser tab, sign-in import and desktop rebuilds require the native app.
