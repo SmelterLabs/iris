@@ -109,7 +109,7 @@
   type="button"
   class="{open
     ? 'iris-control-active'
-    : 'iris-control'} inline-flex shrink-0 items-center justify-center px-2 py-1 text-scaled-[11px] disabled:opacity-45"
+    : 'iris-control'} inline-flex shrink-0 items-center justify-center px-2 py-1 text-scaled-[11px] disabled:opacity-45 compact:px-3 compact:py-2 compact:text-scaled-[12.5px]"
   aria-label="Attach"
   aria-haspopup="menu"
   aria-expanded={open}

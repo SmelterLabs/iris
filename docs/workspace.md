@@ -40,7 +40,6 @@ Source: [`rightRail.ts`](../src/lib/rightRail.ts) (plain TypeScript, tests in [`
 | `RIGHT_RAIL_KEYBOARD_STEP` | 16 | Pixels per arrow-key press on the handle. |
 | `RIGHT_RAIL_WIDE_FRACTION` | 0.5 | **Wide** is half the window. |
 | `RIGHT_RAIL_LABELS_MIN_WIDTH` | 568 | Narrower than this, the tab strip shows icons only. |
-| `RIGHT_RAIL_OVERLAY_BELOW` | 768 | Window width below which the rail covers the workspace instead of docking. |
 
 - **The width shown is the saved width clamped to the window.** `clampRightRailWidth(width, viewportWidth, reservedWidth)` subtracts the visible sidebar width and 288 px of chat from the window width. At 2560 px the maximum is 1952 px with a 320 px sidebar and 2272 px with the sidebar hidden. A small window does not rewrite the saved value.
 - **Handle** (`iris-resize-handle-left`, 7 px, on the left edge, `role="separator"`). Dragging uses pointer capture, applies at most one width change per animation frame, and saves once on release. A lost capture also saves. Double-click and `Enter` restore 420. `←` widens and `→` narrows, because the handle is on the left. `Home` goes to the minimum and `End` to the largest width this window allows. `Esc` during a drag cancels it without saving.
@@ -49,7 +48,7 @@ Source: [`rightRail.ts`](../src/lib/rightRail.ts) (plain TypeScript, tests in [`
 - **Maximize.** The header Maximize button expands the right rail (`flex-1`) over the center chat column while keeping the left session sidebar visible; clicking Restore or closing the rail returns to the saved width cleanly without losing chat state.
 - **Environment tab & Context/Usage drill-down.** `EnvironmentTab.svelte` shows gateway connection status, active project folder, one-click `AGENTS.md`/`CLAUDE.md` Instructions and `MEMORY.md`/`USER.md` Memory links, Connectors & MCP summary, Context & Usage summary row, Skills Used, Modified Files (with count and diff stats), Outputs, and Background Tasks. The **Customize Sections (`⋮`)** checklist popover persists hidden section IDs as `ui.environmentHiddenSections`. Clicking **Context & Usage** (or the composer context ring popover action, or a message's Usage pill) swaps the pane into `ContextUsageDetail.svelte`, showing the session stats grid, an **Export session** JSON action, and **Raw messages** collapsed by default (zero fetch/render cost until expanded).
 - **Tab strip.** `role="tablist"`. `←` and `→` wrap around, and `Home` and `End` jump to the ends. Only the selected tab is in the tab order. In icon-only mode each tab's name is its tooltip and `aria-label`. Tabs never shrink or truncate: if a label is added or renamed, raise the threshold.
-- **Overlay mode** (window narrower than 768 px). The rail becomes `iris-float absolute inset-0` over the workspace row, under the Settings view. It has no handle and no preset button, and its labels follow the window width. The saved width applies again when the window grows.
+- **Overlay mode** (`viewport.compact`: a window narrower than 768 px or shorter than 500 px, see [`compactViewport.svelte.ts`](../src/lib/compactViewport.svelte.ts)). The rail becomes `iris-float absolute inset-0` over the workspace row, under the Settings view, and the main pane behind it is `invisible` so nothing floating in the chat shows through. It has no handle and no preset button. Its labels follow the window width; when they do not fit, the selected tab alone keeps its name. The saved width applies again when the window grows.
 - **Body loading states.** While a body loads, its panel shows **Loading…**. A failed import shows **This tab could not be loaded** with **Try again**. A tab id with no registered body shows its `emptyText` and "Not available in this version yet." Every current tab has a body.
 
 ### Placement and persistence
@@ -62,7 +61,7 @@ Source: [`rightRail.ts`](../src/lib/rightRail.ts) (plain TypeScript, tests in [`
 
 ### Tight windows
 
-If the sidebar, 288 px of chat and the 320 px minimum rail cannot all fit, the chat gets the remaining space. Below 768 px the full overlay takes over.
+If the sidebar, 288 px of chat and the 320 px minimum rail cannot all fit, the chat gets the remaining space. In a compact window the full overlay takes over.
 
 ## Tab context and App wiring
 

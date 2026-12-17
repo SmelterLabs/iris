@@ -23,7 +23,7 @@
 
 <button
   type="button"
-  class="inline-flex h-6 w-6 shrink-0 items-center justify-center {open ? 'iris-pill-active' : 'iris-pill'} {klass}"
+  class="inline-flex h-6 w-6 shrink-0 items-center justify-center compact:h-10 compact:w-10 {open ? 'iris-pill-active' : 'iris-pill'} {klass}"
   {disabled}
   aria-label="Toggle workspace rail"
   aria-pressed={open}

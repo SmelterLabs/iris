@@ -196,6 +196,16 @@ select optgroup {
   transition: color var(--g-ease), background var(--g-ease), box-shadow var(--g-ease);
 }
 
+@media (max-width: 767.98px), (max-height: 499.98px) {
+  .iris-rail-tab {
+    height: 2.5rem;
+    min-width: 2.5rem;
+    justify-content: center;
+    padding: 0 9px;
+    font-size: 12.5px;
+  }
+}
+
 .iris-rail-tab:hover {
   color: var(--text);
   background: var(--glass-wash);
@@ -1226,6 +1236,14 @@ select optgroup {
   transition: background var(--g-ease), color var(--g-ease);
 }
 
+/* Finger-sized menu rows on a touch screen. */
+@media (pointer: coarse) {
+  .iris-menu-item {
+    padding-block: 11px;
+    font-size: 13px;
+  }
+}
+
 .iris-menu-item:hover:not(:disabled),
 .iris-menu-item:focus-visible {
   outline: none;
@@ -1607,6 +1625,13 @@ select optgroup {
   -webkit-backdrop-filter: var(--g-blur-pane);
   backdrop-filter: var(--g-blur-pane);
   border-top: 1px solid var(--glass-hairline);
+}
+
+/* A phone on its side has too little height to give a line of it to figures. */
+@media (max-height: 499.98px) {
+  .iris-statusbar {
+    display: none;
+  }
 }
 
 .iris-statusbar-compact {

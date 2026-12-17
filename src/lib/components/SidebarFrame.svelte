@@ -7,14 +7,17 @@
     clampSidebarWidth,
     sidebarMaxWidthFor,
   } from '../sidebarLayout';
+  import { viewport } from '../compactViewport.svelte';
 
   interface Props {
     /** Saved width in pixels. The width shown is this value clamped to the window. */
     width: number;
     collapsed: boolean;
-    /** When the viewport is narrower than 768px, controls the slide-over drawer. */
+    /** In a compact window (see `compactViewport.svelte.ts`), controls the slide-over drawer. */
     mobileDrawerOpen?: boolean;
     onCloseMobileDrawer?: () => void;
+    /** Shown under the sidebar in the drawer only: what the top bar has no room for there. */
+    drawerFooter?: Snippet;
     /** Called once when a drag, key press or reset settles on a new width. */
     onWidthChange: (width: number) => void;
     children: Snippet;
@@ -25,6 +28,7 @@
     collapsed,
     mobileDrawerOpen = false,
     onCloseMobileDrawer,
+    drawerFooter,
     onWidthChange,
     children,
   }: Props = $props();
@@ -33,7 +37,7 @@
   // Width while a drag is in progress; null when the saved width applies.
   let dragWidth = $state<number | null>(null);
 
-  const isNarrow = $derived(viewportWidth > 0 && viewportWidth < 768);
+  const isNarrow = $derived(viewport.compact);
   const maxWidth = $derived(sidebarMaxWidthFor(viewportWidth));
   const shownWidth = $derived(dragWidth ?? clampSidebarWidth(width, viewportWidth));
 
@@ -134,10 +138,14 @@
   {/if}
   <div
     class={mobileDrawerOpen
-      ? 'iris-float fixed inset-y-0 left-0 z-50 flex min-h-0 w-[min(86vw,340px)] max-w-full rounded-none'
+      ? 'iris-float fixed inset-y-0 left-0 z-50 flex min-h-0 w-[min(86vw,340px)] max-w-full flex-col rounded-none pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]'
       : 'hidden'}
+    data-sidebar-drawer
   >
-    {@render children()}
+    <div class="flex min-h-0 flex-1">
+      {@render children()}
+    </div>
+    {@render drawerFooter?.()}
   </div>
 {:else}
   <div

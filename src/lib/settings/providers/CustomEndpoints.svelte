@@ -170,10 +170,14 @@
               <button type="button" class="iris-control px-2 py-1 text-[11px]" disabled={busy || editing || runtimeEndpoint !== null}
                 aria-label="Local commands for {endpoint.name}" onclick={() => editRuntime(endpoint)}>Local commands</button>
             {/if}
-            <button type="button" class="iris-control px-2 py-1 text-[11px]" disabled={busy || editing || runtimeEndpoint !== null || !snapshot.writable}
-              aria-label="Edit {endpoint.name}" onclick={() => edit(endpoint)}>Edit</button>
-            <button type="button" class="iris-control px-2 py-1 text-[11px]" disabled={busy || editing || runtimeEndpoint !== null || !snapshot.writable}
-              aria-label="Delete {endpoint.name}" onclick={() => removing = endpoint.id}>Delete</button>
+            {#if endpoint.readOnly}
+              <span class="self-center text-[11px] iris-muted" title="Defined in this profile's Hermes configuration under providers. Edit it there.">From Hermes config</span>
+            {:else}
+              <button type="button" class="iris-control px-2 py-1 text-[11px]" disabled={busy || editing || runtimeEndpoint !== null || !snapshot.writable}
+                aria-label="Edit {endpoint.name}" onclick={() => edit(endpoint)}>Edit</button>
+              <button type="button" class="iris-control px-2 py-1 text-[11px]" disabled={busy || editing || runtimeEndpoint !== null || !snapshot.writable}
+                aria-label="Delete {endpoint.name}" onclick={() => removing = endpoint.id}>Delete</button>
+            {/if}
           </div>
         {/if}
       </div>

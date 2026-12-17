@@ -155,7 +155,7 @@
   <div class="relative shrink-0" bind:this={rootEl}>
     <button
       type="button"
-      class="iris-pill inline-flex h-6 items-center gap-1.5 px-2.5 text-[11px]"
+      class="iris-pill inline-flex h-6 items-center gap-1.5 px-2.5 text-[11px] compact:h-9"
       aria-haspopup="menu"
       aria-expanded={open}
       title={pillTooltip}

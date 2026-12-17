@@ -2,6 +2,15 @@
 @import "./theme/dusk.css";
 @import "./theme/glass.css";
 
+/* A phone-sized window: narrower than a tablet in portrait, or too short for three panes
+   (a phone on its side). The same rule as `isCompactViewport` in lib/compactViewport.svelte.ts;
+   keep the two in step. */
+@custom-variant compact {
+  @media (max-width: 767.98px), (max-height: 499.98px) {
+    @slot;
+  }
+}
+
 /* Rich GFM Markdown inside chat transcripts */
 .iris-md {
   line-height: 1.6;
@@ -245,6 +254,12 @@
   width: 100%;
   border-collapse: collapse;
   font-size: 0.92em;
+}
+
+/* A cell breaks between words, never inside one: a table too wide for its bubble scrolls
+   sideways in its wrap instead of stacking one letter per line. */
+.iris-bubble .iris-md :is(th, td) {
+  overflow-wrap: break-word;
 }
 
 .iris-md th,
@@ -998,5 +1013,99 @@
   .iris-title-naming {
     animation: none;
     opacity: 0.7;
+  }
+}
+
+/* ----------------------------------------------------------------------------
+ * Compact window (the `compact:` variant above). A phone has no width to spare for a
+ * lane beside each bubble, so a bubble takes the whole column and its time and copy
+ * button sit on a line under it, at the bubble's own edge. Nothing docks beside the chat
+ * in a compact window, so the window is the chat's own width here; the narrower gutter
+ * is set on the chat area by `ChatArea.svelte`.
+ * ---------------------------------------------------------------------------- */
+@media (max-width: 767.98px) {
+  .iris-bubble,
+  .iris-bubble-timed,
+  .iris-bubble-copy {
+    --iris-msg-time-lane: 0px;
+    --iris-bubble-limit: 100%;
+    --iris-bubble-inset: 0px;
+    max-width: 100%;
+  }
+
+  .iris-bubble-user {
+    max-width: 92%;
+  }
+
+  .iris-bubble-timed,
+  .iris-bubble-copy {
+    margin-bottom: 38px;
+  }
+
+  .iris-msg-copy,
+  .iris-msg-time {
+    top: calc(100% + 1px);
+    transform: none;
+  }
+
+  .iris-msg-copy {
+    width: 36px;
+    height: 36px;
+  }
+
+  .iris-msg-time {
+    max-width: none;
+    line-height: 36px;
+    font-size: max(10px, calc(10.5px * var(--iris-text-scale, 1)));
+  }
+
+  .iris-bubble-user .iris-msg-copy {
+    right: 0;
+  }
+
+  .iris-bubble-assistant .iris-msg-copy {
+    left: 0;
+  }
+
+  .iris-bubble-user .iris-msg-time {
+    right: 4px;
+  }
+
+  .iris-bubble-assistant .iris-msg-time {
+    left: 4px;
+  }
+
+  .iris-bubble-copy.iris-bubble-user .iris-msg-time {
+    right: 40px;
+  }
+
+  .iris-bubble-copy.iris-bubble-assistant .iris-msg-time {
+    left: 40px;
+  }
+}
+
+/* The drawer and the top bar of a compact window: the same controls, sized for a thumb.
+   A text field is 16px there, the size below which a phone zooms the page on focus. */
+@media (max-width: 767.98px), (max-height: 499.98px) {
+  [data-sidebar-drawer] :is(.iris-pill, .iris-pill-active) {
+    min-height: 2.25rem;
+    padding-inline: 0.75rem;
+    font-size: 12.5px;
+  }
+
+  [data-sidebar-drawer] .iris-btn-primary {
+    min-height: 2.5rem;
+    padding-inline: 0.875rem;
+    font-size: 13px;
+  }
+
+  [data-sidebar-drawer] .iris-input {
+    min-height: 2.5rem;
+    font-size: 16px;
+  }
+
+  .iris-md .iris-code-copy {
+    padding: 0.45rem 0.85rem;
+    font-size: 12px;
   }
 }

@@ -702,6 +702,8 @@ export interface CustomEndpoint {
   apiUrl: string;
   model: string;
   models?: string[] | null;
+  /** Declared in the profile's named `providers` mapping; Iris can manage its local commands but not edit it. */
+  readOnly?: boolean;
 }
 
 export type CustomEndpointRequest =

@@ -309,13 +309,13 @@
        so the row's width never changes. -->
   <div class="relative flex min-w-5 shrink-0 items-center justify-end">
     <span
-      class="whitespace-nowrap text-scaled-[10px] leading-none iris-dim transition-opacity group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0"
+      class="whitespace-nowrap text-scaled-[10px] leading-none iris-dim transition-opacity group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0 pointer-coarse:!opacity-100"
     >
       {formatRelativeTime(session.updatedAt)}
     </span>
     <button
       type="button"
-      class="iris-focus-ring iris-wash-hover absolute right-0 grid size-5 place-items-center rounded iris-dim opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100"
+      class="iris-focus-ring iris-wash-hover absolute right-0 grid size-5 place-items-center rounded iris-dim opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 pointer-coarse:static pointer-coarse:size-9 pointer-coarse:opacity-100"
       aria-label="Session actions"
       aria-haspopup="menu"
       title="Session actions"
