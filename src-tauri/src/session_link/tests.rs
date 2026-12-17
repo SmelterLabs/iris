@@ -2281,6 +2281,80 @@ async fn model_route_status_records_routed_events_and_streams_temporary_model_wi
 }
 
 #[tokio::test]
+async fn a_fallback_notice_without_model_fields_records_the_fallback_it_names() {
+    // The session's model failed; Hermes's notice carries no model fields, only its text.
+    let fake = Fake::start(basic(|method, _| {
+        if method == "session.resume" {
+            return Some(Reply::Ok(snapshot(json!({
+                "last_sequence": 0,
+                "info": { "model": "local-27b", "provider": "custom" },
+            }))));
+        }
+        None
+    }))
+    .await;
+    let mut b = bench(&fake);
+    let (run_id, _) = b
+        .link
+        .send_turn(SID, "Hello", Vec::new(), None, "sub-fallback-1")
+        .await
+        .expect("send");
+    b.link.subscribe(&run_id, false).await.expect("subscribe");
+    let adm = "a1";
+    fake.event("message.start", 1, Some(adm), json!({}));
+    assert_eq!(b.next_frame().await["event"], "message.start");
+    fake.event(
+        "status.update",
+        2,
+        Some(adm),
+        json!({
+            "kind": "fallback",
+            "text": "⚠️ Model fallback: local-27b via custom could not respond (request timeout: Connection error.); using omega-large-5.5 via provider-omega."
+        }),
+    );
+    fake.event("message.delta", 3, Some(adm), json!({ "text": "Hi." }));
+    assert_eq!(b.next_frame().await["event"], "message.delta");
+
+    let events = b.link.host.model_events_for(SID);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["kind"], "fallback");
+    assert_eq!(events[0]["from"], json!({ "model": "local-27b", "provider": "custom" }));
+    assert_eq!(events[0]["to"], json!({ "model": "omega-large-5.5", "provider": "provider-omega" }));
+    assert_eq!(events[0]["reason"], "request timeout: Connection error.");
+}
+
+#[test]
+fn fallback_notice_text_names_both_models_and_the_reason() {
+    let parsed = parse_fallback_notice(
+        "⚠️ Model fallback: local-27b via custom could not respond (request timeout: Connection error.); using omega-large-5.5 via provider-omega. Primary retry eligible in ~30 s; recovery is not guaranteed.",
+    )
+    .expect("parsed");
+    assert_eq!(parsed.from_model.as_deref(), Some("local-27b"));
+    assert_eq!(parsed.from_provider.as_deref(), Some("custom"));
+    assert_eq!(parsed.to_model.as_deref(), Some("omega-large-5.5"));
+    assert_eq!(parsed.to_provider.as_deref(), Some("provider-omega"));
+    assert_eq!(parsed.reason.as_deref(), Some("request timeout: Connection error."));
+
+    // Brackets inside the provider's own words stay in the reason.
+    let nested = parse_fallback_notice(
+        "Model fallback: alpha-large via provider-alpha could not respond (provider server error: upstream (502) failed); using beta-one via provider-beta.",
+    )
+    .expect("nested");
+    assert_eq!(nested.reason.as_deref(), Some("provider server error: upstream (502) failed"));
+    assert_eq!(nested.to_model.as_deref(), Some("beta-one"));
+
+    // Without providers.
+    let bare = parse_fallback_notice("Model fallback: alpha-large could not respond (rate limited); using gamma-backup")
+        .expect("bare");
+    assert_eq!(bare.from_model.as_deref(), Some("alpha-large"));
+    assert_eq!(bare.from_provider, None);
+    assert_eq!(bare.to_model.as_deref(), Some("gamma-backup"));
+    assert_eq!(bare.to_provider, None);
+
+    assert_eq!(parse_fallback_notice("Primary model restored: alpha-large via provider-alpha"), None);
+}
+
+#[tokio::test]
 async fn immediate_gateway_command_replies_deliver_output_without_deltas_or_stuck_state() {
     let save_usage = concat!(
         "Usage: /save <format> [path]\n",

@@ -598,4 +598,28 @@ describe('the Preview mode backend', () => {
       true,
     );
   });
+
+  it('answers a message that asks for a fallback on a backup model and records the switch', async () => {
+    const events: RunStreamPayload[] = [];
+    connectPreviewEvents((name, payload) => {
+      if (name === 'iris://run-event') events.push(payload as RunStreamPayload);
+    });
+    await call('send_turn', {
+      agentId: 'agent-alpha',
+      request: { body: { session_id: 'session-dark-mode' }, text: 'Show me a fallback' },
+    });
+    await vi.runAllTimersAsync();
+
+    const modelEvents = await call<{
+      events: Array<{ kind?: string; from: { model: string }; to: { model: string }; reason: string }>;
+    }>('get_session_model_events', { agentId: 'agent-alpha', sessionId: 'session-dark-mode' });
+    const fallback = modelEvents.events.find((e) => e.kind === 'fallback')!;
+    expect(fallback.to.model).not.toBe(fallback.from.model);
+    expect(fallback.reason).toContain('could not respond (request timeout: Connection error.); using');
+    const completed = events
+      .map((e) => e.frame?.json as { event?: string; runtime?: { model?: string; requested?: { model?: string } } })
+      .find((json) => json?.event === 'run.completed')!;
+    expect(completed.runtime?.model).toBe(fallback.to.model);
+    expect(completed.runtime?.requested?.model).toBe(fallback.from.model);
+  });
 });

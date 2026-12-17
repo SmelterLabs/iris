@@ -169,7 +169,7 @@
   import ModelNoticeLine from './ModelNoticeLine.svelte';
   import ModelPicker from './ModelPicker.svelte';
   import ReplyMarkdown from './ReplyMarkdown.svelte';
-  import { noticesForTurn } from '../modelNotices';
+  import { noticesForTurn, type FallbackMarker } from '../modelNotices';
   import SessionAgentControl from './SessionAgentControl.svelte';
   import SessionFolderControl from './SessionFolderControl.svelte';
   import SlashPalette from './SlashPalette.svelte';
@@ -197,6 +197,11 @@
     onReloadTranscript?: (session: SessionSummary) => void;
     /** Turns of this session that ran on another model than they started on. */
     modelNotices?: readonly ModelNotice[];
+    /**
+     * The session's latest turn is answered by a fallback model: the composer's model button
+     * shows that model with a `fallback` marker. The session's chosen model is unchanged.
+     */
+    fallbackMarker?: FallbackMarker | null;
     /** A run's live turn was replaced by its stored turn; the notice moves with it. */
     onNoticeAnchored?: (runId: string, turnId: string) => void;
     /** How much agent activity the transcript lists (Settings, Appearance). */
@@ -331,6 +336,7 @@
     loadingHistory = $bindable(false),
     onReloadTranscript,
     modelNotices = [],
+    fallbackMarker = null,
     onNoticeAnchored,
     activityDetail = 'compact',
     showTimestamps = true,
@@ -642,12 +648,32 @@
   const isRunning = $derived(activeRun !== null && !isRunTerminal(activeRun.status));
   /** The session's model as assistive technology reads it on the composer's model button. */
   const composerModelName = $derived.by(() => {
-    const model = activeRun?.servedModel ?? session.model;
-    if (model) return modelAccessibleName(model, { provider: activeRun?.servedProvider ?? session.provider });
+    // While a fallback answers, this names the chosen model; the button says which answers.
+    const served = fallbackMarker ? null : activeRun;
+    const model = served?.servedModel ?? session.model;
+    if (model) return modelAccessibleName(model, { provider: served?.servedProvider ?? session.provider });
     if (!session.localOnly) return 'default';
     return modelOptions?.model
       ? `${modelAccessibleName(modelOptions.model, { provider: modelOptions.provider })} (agent default)`
       : 'agent default';
+  });
+  /**
+   * While a fallback answers, the model button shows the model answering with a marker, and
+   * its list keeps the chosen model marked (the choice is unchanged).
+   */
+  const pickerModel = $derived(fallbackMarker ? session.model : (activeRun?.servedModel ?? session.model));
+  const pickerProvider = $derived(
+    fallbackMarker ? session.provider : (activeRun?.servedProvider ?? session.provider),
+  );
+  const fallbackSentence = $derived.by(() => {
+    if (!fallbackMarker) return null;
+    const primary = modelAccessibleName(fallbackMarker.primary.model, {
+      provider: fallbackMarker.primary.provider,
+    });
+    const serving = modelAccessibleName(fallbackMarker.serving.model, {
+      provider: fallbackMarker.serving.provider,
+    });
+    return `${primary} couldn't respond; this turn is using ${serving}`;
   });
   const needsAutoFork = $derived(!(directSend ?? isWritableApiSession(session)));
 
@@ -3288,8 +3314,9 @@
                     provider: modelOptions?.provider ?? null,
                   }
                 : null}
-              currentModel={activeRun?.servedModel ?? session.model}
-              currentProvider={activeRun?.servedProvider ?? session.provider}
+              currentModel={pickerModel}
+              currentProvider={pickerProvider}
+              serving={fallbackMarker?.serving ?? null}
               options={modelOptions}
               localModelContext={{ agentId: session.agentId, sessionKey: viewKey }}
               favorites={favoriteModels}
@@ -3301,8 +3328,12 @@
               showProvider={false}
               triggerClass="iris-control inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
               triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
-              triggerAriaLabel="Session model: {composerModelName}. Change model"
-              triggerTitle="Change model or reasoning effort for this session (/model)"
+              triggerAriaLabel={fallbackSentence
+                ? `Session model: ${composerModelName}. ${fallbackSentence}. Change model`
+                : `Session model: ${composerModelName}. Change model`}
+              triggerTitle={fallbackSentence
+                ? fallbackSentence
+                : 'Change model or reasoning effort for this session (/model)'}
               focusOnClose={() => composerField}
               onClose={() => (modelError = null)}
               onRefresh={onRefreshModels}

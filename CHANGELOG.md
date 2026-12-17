@@ -16,6 +16,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Desktop local model lifecycle:** Configure local start and stop executables, group mutually exclusive GPU models and optionally check another application's TCP port. Confirm load, swap and unload in chat, see inline progress, and switch models after verified readiness.
 - **Phone layout:** In a phone-sized window, upright or on its side, Iris is now one column with thumb-sized controls. The top bar keeps Sessions, Crons, New session and Settings; hosts and Accounts move to the foot of the session drawer; messages take the full width with their time and copy button underneath; wide tables scroll sideways and no longer break one letter per line; the message box puts agent, folder and model on their own line; and the sub-agent and background-task drawers wait tucked at the edge as a count. On any touch screen, session and project actions are visible without hovering and menu and model-picker rows are finger-sized.
 - **GPU status:** See NVIDIA utilization and video memory for the current chat host in the status bar. Open its upward panel for device readings across connected hosts, with memory pressure highlighting and temperatures where available.
+- **Fallback marker on the model button:** While a chat's latest turn is answered by a fallback model, the model button beside the message box shows that model with an amber `⚠ · fallback` marker. Your chosen model is unchanged; the marker clears on the next turn or when you pick a model.
+
+### Changed
+
+- **Louder fallback notice:** A turn that fell back to another model now gets an amber warning line ("Fell back to … — … couldn't respond (reason)") as soon as the backup answers, with the full reason on hover. The computer-use route line stays quiet.
+
+### Fixed
+
+- **Fallback notice named the wrong model:** On gateways using the session connection, a fallback was recorded with the failed model as its target, so the notice named the failed model as the one used and repeated Hermes's whole notice sentence as the reason. The notice now names the model that answered and shows only the reason.
 
 ## [0.3.3] - 2026-12-16
 

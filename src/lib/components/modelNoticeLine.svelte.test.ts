@@ -38,11 +38,43 @@ describe('model notice line', () => {
     expect(line.getAttribute('data-model-notice')).toBe('switched');
     expect(ids(line, '[data-model-notice-failed]')).toEqual(['alpha-large', 'beta-one']);
     expect(ids(line, '[data-model-notice-used]')).toEqual(['gamma-one']);
-    expect(line.textContent).toContain('could not answer (rate limited)');
+    const text = line.textContent!.replace(/\s+/g, ' ');
+    expect(text).toContain('Fell back to');
+    expect(text).toContain("couldn't respond");
+    expect(line.querySelector('[data-model-notice-reason]')?.textContent).toBe('(rate limited)');
+    // The model used is named first.
+    const usedAt = text.indexOf('Gamma');
+    expect(usedAt).toBeGreaterThan(text.indexOf('Fell back to'));
+    expect(usedAt).toBeLessThan(text.indexOf('Alpha'));
     // Read out as one sentence with readable names, never raw ids.
     expect(line.getAttribute('aria-label')).toBe(
-      'Alpha Large, Beta One could not answer (rate limited). This turn used Gamma One.',
+      "Fell back to Gamma One. Alpha Large, Beta One couldn't respond (rate limited).",
     );
+  });
+
+  it('stands out as a warning with an icon, a short reason and the whole reason in its tooltip', () => {
+    const line = render({
+      runId: 'run-5',
+      turnId: null,
+      kind: 'switched',
+      tried: [
+        { provider: 'custom', model: 'local-27b' },
+        { provider: 'provider-omega', model: 'omega-large-5.5' },
+      ],
+      reason:
+        '⚠️ Model fallback: local-27b via custom could not respond (request timeout: Connection error.); using omega-large-5.5 via provider-omega.',
+    });
+    expect(line.classList.contains('model-fallback-notice')).toBe(true);
+    expect(line.querySelector('[data-model-notice-icon]')).not.toBeNull();
+    expect(ids(line, '[data-model-notice-failed]')).toEqual(['local-27b']);
+    expect(ids(line, '[data-model-notice-used]')).toEqual(['omega-large-5.5']);
+    // The sentence is not repeated inside the brackets.
+    expect(line.querySelector('[data-model-notice-reason]')?.textContent).toBe(
+      '(request timeout: Connection error)',
+    );
+    expect(line.textContent).not.toContain('Model fallback:');
+    expect(line.getAttribute('title')).toContain('Reason: request timeout: Connection error.');
+    expect(line.getAttribute('aria-label')).toMatch(/^Fell back to .+\. .+ couldn't respond \(request timeout: Connection error\)\.$/);
   });
 
   it('lists every model tried when none could answer', () => {
@@ -59,7 +91,9 @@ describe('model notice line', () => {
     expect(line.getAttribute('data-model-notice')).toBe('exhausted');
     expect(ids(line, '[data-model-notice-tried]')).toEqual(['alpha-large', 'beta-one']);
     expect(line.querySelector('[data-model-notice-used]')).toBeNull();
-    expect(line.textContent).toContain('No model could answer this turn. Tried, in order:');
+    expect(line.textContent!.replace(/\s+/g, ' ')).toContain('No model could answer this turn. Tried, in order:');
+    expect(line.classList.contains('model-fallback-notice')).toBe(true);
+    expect(line.querySelector('[data-model-notice-icon]')).not.toBeNull();
   });
 
   it('renders a quiet routed notice with effort and never shows fallback failure wording', () => {
@@ -79,6 +113,10 @@ describe('model notice line', () => {
     expect(line.textContent).toContain('Used');
     expect(line.textContent).toContain('for computer use');
     expect(line.textContent).not.toContain('could not answer');
+    expect(line.textContent).not.toContain("couldn't respond");
+    // The routed line stays quiet: no warning pill or icon.
+    expect(line.classList.contains('model-fallback-notice')).toBe(false);
+    expect(line.querySelector('[data-model-notice-icon]')).toBeNull();
     expect(line.getAttribute('aria-label')).toBe('Used Beta One (Medium) for computer use.');
   });
 

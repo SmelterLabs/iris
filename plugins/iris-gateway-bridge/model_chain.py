@@ -55,8 +55,10 @@ FALLBACK_STATUS_KIND = "fallback"
 MODEL_ROUTE_STATUS_KIND = "model_route"
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
-# "… could not respond (rate limited); using …": the part in brackets is the reason.
-_REASON_RE = re.compile(r"could not respond \((?P<reason>[^)]{1,300})\)")
+# "… could not respond (rate limited); using …": the part in brackets is the reason. It runs to
+# the last "); using", so a provider error with brackets of its own stays whole.
+_REASON_RE = re.compile(r"could not respond \((?P<reason>.{1,300})\)\s*;\s*using\s", re.DOTALL)
+_REASON_FALLBACK_RE = re.compile(r"could not respond \((?P<reason>[^)]{1,300})\)")
 
 
 class ChainError(Exception):
@@ -135,7 +137,8 @@ def merge_chain(requested: list[dict[str, str]], existing: Any) -> list[dict[str
 
 def fallback_reason(message: Any) -> Optional[str]:
     """The reason Hermes gives in its switch notice, when it gives one."""
-    match = _REASON_RE.search(str(message or ""))
+    text = str(message or "")
+    match = _REASON_RE.search(text) or _REASON_FALLBACK_RE.search(text)
     if not match:
         return None
     reason = " ".join(match.group("reason").split())
