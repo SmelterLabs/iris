@@ -97,6 +97,14 @@ export function playRun(options: PlayOptions): RunPlayer {
         return;
       }
 
+      // Like a session connection: reasoning arrives in pieces, before the text.
+      if (step.reasoning && step.streamReasoning) {
+        for (const chunk of step.reasoning.match(/[\s\S]{1,18}/g) ?? []) {
+          emit({ event: 'reasoning.delta', delta: chunk });
+          await wait(40);
+          if (cancelled) return;
+        }
+      }
       if (step.text) {
         for (const chunk of step.text.match(/[\s\S]{1,14}/g) ?? []) {
           emit({ event: 'message.delta', delta: chunk });
@@ -104,8 +112,10 @@ export function playRun(options: PlayOptions): RunPlayer {
           if (cancelled) return;
         }
       }
-      // Like the gateway: reasoning is reported once the response is complete.
-      if (step.reasoning) emit({ event: 'reasoning.available', text: step.reasoning });
+      // Like the HTTP API: reasoning is reported once the response is complete.
+      if (step.reasoning && !step.streamReasoning) {
+        emit({ event: 'reasoning.available', text: step.reasoning });
+      }
 
       const tools = step.tools ?? [];
       const calls = tools.map((tool, toolIndex) => ({

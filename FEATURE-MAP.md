@@ -276,6 +276,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Tool lines** — one line per tool call with state, summary and duration; click for arguments and result.
 - **Capped activity window** — long activity scrolls in a ten-row window that follows the newest line.
+- **Live reasoning block** — the reasoning step being written streams into a wrapped, scrolling block that follows its end; finished steps are one line that opens the same block on a click.
 - **Folded summaries** — finished turns fold into Worked, Stopped or Failed summaries, with the user's choice remembered.
 - **Errors stay visible** — failed lines show when folded and are counted when scrolled out of view.
 - **Activity detail setting** — Compact, Expanded or Hidden.

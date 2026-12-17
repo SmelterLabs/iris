@@ -2106,11 +2106,12 @@
     void tick().then(handleTranscriptScroll);
   }
 
-  function toggleItem(id: string) {
-    const next = { ...expandedItems };
-    if (next[id]) delete next[id];
-    else next[id] = true;
-    expandedItems = next;
+  /**
+   * Show or hide the details of an activity line. A closed choice is kept as well: the
+   * reasoning step that is still arriving is open unless the user closed it.
+   */
+  function toggleItem(id: string, open: boolean = !expandedItems[id]) {
+    expandedItems = { ...expandedItems, [id]: open };
     void tick().then(handleTranscriptScroll);
   }
 

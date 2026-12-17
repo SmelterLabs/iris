@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Readable live reasoning:** While a model is thinking, its reasoning now streams into a small framed block in the chat's activity list: the text wraps, the block grows to about an inch and a half and then scrolls so the newest words stay in view, and scrolling up inside it pauses following. Previously a reasoning step was one line that was cut off. When the model moves on, the step goes back to one line; click it to open the same block with the full text.
 - **Louder fallback notice:** A turn that fell back to another model now gets an amber warning line ("Fell back to … — … couldn't respond (reason)") as soon as the backup answers, with the full reason on hover. The computer-use route line stays quiet.
 
 ### Fixed

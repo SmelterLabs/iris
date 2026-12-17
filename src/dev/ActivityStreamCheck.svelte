@@ -111,6 +111,18 @@
         found.push('Expanded details scroll by themselves inside an activity window.');
       }
     });
+    // The text of a reasoning step is the one block that scrolls by itself: wrapped, capped
+    // in height, and only the step that is still arriving is open without a click.
+    transcript.querySelectorAll<HTMLElement>('[data-reasoning-box]').forEach((box) => {
+      if (box.scrollWidth - box.clientWidth > 1) found.push('A reasoning block scrolls sideways.');
+      const overflows = box.scrollHeight - box.clientHeight > 1;
+      if (overflows !== (box.dataset.scrollable === 'true') || overflows !== (box.tabIndex === 0)) {
+        found.push('A reasoning block is marked as scrolling when it does not, or the other way round.');
+      }
+    });
+    if (transcript.querySelectorAll('[data-reasoning-box][data-live="true"]').length > 1) {
+      found.push('More than one reasoning step is shown as still arriving.');
+    }
     transcript.querySelectorAll<HTMLElement>('.iris-activity').forEach((stream) => {
       const lines = stream.querySelectorAll('.iris-activity-item').length;
       if (stream.dataset.open === 'true' && lines > 0 && !stream.querySelector('.iris-activity-window')) {
