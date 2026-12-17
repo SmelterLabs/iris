@@ -145,6 +145,28 @@ describe('Settings → Voice', () => {
     expect([...rowOf('GPT-Live').querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Add OpenAI API key']);
   });
 
+  it('shows the model and voice of an engine whose voice cannot be chosen here', async () => {
+    const status = wireStatus();
+    Object.assign(status.engines, {
+      'elevenlabs-live': {
+        available: true,
+        reason: null,
+        source: 'ElevenLabs API key',
+        model: 'realtime-model-four',
+        voice: 'brian',
+        auth: 'api_key',
+        credentials: { subscription: false, api_key: true },
+      },
+    });
+    transport.invokeCommand.mockResolvedValue(status);
+    await show();
+
+    const row = rowOf('ElevenLabs');
+    expect(row.textContent).toContain('Ready on ElevenLabs API key. API key held. Model: realtime-model-four, voice: brian.');
+    expect(() => rowOf('ElevenLabs voice')).toThrow();
+    expect(rowOf('GPT-Live').textContent).not.toContain('voice: cedar');
+  });
+
   it('writes a choice to the profile, reads the status again and tells the chat', async () => {
     transport.invokeCommand.mockResolvedValue(wireStatus());
     await show();
@@ -168,7 +190,11 @@ describe('Settings → Voice', () => {
     expect(rowOf('GPT-Live').textContent).toContain('Not ready: no OpenAI API key.');
     expect(rowOf('Engine').textContent).toContain('No engine Iris can call is ready');
     expect(heard).toHaveBeenCalledTimes(1);
-    expect((heard.mock.calls[0][0] as CustomEvent).detail).toMatchObject({ agentId: 'agent-alpha', status: { selected: 'gpt-live' } });
+    expect((heard.mock.calls[0][0] as CustomEvent).detail).toMatchObject({
+      agentId: 'agent-alpha',
+      key: 'voice.gpt_live.auth',
+      status: { selected: 'gpt-live' },
+    });
 
     const voice = rowOf('Grok Voice voice').querySelector('select')!;
     voice.value = 'eve';

@@ -111,7 +111,7 @@
     if (seq !== requestSeq) return;
     status = answer;
     // The chat's microphone button reads the same status.
-    window.dispatchEvent(new CustomEvent('iris-voice-settings-changed', { detail: { agentId: target, status: answer } }));
+    window.dispatchEvent(new CustomEvent('iris-voice-settings-changed', { detail: { agentId: target, key, status: answer } }));
   }
 
   /** The engines the gateway reports, in its own order of preference. */
@@ -207,6 +207,8 @@
             ? `Ready on ${row.source ?? 'its credential'}.`
             : `Not ready: ${row.reason ?? 'the gateway gave no reason'}.`}{row.credentials
             ? ` ${signIn ? `${signIn.account} sign-in ${row.credentials.subscription ? 'held' : 'not held'}, ` : ''}API key ${row.credentials.apiKey ? 'held' : 'not held'}.`
+            : ''}{voices.length === 0
+            ? ` Model: ${row.model || 'not reported'}, voice: ${row.voice || 'not reported'}.`
             : ''} {note}{engine in CALL_ENGINES
             ? ''
             : ' Iris cannot place a call on this engine yet; other Hermes clients can.'}"
