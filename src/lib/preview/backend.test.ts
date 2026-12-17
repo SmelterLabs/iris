@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GpuDevice } from '../gpuStatus';
 import type {
   AllJobsResponse,
   AllSessionsResponse,
@@ -459,11 +460,22 @@ describe('the Preview mode backend', () => {
       'check_app_updates',
       'get_deploy_status',
       'get_account_pool',
+      'get_host_gpus',
       'set_active_session_hint',
       'get_restart_resume_state',
       'run_restart_resume',
     ];
     expect(previewCommandNames()).toEqual(expect.arrayContaining(startup));
+  });
+
+  it('supplies per-host GPU fixtures and omits unknown hosts', async () => {
+    const local = await call<GpuDevice[]>('get_host_gpus', { hostId: 'host-local' });
+    const remote = await call<GpuDevice[]>('get_host_gpus', { hostId: 'host-studio' });
+    expect(local).toHaveLength(1);
+    expect(local[0].utilization).toBe(13);
+    expect(remote).toHaveLength(2);
+    expect(remote[1].memoryUsedBytes / remote[1].memoryTotalBytes).toBeGreaterThan(0.95);
+    expect(await call('get_host_gpus', { hostId: 'unknown-host' })).toEqual([]);
   });
 
   it('handles restart-resume commands quietly in Preview mode', async () => {

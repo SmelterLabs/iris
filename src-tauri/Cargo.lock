@@ -2258,6 +2258,7 @@ dependencies = [
  "futures-util",
  "image",
  "keyring",
+ "libloading 0.8.9",
  "portable-pty",
  "psl",
  "reqwest 0.12.28",

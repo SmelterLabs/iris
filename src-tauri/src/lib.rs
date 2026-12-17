@@ -20,6 +20,7 @@ pub mod deploy;
 pub mod downloads;
 pub mod folders;
 pub mod gateway;
+pub mod gpu;
 pub mod gateway_contract;
 pub mod inline_media;
 mod media_stream;
@@ -1745,6 +1746,7 @@ pub fn run() {
             restart_resume::get_restart_resume_state,
             restart_resume::run_restart_resume,
             account_pool::get_account_pool,
+            gpu::get_host_gpus,
             account_pool::set_account_pool_priority,
             account_pool::reset_account_pool_cooldowns,
             account_pool::rename_account_pool_credential,

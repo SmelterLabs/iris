@@ -2831,6 +2831,11 @@
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
     if (patch.projectOrderMode !== undefined) projectOrderMode = patch.projectOrderMode;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
+    if (patch.statusBarGpu !== undefined) {
+      statusBarHiddenItems = patch.statusBarGpu
+        ? statusBarHiddenItems.filter((id) => id !== 'gpu')
+        : parseHiddenStatusItems([...statusBarHiddenItems, 'gpu']);
+    }
     if (patch.statusBarAccountUsage !== undefined) statusBarAccountUsage = patch.statusBarAccountUsage;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     if (patch.startupAgentId !== undefined) startupAgentId = patch.startupAgentId;
@@ -4631,6 +4636,7 @@
             startupAgentId,
             agentSettings,
             statusBarVisible,
+            statusBarGpu: !statusBarHiddenItems.includes('gpu'),
             statusBarAccountUsage,
             menuTransparency,
             updateChannel,
@@ -4695,6 +4701,9 @@
       accountUsage={accountUsageItems}
       {refreshingAccountUsage}
       onRefreshAccountUsage={refreshAccountUsage}
+      gpuHostId={barSession?.hostId ?? null}
+      gpuHosts={hostHealth.filter((host) => host.online)}
+      gpuFocused={windowFocused}
     />
   {/if}
 </div>

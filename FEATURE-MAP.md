@@ -547,6 +547,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Regional text zoom** — adjust and reset sidebar and chat independently by key, wheel or setting.
 - **Surface contrast** — select popup transparency with system accessibility overrides.
 - **Status bar layout** — show, hide or compact indicators as width changes; the message count of the open session sits with the session figures.
+- **GPU status** — follow the current chat host's NVIDIA utilization and video memory, open connected-host device details, and show or hide the item from Appearance or the status bar menu. [Polling and formatting checks](src/lib/gpuStatus.test.ts).
 - **Keyboard navigation** — find shortcuts by area and switch views, focus search, refresh or jump to approvals.
 - **Dialog controls** — confirm consequential actions in context and cancel without committing them.
 

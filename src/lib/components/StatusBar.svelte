@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
+  import { createGpuPoller, describeGpu, getHostGpus, GPU_IDLE_INTERVAL_MS, GPU_STREAMING_INTERVAL_MS, type GpuDevice, type GpuHost } from '../gpuStatus';
+  import GpuStatusPanel from './GpuStatusPanel.svelte';
   import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
   import { copyText } from '../contextMenus/clipboard';
   import { describeContextUsage } from '../contextUsage';
@@ -39,8 +41,8 @@
    * described by one function in `statusBar.ts`; to add an item, write its `describe…`
    * function, add it to `segments` below and give it a place in `COLLAPSE_STEPS`.
    *
-   * The bar starts no request and no polling. Its one timer runs only while a warm prompt
-   * cache is counting down, and fires only when the countdown text changes.
+   * The cache timer fires only when the countdown text changes. GPU readings are polled
+   * independently, only while the bar and window are visible and focused.
    */
   interface Props {
     density: SessionDensity;
@@ -78,6 +80,9 @@
     refreshingAccountUsage?: boolean;
     /** Manually refresh provider account usage. */
     onRefreshAccountUsage?: (() => void) | null;
+    gpuHostId?: string | null;
+    gpuHosts?: readonly GpuHost[];
+    gpuFocused?: boolean;
   }
 
   let {
@@ -108,11 +113,50 @@
     accountUsage = [],
     refreshingAccountUsage = false,
     onRefreshAccountUsage = null,
+    gpuHostId = null,
+    gpuHosts = [],
+    gpuFocused = true,
   }: Props = $props();
 
   const accountUsageVisible = $derived(
     showAccountUsage && !hiddenItems.includes('account-usage'),
   );
+
+  let gpuReadings = $state<Record<string, GpuDevice[]>>({});
+  let gpuOpen = $state(false);
+  let gpuTrigger = $state<HTMLButtonElement | null>(null);
+  let pageVisible = $state(typeof document === 'undefined' || !document.hidden);
+  const gpuPanelId = $props.id();
+  const gpuEnabled = $derived(!hiddenItems.includes('gpu') && gpuHostId !== null);
+  const gpuTargets = $derived(
+    gpuEnabled && gpuHostId
+      ? [...new Set([gpuHostId, ...(gpuOpen ? gpuHosts.map((host) => host.hostId) : [])])]
+      : [],
+  );
+  const gpuSegment = $derived(gpuHostId
+    ? describeGpu(gpuReadings[gpuHostId] ?? [], gpuOpen || gpuHosts.some((host) => host.hostId !== gpuHostId))
+    : null);
+  const gpuPoller = createGpuPoller(getHostGpus, (hostId, devices) => {
+    gpuReadings = { ...gpuReadings, [hostId]: devices };
+  });
+
+  $effect(() => {
+    const targets = gpuTargets;
+    untrack(() => {
+      const entries = Object.entries(gpuReadings);
+      const retained = entries.filter(([id]) => targets.includes(id));
+      if (retained.length !== entries.length) gpuReadings = Object.fromEntries(retained);
+    });
+    gpuPoller.setTargets(
+      gpuFocused && pageVisible && gpuFits ? targets : [],
+      streaming ? GPU_STREAMING_INTERVAL_MS : GPU_IDLE_INTERVAL_MS,
+    );
+  });
+
+  function closeGpuPanel(restoreFocus: boolean) {
+    gpuOpen = false;
+    if (restoreFocus) gpuTrigger?.focus();
+  }
 
   let countdownTick = $state(0);
   let barWidth = $state(0);
@@ -146,6 +190,7 @@
 
   onDestroy(() => {
     if (countdownTimer) clearTimeout(countdownTimer);
+    gpuPoller.setTargets([], GPU_IDLE_INTERVAL_MS);
   });
 
   const allSegments = $derived.by<StatusSegment[]>(() => {
@@ -159,6 +204,7 @@
         describeMessageCount(messageCount),
       );
     }
+    list.push(gpuSegment);
     list.push(
       describeUpdate(deployStatus, updateCheck),
       describeBehind(deployStatus, updateCheck),
@@ -200,11 +246,16 @@
   }
 
   const modes = $derived(resolveSegmentModes(segments, barWidth));
+  const gpuFits = $derived(modes.gpu !== 'hidden');
   const visible = $derived(segments.filter((segment) => (modes[segment.id] ?? 'full') !== 'hidden'));
   const leftSegments = $derived(visible.filter((segment) => segment.side === 'left'));
   const rightSegments = $derived(visible.filter((segment) => segment.side === 'right'));
 
-  const tooltipId = $props.id();
+  $effect(() => {
+    if (!gpuEnabled || !gpuSegment || !gpuFits) gpuOpen = false;
+  });
+
+  const tooltipId = `${gpuPanelId}-tooltip`;
   let hovered = $state(false);
   let focused = $state(false);
   let dismissed = $state(false);
@@ -229,7 +280,7 @@
 </script>
 
 {#snippet segmentBody(segment: StatusSegment)}
-  {#if segment.icon}
+  {#if segment.icon && segment.id !== 'gpu'}
     <StatusBarIcon name={segment.icon} />
   {/if}
   <!-- The full text is always available to assistive technology, whatever is drawn. -->
@@ -237,10 +288,28 @@
   {#if shownText(segment)}
     <span class="whitespace-nowrap" aria-hidden="true">{shownText(segment)}</span>
   {/if}
+  {#if segment.id === 'gpu'}
+    <StatusBarIcon name="chevron-up" />
+  {/if}
 {/snippet}
 
 {#snippet segmentItem(segment: StatusSegment)}
-  {#if segment.action === 'show-details'}
+  {#if segment.action === 'open-gpus'}
+    <button
+      type="button"
+      bind:this={gpuTrigger}
+      class="iris-status-segment iris-status-action iris-focus-ring {TONE_CLASS[segment.tone]}"
+      data-segment={segment.id}
+      data-mode={modes[segment.id] ?? 'full'}
+      aria-expanded={gpuOpen}
+      aria-haspopup="dialog"
+      aria-controls={gpuOpen ? gpuPanelId : undefined}
+      title={segment.tooltip}
+      onclick={() => (gpuOpen = !gpuOpen)}
+    >
+      {@render segmentBody(segment)}
+    </button>
+  {:else if segment.action === 'show-details'}
     <span
       role="presentation"
       class="inline-flex shrink-0"
@@ -291,6 +360,7 @@
 {/snippet}
 
 <svelte:window onkeydown={dismissOnEscape} />
+<svelte:document onvisibilitychange={() => (pageVisible = !document.hidden)} />
 
 <footer
   class="iris-statusbar {density === 'compact' ? 'iris-statusbar-compact' : ''}"
@@ -362,6 +432,10 @@
     {/each}
   </div>
 </footer>
+
+{#if gpuOpen && gpuTrigger}
+  <GpuStatusPanel id={gpuPanelId} anchor={gpuTrigger} hosts={gpuHosts} readings={gpuReadings} onClose={closeGpuPanel} />
+{/if}
 
 <style>
   /* The two sides still clip independently. Let the tooltip extend above the bar. */
