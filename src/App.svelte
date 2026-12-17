@@ -791,10 +791,14 @@
       if (!voiceCall.active) voiceCall.notice = null;
     });
   });
-  // Ask a gateway once whether it has live voice, when a chat of one of its agents is opened.
+  // Ask the gateway whether it has live voice each time a chat is opened: a sign-in or a key
+  // added on the host since the last look then shows without a restart.
+  const voiceAgentId = $derived(selectedSession?.agentId ?? null);
   $effect(() => {
-    const agentId = selectedSession?.agentId;
-    if (!agentId || !connectionAgents.has(agentId) || agentId in untrack(() => voiceStatusByAgent)) return;
+    void selectedSessionKey;
+    // The agent's id, not the session: the session object changes with every update of the list.
+    const agentId = voiceAgentId;
+    if (!agentId || !connectionAgents.has(agentId)) return;
     void fetchVoiceLiveStatus(agentId).then((status) => {
       voiceStatusByAgent = { ...voiceStatusByAgent, [agentId]: status };
     });
@@ -3879,6 +3883,8 @@
       };
       // Replace the ended/branched parent row in-place so no duplicate ghost session appears
       sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
+      // A voice call that asked for this message stays with the chat it became.
+      if (voiceSessionKey === oldKey) voiceSessionKey = sessionKey(mergedFork);
       selectedSessionKey = sessionKey(mergedFork);
       target = mergedFork;
     } else {

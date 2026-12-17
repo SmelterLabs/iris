@@ -85,6 +85,11 @@ const ENDED: Record<string, string> = {
   session_limit: 'The call reached the voice service\'s time limit.',
 };
 
+/** A failure in its own words: a command's refusal arrives as text, anything else as an Error. */
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function microphoneError(error: DOMException): string {
   if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
     return 'Iris is not allowed to use the microphone. Allow it for Iris and for desktop apps in your system settings, then try again.';
@@ -326,6 +331,7 @@ export class VoiceCall {
 
   async start(): Promise<void> {
     if (this.session || this.starting) return;
+    const agentId = this.host.agentId;
     this.starting = true;
     const epoch = ++this.epoch;
     this.notice = null;
@@ -537,7 +543,7 @@ export class VoiceCall {
                 if (this.sendingGeneration !== generation) return;
                 this.sendingGeneration = null;
                 if (!current()) return;
-                this.notice = { kind: 'error', text: `The request could not be sent: ${String(error)}` };
+                this.notice = { kind: 'error', text: `The request could not be sent: ${describe(error)}` };
                 session.speak(delegationId, 'Sorry, I could not send that request.');
                 this.setDelegation(null);
                 this.refreshStatus();
@@ -573,7 +579,7 @@ export class VoiceCall {
       }),
     };
 
-    const session: VoiceLiveTransport = new VoiceLiveSession(handlers, this.host.agentId);
+    const session: VoiceLiveTransport = new VoiceLiveSession(handlers, agentId);
     this.session = session;
     this.starting = false;
     this.muted = false;
@@ -592,7 +598,7 @@ export class VoiceCall {
       this.status = 'idle';
       this.notice = {
         kind: 'error',
-        text: error instanceof DOMException ? microphoneError(error) : String(error),
+        text: error instanceof DOMException ? microphoneError(error) : describe(error),
       };
     }
   }
