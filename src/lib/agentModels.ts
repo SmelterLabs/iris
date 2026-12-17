@@ -676,6 +676,9 @@ export function mergeModelOptions(
       const models = [...new Set([...existing.models, ...providerModels(provider)])];
       bySlug.set(provider.slug, {
         ...existing,
+        ...(existing.endpointAgentIds || provider.endpointAgentIds ? {
+          endpointAgentIds: [...new Set([...(existing.endpointAgentIds ?? []), ...(provider.endpointAgentIds ?? [])])],
+        } : {}),
         authenticated:
           existing.authenticated === true || provider.authenticated === true
             ? true

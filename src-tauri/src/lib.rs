@@ -1,4 +1,5 @@
 pub mod account_pool;
+pub mod custom_endpoints;
 pub mod agent_models;
 pub mod attachment_commands;
 pub mod attachment_host;
@@ -1754,6 +1755,7 @@ pub fn run() {
             session_seen::get_session_seen,
             session_seen::save_session_seen,
             provider_auth::get_provider_auth,
+             custom_endpoints::custom_endpoints,
             provider_auth::refresh_model_options,
             provider_auth::start_provider_login,
             provider_auth::poll_provider_login,

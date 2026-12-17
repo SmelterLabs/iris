@@ -375,6 +375,12 @@ Each process carries `id`, `command`, `label` (the command's first line, shorten
 
 When a local gateway has not yet synced `0.9.0`, Iris falls back to native WS `approval.pending`, WS `llm.oneshot` for title generation, and `native-http GET /api/credentials/pool` for read-only account pool display.
 
+## Custom endpoint management
+
+`POST /api/iris/model/custom-endpoints` and native `plugin.iris-gateway-bridge.custom_endpoints` share the same profile-scoped operation. The action is `list`, `save` (optional existing `id`, `name`, `api_url`, `model`), `delete` (existing `id`), `discover` (`api_url`) or `status` (saved endpoint `ids`). List and mutation replies contain `writable` and the allow-listed `endpoints`. Discovery returns `models`; status returns the selected endpoints with their discovered models. Both transports require the gateway's authorization. The bridge uses Hermes's `custom_providers` configuration, makes no changes to credentials and issues no model lifecycle commands.
+
+Probes use the gateway's network perspective, access only HTTP(S) model lists without credentials, and refuse redirects and unsupported destination addresses. A missing model or failed probe can be handled by saving the exact model ID manually.
+
 ## Tests
 
 ```powershell

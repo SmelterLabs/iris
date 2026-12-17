@@ -21,8 +21,10 @@ import type {
 import ModelPicker from './ModelPicker.svelte';
 
 const getModelOptions = vi.hoisted(() => vi.fn());
+const customEndpoints = vi.hoisted(() => vi.fn());
 vi.mock('../ipc', () => ({
   getModelOptions,
+  customEndpoints,
   getHostsHealth: vi.fn(async () => []),
   getAgentFallbackChain: vi.fn(async () => ({ bridgeAvailable: false, writable: false, chain: [] })),
   setAgentFallbackChain: vi.fn(async () => ({ bridgeAvailable: false, writable: false, chain: [] })),
@@ -160,6 +162,7 @@ function modelRows(panel: HTMLElement): string[] {
 }
 
 beforeEach(() => {
+  customEndpoints.mockReset();
   getModelOptions.mockReset();
   getModelOptions.mockImplementation(async (agentId: string) => {
     if (agentId === 'agent-alpha') return ALPHA_OPTIONS;
@@ -198,6 +201,32 @@ describe('shared model picker', () => {
     expect(trigger().textContent).toContain('Provider Beta');
     expect(trigger().getAttribute('aria-expanded')).toBe('false');
     expect(popover()).toBeNull();
+  });
+
+  it('probes custom endpoints only while open and marks the actual returned model', async () => {
+    const custom = provider({
+      slug: 'custom:demo', name: 'Demo', isUserDefined: true,
+      endpointAgentIds: ['agent-beta'], models: ['demo/loaded', 'demo/wrong'],
+    });
+    customEndpoints.mockResolvedValue({
+      bridgeAvailable: true, endpoints: [{ id: custom.slug, models: ['demo/loaded'] }],
+    });
+    renderPicker({
+      options: { model: 'demo/loaded', provider: custom.slug, providers: [custom] },
+      currentProvider: custom.slug, currentModel: 'demo/loaded',
+    });
+    expect(customEndpoints).not.toHaveBeenCalled();
+    const panel = await openPicker();
+    expect(customEndpoints).toHaveBeenCalledTimes(1);
+    expect(customEndpoints).toHaveBeenCalledWith('agent-beta', { action: 'status', ids: [custom.slug] });
+    const rows = panel.querySelectorAll('[data-model-row]');
+    expect(rows[0].querySelector('[aria-label="Ready"]')).not.toBeNull();
+    expect(rows[1].querySelector('[aria-label="Stopped"]')).not.toBeNull();
+    press('Escape');
+    await settle();
+    expect(customEndpoints).toHaveBeenCalledTimes(1);
+    await openPicker();
+    expect(customEndpoints).toHaveBeenCalledTimes(2);
   });
 
   it('opens outside any clipping parent, with providers collapsed and unconnected ones folded away', async () => {

@@ -261,6 +261,10 @@ pub struct SkillInfo {
 pub struct ModelProviderOption {
     pub slug: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     #[serde(default)]
     pub is_current: bool,
     #[serde(default)]
@@ -460,6 +464,10 @@ struct RawSkill {
 struct RawModelProvider {
     slug: String,
     name: String,
+    #[serde(default)]
+    api_url: Value,
+    #[serde(default)]
+    aliases: Value,
     #[serde(default)]
     is_current: bool,
     #[serde(default)]
@@ -670,6 +678,10 @@ impl GatewayClient {
                 .map(|p| ModelProviderOption {
                     slug: p.slug,
                     name: p.name,
+                    api_url: p.api_url.as_str().and_then(|url| crate::custom_endpoints::validate_url(url).ok()),
+                    aliases: p.aliases.as_array().into_iter().flatten().filter_map(Value::as_str)
+                        .filter(|alias| crate::custom_endpoints::valid_identity(alias))
+                        .map(str::to_string).collect(),
                     is_current: p.is_current,
                     is_user_defined: p.is_user_defined,
                     authenticated: p.authenticated,
@@ -1423,29 +1435,7 @@ impl GatewayClient {
         if refresh {
             req = req.timeout(Duration::from_secs(90));
         }
-        let raw: RawModelOptions = Self::send_json(req).await?;
-        Ok(ModelOptionsResponse {
-            model: raw.model,
-            provider: raw.provider,
-            providers: raw
-                .providers
-                .into_iter()
-                .map(|p| ModelProviderOption {
-                    slug: p.slug,
-                    name: p.name,
-                    is_current: p.is_current,
-                    is_user_defined: p.is_user_defined,
-                    authenticated: p.authenticated,
-                    models: p.models,
-                    featured_models: p.featured_models,
-                    capabilities: p.capabilities,
-                    auth_type: p.auth_type,
-                    key_env: p.key_env,
-                    warning: p.warning,
-                    total_models: p.total_models,
-                })
-                .collect(),
-        })
+        Self::parse_model_options_value(Self::send_json(req).await?)
     }
 
     /// One JSON call against an agent's base URL, for optional gateway extensions whose payloads
@@ -1466,6 +1456,24 @@ impl GatewayClient {
                 .header(CONTENT_TYPE, "application/json")
                 .json(payload);
         }
+        Self::send_json(req).await
+    }
+
+    /// Configuration requests must not follow redirects to another destination.
+    pub(crate) async fn custom_endpoints_json(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        body: &Value,
+    ) -> Result<Value, GatewayError> {
+        static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+        let client = CLIENT.get_or_init(|| Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(20))
+            .build().expect("endpoint client builds"));
+        let (_, host, base) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!("{base}/api/iris/model/custom-endpoints");
+        let req = self.authed_request(client, Method::POST, &url, host)?.json(body);
         Self::send_json(req).await
     }
 

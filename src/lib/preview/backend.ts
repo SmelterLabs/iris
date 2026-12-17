@@ -19,6 +19,7 @@ import type {
   BackgroundTaskSource,
   BackgroundTaskStatus,
   ComputerUseRouteConfig,
+  CustomEndpoint,
   FavoriteModel,
   GatewayToolRoutes,
   HostConfig,
@@ -126,6 +127,7 @@ interface PreviewState {
   fallbackChains: Map<string, FavoriteModel[]>;
   delegationDefaults: Map<string, SubagentModelConfig>;
   toolRoutes: Map<string, GatewayToolRoutes>;
+  customEndpoints: Map<string, CustomEndpoint[]>;
   modelEvents: Map<string, ModelSwitchEvent[]>;
   tokensCleared: Set<string>;
   accountPools: Map<string, ReturnType<typeof previewAccountPool>>;
@@ -279,6 +281,10 @@ function freshState(): PreviewState {
     fallbackChains: new Map(),
     delegationDefaults: new Map(),
     toolRoutes,
+    customEndpoints: new Map(config.agents.map((agent) => [agent.id, [
+      { id: 'custom:local-demo', name: 'Local demo', apiUrl: 'http://127.0.0.1:8080/v1', model: 'demo/loaded' },
+      { id: 'custom:offline-demo', name: 'Offline demo', apiUrl: 'http://127.0.0.1:8081/v1', model: 'demo/offline' },
+    ]])),
     modelEvents: new Map(),
     tokensCleared: new Set(),
     accountPools: new Map(),
@@ -1172,6 +1178,19 @@ function controlTask(args: Args): BackgroundTaskControlResult {
   return answer(task, true, 'resumed');
 }
 
+function previewOptionsFor(agentId: unknown) {
+  const options = previewModelOptions();
+  for (const endpoint of state.customEndpoints.get(String(agentId)) ?? []) {
+    options.providers.push({
+      slug: endpoint.id, name: endpoint.name, apiUrl: endpoint.apiUrl,
+      aliases: [endpoint.id], isCurrent: false, isUserDefined: true,
+      authenticated: null, models: [endpoint.model], featuredModels: [endpoint.model],
+      totalModels: 1,
+    });
+  }
+  return options;
+}
+
 const handlers: Record<string, Handler> = {
   // Startup and configuration
   get_app_bootstrap: () => ({
@@ -1482,8 +1501,43 @@ const handlers: Record<string, Handler> = {
 
   // Models and providers
   list_skills: () => clone(PREVIEW_SKILLS),
-  get_model_options: () => previewModelOptions(),
-  refresh_model_options: () => previewModelOptions(),
+  get_model_options: ({ agentId }) => previewOptionsFor(agentId),
+  refresh_model_options: ({ agentId }) => previewOptionsFor(agentId),
+  custom_endpoints: ({ agentId, request }) => {
+    const agent = String(agentId);
+    if (!state.config.agents.some((row) => row.id === agent)) throw new Error('Unknown agent profile.');
+    const req = record(request);
+    const rows = state.customEndpoints.get(agent) ?? [];
+    const reply = { bridgeAvailable: true, writable: true, endpoints: clone(rows), models: [] as string[] };
+    const discovered = (url: string) => url.replace(/\/$/, '') === 'http://127.0.0.1:8080/v1' ? ['demo/loaded'] : [];
+    if (req.action === 'discover') {
+      reply.models = discovered(String(req.api_url));
+    } else if (req.action === 'status') {
+      const ids = Array.isArray(req.ids) ? req.ids : [];
+      reply.endpoints = rows.filter((row) => ids.includes(row.id)).map((row) => ({ ...row, models: discovered(row.apiUrl) }));
+    } else if (req.action === 'save') {
+      const name = String(req.name ?? '').trim();
+      const model = String(req.model ?? '').trim();
+      let apiUrl = String(req.api_url ?? '').trim().replace(/\/$/, '');
+      const url = new URL(apiUrl);
+      if (!name || !model || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+        throw new Error('Enter a name, model ID and HTTP(S) URL without credentials.');
+      if (url.pathname === '/') apiUrl += '/v1';
+      const id = 'custom:' + name.toLowerCase().replaceAll(' ', '-');
+      if (req.id != null && !rows.some((row) => row.id === req.id)) throw new Error('Endpoint no longer exists.');
+      if (rows.some((row) => row.id === id && row.id !== req.id)) throw new Error('An endpoint with that name already exists.');
+      const endpoint = { id, name, apiUrl, model };
+      reply.endpoints = req.id == null ? [...rows, endpoint] : rows.map((row) => row.id === req.id ? endpoint : row);
+      state.customEndpoints.set(agent, reply.endpoints);
+    } else if (req.action === 'delete') {
+      if (!rows.some((row) => row.id === req.id)) throw new Error('Endpoint no longer exists.');
+      reply.endpoints = rows.filter((row) => row.id !== req.id);
+      state.customEndpoints.set(agent, reply.endpoints);
+    } else if (req.action !== 'list') {
+      throw new Error('Unknown endpoint action.');
+    }
+    return clone(reply);
+  },
   get_provider_auth: () => previewProviderAuth(),
   get_agent_fallback_chain: ({ agentId }) => ({
     bridgeAvailable: true,
