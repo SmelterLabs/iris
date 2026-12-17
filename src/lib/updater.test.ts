@@ -268,6 +268,8 @@ describe('updater', () => {
         { activeRuns: 0 },
       );
       expect(plan.restartsGateway).toBe(false);
+      // Nor does it ask for a restart of a gateway that is not there.
+      expect(plan.notices).toEqual([]);
     });
 
     it('follows the web server path, which also restarts a gateway that needs it', () => {

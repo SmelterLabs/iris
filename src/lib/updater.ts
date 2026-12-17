@@ -214,7 +214,7 @@ export function describeUpdatePlan(
       }),
     );
   } else {
-    if (check.gatewayRestartNeeded || pluginOutdated) {
+    if (hasLocalGateway && (check.gatewayRestartNeeded || pluginOutdated)) {
       notices.push({
         tone: 'neutral',
         text: `Your local Hermes gateway needs a restart${pluginOutdated ? ' to load the updated bridge plugin' : ''}. This update does not restart it.`,
