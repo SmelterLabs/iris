@@ -1070,9 +1070,14 @@ Open the private address supplied by your operator. The server runs the workspac
 
 ### Use your own Iris from a phone or tablet
 
-If Iris runs on your computer, you can open it from the browser of a phone, a tablet or another computer on the same Wi-Fi or network. It is the same Iris: the same sessions, unread marks and settings.
+If Iris runs on your computer, you can open it from the browser of a phone, a tablet or another computer. It is the same Iris: the same sessions, unread marks and settings.
 
-**Turn it on.** On the computer, open **Settings → Web and mobile access** and switch it on. The first time, your computer's firewall may ask whether Iris may accept connections; allow it for private networks. Iris shows the address other devices use.
+**Turn it on.** On the computer, open **Settings → Web and mobile access** and switch it on. The first time, your computer's firewall may ask whether Iris may accept connections; allow it for private networks.
+
+**Choose how you connect.** Under the switch, **How will you connect?** looks at what your computer has and offers what works:
+
+- **Private address (recommended).** If Tailscale is on the computer and signed in, **Set up private address** gives Iris an `https` address that only your own devices can open, at home or away, and that a phone can install Iris from. If Tailscale is signed out, or your account does not hand out secure addresses yet, Iris says so and what to do. See [Set up a private address](#set-up-a-private-address).
+- **Home network.** Otherwise Iris shows your computer's address on your home network. It works in the browser of a phone or tablet on the same Wi-Fi. It cannot be installed as an app, and it does not work away from home.
 
 **Pair a device.** Only devices you pair can open Iris. Choose **Pair a device**, then either:
 
@@ -1081,20 +1086,45 @@ If Iris runs on your computer, you can open it from the browser of a phone, a ta
 
 A code works once and for five minutes. **Show a new code** replaces it. After five wrong tries a code stops working; after several wrong codes the device is asked to wait before trying again.
 
-**That's it.** The device stays signed in, and it keeps its own layout (see [What's different in the browser](#whats-different-in-the-browser)). You do not pair it again unless you remove it, it stays away for more than about a year, or your computer's address on the network changes. Add Iris to the device's home screen to open it like an app (see below).
+**That's it.** The device stays signed in, and it keeps its own layout (see [What's different in the browser](#whats-different-in-the-browser)). You do not pair it again unless you remove it, it stays away for more than about a year, or, on the home network, your computer's address there changes. Add Iris to the device's home screen to open it like an app (see below).
 
 **Your devices.** The same Settings section lists every paired device with when it was paired and last used. **Rename** gives one a name you recognise. **Remove** signs a device out at once, even if Iris is open on it; **Remove all devices** does that for every device. Turning the switch off stops all access and keeps the list, so nobody has to pair again when you turn it back on.
 
 **Keep in mind**
 
-- Iris on the computer has to be running, and the device has to be on the same network.
-- Use it on a network you trust, such as your home Wi-Fi. The connection is not encrypted yet, so someone else on the network could read it.
+- Iris on the computer has to be running. With a private address the device can be anywhere; on the home-network address it has to be on the same Wi-Fi.
+- The home-network address is not encrypted, so use it only on a network you trust, such as your home Wi-Fi. A private address is encrypted.
+- Never forward a port on your router to Iris or give it a public address.
 - A paired device can do what you can do in Iris: run agents, change settings and read your project files. Pair only devices that are yours, and remove one you lose.
 - If the page says the device is not paired, it was removed or the code ran out: pair it again from the computer.
 
+### Set up a private address
+
+A private address is a web address for your Iris that only your own devices can open, wherever they are. It starts with `https`, which is what lets a phone install Iris as an app and keeps the connection private.
+
+Iris gets it from [Tailscale](https://tailscale.com), a free app that links your own devices into a private network. Nothing is opened to the internet.
+
+1. **On the computer:** install Tailscale from tailscale.com/download and sign in. A free personal account is enough.
+2. **On the phone or tablet:** install the Tailscale app and sign in with the same account.
+3. **Once, in Tailscale's settings on the web** (login.tailscale.com, **DNS**): turn on **MagicDNS** and **HTTPS Certificates**.
+4. **In Iris:** open **Settings → Web and mobile access**, choose **Check again**, then **Set up private address**. Iris shows the address and puts it in the pairing code.
+5. Pair the phone as usual. Then add Iris to its home screen.
+
+**Remove private address** takes it away again. Turning Web and mobile access off stops Iris answering there without removing it.
+
+**If Iris cannot set it up for you** (Settings says why), do step 4 by hand. Open a terminal as an administrator and run this, with the port number shown under **Port** in Iris in place of `8760`:
+
+```
+tailscale serve --bg --https=443 http://127.0.0.1:8760
+```
+
+If you already share something else with Tailscale, use another number after `--https=`, for example `--https=8760`. Back in Iris, choose **Check again**: Iris recognises the address. To remove it, run the same line with `off` in place of the `http://…` part.
+
+> **Never open Iris to the internet.** Do not forward a port on your router to Iris, do not use `tailscale funnel`, and do not put Iris behind any service that gives it a public address. Iris is built for your own devices only. A private address, or your home network, is all it needs.
+
 ### Install it on a phone or tablet
 
-On a supported device, use the browser's **Add to Home Screen** or **Install app** on the secure Iris site. You still need a network connection. Reopen the site after a server update. Pull down from the top of the session list to refresh. If your device suspends the app, Iris tries to reconnect and catch up when you return. Check the conversation before sending again.
+On a supported device, use the browser's **Add to Home Screen** or **Install app** on the secure Iris site: an address that starts with `https`, such as a [private address](#set-up-a-private-address). You still need a network connection. Reopen the site after a server update. Pull down from the top of the session list to refresh. If your device suspends the app, Iris tries to reconnect and catch up when you return. Check the conversation before sending again.
 
 ### On a phone
 

@@ -34,14 +34,40 @@ export interface PairedDevice {
   lastSeenSecs: number;
 }
 
+/**
+ * What this computer has for a private https address: one that only the person's own
+ * devices can open, at home or away, and that a phone can install Iris from.
+ */
+export type PrivateAddress =
+  /** The provider's app is not on this computer. */
+  | { state: 'missing' }
+  | { state: 'signedOut' }
+  /** The account does not hand out https addresses yet. */
+  | { state: 'notPermitted' }
+  /** One click sets it up. */
+  | { state: 'available' }
+  | { state: 'ready'; address: string }
+  /** The provider answered in a way Iris does not understand; `detail` is shown as it is. */
+  | { state: 'unreadable'; detail: string };
+
 export interface WebAccessInfo {
   /** The saved choice. */
   enabled: boolean;
   /** The saved port. */
   port: number;
   status: WebAccessStatus;
-  /** Where another device opens Iris: while on, and while this computer is on a network. */
+  /** The best address another device can open right now; the pairing code leads here. */
   address: string | null;
+  /** This computer's address on its own network: while on, and while it is on one. */
+  homeAddress: string | null;
+  /** What the last look found; null before the first look and while off. */
+  privateAddress: PrivateAddress | null;
+  /** Who provides private addresses, for labels. */
+  provider: string;
+  /** Where https addresses are turned on for the person's account with the provider. */
+  providerSettingsUrl: string;
+  /** The written guide to getting a private address. */
+  guideUrl: string;
   pairing: WebAccessPairing | null;
   devices: PairedDevice[];
 }
@@ -72,6 +98,16 @@ export function removeDevices(deviceId: string | null): Promise<WebAccessInfo> {
   return invokeCommand<WebAccessInfo>('web_access_remove_devices', { deviceId });
 }
 
+/** Ask the provider for a private https address for the running server. */
+export function setUpPrivateAddress(): Promise<WebAccessInfo> {
+  return invokeCommand<WebAccessInfo>('web_access_set_up_private_address');
+}
+
+/** Take the private address away again; nothing else the provider shares is touched. */
+export function removePrivateAddress(): Promise<WebAccessInfo> {
+  return invokeCommand<WebAccessInfo>('web_access_remove_private_address');
+}
+
 /** The port a person typed, or `null` when it is not a whole number a person may choose. */
 export function parsePort(text: string): number | null {
   const port = /^\d{1,5}$/.test(text.trim()) ? Number(text.trim()) : NaN;
@@ -97,7 +133,7 @@ export function describeWebAccess(info: WebAccessInfo): WebAccessSummary {
         tone: 'on',
         headline: 'On',
         detail: info.address
-          ? `${moved}A paired device on the same Wi-Fi or network as this computer opens Iris at this address.`
+          ? `${moved}Paired devices can open Iris. Choose below how they reach this computer.`
           : `${moved}This computer is not connected to a network right now, so no other device can reach it.`,
       };
     }

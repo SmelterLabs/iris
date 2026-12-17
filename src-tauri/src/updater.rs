@@ -19,7 +19,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const GITHUB_REPO: &str = "SmelterLabs/iris";
+pub(crate) const GITHUB_REPO: &str = "SmelterLabs/iris";
 const GITHUB_API_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

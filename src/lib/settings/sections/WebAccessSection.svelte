@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { confirmDialog, quoteSubject } from '../../confirmDialog.svelte';
+  import { openExternalUrl } from '../../ipc';
   import { listenEvent } from '../../transport';
   import SettingRow from '../SettingRow.svelte';
   import {
@@ -15,7 +16,9 @@
     parsePort,
     qrPath,
     removeDevices,
+    removePrivateAddress,
     renameDevice,
+    setUpPrivateAddress,
     setWebAccess,
     spellCode,
     type PairedDevice,
@@ -36,6 +39,8 @@
   let portText = $state('');
   let copied = $state(false);
   let nowSecs = $state(Math.floor(Date.now() / 1000));
+  /** What the "How will you connect?" area is doing, shown on its buttons until it returns. */
+  let connecting = $state<'setup' | 'remove' | 'check' | null>(null);
   /** The device being renamed and the name typed so far. */
   let renaming = $state<{ id: string; name: string } | null>(null);
 
@@ -43,6 +48,7 @@
   const isOn = $derived(info?.status.state === 'on');
   const pairing = $derived(info?.pairing ?? null);
   const secondsLeft = $derived(pairing ? pairing.expiresAtSecs - nowSecs : 0);
+  const privateAddress = $derived(info?.privateAddress ?? null);
 
   /** Run a command that answers with the new state; show its message when it is refused. */
   async function run(command: () => Promise<WebAccessInfo>): Promise<boolean> {
@@ -99,6 +105,12 @@
     await navigator.clipboard.writeText(address);
     copied = true;
     setTimeout(() => (copied = false), 1500);
+  }
+
+  async function connect(kind: 'setup' | 'remove' | 'check', command: () => Promise<WebAccessInfo>) {
+    connecting = kind;
+    await run(command);
+    connecting = null;
   }
 
   async function showCode() {
@@ -174,17 +186,6 @@
       {#if summary.detail}
         <p class="mt-1 text-xs leading-relaxed iris-muted">{summary.detail}</p>
       {/if}
-      {#if isOn && info.address}
-        {@const address = info.address}
-        <div class="mt-2 flex flex-wrap items-center gap-2">
-          <code class="select-all rounded bg-white/5 px-2 py-1 font-mono text-xs iris-ink" data-web-access-address>
-            {address}
-          </code>
-          <button type="button" class="iris-control px-2.5 py-1 text-[11px]" onclick={() => copyAddress(address)}>
-            {copied ? 'Copied' : 'Copy address'}
-          </button>
-        </div>
-      {/if}
     {/if}
   </div>
 {/if}
@@ -193,7 +194,148 @@
   <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert" data-web-access-problem>{problem}</p>
 {/if}
 
+{#snippet addressLine(address: string)}
+  <div class="mt-2 flex flex-wrap items-center gap-2">
+    <code class="select-all rounded bg-white/5 px-2 py-1 font-mono text-xs iris-ink" data-web-access-address>
+      {address}
+    </code>
+    <button type="button" class="iris-control px-2.5 py-1 text-[11px]" onclick={() => copyAddress(address)}>
+      {copied ? 'Copied' : 'Copy address'}
+    </button>
+  </div>
+{/snippet}
+
+{#snippet checkAgain()}
+  <button
+    type="button"
+    class="iris-control px-3 py-1.5 text-xs disabled:opacity-60"
+    disabled={connecting !== null}
+    onclick={() => connect('check', getWebAccess)}
+    data-web-access-check
+  >
+    {connecting === 'check' ? 'Checking…' : 'Check again'}
+  </button>
+{/snippet}
+
+{#snippet guideButton(label: string)}
+  <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={() => openExternalUrl(info!.guideUrl)} data-web-access-guide>
+    {label}
+  </button>
+{/snippet}
+
 {#if info && isOn && !pending}
+  <div class="iris-card px-4 py-3.5" data-web-access-connect={privateAddress?.state ?? 'checking'}>
+    <div class="text-[13px] font-medium iris-ink">How will you connect?</div>
+
+    {#if !privateAddress}
+      <p class="mt-1 text-xs leading-relaxed iris-muted" role="status">Checking what this computer has…</p>
+    {:else if privateAddress.state === 'ready'}
+      <div class="mt-2.5">
+        <div class="flex items-center gap-2 text-xs font-medium iris-ink">
+          Private address
+          <span class="iris-tint-ok rounded px-1.5 py-0.5 text-[10px] font-medium">In use</span>
+        </div>
+        <p class="mt-1 text-xs leading-relaxed iris-muted">
+          Your own devices open Iris at this address, at home or away, and a phone can install Iris from it as an
+          app. Each device needs the {info.provider} app, signed in to your account. Nobody else can open it.
+        </p>
+        {@render addressLine(privateAddress.address)}
+        <div class="mt-2.5">
+          <button
+            type="button"
+            class="iris-control px-3 py-1.5 text-xs disabled:opacity-60"
+            disabled={connecting !== null}
+            onclick={() => connect('remove', removePrivateAddress)}
+            data-web-access-private-remove
+          >
+            {connecting === 'remove' ? 'Removing…' : 'Remove private address'}
+          </button>
+        </div>
+      </div>
+    {:else}
+      {#if privateAddress.state !== 'missing'}
+        <div class="mt-2.5">
+          <div class="text-xs font-medium iris-ink">Private address (recommended)</div>
+          {#if privateAddress.state === 'available'}
+            <p class="mt-1 text-xs leading-relaxed iris-muted">
+              {info.provider} is on this computer. One click gives Iris a private address that only your own devices
+              can open, at home or away, and that a phone can install Iris from as an app.
+            </p>
+            <div class="mt-2.5 flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                class="iris-control-active px-3 py-1.5 text-xs font-medium disabled:opacity-60"
+                disabled={connecting !== null}
+                onclick={() => connect('setup', setUpPrivateAddress)}
+                data-web-access-private-setup
+              >
+                {connecting === 'setup' ? 'Setting up…' : 'Set up private address'}
+              </button>
+              {@render guideButton('Set it up yourself instead')}
+            </div>
+          {:else if privateAddress.state === 'signedOut'}
+            <p class="mt-1 text-xs leading-relaxed iris-muted">
+              {info.provider} is on this computer, but it is not signed in or not connected. Open {info.provider},
+              sign in, then choose Check again.
+            </p>
+            <div class="mt-2.5">{@render checkAgain()}</div>
+          {:else if privateAddress.state === 'notPermitted'}
+            <p class="mt-1 text-xs leading-relaxed iris-muted">
+              Your {info.provider} account does not hand out secure addresses yet. In {info.provider}'s settings on
+              the web, under DNS, turn on MagicDNS and HTTPS Certificates, then choose Check again.
+            </p>
+            <div class="mt-2.5 flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                class="iris-control px-3 py-1.5 text-xs"
+                onclick={() => openExternalUrl(info!.providerSettingsUrl)}
+              >
+                Open {info.provider} settings
+              </button>
+              {@render checkAgain()}
+            </div>
+          {:else}
+            <p class="mt-1 text-xs leading-relaxed iris-muted">
+              Iris could not read {info.provider}'s answer (“{privateAddress.detail}”), so it cannot set the address
+              up for you. You can set it up yourself with the guide.
+            </p>
+            <div class="mt-2.5 flex flex-wrap gap-1.5">
+              {@render guideButton('Open the guide')}
+              {@render checkAgain()}
+            </div>
+          {/if}
+        </div>
+      {/if}
+
+      <div class="mt-3 {privateAddress.state === 'missing' ? '' : 'border-t border-white/10 pt-3'}">
+        <div class="text-xs font-medium iris-ink">
+          {privateAddress.state === 'missing' ? 'Home network' : 'Until then: home network'}
+        </div>
+        {#if info.homeAddress}
+          <p class="mt-1 text-xs leading-relaxed iris-muted">
+            Works in the browser of a phone or tablet on the same Wi-Fi as this computer. It cannot be installed as
+            an app, and it does not work away from home.
+          </p>
+          {@render addressLine(info.homeAddress)}
+        {:else}
+          <p class="mt-1 text-xs leading-relaxed iris-muted">
+            This computer is not connected to a network right now, so no other device can reach it.
+          </p>
+        {/if}
+        {#if privateAddress.state === 'missing'}
+          <p class="mt-2.5 text-xs leading-relaxed iris-muted">
+            For an address that also works away from home and lets a phone install Iris as an app, set up a private
+            address. It takes a few minutes and a free {info.provider} account.
+          </p>
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            {@render guideButton('How to set up a private address')}
+            {@render checkAgain()}
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </div>
+
   <div class="iris-card px-4 py-3.5" data-web-access-pairing>
     <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
       <div class="min-w-[12rem] flex-1">
@@ -231,7 +373,11 @@
         <div class="min-w-[14rem] flex-1">
           <ol class="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed iris-muted">
             {#if pairing.qr}
-              <li>Connect the device to the same Wi-Fi or network as this computer.</li>
+              <li>
+                {privateAddress?.state === 'ready'
+                  ? `Open the ${info.provider} app on the device and sign in to your account.`
+                  : 'Connect the device to the same Wi-Fi or network as this computer.'}
+              </li>
               <li>Point its camera at the code and open the link it shows.</li>
               <li>
                 Or open <span class="font-mono iris-ink">{info.address}</span> in its browser and type these six

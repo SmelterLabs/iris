@@ -1123,6 +1123,65 @@ mod tests {
         assert_eq!(still.status(), 200);
     }
 
+    /// A private-address provider answers https itself and passes each request on to this
+    /// server with the name it was reached by in `Host` and `X-Forwarded-Host`, and
+    /// `X-Forwarded-Proto: https`. Pairing and everything after it has to work that way.
+    #[tokio::test]
+    async fn pairing_and_commands_work_through_a_private_https_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let base = serve(guarded(&auth)).await;
+        let client = reqwest::Client::new();
+        let name = "my-computer.example-net.ts.net";
+        let through = |request: reqwest::RequestBuilder| {
+            request
+                .header("host", name)
+                .header("x-forwarded-host", name)
+                .header("x-forwarded-proto", "https")
+                .header("x-forwarded-for", "100.64.0.7")
+        };
+
+        let page = through(client.get(format!("{base}/"))).send().await.unwrap();
+        assert_eq!(page.status(), 401);
+        assert!(page.text().await.unwrap().contains("Pair this device with Iris"));
+
+        let code = auth.new_code(now_secs()).unwrap().code;
+        let paired = through(client.post(format!("{base}{PAIR_ROUTE}")))
+            .header("origin", format!("https://{name}"))
+            .json(&json!({ "code": code, "name": "iPhone" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(paired.status(), 200);
+        let cookie = paired.headers()["set-cookie"].to_str().unwrap().to_string();
+        assert!(cookie.ends_with("; Secure"), "{cookie}");
+        let key = cookie.split(';').next().unwrap().to_string();
+
+        let command = through(client.post(format!("{base}/api/cmd/x")))
+            .header("origin", format!("https://{name}"))
+            .header("cookie", &key)
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(command.status(), 200);
+        // A page of another site is still refused, whatever it is forwarded as.
+        let other = through(client.post(format!("{base}/api/cmd/x")))
+            .header("origin", "https://other.example")
+            .header("cookie", &key)
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(other.status(), 403);
+        // A renewed cookie stays Secure although the request itself names no page.
+        auth.state().devices[0].last_seen_secs -= SEEN_INTERVAL_SECS;
+        let renewed = through(client.get(format!("{base}{DEVICE_ROUTE}"))).header("cookie", &key).send().await.unwrap();
+        assert!(renewed.headers()["set-cookie"].to_str().unwrap().ends_with("; Secure"));
+    }
+
     #[tokio::test]
     async fn the_cookie_is_secure_on_an_https_page_and_renewed_while_in_use() {
         let dir = tempfile::tempdir().unwrap();

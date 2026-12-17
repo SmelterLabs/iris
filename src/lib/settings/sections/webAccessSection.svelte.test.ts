@@ -8,6 +8,8 @@ const transport = vi.hoisted(() => ({
   listenEvent: vi.fn(),
 }));
 vi.mock('../../transport', () => transport);
+const ipc = vi.hoisted(() => ({ openExternalUrl: vi.fn() }));
+vi.mock('../../ipc', () => ipc);
 const dialog = vi.hoisted(() => ({
   confirmDialog: vi.fn(),
   quoteSubject: (name: string) => `"${name}"`,
@@ -21,15 +23,33 @@ const NOW = Math.floor(Date.now() / 1000);
 const PHONE: PairedDevice = { id: 'device-1', name: 'Android phone', pairedAtSecs: NOW - 5 * 86_400, lastSeenSecs: NOW - 3 * 86_400 };
 const TABLET: PairedDevice = { id: 'device-2', name: 'iPad', pairedAtSecs: NOW - 86_400, lastSeenSecs: NOW - 60 };
 
-const OFF: WebAccessInfo = { enabled: false, port: 8760, status: { state: 'off' }, address: null, pairing: null, devices: [] };
-const ON: WebAccessInfo = {
-  enabled: true,
+const LINKS = {
+  provider: 'Tailscale',
+  providerSettingsUrl: 'https://provider.example/settings',
+  guideUrl: 'https://docs.example/guide#set-up-a-private-address',
+};
+const OFF: WebAccessInfo = {
+  enabled: false,
   port: 8760,
-  status: { state: 'on', port: 8760 },
-  address: 'http://192.0.2.20:8760',
+  status: { state: 'off' },
+  address: null,
+  homeAddress: null,
+  privateAddress: null,
+  ...LINKS,
   pairing: null,
   devices: [],
 };
+/** On, on a computer without the provider's app: the home-network address is the best there is. */
+const ON: WebAccessInfo = {
+  ...OFF,
+  enabled: true,
+  status: { state: 'on', port: 8760 },
+  address: 'http://192.0.2.20:8760',
+  homeAddress: 'http://192.0.2.20:8760',
+  privateAddress: { state: 'missing' },
+};
+const PRIVATE = 'https://my-computer.example-net.ts.net';
+const READY: WebAccessInfo = { ...ON, address: PRIVATE, privateAddress: { state: 'ready', address: PRIVATE } };
 const WITH_CODE: WebAccessInfo = {
   ...ON,
   pairing: { code: '042917', expiresAtSecs: NOW + 300, qr: ['101', '010', '111'] },
@@ -53,6 +73,7 @@ beforeEach(() => {
   release = null;
   onChanged = null;
   stopped = 0;
+  ipc.openExternalUrl.mockReset();
   dialog.confirmDialog.mockReset();
   dialog.confirmDialog.mockResolvedValue(true);
   transport.listenEvent.mockReset();
@@ -103,6 +124,7 @@ const problem = () => one('[data-web-access-problem]');
 const portField = () => one<HTMLInputElement>('#settings-web-access-port')!;
 const codeButton = () => one<HTMLButtonElement>('[data-web-access-new-code]');
 const devices = () => one('[data-web-access-devices]')!;
+const connectArea = () => one('[data-web-access-connect]');
 const button = (label: string) =>
   [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === label)!;
 const calls = (command: string) =>
@@ -123,6 +145,7 @@ describe('Settings → Web and mobile access: the switch', () => {
     expect(status().textContent).toContain('Iris can be used only in this window.');
     expect(one('[data-web-access-address]')).toBeNull();
     expect(one('[data-web-access-pairing]')).toBeNull();
+    expect(connectArea()).toBeNull();
     expect(devices().textContent).toContain('No device is paired yet. Turn this on to pair one.');
     expect(portField().value).toBe('8760');
   });
@@ -140,7 +163,7 @@ describe('Settings → Web and mobile access: the switch', () => {
     await finish();
     expect(toggle().getAttribute('aria-checked')).toBe('true');
     expect(status().dataset.webAccessStatus).toBe('on');
-    expect(status().textContent).toContain('A paired device on the same Wi-Fi or network');
+    expect(status().textContent).toContain('Paired devices can open Iris. Choose below how they reach this computer.');
     expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8760');
     expect(codeButton()?.textContent?.trim()).toBe('Pair a device');
     expect(devices().textContent).toContain('Choose Pair a device above to add one.');
@@ -158,8 +181,9 @@ describe('Settings → Web and mobile access: the switch', () => {
   });
 
   it('says so when this computer is on no network', async () => {
-    await render({ ...ON, address: null });
+    await render({ ...ON, address: null, homeAddress: null });
     expect(status().textContent).toContain('not connected to a network right now');
+    expect(connectArea()!.textContent).toContain('not connected to a network right now');
     expect(one('[data-web-access-address]')).toBeNull();
   });
 
@@ -176,7 +200,7 @@ describe('Settings → Web and mobile access: the switch', () => {
   });
 
   it('says when another port is in use instead of the chosen one', async () => {
-    await render({ ...ON, address: 'http://192.0.2.20:8762', status: { state: 'on', port: 8762 } });
+    await render({ ...ON, address: 'http://192.0.2.20:8762', homeAddress: 'http://192.0.2.20:8762', status: { state: 'on', port: 8762 } });
     expect(status().textContent).toContain('Port 8760 is in use by another app, so Iris is using 8762.');
     expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8762');
   });
@@ -231,7 +255,7 @@ describe('Settings → Web and mobile access: pairing', () => {
   });
 
   it('shows the digits without a picture when there is no address to scan', async () => {
-    await render({ ...WITH_CODE, address: null, pairing: { ...WITH_CODE.pairing!, qr: null } });
+    await render({ ...WITH_CODE, address: null, homeAddress: null, pairing: { ...WITH_CODE.pairing!, qr: null } });
     expect(one('[data-web-access-qr]')).toBeNull();
     expect(one('[data-web-access-code]')?.textContent?.trim()).toBe('042 917');
     expect(one('[data-web-access-pairing]')!.textContent).toContain('Connect this computer to a network');
@@ -261,6 +285,121 @@ describe('Settings → Web and mobile access: pairing', () => {
     mounted = null;
     await settle();
     expect(stopped).toBe(1);
+  });
+});
+
+describe('Settings → Web and mobile access: how will you connect', () => {
+  const area = () => connectArea()!;
+  const text = () => area().textContent!.replace(/\s+/g, ' ');
+
+  it('says it is looking before the first answer', async () => {
+    await render({ ...ON, privateAddress: null });
+    expect(area().dataset.webAccessConnect).toBe('checking');
+    expect(text()).toContain('Checking what this computer has…');
+    expect(area().querySelector('button')).toBeNull();
+  });
+
+  it('with no private-address app: offers the home network, says its limits, and links the guide', async () => {
+    await render(ON);
+    expect(area().dataset.webAccessConnect).toBe('missing');
+    expect(text()).toContain('Home network');
+    expect(text()).toContain('Works in the browser of a phone or tablet on the same Wi-Fi as this computer.');
+    expect(text()).toContain('It cannot be installed as an app, and it does not work away from home.');
+    expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8760');
+    expect(one('[data-web-access-private-setup]')).toBeNull();
+    expect(text()).not.toContain('recommended');
+
+    one<HTMLButtonElement>('[data-web-access-guide]')!.click();
+    expect(ipc.openExternalUrl).toHaveBeenCalledWith(LINKS.guideUrl);
+  });
+
+  it('with the app signed in: sets the private address up with one click and puts it everywhere', async () => {
+    await render({ ...ON, privateAddress: { state: 'available' } });
+    expect(area().dataset.webAccessConnect).toBe('available');
+    expect(text()).toContain('Private address (recommended)');
+    expect(text()).toContain('Until then: home network');
+    expect(text()).toContain('It cannot be installed as an app');
+
+    hold = true;
+    answer = { ...READY, pairing: WITH_CODE.pairing };
+    const setUp = one<HTMLButtonElement>('[data-web-access-private-setup]')!;
+    expect(setUp.textContent?.trim()).toBe('Set up private address');
+    setUp.click();
+    await settle();
+    expect(calls('web_access_set_up_private_address')).toHaveLength(1);
+    expect(setUp.textContent?.trim()).toBe('Setting up…');
+    expect(setUp.disabled).toBe(true);
+
+    await finish();
+    expect(area().dataset.webAccessConnect).toBe('ready');
+    expect(text()).toContain('In use');
+    expect(text()).toContain('at home or away');
+    expect(text()).toContain('Each device needs the Tailscale app, signed in to your account.');
+    expect(one('[data-web-access-address]')?.textContent?.trim()).toBe(PRIVATE);
+    // The home-network address is no longer offered, and pairing names the private one.
+    expect(text()).not.toContain('192.0.2.20');
+    const steps = one('[data-web-access-pairing]')!.textContent!;
+    expect(steps).toContain(PRIVATE);
+    expect(steps).toContain('Open the Tailscale app on the device and sign in to your account.');
+    expect(steps).not.toContain('same Wi-Fi');
+  });
+
+  it('removes the private address again and goes back to the home network', async () => {
+    await render(READY);
+    hold = true;
+    answer = { ...ON, privateAddress: { state: 'available' } };
+    const remove = one<HTMLButtonElement>('[data-web-access-private-remove]')!;
+    remove.click();
+    await settle();
+    expect(remove.textContent?.trim()).toBe('Removing…');
+    await finish();
+    expect(calls('web_access_remove_private_address')).toHaveLength(1);
+    expect(area().dataset.webAccessConnect).toBe('available');
+    expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8760');
+  });
+
+  it('with the app signed out: says exactly that and looks again on request', async () => {
+    await render({ ...ON, privateAddress: { state: 'signedOut' } });
+    expect(text()).toContain('Tailscale is on this computer, but it is not signed in or not connected.');
+    expect(text()).toContain('Open Tailscale, sign in, then choose Check again.');
+    expect(one('[data-web-access-private-setup]')).toBeNull();
+    expect(text()).toContain('Until then: home network');
+
+    current = { ...ON, privateAddress: { state: 'available' } };
+    const before = calls('get_web_access').length;
+    one<HTMLButtonElement>('[data-web-access-check]')!.click();
+    await settle();
+    expect(calls('get_web_access')).toHaveLength(before + 1);
+    expect(area().dataset.webAccessConnect).toBe('available');
+  });
+
+  it('with an account that hands out no secure addresses: says where to turn them on', async () => {
+    await render({ ...ON, privateAddress: { state: 'notPermitted' } });
+    expect(text()).toContain('Your Tailscale account does not hand out secure addresses yet.');
+    expect(text()).toContain('turn on MagicDNS and HTTPS Certificates, then choose Check again.');
+    button('Open Tailscale settings').click();
+    expect(ipc.openExternalUrl).toHaveBeenCalledWith(LINKS.providerSettingsUrl);
+    expect(one('[data-web-access-check]')).not.toBeNull();
+  });
+
+  it('with an answer Iris cannot read: shows it and falls back to the written guide', async () => {
+    await render({ ...ON, privateAddress: { state: 'unreadable', detail: 'unknown flag --json' } });
+    expect(text()).toContain('Iris could not read Tailscale\'s answer (“unknown flag --json”)');
+    expect(text()).toContain('You can set it up yourself with the guide.');
+    expect(one('[data-web-access-private-setup]')).toBeNull();
+    button('Open the guide').click();
+    expect(ipc.openExternalUrl).toHaveBeenCalledWith(LINKS.guideUrl);
+    expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8760');
+  });
+
+  it('shows a refusal in plain words and leaves the choice as it was', async () => {
+    await render({ ...ON, privateAddress: { state: 'available' } });
+    answer = new Error('Tailscale did not set up the address. It answered: “must be an administrator”.');
+    one<HTMLButtonElement>('[data-web-access-private-setup]')!.click();
+    await settle();
+    expect(problem()?.textContent).toContain('Tailscale did not set up the address.');
+    expect(area().dataset.webAccessConnect).toBe('available');
+    expect(one<HTMLButtonElement>('[data-web-access-private-setup]')!.disabled).toBe(false);
   });
 });
 

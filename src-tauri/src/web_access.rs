@@ -22,12 +22,14 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 /// The commands of this module. None of them may ever be answered by the web dispatcher.
-pub const DESKTOP_COMMANDS: [&str; 5] = [
+pub const DESKTOP_COMMANDS: [&str; 7] = [
     "get_web_access",
     "set_web_access",
     "web_access_new_code",
     "web_access_rename_device",
     "web_access_remove_devices",
+    "web_access_set_up_private_address",
+    "web_access_remove_private_address",
 ];
 
 /// How many ports are tried, counting up from the chosen one, before giving up.
@@ -158,11 +160,12 @@ pub use desktop::*;
 mod desktop {
     use super::*;
     use crate::config::WebAccessConfig;
+    use crate::private_address::{self, PrivateAddress, Run};
     use crate::web_auth::{now_secs, Device, DeviceAuth};
     use crate::web_server::{build_router, Frontend, FrontendFile, WebContext};
     use crate::workspace_settings::apply_and_save;
     use crate::AppState;
-    use std::sync::{Arc, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock};
     use tauri::{AppHandle, Emitter, Manager, State};
 
     /// Sent to the desktop window when a device pairs or a pairing code is used up, so an
@@ -183,6 +186,29 @@ mod desktop {
                 let _ = window.emit_to(crate::browser::MAIN_LABEL, CHANGED_EVENT, ());
             })
         }))
+    }
+
+    /// What the last look at this computer found for a private address. Looked at only when
+    /// the Settings section asks (it is open, or a button in it was pressed), never on a timer.
+    #[derive(Default)]
+    pub struct PrivateAddressSeen(Mutex<Option<PrivateAddress>>);
+
+    /// Ask the private-address provider something for the running server and remember the
+    /// answer. With the server off there is nothing to ask about.
+    async fn look(
+        app: &AppHandle,
+        ask: fn(Run, u16) -> Result<PrivateAddress, String>,
+    ) -> Result<(), String> {
+        let answer = match app.state::<WebAccess>().status() {
+            WebAccessStatus::On { port } => Some(
+                tauri::async_runtime::spawn_blocking(move || ask(&private_address::run_tool, port))
+                    .await
+                    .map_err(|e| e.to_string())??,
+            ),
+            _ => None,
+        };
+        *app.state::<PrivateAddressSeen>().0.lock().unwrap_or_else(|e| e.into_inner()) = answer;
+        Ok(())
     }
 
     fn local_only() -> bool {
@@ -208,8 +234,19 @@ mod desktop {
         pub enabled: bool,
         pub port: u16,
         pub status: WebAccessStatus,
-        /// Where another device opens Iris: while on, and while this computer is on a network.
+        /// The best address another device can open Iris at right now: the private one when
+        /// it is set up, otherwise the home-network one. The pairing code leads here.
         pub address: Option<String>,
+        /// This computer's address on its own network: while on, and while it is on one.
+        pub home_address: Option<String>,
+        /// What the last look found; `None` before the first look and while off.
+        pub private_address: Option<PrivateAddress>,
+        /// Who provides private addresses, for labels.
+        pub provider: &'static str,
+        /// Where the person turns on https addresses for their account with the provider.
+        pub provider_settings_url: &'static str,
+        /// The written guide to getting a private address.
+        pub guide_url: String,
         pub pairing: Option<Pairing>,
         pub devices: Vec<Device>,
     }
@@ -218,10 +255,20 @@ mod desktop {
         let WebAccessConfig { enabled, port } = app.state::<AppState>().snapshot_config()?.web_access;
         let status = app.state::<WebAccess>().status();
         let paired = devices(app);
-        let address = match status {
+        let home_address = match status {
             WebAccessStatus::On { port } if local_only() => Some(format!("http://127.0.0.1:{port}")),
             WebAccessStatus::On { port } => network_address().map(|ip| format!("http://{ip}:{port}")),
             _ => None,
+        };
+        let private_address = app
+            .state::<PrivateAddressSeen>()
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let address = match &private_address {
+            Some(PrivateAddress::Ready { address }) => Some(address.clone()),
+            _ => home_address.clone(),
         };
         let pairing = paired
             .current_code(now_secs())
@@ -243,7 +290,22 @@ mod desktop {
                 code: code.code,
                 expires_at_secs: code.expires_at_secs,
             });
-        Ok(WebAccessInfo { enabled, port, status, address, pairing, devices: paired.devices() })
+        Ok(WebAccessInfo {
+            enabled,
+            port,
+            status,
+            address,
+            home_address,
+            private_address,
+            provider: private_address::PROVIDER,
+            provider_settings_url: private_address::PROVIDER_SETTINGS_URL,
+            guide_url: format!(
+                "https://github.com/{}/blob/main/USER-GUIDE.md#set-up-a-private-address",
+                crate::updater::GITHUB_REPO
+            ),
+            pairing,
+            devices: paired.devices(),
+        })
     }
 
     /// Bring the server in line with the saved setting: at launch and after each change.
@@ -266,8 +328,25 @@ mod desktop {
         Ok(())
     }
 
+    /// Read the state for the Settings section. This is also the one place that looks at
+    /// what this computer has for a private address: the section asks when it is opened.
     #[tauri::command]
-    pub fn get_web_access(app: AppHandle) -> Result<WebAccessInfo, String> {
+    pub async fn get_web_access(app: AppHandle) -> Result<WebAccessInfo, String> {
+        look(&app, |run, port| Ok(private_address::detect(run, port))).await?;
+        info(&app)
+    }
+
+    /// Give the running server a private https address, through the provider.
+    #[tauri::command]
+    pub async fn web_access_set_up_private_address(app: AppHandle) -> Result<WebAccessInfo, String> {
+        look(&app, private_address::set_up).await?;
+        info(&app)
+    }
+
+    /// Take the private address away again. Nothing else the provider serves is touched.
+    #[tauri::command]
+    pub async fn web_access_remove_private_address(app: AppHandle) -> Result<WebAccessInfo, String> {
+        look(&app, private_address::remove).await?;
         info(&app)
     }
 
@@ -301,6 +380,7 @@ mod desktop {
             access.stop().await;
         }
         apply_saved(&app).await?;
+        look(&app, |run, port| Ok(private_address::detect(run, port))).await?;
         info(&app)
     }
 

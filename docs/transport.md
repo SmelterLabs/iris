@@ -84,9 +84,9 @@ The desktop app can serve the same router itself, so a phone, tablet or other br
 | Stopping | Cancels a token that ends new connections (axum's graceful shutdown, which drops the listener) and cuts every response body still being sent, so the `/api/events` stream of an open page ends with the switch instead of keeping the connection alive. A command still running for a browser is not waited for beyond two seconds. The paired devices are kept. |
 | Files | `Frontend::Lookup` over `AppHandle::asset_resolver()`: the assets embedded in a release binary. A development build embeds none; Tauri then reads `frontendDist` from disk, so run `pnpm run build` first. |
 | Config | `webAccess: { "enabled": false, "port": 8760 }` at the top level of `config.json`. A file without the section loads as off and is not rewritten by loading. A malformed section never fails the file and never turns access on: each bad field takes its default. Ports 1024 to 65535 are accepted. |
-| Commands | `get_web_access` returns `{ enabled, port, status, address, pairing, devices }`. `set_web_access(enabled, port?)` saves the choice under the config write lock, restarts the listener when the port changed, and returns the new state once the server is up or down. `web_access_new_code` replaces the pairing code (only while on). `web_access_rename_device(deviceId, name)` and `web_access_remove_devices(deviceId?)` manage the paired devices; without an id every device is removed. At launch `apply_saved` starts the server when the saved choice is on. |
+| Commands | `get_web_access` returns `{ enabled, port, status, address, homeAddress, privateAddress, provider, providerSettingsUrl, guideUrl, pairing, devices }`. `set_web_access(enabled, port?)` saves the choice under the config write lock, restarts the listener when the port changed, and returns the new state once the server is up or down. `web_access_new_code` replaces the pairing code (only while on). `web_access_rename_device(deviceId, name)` and `web_access_remove_devices(deviceId?)` manage the paired devices; without an id every device is removed. `web_access_set_up_private_address` and `web_access_remove_private_address` ask the provider. At launch `apply_saved` starts the server when the saved choice is on. |
 | Not for browsers | These commands are registered with the desktop window only (`main_webview_only`) and are absent from `dispatch_command` (`web_access::DESKTOP_COMMANDS`; a test in each build holds this), so a browser client, paired or not, can neither switch access, move it to another port, mint a pairing code nor rename or remove a device. No other web command accepts the `webAccess` section. |
-| Interface | [`WebAccessSection.svelte`](../src/lib/settings/sections/WebAccessSection.svelte) and [`webAccess.ts`](../src/lib/settings/webAccess.ts): the switch, the status with the address, **Pair a device** (a QR code of `<address>/#pair=<code>` drawn from cell rows that Rust computes, and the six digits), the paired devices with **Rename**, **Remove** and **Remove all devices**, and the port. The section is listed in the desktop app only. It reads once when opened and after each change, and listens to `iris://web-access-changed` (sent to the main window only, when a device pairs or a code is used up). A one-second clock runs only while a code is on screen. |
+| Interface | [`WebAccessSection.svelte`](../src/lib/settings/sections/WebAccessSection.svelte) and [`webAccess.ts`](../src/lib/settings/webAccess.ts): the switch, the status with the address, **How will you connect?** (see [A private address](#a-private-address)), **Pair a device** (a QR code of `<address>/#pair=<code>` drawn from cell rows that Rust computes, and the six digits), the paired devices with **Rename**, **Remove** and **Remove all devices**, and the port. The section is listed in the desktop app only. It reads once when opened and after each change, and listens to `iris://web-access-changed` (sent to the main window only, when a device pairs or a code is used up). A one-second clock runs only while a code is on screen. |
 
 **Trying it.** With a scratch config (see [Build and run](../TECHNICAL-GUIDE.md#build-and-run)):
 
@@ -98,6 +98,50 @@ IRIS_WEB_ACCESS_LOCAL_ONLY=1 pnpm run tauri dev
 Open **Settings → Web and mobile access**, turn it on, choose **Pair a device**, open the address shown in a browser and type the six digits. A page served this way is an ordinary browser client: it answers `/api/health` with `"mode": "web"` and uses the routes above.
 
 The `desktop` Cargo feature includes `web`, so every desktop build carries the server.
+
+## A private address
+
+A phone installs a web app, and keeps a `Secure` cookie, only on an `https` address. [`private_address.rs`](../src-tauri/src/private_address.rs) gets the embedded server one that only the person's own devices can open, by asking a private-network tool that is already on the computer. Iris never asks for a public address, opens no port on a router and runs no tunnel of its own.
+
+**The interface** is three functions that answer with a `PrivateAddress`, plus the provider's name and settings link for labels:
+
+| Function | Does |
+|---|---|
+| `detect(run, port)` | Says what this computer has for the server on `port`. Changes nothing. |
+| `set_up(run, port)` | Gives that server a private https address. Does nothing when it has one. |
+| `remove(run, port)` | Takes it away again. Removes only the entry that points at this server. |
+
+| `PrivateAddress` | Meaning | Settings shows |
+|---|---|---|
+| `missing` | The tool is not installed. | The home-network address, its limits, and a link to the guide. |
+| `signedOut` | Installed, but not signed in or not connected. | Exactly that, and **Check again**. |
+| `notPermitted` | The account does not issue https certificates yet. | Where to turn that on, and **Check again**. |
+| `available` | Everything is in place. | **Set up private address**. |
+| `ready { address }` | Set up, and pointing at this server. | The address, **Remove private address**. |
+| `unreadable { detail }` | The tool answered in a way this file does not understand. | The answer as it is, and the guide. Never a button that would act on a guess. |
+
+`run` is the function that runs the tool: `run_tool` in the app, a fake in every test. Another provider is another implementation of the three functions; nothing outside the file knows which tool is behind them.
+
+**The provider today is Tailscale.** These are the only commands built, checked against the tool's own output and help (1.104) and its documentation:
+
+| Command | Used for |
+|---|---|
+| `tailscale status --json` | `BackendState` must be `Running` (anything else is `signedOut`). `Self.DNSName`, without its trailing dot, is the computer's name. The name must be listed in `CertDomains`, which is empty until the account has HTTPS certificates turned on (`notPermitted`). |
+| `tailscale serve status --json` | What is already served: `TCP` lists the https ports in use, and `Web["<name>:<port>"].Handlers["/"].Proxy` equal to `http://127.0.0.1:<server port>` (or `localhost`) marks the entry that is this server's, including one the person set up by hand. Empty output is "nothing served". |
+| `tailscale serve --bg --https=<P> http://127.0.0.1:<server port>` | Set up. `--bg` makes it last across restarts of the computer. |
+| `tailscale serve --https=<P> off` | Remove, for the `<P>` found above. |
+
+- **Nothing else the tool serves is touched.** `<P>` is 443 when no entry uses it, otherwise the server's own port number; with both taken the person is told to change the port. `tailscale serve reset`, which wipes everything, is never run.
+- **Never public.** `tailscale funnel` is the tool's command for a public address. It is never run, and a test holds the list of commands.
+- **A refusal is passed on in the tool's words** with the way out: the first line it printed, a sentence about administrator rights when it mentions them (on Windows the tool refuses a non-administrator once the existing configuration serves a file), and the guide.
+- **Where the tool is looked for:** `tailscale` on the `PATH`, then where its installer puts it on Windows and macOS. A run is given 20 seconds and no console window.
+- **What reaches the server.** The tool answers https itself and passes requests to `127.0.0.1`, with the name it was reached by in `Host` and `X-Forwarded-Host` and with `X-Forwarded-Proto: https` (read in its source, `ipn/ipnlocal/serve.go`). The [guard](#device-pairing) accepts exactly that: `Origin` is checked against either host header, and the cookie is marked `Secure`. All such requests come from `127.0.0.1`, so the per-address pairing limit is the overall one there.
+
+**When it is looked at.** Only when the Settings section asks: `get_web_access` (the section was opened, **Check again**, a device paired) and `set_web_access` run `detect`; the two buttons run `set_up` and `remove`. The answer is kept in memory (`PrivateAddressSeen`) for the other commands. Nothing runs at launch, on a timer, or while the server is off.
+
+**The best address.** `WebAccessInfo.address` is the private address when it is `ready` and the home-network address otherwise; the QR code and the pairing steps use it. `homeAddress` is always the home-network one. The server keeps listening on the computer's network either way.
+
+**Looking at the states.** `/dev-checks/web-access.html?connect=<state>` under `pnpm run dev` mounts the real section over an invented backend: `missing`, `available`, `ready`, `signedOut`, `notPermitted`, `unreadable`, and `refused` (a set-up the tool turns down).
 
 ## Device pairing
 
@@ -139,13 +183,14 @@ A paired browser can do whatever the web command set allows: run agents, change 
 
 **Deliberately not defended against**
 
-- **Someone reading the network.** The server speaks plain HTTP. Anyone who can read the traffic between the device and the computer (an open or shared Wi-Fi, the router) can read the pairing code, the device key and everything else. Use it on a network you trust until a secure address exists.
+- **Someone reading the network, on the home-network address.** There the server speaks plain HTTP: anyone who can read the traffic between the device and the computer (an open or shared Wi-Fi, the router) can read the pairing code, the device key and everything else. A [private address](#a-private-address) is encrypted end to end by the provider and is the recommended way; the home-network address is for a network the person trusts.
 - **A paired device.** It is trusted like the desktop window within the web command set. There are no per-device permissions; a lost device has to be removed.
 - **Other software running as the same user on the computer.** It can already read the config, the pending pairing code and the same files Iris can.
 - **Other web servers on the same computer.** A browser sends a cookie to every port of a host, so the device key also goes to any other server the paired browser opens on the computer's address. A hostile one could keep it.
 - **Nuisance.** Someone on the network can use up a code or trigger the lockouts by guessing. Nobody gets in; pairing is delayed. The lockout counts reset when the app restarts; the 5-try limit of a code does not.
 - **Per-client limits behind a proxy.** All requests then come from the proxy's address, so the per-address limit is the overall one. `X-Forwarded-For` is not trusted.
-- **A moving address.** The key belongs to the address the device paired at. When the computer gets another network address, the device has to pair again.
+- **A moving address.** The key belongs to the address the device paired at. On the home network, when the computer gets another address the device has to pair again. A private address does not change.
+- **The provider.** With a private address, the provider's software ends the encryption on the computer and its account decides which devices are "the person's own". A device signed in to the same account still has to pair.
 
 ## Frontend transport module
 
@@ -409,7 +454,8 @@ What the tests cover:
 - `src/lib/transport.test.ts`: runtime detection, `invokeCommand` over `POST /api/cmd/{name}` and its error surfacing, one shared `EventSource` closed with the last listener, and the reconnect notice firing only after a drop. For Preview mode: a browser page without an API enters it and loads the sample sessions without posting a command; 5xx, 401, 403, unknown-command and network errors of a real server surface unchanged; a redirect to a sign-in page and an inconclusive answer both stay on the server, with one health request for the whole startup; a page that has reached a server never switches; the desktop runtime neither probes nor uses sample data.
 - `src/lib/preview/backend.test.ts`: the sample data is the same on every load, session and job changes apply in memory, a sent message streams a scripted reply and can be stopped, and a command without sample data is rejected by name.
 - `src/lib/transportResume.test.ts`: replacement after background time, a short glance kept, the silent-stream watchdog, hidden pages left alone, `online`, `resume` with a stale stream, and teardown.
-- `web_auth.rs` (all builds): a code being six digits, single use, replaced by the next, expiring, and dying after five wrong tries; the growing lockout per address, the overall lockout, its one-hour ceiling and its forgetting; a count of how many guesses one code can receive over its whole life; only the hash of a key on disk and the device surviving a restart; a key checked against every device and near misses refused; last-seen writes and cookie renewal; rename and remove; and, over HTTP, every route refusing without a key and answering with one, health and the exchange staying open, the pairing page being self-contained, 429 with a wait, cross-origin and wrong-content-type requests refused, removal cutting an open event stream, and the cookie attributes.
+- `web_auth.rs` (all builds): a code being six digits, single use, replaced by the next, expiring, and dying after five wrong tries; the growing lockout per address, the overall lockout, its one-hour ceiling and its forgetting; a count of how many guesses one code can receive over its whole life; only the hash of a key on disk and the device surviving a restart; a key checked against every device and near misses refused; last-seen writes and cookie renewal; rename and remove; and, over HTTP, every route refusing without a key and answering with one, health and the exchange staying open, the pairing page being self-contained, 429 with a wait, cross-origin and wrong-content-type requests refused, removal cutting an open event stream, the cookie attributes, and pairing and commands through the headers a private-address provider sends.
+- `private_address.rs` (all builds, with a fake runner; no test starts the real tool): the tool missing, signed out or stopped, an account without https certificates, eight kinds of unexpected output, set-up on 443 and removal, an existing entry never replaced or removed, both ports taken, an address set up by hand recognised, refusals passed on in the tool's words, a request accepted without effect, the exact list of commands ever built, and the state JSON.
 - `web_access.rs` (all builds): start, serve and stop with the port closed afterwards, double start and double stop, a taken port moving to the next free one, no free port failing with a plain reason and recovering, an open stream ended by stopping, and the status JSON.
 - `config.rs`: `webAccess` absent in an older file, its round trip, and malformed values loading as off.
 - `web_server.rs`: the looked-up frontend (index fallback, cache headers, unsafe paths never reaching the lookup) and the access commands missing from the dispatcher's source (all builds); the same commands answering 404 over HTTP with the config file untouched, and the real routes answering a paired device only when pairing is on (without the `desktop` feature); `static_cache_control` (all builds); `health_and_bootstrap_work_over_http` starts the router on a loopback port and checks `/api/health`, `get_app_bootstrap` and the 404 for an unknown command, but only without the `desktop` feature, so the default `cargo test` skips it.
@@ -421,7 +467,8 @@ What the tests cover:
 ## Known gaps
 
 - `iris-web` without `--pairing` has no authentication, CSRF protection or `Origin` check (see [Security notes](#security-notes)).
-- The desktop app's web access speaks plain HTTP and is tied to the computer's current network address: see what the [threat model](#threat-model) leaves open.
+- Without a [private address](#a-private-address), the desktop app's web access speaks plain HTTP and is tied to the computer's current network address: see what the [threat model](#threat-model) leaves open. The server also keeps listening on the home network after a private address is set up.
+- A private address that was set up for one port is not moved when the server's port changes; remove it first, or it keeps pointing at the old port.
 - `iris-web` has no command to list or remove paired devices.
 - Files looked up from the embedded frontend are sent whole on every request without `ETag` or `Last-Modified`; only `/assets/*` is cached by the browser.
 - `approvals.py` serves its routes without a check when the gateway adapter lacks `_check_auth`; do not rely on this fallback for access control. Its tests cover a denied check but not a missing one.

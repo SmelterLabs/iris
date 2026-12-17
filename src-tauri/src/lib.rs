@@ -46,6 +46,8 @@ pub mod session_titles;
 pub mod terminal;
 pub mod updater;
 #[cfg(feature = "web")]
+pub mod private_address;
+#[cfg(feature = "web")]
 pub mod web_access;
 #[cfg(feature = "web")]
 pub mod web_auth;
@@ -1735,6 +1737,7 @@ pub fn run() {
         .manage(downloads::DownloadTracker::default())
         .manage(web_access::WebAccess::default())
         .manage(web_access::PairedDevices::default())
+        .manage(web_access::PrivateAddressSeen::default())
         .invoke_handler(main_webview_only(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
@@ -1919,6 +1922,8 @@ pub fn run() {
             web_access::web_access_new_code,
             web_access::web_access_rename_device,
             web_access::web_access_remove_devices,
+            web_access::web_access_set_up_private_address,
+            web_access::web_access_remove_private_address,
         ]))
         .build(tauri::generate_context!())
         .expect("error while running Iris application")
