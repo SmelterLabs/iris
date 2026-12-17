@@ -150,6 +150,29 @@ mod tests {
         assert!(read_entries(&path).is_err());
     }
 
+    #[test]
+    fn profiles_sharing_one_server_are_one_running_model() {
+        let entry = |agent: &str, url: &str, model: &str, stop: bool| Entry {
+            agent_id: agent.into(), host_id: "local".into(), host_url: "http://127.0.0.1:8642".into(),
+            profile: None, hermes_home: None, legacy_http: false,
+            binding: Binding { endpoint_id: "lab".into(), api_url: url.into(), model: model.into() },
+            settings: Settings { start: Some(program()), stop: stop.then(program), group: "gpu".into(), conflict_port: None },
+        };
+        let small_a = entry("agent-a", "http://127.0.0.1:8001/v1", "small", true);
+        let small_b = entry("agent-b", "http://127.0.0.1:8001/v1", "small", true);
+        let small_c = entry("agent-c", "http://127.0.0.1:8001/v1", "small", false);
+        let large_b = entry("agent-b", "http://127.0.0.1:8002/v1", "large", true);
+        let group = vec![&small_a, &small_c, &small_b, &large_b];
+        // The requester's own entry owns the shared server.
+        assert_eq!(owner_of(&group, &large_b, "http://127.0.0.1:8001/v1", "small"), Some(&small_b));
+        // Without one, any entry that can stop it does, never one without a stop command.
+        let other = entry("agent-d", "http://127.0.0.1:8002/v1", "large", true);
+        let shared = vec![&small_c, &small_a];
+        assert_eq!(owner_of(&shared, &other, "http://127.0.0.1:8001/v1", "small"), Some(&small_a));
+        // A model no saved entry names is not adopted.
+        assert_eq!(owner_of(&group, &large_b, "http://127.0.0.1:8001/v1", "unknown"), None);
+    }
+
     async fn probe_response(body: &'static str) -> Probe {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -205,7 +228,7 @@ async fn verify_entry(state: &AppState, cfg: &IrisConfig, entry: &Entry) -> Resu
     let reply = request_endpoints(state, entry.agent_id.clone(), EndpointRequest::List).await?;
     let matches = reply.endpoints.iter().filter(|e| e.id == entry.binding.endpoint_id).collect::<Vec<_>>();
     if !reply.bridge_available || matches.len() != 1 || matches[0].api_url != entry.binding.api_url || matches[0].model != entry.binding.model {
-        return Err("Local model settings no longer match the saved endpoint and model.".into());
+        return Err(format!("Local model settings for {} no longer match the saved endpoint and model.", entry.agent_id));
     }
     Ok(())
 }
@@ -284,29 +307,44 @@ async fn require_idle(state: &AppState, cfg: &IrisConfig) -> Result<(), String> 
 #[serde(rename_all = "camelCase")]
 struct Plan { token: String, current_model: Option<String>, requested_model: String, conflict_port: Option<u16>, unload: bool, ready: bool }
 
+/// The group entry that accounts for `model` served at `url`. Profiles sharing one server and
+/// model are the same running model: prefer the requester's entry, then one with a stop command.
+fn owner_of<'a>(group: &[&'a Entry], target: &Entry, url: &str, model: &str) -> Option<&'a Entry> {
+    let candidates: Vec<&Entry> = group.iter().copied().filter(|e| e.binding.api_url == url && e.binding.model == model).collect();
+    candidates.iter().find(|e| e.agent_id == target.agent_id)
+        .or_else(|| candidates.iter().find(|e| e.settings.stop.is_some()))
+        .or(candidates.first()).copied()
+}
+
 async fn inspect(state: &AppState, cfg: &IrisConfig, entries: &[Entry], target: &Entry, unload: bool) -> Result<(Plan, Option<Entry>), String> {
     let group: Vec<_> = entries.iter().filter(|e| e.settings.group == target.settings.group).collect();
+    // Only the requested entry is verified against its profile here; the running one is verified
+    // below. Other profiles' entries only name servers to probe, so one profile's unrelated
+    // gateway hiccup cannot block another profile's load.
+    verify_entry(state, cfg, target).await?;
     let mut probes = HashMap::new();
     for entry in &group {
-        verify_entry(state, cfg, entry).await?;
         if !probes.contains_key(&entry.binding.api_url) { probes.insert(entry.binding.api_url.clone(), probe(&entry.binding.api_url).await); }
     }
-    // An occupied endpoint is actionable only if one exact member of this group accounts for it.
+    // An occupied endpoint is actionable only if a member of this group accounts for it. Several
+    // profiles may save the same server and model: that is one running model, not a conflict.
+    // Prefer the requester's own entry, then any entry that can stop it.
     let mut running = Vec::new();
     for (url, status) in &probes {
         match status {
             Probe::Down => {},
             Probe::Served(model) => {
-                let candidates: Vec<_> = group.iter().filter(|e| &e.binding.api_url == url && &e.binding.model == model).collect();
-                if candidates.len() != 1 { return Err("The endpoint is serving an unverified or ambiguous model.".into()); }
-                running.push((**candidates[0]).clone());
+                let chosen = owner_of(&group, target, url, model)
+                    .ok_or("The endpoint is serving a model that is not saved in this GPU group.")?;
+                running.push(chosen.clone());
             }
             Probe::Unknown => return Err("Could not verify local endpoint state.".into()),
         }
     }
     if running.len() > 1 { return Err("Multiple models in the GPU group are running. Resolve the conflict first.".into()); }
     let current = running.pop();
-    let ready = current.as_ref() == Some(target);
+    let ready = current.as_ref().is_some_and(|e| e.binding.api_url == target.binding.api_url && e.binding.model == target.binding.model);
+    if let Some(ref running) = current { if !ready { verify_entry(state, cfg, running).await?; } }
     if unload || !ready { require_idle(state, cfg).await?; }
     if unload && !ready { return Err("The requested model is not verified as running.".into()); }
     if !unload && !ready && target.settings.start.is_none() { return Err("No start command is configured for this model.".into()); }
