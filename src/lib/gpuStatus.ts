@@ -96,6 +96,13 @@ export function createGpuPoller(
   }
 
   return {
+    /** Read a polled host again now (after its memory was freed), without waiting out the interval. */
+    refresh(hostId: string) {
+      const entry = entries.get(hostId);
+      if (!entry?.wanted) return;
+      entry.startedAt = 0;
+      schedule(hostId, entry);
+    },
     setTargets(hostIds: readonly string[], delay: number) {
       interval = delay;
       for (const [hostId, entry] of entries) {

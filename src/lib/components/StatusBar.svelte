@@ -83,6 +83,10 @@
     gpuHostId?: string | null;
     gpuHosts?: readonly GpuHost[];
     gpuFocused?: boolean;
+    /** The configured profiles: the GPU panel lists each host's loaded local models through them. */
+    gpuAgents?: readonly { id: string; hostId: string }[];
+    /** The profile of the chat in view, preferred when several profiles share one model server. */
+    gpuAgentId?: string | null;
   }
 
   let {
@@ -116,6 +120,8 @@
     gpuHostId = null,
     gpuHosts = [],
     gpuFocused = true,
+    gpuAgents = [],
+    gpuAgentId = null,
   }: Props = $props();
 
   const accountUsageVisible = $derived(
@@ -434,7 +440,16 @@
 </footer>
 
 {#if gpuOpen && gpuTrigger}
-  <GpuStatusPanel id={gpuPanelId} anchor={gpuTrigger} hosts={gpuHosts} readings={gpuReadings} onClose={closeGpuPanel} />
+  <GpuStatusPanel
+    id={gpuPanelId}
+    anchor={gpuTrigger}
+    hosts={gpuHosts}
+    readings={gpuReadings}
+    agents={gpuAgents}
+    preferredAgentId={gpuAgentId}
+    onRefresh={(hostId) => gpuPoller.refresh(hostId)}
+    onClose={closeGpuPanel}
+  />
 {/if}
 
 <style>

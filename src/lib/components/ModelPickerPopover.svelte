@@ -36,10 +36,11 @@
   } from '../reasoningEffort';
   import { matchesShortcut } from '../shortcuts';
   import { customEndpoints } from '../ipc';
-  import { localModelRuntime, managedModel, type LocalModelEntry, type LocalModelPlan, type LocalModelProgress } from '../localModels';
+  import { applyLocalModel, canUnload, LOCAL_MODEL_CHECKING, localModelRuntime, managedModel, planLocalModel, type LocalModelEntry, type LocalModelPlan, type LocalModelProgress } from '../localModels';
   import { listenEvent } from '../transport';
   import type { FavoriteModel, ModelOptionsResponse, ModelProviderOption } from '../types';
   import LabIcon from './LabIcon.svelte';
+  import LocalModelConfirm from './LocalModelConfirm.svelte';
   import ModelLabel from './ModelLabel.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
 
@@ -450,9 +451,9 @@
     const epoch = operation;
     localBusy = true;
     localError = '';
-    localProgress = 'Checking model and conflicts…';
+    localProgress = LOCAL_MODEL_CHECKING;
     try {
-      const plan = await localModelRuntime(entry.agentId, { action: 'plan', binding: entry.binding, unload });
+      const plan = await planLocalModel(entry, unload);
       if (!stillHere(scope, epoch)) return;
       if (plan.ready && !unload) { await select(selection); return; }
       pending = { entry, plan, selection, scope, generation: epoch };
@@ -466,9 +467,9 @@
     if (!stillHere(scope, epoch)) { pending = null; return; }
     localBusy = true;
     localError = '';
-    localProgress = 'Checking model and conflicts…';
+    localProgress = LOCAL_MODEL_CHECKING;
     try {
-      const result = await localModelRuntime(entry.agentId, { action: 'apply', binding: entry.binding, unload: plan.unload, token: plan.token, allowConflict: plan.conflictPort !== null });
+      const result = await applyLocalModel(entry, plan);
       if (result.ready && !plan.unload && stillHere(scope, epoch)) await select(selection);
     } catch (err) { if (stillHere(scope, epoch)) localError = String(err); }
     finally { pending = null; localBusy = false; localProgress = ''; refreshStatus++; }
@@ -608,7 +609,7 @@
         {/each}
       </div>
     {/if}
-    {#if managed?.settings.stop && managed.status === 'Ready'}
+    {#if managed && canUnload(managed)}
       <button type="button" class="iris-control shrink-0 px-2 py-1 text-[10px]" disabled={localBusy || localLoading || localListFailed || !!pending || saving}
         aria-label="Unload {modelAccessibleName(row.model, { provider: row.providerSlug })}" onclick={() => prepareLocal(managed, true, null)}>Unload</button>
     {/if}
@@ -790,28 +791,15 @@
       <div class="iris-tint-err shrink-0 px-3 py-2 text-[11px]" role="alert">{localError}</div>
     {/if}
     {#if pending && !localBusy}
-      {@const swapping = !!pending.plan.currentModel}
-      <section aria-label="Confirm local model action" class="iris-hairline-b shrink-0 space-y-2 px-3 py-3 text-xs">
-        <p class="font-medium iris-ink">{pending.plan.unload ? 'Unload model?' : swapping ? 'Swap models?' : 'Load & Switch?'}</p>
-        <div class="flex flex-wrap items-center gap-1 iris-muted">Current chat model:
-          {#if currentModel ?? defaultOption?.model ?? options?.model}
-            <ModelLabel model={(currentModel ?? defaultOption?.model ?? options?.model)!} provider={currentProvider ?? defaultOption?.provider ?? options?.provider} size="dense" />
-          {:else}Agent default{/if}
-        </div>
-        <div class="flex flex-wrap items-center gap-1 iris-muted">Running in GPU group:
-          {#if pending.plan.currentModel}<ModelLabel model={pending.plan.currentModel} size="dense" />{:else}None{/if}
-        </div>
-        <div class="flex flex-wrap items-center gap-1 iris-ink">{pending.plan.unload ? 'Unload' : 'Load and select'}
-          <ModelLabel model={pending.plan.requestedModel} provider={pending.entry.binding.endpointId} size="dense" />
-        </div>
-        {#if pending.plan.conflictPort !== null}
-          <p class="iris-tint-err rounded-lg p-2">Another app is listening on TCP port {pending.plan.conflictPort}. Loading may exceed available GPU memory.</p>
-        {/if}
-        <div class="flex flex-wrap gap-2">
-          <button bind:this={cancelButton} type="button" class="iris-control px-3 py-1.5" onclick={() => { pending = null; searchEl?.focus(); }}>Cancel</button>
-          <button type="button" class="iris-control px-3 py-1.5" onclick={applyLocal}>{pending.plan.conflictPort !== null ? 'Load Anyway' : pending.plan.unload ? 'Unload' : swapping ? 'Swap' : 'Load & Switch'}</button>
-        </div>
-      </section>
+      <LocalModelConfirm
+        entry={pending.entry}
+        plan={pending.plan}
+        chat={{ model: currentModel ?? defaultOption?.model ?? options?.model ?? null, provider: currentProvider ?? defaultOption?.provider ?? options?.provider ?? null }}
+        bind:cancelButton
+        class="iris-hairline-b shrink-0 px-3 py-3"
+        onCancel={() => { pending = null; searchEl?.focus(); }}
+        onConfirm={applyLocal}
+      />
     {/if}
 
     <!-- Default choice, favorites and providers (scrolls internally) -->

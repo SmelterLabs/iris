@@ -1645,16 +1645,21 @@ const handlers: Record<string, Handler> = {
     const current = running[0];
     const ready = current === target;
     const unload = req.unload === true;
-    if ((unload || !ready) && [...state.runs.values()].some((run) => run.status === 'running' && state.config.agents.some((agent) => agent.id === run.agentId && agent.hostId === 'host-local')
-      && group.some((row) => row.binding.model === state.sessions.find((s) => s.agentId === run.agentId && s.id === run.sessionId)?.model))) throw new Error('A turn is active on a local model. Wait until that chat is idle.');
+    // Running turns on one of `rows`' models. A load or swap is refused under them; an unload
+    // reports how many it would interrupt and needs the user's consent.
+    const turnsOn = (rows: LocalModelEntry[]) => [...state.runs.values()].filter((run) => run.status === 'running' && state.config.agents.some((agent) => agent.id === run.agentId && agent.hostId === 'host-local')
+      && rows.some((row) => row.binding.model === state.sessions.find((s) => s.agentId === run.agentId && s.id === run.sessionId)?.model)).length;
+    if (!unload && !ready && turnsOn(group) > 0) throw new Error('A turn is active on a local model. Wait until that chat is idle.');
+    const activeTurns = unload ? turnsOn([target]) : 0;
     if (unload && !ready) throw new Error('The requested model is not verified as running.');
     if (!unload && !ready && !target.settings.start) throw new Error('No start command is configured for this model.');
     if ((unload || !ready) && current && !current.settings.stop) throw new Error('The running model has no stop command.');
     const conflictPort = !unload && !ready && target.settings.conflictPort === 9000 ? 9000 : null;
-    const plan: LocalModelPlan = { token: JSON.stringify([group, current, target.binding, unload, conflictPort]), currentModel: current?.binding.model ?? null, requestedModel: target.binding.model, conflictPort, unload, ready };
+    const plan: LocalModelPlan = { token: JSON.stringify([group, current, target.binding, unload, conflictPort]), currentModel: current?.binding.model ?? null, requestedModel: target.binding.model, conflictPort, unload, ready, activeTurns };
     if (req.action === 'plan') return plan;
     if (req.token !== plan.token || (conflictPort !== null && !req.allowConflict)) throw new Error('Local model state changed. Review the action again.');
     if (ready && !unload) return { ready: true };
+    if (activeTurns > 0 && !req.allowActiveTurns) throw new Error('A chat started a turn on this model. Review the action again.');
     state.localModelBusy = true;
     const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 900));
     const progress = (phase: string) => emit('iris://local-model-progress', { agentId, endpointId: binding.endpointId, phase });
@@ -1835,8 +1840,10 @@ const handlers: Record<string, Handler> = {
     const gb = 1024 ** 3;
     const working = [...state.runs.values()].some((run) => run.status === 'running' &&
       state.config.agents.some((agent) => agent.id === run.agentId && agent.hostId === hostId));
+    // A loaded sample model holds video memory; unloading it shows the memory coming back.
+    const held = state.servedLocalModels.size > 0 ? 0 : 4.4;
     if (hostId === 'host-local') return [
-      { index: 0, name: 'NVIDIA Preview GPU', utilization: working ? 73 : 13, memoryUsedBytes: Math.round((working ? 19.4 : 5.6) * gb), memoryTotalBytes: 32 * gb, temperature: working ? 68 : 49 },
+      { index: 0, name: 'NVIDIA Preview GPU', utilization: working ? 73 : 13, memoryUsedBytes: Math.round(((working ? 19.4 : 5.6) - held) * gb), memoryTotalBytes: 32 * gb, temperature: working ? 68 : 49 },
     ];
     if (hostId === 'host-studio') return [
       { index: 0, name: 'NVIDIA Preview Compute', utilization: 83, memoryUsedBytes: 22 * gb, memoryTotalBytes: 24 * gb, temperature: 72 },

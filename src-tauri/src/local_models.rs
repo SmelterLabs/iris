@@ -53,7 +53,8 @@ pub enum Request {
     List { #[serde(default)] probe: bool },
     Save { binding: Binding, settings: Option<Settings> },
     Plan { binding: Binding, unload: bool },
-    Apply { binding: Binding, unload: bool, token: String, allow_conflict: bool },
+    /// `allow_active_turns` is the user's consent to unload under chats that are mid-turn on the model.
+    Apply { binding: Binding, unload: bool, token: String, allow_conflict: bool, #[serde(default)] allow_active_turns: bool },
 }
 
 fn loopback_url(value: &str) -> Result<(reqwest::Url, SocketAddr), String> {
@@ -194,6 +195,26 @@ mod tests {
         assert!(listed_sessions(&json!({})).is_none());
     }
 
+    #[test]
+    fn unload_counts_the_turns_it_would_interrupt() {
+        let models = HashSet::from(["small"]);
+        let listed = listed_sessions(&json!({"sessions":[
+            {"session_id":"a","running":true,"model":"small"},
+            {"session_id":"b","running":true,"model":"hosted/elsewhere"},
+            {"session_id":"c","running":false,"model":"small"},
+            {"session_id":"d","running":true,"model":""}
+        ]})).unwrap();
+        let chosen = |id: &str| (id == "d" || id == "e").then(|| "small".to_string());
+        // `a` is listed and also just started: one turn, not two. `d` and `e` fall back to the
+        // recorded choice. `f` has no known model and is assumed to use the server.
+        assert_eq!(turns_using(&models, &listed, ["a", "e", "f"].into_iter(), chosen), 4);
+        assert_eq!(turns_using(&models, &listed, std::iter::empty(), |_| Some("hosted/elsewhere".into())), 1);
+        // Consent to interrupt is explicit: a request without the field does not carry it.
+        let apply: Request = serde_json::from_value(json!({"action":"apply","binding":{"endpointId":"lab","apiUrl":"http://127.0.0.1:8001/v1","model":"small"},
+            "unload":true,"token":"t","allowConflict":false})).unwrap();
+        assert!(matches!(apply, Request::Apply { allow_active_turns: false, .. }));
+    }
+
     async fn probe_response(body: &'static str) -> Probe {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -314,18 +335,26 @@ fn listed_sessions(raw: &Value) -> Option<HashMap<String, (bool, Option<String>)
     ))).collect()
 }
 
-/// Refuses while a turn is running on a model of `group`. Sessions on any other model (a cloud
-/// provider, another GPU group) talk to a different server and may keep running during a swap.
-async fn require_idle(state: &AppState, cfg: &IrisConfig, group: &[&Entry]) -> Result<(), String> {
-    let busy = || "A turn is active on a local model. Wait until that chat is idle.".to_string();
+/// The sessions among `started` and the running rows of `listed` whose turn uses one of `models`.
+/// The gateway's row names the model; Iris's recorded choice (`chosen`) stands in when it does not.
+fn turns_using<'a>(models: &HashSet<&str>, listed: &'a HashMap<String, (bool, Option<String>)>, started: impl Iterator<Item = &'a str>, chosen: impl Fn(&str) -> Option<String>) -> usize {
+    let running = listed.iter().filter(|(_, (running, _))| *running).map(|(id, _)| id.as_str());
+    started.chain(running).collect::<HashSet<_>>().into_iter().filter(|id| {
+        let model = listed.get(*id).and_then(|(_, model)| model.clone()).or_else(|| chosen(id));
+        uses_group(models, model.as_deref())
+    }).count()
+}
+
+/// How many turns are running on one of `models` across the local profiles. Sessions on any other
+/// model (a cloud provider, another GPU group) talk to a different server and are not counted.
+async fn active_turns(state: &AppState, cfg: &IrisConfig, models: &HashSet<&str>) -> Result<usize, String> {
     let unknown = || "Could not verify that every local session is idle.".to_string();
-    let models: HashSet<&str> = group.iter().map(|entry| entry.binding.model.as_str()).collect();
     let local_agents: Vec<_> = cfg.agents.iter().filter(|agent| cfg.host_for_agent(&agent.id)
         .is_some_and(|(_, host)| crate::deploy::is_local_base_url(&host.base_url))).collect();
     // A stream is keyed by run, not session, so its model is not known here.
-    if state.active_streams.lock().map_err(|_| unknown())?.keys().any(|key| local_agents.iter().any(|agent| key.starts_with(&format!("{}:", agent.id)))) { return Err(busy()); }
+    let mut count = state.active_streams.lock().map_err(|_| unknown())?.keys()
+        .filter(|key| local_agents.iter().any(|agent| key.starts_with(&format!("{}:", agent.id)))).count();
     let linked = state.links.active_non_terminal_sessions();
-    let chosen = |agent_id: &str, session_id: &str| state.gateway.session_model_choice(agent_id, session_id).map(|choice| choice.model);
     for agent in local_agents {
         let Some((_, host)) = cfg.host_for_agent(&agent.id) else { continue; };
         let mut listed = HashMap::new();
@@ -342,18 +371,27 @@ async fn require_idle(state: &AppState, cfg: &IrisConfig, group: &[&Entry]) -> R
         }
         // A turn Iris just started may not be marked running by the gateway yet.
         let started = linked.iter().filter(|session| session.agent_id == agent.id).map(|session| session.session_id.as_str());
-        let running = listed.iter().filter(|(_, (running, _))| *running).map(|(id, _)| id.as_str());
-        for id in started.chain(running) {
-            let model = listed.get(id).and_then(|(_, model)| model.clone()).or_else(|| chosen(&agent.id, id));
-            if uses_group(&models, model.as_deref()) { return Err(busy()); }
-        }
+        count += turns_using(models, &listed, started, |id| state.gateway.session_model_choice(&agent.id, id).map(|choice| choice.model));
     }
+    Ok(count)
+}
+
+/// Refuses while a turn is running on a model of `group`: a load or swap never stops a server
+/// under a running turn. Unloading asks the user instead (`Plan::active_turns`).
+async fn require_idle(state: &AppState, cfg: &IrisConfig, group: &[&Entry]) -> Result<(), String> {
+    let models: HashSet<&str> = group.iter().map(|entry| entry.binding.model.as_str()).collect();
+    if active_turns(state, cfg, &models).await? > 0 { return Err("A turn is active on a local model. Wait until that chat is idle.".into()); }
     Ok(())
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Plan { token: String, current_model: Option<String>, requested_model: String, conflict_port: Option<u16>, unload: bool, ready: bool }
+struct Plan {
+    token: String, current_model: Option<String>, requested_model: String, conflict_port: Option<u16>, unload: bool, ready: bool,
+    /// Turns running on the model an unload would stop. The confirmation names them; a load or
+    /// swap is refused instead, so this is 0 there.
+    active_turns: usize,
+}
 
 /// The group entry that accounts for `model` served at `url`. Profiles sharing one server and
 /// model are the same running model: prefer the requester's entry, then one with a stop command.
@@ -393,7 +431,12 @@ async fn inspect(state: &AppState, cfg: &IrisConfig, entries: &[Entry], target: 
     let current = running.pop();
     let ready = current.as_ref().is_some_and(|e| e.binding.api_url == target.binding.api_url && e.binding.model == target.binding.model);
     if let Some(ref running) = current { if !ready { verify_entry(state, cfg, running).await?; } }
-    if unload || !ready { require_idle(state, cfg, &group).await?; }
+    let active_turns = if unload {
+        active_turns(state, cfg, &HashSet::from([target.binding.model.as_str()])).await?
+    } else {
+        if !ready { require_idle(state, cfg, &group).await?; }
+        0
+    };
     if unload && !ready { return Err("The requested model is not verified as running.".into()); }
     if !unload && !ready && target.settings.start.is_none() { return Err("No start command is configured for this model.".into()); }
     if (unload || !ready) && current.as_ref().is_some_and(|e| e.settings.stop.is_none()) { return Err("The running model has no stop command.".into()); }
@@ -407,7 +450,7 @@ async fn inspect(state: &AppState, cfg: &IrisConfig, entries: &[Entry], target: 
         } else { None }
     } else { None };
     let token = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&group, &current, &target.binding, unload, conflict_port)).map_err(|e| e.to_string())?));
-    Ok((Plan { token, current_model: current.as_ref().map(|e| e.binding.model.clone()), requested_model: target.binding.model.clone(), conflict_port, unload, ready }, current))
+    Ok((Plan { token, current_model: current.as_ref().map(|e| e.binding.model.clone()), requested_model: target.binding.model.clone(), conflict_port, unload, ready, active_turns }, current))
 }
 
 fn launch(program: &Program) -> Result<Child, String> {
@@ -493,12 +536,14 @@ pub async fn local_model_runtime(state: IrisState<'_, AppState>, agent_id: Strin
             let target = matching.next().ok_or("No current local model configuration for this endpoint.")?;
             if matching.next().is_some() { return Err("Ambiguous local model configuration.".into()); }
             let (plan, current) = inspect(&state, &cfg, &entries, target, unload).await?;
-            if let Request::Apply { ref token, allow_conflict, .. } = request {
+            if let Request::Apply { ref token, allow_conflict, allow_active_turns, .. } = request {
                 if token != &plan.token || (plan.conflict_port.is_some() && !allow_conflict) { return Err("Local model state changed. Review the action again.".into()); }
                 if state.snapshot_config()? != cfg { return Err("Host configuration changed. Review the action again.".into()); }
                 if plan.ready && !unload { return Ok(json!({"ready":true})); }
                 let group: Vec<&Entry> = entries.iter().filter(|e| e.settings.group == target.settings.group).collect();
-                require_idle(&state, &cfg, &group).await?;
+                // The plan above was computed inside this call, so its count is current.
+                if !unload { require_idle(&state, &cfg, &group).await?; }
+                else if plan.active_turns > 0 && !allow_active_turns { return Err("A chat started a turn on this model. Review the action again.".into()); }
                 if let Some(ref current) = current {
                     verify_entry(&state, &state.snapshot_config()?, current).await?;
                     if probe(&current.binding.api_url).await != Probe::Served(current.binding.model.clone()) {
