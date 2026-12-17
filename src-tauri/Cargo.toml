@@ -23,6 +23,8 @@ required-features = ["web"]
 [features]
 default = ["desktop", "web"]
 desktop = [
+    # The desktop app can serve its own interface to a browser (Web and mobile access).
+    "web",
     "dep:tauri",
     "dep:tauri-build",
     "dep:tauri-plugin-single-instance",
@@ -51,7 +53,7 @@ web = [
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2", features = [], optional = true }
+tauri = { version = "2", features = ["tray-icon"], optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 axum = { version = "0.8", features = ["json"] }
@@ -75,6 +77,11 @@ xcap = { version = "0.9", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 base64 = "0.22"
 sha2 = "0.10"
+# Web and mobile access: device keys and pairing codes from the operating system's random
+# source, compared in constant time; the pairing address as a QR code.
+getrandom = "0.3"
+subtle = "2"
+qrcode = { version = "0.14", default-features = false }
 # Workspace rail terminal: ConPTY on Windows, POSIX PTY elsewhere
 portable-pty = { version = "0.9", optional = true }
 # Browser tab extensions: reading a `.zip` of an unpacked extension

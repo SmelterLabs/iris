@@ -403,6 +403,27 @@ impl UiPreferences {
         count - rules.len()
     }
 
+    /// These preferences with the keys of `patch` laid over them: what `save_ui_preferences`
+    /// stores. A key the patch leaves out keeps its saved value, so a client can save the
+    /// keys that are its to save (a browser client never sends the layout of its screen)
+    /// without knowing or disturbing the rest.
+    pub fn patched(&self, patch: Value) -> Result<UiPreferences, String> {
+        let Value::Object(patch) = patch else {
+            return Err("Interface preferences must be an object of settings.".to_string());
+        };
+        let mut merged = serde_json::to_value(self).expect("ui preferences serialize");
+        merged
+            .as_object_mut()
+            .expect("ui preferences serialize as an object")
+            .extend(patch);
+        let mut ui: UiPreferences = serde_json::from_value(merged)
+            .map_err(|e| format!("Iris could not read the interface preferences: {e}"))?;
+        if ui.normalize_smart_folders() != 0 {
+            return Err("Each Smart Folder needs a unique ID, a name and a title prefix.".to_string());
+        }
+        Ok(ui.carrying_over(self))
+    }
+
     /// Keep omitted settings and unknown fields when a caller replaces the UI section.
     pub fn carrying_over(mut self, previous: &UiPreferences) -> Self {
         fn keep_extra(
@@ -925,6 +946,62 @@ pub struct IrisConfig {
     pub ui: UiPreferences,
     #[serde(default)]
     pub agent_settings: AgentSettings,
+    /// Web and mobile access. Missing in older config files, where it is off.
+    #[serde(default, deserialize_with = "lenient_web_access")]
+    pub web_access: WebAccessConfig,
+}
+
+/// Web and mobile access: whether the desktop app serves its interface to a browser, and on
+/// which port of this computer. Read only by the desktop app; `iris-web` takes its address
+/// from the command line.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WebAccessConfig {
+    pub enabled: bool,
+    /// The port to listen on. When it is taken, the next few ports are tried.
+    pub port: u16,
+    /// Whether Iris starts, hidden in the tray, when the person signs in to the computer.
+    /// Only ever on while `enabled` is.
+    pub start_at_login: bool,
+    /// Whether the person has been told, once, that closing the window keeps Iris running.
+    pub close_notice_shown: bool,
+}
+
+impl WebAccessConfig {
+    pub const DEFAULT_PORT: u16 = 8760;
+    /// Ports a person may choose: above the range an operating system reserves.
+    pub const PORTS: std::ops::RangeInclusive<u16> = 1024..=u16::MAX;
+}
+
+impl Default for WebAccessConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: Self::DEFAULT_PORT,
+            start_at_login: false,
+            close_notice_shown: false,
+        }
+    }
+}
+
+/// A `webAccess` value that cannot be read never fails the whole file and never turns access
+/// on: each field that is missing or malformed takes its default.
+fn lenient_web_access<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<WebAccessConfig, D::Error> {
+    let raw = Option::<Value>::deserialize(deserializer)?.unwrap_or(Value::Null);
+    let flag = |key: &str| raw.get(key).and_then(Value::as_bool).unwrap_or(false);
+    Ok(WebAccessConfig {
+        enabled: flag("enabled"),
+        start_at_login: flag("startAtLogin"),
+        close_notice_shown: flag("closeNoticeShown"),
+        port: raw
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| WebAccessConfig::PORTS.contains(port))
+            .unwrap_or(WebAccessConfig::DEFAULT_PORT),
+    })
 }
 
 impl Default for IrisConfig {
@@ -953,6 +1030,7 @@ impl Default for IrisConfig {
             sandboxes: Vec::new(),
             ui: UiPreferences::default(),
             agent_settings: AgentSettings::default(),
+            web_access: WebAccessConfig::default(),
         }
     }
 }
@@ -1164,6 +1242,128 @@ mod tests {
         assert_eq!(cfg.version, 1);
         assert_eq!(cfg.hosts.len(), 1);
         assert_eq!(cfg.agents.len(), 1);
+    }
+
+    #[test]
+    fn web_access_is_off_in_older_files_and_round_trips() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{"version":1,"hosts":[],"agents":[],"projects":[]}"#)
+            .expect("write config");
+
+        let mut cfg = load_or_init_config(&path).expect("load config");
+        assert_eq!(
+            cfg.web_access,
+            WebAccessConfig { enabled: false, port: 8760, start_at_login: false, close_notice_shown: false }
+        );
+        // Loading alone leaves the older file as it was.
+        assert!(!fs::read_to_string(&path).unwrap().contains("webAccess"));
+
+        cfg.web_access = WebAccessConfig { enabled: true, port: 9100, start_at_login: true, close_notice_shown: true };
+        save_config(&path, &cfg).expect("save config");
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["webAccess"],
+            serde_json::json!({ "enabled": true, "port": 9100, "startAtLogin": true, "closeNoticeShown": true })
+        );
+        assert_eq!(load_or_init_config(&path).expect("reload").web_access, cfg.web_access);
+    }
+
+    #[test]
+    fn a_malformed_web_access_section_loads_as_off_with_the_default_port() {
+        for section in [
+            "null",
+            "true",
+            r#""on""#,
+            "{}",
+            r#"{"enabled":"yes","port":"9100"}"#,
+            r#"{"enabled":1,"port":80}"#,
+            r#"{"startAtLogin":"yes","closeNoticeShown":1}"#,
+            r#"{"port":70000}"#,
+        ] {
+            let raw = format!(
+                r#"{{"version":1,"hosts":[],"agents":[],"projects":[],"webAccess":{section}}}"#
+            );
+            let cfg: IrisConfig = serde_json::from_str(&raw).expect(section);
+            assert_eq!(cfg.web_access, WebAccessConfig::default(), "{section}");
+        }
+        let kept: IrisConfig = serde_json::from_str(
+            r#"{"version":1,"hosts":[],"agents":[],"projects":[],"webAccess":{"enabled":true,"port":"x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(kept.web_access, WebAccessConfig { enabled: true, ..WebAccessConfig::default() });
+        // A file written before the two newer settings existed keeps what it has.
+        let older: IrisConfig = serde_json::from_str(
+            r#"{"version":1,"hosts":[],"agents":[],"projects":[],"webAccess":{"enabled":true,"port":9100}}"#,
+        )
+        .unwrap();
+        assert_eq!(older.web_access, WebAccessConfig { enabled: true, port: 9100, ..WebAccessConfig::default() });
+    }
+
+    #[test]
+    fn a_patch_changes_the_keys_it_names_and_keeps_every_other_saved_value() {
+        let saved: UiPreferences = serde_json::from_value(serde_json::json!({
+            "groupBy": "project",
+            "orderBy": "updated",
+            "orderDirection": "desc",
+            "density": "compact",
+            "sidebarWidth": 412,
+            "sidebarCollapsed": true,
+            "rightRailOpen": true,
+            "rightRailWidth": 520,
+            "chatTextSize": 130,
+            "statusBarVisible": false,
+            "statusBarHiddenItems": ["gpu"],
+            "smartFolders": [{ "id": "f1", "name": "Reviews", "titlePrefix": "Review:", "futureField": 1 }],
+            "startupAgentId": "agent-alpha",
+            "newSessionDefaults": { "hostId": "host-local", "agentId": null, "projectId": null },
+            "futureSetting": 42
+        }))
+        .unwrap();
+
+        // What a browser client sends: shared keys only, and only the ones it changed.
+        let patched = saved
+            .patched(serde_json::json!({
+                "groupBy": "agent",
+                "smartFolders": [
+                    { "id": "f1", "name": "Reviews", "titlePrefix": "Review:" },
+                    { "id": "f2", "name": "Drafts", "titlePrefix": "Draft:" }
+                ]
+            }))
+            .unwrap();
+        assert_eq!(patched.group_by, "agent");
+        let folders = patched.smart_folders.as_ref().unwrap();
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].extra["futureField"], 1);
+        // The layout of the desktop's own screen, and everything else, is as it was.
+        let mut expected = saved.clone();
+        expected.group_by = patched.group_by.clone();
+        expected.smart_folders = patched.smart_folders.clone();
+        assert_eq!(patched, expected);
+        assert_eq!((patched.sidebar_width, patched.right_rail_width, patched.chat_text_size), (412, 520, 130));
+        assert_eq!(patched.extra["futureSetting"], 42);
+
+        // Nothing named, nothing changed.
+        assert_eq!(saved.patched(serde_json::json!({})).unwrap(), saved);
+        // The whole section, as the desktop window sends it, replaces every key it names.
+        let mut whole = serde_json::to_value(&saved).unwrap();
+        whole["density"] = "comfortable".into();
+        whole["sidebarWidth"] = 300.into();
+        whole["startupAgentId"] = "".into();
+        let replaced = saved.patched(whole).unwrap();
+        assert_eq!((replaced.density.as_str(), replaced.sidebar_width), ("comfortable", 300));
+        assert_eq!(replaced.startup_agent_id, None);
+        assert_eq!(replaced.new_session_defaults, saved.new_session_defaults);
+
+        // A bad patch is refused whole.
+        for bad in [
+            serde_json::json!(["groupBy"]),
+            serde_json::json!("groupBy"),
+            serde_json::json!({ "sidebarWidth": "wide" }),
+            serde_json::json!({ "smartFolders": [{ "id": "", "name": "x", "titlePrefix": "y" }] }),
+        ] {
+            assert!(saved.patched(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

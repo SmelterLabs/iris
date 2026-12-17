@@ -9,7 +9,9 @@
     <meta name="apple-mobile-web-app-title" content="Iris" />
     <link rel="icon" type="image/png" href="/iris-icon.png" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- With credentials: a browser asks for the manifest without cookies unless told otherwise,
+         and a server with device pairing answers only a paired device. -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
     <title>Iris</title>
   </head>
   <body class="antialiased">

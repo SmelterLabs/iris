@@ -3,6 +3,7 @@ import {
   DEFAULT_SETTINGS_SECTION_ID,
   SETTINGS_SECTIONS,
   findSettingsSection,
+  listSettingsSections,
   neighbourSettingsSectionId,
 } from './sections';
 import {
@@ -48,10 +49,22 @@ describe('settings section registry', () => {
     ]);
   });
 
+  it('lists Web and mobile access in the desktop app only', () => {
+    // These tests run outside the desktop app, as the browser client does.
+    expect(SETTINGS_SECTIONS).toEqual(listSettingsSections(false));
+    const shown = listSettingsSections(true);
+    expect(shown.length).toBe(SETTINGS_SECTIONS.length + 1);
+    const at = shown.findIndex((s) => s.id === 'web-access');
+    expect(shown[at].label).toBe('Web and mobile access');
+    expect(shown[at - 1].id).toBe('browser');
+    expect(shown.filter((s) => s.id !== 'web-access')).toEqual(SETTINGS_SECTIONS);
+  });
+
   it('gives every section a unique id, a label, a summary and a component', () => {
-    const ids = SETTINGS_SECTIONS.map((s) => s.id);
+    const all = listSettingsSections(true);
+    const ids = all.map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);
-    for (const section of SETTINGS_SECTIONS) {
+    for (const section of all) {
       expect(section.id).toMatch(/^[a-z][a-z0-9-]*$/);
       expect(section.label.trim()).not.toBe('');
       expect(section.summary.trim()).not.toBe('');
@@ -60,7 +73,7 @@ describe('settings section registry', () => {
   });
 
   it('gives every section its own component', () => {
-    const components = SETTINGS_SECTIONS.map((s) => s.component);
+    const components = listSettingsSections(true).map((s) => s.component);
     expect(new Set(components).size).toBe(components.length);
   });
 

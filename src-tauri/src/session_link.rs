@@ -945,6 +945,8 @@ pub(crate) struct HostState {
     contract_report: Option<ContractReport>,
     /// Whether this gateway's installed contract lets `session.steer` carry attachments.
     steer_attachments: bool,
+    /// Whether this gateway's installed contract takes the `voice_aside` mark.
+    voice_aside: bool,
     connected: bool,
     connecting: bool,
     connected_at: Option<Instant>,
@@ -1182,21 +1184,27 @@ pub const STEER_ATTACHMENTS_UNSUPPORTED: &str =
 /// text only, so this is `false` for every gateway that follows it, and for a contract that
 /// cannot be read.
 pub fn steer_schema_accepts_attachments(openrpc_json: &str) -> bool {
-    let Ok(doc) = serde_json::from_str::<Value>(openrpc_json) else {
-        return false;
-    };
-    let Some(method) = doc
+    serde_json::from_str::<Value>(openrpc_json)
+        .is_ok_and(|doc| schema_declares(&doc, "session.steer", "attachments"))
+}
+
+/// Whether a gateway's OpenRPC contract takes the `voice_aside` mark, which says that words were
+/// said aloud on a voice call: both `session.steer` and `prompt.submit` must declare it. A gateway
+/// refuses a parameter its contract does not declare, so the mark is sent only when this holds.
+pub fn schema_takes_voice_aside(openrpc_json: &str) -> bool {
+    serde_json::from_str::<Value>(openrpc_json).is_ok_and(|doc| {
+        ["session.steer", "prompt.submit"].iter().all(|method| schema_declares(&doc, method, "voice_aside"))
+    })
+}
+
+/// Whether the parameter schema of `method` in an OpenRPC document declares `property`.
+fn schema_declares(doc: &Value, method: &str, property: &str) -> bool {
+    let Some(schema) = doc
         .get("methods")
         .and_then(Value::as_array)
-        .and_then(|methods| {
-            methods
-                .iter()
-                .find(|m| m.get("name").and_then(Value::as_str) == Some("session.steer"))
-        })
+        .and_then(|methods| methods.iter().find(|m| m.get("name").and_then(Value::as_str) == Some(method)))
+        .and_then(|method| method.pointer("/params/0/schema"))
     else {
-        return false;
-    };
-    let Some(schema) = method.pointer("/params/0/schema") else {
         return false;
     };
     let resolved = schema
@@ -1205,9 +1213,23 @@ pub fn steer_schema_accepts_attachments(openrpc_json: &str) -> bool {
         .and_then(|reference| reference.strip_prefix("#/components/schemas/"))
         .and_then(|name| doc.pointer("/components/schemas")?.get(name))
         .unwrap_or(schema);
-    resolved
-        .pointer("/properties/attachments")
-        .is_some_and(Value::is_object)
+    resolved.get("properties").and_then(|properties| properties.get(property)).is_some_and(Value::is_object)
+}
+
+/// The `voice_aside` mark of words said on a live voice call: the voice already answered them
+/// aloud, so the agent applies them to the task and does not answer them again.
+fn live_voice_aside() -> Value {
+    json!({ "spoken": true, "mode": "live" })
+}
+
+/// What a live voice call adds to the turn it hands off.
+#[derive(Debug, Clone, Copy)]
+pub struct VoiceTurn<'a> {
+    /// The recent spoken exchange, for the model only: the stored message does not carry it.
+    pub context: &'a str,
+    /// The words corrected a turn that ended before it could take them, and the voice already
+    /// answered them aloud.
+    pub correction: bool,
 }
 
 /// Reads the body of a `steer_run` command: the trimmed text to steer with.
@@ -2028,6 +2050,7 @@ impl HostLink {
         let steer_attachments = installed_openrpc
             .as_deref()
             .is_some_and(steer_schema_accepts_attachments);
+        let voice_aside = installed_openrpc.as_deref().is_some_and(schema_takes_voice_aside);
 
         // Advertise server->client request handling so the gateway never auto-fails approvals/clarify.
         let caps_req = ClientCapabilitiesParams {
@@ -2067,6 +2090,7 @@ impl HostLink {
             state.capabilities = capabilities;
             state.contract_report = Some(contract_report);
             state.steer_attachments = steer_attachments;
+            state.voice_aside = voice_aside;
         }
         Ok(conn)
     }
@@ -3355,7 +3379,7 @@ impl HostLink {
         images: Vec<OutgoingImage>,
         pick: Option<&ModelPick>,
         submission_id: &str,
-        voice_context: Option<&str>,
+        voice: Option<VoiceTurn<'_>>,
     ) -> Result<(String, String), LinkError> {
         self.attach_session(agent_id, profile, session_id).await?;
         let conn = self.connection().await?;
@@ -3450,9 +3474,12 @@ impl HostLink {
         };
         // A request handed off by a live voice call: the gateway routes the turn as spoken and
         // gives the model the recent exchange, which the stored message does not carry.
-        if let Some(context) = voice_context {
+        if let Some(voice) = voice {
             submit_req.surface = Some("voice-live".to_string());
-            submit_req.voice_context = Some(context.to_string());
+            submit_req.voice_context = Some(voice.context.to_string());
+            if voice.correction && self.lock().voice_aside {
+                submit_req.voice_aside = Some(live_voice_aside());
+            }
         }
         if !attachments.is_empty() {
             submit_req.attachments = Some(attachments);
@@ -3880,20 +3907,21 @@ impl HostLink {
         profile: Option<&str>,
         run_id: &str,
         text: &str,
+        spoken: bool,
     ) -> Result<Value, LinkError> {
         let (_, session_id) = self.run_session(run_id)?;
         let key = SessionKey::new(agent_id, &session_id);
         let conn = self.connection().await?;
-        let generation = self
-            .lock()
-            .sessions
-            .get(&key)
-            .map_or(0, |t| t.generation);
+        let (generation, voice_aside) = {
+            let state = self.lock();
+            (state.sessions.get(&key).map_or(0, |t| t.generation), spoken && state.voice_aside)
+        };
         let req = SessionSteerParams {
             profile: profile.map(str::to_string),
             session_id,
             execution_generation: generation,
             text: text.to_string(),
+            voice_aside: voice_aside.then(live_voice_aside),
         };
         let answer = conn
             .call(
@@ -4168,15 +4196,14 @@ impl AgentLink {
             .await
     }
 
-    /// Send what the user said on a live voice call as a turn. `voice_context` is the recent
-    /// spoken exchange, for the model only.
+    /// Send what the user said on a live voice call as a turn.
     pub async fn send_voice_turn(
         self: &Arc<Self>,
         session_id: &str,
         text: &str,
         pick: Option<&ModelPick>,
         submission_id: &str,
-        voice_context: &str,
+        voice: VoiceTurn<'_>,
     ) -> Result<(String, String), LinkError> {
         self.host
             .send_turn(
@@ -4187,7 +4214,7 @@ impl AgentLink {
                 Vec::new(),
                 pick,
                 submission_id,
-                Some(voice_context),
+                Some(voice),
             )
             .await
     }
@@ -4229,9 +4256,10 @@ impl AgentLink {
             .await
     }
 
-    pub async fn steer(self: &Arc<Self>, run_id: &str, text: &str) -> Result<Value, LinkError> {
+    /// Add text to a running turn. `spoken`: it was said aloud on a live voice call.
+    pub async fn steer(self: &Arc<Self>, run_id: &str, text: &str, spoken: bool) -> Result<Value, LinkError> {
         self.host
-            .steer(&self.agent_id, self.profile.as_deref(), run_id, text)
+            .steer(&self.agent_id, self.profile.as_deref(), run_id, text, spoken)
             .await
     }
 

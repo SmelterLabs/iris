@@ -173,6 +173,27 @@ mod tests {
         assert_eq!(owner_of(&group, &large_b, "http://127.0.0.1:8001/v1", "unknown"), None);
     }
 
+    #[test]
+    fn only_turns_on_a_group_model_block_a_swap() {
+        let models = HashSet::from(["small", "large"]);
+        assert!(uses_group(&models, Some("small")));
+        assert!(!uses_group(&models, Some("hosted/elsewhere")));
+        // A turn whose model is not known is assumed to use the group.
+        assert!(uses_group(&models, None));
+        let listed = listed_sessions(&json!({"sessions":[
+            {"session_id":"a","running":true,"model":"hosted/elsewhere"},
+            {"session_id":"b","running":false,"model":"small"},
+            {"session_id":"c","running":true,"model":""}
+        ]})).unwrap();
+        assert_eq!(listed["a"], (true, Some("hosted/elsewhere".to_string())));
+        assert_eq!(listed["b"], (false, Some("small".to_string())));
+        assert_eq!(listed["c"], (true, None));
+        // A reply that may be incomplete, or a row without its running flag, is not trusted.
+        assert!(listed_sessions(&json!({"sessions":[], "has_more":true})).is_none());
+        assert!(listed_sessions(&json!({"sessions":[{"session_id":"a","model":"small"}]})).is_none());
+        assert!(listed_sessions(&json!({})).is_none());
+    }
+
     async fn probe_response(body: &'static str) -> Probe {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -276,28 +297,55 @@ async fn probe(base: &str) -> Probe {
     }
 }
 
-async fn require_idle(state: &AppState, cfg: &IrisConfig) -> Result<(), String> {
-    let busy = || "A turn is active. Wait until all local sessions are idle.".to_string();
+/// Whether a turn on `model` uses a server of the GPU group. A turn whose model is not known is
+/// assumed to: stopping a server under a running turn is the failure this check exists to prevent.
+fn uses_group(models: &HashSet<&str>, model: Option<&str>) -> bool {
+    model.is_none_or(|model| models.contains(model))
+}
+
+/// The sessions of one `session.list` reply: id to (running, model). `None` when the reply is
+/// malformed or may be incomplete, so a running session could be missing from it.
+fn listed_sessions(raw: &Value) -> Option<HashMap<String, (bool, Option<String>)>> {
+    let rows = raw.get("sessions")?.as_array()?;
+    if rows.len() >= 200 || raw.get("next_cursor").is_some_and(|cursor| !cursor.is_null()) || raw.get("has_more").and_then(Value::as_bool) == Some(true) { return None; }
+    rows.iter().map(|row| Some((
+        row.get("session_id")?.as_str()?.to_string(),
+        (row.get("running")?.as_bool()?, row.get("model").and_then(Value::as_str).filter(|model| !model.is_empty()).map(str::to_string)),
+    ))).collect()
+}
+
+/// Refuses while a turn is running on a model of `group`. Sessions on any other model (a cloud
+/// provider, another GPU group) talk to a different server and may keep running during a swap.
+async fn require_idle(state: &AppState, cfg: &IrisConfig, group: &[&Entry]) -> Result<(), String> {
+    let busy = || "A turn is active on a local model. Wait until that chat is idle.".to_string();
     let unknown = || "Could not verify that every local session is idle.".to_string();
+    let models: HashSet<&str> = group.iter().map(|entry| entry.binding.model.as_str()).collect();
     let local_agents: Vec<_> = cfg.agents.iter().filter(|agent| cfg.host_for_agent(&agent.id)
         .is_some_and(|(_, host)| crate::deploy::is_local_base_url(&host.base_url))).collect();
-    if state.active_streams.lock().map_err(|_| unknown())?.keys().any(|key| local_agents.iter().any(|agent| key.starts_with(&format!("{}:", agent.id))))
-        || state.links.active_non_terminal_sessions().iter().any(|session| local_agents.iter().any(|agent| session.agent_id == agent.id)) { return Err(busy()); }
+    // A stream is keyed by run, not session, so its model is not known here.
+    if state.active_streams.lock().map_err(|_| unknown())?.keys().any(|key| local_agents.iter().any(|agent| key.starts_with(&format!("{}:", agent.id)))) { return Err(busy()); }
+    let linked = state.links.active_non_terminal_sessions();
+    let chosen = |agent_id: &str, session_id: &str| state.gateway.session_model_choice(agent_id, session_id).map(|choice| choice.model);
     for agent in local_agents {
         let Some((_, host)) = cfg.host_for_agent(&agent.id) else { continue; };
-        if !crate::deploy::is_local_base_url(&host.base_url) { continue; }
+        let mut listed = HashMap::new();
         if host.uses_legacy_http_api() {
             let raw = timeout(PROBE, state.gateway.agent_json(cfg, &agent.id, reqwest::Method::GET, "/api/iris/sessions/running", None))
                 .await.map_err(|_| unknown())?.map_err(|_| unknown())?;
-            if !raw.get("session_ids").and_then(Value::as_array).ok_or_else(unknown)?.is_empty() { return Err(busy()); }
+            for id in raw.get("session_ids").and_then(Value::as_array).ok_or_else(unknown)? {
+                listed.insert(id.as_str().ok_or_else(unknown)?.to_string(), (true, None));
+            }
         } else {
             let (link, profile) = state.links.host_link_for_agent(cfg, &agent.id).ok_or_else(unknown)?;
             let raw = link.rpc_call(profile.as_deref(), "session.list", json!({"scope":"live","limit":200,"include_hidden":true}), PROBE).await.map_err(|_| unknown())?;
-            let rows = raw.get("sessions").and_then(Value::as_array).ok_or_else(unknown)?;
-            if rows.len() >= 200 || raw.get("next_cursor").is_some_and(|cursor| !cursor.is_null()) || raw.get("has_more").and_then(Value::as_bool) == Some(true) { return Err(unknown()); }
-            for row in rows {
-                if row.get("running").and_then(Value::as_bool).ok_or_else(unknown)? { return Err(busy()); }
-            }
+            listed = listed_sessions(&raw).ok_or_else(unknown)?;
+        }
+        // A turn Iris just started may not be marked running by the gateway yet.
+        let started = linked.iter().filter(|session| session.agent_id == agent.id).map(|session| session.session_id.as_str());
+        let running = listed.iter().filter(|(_, (running, _))| *running).map(|(id, _)| id.as_str());
+        for id in started.chain(running) {
+            let model = listed.get(id).and_then(|(_, model)| model.clone()).or_else(|| chosen(&agent.id, id));
+            if uses_group(&models, model.as_deref()) { return Err(busy()); }
         }
     }
     Ok(())
@@ -345,7 +393,7 @@ async fn inspect(state: &AppState, cfg: &IrisConfig, entries: &[Entry], target: 
     let current = running.pop();
     let ready = current.as_ref().is_some_and(|e| e.binding.api_url == target.binding.api_url && e.binding.model == target.binding.model);
     if let Some(ref running) = current { if !ready { verify_entry(state, cfg, running).await?; } }
-    if unload || !ready { require_idle(state, cfg).await?; }
+    if unload || !ready { require_idle(state, cfg, &group).await?; }
     if unload && !ready { return Err("The requested model is not verified as running.".into()); }
     if !unload && !ready && target.settings.start.is_none() { return Err("No start command is configured for this model.".into()); }
     if (unload || !ready) && current.as_ref().is_some_and(|e| e.settings.stop.is_none()) { return Err("The running model has no stop command.".into()); }
@@ -449,7 +497,8 @@ pub async fn local_model_runtime(state: IrisState<'_, AppState>, agent_id: Strin
                 if token != &plan.token || (plan.conflict_port.is_some() && !allow_conflict) { return Err("Local model state changed. Review the action again.".into()); }
                 if state.snapshot_config()? != cfg { return Err("Host configuration changed. Review the action again.".into()); }
                 if plan.ready && !unload { return Ok(json!({"ready":true})); }
-                require_idle(&state, &cfg).await?;
+                let group: Vec<&Entry> = entries.iter().filter(|e| e.settings.group == target.settings.group).collect();
+                require_idle(&state, &cfg, &group).await?;
                 if let Some(ref current) = current {
                     verify_entry(&state, &state.snapshot_config()?, current).await?;
                     if probe(&current.binding.api_url).await != Probe::Served(current.binding.model.clone()) {
@@ -463,7 +512,7 @@ pub async fn local_model_runtime(state: IrisState<'_, AppState>, agent_id: Strin
                     if running.is_some() || (after.conflict_port.is_some() && after.conflict_port != plan.conflict_port) {
                         return Err("Local model conflicts changed during unloading. Review the action again.".into());
                     }
-                    require_idle(&state, &state.snapshot_config()?).await?;
+                    require_idle(&state, &state.snapshot_config()?, &group).await?;
                     if probe(&target.binding.api_url).await != Probe::Down {
                         return Err("The requested endpoint is no longer stopped. Review the action again.".into());
                     }

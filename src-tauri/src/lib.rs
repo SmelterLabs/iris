@@ -27,6 +27,8 @@ pub mod gpu;
 pub mod gateway_contract;
 pub mod inline_media;
 mod media_stream;
+#[cfg(feature = "desktop")]
+pub mod microphone;
 pub mod local_state;
 pub mod native_gateway;
 pub mod project_files;
@@ -46,6 +48,14 @@ pub mod session_titles;
 pub mod terminal;
 pub mod updater;
 pub mod voice;
+#[cfg(feature = "desktop")]
+pub mod keep_running;
+#[cfg(feature = "web")]
+pub mod private_address;
+#[cfg(feature = "web")]
+pub mod web_access;
+#[cfg(feature = "web")]
+pub mod web_auth;
 #[cfg(feature = "web")]
 pub mod web_server;
 pub mod workspace_files;
@@ -307,21 +317,30 @@ fn get_app_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrap, String>
     })
 }
 
+/// Sent to every client when the saved interface preferences changed: `{ ui, by }`, the
+/// whole `ui` section and the `by` the saving client gave, so it can tell its own save
+/// from another device's.
+pub const UI_CHANGED_EVENT: &str = "iris://ui-changed";
+
+/// Save interface preferences. `ui` holds the keys to change; a key it leaves out keeps
+/// its saved value (`UiPreferences::patched`). Returns the whole section as stored.
 #[cfg_attr(feature = "desktop", tauri::command)]
 fn save_ui_preferences(
     state: State<'_, AppState>,
-    mut ui: UiPreferences,
+    ui: Value,
+    by: Option<String>,
 ) -> Result<UiPreferences, String> {
-    if ui.normalize_smart_folders() != 0 {
-        return Err("Each Smart Folder needs a unique ID, a name and a title prefix.".into());
-    }
     let mut cfg = state.snapshot_config()?;
-    let ui = ui.carrying_over(&cfg.ui);
+    let ui = cfg.ui.patched(ui)?;
+    if ui == cfg.ui {
+        return Ok(ui);
+    }
     cfg.ui = ui.clone();
     save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
     if let Ok(mut guard) = state.config.write() {
         *guard = cfg;
     }
+    state.emit_event(UI_CHANGED_EVENT, &serde_json::json!({ "ui": ui, "by": by }));
     Ok(ui)
 }
 
@@ -365,9 +384,12 @@ fn save_new_session_defaults(
     let defaults = defaults.normalized();
     cfg.ui.new_session_defaults = Some(defaults.clone());
     save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
+    let ui = cfg.ui.clone();
     if let Ok(mut guard) = state.config.write() {
         *guard = cfg;
     }
+    // New-session defaults belong to the person, so every open device takes them over.
+    state.emit_event(UI_CHANGED_EVENT, &serde_json::json!({ "ui": ui, "by": null }));
     Ok(defaults)
 }
 
@@ -1206,11 +1228,13 @@ async fn steer_run(
     let cfg = state.snapshot_config()?;
     // Text only on both transports; attachments are refused rather than dropped.
     let text = session_link::steer_text_of(&body)?;
+    // Said aloud on a live voice call, which runs over the session connection only.
+    let spoken = body.get("spoken").and_then(Value::as_bool) == Some(true);
     if session_link::session_uses_link(&cfg, &agent_id) {
         let link = state.links.link(&cfg, &agent_id).ok_or_else(|| {
             session_link::format_native_unavailable_error("host transport unavailable")
         })?;
-        return link.steer(&run_id, &text).await.map_err(|e| match e {
+        return link.steer(&run_id, &text, spoken).await.map_err(|e| match e {
             session_link::LinkError::Unavailable(r) => {
                 session_link::format_native_unavailable_error(&r)
             }
@@ -1655,10 +1679,10 @@ pub fn run() {
                 }
                 let _ = app.emit("iris://deep-link", target);
             }
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
+            // Started again by the person: bring the window back, also from the tray. A
+            // second start at sign-in stays quiet.
+            if !args.iter().any(|arg| arg == keep_running::START_HIDDEN_ARG) {
+                keep_running::show_window(app);
             }
         }));
     }
@@ -1686,11 +1710,15 @@ pub fn run() {
                 .cloned()
             {
                 let download_app = app.handle().clone();
-                #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+                // Started at sign-in for paired devices: Iris waits in the tray, window unseen.
+                let start_hidden = std::env::args().any(|arg| arg == keep_running::START_HIDDEN_ARG)
+                    && startup_cfg.as_ref().is_some_and(|cfg| cfg.web_access.enabled);
                 let main_window =
                     tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
+                        .visible(!start_hidden)
                         .on_download(move |_webview, event| downloads::handle(&download_app, event))
                         .build()?;
+                keep_running::watch_close(&main_window);
                 // Voice calls on Linux: WebKitGTK captures no microphone until the setting is
                 // on, and refuses a permission request nobody answers. Both are done for this
                 // webview alone, and the request is granted to the Iris page for audio only.
@@ -1734,6 +1762,13 @@ pub fn run() {
                 }
             }
             browser_extensions::init(app.handle());
+            // Web and mobile access costs nothing while it is off: no listener, no task.
+            if startup_cfg.as_ref().is_some_and(|cfg| cfg.web_access.enabled) {
+                let web_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = web_access::apply_saved(&web_app).await;
+                });
+            }
             tauri::async_runtime::spawn(async move {
                 restart_resume::spawn_startup_resume_listener(
                     startup_resume_ctx,
@@ -1754,6 +1789,10 @@ pub fn run() {
         .manage(browser_pane)
         .manage(browser_import::ImportState::default())
         .manage(downloads::DownloadTracker::default())
+        .manage(web_access::WebAccess::default())
+        .manage(web_access::PairedDevices::default())
+        .manage(web_access::PrivateAddressSeen::default())
+        .manage(keep_running::Quitting::default())
         .invoke_handler(main_webview_only(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,
@@ -1812,6 +1851,7 @@ pub fn run() {
             account_pool::get_account_pool,
             gpu::get_host_gpus,
             voice::voice_live,
+            microphone::reset_microphone_permission,
             account_pool::set_account_pool_priority,
             account_pool::reset_account_pool_cooldowns,
             account_pool::rename_account_pool_credential,
@@ -1934,6 +1974,14 @@ pub fn run() {
             browser_import::browser_import_write,
             browser_import::browser_import_cancel,
             browser_import::browser_import_drop,
+            web_access::get_web_access,
+            web_access::set_web_access,
+            web_access::web_access_new_code,
+            web_access::web_access_rename_device,
+            web_access::web_access_remove_devices,
+            web_access::web_access_set_up_private_address,
+            web_access::web_access_remove_private_address,
+            web_access::web_access_set_start_at_login,
         ]))
         .build(tauri::generate_context!())
         .expect("error while running Iris application")

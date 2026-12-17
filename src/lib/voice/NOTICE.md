@@ -29,5 +29,5 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-Written for Iris: `call.svelte.ts` (the call's loop against an Iris chat) and the components that
-show it.
+Written for Iris: `call.svelte.ts` (the call's loop against an Iris chat, and where its spoken
+lines are kept and placed) and the components that show it.

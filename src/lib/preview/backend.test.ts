@@ -125,6 +125,9 @@ describe('the Preview mode backend', () => {
     const planRequest = { action: 'plan', binding: offline.binding, unload: false };
     const session = await call<SessionSummary>('create_session', { agentId: 'agent-beta', request: {} });
     await call('send_turn', { agentId: 'agent-beta', request: { body: { session_id: session.id }, text: 'approval', items: [], cwd: null } });
+    // A turn on a model served elsewhere leaves the local servers free to swap.
+    await expect(runtime(planRequest)).resolves.toMatchObject({ ready: false });
+    await call('set_session_model', { agentId: 'agent-beta', sessionId: session.id, body: { model: 'demo/loaded' } });
     await expect(runtime(planRequest)).rejects.toThrow(/turn is active/i);
     await vi.runAllTimersAsync();
     const old = await runtime<LocalModelPlan>(planRequest);
