@@ -59,9 +59,38 @@ const openGptLive: Opener = async (run, agentId) => {
 
   const peer = new RTCPeerConnection()
   run.onTeardown(() => peer.close())
+  peer.addEventListener('connectionstatechange', () => {
+    if (peer.connectionState === 'failed') {
+      run.fail('GPT-Live could not connect.')
+    }
+  })
+  peer.addEventListener('iceconnectionstatechange', () => {
+    if (peer.iceConnectionState === 'failed') {
+      run.fail('GPT-Live WebRTC connection failed.')
+    }
+  })
   const context = new AudioContext()
+  void context.resume?.().catch(() => undefined)
   run.onTeardown(() => void context.close().catch(() => undefined))
   const silence = context.createMediaStreamDestination()
+  const zero = context.createGain()
+  zero.gain.value = 0
+  zero.connect(silence)
+  // Drive the destination with a real zero-amplitude source so Chromium/WebView2 actually emits
+  // silent Opus RTP frames; an unfed GainNode produces no packets and can stall server startup.
+  const constant = context.createConstantSource?.()
+  if (constant) {
+    constant.offset.value = 0
+    constant.connect(zero)
+    constant.start()
+    run.onTeardown(() => {
+      try {
+        constant.stop()
+      } catch {
+        // already stopped
+      }
+    })
+  }
 
   for (const track of silence.stream.getAudioTracks()) {
     peer.addTrack(track, silence.stream)
@@ -78,6 +107,7 @@ const openGptLive: Opener = async (run, agentId) => {
     const stream = new MediaStream([event.track])
     audio.srcObject = stream
     void audio.play().catch(() => undefined)
+    void context.resume?.().catch(() => undefined)
     // The remote track carries silence until the voice speaks: read its level to know when it does.
     const analyser = context.createAnalyser()
     analyser.fftSize = 512
@@ -92,6 +122,7 @@ const openGptLive: Opener = async (run, agentId) => {
 
       if (loud && !loudOnce) {
         loudOnce = true
+        heardAny = true
         run.heard()
       }
 
@@ -106,6 +137,7 @@ const openGptLive: Opener = async (run, agentId) => {
   const events = peer.createDataChannel('oai-events')
   let protocol = parseWireProtocol(undefined)
   let said = false
+  let heardAny = false
   const send = (event: Record<string, unknown>) => {
     if (events.readyState === 'open') {
       for (const frame of encodeClientEvent(protocol, event)) {
@@ -113,10 +145,10 @@ const openGptLive: Opener = async (run, agentId) => {
       }
     }
   }
-  const say = () => {
-    if (!said && events.readyState === 'open') {
+  const say = (eventId = 'preview_say') => {
+    if (events.readyState === 'open') {
       said = true
-      send({ content: PREVIEW_LINE, delegation_id: null, event_id: 'preview_say', type: 'session.commentary.append' })
+      send({ content: PREVIEW_LINE, delegation_id: null, event_id: eventId, type: 'session.commentary.append' })
     }
   }
 
@@ -124,10 +156,28 @@ const openGptLive: Opener = async (run, agentId) => {
     send({ type: 'session.close' })
     events.close()
   })
-  // The sign-in's dialect sends no `session.started`: say the line shortly after the channel opens.
+  // The sign-in's dialect sends no `session.started`: say the line shortly after the channel opens,
+  // and retry once if the server hadn't finished initializing when the first append landed.
   events.addEventListener('open', () => {
-    const fallback = window.setTimeout(say, 1_500)
-    run.onTeardown(() => window.clearTimeout(fallback))
+    const delay = protocol === 'frameless_bidi' ? 600 : 1_500
+    const fallback = window.setTimeout(() => {
+      if (!said) say('preview_say')
+    }, delay)
+    const retry =
+      protocol === 'frameless_bidi'
+        ? window.setTimeout(() => {
+            if (!heardAny && !run.ended) say('preview_say_retry')
+          }, 3_000)
+        : null
+    run.onTeardown(() => {
+      window.clearTimeout(fallback)
+      if (retry !== null) window.clearTimeout(retry)
+    })
+  })
+  events.addEventListener('close', () => {
+    if (!heardAny && !run.ended) {
+      run.fail('GPT-Live closed the preview.')
+    }
   })
   events.addEventListener('message', ({ data }) => {
     const event = decodeServerEvent(JSON.parse(String(data)) as Record<string, unknown>) as {
@@ -136,7 +186,10 @@ const openGptLive: Opener = async (run, agentId) => {
     }
 
     if (event.type === 'session.started') {
-      say()
+      if (!said) say('preview_say')
+    } else if (event.type === 'session.output_transcript.delta') {
+      heardAny = true
+      run.heard()
     } else if (event.type === 'error' && event.error?.code !== 'context_injection_incomplete') {
       run.fail(event.error?.message || 'GPT-Live refused the preview.')
     } else if (event.type === 'session.closed') {

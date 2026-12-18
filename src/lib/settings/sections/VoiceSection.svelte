@@ -32,6 +32,9 @@
 
   let { config, onOpenSection }: Props = $props();
 
+  /** ChatGPT sign-in uses Codex's voice catalog (`gpt-live-1.1-codex`); API keys use OpenAI's Live catalog. */
+  const GPT_LIVE_CHATGPT_VOICES = ['sol', 'arbor', 'breeze', 'cove', 'ember', 'juniper', 'maple', 'spruce', 'vale'] as const;
+
   /** What Iris knows about each engine Hermes has: its name, the profile's block that holds its
    *  settings, the voices to offer (none: the voice is shown, not chosen) and what to say of it. */
   const ENGINES: Record<LiveEngineMode, { name: string; block: string; voices: readonly string[]; note: string }> = {
@@ -163,11 +166,18 @@
     window.dispatchEvent(new CustomEvent('iris-voice-settings-changed', { detail: { agentId: target, key, status: answer } }));
   }
 
+  function engineVoices(engine: LiveEngineMode, model: string): readonly string[] {
+    if (engine === 'gpt-live' && model === 'gpt-live-1.1-codex') return GPT_LIVE_CHATGPT_VOICES;
+    return ENGINES[engine].voices;
+  }
+
   /** The engines the gateway reports, in its own order of preference. */
   const rows = $derived(
     LIVE_ENGINE_MODES.flatMap((engine) => {
       const row = status?.engines[engine];
-      return row ? [{ engine, row, ...ENGINES[engine], signIn: LIVE_ENGINE_SIGN_IN[engine] }] : [];
+      return row
+        ? [{ engine, row, ...ENGINES[engine], voices: engineVoices(engine, row.model), signIn: LIVE_ENGINE_SIGN_IN[engine] }]
+        : [];
     }),
   );
 
@@ -183,7 +193,11 @@
   const engineOptions = $derived<Array<{ value: VoiceChatMode; label: string; title?: string }>>([
     { value: 'auto', label: 'Automatic', title: 'The first engine that has a credential' },
     ...rows.map(({ engine, name, row }) => ({ value: engine, label: name, title: row.reason ?? undefined })),
-    { value: 'chained', label: 'Chained', title: 'No live engine: other Hermes clients use speech-to-text and text-to-speech' },
+    {
+      value: 'chained',
+      label: 'Chained',
+      title: 'Turn-by-turn voice (speech-to-text → chat model → text-to-speech) instead of a live voice model. Used by other Hermes clients; Iris only places live calls.',
+    },
   ]);
 
   const nextCall = $derived.by(() => {
@@ -197,7 +211,7 @@
     const stored = choices.find((choice) => choice.engine === status?.mode);
     const resolved =
       status.mode === 'chained'
-        ? 'Hermes resolves this choice to no live engine; other Hermes clients then use speech-to-text and text-to-speech.'
+        ? 'Chained is turn-by-turn voice (speech-to-text, then your chat model, then text-to-speech) for other Hermes clients; Iris only places live calls.'
         : !stored
           ? `Iris cannot place a call on ${ENGINES[status.mode].name} yet.`
           : stored.webviewLimit
@@ -242,12 +256,12 @@
   <button
     type="button"
     class="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] disabled:cursor-not-allowed disabled:opacity-50 {mine ? 'iris-control-active' : 'iris-control'}"
-    disabled={blocked !== null || !voice}
+    disabled={blocked !== null || (!voice && engine !== 'gpt-live')}
     aria-pressed={mine !== null}
     title={blocked ??
       (mine
         ? 'Stop the sample'
-        : `Play a short sample of ${voice} on this engine's sign-in or API key. A sample is a few seconds of a real session.`)}
+        : `Play a short sample of ${voice || 'the default voice'} on this engine's sign-in or API key. A sample is a few seconds of a real session.`)}
     data-voice-preview={engine}
     data-phase={mine?.phase ?? 'idle'}
     onclick={() => togglePreview(engine as CallEngine, voice)}
@@ -265,14 +279,17 @@
   </button>
 {/snippet}
 
-{#snippet voicePicker(engine: LiveEngineMode, current: string, controlId: string)}
+{#snippet voicePicker(engine: LiveEngineMode, voices: readonly string[], current: string, controlId: string)}
   <select
     id={controlId}
     class="iris-control px-2 py-1 text-xs"
     value={current}
-    onchange={(e) => agent && change(agent.id, `voice.${ENGINES[engine].block}.voice`, e.currentTarget.value)}
+    onchange={(e) => agent && e.currentTarget.value && change(agent.id, `voice.${ENGINES[engine].block}.voice`, e.currentTarget.value)}
   >
-    {#each voiceList(ENGINES[engine].voices, current) as voice (voice)}
+    {#if !current}
+      <option value="">Default</option>
+    {/if}
+    {#each voiceList(voices, current) as voice (voice)}
       <option value={voice}>{voice}</option>
     {/each}
   </select>
@@ -331,14 +348,17 @@
             label="Default voice engine"
             value={status.selected}
             choices={engineOptions}
-            onChange={(mode) => agent && change(agent.id, 'voice.voice_chat_mode', mode)}
+            onChange={(mode) => {
+              viewedEngine = isLiveEngineMode(mode) ? mode : null;
+              if (agent) void change(agent.id, 'voice.voice_chat_mode', mode);
+            }}
           />
         </div>
         {#if defaultRow && defaultRow.voices.length > 0}
           <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2" data-voice-default-voice={defaultRow.engine}>
             <label for="voice-default-name" class="w-14 shrink-0 text-xs iris-muted">Voice</label>
             <div class="flex flex-wrap items-center gap-1.5">
-              {@render voicePicker(defaultRow.engine, defaultRow.row.voice, 'voice-default-name')}
+              {@render voicePicker(defaultRow.engine, defaultRow.voices, defaultRow.row.voice, 'voice-default-name')}
               <span class="text-[11px] iris-muted">
                 {defaultRow.name}{status.selected === 'auto' ? ' (chosen by Automatic)' : ''}
               </span>
@@ -449,7 +469,7 @@
                   description="The voice of the next call on {name}. Model: {row.model || 'not reported'}. Preview plays a short sample on this engine's sign-in or API key."
                   controlId="voice-name-{block}"
                 >
-                  {@render voicePicker(engine, row.voice, `voice-name-${block}`)}
+                  {@render voicePicker(engine, voices, row.voice, `voice-name-${block}`)}
                 </SettingRow>
               {/if}
 
