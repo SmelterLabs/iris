@@ -4321,7 +4321,7 @@
   />
 {/snippet}
 
-<div class="flex h-[100dvh] w-screen flex-col overflow-clip bg-transparent pb-[env(safe-area-inset-bottom)] iris-text">
+<div class="flex h-full w-full flex-col overflow-clip bg-transparent pb-[env(safe-area-inset-bottom)] iris-text">
   <!-- Top Header Bar -->
   <header class="iris-topbar flex h-11 shrink-0 items-center justify-between gap-2 px-2.5 compact:h-12 compact:pl-[max(0.625rem,env(safe-area-inset-left))] compact:pr-[max(0.625rem,env(safe-area-inset-right))] sm:px-3">
     <!-- In a compact window this side gives way (and clips) before the actions on the right
