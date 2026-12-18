@@ -46,7 +46,7 @@ interface LiveServerEvent {
   session?: { id: string }
 }
 
-async function waitForIceGathering(connection: RTCPeerConnection): Promise<void> {
+export async function waitForIceGathering(connection: RTCPeerConnection): Promise<void> {
   if (connection.iceGatheringState === 'complete') {
     return
   }

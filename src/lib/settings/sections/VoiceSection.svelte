@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import type { AgentConfig, HostConfig } from '../../types';
-  import { CALL_ENGINES, engineChoices } from '../../voice/engines';
+  import { CALL_ENGINES, engineChoices, type CallEngine } from '../../voice/engines';
+  import { playVoicePreview, type VoicePreview } from '../../voice/preview';
   import {
     fetchVoiceLiveStatus,
+    isLiveEngineMode,
     LIVE_ENGINE_MODES,
     LIVE_ENGINE_SIGN_IN,
     LIVE_ENGINE_VENDOR,
@@ -16,10 +19,11 @@
   import SettingRow from '../SettingRow.svelte';
 
   /**
-   * Settings → Voice: per agent, the live voice engines its host can run and on which
-   * credential, and the engine, voice and credential preference a call uses. The choices are
-   * keys of the Hermes profile's own `voice` configuration, written through the gateway and
-   * read back from its status; Iris keeps no copy.
+   * Settings → Voice: per agent (the pills on top), the engine and voice its calls use by default,
+   * then one engine at a time (the tabs): its readiness and credentials, its credential preference
+   * and its voice, with a short preview of that voice. The choices are keys of the Hermes
+   * profile's own `voice` configuration, written through the gateway and read back from its
+   * status; Iris keeps no copy.
    */
   interface Props {
     config: { hosts: HostConfig[]; agents: AgentConfig[] };
@@ -27,6 +31,9 @@
   }
 
   let { config, onOpenSection }: Props = $props();
+
+  /** ChatGPT sign-in uses Codex's voice catalog (`gpt-live-1.1-codex`); API keys use OpenAI's Live catalog. */
+  const GPT_LIVE_CHATGPT_VOICES = ['sol', 'arbor', 'breeze', 'cove', 'ember', 'juniper', 'maple', 'spruce', 'vale'] as const;
 
   /** What Iris knows about each engine Hermes has: its name, the profile's block that holds its
    *  settings, the voices to offer (none: the voice is shown, not chosen) and what to say of it. */
@@ -74,10 +81,51 @@
   let loading = $state(false);
   let saving = $state(false);
   let saveError = $state<string | null>(null);
+  /** The engine tab being looked at; null: the default engine's. Looking never changes the default. */
+  let viewedEngine = $state<LiveEngineMode | null>(null);
   let requestSeq = 0;
 
   const agent = $derived(config.agents.find((a) => a.id === agentId) ?? config.agents[0] ?? null);
 
+  // ── Preview ────────────────────────────────────────────────────────────────
+  /** The sample playing or connecting now (one at a time); `handle` is not state. */
+  let preview = $state<{ engine: CallEngine; voice: string; phase: 'loading' | 'playing' } | null>(null);
+  let previewError = $state<{ engine: CallEngine; message: string } | null>(null);
+  let previewHandle: VoicePreview | null = null;
+
+  function stopPreview() {
+    previewHandle?.stop();
+    previewHandle = null;
+    preview = null;
+  }
+
+  /** Play `voice` on `engine`; the same button stops a sample that is still playing. */
+  function togglePreview(engine: CallEngine, voice: string) {
+    const again = preview?.engine === engine && preview.voice === voice;
+    stopPreview();
+    previewError = null;
+    if (again || !agent) return;
+    const handle = playVoicePreview(agent.id, engine, voice, () => {
+      if (previewHandle === handle) preview = { engine, voice, phase: 'playing' };
+    });
+    previewHandle = handle;
+    preview = { engine, voice, phase: 'loading' };
+    handle.done
+      .catch((err: Error) => {
+        if (previewHandle === handle) previewError = { engine, message: err.message };
+      })
+      .finally(() => {
+        if (previewHandle === handle) {
+          previewHandle = null;
+          preview = null;
+        }
+      });
+  }
+
+  // Closing Settings (or leaving this page) ends a sample.
+  onDestroy(stopPreview);
+
+  // ── Status ─────────────────────────────────────────────────────────────────
   async function load(target: string) {
     const seq = ++requestSeq;
     loading = true;
@@ -90,13 +138,17 @@
   // One status request when the page is shown, and one per agent chosen after that.
   $effect(() => {
     if (!agent) return;
+    stopPreview();
     status = null;
     saveError = null;
+    previewError = null;
+    viewedEngine = null;
     void load(agent.id);
   });
 
   /** Store one `voice` key of the agent's profile, then show what the gateway says now. */
   async function change(target: string, key: string, value: string) {
+    stopPreview();
     saving = true;
     saveError = null;
     try {
@@ -114,18 +166,38 @@
     window.dispatchEvent(new CustomEvent('iris-voice-settings-changed', { detail: { agentId: target, key, status: answer } }));
   }
 
+  function engineVoices(engine: LiveEngineMode, model: string): readonly string[] {
+    if (engine === 'gpt-live' && model === 'gpt-live-1.1-codex') return GPT_LIVE_CHATGPT_VOICES;
+    return ENGINES[engine].voices;
+  }
+
   /** The engines the gateway reports, in its own order of preference. */
   const rows = $derived(
     LIVE_ENGINE_MODES.flatMap((engine) => {
       const row = status?.engines[engine];
-      return row ? [{ engine, row, ...ENGINES[engine], signIn: LIVE_ENGINE_SIGN_IN[engine] }] : [];
+      return row
+        ? [{ engine, row, ...ENGINES[engine], voices: engineVoices(engine, row.model), signIn: LIVE_ENGINE_SIGN_IN[engine] }]
+        : [];
     }),
   );
+
+  const choices = $derived(status ? engineChoices(status, null).choices : []);
+
+  /** The engine the default resolves to: the one chosen, or the one Automatic picks; null: chained. */
+  const defaultEngine = $derived<LiveEngineMode | null>(
+    !status ? null : isLiveEngineMode(status.selected) ? status.selected : isLiveEngineMode(status.mode) ? status.mode : null,
+  );
+  const defaultRow = $derived(rows.find((r) => r.engine === defaultEngine) ?? null);
+  const shown = $derived(rows.find((r) => r.engine === viewedEngine) ?? defaultRow ?? rows[0] ?? null);
 
   const engineOptions = $derived<Array<{ value: VoiceChatMode; label: string; title?: string }>>([
     { value: 'auto', label: 'Automatic', title: 'The first engine that has a credential' },
     ...rows.map(({ engine, name, row }) => ({ value: engine, label: name, title: row.reason ?? undefined })),
-    { value: 'chained', label: 'Chained', title: 'No live engine: other Hermes clients use speech-to-text and text-to-speech' },
+    {
+      value: 'chained',
+      label: 'Chained',
+      title: 'Turn-by-turn voice (speech-to-text → chat model → text-to-speech) instead of a live voice model. Used by other Hermes clients; Iris only places live calls.',
+    },
   ]);
 
   const nextCall = $derived.by(() => {
@@ -139,7 +211,7 @@
     const stored = choices.find((choice) => choice.engine === status?.mode);
     const resolved =
       status.mode === 'chained'
-        ? 'Hermes resolves this choice to no live engine; other Hermes clients then use speech-to-text and text-to-speech.'
+        ? 'Chained is turn-by-turn voice (speech-to-text, then your chat model, then text-to-speech) for other Hermes clients; Iris only places live calls.'
         : !stored
           ? `Iris cannot place a call on ${ENGINES[status.mode].name} yet.`
           : stored.webviewLimit
@@ -147,7 +219,82 @@
             : `${stored.name} is not ready.`;
     return `${resolved} ${inIris}`;
   });
+
+  function voiceList(voices: readonly string[], current: string): readonly string[] {
+    return voices.includes(current) || !current ? voices : [current, ...voices];
+  }
+
+  /** Why a preview cannot play on `engine` now; null when it can. */
+  function previewBlock(engine: LiveEngineMode): string | null {
+    if (!(engine in CALL_ENGINES)) return 'Iris cannot play this engine yet.';
+    const choice = choices.find((c) => c.engine === engine);
+    if (!choice) return 'The gateway does not report this engine.';
+    return choice.available ? null : `Not ready: ${choice.reason ?? 'the gateway gave no reason'}.`;
+  }
+
+  function selectTab(engine: LiveEngineMode) {
+    if (shown?.engine !== engine) stopPreview();
+    previewError = null;
+    viewedEngine = engine;
+  }
+
+  function tabKeydown(e: KeyboardEvent) {
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (step === 0 || !shown) return;
+    e.preventDefault();
+    const index = rows.findIndex((r) => r.engine === shown?.engine);
+    const next = rows[(index + step + rows.length) % rows.length];
+    selectTab(next.engine);
+    const list = e.currentTarget as HTMLElement;
+    queueMicrotask(() => list.querySelector<HTMLElement>(`[data-voice-tab="${next.engine}"]`)?.focus());
+  }
 </script>
+
+{#snippet previewButton(engine: LiveEngineMode, voice: string)}
+  {@const blocked = previewBlock(engine)}
+  {@const mine = preview?.engine === engine && preview.voice === voice ? preview : null}
+  <button
+    type="button"
+    class="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] disabled:cursor-not-allowed disabled:opacity-50 {mine ? 'iris-control-active' : 'iris-control'}"
+    disabled={blocked !== null || (!voice && engine !== 'gpt-live')}
+    aria-pressed={mine !== null}
+    title={blocked ??
+      (mine
+        ? 'Stop the sample'
+        : `Play a short sample of ${voice || 'the default voice'} on this engine's sign-in or API key. A sample is a few seconds of a real session.`)}
+    data-voice-preview={engine}
+    data-phase={mine?.phase ?? 'idle'}
+    onclick={() => togglePreview(engine as CallEngine, voice)}
+  >
+    {#if mine?.phase === 'loading'}
+      <span class="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true"></span>
+      Connecting…
+    {:else if mine?.phase === 'playing'}
+      <span class="inline-block h-2 w-2 animate-pulse rounded-sm bg-current" aria-hidden="true"></span>
+      Playing · Stop
+    {:else}
+      <svg viewBox="0 0 12 12" class="h-2.5 w-2.5" aria-hidden="true"><path d="M3 1.5v9l7.5-4.5z" fill="currentColor" /></svg>
+      Preview
+    {/if}
+  </button>
+{/snippet}
+
+{#snippet voicePicker(engine: LiveEngineMode, voices: readonly string[], current: string, controlId: string)}
+  <select
+    id={controlId}
+    class="iris-control px-2 py-1 text-xs"
+    value={current}
+    onchange={(e) => agent && e.currentTarget.value && change(agent.id, `voice.${ENGINES[engine].block}.voice`, e.currentTarget.value)}
+  >
+    {#if !current}
+      <option value="">Default</option>
+    {/if}
+    {#each voiceList(voices, current) as voice (voice)}
+      <option value={voice}>{voice}</option>
+    {/each}
+  </select>
+  {@render previewButton(engine, current)}
+{/snippet}
 
 <p class="px-1 text-xs leading-relaxed iris-muted">
   A voice call runs on a voice engine of Hermes, with a sign-in or an API key held on the agent's
@@ -160,27 +307,25 @@
     No agents are configured yet. Add one under Agents &amp; projects.
   </div>
 {:else}
-  {#if config.agents.length > 1}
-    <SettingRow
-      label="Agent"
-      description="Each agent is a Hermes profile with its own voice settings and credentials."
-      controlId="voice-agent"
-    >
-      <select
-        id="voice-agent"
-        class="iris-control px-2 py-1 text-xs"
-        value={agent.id}
+  <div role="radiogroup" aria-label="Agent" class="flex flex-wrap gap-1.5" data-voice-agents>
+    {#each config.agents as a (a.id)}
+      {@const selected = a.id === agent.id}
+      <button
+        type="button"
+        role="radio"
+        aria-checked={selected}
+        class="inline-flex items-center gap-1.5 px-3 py-1 text-xs {selected ? 'iris-pill-active font-medium' : 'iris-pill'}"
         disabled={saving}
-        onchange={(e) => (agentId = e.currentTarget.value)}
+        data-voice-agent-pill={a.id}
+        title="{a.name} on {config.hosts.find((h) => h.id === a.hostId)?.name ?? a.hostId}"
+        onclick={() => (agentId = a.id)}
       >
-        {#each config.agents as a (a.id)}
-          <option value={a.id}>
-            {a.name} · {config.hosts.find((h) => h.id === a.hostId)?.name ?? a.hostId}
-          </option>
-        {/each}
-      </select>
-    </SettingRow>
-  {/if}
+        <span class="h-2 w-2 shrink-0 rounded-full" style="background: {a.color};" aria-hidden="true"></span>
+        {a.name}
+        <span class="iris-muted font-normal">· {config.hosts.find((h) => h.id === a.hostId)?.name ?? a.hostId}</span>
+      </button>
+    {/each}
+  </div>
 
   {#if !status}
     <div class="iris-card px-4 py-3.5 text-xs iris-muted" data-voice-empty>
@@ -194,91 +339,155 @@
     </div>
   {:else}
     <div class="space-y-3" inert={saving} data-voice-agent={agent.id}>
-      <SettingRow label="Engine" description={nextCall}>
-        <ChoiceGroup
-          label="Voice engine"
-          value={status.selected}
-          choices={engineOptions}
-          onChange={(mode) => change(agent.id, 'voice.voice_chat_mode', mode)}
-        />
-      </SettingRow>
-
-      {#each rows as { engine, row, name, block, voices, note, signIn } (engine)}
-        <SettingRow
-          label={name}
-          description="{row.available
-            ? `Ready on ${row.source ?? 'its credential'}.`
-            : `Not ready: ${row.reason ?? 'the gateway gave no reason'}.`}{row.credentials
-            ? ` ${signIn ? `${signIn.account} sign-in ${row.credentials.subscription ? 'held' : 'not held'}, ` : ''}API key ${row.credentials.apiKey ? 'held' : 'not held'}.`
-            : ''}{voices.length === 0
-            ? ` Model: ${row.model || 'not reported'}, voice: ${row.voice || 'not reported'}.`
-            : ''} {note}{engine in CALL_ENGINES
-            ? ''
-            : ' Iris cannot place a call on this engine yet; other Hermes clients can.'}"
-        >
-          <span
-            class="rounded px-1.5 py-0.5 text-[11px] font-medium {row.available ? 'iris-tint-ok' : 'iris-tint-warn'}"
-            data-voice-engine={engine}
-          >
-            {row.available ? 'Ready' : 'Not ready'}
-          </span>
-          {#if signIn && row.credentials?.subscription === false}
-            <button
-              type="button"
-              class="iris-control px-2.5 py-1 text-[11px]"
-              title="Opens Models & providers, where the sign-in is started for this agent's host"
-              onclick={() => onOpenSection?.('models-providers')}
-            >
-              Sign in to {signIn.account}
-            </button>
-          {/if}
-          {#if row.credentials?.apiKey === false}
-            <button
-              type="button"
-              class="iris-control px-2.5 py-1 text-[11px]"
-              title="Opens Models & providers, where API keys are entered for this agent's host"
-              onclick={() => onOpenSection?.('models-providers')}
-            >
-              Add {LIVE_ENGINE_VENDOR[engine]} API key
-            </button>
-          {/if}
-        </SettingRow>
-
-        {#if voices.length > 0}
-          <SettingRow
-            label="{name} voice"
-            description="The voice of the next call on this engine. Model: {row.model || 'not reported'}."
-            controlId="voice-name-{engine}"
-          >
-            <select
-              id="voice-name-{engine}"
-              class="iris-control px-2 py-1 text-xs"
-              value={row.voice}
-              onchange={(e) => change(agent.id, `voice.${block}.voice`, e.currentTarget.value)}
-            >
-              {#each voices.includes(row.voice) || !row.voice ? voices : [row.voice, ...voices] as voice (voice)}
-                <option value={voice}>{voice}</option>
-              {/each}
-            </select>
-          </SettingRow>
+      <section class="iris-card px-4 py-3.5" aria-label="Active default" data-voice-default>
+        <div class="text-[13px] font-medium iris-ink">Active default</div>
+        <p class="mt-0.5 text-xs leading-relaxed iris-muted" data-voice-next-call>{nextCall}</p>
+        <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <span class="w-14 shrink-0 text-xs iris-muted">Engine</span>
+          <ChoiceGroup
+            label="Default voice engine"
+            value={status.selected}
+            choices={engineOptions}
+            onChange={(mode) => {
+              viewedEngine = isLiveEngineMode(mode) ? mode : null;
+              if (agent) void change(agent.id, 'voice.voice_chat_mode', mode);
+            }}
+          />
+        </div>
+        {#if defaultRow && defaultRow.voices.length > 0}
+          <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2" data-voice-default-voice={defaultRow.engine}>
+            <label for="voice-default-name" class="w-14 shrink-0 text-xs iris-muted">Voice</label>
+            <div class="flex flex-wrap items-center gap-1.5">
+              {@render voicePicker(defaultRow.engine, defaultRow.voices, defaultRow.row.voice, 'voice-default-name')}
+              <span class="text-[11px] iris-muted">
+                {defaultRow.name}{status.selected === 'auto' ? ' (chosen by Automatic)' : ''}
+              </span>
+            </div>
+          </div>
+        {:else if defaultRow}
+          <p class="mt-2 text-xs iris-muted">
+            {defaultRow.name} voice: {defaultRow.row.voice || 'not reported'}.
+          </p>
         {/if}
+      </section>
 
-        {#if signIn && row.auth}
-          <SettingRow
-            label="{name} credential"
-            description="Automatic tries the {signIn.account} sign-in first and moves to the API key when the plan refuses the call or its allowance is used up."
-          >
-            <ChoiceGroup
-              label="{name} credential"
-              value={row.auth}
-              choices={(['auto', 'subscription', 'api_key', ...(row.auth === 'nous' ? (['nous'] as const) : [])] as const).map(
-                (value) => ({ value, label: AUTH_LABELS[value] }),
-              )}
-              onChange={(auth) => change(agent.id, signIn.authKey, auth)}
-            />
-          </SettingRow>
-        {/if}
-      {/each}
+      {#if rows.length > 0 && shown}
+        <div>
+          <!-- svelte-ignore a11y_interactive_supports_focus -->
+          <div role="tablist" aria-label="Voice engines" aria-orientation="horizontal" class="flex flex-wrap gap-1" onkeydown={tabKeydown}>
+            {#each rows as { engine, name, row } (engine)}
+              {@const selected = engine === shown.engine}
+              <button
+                type="button"
+                role="tab"
+                id="voice-tab-{engine}"
+                aria-selected={selected}
+                aria-controls="voice-panel"
+                tabindex={selected ? 0 : -1}
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs {selected ? 'iris-control-active font-medium' : 'iris-control'}"
+                data-voice-tab={engine}
+                title={row.available ? `Ready on ${row.source ?? 'its credential'}` : `Not ready: ${row.reason ?? 'the gateway gave no reason'}`}
+                onclick={() => selectTab(engine)}
+              >
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full {row.available ? 'iris-dot-ok' : 'iris-dot-warn'}" aria-hidden="true"></span>
+                {name}
+                {#if engine === defaultEngine}
+                  <span class="rounded px-1 text-[10px] iris-tint-info" data-voice-default-mark>Default</span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+
+          {#key shown.engine}
+            {@const { engine, row, name, block, voices, note, signIn } = shown}
+            <div
+              role="tabpanel"
+              id="voice-panel"
+              aria-labelledby="voice-tab-{engine}"
+              class="mt-2 space-y-2"
+              data-voice-panel={engine}
+            >
+              <SettingRow
+                label={name}
+                description="{row.available
+                  ? `Ready on ${row.source ?? 'its credential'}.`
+                  : `Not ready: ${row.reason ?? 'the gateway gave no reason'}.`}{row.credentials
+                  ? ` ${signIn ? `${signIn.account} sign-in ${row.credentials.subscription ? 'held' : 'not held'}, ` : ''}API key ${row.credentials.apiKey ? 'held' : 'not held'}.`
+                  : ''}{voices.length === 0
+                  ? ` Model: ${row.model || 'not reported'}, voice: ${row.voice || 'not reported'}.`
+                  : ''} {note}{engine in CALL_ENGINES
+                  ? ''
+                  : ' Iris cannot place a call on this engine yet; other Hermes clients can.'}"
+              >
+                <span
+                  class="rounded px-1.5 py-0.5 text-[11px] font-medium {row.available ? 'iris-tint-ok' : 'iris-tint-warn'}"
+                  data-voice-engine={engine}
+                >
+                  {row.available ? 'Ready' : 'Not ready'}
+                </span>
+                {#if signIn && row.credentials?.subscription === false}
+                  <button
+                    type="button"
+                    class="iris-control px-2.5 py-1 text-[11px]"
+                    title="Opens Models & providers, where the sign-in is started for this agent's host"
+                    onclick={() => onOpenSection?.('models-providers')}
+                  >
+                    Sign in to {signIn.account}
+                  </button>
+                {/if}
+                {#if row.credentials?.apiKey === false}
+                  <button
+                    type="button"
+                    class="iris-control px-2.5 py-1 text-[11px]"
+                    title="Opens Models & providers, where API keys are entered for this agent's host"
+                    onclick={() => onOpenSection?.('models-providers')}
+                  >
+                    Add {LIVE_ENGINE_VENDOR[engine]} API key
+                  </button>
+                {/if}
+              </SettingRow>
+
+              {#if signIn && row.auth}
+                <SettingRow
+                  label="Credential"
+                  description="Automatic tries the {signIn.account} sign-in first and moves to the API key when the plan refuses the call or its allowance is used up."
+                >
+                  <ChoiceGroup
+                    label="{name} credential"
+                    value={row.auth}
+                    choices={(['auto', 'subscription', 'api_key', ...(row.auth === 'nous' ? (['nous'] as const) : [])] as const).map(
+                      (value) => ({ value, label: AUTH_LABELS[value] }),
+                    )}
+                    onChange={(auth) => agent && change(agent.id, signIn.authKey, auth)}
+                  />
+                </SettingRow>
+              {/if}
+
+              {#if voices.length > 0}
+                <SettingRow
+                  label="Voice"
+                  description="The voice of the next call on {name}. Model: {row.model || 'not reported'}. Preview plays a short sample on this engine's sign-in or API key."
+                  controlId="voice-name-{block}"
+                >
+                  {@render voicePicker(engine, voices, row.voice, `voice-name-${block}`)}
+                </SettingRow>
+              {/if}
+
+              {#if previewError?.engine === engine}
+                <p class="iris-tint-err select-text rounded-lg px-3 py-2 text-xs" role="alert" data-voice-preview-error>
+                  Preview failed: {previewError.message}
+                </p>
+              {/if}
+            </div>
+          {/key}
+        </div>
+      {/if}
+
+      {#if previewError && previewError.engine !== shown?.engine}
+        <p class="iris-tint-err select-text rounded-lg px-3 py-2 text-xs" role="alert" data-voice-preview-error>
+          Preview failed: {previewError.message}
+        </p>
+      {/if}
     </div>
   {/if}
 {/if}
