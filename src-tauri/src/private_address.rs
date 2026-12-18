@@ -35,6 +35,9 @@ pub enum PrivateAddress {
     Available,
     /// Set up, and pointing at this server.
     Ready { address: String },
+    /// The tool lets only an administrator of this computer change what it shares, and
+    /// Iris does not run as one. `command` is what the person runs once, as administrator.
+    NeedsAdmin { command: String },
     /// The tool is there but did not answer in a way Iris understands. `detail` is shown
     /// as it is, beside the written guide.
     Unreadable { detail: String },
@@ -123,6 +126,20 @@ fn survey(run: Run, port: u16) -> Result<Survey, PrivateAddress> {
     Ok(Survey { host, taken, ours })
 }
 
+/// Whether the tool refused because the person running Iris may not change what it shares:
+/// on Windows once anything is shared as a file ("must be a Windows local admin"), elsewhere
+/// until the person is made the tool's operator ("Access denied ... use 'sudo ...'").
+fn wants_admin(answer: &str) -> bool {
+    let answer = answer.to_lowercase();
+    ["admin", "access denied", "sudo", "permission denied"].iter().any(|sign| answer.contains(sign))
+}
+
+/// The tool's command line for `arguments`, as an administrator types it.
+fn as_admin(arguments: &str) -> String {
+    let sudo = if cfg!(windows) { "" } else { "sudo " };
+    format!("{sudo}tailscale {arguments}")
+}
+
 /// What this computer has, for the server on `port`. Changes nothing.
 pub fn detect(run: Run, port: u16) -> PrivateAddress {
     match survey(run, port) {
@@ -158,13 +175,13 @@ pub fn set_up(run: Run, port: u16) -> Result<PrivateAddress, String> {
         .ok_or_else(|| format!("{PROVIDER} is no longer on this computer."))?;
     if !asked.ok {
         let answer = said(&asked);
-        let rights = if answer.to_lowercase().contains("admin") {
-            format!(" {PROVIDER} needs administrator rights to change what it shares on this computer.")
-        } else {
-            String::new()
-        };
+        if wants_admin(&answer) {
+            return Ok(PrivateAddress::NeedsAdmin {
+                command: as_admin(&format!("serve --bg --https={https_port} http://127.0.0.1:{port}")),
+            });
+        }
         return Err(format!(
-            "{PROVIDER} did not set up the address. It answered: \u{201c}{answer}\u{201d}.{rights} \
+            "{PROVIDER} did not set up the address. It answered: \u{201c}{answer}\u{201d}. \
              You can set it up yourself with the guide."
         ));
     }
@@ -190,10 +207,16 @@ pub fn remove(run: Run, port: u16) -> Result<PrivateAddress, String> {
     let asked = run(&["serve", &format!("--https={https_port}"), "off"])
         .ok_or_else(|| format!("{PROVIDER} is no longer on this computer."))?;
     if !asked.ok {
-        return Err(format!(
-            "{PROVIDER} did not remove the address. It answered: \u{201c}{}\u{201d}.",
-            said(&asked)
-        ));
+        let answer = said(&asked);
+        if wants_admin(&answer) {
+            return Err(format!(
+                "{PROVIDER} lets only an administrator of this computer change what it shares. To \
+                 remove the address, run this in a terminal opened as administrator, then choose \
+                 Check again: {}",
+                as_admin(&format!("serve --https={https_port} off"))
+            ));
+        }
+        return Err(format!("{PROVIDER} did not remove the address. It answered: \u{201c}{answer}\u{201d}."));
     }
     Ok(detect(run, port))
 }
@@ -207,7 +230,13 @@ pub fn move_port(run: Run, from: u16, to: u16) -> Result<PrivateAddress, String>
         return Ok(detect(run, to));
     }
     remove(run, from)?;
-    set_up(run, to)
+    match set_up(run, to)? {
+        PrivateAddress::NeedsAdmin { command } => Err(format!(
+            "{PROVIDER} lets only an administrator of this computer change what it shares. Run \
+             this in a terminal opened as administrator: {command}"
+        )),
+        moved => Ok(moved),
+    }
 }
 
 /// What to tell the person when the server changed port and `move_port` failed with `why`:
@@ -556,11 +585,35 @@ mod tests {
             refuse: Some("sending serve config: 401 Unauthorized: must be a Windows local admin to serve a path or Unix socket\n"),
             ..FakeTool::signed_in()
         };
-        let refused = set_up(&|args| tool.run(args), 8760).unwrap_err();
-        assert!(refused.contains("must be a Windows local admin"), "{refused}");
-        assert!(refused.contains("needs administrator rights"), "{refused}");
-        assert!(refused.contains("set it up yourself with the guide"), "{refused}");
+        // Only an administrator may: the person gets the one command to run, for the https
+        // port Iris would have used, and not a guide that would be refused the same way.
+        let sudo = if cfg!(windows) { "" } else { "sudo " };
+        assert_eq!(
+            set_up(&|args| tool.run(args), 8760),
+            Ok(PrivateAddress::NeedsAdmin {
+                command: format!("{sudo}tailscale serve --bg --https=443 http://127.0.0.1:8760"),
+            })
+        );
         assert_eq!(detect(&|args| tool.run(args), 8760), PrivateAddress::Available);
+        let denied = FakeTool {
+            refuse: Some("Access denied: serve config denied\n\nUse 'sudo tailscale serve --bg 8760' or 'tailscale up --operator=$USER' to not require root.\n"),
+            ..FakeTool::signed_in().sharing(443, "http://127.0.0.1:3000")
+        };
+        assert_eq!(
+            set_up(&|args| denied.run(args), 8760),
+            Ok(PrivateAddress::NeedsAdmin {
+                command: format!("{sudo}tailscale serve --bg --https=8760 http://127.0.0.1:8760"),
+            })
+        );
+        let locked = FakeTool {
+            refuse: Some("401 Unauthorized: must be a Windows local admin"),
+            ..FakeTool::signed_in().sharing(8443, "http://127.0.0.1:8760")
+        };
+        let refused = remove(&|args| locked.run(args), 8760).unwrap_err();
+        assert!(refused.contains(&format!("{sudo}tailscale serve --https=8443 off")), "{refused}");
+        assert!(refused.contains("administrator"), "{refused}");
+        let refused = move_port(&|args| tool.run(args), 8760, 8761);
+        assert_eq!(refused, Ok(PrivateAddress::Available), "nothing to move when none was set up");
 
         let plain = FakeTool { refuse: Some("\n  error: something else went wrong\n"), ..FakeTool::signed_in() };
         let refused = set_up(&|args| plain.run(args), 8760).unwrap_err();

@@ -965,6 +965,10 @@ pub struct WebAccessConfig {
     pub start_at_login: bool,
     /// Whether the person has been told, once, that closing the window keeps Iris running.
     pub close_notice_shown: bool,
+    /// A private address serves this Iris, so the server keeps to this computer and is
+    /// reached through that address alone, not on the home network. Follows what the
+    /// Settings section last found.
+    pub private_only: bool,
 }
 
 impl WebAccessConfig {
@@ -980,6 +984,7 @@ impl Default for WebAccessConfig {
             port: Self::DEFAULT_PORT,
             start_at_login: false,
             close_notice_shown: false,
+            private_only: false,
         }
     }
 }
@@ -995,6 +1000,7 @@ fn lenient_web_access<'de, D: serde::Deserializer<'de>>(
         enabled: flag("enabled"),
         start_at_login: flag("startAtLogin"),
         close_notice_shown: flag("closeNoticeShown"),
+        private_only: flag("privateOnly"),
         port: raw
             .get("port")
             .and_then(Value::as_u64)
@@ -1254,17 +1260,17 @@ mod tests {
         let mut cfg = load_or_init_config(&path).expect("load config");
         assert_eq!(
             cfg.web_access,
-            WebAccessConfig { enabled: false, port: 8760, start_at_login: false, close_notice_shown: false }
+            WebAccessConfig { enabled: false, port: 8760, start_at_login: false, close_notice_shown: false, private_only: false }
         );
         // Loading alone leaves the older file as it was.
         assert!(!fs::read_to_string(&path).unwrap().contains("webAccess"));
 
-        cfg.web_access = WebAccessConfig { enabled: true, port: 9100, start_at_login: true, close_notice_shown: true };
+        cfg.web_access = WebAccessConfig { enabled: true, port: 9100, start_at_login: true, close_notice_shown: true, private_only: true };
         save_config(&path, &cfg).expect("save config");
         let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
             saved["webAccess"],
-            serde_json::json!({ "enabled": true, "port": 9100, "startAtLogin": true, "closeNoticeShown": true })
+            serde_json::json!({ "enabled": true, "port": 9100, "startAtLogin": true, "closeNoticeShown": true, "privateOnly": true })
         );
         assert_eq!(load_or_init_config(&path).expect("reload").web_access, cfg.web_access);
     }

@@ -14,6 +14,7 @@
   import GatewayRestartGuardHost from './lib/components/GatewayRestartGuardHost.svelte';
   import CronsWorkspace from './lib/components/CronsWorkspace.svelte';
   import DeployBanner from './lib/components/DeployBanner.svelte';
+  import InstallBanner from './lib/components/InstallBanner.svelte';
   import RestartResumeToast from './lib/components/RestartResumeToast.svelte';
   import DownloadToast from './lib/components/DownloadToast.svelte';
   import AddProjectDialog from './lib/components/AddProjectDialog.svelte';
@@ -4468,6 +4469,11 @@
       </button>
     </div>
   </header>
+
+  <!-- For a browser tab of the web app; the banner itself shows nothing in the desktop app. -->
+  {#if bootstrap && !previewMode}
+    <InstallBanner />
+  {/if}
 
   <DeployBanner
     activeRunsCount={inFlightRunsCount}

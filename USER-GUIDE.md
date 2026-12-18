@@ -1159,7 +1159,11 @@ Iris gets it from [Tailscale](https://tailscale.com), a free app that links your
 
 **Remove private address** takes it away again. Turning Web and mobile access off stops Iris answering there without removing it.
 
-**If Iris cannot set it up for you** (Settings says why), do step 4 by hand. Open a terminal as an administrator and run this, with the port number shown under **Port** in Iris in place of `8760`:
+**While a private address is in use, Iris answers only through it.** It stops answering on your home network, where the connection is not encrypted. A device that paired at the home-network address pairs once more at the private one.
+
+**If Tailscale wants an administrator.** Tailscale lets only an administrator of the computer change what it shares in some setups (on Windows, once you have shared a file or folder with it; on Linux, until your user is made its operator). Iris then shows the exact command with a **Copy command** button. Open a terminal as administrator, run it once, and choose **Check again**.
+
+**If Iris cannot set it up for you** for another reason (Settings says why), do step 4 by hand. Open a terminal as an administrator and run this, with the port number shown under **Port** in Iris in place of `8760`:
 
 ```
 tailscale serve --bg --https=443 http://127.0.0.1:8760
@@ -1171,7 +1175,17 @@ If you already share something else with Tailscale, use another number after `--
 
 ### Install it on a phone or tablet
 
-On a supported device, use the browser's **Add to Home Screen** or **Install app** on the secure Iris site: an address that starts with `https`, such as a [private address](#set-up-a-private-address). You still need a network connection. Reopen the site after a server update. Pull down from the top of the session list to refresh. If your device suspends the app, Iris tries to reconnect and catch up when you return. Check the conversation before sending again.
+Installed, Iris opens from its own icon and fills the screen, without the browser's address bar and toolbar. In a browser tab, Iris offers this itself in a bar at the top: tap **Install** where the browser allows a page to do it, or follow the steps it names for your browser. **Not now** hides the bar on that device.
+
+It needs the secure Iris site: an address that starts with `https`, such as a [private address](#set-up-a-private-address).
+
+| Browser | How |
+|---|---|
+| Chrome on Android | **Install** in Iris's bar, or the browser menu → **Install and create shortcut** → **Install**. |
+| Samsung Internet | **Install** in Iris's bar, or the arrow in the address bar → **Add**. Google Play Protect then says it has not seen this app before: choose **Scan app**, wait a few seconds, then **Install**. Choosing **Don't install app**, or leaving the question unanswered, ends with "Couldn't install web app". If that happens, install with Chrome instead. |
+| Safari on iPhone or iPad | **Share** → **Add to Home Screen**. |
+
+A device is paired per browser. If you pair in one browser and install from another, pair that browser too. You still need a network connection. Reopen the site after a server update. Pull down from the top of the session list to refresh. If your device suspends the app, Iris tries to reconnect and catch up when you return. Check the conversation before sending again.
 
 ### On a phone
 

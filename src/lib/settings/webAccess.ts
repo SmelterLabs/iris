@@ -47,6 +47,8 @@ export type PrivateAddress =
   /** One click sets it up. */
   | { state: 'available' }
   | { state: 'ready'; address: string }
+  /** Only an administrator of the computer may set it up; `command` is what they run, once. */
+  | { state: 'needsAdmin'; command: string }
   /** The provider answered in a way Iris does not understand; `detail` is shown as it is. */
   | { state: 'unreadable'; detail: string };
 
