@@ -17,6 +17,7 @@
  */
 import {
   parseSentMessage,
+  parseSentSteer,
   picturesFromPaths,
   sentMatchKey,
   sentViewOfChips,
@@ -794,14 +795,16 @@ export function buildHistoryTurns(messages: PersistedMessage[], options: History
       if (kind === 'steer' && open) {
         if (!text && parts.images.length === 0) return;
         closeActivity(open, at);
+        // A steer that carried attachments names them in its text: show them as chips.
+        const steer = parseSentSteer(unwrapSteer(text));
         open.turn.blocks.push({
           kind: 'user',
           id: key,
           boundary: savedBoundary(msg),
-          text: unwrapSteer(text),
+          text: steer.text,
           images: parts.images,
-          files: [],
-          pictures: [],
+          files: steer.files,
+          pictures: steer.pictures,
           matchText: text,
           steer: true,
           atMs: toTimeMs(at),

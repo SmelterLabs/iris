@@ -249,9 +249,9 @@ These routes (also under `/p/<profile>`) let Iris attach files to a message for 
 
 | Route | Purpose |
 |---|---|
-| `GET /api/iris/attachments/capabilities` | What this gateway offers: whether uploads are available and their size limit, the file search, whether the vision lookup exists, inline media (`media`), and the host's path separator. |
-| `PUT /api/iris/attachments/uploads?name=<file name>` | Store one file. The request body is the raw file. Answers `201` with the file's `path` on the host, its cleaned `name` and its `size`. |
-| `DELETE /api/iris/attachments/uploads?path=<absolute path>` | Remove a file stored by the route above. Answers `{"deleted": true}`, or `false` when it was already gone. |
+| `GET /api/iris/attachments/capabilities` | What this gateway offers: whether uploads are available, their size limit and whether pictures of a steer can be kept in the media cache (`uploads.pictures`), the file search, whether the vision lookup exists, inline media (`media`), and the host's path separator. |
+| `PUT /api/iris/attachments/uploads?name=<file name>[&kind=picture]` | Store one file. The request body is the raw file. Answers `201` with the file's `path` on the host, its cleaned `name` and its `size`. With `kind=picture` (a picture sent with a steer of a running turn) the file must be a PNG, JPEG, GIF or WebP picture and is kept in `<HERMES_HOME>/cache/iris-pictures`, where Hermes's vision tool may read it even when the agent's commands run in a sandbox; otherwise `400 not_a_picture`. An older bridge ignores `kind` and keeps the picture with the other uploads. |
+| `DELETE /api/iris/attachments/uploads?path=<absolute path>` | Remove a file stored by the route above (in either folder). Answers `{"deleted": true}`, or `false` when it was already gone. |
 | `GET /api/iris/fs/files?root=<absolute folder>&q=<text>&limit=<n>&hidden=0\|1` | Files and folders under a project folder, for a file picker. |
 | `GET /api/iris/models/vision?provider=<slug>&model=<id>` | Whether a model accepts images: `{"supports_vision": true \| false \| null}`. |
 | `GET /api/iris/media?path=<absolute path>[&meta=1]` | One image, audio or video file on the host, streamed with its media type and `X-Iris-Media-Name` / `X-Iris-Media-Size` headers. With `meta=1`: `{ "kind", "name", "size", "mime" }` without reading the file. |
@@ -263,7 +263,8 @@ Uploads:
 - The body is read as a stream into a temporary file that is renamed when complete, so a large file is not held in memory and an interrupted upload leaves nothing behind.
 - The gateway refuses a request that declares more than 10 MB in `Content-Length`. Send larger files with chunked transfer encoding, as Iris does.
 - Only a file directly inside the upload folder whose name starts with `iris_` can be deleted; any other path is refused (`not_an_upload`).
-- Each upload removes `iris_*` files older than 14 days from the upload folder.
+- Each upload removes `iris_*` files older than 14 days from the folder it writes to.
+- A picture sent with a steer (`kind=picture`) is stored in `<HERMES_HOME>/cache/iris-pictures` under the same naming rules, and only when its name and first bytes are those of a PNG, JPEG, GIF or WebP picture. Redeploy this plugin to a gateway whose agents run in a sandbox: an older copy keeps such pictures in `attachments`, which the vision tool there cannot read.
 
 File search:
 

@@ -751,6 +751,45 @@ export function parseSentMessage(raw: string): SentMessage {
   };
 }
 
+export const PICTURES_BLOCK_HEADER =
+  '[Attached pictures: these image files are on your host. Look at each one with your vision tool (vision_analyze) before you continue.]';
+export const PICTURES_BLOCK_FOOTER = '[End of attached pictures]';
+const PICTURE_LINE = /^- picture "((?:[^"\\]|\\.)*)" \(([^)]*)\): (.+)$/;
+
+/** A steer as Iris sent it and the gateway stored it: what was typed, its files and pictures. */
+export interface SentSteer {
+  text: string;
+  files: SentFile[];
+  pictures: SentPicture[];
+}
+
+/**
+ * Read a stored steer. A steer reaches the agent as text, so its pictures are named by their
+ * path on the host in a block at the end; the rest is read like a sent message. Text that does
+ * not follow the format is returned as it is.
+ */
+export function parseSentSteer(raw: string): SentSteer {
+  let rest = raw.trimEnd();
+  const pictures: SentPicture[] = [];
+  const end = rest.endsWith(PICTURES_BLOCK_FOOTER) ? rest.length - PICTURES_BLOCK_FOOTER.length : -1;
+  const start = end >= 0 ? rest.lastIndexOf(PICTURES_BLOCK_HEADER, end) : -1;
+  if (start >= 0 && (start === 0 || rest.slice(0, start).endsWith('\n\n'))) {
+    const lines = rest.slice(start + PICTURES_BLOCK_HEADER.length, end).trim().split('\n');
+    const parsed = lines.map((line) => PICTURE_LINE.exec(line));
+    if (parsed.length > 0 && parsed.every((entry) => entry !== null)) {
+      for (const entry of parsed as RegExpExecArray[]) {
+        const path = entry[3].trim();
+        const hash = storedImageHash(path);
+        pictures.push({ key: hash ?? path, name: entry[1].replace(/\\(.)/g, '$1'), hash, path, thumbnail: null });
+      }
+      rest = rest.slice(0, start).replace(/\n\n$/, '');
+    }
+  }
+  const sent = parseSentMessage(rest);
+  const text = pictures.length > 0 && sent.files.length === 0 && DEFAULT_IMAGE_PROMPTS.has(sent.text) ? '' : sent.text;
+  return { text, files: sent.files, pictures };
+}
+
 /** The same key for a message as sent and as stored, for matching the two. */
 export function sentMatchKey(raw: string): string {
   const { matchText } = parseSentMessage(raw);

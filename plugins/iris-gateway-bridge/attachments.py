@@ -3,7 +3,7 @@
 Routes (behind the gateway's bearer-token check, mirrored under ``/p/<profile>``):
 
 - ``GET    /api/iris/attachments/capabilities``
-- ``PUT    /api/iris/attachments/uploads?name=<file name>`` (body: the raw file bytes)
+- ``PUT    /api/iris/attachments/uploads?name=<file name>[&kind=picture]`` (body: the raw file bytes)
 - ``DELETE /api/iris/attachments/uploads?path=<absolute path>``
 - ``GET    /api/iris/fs/files?root=<absolute folder>&q=<search text>&limit=<n>&hidden=0|1``
 - ``GET    /api/iris/models/vision?provider=<slug>&model=<id>``
@@ -17,7 +17,10 @@ Design rules:
 - The same bearer token as every other gateway route. A request without a usable bearer-token
   check is refused (fail closed).
 - Uploads go to one folder, ``<HERMES_HOME>/attachments``, under a name this module chooses
-  (``iris_<random>_<cleaned name>``). The caller's name never selects a folder.
+  (``iris_<random>_<cleaned name>``). The caller's name never selects a folder. A picture sent
+  with a steer (``kind=picture``) goes to ``<HERMES_HOME>/cache/iris-pictures`` instead: the
+  media cache is where Hermes's vision tool may read a host file even when the agent's commands
+  run in a sandbox. Such an upload must be a PNG, JPEG, GIF or WebP picture.
 - An upload is read as a stream and written to a temporary file that is renamed when complete,
   so a large file is never held in memory and a broken upload leaves nothing behind.
 - Only files this module wrote can be deleted: directly inside the upload folder, with the
@@ -85,6 +88,8 @@ _DENIED_MEDIA_PATH_PARTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docke
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 65536
 UPLOAD_FOLDER_NAME = "attachments"
+PICTURE_FOLDER = ("cache", "iris-pictures")
+PICTURE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
 UPLOAD_PREFIX = "iris_"
 UPLOAD_TEMP_SUFFIX = ".part"
 MAX_NAME_LENGTH = 120
@@ -164,6 +169,23 @@ def uploads_dir() -> Optional[str]:
     if not home:
         return None
     return os.path.join(os.path.abspath(os.path.expanduser(home)), UPLOAD_FOLDER_NAME)
+
+
+def pictures_dir() -> Optional[str]:
+    """The folder pictures of a steer are written to, inside the media cache of the Hermes home."""
+    home = hermes_home()
+    if not home:
+        return None
+    return os.path.join(os.path.abspath(os.path.expanduser(home)), *PICTURE_FOLDER)
+
+
+def _looks_like_picture(head: bytes) -> bool:
+    return (
+        head.startswith(b"\x89PNG\r\n\x1a\n")
+        or head.startswith(b"\xff\xd8\xff")
+        or head.startswith((b"GIF87a", b"GIF89a"))
+        or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+    )
 
 
 def clean_name(raw: Any) -> Optional[str]:
@@ -692,7 +714,11 @@ async def handle_capabilities(adapter: Any, request: Any) -> Any:
     return _json(
         {
             "bridge": {"version": BRIDGE_API_VERSION},
-            "uploads": {"enabled": uploads_dir() is not None, "max_bytes": MAX_UPLOAD_BYTES},
+            "uploads": {
+                "enabled": uploads_dir() is not None,
+                "max_bytes": MAX_UPLOAD_BYTES,
+                "pictures": pictures_dir() is not None,
+            },
             "files": True,
             "vision": _vision_lookup() is not None,
             "media": True,
@@ -707,11 +733,14 @@ async def handle_upload(adapter: Any, request: Any) -> Any:
     name = clean_name(_query(request).get("name"))
     if name is None:
         return _error("Name the file being uploaded.", 400, "invalid_name")
+    picture = str(_query(request).get("kind") or "").strip().lower() == "picture"
+    if picture and os.path.splitext(name)[1].lower() not in PICTURE_EXTENSIONS:
+        return _error("A picture must be a PNG, JPEG, GIF or WebP file.", 400, "not_a_picture")
     declared = getattr(request, "content_length", None)
     if isinstance(declared, int) and declared > MAX_UPLOAD_BYTES:
         error = _too_large()
         return _error(error.message, error.status, error.code)
-    folder = uploads_dir()
+    folder = pictures_dir() if picture else uploads_dir()
     if not folder:
         return _error("The gateway has no folder to keep uploads in.", 503, "uploads_unavailable")
 
@@ -727,6 +756,8 @@ async def handle_upload(adapter: Any, request: Any) -> Any:
         async for chunk in request.content.iter_chunked(UPLOAD_CHUNK_BYTES):
             if not chunk:
                 continue
+            if picture and size == 0 and not _looks_like_picture(bytes(chunk[:16])):
+                raise AttachmentError("A picture must be a PNG, JPEG, GIF or WebP file.", 400, "not_a_picture")
             size += len(chunk)
             if size > MAX_UPLOAD_BYTES:
                 raise _too_large()
@@ -755,7 +786,12 @@ async def handle_delete_upload(adapter: Any, request: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
     try:
-        deleted = await asyncio.to_thread(delete_upload, _query(request).get("path"), uploads_dir())
+        raw_path = _query(request).get("path")
+        try:
+            deleted = await asyncio.to_thread(delete_upload, raw_path, uploads_dir())
+        except AttachmentError:
+            # A picture of a steer is kept in its own folder, under the same rules.
+            deleted = await asyncio.to_thread(delete_upload, raw_path, pictures_dir())
     except AttachmentError as exc:
         return _error(exc.message, exc.status, exc.code)
     except Exception as exc:

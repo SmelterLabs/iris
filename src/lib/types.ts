@@ -61,8 +61,6 @@ export interface SessionLinkStatus {
   refused?: boolean;
   /** Named warning when the installed Hermes gateway contract differs from what Iris expects. */
   contractWarning?: string | null;
-  /** True only when the gateway is known to accept attachments on a steer; absent means no. */
-  steerAttachments?: boolean;
 }
 
 /**
@@ -813,6 +811,12 @@ export interface HostCapabilities {
   maxUploadBytes: number | null;
   projectFiles: boolean;
   visionLookup: boolean;
+  /**
+   * Attachments can go with a steer of a running turn: each picture is put on the host first and
+   * the steer names its path. True over the session connection, and over the HTTP API where the
+   * bridge plugin takes uploads.
+   */
+  steerAttachments: boolean;
 }
 
 /** One chip above the composer input. */

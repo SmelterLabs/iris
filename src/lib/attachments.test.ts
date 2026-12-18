@@ -88,6 +88,7 @@ const LOCAL: HostCapabilities = {
   maxUploadBytes: null,
   projectFiles: true,
   visionLookup: false,
+  steerAttachments: false,
 };
 const REMOTE_BRIDGE: HostCapabilities = {
   local: false,
@@ -97,6 +98,7 @@ const REMOTE_BRIDGE: HostCapabilities = {
   maxUploadBytes: 1024 * 1024,
   projectFiles: true,
   visionLookup: true,
+  steerAttachments: true,
 };
 const REMOTE_PLAIN: HostCapabilities = { ...REMOTE_BRIDGE, bridge: false, uploads: false, maxUploadBytes: null, projectFiles: false, visionLookup: false };
 
