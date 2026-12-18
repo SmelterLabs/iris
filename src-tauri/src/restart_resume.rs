@@ -1856,9 +1856,10 @@ pub fn continuation_prompt(
 }
 
 /// Spawns a lightweight background listener that triggers `run_restart_resume_with_context`
-/// whenever `iris://host-link-ready` fires on startup (if `auto_resume_after_restart` is enabled
-/// and a pending journal exists), plus a one-shot non-blocking check for any pending legacy-HTTP
-/// hosts that do not emit `iris://host-link-ready`.
+/// whenever `iris://host-link-ready` fires on startup while a pending journal exists, plus a
+/// one-shot non-blocking check for any pending legacy-HTTP hosts that do not emit
+/// `iris://host-link-ready`. Runs also with `auto_resume_after_restart` off: entries then settle
+/// as skipped without sending anything, and the restart notice is still emitted.
 pub fn spawn_startup_resume_listener(
     ctx: RestartResumeContext,
     mut events: broadcast::Receiver<WebEvent>,
@@ -1875,14 +1876,12 @@ pub fn spawn_startup_resume_listener(
         loop {
             match events.recv().await {
                 Ok(ev) if ev.event == "iris://host-link-ready" => {
+                    // Runs whatever `autoResumeAfterRestart` says: with it off, reconciliation
+                    // sends nothing but still settles the entries and emits the restart notice.
                     let should_run = ctx_for_events
-                        .snapshot_config()
-                        .map(|c| c.ui.auto_resume_after_restart)
-                        .unwrap_or(false)
-                        && ctx_for_events
-                            .manager
-                            .load_live_journal()
-                            .is_some_and(|j| j.has_runnable_pending());
+                        .manager
+                        .load_live_journal()
+                        .is_some_and(|j| j.has_runnable_pending());
                     if should_run {
                         let bg = ctx_for_events.clone();
                         tokio::spawn(async move {
@@ -1909,9 +1908,6 @@ pub fn spawn_startup_resume_listener(
             if journal.is_settled() {
                 let _ = ctx.manager.prune_if_settled();
             }
-            return;
-        }
-        if !cfg.ui.auto_resume_after_restart {
             return;
         }
         let has_legacy_or_ready_native = journal.sessions.iter().any(|e| {
@@ -2237,7 +2233,22 @@ mod tests {
         cfg: IrisConfig,
         ws_url: String,
     ) -> (RestartResumeContext, broadcast::Receiver<WebEvent>) {
+        let (ctx, rx, _) = build_test_context_with_events(dir, cfg, ws_url);
+        (ctx, rx)
+    }
+
+    /// As `build_test_context`, with a second receiver of the same events.
+    fn build_test_context_with_events(
+        dir: &Path,
+        cfg: IrisConfig,
+        ws_url: String,
+    ) -> (
+        RestartResumeContext,
+        broadcast::Receiver<WebEvent>,
+        broadcast::Receiver<WebEvent>,
+    ) {
         let (tx, rx) = broadcast::channel(128);
+        let second = tx.subscribe();
         let emitter = EventEmitter::for_channel(tx);
         let attach = Arc::new(move |_target: AttachTarget| {
             let url = ws_url.clone();
@@ -2267,7 +2278,7 @@ mod tests {
             local_model_lock: Default::default(),
             emitter,
         };
-        (ctx, rx)
+        (ctx, rx, second)
     }
 
     #[tokio::test]
@@ -2765,6 +2776,65 @@ mod tests {
         assert!(final_state.settled);
         assert_eq!(final_state.counts.resumed, 1);
         assert_eq!(submit_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn startup_listener_settles_and_reports_stopped_tasks_with_auto_resume_off() {
+        let script: Arc<dyn Fn(&str, &Value) -> Value + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "runtime.describe" => json!({
+                    "capabilities": ["durable-admission-v1", "event-replay-v1"],
+                    "session_create": { "sources": ["tui"], "parameters": ["cwd"] },
+                }),
+                "session.resume" => idle_resume_answer(
+                    params.get("session_id").and_then(Value::as_str).unwrap_or(""),
+                ),
+                "session.transcript" => json!({ "rows": [] }),
+                _ => json!({}),
+            });
+        let (ws_url, calls) = start_scripted_ws_gateway(script).await;
+        let dir = tempdir().expect("tempdir");
+        let (ctx, rx, mut events) =
+            build_test_context_with_events(dir.path(), local_test_config(false), ws_url);
+        ctx.manager
+            .write_captured_journal(
+                true,
+                Some("host-local".into()),
+                vec![entry_with_tasks(
+                    "sess-idle",
+                    RestartSessionStatus::Idle,
+                    vec![task_record("proc_b", "python -m http.server 8000")],
+                )],
+            )
+            .expect("write");
+
+        spawn_startup_resume_listener(ctx.clone(), rx);
+        let cfg = ctx.snapshot_config().unwrap();
+        let host = ctx.links.host_link(&cfg, "host-local").expect("host");
+        host.ensure_connected().await.expect("connect fires iris://host-link-ready");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if ctx.manager.get_state().is_some_and(|s| s.settled) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let state = ctx.manager.get_state().expect("state");
+        assert!(state.settled, "the journal is reconciled even with auto-resume off");
+        assert!(!ctx.manager.path().exists(), "and pruned, so a later toggle cannot resume it");
+        assert_eq!(state.sessions[0].skip_reason.as_deref(), Some(SKIP_AUTO_RESUME_DISABLED));
+        assert!(!calls.lock().unwrap().iter().any(|(m, _)| m == "prompt.submit"));
+
+        let mut notice_tasks = 0;
+        while let Ok(ev) = events.try_recv() {
+            if ev.event == EVENT_RESTART_RESUME_UPDATED && ev.payload["settled"] == true {
+                notice_tasks = ev.payload["sessions"][0]["backgroundTasks"]
+                    .as_array()
+                    .map_or(0, Vec::len);
+            }
+        }
+        assert_eq!(notice_tasks, 1, "the restart notice is emitted with the stopped task");
     }
 
     #[tokio::test]

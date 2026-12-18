@@ -4228,7 +4228,9 @@
       return;
     }
 
-    if (state.counts.pending > 0 && autoResumeAfterRestart) {
+    // Also with auto-resume off: the backend then sends nothing but settles the entries, so the
+    // restart notice (including background tasks the restart stopped) still appears.
+    if (state.counts.pending > 0) {
       void runRestartResume()
         .then((updated) => {
           if (!updated) return;

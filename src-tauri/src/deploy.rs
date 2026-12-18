@@ -879,13 +879,9 @@ impl DeployManager {
                 if succeeded {
                     ctx.manager
                         .arm_gateway_restart(captured_restart_id.as_deref());
-                    let auto_enabled = ctx
-                        .snapshot_config()
-                        .map(|c| c.ui.auto_resume_after_restart)
-                        .unwrap_or(false);
-                    if auto_enabled {
-                        let _ = restart_resume::run_restart_resume_with_context(&ctx).await;
-                    }
+                    // Reconcile even with auto-resume off: the entries settle as skipped (nothing
+                    // is sent), the journal is pruned and the restart notice is emitted.
+                    let _ = restart_resume::run_restart_resume_with_context(&ctx).await;
                 } else if still_starting {
                     // The old gateway already went down and is slowly booting; arm the journal so
                     // `iris://host-link-ready` reconciles as soon as it finishes starting.

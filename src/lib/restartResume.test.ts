@@ -392,6 +392,23 @@ describe('background tasks stopped by a gateway restart', () => {
     expect(notice?.detail).toBeNull();
   });
 
+  it('mentions handed-back tasks when the headline is about another session', () => {
+    const notice = describeRestartResumeNotice(
+      makeEvent({
+        resumed: 1,
+        reattached: 1,
+        sessions: [
+          makeEntry({ sessionId: 's1', state: 'reattached' }),
+          makeEntry({ sessionId: 's2', status: 'idle', state: 'resumed', runId: null, backgroundTasks: [stoppedTask('npm run dev')] }),
+        ],
+      }),
+    );
+    expect(notice?.headline).toBe('Re-attached 1 active session after restart');
+    expect(notice?.detail).toBe(
+      'Its agent was asked to start the background task the restart stopped again if it is still needed.',
+    );
+  });
+
   it('warns when auto-resume is off and nothing was sent', () => {
     const notice = describeRestartResumeNotice(
       makeEvent({

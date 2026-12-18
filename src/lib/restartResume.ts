@@ -220,9 +220,12 @@ export function describeRestartResumeNotice(
     detailParts.push(`${plural(failed, 'session')} could not be resumed.`);
   }
 
-  if (handedToAgent > 0 && resumed > 0) {
+  // Unless the headline already says it (only task-list turns were sent).
+  if (handedToAgent > 0 && (resumed > 0 || reattached > 0 || waiting > 0 || failed > 0)) {
     detailParts.push(
-      `The agents were asked to start again any of the ${plural(handedToAgent, 'background task')} the restart stopped that are still needed.`,
+      handedToAgent === 1
+        ? 'Its agent was asked to start the background task the restart stopped again if it is still needed.'
+        : `The agents were asked to start again any of the ${plural(handedToAgent, 'background task')} the restart stopped that are still needed.`,
     );
   }
   if (notHandedToAgent > 0) {
