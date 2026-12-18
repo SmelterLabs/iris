@@ -264,7 +264,7 @@ Uploads:
 - The gateway refuses a request that declares more than 10 MB in `Content-Length`. Send larger files with chunked transfer encoding, as Iris does.
 - Only a file directly inside the upload folder whose name starts with `iris_` can be deleted; any other path is refused (`not_an_upload`).
 - Each upload removes `iris_*` files older than 14 days from the folder it writes to.
-- A picture sent with a steer (`kind=picture`) is stored in `<HERMES_HOME>/cache/iris-pictures` under the same naming rules, and only when its name and first bytes are those of a PNG, JPEG, GIF or WebP picture. Redeploy this plugin to a gateway whose agents run in a sandbox: an older copy keeps such pictures in `attachments`, which the vision tool there cannot read.
+- A picture sent with a steer (`kind=picture`) is stored in `<HERMES_HOME>/cache/iris-pictures` under the same naming rules, and only when its name and first bytes are those of a PNG, JPEG, GIF or WebP picture (the first 12 bytes are gathered across chunks before they are checked). Redeploy this plugin to a gateway whose agents run in a sandbox: an older copy keeps such pictures in `attachments`, which the vision tool there cannot read.
 
 File search:
 

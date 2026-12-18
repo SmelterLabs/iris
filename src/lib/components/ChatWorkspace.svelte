@@ -2420,6 +2420,13 @@
     }
   });
 
+  // A refused steer with attachments counts for that turn only: the next turn tries again.
+  $effect(() => {
+    if (steerRefusedFor !== null && (steerRefusedFor !== viewKey || !isRunning)) {
+      steerRefusedFor = null;
+    }
+  });
+
   async function handleStop() {
     stopping = true;
     composerError = null;

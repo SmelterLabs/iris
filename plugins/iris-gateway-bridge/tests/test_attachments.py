@@ -882,3 +882,21 @@ def test_a_picture_can_be_removed_and_nothing_else_there(pictures):
 def test_capabilities_announce_picture_uploads(pictures):
     body = _body(_call(at.handle_capabilities, FakeRequest()))
     assert body["uploads"]["pictures"] is True and body["uploads"]["enabled"] is True
+
+
+def test_a_picture_header_split_across_chunks_is_still_a_picture(pictures):
+    webp = b"RIFF" + b"\x10\x00\x00\x00" + b"WEBP" + b"VP8 rest"
+    split = [webp[:3], webp[3:5], webp[5:11], webp[11:]]
+    response = _call(at.handle_upload, FakeRequest(split, name="shot.webp", kind="picture"))
+    assert response.status == 201
+    assert Path(_body(response)["path"]).read_bytes() == webp
+    png = _call(at.handle_upload, FakeRequest([PNG_HEAD[:2], PNG_HEAD[2:]], name="shot.png", kind="picture"))
+    assert png.status == 201
+
+
+def test_a_picture_shorter_than_its_header_is_checked_at_the_end(pictures):
+    tiny_jpeg = _call(at.handle_upload, FakeRequest([b"\xff\xd8", b"\xff"], name="a.jpg", kind="picture"))
+    assert tiny_jpeg.status == 201
+    short_text = _call(at.handle_upload, FakeRequest([b"hi"], name="a.png", kind="picture"))
+    assert short_text.status == 400 and _body(short_text)["error"]["code"] == "not_a_picture"
+    assert [p.name for p in pictures.iterdir()] == [Path(_body(tiny_jpeg)["path"]).name]

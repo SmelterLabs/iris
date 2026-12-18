@@ -179,6 +179,10 @@ def pictures_dir() -> Optional[str]:
     return os.path.join(os.path.abspath(os.path.expanduser(home)), *PICTURE_FOLDER)
 
 
+# Bytes enough to tell the four picture formats apart (WebP needs 12).
+PICTURE_HEAD_BYTES = 12
+
+
 def _looks_like_picture(head: bytes) -> bool:
     return (
         head.startswith(b"\x89PNG\r\n\x1a\n")
@@ -750,20 +754,27 @@ async def handle_upload(adapter: Any, request: Any) -> Any:
     handle: Any = None
     size = 0
     stored = False
+    # The first bytes of a picture, gathered across chunks: a chunk can be shorter than a header.
+    head = b""
+    not_a_picture = AttachmentError("A picture must be a PNG, JPEG, GIF or WebP file.", 400, "not_a_picture")
     try:
         await asyncio.to_thread(_prepare_uploads_dir, folder)
         handle = await asyncio.to_thread(open, temp_path, "xb")
         async for chunk in request.content.iter_chunked(UPLOAD_CHUNK_BYTES):
             if not chunk:
                 continue
-            if picture and size == 0 and not _looks_like_picture(bytes(chunk[:16])):
-                raise AttachmentError("A picture must be a PNG, JPEG, GIF or WebP file.", 400, "not_a_picture")
+            if picture and len(head) < PICTURE_HEAD_BYTES:
+                head += bytes(chunk[: PICTURE_HEAD_BYTES - len(head)])
+                if len(head) >= PICTURE_HEAD_BYTES and not _looks_like_picture(head):
+                    raise not_a_picture
             size += len(chunk)
             if size > MAX_UPLOAD_BYTES:
                 raise _too_large()
             await asyncio.to_thread(handle.write, chunk)
         if size == 0:
             raise AttachmentError("The uploaded file is empty.", 400, "empty_upload")
+        if picture and len(head) < PICTURE_HEAD_BYTES and not _looks_like_picture(head):
+            raise not_a_picture
         await asyncio.to_thread(handle.close)
         handle = None
         await asyncio.to_thread(os.replace, temp_path, final_path)

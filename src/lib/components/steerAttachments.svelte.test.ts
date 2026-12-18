@@ -295,6 +295,32 @@ describe('steering on a gateway that takes attachments', () => {
   });
 });
 
+describe('a refused steer with attachments', () => {
+  it('counts for that turn only: the next turn tries the attachments again', async () => {
+    const { props, state, onSteer } = renderComposer({ attachments: [picture], draft: 'Too long', steerAttachments: true });
+    onSteer.mockRejectedValueOnce(new Error('This is too long to add to a running turn.'));
+    await settle();
+    enter();
+    await settle();
+    expect(q(NOTE)!.textContent).toContain('did not take the attachments');
+
+    // The turn ends, and a new one starts in the same chat.
+    props.activeRun = { ...runningRun(), status: 'completed' };
+    flushSync();
+    await settle();
+    props.activeRun = { ...runningRun(), runId: 'run-2' };
+    flushSync();
+    await settle();
+    expect(q(NOTE)).toBeNull();
+    state.draft = 'Shorter';
+    flushSync();
+    enter();
+    await settle();
+    expect(onSteer).toHaveBeenLastCalledWith('Shorter', [picture]);
+    expect(state.chips).toEqual([]);
+  });
+});
+
 describe('attachments while a turn runs on a gateway that steers with text only', () => {
   it('says so as soon as something is attached, and steers with the text alone', async () => {
     const { state, onSteer } = renderComposer({ draft: 'Use the other file' });
