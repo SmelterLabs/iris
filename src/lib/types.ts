@@ -1319,7 +1319,20 @@ export interface ActiveSessionHint {
   sessionId: string;
 }
 
-export type RestartSessionStatus = 'running' | 'needs_approval' | 'needs_input';
+/** `idle`: the turn had finished, but the session owned background tasks the restart stopped. */
+export type RestartSessionStatus = 'running' | 'needs_approval' | 'needs_input' | 'idle';
+
+/** A background task a gateway restart started from Iris stopped (secrets masked, no environment). */
+export interface StoppedBackgroundTask {
+  taskId: string;
+  command: string;
+  cwd?: string | null;
+  label?: string | null;
+  startedAtSecs?: number | null;
+  persistOnRelease?: boolean | null;
+  /** The command looked like it held a secret; `command` is the masked form. */
+  commandWithheld?: boolean;
+}
 
 export type RestartSessionState = 'pending' | 'resuming' | 'resumed' | 'reattached' | 'skipped';
 
@@ -1331,6 +1344,9 @@ export interface RestartSessionEntry {
   status: RestartSessionStatus;
   state: RestartSessionState;
   skipReason?: string | null;
+  backgroundTasks?: StoppedBackgroundTask[];
+  /** Stopped tasks beyond the per-session list limit. */
+  backgroundTasksOmitted?: number;
 }
 
 export interface RestartResumeCounts {

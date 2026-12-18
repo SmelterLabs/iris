@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_AUTO_RESUME_AFTER_RESTART,
+  countStoppedBackgroundTasks,
   describeRestartResumeNotice,
   parseAutoResumeAfterRestart,
   resolveRestartReopenSession,
@@ -11,6 +12,7 @@ import type {
   RestartResumeUpdatedEvent,
   RestartSessionEntry,
   SessionSummary,
+  StoppedBackgroundTask,
 } from './types';
 
 function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -328,5 +330,136 @@ describe('describeRestartResumeNotice', () => {
       }),
     );
     expect(notice).toBeNull();
+  });
+});
+
+function stoppedTask(command: string): StoppedBackgroundTask {
+  return { taskId: `proc-${command.length}`, command, cwd: '/workspace/demo-app' };
+}
+
+describe('background tasks stopped by a gateway restart', () => {
+  it('counts tasks handed to their agent apart from those that were not', () => {
+    const counts = countStoppedBackgroundTasks(
+      makeEvent({
+        sessions: [
+          makeEntry({ sessionId: 's1', state: 'resumed', backgroundTasks: [stoppedTask('npm run dev')] }),
+          makeEntry({
+            sessionId: 's2',
+            status: 'idle',
+            state: 'skipped',
+            skipReason: 'auto-resume disabled',
+            backgroundTasks: [stoppedTask('npm run watch')],
+            backgroundTasksOmitted: 2,
+          }),
+          makeEntry({ sessionId: 's3', state: 'pending', backgroundTasks: [stoppedTask('sleep 9')] }),
+        ],
+      }),
+    );
+    expect(counts).toEqual({ handedToAgent: 1, notHandedToAgent: 3 });
+    expect(countStoppedBackgroundTasks(null)).toEqual({ handedToAgent: 0, notHandedToAgent: 0 });
+  });
+
+  it('adds the handed-back tasks to a resumed-session notice', () => {
+    const notice = describeRestartResumeNotice(
+      makeEvent({
+        resumed: 1,
+        sessions: [
+          makeEntry({
+            state: 'resumed',
+            backgroundTasks: [stoppedTask('npm run dev'), stoppedTask('python -m http.server')],
+          }),
+        ],
+      }),
+    );
+    expect(notice?.tone).toBe('info');
+    expect(notice?.headline).toBe('Resumed 1 session after restart');
+    expect(notice?.detail).toBe(
+      'The agents were asked to start again any of the 2 background tasks the restart stopped that are still needed.',
+    );
+  });
+
+  it('names chats that were sent only their stopped tasks', () => {
+    const notice = describeRestartResumeNotice(
+      makeEvent({
+        resumed: 1,
+        sessions: [
+          makeEntry({ status: 'idle', state: 'resumed', runId: null, backgroundTasks: [stoppedTask('npm run dev')] }),
+        ],
+      }),
+    );
+    expect(notice?.tone).toBe('info');
+    expect(notice?.headline).toBe('Asked the agent in 1 chat to start stopped background tasks again');
+    expect(notice?.detail).toBeNull();
+  });
+
+  it('mentions handed-back tasks when the headline is about another session', () => {
+    const notice = describeRestartResumeNotice(
+      makeEvent({
+        resumed: 1,
+        reattached: 1,
+        sessions: [
+          makeEntry({ sessionId: 's1', state: 'reattached' }),
+          makeEntry({ sessionId: 's2', status: 'idle', state: 'resumed', runId: null, backgroundTasks: [stoppedTask('npm run dev')] }),
+        ],
+      }),
+    );
+    expect(notice?.headline).toBe('Re-attached 1 active session after restart');
+    expect(notice?.detail).toBe(
+      'Its agent was asked to start the background task the restart stopped again if it is still needed.',
+    );
+  });
+
+  it('warns when auto-resume is off and nothing was sent', () => {
+    const notice = describeRestartResumeNotice(
+      makeEvent({
+        skipped: 1,
+        sessions: [
+          makeEntry({
+            status: 'idle',
+            state: 'skipped',
+            skipReason: 'auto-resume disabled',
+            backgroundTasks: [stoppedTask('npm run dev'), stoppedTask('npm run watch')],
+          }),
+        ],
+      }),
+    );
+    expect(notice?.tone).toBe('warn');
+    expect(notice?.headline).toBe('The gateway restart stopped 2 background tasks');
+    expect(notice?.detail).toBe(
+      'They were not handed back to their agents because auto-resume is off; ask in the chat if they are still needed.',
+    );
+  });
+
+  it('adds tasks kept from a session waiting for approval to the paused notice', () => {
+    const notice = describeRestartResumeNotice(
+      makeEvent({
+        skipped: 1,
+        sessions: [
+          makeEntry({
+            status: 'needs_approval',
+            state: 'skipped',
+            skipReason: 'waiting for user input/approval',
+            backgroundTasks: [stoppedTask('npm run dev')],
+          }),
+        ],
+      }),
+    );
+    expect(notice?.headline).toBe('1 session paused after restart — waiting for approval or your answer');
+    expect(notice?.detail).toBe(
+      '1 background task stopped by the restart was not handed back to its agent; ask in the chat if it is still needed.',
+    );
+  });
+
+  it('does not follow an idle session that was not sent a turn', () => {
+    const targets = sessionsToReattachFromResume(
+      makeEvent({
+        sessions: [
+          makeEntry({ sessionId: 'idle-skipped', status: 'idle', state: 'skipped' }),
+          makeEntry({ sessionId: 'idle-pending', status: 'idle', state: 'pending' }),
+          makeEntry({ sessionId: 'idle-resumed', status: 'idle', state: 'resumed' }),
+        ],
+      }),
+    );
+    expect(targets).toEqual([{ agentId: 'agent-alpha', sessionId: 'idle-resumed' }]);
   });
 });

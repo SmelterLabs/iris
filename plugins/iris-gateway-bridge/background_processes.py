@@ -369,6 +369,9 @@ def describe(registry: Any, proc: Any, *, psutil: Any = None, now: Optional[floa
         "exit_code": exit_code if isinstance(exit_code, int) and not running else None,
         "completion_reason": str(getattr(proc, "completion_reason", "") or "") if not running else None,
         "detached": bool(getattr(proc, "detached", False)),
+        # True when secret redaction changed the command, so the text above is not runnable as is.
+        "command_redacted": command != raw_command,
+        "persist_on_release": getattr(proc, "persist_on_release", False) is True,
         "last_output_line": _last_line(_redact_output(_strip_ansi(tail), raw_command)),
         "can_stop": running,
         "can_pause": pausable and status == "running",

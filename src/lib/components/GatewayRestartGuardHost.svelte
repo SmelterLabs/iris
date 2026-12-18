@@ -88,6 +88,11 @@
           {count === 1 ? 'it' : 'them'}: a task may be ended, or keep running where Iris and its
           agent can no longer read its output.
         </p>
+        <p class="iris-muted" data-restart-guard-resume-note>
+          If you continue, Iris asks the agent that started {count === 1 ? 'it' : 'each one'} to
+          start it again after the restart if it is still needed. This needs
+          <span class="iris-text">Resume active sessions after restarts</span> on.
+        </p>
       </div>
 
       <ul class="mt-3 min-h-0 space-y-1 overflow-y-auto" data-restart-guard-tasks>

@@ -210,6 +210,8 @@ def test_list_reports_every_field_for_running_and_finished_processes(bg):
         "exit_code": None,
         "completion_reason": None,
         "detached": False,
+        "command_redacted": False,
+        "persist_on_release": False,
         "last_output_line": "listening on 5173",
         "can_stop": True,
         "can_pause": True,
@@ -754,7 +756,18 @@ def test_hermes_redaction_is_applied_to_commands_and_output(bg, monkeypatch):
     assert item["command"] == "deploy --token ***"
     assert item["label"] == "deploy --token ***"
     assert item["last_output_line"] == "using ***"
+    assert item["command_redacted"] is True
     assert bg.read_log({"id": proc.id}, registry=registry, scope=open_scope(bg))["output"] == "using ***\n"
+
+
+def test_list_reports_redaction_and_persist_on_release(bg):
+    plain = make_proc("proc_aaaaaaaaaaaa", persist_on_release=True)
+    legacy = make_proc("proc_bbbbbbbbbbbb", pid=4200)  # a Hermes without the attribute
+    registry = FakeRegistry([plain, legacy])
+    rows = {p["id"]: p for p in bg.list_processes({}, registry=registry, scope=open_scope(bg), now=NOW)["processes"]}
+    assert rows[plain.id]["persist_on_release"] is True
+    assert rows[plain.id]["command_redacted"] is False
+    assert rows[legacy.id]["persist_on_release"] is False
 
 
 def test_rpc_handlers_are_registered_and_scope_by_live_sessions(bg, monkeypatch, tmp_path):
