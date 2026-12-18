@@ -2081,12 +2081,26 @@ fn rebuild_release_binary(repo_dir: &Path) -> Result<(), String> {
     })
 }
 
+/// Arguments passed to `pnpm` for an in-app desktop rebuild.
+/// Scoped to `--bin iris` so Cargo does not also build and overwrite `iris-web`,
+/// which fails on Windows (`os error 5`) whenever a standalone `iris-web` process is running.
+const TAURI_BUILD_ARGS: &[&str] = &[
+    "run",
+    "tauri",
+    "build",
+    "--no-bundle",
+    "--",
+    "--bin",
+    "iris",
+];
+
 fn run_tauri_build(repo_dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     let output = {
         let mut cmd = Command::new("cmd");
         cmd.current_dir(repo_dir)
-            .args(["/C", "pnpm", "run", "tauri", "build", "--no-bundle"])
+            .args(["/C", "pnpm"])
+            .args(TAURI_BUILD_ARGS)
             .creation_flags(CREATE_NO_WINDOW);
         cmd.output()
             .map_err(|e| format!("Failed spawning pnpm build: {e}"))?
@@ -2095,7 +2109,7 @@ fn run_tauri_build(repo_dir: &Path) -> Result<(), String> {
     #[cfg(not(windows))]
     let output = Command::new("pnpm")
         .current_dir(repo_dir)
-        .args(["run", "tauri", "build", "--no-bundle"])
+        .args(TAURI_BUILD_ARGS)
         .output()
         .map_err(|e| format!("Failed spawning pnpm build: {e}"))?;
 
@@ -3715,5 +3729,14 @@ mod tests {
         // DeployManager::new stays hermetic and does not inherit the test runner's checkout.
         let mgr = DeployManager::new(sample_stamps());
         assert_eq!(mgr.effective_repo_dir(), None);
+    }
+
+    #[test]
+    fn desktop_rebuild_targets_only_iris_binary() {
+        let separator = TAURI_BUILD_ARGS
+            .iter()
+            .position(|arg| *arg == "--")
+            .expect("cargo args separator");
+        assert_eq!(&TAURI_BUILD_ARGS[separator + 1..], &["--bin", "iris"]);
     }
 }
