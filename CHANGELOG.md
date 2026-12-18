@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-18
+
 ### Added
 - **Web and mobile access:** Use the Iris on your computer from the browser of a phone, tablet or another computer. Turn it on under Settings → Web and mobile access, choose **Pair a device**, and scan the code with the device's camera or type its six digits. A paired device stays signed in and shows the same sessions, unread marks and settings. Settings lists the paired devices with **Rename**, **Remove** (signs the device out at once) and **Remove all devices**; turning the switch off keeps the list. A paired device can do what you can do in Iris, except what only the computer should decide: turning access on or off, pairing and removing devices, updating Iris, and changing the command Iris runs to restart a gateway. On your home network the connection is not encrypted, so use that only on a network you trust; a private address (below) is encrypted and works away from home.
 - **Iris keeps running for your phone:** While Web and mobile access is on, closing the window no longer quits Iris. It stays in the tray with **Open Iris**, the access switch and **Quit Iris**, and tells you so the first time. A new setting, **Start Iris when I sign in to this computer** (off by default), starts it quietly in the tray after a restart. With Web and mobile access off, closing the window quits Iris exactly as before.
@@ -18,7 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Voice calls on macOS and Linux:** The macOS app now declares its use of the microphone, so the first call shows the system's prompt instead of being blocked. On Linux the microphone is switched on for the Iris window, and GPT-Live is shown as unavailable with the reason when the system's webview has no WebRTC; Grok Voice and Gemini Live still work there. Neither has been confirmed on real hardware yet.
 - **Spoken lines in the chat:** What the voice says itself during a call ("Sure, checking that now") and small talk it answers without the agent now stay in the chat as small grey rows under the turn they were said in. They are shown only: never sent to the agent or a model, not saved with the chat, and gone when Iris closes.
 - **Try again after a blocked microphone:** On Windows, choosing **Block** in the microphone prompt used to make every later call fail. The call's note now offers **Try again**, which forgets that answer for the Iris window and shows the prompt once more.
-- **Voice settings:** **Settings → Voice** shows, per agent, which voice engines its Hermes can run, on which credential, and why an engine is not ready. Choose the engine, each engine's voice, and whether GPT-Live and Grok Voice run on the sign-in or the API key. The choices are stored in the agent's Hermes profile, so every Hermes client uses them, and the microphone button starts from the stored engine.
+- **Voice settings & live voice previews:** **Settings → Voice** uses agent pills across the top, an **Active default** card for the agent's default engine and voice, and tabbed engine panels showing one engine at a time (readiness, credentials, credential mode, and voice) without changing the default when inspecting another engine. Each ready live engine includes a **Preview** button that plays a short live sample without opening the microphone. Choices are stored in the agent's Hermes profile, so every Hermes client uses them, and the microphone button starts from the stored engine.
+- **Local runtime presets & shell-style command arguments:** Configuring local models now supports runtime presets and shell-style quoted command arguments.
 - **Unload local models from the GPU panel:** The status bar's GPU panel now lists the local models Iris manages that are loaded on each host, with **Unload** beside each, so you can free video memory without opening a model picker. The memory reading updates as soon as the model has stopped.
 
 ### Changed
@@ -31,6 +34,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **A greeting no longer opens your next request:** Words the voice answered itself, such as "Hi", were sometimes put at the start of the next request sent to the agent. They are now left out.
+- **Local model swap reliability:** Local model swaps now work when profiles share one server, proceed while chats on other models are running, and finish cleanly if the chat refreshes mid-load.
+- **Tablet PWA status bar clipping:** Fixed bottom status bar clipping on tablet PWAs by using `h-full` instead of `100dvh`.
+- **In-app update & rebuild accuracy:** Fixed false **Update available** notices when a local checkout is older than the running build, resolved the local checkout from the running binary, and scoped in-app desktop rebuilds to `--bin iris`.
 - **Private address when Tailscale wants an administrator:** When Tailscale refuses because only an administrator may change what it shares, Settings now shows the exact command to run once, with a copy button, and no longer points to a guide whose steps were refused the same way.
 - **Pairing lockout behind a private address:** Wrong pairing codes from one device no longer lock out your other devices when they all arrive through the private address.
 
