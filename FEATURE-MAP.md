@@ -321,7 +321,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/conversation.md#steering-and-stopping)
 
 - **Steer** — send guidance into a running turn, shown as a You · steer bubble.
-- **Attachments during a running turn** — a steer is text only; a note above the chips offers **Stop & send** (stop the turn, then send text and attachments as a normal message) or **Keep for next message**. Attachments are never dropped silently.
+- **Attachments during a running turn** — pasted screenshots, dropped or picked files go with a steer into the running turn (also without text); pictures and other files are put on the agent's host and named by path, text files go in the text, and the **You · steer** bubble shows them. On a host that cannot take them (HTTP API without the bridge's uploads) a note offers **Stop & send** or **Keep for next message**. Attachments are never dropped silently.
 - **Undelivered steer** — a steer that missed the turn can be restored to the composer.
 - **Stop** — Stop or `/stop` cancels the running turn.
 - **Dismiss** — notes about a stopped or failed turn can be cleared without removing the turn.

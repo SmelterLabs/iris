@@ -862,7 +862,6 @@
     void voiceCall.start(engine);
   }
   /** Agents whose gateway is known to take attachments with a steer. Unknown means no. */
-  let steerAttachmentAgents = $state<ReadonlySet<string>>(new Set());
   /** When the transcript of a turn followed from the middle was last reloaded, by session. */
   const joinedReloadAt = new Map<string, number>();
   const JOINED_RELOAD_INTERVAL_MS = 3000;
@@ -2112,9 +2111,6 @@
     try {
       const links = await getSessionLinks();
       connectionAgents = sessionConnectionAgents(links);
-      steerAttachmentAgents = new Set(
-        links.filter((link) => link.steerAttachments === true).map((link) => link.agentId),
-      );
     } catch {
       // Unknown for now: sessions keep the way of sending they had.
     }
@@ -3967,8 +3963,9 @@
   }
 
   /**
-   * Steer the running turn. Chips go by id, as with a message, and Rust refuses them when the
-   * gateway cannot take them with a steer, so they are never dropped on the way.
+   * Steer the running turn. Chips go by id, as with a message: Rust turns them into the steer's
+   * text, puts its pictures on the host and names their paths, or refuses the whole steer, so
+   * nothing is dropped on the way.
    */
   async function handleSteerTurn(
     s: SessionSummary,
@@ -3989,7 +3986,7 @@
       run.runId,
       {
         input: text,
-        ...(attachments.length > 0 ? { items: sendItems(attachments) } : {}),
+        ...(attachments.length > 0 ? { items: sendItems(attachments), cwd: s.cwd?.trim() || null } : {}),
         ...(spoken ? { spoken: true } : {}),
       },
     );
@@ -4683,8 +4680,6 @@
           {railAttachments}
           onSend={(text, atts) => handleSendTurn(selectedSession, text, atts)}
           onSteer={(text, atts) => handleSteerTurn(selectedSession, text, atts)}
-          steerAttachments={steerAttachmentAgents.has(selectedSession.agentId) &&
-            runsOverSessionConnection(selectedSession, connectionAgents)}
           onStop={() => handleStopTurn(selectedSession)}
           voice={chatVoice}
           spokenLines={voiceCall.spokenLines.filter((line) => line.chat === selKey)}

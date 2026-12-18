@@ -790,6 +790,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "steer_run" => map_cmd(
             super::steer_run(
                 state,
+                ctx.attachment_state(),
                 req_arg(&args, "agentId")?,
                 req_arg(&args, "runId")?,
                 req_arg(&args, "body")?,

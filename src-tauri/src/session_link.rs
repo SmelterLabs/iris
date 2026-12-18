@@ -943,8 +943,6 @@ pub(crate) struct HostState {
     capabilities: Vec<String>,
     create_parameters: Vec<String>,
     contract_report: Option<ContractReport>,
-    /// Whether this gateway's installed contract lets `session.steer` carry attachments.
-    steer_attachments: bool,
     /// Whether this gateway's installed contract takes the `voice_aside` mark.
     voice_aside: bool,
     connected: bool,
@@ -1163,29 +1161,6 @@ pub struct LinkStatus {
     pub refused: bool,
     /// Named warning when the installed Hermes gateway contract differs from what Iris was built for.
     pub contract_warning: Option<String>,
-    /// True only when this gateway is known to accept attachments on a steer and Iris can send
-    /// them (`STEER_CAN_SEND_ATTACHMENTS`, not yet). Unknown is `false`,
-    /// and the interface then offers to stop the run and send the message instead.
-    pub steer_attachments: bool,
-}
-
-/// Whether Iris itself can put attachments on a steer. It cannot yet: `steer_run` refuses them
-/// (`steer_text_of`) and `HostLink::steer` sends text only. Until both carry them, no gateway is
-/// reported as taking attachments with a steer, whatever its contract declares, so the
-/// interface never offers a steer that is bound to be refused.
-pub const STEER_CAN_SEND_ATTACHMENTS: bool = false;
-
-/// What a steer that carries attachments is answered with when they cannot go with it.
-pub const STEER_ATTACHMENTS_UNSUPPORTED: &str =
-    "This gateway cannot add attachments to a running turn. Stop the run to send them, or keep them for your next message.";
-
-/// Whether a gateway's OpenRPC contract lets `session.steer` carry attachments: the parameter
-/// schema of that method must declare an `attachments` property. Contract version 1 declares
-/// text only, so this is `false` for every gateway that follows it, and for a contract that
-/// cannot be read.
-pub fn steer_schema_accepts_attachments(openrpc_json: &str) -> bool {
-    serde_json::from_str::<Value>(openrpc_json)
-        .is_ok_and(|doc| schema_declares(&doc, "session.steer", "attachments"))
 }
 
 /// Whether a gateway's OpenRPC contract takes the `voice_aside` mark, which says that words were
@@ -1232,21 +1207,45 @@ pub struct VoiceTurn<'a> {
     pub correction: bool,
 }
 
-/// Reads the body of a `steer_run` command: the trimmed text to steer with.
-///
-/// A steer is text only on both transports (`session.steer` takes `text`; `POST
-/// /v1/runs/{id}/steer` takes `input`), and a gateway would drop anything else without saying
-/// so. A body that names attachments (`items` or `attachments`) is therefore refused here,
-/// before anything is sent, so the interface can offer to stop the run and send them instead.
-pub fn steer_text_of(body: &Value) -> Result<String, String> {
-    let carries = |field: &str| {
-        body.get(field)
-            .and_then(Value::as_array)
-            .is_some_and(|items| !items.is_empty())
+/// Put one picture on the gateway's host with Hermes's own `image.attach_bytes`, for the
+/// session. Iris announces itself as an explicit-attachments client (`runtime.describe`), so the
+/// gateway only stores the picture in the profile's image cache and answers with its path and
+/// type; nothing is queued for a later prompt.
+async fn stage_image(
+    conn: &Arc<Conn>,
+    profile: Option<&str>,
+    session_id: &str,
+    image: &OutgoingImage,
+) -> Result<(String, String), LinkError> {
+    let img_req = ImageAttachBytesParams {
+        session_id: session_id.to_string(),
+        profile: profile.map(str::to_string),
+        content_base64: Some(base64::engine::general_purpose::STANDARD.encode(&image.bytes)),
+        filename: Some(image.name.clone()),
+        ..Default::default()
     };
-    if carries("items") || carries("attachments") {
-        return Err(STEER_ATTACHMENTS_UNSUPPORTED.to_string());
-    }
+    let staged = conn
+        .call(
+            "image.attach_bytes",
+            serde_json::to_value(img_req).unwrap_or_else(|_| json!({})),
+            SUBMIT_TIMEOUT,
+        )
+        .await?;
+    let path = staged
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| LinkError::Other(format!("The gateway did not take the picture \"{}\".", image.name)))?;
+    let mime = staged.get("mime").and_then(Value::as_str).unwrap_or(image.mime.as_str());
+    Ok((path.to_string(), mime.to_string()))
+}
+
+/// Reads the text of a `steer_run` command that carries no attachments: the trimmed `input`.
+///
+/// A steer reaches the agent as text on both transports (`session.steer` takes `text`; `POST
+/// /v1/runs/{id}/steer` takes `input`). Attachments are turned into that text first
+/// (`attachment_commands::steer_with_attachments`); this reads a steer that has none.
+pub fn steer_text_of(body: &Value) -> Result<String, String> {
     let text = body
         .get("input")
         .and_then(Value::as_str)
@@ -2047,9 +2046,6 @@ impl HostLink {
         // Contract drift check against Iris's generated contract (`gateway_contract.rs`).
         let installed_openrpc = self.read_contract_json();
         let contract_report = check_contract(&describe, installed_openrpc.as_deref());
-        let steer_attachments = installed_openrpc
-            .as_deref()
-            .is_some_and(steer_schema_accepts_attachments);
         let voice_aside = installed_openrpc.as_deref().is_some_and(schema_takes_voice_aside);
 
         // Advertise server->client request handling so the gateway never auto-fails approvals/clarify.
@@ -2089,7 +2085,6 @@ impl HostLink {
             state.create_parameters = parameters;
             state.capabilities = capabilities;
             state.contract_report = Some(contract_report);
-            state.steer_attachments = steer_attachments;
             state.voice_aside = voice_aside;
         }
         Ok(conn)
@@ -3406,36 +3401,8 @@ impl HostLink {
         }
 
         let mut attachments: Vec<Value> = Vec::new();
-        for image in images {
-            let img_req = ImageAttachBytesParams {
-                session_id: session_id.to_string(),
-                profile: profile.map(str::to_string),
-                content_base64: Some(
-                    base64::engine::general_purpose::STANDARD.encode(&image.bytes),
-                ),
-                filename: Some(image.name.clone()),
-                ..Default::default()
-            };
-            let staged = conn
-                .call(
-                    "image.attach_bytes",
-                    serde_json::to_value(img_req).unwrap_or_else(|_| json!({})),
-                    SUBMIT_TIMEOUT,
-                )
-                .await?;
-            let path = staged
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    LinkError::Other(format!(
-                        "The gateway did not take the picture \"{}\".",
-                        image.name
-                    ))
-                })?;
-            let mime = staged
-                .get("mime")
-                .and_then(Value::as_str)
-                .unwrap_or(image.mime.as_str());
+        for image in &images {
+            let (path, mime) = stage_image(&conn, profile, session_id, image).await?;
             attachments.push(json!({ "path": path, "mime": mime }));
         }
 
@@ -3901,6 +3868,23 @@ impl HostLink {
         result
     }
 
+    /// Put the pictures of a steer on the gateway's host, in the session of the running turn, and
+    /// answer with each one's path and type there, in order.
+    async fn stage_steer_images(
+        self: &Arc<Self>,
+        profile: Option<&str>,
+        run_id: &str,
+        images: &[OutgoingImage],
+    ) -> Result<Vec<(String, String)>, LinkError> {
+        let (_, session_id) = self.run_session(run_id)?;
+        let conn = self.connection().await?;
+        let mut staged = Vec::with_capacity(images.len());
+        for image in images {
+            staged.push(stage_image(&conn, profile, &session_id, image).await?);
+        }
+        Ok(staged)
+    }
+
     async fn steer(
         self: &Arc<Self>,
         agent_id: &str,
@@ -4059,13 +4043,6 @@ impl HostLink {
     }
 
     /// Returns `(state_word, detail, refused, contract_warning)`.
-    /// Whether a steer to the connected gateway can carry attachments: its contract declares
-    /// them and Iris can send them (`STEER_CAN_SEND_ATTACHMENTS`).
-    pub(crate) fn steer_attachments(&self) -> bool {
-        let state = self.lock();
-        STEER_CAN_SEND_ATTACHMENTS && state.connected && state.steer_attachments
-    }
-
     pub(crate) fn host_status(&self) -> (String, Option<String>, bool, Option<String>) {
         let state = self.lock();
         let warning = state
@@ -4254,6 +4231,15 @@ impl AgentLink {
                 answer,
             )
             .await
+    }
+
+    /// Put the pictures of a steer on the gateway's host: `(path, mime)` of each, in order.
+    pub async fn stage_steer_images(
+        self: &Arc<Self>,
+        run_id: &str,
+        images: &[OutgoingImage],
+    ) -> Result<Vec<(String, String)>, LinkError> {
+        self.host.stage_steer_images(self.profile.as_deref(), run_id, images).await
     }
 
     /// Add text to a running turn. `spoken`: it was said aloud on a live voice call.
@@ -4547,8 +4533,6 @@ impl SessionLinks {
                         detail: (!local).then(|| "The gateway is on another computer.".to_string()),
                         refused: false,
                         contract_warning: None,
-                        // The HTTP API's steer route takes text only.
-                        steer_attachments: false,
                     };
                 }
                 let existing = self
@@ -4556,9 +4540,6 @@ impl SessionLinks {
                     .lock()
                     .ok()
                     .and_then(|hosts| hosts.get(&agent.host_id).cloned());
-                let steer_attachments = existing
-                    .as_ref()
-                    .is_some_and(|host| host.steer_attachments());
                 let (state, detail, refused, contract_warning) = existing
                     .map_or(("idle".to_string(), None, false, None), |host| {
                         host.host_status()
@@ -4573,7 +4554,6 @@ impl SessionLinks {
                     detail,
                     refused,
                     contract_warning,
-                    steer_attachments,
                 }
             })
             .collect()

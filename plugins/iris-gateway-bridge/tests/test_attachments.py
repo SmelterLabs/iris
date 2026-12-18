@@ -123,11 +123,12 @@ def _paths(entries):
 
 def test_capabilities_describe_what_the_gateway_offers(uploads, monkeypatch):
     monkeypatch.setattr(at, "_vision_lookup", lambda: None)
+    monkeypatch.setattr(at, "pictures_dir", lambda: str(uploads.parent / "cache" / "iris-pictures"))
     response = _call(at.handle_capabilities, FakeRequest())
     assert response.status == 200
     assert _body(response) == {
         "bridge": {"version": at.BRIDGE_API_VERSION},
-        "uploads": {"enabled": True, "max_bytes": 256 * 1024 * 1024},
+        "uploads": {"enabled": True, "max_bytes": 256 * 1024 * 1024, "pictures": True},
         "files": True,
         "vision": False,
         "media": True,
@@ -833,3 +834,69 @@ def test_large_audio_over_http(tmp_path):
                 assert received == size
 
     asyncio.run(exercise())
+
+
+# --------------------------------------------------------------------------- pictures of a steer
+
+PNG_HEAD = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+
+
+@pytest.fixture
+def pictures(tmp_path, monkeypatch):
+    """The Hermes home of an invented gateway; pictures land in its media cache."""
+    home = tmp_path / "hermes-home"
+    monkeypatch.setattr(at, "hermes_home", lambda: str(home))
+    return home / "cache" / "iris-pictures"
+
+
+def test_a_picture_goes_to_the_media_cache_not_the_upload_folder(pictures):
+    assert at.pictures_dir() == str(pictures)
+    response = _call(at.handle_upload, FakeRequest([PNG_HEAD, b"rest"], name="shot.png", kind="picture"))
+    assert response.status == 201
+    stored = Path(_body(response)["path"])
+    assert stored.parent == pictures and stored.name.startswith("iris_") and stored.name.endswith("_shot.png")
+    assert stored.read_bytes() == PNG_HEAD + b"rest"
+    assert not (pictures.parent.parent / "attachments").exists()
+
+
+def test_a_picture_upload_must_be_a_picture(pictures):
+    by_name = _call(at.handle_upload, FakeRequest([PNG_HEAD], name="notes.txt", kind="picture"))
+    assert by_name.status == 400 and _body(by_name)["error"]["code"] == "not_a_picture"
+    by_content = _call(at.handle_upload, FakeRequest([b"plain text here!"], name="shot.png", kind="picture"))
+    assert by_content.status == 400 and _body(by_content)["error"]["code"] == "not_a_picture"
+    # Nothing is left behind by a refused upload.
+    assert not pictures.exists() or list(pictures.iterdir()) == []
+
+
+def test_a_picture_can_be_removed_and_nothing_else_there(pictures):
+    path = _body(_call(at.handle_upload, FakeRequest([PNG_HEAD], name="shot.png", kind="picture")))["path"]
+    removed = _call(at.handle_delete_upload, FakeRequest(path=path))
+    assert removed.status == 200 and _body(removed)["deleted"] is True
+    assert not Path(path).exists()
+    stranger = pictures / "other.png"
+    stranger.write_bytes(PNG_HEAD)
+    refused = _call(at.handle_delete_upload, FakeRequest(path=str(stranger)))
+    assert refused.status == 400 and stranger.exists()
+
+
+def test_capabilities_announce_picture_uploads(pictures):
+    body = _body(_call(at.handle_capabilities, FakeRequest()))
+    assert body["uploads"]["pictures"] is True and body["uploads"]["enabled"] is True
+
+
+def test_a_picture_header_split_across_chunks_is_still_a_picture(pictures):
+    webp = b"RIFF" + b"\x10\x00\x00\x00" + b"WEBP" + b"VP8 rest"
+    split = [webp[:3], webp[3:5], webp[5:11], webp[11:]]
+    response = _call(at.handle_upload, FakeRequest(split, name="shot.webp", kind="picture"))
+    assert response.status == 201
+    assert Path(_body(response)["path"]).read_bytes() == webp
+    png = _call(at.handle_upload, FakeRequest([PNG_HEAD[:2], PNG_HEAD[2:]], name="shot.png", kind="picture"))
+    assert png.status == 201
+
+
+def test_a_picture_shorter_than_its_header_is_checked_at_the_end(pictures):
+    tiny_jpeg = _call(at.handle_upload, FakeRequest([b"\xff\xd8", b"\xff"], name="a.jpg", kind="picture"))
+    assert tiny_jpeg.status == 201
+    short_text = _call(at.handle_upload, FakeRequest([b"hi"], name="a.png", kind="picture"))
+    assert short_text.status == 400 and _body(short_text)["error"]["code"] == "not_a_picture"
+    assert [p.name for p in pictures.iterdir()] == [Path(_body(tiny_jpeg)["path"]).name]

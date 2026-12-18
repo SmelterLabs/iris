@@ -214,6 +214,7 @@ const NO_CAPABILITIES: HostCapabilities = {
   maxUploadBytes: null,
   projectFiles: false,
   visionLookup: false,
+  steerAttachments: false,
 };
 
 export async function getHostCapabilities(agentId: string): Promise<HostCapabilities> {

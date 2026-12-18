@@ -2305,6 +2305,7 @@ const handlers: Record<string, Handler> = {
     maxUploadBytes: null,
     projectFiles: true,
     visionLookup: false,
+    steerAttachments: false,
   }),
   attachments_model_vision: () => null,
   attachments_lookup: () => [],

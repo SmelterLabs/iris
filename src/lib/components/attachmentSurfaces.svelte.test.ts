@@ -23,6 +23,7 @@ const LOCAL: HostCapabilities = {
   maxUploadBytes: null,
   projectFiles: true,
   visionLookup: false,
+  steerAttachments: true,
 };
 const REMOTE: HostCapabilities = { ...LOCAL, local: false, bridge: true, uploads: true, maxUploadBytes: 1024 * 1024, visionLookup: true };
 

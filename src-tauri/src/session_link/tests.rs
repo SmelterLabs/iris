@@ -2132,61 +2132,34 @@ async fn a_spoken_correction_is_marked_when_the_gateway_contract_takes_the_mark(
 }
 
 #[test]
-fn a_steer_carries_attachments_only_when_the_gateway_contract_declares_them() {
-    // Contract version 1: text only.
-    assert!(!steer_schema_accepts_attachments(&steer_contract(json!({}))));
-    assert!(steer_schema_accepts_attachments(&steer_contract(json!({
-        "attachments": { "type": "array", "items": { "type": "object" } },
-    }))));
-    // Unknown is "no": an unreadable contract, or one without the method.
-    assert!(!steer_schema_accepts_attachments("not json"));
-    assert!(!steer_schema_accepts_attachments(r#"{ "methods": [] }"#));
-    // The contract Iris is built against sends a steer with text only.
-    let spec = crate::gateway_contract::IRIS_CONTRACT_METHODS
-        .iter()
-        .find(|m| m.method == "session.steer")
-        .expect("session.steer in the contract");
-    assert!(spec.required_fields.contains(&"text"));
-    assert!(!spec.required_fields.contains(&"attachments"));
-}
-
-#[test]
-fn a_steer_body_with_attachments_is_refused_before_anything_is_sent() {
+fn a_steer_without_chips_is_its_trimmed_text() {
     assert_eq!(steer_text_of(&json!({ "input": "  Use the other file  " })).as_deref(), Ok("Use the other file"));
     assert_eq!(steer_text_of(&json!({ "input": "Look", "items": [] })).as_deref(), Ok("Look"));
     assert_eq!(steer_text_of(&json!({ "input": "   " })), Err("There is nothing to send.".to_string()));
-    // With text or without it, in either spelling: refused, never sent without them.
-    for body in [
-        json!({ "input": "Look at this", "items": [{ "id": "shot" }] }),
-        json!({ "input": "", "items": [{ "id": "shot" }, { "id": "notes" }] }),
-        json!({ "input": "Look at this", "attachments": [{ "path": "/workspace/demo-app/shot.png" }] }),
-    ] {
-        assert_eq!(steer_text_of(&body), Err(STEER_ATTACHMENTS_UNSUPPORTED.to_string()));
-    }
 }
 
 #[tokio::test]
-async fn link_status_reports_steer_attachments_from_the_installed_contract() {
-    for (contract, expected) in [
-        (Some(steer_contract(json!({}))), false),
-        (Some(steer_contract(json!({ "attachments": { "type": "array" } }))), true),
-        (None, false),
-    ] {
-        let fake = Fake::start(basic(|_, _| None)).await;
-        let (tx, _rx) = broadcast::channel(16);
-        let links = SessionLinks::with_attach(EventEmitter::for_channel(tx), fake.attach());
-        let cfg = two_agent_local_config();
-        // Not connected yet: unknown, so no.
-        assert!(links.statuses(&cfg).iter().all(|st| !st.steer_attachments));
-        let host = links.host_link(&cfg, "host-local").expect("host link");
-        host.set_contract_override(contract);
-        host.ensure_connected().await.expect("connect");
-        for st in links.statuses(&cfg) {
-            assert_eq!(st.state, "connected");
-            // A contract that declares them is not enough while Iris cannot send them.
-            assert_eq!(st.steer_attachments, expected && STEER_CAN_SEND_ATTACHMENTS);
-        }
-    }
+async fn a_steers_pictures_are_put_on_the_host_in_the_running_turns_session() {
+    let fake = Fake::start(basic(|method, _| {
+        (method == "image.attach_bytes")
+            .then(|| Reply::Ok(json!({ "attached": true, "path": "/cache/images/upload_7.png", "mime": "image/png" })))
+    }))
+    .await;
+    let bench = self::bench(&fake);
+    let (run_id, _) = bench.link.send_turn(SID, "Build the page", Vec::new(), None, "sub-1").await.expect("send");
+    bench.link.subscribe(&run_id, false).await.expect("subscribe");
+    let picture = OutgoingImage { name: "shot.png".into(), mime: "image/png".into(), bytes: vec![1, 2, 3] };
+    let staged = bench.link.stage_steer_images(&run_id, &[picture]).await.expect("staged");
+    assert_eq!(staged, vec![("/cache/images/upload_7.png".to_string(), "image/png".to_string())]);
+    let sent = &fake.calls("image.attach_bytes")[0];
+    assert_eq!(sent["session_id"], SID);
+    assert_eq!(sent["filename"], "shot.png");
+    assert_eq!(sent["content_base64"], "AQID");
+    // Nothing was steered yet: the text naming the picture goes next.
+    assert!(fake.calls("session.steer").is_empty());
+    // A run the link does not know is refused before anything is sent.
+    let unknown = bench.link.stage_steer_images("run-unknown", &[]).await;
+    assert!(unknown.is_err());
 }
 
 #[tokio::test]
@@ -2196,7 +2169,7 @@ async fn a_steer_sends_text_only_and_a_refused_one_is_reported() {
         _ => None,
     }))
     .await;
-    let mut bench = self::bench(&fake);
+    let bench = self::bench(&fake);
     let (run_id, _) = bench.link.send_turn(SID, "Hello", Vec::new(), None, "sub-1").await.expect("send");
     bench.link.subscribe(&run_id, false).await.expect("subscribe");
     let refused = bench.link.steer(&run_id, "Look", false).await.expect_err("rejected steer");

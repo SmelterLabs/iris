@@ -266,13 +266,8 @@
      */
     railAttachments?: { key: string; files: ProjectEntry[]; seq: number } | null;
     onSend: (text: string, attachments: ChatAttachment[]) => Promise<void>;
-    /** Steer the running turn; chips are passed only when `steerAttachments` allows them. */
+    /** Steer the running turn; chips are passed only when the host takes them with a steer. */
     onSteer: (text: string, attachments?: ChatAttachment[]) => Promise<void>;
-    /**
-     * The session's gateway is known to take attachments with a steer. Unknown is false: the
-     * composer then offers to stop the run and send the message instead.
-     */
-    steerAttachments?: boolean;
     onStop: () => Promise<void>;
     /**
      * The live voice call of this chat and the engines its host reports; null when the host
@@ -388,7 +383,6 @@
     railAttachments = null,
     onSend,
     onSteer,
-    steerAttachments = false,
     onStop,
     voice = null,
     onVoiceStart = () => {},
@@ -1990,8 +1984,11 @@
   }
 
   const viewKey = $derived(`${session.agentId}:${session.id}`);
-  /** Chips can go with a steer: the gateway is known to take them and has not refused them here. */
-  const canSteerAttachments = $derived(steerAttachments && steerRefusedFor !== viewKey);
+  /**
+   * Chips can go with a steer: the host is known to take them (`caps.steerAttachments`; unknown is
+   * no) and has not refused them in this chat.
+   */
+  const canSteerAttachments = $derived(caps?.steerAttachments === true && steerRefusedFor !== viewKey);
   /**
    * What to say above the chips while a turn runs and they cannot go with a steer. Pictures and
    * every other kind of attachment are treated the same.
@@ -2420,6 +2417,13 @@
   $effect(() => {
     if (keptChipsFor !== null && (keptChipsFor !== viewKey || !isRunning || attachments.length === 0)) {
       keptChipsFor = null;
+    }
+  });
+
+  // A refused steer with attachments counts for that turn only: the next turn tries again.
+  $effect(() => {
+    if (steerRefusedFor !== null && (steerRefusedFor !== viewKey || !isRunning)) {
+      steerRefusedFor = null;
     }
   });
 

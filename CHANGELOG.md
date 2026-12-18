@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Steer a running turn with pictures and files:** Paste a screenshot, drop a file or pick one while the agent works, and press **Steer**: the attachments reach the agent in that same turn and show in your **You · steer** bubble, with or without text. The agent is given each picture and file by its path on its host and opens it, or looks at the picture with its vision tool. A gateway used over the HTTP API needs the Iris bridge plugin with uploads; without it the composer still offers **Stop & send** or **Keep for next message**. Update the bridge plugin on gateways whose agents run in a sandbox, so pictures are kept where the vision tool may read them.
+
 ## [0.4.0] - 2026-12-18
 
 ### Added

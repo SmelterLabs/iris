@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 /**
- * Attachments in the composer while a turn runs. A steer carries them only when the gateway is
- * known to take them; otherwise the composer says so and offers to stop the run and send the
- * message as a normal one. Rust is replaced by scripted answers.
+ * Attachments in the composer while a turn runs. A steer carries them only when the host is
+ * known to take them (`steerAttachments` in its capabilities); otherwise the composer says so and
+ * offers to stop the run and send the message as a normal one. Rust is replaced by scripted answers.
  */
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chipFromStaged } from '../attachments';
+import { chipFromStaged, parseSentSteer, PICTURES_BLOCK_FOOTER, PICTURES_BLOCK_HEADER } from '../attachments';
 import { appendRunSteer, createInitialRunState } from '../runs';
-import { buildLiveTurn } from '../transcript';
+import { buildHistoryTurns, buildLiveTurn } from '../transcript';
 import type { ActiveRunState, ChatAttachment, HostCapabilities, SessionSummary, StagedAttachment } from '../types';
 import ChatWorkspace from './ChatWorkspace.svelte';
 
@@ -20,6 +20,7 @@ const LOCAL: HostCapabilities = {
   maxUploadBytes: null,
   projectFiles: true,
   visionLookup: false,
+  steerAttachments: false,
 };
 
 const rust = vi.hoisted(() => ({
@@ -144,6 +145,7 @@ function renderComposer(over: { attachments?: ChatAttachment[]; draft?: string; 
   const onSteer = vi.fn().mockResolvedValue(undefined);
   const onStop = vi.fn().mockResolvedValue(undefined);
   const noop = vi.fn();
+  rust.getHostCapabilities.mockResolvedValue({ ...LOCAL, steerAttachments: over.steerAttachments ?? false });
   const props = $state({
     session,
     hostName: 'Local Host',
@@ -161,7 +163,6 @@ function renderComposer(over: { attachments?: ChatAttachment[]; draft?: string; 
     onSelectFolder: noop,
     dropActive: false,
     droppedFiles: null,
-    steerAttachments: over.steerAttachments ?? false,
     get draft() {
       return state.draft;
     },
@@ -241,6 +242,24 @@ describe('steering on a gateway that takes attachments', () => {
     expect(state.draft).toBe('');
   });
 
+  it('does not steer while a chip is still uploading or failed, and says why', async () => {
+    for (const blocked of [
+      { ...notes, status: 'uploading' as const, progress: 0.4 },
+      { ...notes, status: 'error' as const, error: 'The upload failed' },
+    ]) {
+      const { state, onSteer } = renderComposer({ attachments: [blocked], draft: 'Use this', steerAttachments: true });
+      await settle();
+      enter();
+      await settle();
+      expect(onSteer).not.toHaveBeenCalled();
+      expect(document.body.textContent).toMatch(/still uploading|could not be attached/);
+      expect(state.chips).toEqual([blocked]);
+      expect(state.draft).toBe('Use this');
+      for (const instance of mounted) unmount(instance);
+      mounted = [];
+    }
+  });
+
   it('keeps the text and the chips when the steer fails, and offers Stop & send', async () => {
     const { state, onSteer, onStop, onSend, endRun } = renderComposer({
       attachments: [picture],
@@ -273,6 +292,32 @@ describe('steering on a gateway that takes attachments', () => {
     endRun('cancelled');
     await settle();
     expect(onSend).toHaveBeenCalledWith('Match this layout', [picture]);
+  });
+});
+
+describe('a refused steer with attachments', () => {
+  it('counts for that turn only: the next turn tries the attachments again', async () => {
+    const { props, state, onSteer } = renderComposer({ attachments: [picture], draft: 'Too long', steerAttachments: true });
+    onSteer.mockRejectedValueOnce(new Error('This is too long to add to a running turn.'));
+    await settle();
+    enter();
+    await settle();
+    expect(q(NOTE)!.textContent).toContain('did not take the attachments');
+
+    // The turn ends, and a new one starts in the same chat.
+    props.activeRun = { ...runningRun(), status: 'completed' };
+    flushSync();
+    await settle();
+    props.activeRun = { ...runningRun(), runId: 'run-2' };
+    flushSync();
+    await settle();
+    expect(q(NOTE)).toBeNull();
+    state.draft = 'Shorter';
+    flushSync();
+    enter();
+    await settle();
+    expect(onSteer).toHaveBeenLastCalledWith('Shorter', [picture]);
+    expect(state.chips).toEqual([]);
   });
 });
 
@@ -424,5 +469,42 @@ describe('a steer in the transcript', () => {
     // A steer with text only is unchanged.
     const plain = buildLiveTurn(appendRunSteer(runningRun(), 'Use the other file', 1_002_000)).blocks.at(-1);
     expect(plain).toMatchObject({ steer: true, pictures: [], files: [] });
+  });
+});
+
+describe('a stored steer', () => {
+  const stored = [
+    'Match this layout',
+    '',
+    '--- Attached file: notes.txt ---\nalpha\n--- End of notes.txt ---',
+    '',
+    PICTURES_BLOCK_HEADER,
+    '- picture "shot.png" (image/png): /srv/hermes/cache/images/upload_1.png',
+    PICTURES_BLOCK_FOOTER,
+  ].join('\n');
+
+  it('reads the typed text, the files and the pictures back out of the text', () => {
+    const steer = parseSentSteer(stored);
+    expect(steer.text).toBe('Match this layout');
+    expect(steer.files.map((f) => [f.kind, f.name, f.content])).toEqual([['text', 'notes.txt', 'alpha']]);
+    expect(steer.pictures.map((p) => [p.name, p.path])).toEqual([['shot.png', '/srv/hermes/cache/images/upload_1.png']]);
+    // A picture alone: the question Iris adds is not shown as typed text.
+    const alone = parseSentSteer(`What do you see in this image?\n\n${PICTURES_BLOCK_HEADER}\n- picture "a.png" (image/png): /h/a.png\n${PICTURES_BLOCK_FOOTER}`);
+    expect(alone.text).toBe('');
+    // Text that only looks like the block is left alone.
+    expect(parseSentSteer('Look at [End of attached pictures]').text).toBe('Look at [End of attached pictures]');
+  });
+
+  it('shows its chips in the transcript after a reload', () => {
+    const turns = buildHistoryTurns([
+      { role: 'user', content: 'Build the page', timestamp: 1 },
+      { role: 'assistant', content: '', timestamp: 2, tool_calls: [{ id: 't1', function: { name: 'terminal', arguments: '{}' } }] },
+      { role: 'user', content: stored, display_kind: 'steer', timestamp: 3 },
+    ] as never);
+    const steer = turns[0].blocks.find((block) => block.kind === 'user' && block.steer);
+    if (steer?.kind !== 'user') throw new Error('no steer block');
+    expect(steer.text).toBe('Match this layout');
+    expect(steer.files.map((f) => f.name)).toEqual(['notes.txt']);
+    expect(steer.pictures.map((p) => p.name)).toEqual(['shot.png']);
   });
 });

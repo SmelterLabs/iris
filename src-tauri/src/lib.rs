@@ -1221,31 +1221,45 @@ async fn approve_run(
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn steer_run(
     state: State<'_, AppState>,
+    attachments: State<'_, attachment_commands::AttachmentState>,
     agent_id: String,
     run_id: String,
     body: Value,
 ) -> Result<Value, String> {
-    let cfg = state.snapshot_config()?;
-    // Text only on both transports; attachments are refused rather than dropped.
-    let text = session_link::steer_text_of(&body)?;
     // Said aloud on a live voice call, which runs over the session connection only.
     let spoken = body.get("spoken").and_then(Value::as_bool) == Some(true);
-    if session_link::session_uses_link(&cfg, &agent_id) {
+    let steer = attachment_commands::read_steer_body(&body)?;
+    // A steer reaches the agent as text on both transports: chips are turned into text, and
+    // their pictures put on the host, before anything is steered. Any failure leaves them all.
+    let (text, staged) = if steer.items.is_empty() {
+        (session_link::steer_text_of(&body)?, None)
+    } else {
+        let (text, staged, local) =
+            attachment_commands::steer_text_with_attachments(&state, &attachments, &agent_id, &run_id, steer).await?;
+        (text, Some((staged, local)))
+    };
+    let cfg = state.snapshot_config()?;
+    let answer = if session_link::session_uses_link(&cfg, &agent_id) {
         let link = state.links.link(&cfg, &agent_id).ok_or_else(|| {
             session_link::format_native_unavailable_error("host transport unavailable")
         })?;
-        return link.steer(&run_id, &text, spoken).await.map_err(|e| match e {
+        link.steer(&run_id, &text, spoken).await.map_err(|e| match e {
             session_link::LinkError::Unavailable(r) => {
                 session_link::format_native_unavailable_error(&r)
             }
             other => other.to_string(),
-        });
+        })?
+    } else {
+        state
+            .gateway
+            .control_run(&cfg, &agent_id, &run_id, "steer", &serde_json::json!({ "input": text }))
+            .await
+            .map_err(|e| e.to_string())?
+    };
+    if let Some((staged, local)) = staged {
+        attachment_commands::release_steered(&attachments, staged, local).await;
     }
-    state
-        .gateway
-        .control_run(&cfg, &agent_id, &run_id, "steer", &body)
-        .await
-        .map_err(|e| e.to_string())
+    Ok(answer)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]

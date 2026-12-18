@@ -45,6 +45,11 @@ pub struct HostCapabilities {
     pub project_files: bool,
     /// The host can say whether a model accepts pictures.
     pub vision_lookup: bool,
+    /// Attachments can go with a steer of a running turn. A steer reaches the agent as text, so
+    /// each picture is first put on the host, and the steer names its path there. Over the HTTP
+    /// API that needs the bridge's upload route; over the session connection Hermes stores the
+    /// picture itself.
+    pub steer_attachments: bool,
 }
 
 fn no_bridge(local: bool, reachable: bool) -> HostCapabilities {
@@ -56,6 +61,7 @@ fn no_bridge(local: bool, reachable: bool) -> HostCapabilities {
         max_upload_bytes: None,
         project_files: local,
         vision_lookup: false,
+        steer_attachments: false,
     }
 }
 
@@ -73,6 +79,7 @@ pub fn parse_capabilities(body: &Value, local: bool) -> HostCapabilities {
             .filter(|_| uploads),
         project_files: local || body.get("files").and_then(Value::as_bool).unwrap_or(false),
         vision_lookup: body.get("vision").and_then(Value::as_bool).unwrap_or(false),
+        steer_attachments: uploads,
     }
 }
 
@@ -188,6 +195,29 @@ where
         .await
         .map_err(|e| describe_gateway_error(&e))?;
     classify_upload_response(status, &body, &staged.name)
+}
+
+/// Put a picture of a steer on the agent's host and answer with its path there.
+///
+/// `kind=picture` asks the bridge to keep it where Hermes's vision tool may read it, also when the
+/// agent's commands run in a sandbox (the media cache of the Hermes home). An older bridge does
+/// not know the parameter and keeps it with the other uploads, which a vision tool reads when the
+/// agent runs directly on the host.
+pub async fn upload_picture(
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    name: &str,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    let query = [("name", name), ("kind", "picture")];
+    // Chunked, like a file, so the gateway's size check on Content-Length is not what decides.
+    let stream = futures_util::stream::once(async move { Ok::<_, std::io::Error>(bytes) });
+    let (status, body) = gateway
+        .agent_upload(cfg, agent_id, UPLOAD_ROUTE, &query, reqwest::Body::wrap_stream(stream))
+        .await
+        .map_err(|e| describe_gateway_error(&e))?;
+    classify_upload_response(status, &body, name)
 }
 
 /// Remove an uploaded copy that was never sent. Best effort: the plugin also clears old uploads.
@@ -443,6 +473,30 @@ mod tests {
         assert!(!reports.is_empty());
         assert!(reports.windows(2).all(|w| w[0] < w[1]));
         assert!(*reports.last().unwrap() <= content.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn a_steers_picture_is_uploaded_as_a_picture() {
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let (client, cfg) = setup(&spawn_gateway("bridge", Arc::clone(&seen)).await, TOKEN);
+        let path = upload_picture(&client, &cfg, "agent-alpha", "shot.png", vec![9, 8, 7]).await.expect("uploaded");
+        assert_eq!(path, "/srv/hermes/attachments/iris_0123456789ab_report.pdf");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.body, vec![9, 8, 7]);
+        assert!(seen.target.contains("name=shot.png") && seen.target.contains("kind=picture"), "{}", seen.target);
+
+        let (client, cfg) = setup(&spawn_gateway("plain", Arc::new(Mutex::new(Seen::default()))).await, TOKEN);
+        let refused = upload_picture(&client, &cfg, "agent-alpha", "shot.png", vec![1]).await.unwrap_err();
+        assert!(refused.contains("no Iris bridge plugin"), "{refused}");
+    }
+
+    #[test]
+    fn a_steer_takes_attachments_only_where_the_bridge_takes_uploads() {
+        let with = serde_json::json!({"bridge": {"version": 1}, "uploads": {"enabled": true}});
+        let without = serde_json::json!({"bridge": {"version": 1}, "uploads": {"enabled": false}});
+        assert!(parse_capabilities(&with, false).steer_attachments);
+        assert!(!parse_capabilities(&without, true).steer_attachments);
+        assert!(!no_bridge(true, true).steer_attachments);
     }
 
     #[tokio::test]

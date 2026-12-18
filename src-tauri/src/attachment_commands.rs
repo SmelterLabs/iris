@@ -277,6 +277,7 @@ pub async fn attachments_capabilities(
             max_upload_bytes: None,
             project_files: true,
             vision_lookup: true,
+            steer_attachments: true,
         });
     }
     attachment_host::host_capabilities(&state.gateway, &cfg, &agent_id).await
@@ -536,6 +537,149 @@ pub async fn send_turn(
     Ok(SendTurnResult { run_id, status, input_text, images })
 }
 
+// --- Steering with attachments --------------------------------------------------------------
+
+/// Opens the list of pictures a steer names by path. The agent reads them with its vision tool.
+pub const PICTURES_BLOCK_HEADER: &str =
+    "[Attached pictures: these image files are on your host. Look at each one with your vision tool (vision_analyze) before you continue.]";
+pub const PICTURES_BLOCK_FOOTER: &str = "[End of attached pictures]";
+/// The longest steer Iris sends, in characters. The HTTP API cuts a steer's text at 65,536
+/// characters without saying so; a steer that would be cut is refused instead.
+pub const MAX_STEER_CHARS: usize = 64_000;
+pub const STEER_TOO_LONG: &str =
+    "This is too long to add to a running turn. Stop the run to send it as a message, or attach large text as a file.";
+
+/// The body of a `steer_run` command.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteerBody {
+    #[serde(default)]
+    pub input: String,
+    #[serde(default)]
+    pub items: Vec<SendItem>,
+    /// The session's project folder on the agent's host; `@file:` mentions are resolved in it.
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+/// Read a steer body. `items` that are not the chips the composer sends are refused, so nothing
+/// is dropped on the way.
+pub fn read_steer_body(body: &Value) -> Result<SteerBody, String> {
+    // Attachments are named only as chips (`items`); anything else would not reach the agent.
+    if body.get("attachments").and_then(Value::as_array).is_some_and(|list| !list.is_empty()) {
+        return Err("These attachments cannot be added to a running turn. Remove them and attach them again.".to_string());
+    }
+    serde_json::from_value::<SteerBody>(body.clone())
+        .map_err(|_| "These attachments cannot be added to a running turn. Remove them and attach them again.".to_string())
+}
+
+/// The file name a picture is stored under on the host: its own name with the extension of what
+/// is sent (a fitted picture can be a different format).
+fn picture_file_name(name: &str, mime: &str) -> String {
+    let ext = match mime {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "png",
+    };
+    let stem = Path::new(name).file_stem().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty()).unwrap_or("picture");
+    format!("{stem}.{ext}")
+}
+
+/// The steer text: what `compose` built, then one line per picture with its path on the host.
+pub fn steer_text_with_pictures(input_text: &str, pictures: &[(String, String, String)]) -> Result<String, String> {
+    let mut text = input_text.to_string();
+    if !pictures.is_empty() {
+        let lines: Vec<String> = pictures
+            .iter()
+            .map(|(name, mime, path)| format!("- picture \"{}\" ({mime}): {path}", name.replace('\\', "\\\\").replace('"', "\\\"")))
+            .collect();
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&format!("{PICTURES_BLOCK_HEADER}\n{}\n{PICTURES_BLOCK_FOOTER}", lines.join("\n")));
+    }
+    if text.trim().is_empty() {
+        return Err("There is nothing to send.".to_string());
+    }
+    if text.chars().count() > MAX_STEER_CHARS {
+        return Err(STEER_TOO_LONG.to_string());
+    }
+    Ok(text)
+}
+
+/// Turn a steer with chips into the text a running turn takes, and put its pictures on the
+/// agent's host first. A Hermes steer reaches the agent as text only, so the chips become text
+/// the way a message's do (a text file written in, other files by their path on the host) and
+/// each picture is named by its path there. Answers with the text and the staged attachments to
+/// let go of once the steer is accepted. Fails, before anything is steered, rather than drop a chip.
+pub async fn steer_text_with_attachments(
+    state: &AppState,
+    attachments: &AttachmentState,
+    agent_id: &str,
+    run_id: &str,
+    body: SteerBody,
+) -> Result<(String, Vec<StagedAttachment>, bool), String> {
+    let cfg = state.snapshot_config()?;
+    let on_this_computer = cfg
+        .host_for_agent(agent_id)
+        .map(|(_, host)| is_local_base_url(&host.base_url))
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    let store = Arc::clone(&attachments.store);
+    let aid = agent_id.to_string();
+    let SteerBody { input, items, cwd } = body;
+    let (composed, staged) =
+        blocking(move || prepare_turn(&store, &input, &items, cwd.as_deref(), on_this_computer, &aid)).await??;
+    let Composed { input_text, images, .. } = composed;
+    // The text alone already too long: refuse before anything is put on the host.
+    steer_text_with_pictures(&input_text, &[])?;
+
+    let mut pictures: Vec<(String, String, String)> = Vec::with_capacity(images.len());
+    if crate::session_link::session_uses_link(&cfg, agent_id) {
+        let link = state.links.link(&cfg, agent_id).ok_or_else(|| {
+            crate::session_link::format_native_unavailable_error("host transport unavailable")
+        })?;
+        let outgoing: Vec<crate::session_link::OutgoingImage> = images
+            .iter()
+            .map(|image| crate::session_link::OutgoingImage {
+                name: picture_file_name(&image.name, &image.mime),
+                mime: image.mime.clone(),
+                bytes: image.bytes.clone(),
+            })
+            .collect();
+        let stored = link.stage_steer_images(run_id, &outgoing).await.map_err(|e| match e {
+            crate::session_link::LinkError::Unavailable(reason) => {
+                crate::session_link::format_native_unavailable_error(&reason)
+            }
+            other => other.to_string(),
+        })?;
+        for (image, (path, mime)) in images.iter().zip(stored) {
+            pictures.push((image.name.clone(), mime, path));
+        }
+    } else {
+        for image in images {
+            let file_name = picture_file_name(&image.name, &image.mime);
+            let path = attachment_host::upload_picture(&state.gateway, &cfg, agent_id, &file_name, image.bytes).await?;
+            pictures.push((image.name, image.mime, path));
+        }
+    }
+    let text = steer_text_with_pictures(&input_text, &pictures)?;
+    Ok((text, staged, on_this_computer))
+}
+
+/// Let go of the staged files of a steer the gateway accepted, as `send_turn` does for a message.
+pub async fn release_steered(attachments: &AttachmentState, staged: Vec<StagedAttachment>, on_this_computer: bool) {
+    let store = Arc::clone(&attachments.store);
+    let _ = blocking(move || {
+        for item in &staged {
+            // A file Iris made that the agent was pointed at by path must stay readable.
+            let by_path = on_this_computer && item.kind == AttachmentKind::File;
+            store.release(&item.id, by_path);
+        }
+    })
+    .await;
+}
+
 /// A picture of a stored message, found by the path the gateway recorded for it.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -715,6 +859,64 @@ mod tests {
         let odd = [SendItem::Path { name: "x".to_string(), path: "/workspace/a\nb".to_string(), is_dir: false }];
         assert!(prepare_turn(&store, "hi", &odd, None, true, "agent-alpha").unwrap_err().contains("cannot send"));
         assert!(prepare_turn(&store, " ", &[], None, true, "agent-alpha").is_err());
+    }
+
+    #[test]
+    fn a_steer_body_names_chips_only() {
+        let body = read_steer_body(&serde_json::json!({
+            "input": "Match this",
+            "items": [{"type": "staged", "id": "att-1"}],
+            "cwd": "/workspace/demo-app",
+            "spoken": false
+        }))
+        .unwrap();
+        assert_eq!(body.input, "Match this");
+        assert_eq!(body.items, vec![SendItem::Staged { id: "att-1".to_string() }]);
+        assert_eq!(body.cwd.as_deref(), Some("/workspace/demo-app"));
+        // A chip Iris does not know, or attachments in another spelling, are refused, not dropped.
+        assert!(read_steer_body(&serde_json::json!({"input": "x", "items": [{"id": "shot"}]})).is_err());
+        assert!(read_steer_body(&serde_json::json!({"input": "x", "attachments": [{"path": "/a.png"}]})).is_err());
+        assert!(read_steer_body(&serde_json::json!({"input": "x", "attachments": []})).is_ok());
+    }
+
+    #[test]
+    fn a_steer_names_each_picture_by_its_path_on_the_host() {
+        let pictures = vec![
+            ("shot.png".to_string(), "image/png".to_string(), "/srv/hermes/cache/images/upload_1.png".to_string()),
+            ("say \"hi\".jpg".to_string(), "image/jpeg".to_string(), "/srv/hermes/cache/iris-pictures/iris_ab_x.jpg".to_string()),
+        ];
+        let text = steer_text_with_pictures("Match this layout", &pictures).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "Match this layout\n\n{PICTURES_BLOCK_HEADER}\n- picture \"shot.png\" (image/png): /srv/hermes/cache/images/upload_1.png\n- picture \"say \\\"hi\\\".jpg\" (image/jpeg): /srv/hermes/cache/iris-pictures/iris_ab_x.jpg\n{PICTURES_BLOCK_FOOTER}"
+            )
+        );
+        assert_eq!(steer_text_with_pictures("", &[]), Err("There is nothing to send.".to_string()));
+        let long = "x".repeat(MAX_STEER_CHARS + 1);
+        assert_eq!(steer_text_with_pictures(&long, &[]), Err(STEER_TOO_LONG.to_string()));
+        assert_eq!(picture_file_name("shot.png", "image/jpeg"), "shot.jpg");
+        assert_eq!(picture_file_name("", "image/png"), "picture.png");
+    }
+
+    #[test]
+    fn a_steer_with_chips_is_built_like_a_message() {
+        let dir = tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path().join("attachments"));
+        let notes = store.stage_bytes("notes.txt", b"alpha", "upload").unwrap();
+        let picture = store.stage_bytes("shot.png", &tiny_png(), "clipboard").unwrap();
+        let items = [SendItem::Staged { id: notes.id }, SendItem::Staged { id: picture.id }];
+        let (composed, _) = prepare_turn(&store, "", &items, None, true, "agent-alpha").unwrap();
+        // The text file travels in the text; the picture is left to be named by its path.
+        assert!(composed.input_text.contains("--- Attached file: notes.txt ---\nalpha"));
+        assert_eq!(composed.images.len(), 1);
+        let text = steer_text_with_pictures(&composed.input_text, &[(
+            "shot.png".to_string(),
+            "image/png".to_string(),
+            "/cache/images/upload_1.png".to_string(),
+        )])
+        .unwrap();
+        assert!(text.ends_with(&format!("- picture \"shot.png\" (image/png): /cache/images/upload_1.png\n{PICTURES_BLOCK_FOOTER}")));
     }
 
     #[test]
