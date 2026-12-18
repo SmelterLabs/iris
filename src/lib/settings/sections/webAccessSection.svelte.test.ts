@@ -490,6 +490,24 @@ describe('Settings → Web and mobile access: how will you connect', () => {
     expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8760');
   });
 
+  it('when only an administrator may set it up: gives the one command to run, to copy', async () => {
+    const command = 'tailscale serve --bg --https=8760 http://127.0.0.1:8760';
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    await render({ ...ON, privateAddress: { state: 'needsAdmin', command } });
+    expect(text()).toContain('lets only an administrator of this computer change what it shares');
+    expect(text()).toContain('Open a terminal as administrator, run this command once, then choose Check again.');
+    expect(one('[data-web-access-admin-command]')?.textContent?.trim()).toBe(command);
+    // Not the guide: its steps would be refused the same way.
+    expect(one('[data-web-access-guide]')).toBeNull();
+    expect(one('[data-web-access-private-setup]')).toBeNull();
+    button('Copy command').click();
+    await settle();
+    expect(writeText).toHaveBeenCalledWith(command);
+    expect(one('[data-web-access-check]')).not.toBeNull();
+    vi.unstubAllGlobals();
+  });
+
   it('says so when the port changed but the private address could not follow', async () => {
     await render(READY);
     const notice =

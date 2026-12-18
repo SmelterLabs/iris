@@ -22,11 +22,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Unload local models from the GPU panel:** The status bar's GPU panel now lists the local models Iris manages that are loaded on each host, with **Unload** beside each, so you can free video memory without opening a model picker. The memory reading updates as soon as the model has stopped.
 
 ### Changed
+
 - **Unloading no longer waits for an idle chat:** When a chat is mid-turn on the model, the unload confirmation says how many chats it would interrupt and lets you go ahead, from the GPU panel and from the model picker. Loading and swapping still wait for those chats to finish.
+- **Web and mobile access keeps to the private address:** While a private address is in use, Iris no longer also answers on the home network, where the connection is not encrypted. Removing the private address brings the home-network address back.
+- **Install Iris from the browser tab:** The web app now offers to install itself as a full-screen app, with one **Install** button where the browser allows it and the right steps for Samsung Internet, Safari and others. It explains the Google Play Protect question that Samsung Internet's install leads to, which ended in "Couldn't install web app" when declined.
 - **Spoken corrections are marked as spoken:** A correction you say while the agent works is now sent with a mark that the voice already answered you, so the agent applies the change without replying to it again. It needs a Hermes on the host whose gateway contract lists the mark; with an older one the correction is added as before.
 
 ### Fixed
+
 - **A greeting no longer opens your next request:** Words the voice answered itself, such as "Hi", were sometimes put at the start of the next request sent to the agent. They are now left out.
+- **Private address when Tailscale wants an administrator:** When Tailscale refuses because only an administrator may change what it shares, Settings now shows the exact command to run once, with a copy button, and no longer points to a guide whose steps were refused the same way.
+- **Pairing lockout behind a private address:** Wrong pairing codes from one device no longer lock out your other devices when they all arrive through the private address.
 
 ## [0.3.5] - 2026-12-17
 

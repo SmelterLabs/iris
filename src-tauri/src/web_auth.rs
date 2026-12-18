@@ -471,6 +471,14 @@ pub async fn guard(State(auth): State<Arc<DeviceAuth>>, request: Request, next: 
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |info| info.0.ip());
+        // Behind a forwarder on this computer (a private address) every browser arrives
+        // from this computer's own address. The forwarder names the real one; counting
+        // wrong codes against it keeps one device's mistakes from locking out the others.
+        // Only a connection from this computer is believed about that.
+        let peer = Some(peer)
+            .filter(IpAddr::is_loopback)
+            .and_then(|_| headers.get("x-forwarded-for")?.to_str().ok()?.rsplit(',').next()?.trim().parse().ok())
+            .unwrap_or(peer);
         let Some(asked) = axum::body::to_bytes(request.into_body(), 4096)
             .await
             .ok()
@@ -1030,6 +1038,32 @@ mod tests {
             .unwrap();
         assert_eq!(right.status(), 429);
         assert!(auth.devices().is_empty());
+    }
+
+    #[tokio::test]
+    async fn behind_a_forwarder_on_this_computer_wrong_codes_count_against_the_real_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let base = serve(guarded(&auth)).await;
+        let client = reqwest::Client::new();
+        let code = auth.new_code(now_secs()).unwrap().code;
+        let try_from = |device: &'static str, code: String| {
+            client
+                .post(format!("{base}{PAIR_ROUTE}"))
+                .header("origin", &base)
+                .header("x-forwarded-for", device)
+                .json(&json!({ "code": code }))
+                .send()
+        };
+        // One device types wrong codes until it is locked out...
+        for _ in 0..=ADDRESS_FREE_TRIES {
+            try_from("203.0.113.9, 100.64.0.7", wrong(&code)).await.unwrap();
+        }
+        assert_eq!(try_from("100.64.0.7", wrong(&code)).await.unwrap().status(), 429);
+        // ...and another device, arriving through the same forwarder, still pairs.
+        let fresh = auth.new_code(now_secs()).unwrap().code;
+        assert_eq!(try_from("100.64.0.8", fresh).await.unwrap().status(), 200);
+        assert_eq!(auth.devices().len(), 1);
     }
 
     #[tokio::test]

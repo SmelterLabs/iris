@@ -208,8 +208,32 @@ mod desktop {
             ),
             _ => None,
         };
+        let ready = matches!(answer, Some(PrivateAddress::Ready { .. }));
+        let on = answer.is_some();
         *app.state::<PrivateAddressSeen>().0.lock().unwrap_or_else(|e| e.into_inner()) = answer;
+
+        // With a private address in use the server keeps to this computer: it is reached
+        // through that address alone and no longer answers on the home network, where
+        // nothing is encrypted. Without one it answers on the network again. The listener
+        // is replaced only when that changed.
+        let state = app.state::<AppState>();
+        if on && state.snapshot_config()?.web_access.private_only != ready {
+            apply_and_save(&state.config_path, &state.config, |cfg| {
+                cfg.web_access.private_only = ready;
+                Ok(())
+            })
+            .map_err(|e| e.message)?;
+            app.state::<WebAccess>().stop().await;
+            apply_saved(app).await?;
+        }
         Ok(())
+    }
+
+    /// Look once, at launch, at whether a private address serves this Iris, so the server
+    /// starts out answering where it should even if Settings is never opened: an address
+    /// set up or removed while Iris was closed is followed.
+    pub async fn follow_private_address(app: &AppHandle) -> Result<(), String> {
+        look(app, |run, port| Ok(private_address::detect(run, port))).await
     }
 
     fn local_only() -> bool {
@@ -318,7 +342,8 @@ mod desktop {
 
     /// Bring the server in line with the saved setting: at launch and after each change.
     pub async fn apply_saved(app: &AppHandle) -> Result<(), String> {
-        let WebAccessConfig { enabled, port, .. } = app.state::<AppState>().snapshot_config()?.web_access;
+        let WebAccessConfig { enabled, port, private_only, .. } =
+            app.state::<AppState>().snapshot_config()?.web_access;
         let access = app.state::<WebAccess>();
         if enabled {
             let files = app.clone();
@@ -328,7 +353,7 @@ mod desktop {
             }));
             // Always behind the guard: being on means pairing is enforced.
             let router = build_router(WebContext::from_app(app.clone()), Some(frontend), Some(devices(app)));
-            let ip = if local_only() { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+            let ip = if local_only() || private_only { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
             access.start(ip.into(), port, router).await;
         } else {
             access.stop().await;

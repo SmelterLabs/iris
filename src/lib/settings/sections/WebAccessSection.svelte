@@ -39,6 +39,7 @@
   let problem = $state('');
   let portText = $state('');
   let copied = $state(false);
+  let commandCopied = $state(false);
   let nowSecs = $state(Math.floor(Date.now() / 1000));
   /** What the "How will you connect?" area is doing, shown on its buttons until it returns. */
   let connecting = $state<'setup' | 'remove' | 'check' | null>(null);
@@ -122,6 +123,12 @@
     await navigator.clipboard.writeText(address);
     copied = true;
     setTimeout(() => (copied = false), 1500);
+  }
+
+  async function copyCommand(command: string) {
+    await navigator.clipboard.writeText(command);
+    commandCopied = true;
+    setTimeout(() => (commandCopied = false), 1500);
   }
 
   async function connect(kind: 'setup' | 'remove' | 'check', command: () => Promise<WebAccessInfo>) {
@@ -255,6 +262,7 @@
         <p class="mt-1 text-xs leading-relaxed iris-muted">
           Your own devices open Iris at this address, at home or away, and a phone can install Iris from it as an
           app. Each device needs the {info.provider} app, signed in to your account. Nobody else can open it.
+          While it is in use, Iris answers only through this address and no longer on your home network.
         </p>
         {@render addressLine(privateAddress.address)}
         <div class="mt-2.5">
@@ -290,6 +298,25 @@
               </button>
               {@render guideButton('Set it up yourself instead')}
             </div>
+          {:else if privateAddress.state === 'needsAdmin'}
+            <p class="mt-1 text-xs leading-relaxed iris-muted" data-web-access-needs-admin>
+              {info.provider} lets only an administrator of this computer change what it shares, so Iris could not
+              set the address up for you. Open a terminal as administrator, run this command once, then choose
+              Check again.
+            </p>
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              <code class="select-all rounded bg-white/5 px-2 py-1 font-mono text-xs iris-ink" data-web-access-admin-command>
+                {privateAddress.command}
+              </code>
+              <button
+                type="button"
+                class="iris-control px-2.5 py-1 text-[11px]"
+                onclick={() => privateAddress.state === 'needsAdmin' && copyCommand(privateAddress.command)}
+              >
+                {commandCopied ? 'Copied' : 'Copy command'}
+              </button>
+            </div>
+            <div class="mt-2.5">{@render checkAgain()}</div>
           {:else if privateAddress.state === 'signedOut'}
             <p class="mt-1 text-xs leading-relaxed iris-muted">
               {info.provider} is on this computer, but it is not signed in or not connected. Open {info.provider},

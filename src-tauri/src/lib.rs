@@ -1767,6 +1767,7 @@ pub fn run() {
                 let web_app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let _ = web_access::apply_saved(&web_app).await;
+                    let _ = web_access::follow_private_address(&web_app).await;
                 });
             }
             tauri::async_runtime::spawn(async move {
