@@ -18,6 +18,7 @@ import {
   taskKey,
   type BackgroundTaskApi,
 } from './backgroundTasks';
+import { refreshSessionTasks } from './sessionTaskActivity.svelte';
 import type { BackgroundTask } from './types';
 
 export interface GatewayRestartRequest {
@@ -144,6 +145,7 @@ export async function stopTasksAndContinue(): Promise<void> {
       }
     }),
   );
+  void refreshSessionTasks();
   const now = gatewayRestartGuardState.current;
   if (!now || now.id !== id) return;
   if (remaining.length === 0) {
