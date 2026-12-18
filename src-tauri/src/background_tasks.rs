@@ -11,6 +11,7 @@
 
 use crate::config::{AgentConfig, HostConfig, IrisConfig};
 use crate::native_gateway::{bridge_method, is_method_not_found, map_native_err};
+use crate::session_link::SessionLinks;
 use crate::AppState;
 use futures_util::future::join_all;
 use serde_json::{json, Map, Value};
@@ -122,6 +123,9 @@ fn normalize_task(raw: &Value, agent: &AgentConfig, host: &HostConfig) -> Option
         "exitCode": raw.get("exit_code").and_then(Value::as_i64),
         "completionReason": text(raw, "completion_reason"),
         "detached": flag(raw, "detached"),
+        "commandRedacted": flag(raw, "command_redacted"),
+        // Null when the bridge plugin predates the field.
+        "persistOnRelease": raw.get("persist_on_release").and_then(Value::as_bool),
         "lastOutputLine": text(raw, "last_output_line").unwrap_or(""),
         "canStop": can_stop,
         "canPause": flag(raw, "can_pause"),
@@ -359,7 +363,7 @@ fn required_task_id(task_id: &str) -> Result<&str, String> {
 
 /// One bridge call for `agent`, or the reason it cannot be made or did not answer.
 async fn bridge_call(
-    state: &AppState,
+    links: &SessionLinks,
     cfg: &IrisConfig,
     agent: &AgentConfig,
     host: &HostConfig,
@@ -371,7 +375,7 @@ async fn bridge_call(
     if let Some((reason, message)) = configured_limit(host) {
         return Err((reason.to_string(), message.to_string()));
     }
-    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, &agent.id) else {
+    let Some((host_link, profile)) = links.host_link_for_agent(cfg, &agent.id) else {
         return Err((
             REASON_GATEWAY_UNAVAILABLE.to_string(),
             "No session connection is available for this agent.".to_string(),
@@ -409,7 +413,7 @@ async fn bridge_call(
 }
 
 async fn list_for_agent(
-    state: &AppState,
+    links: &SessionLinks,
     cfg: &IrisConfig,
     agent: &AgentConfig,
     host: &HostConfig,
@@ -418,7 +422,7 @@ async fn list_for_agent(
     wait_for_connection: bool,
 ) -> (Value, Vec<Value>) {
     match bridge_call(
-        state,
+        links,
         cfg,
         agent,
         host,
@@ -443,7 +447,7 @@ pub async fn list_for_one(
     include_exited: Option<bool>,
 ) -> Result<Value, String> {
     let (agent, host) = agent_and_host(cfg, agent_id)?;
-    let answer = list_for_agent(state, cfg, agent, host, session_id, include_exited, true).await;
+    let answer = list_for_agent(&state.links, cfg, agent, host, session_id, include_exited, true).await;
     Ok(merge_lists(vec![answer]))
 }
 
@@ -451,9 +455,38 @@ pub async fn list_for_one(
 pub async fn list_for_all(state: &AppState, cfg: &IrisConfig, include_exited: Option<bool>) -> Value {
     let calls = cfg.agents.iter().filter_map(|agent| {
         let host = cfg.hosts.iter().find(|h| h.id == agent.host_id)?;
-        Some(list_for_agent(state, cfg, agent, host, None, include_exited, false))
+        Some(list_for_agent(&state.links, cfg, agent, host, None, include_exited, false))
     });
     merge_lists(join_all(calls).await)
+}
+
+/// The running and paused tasks of one agent, for the snapshot taken before Iris restarts its
+/// gateway. `None` when they cannot be read (a host on the HTTP API, a gateway without the bridge
+/// plugin or its process registry, a gateway that does not answer): the restart then goes ahead
+/// with nothing recorded, never with an error.
+pub async fn list_running_for_restart(
+    links: &SessionLinks,
+    cfg: &IrisConfig,
+    agent: &AgentConfig,
+    host: &HostConfig,
+) -> Option<Vec<Value>> {
+    let raw = bridge_call(
+        links,
+        cfg,
+        agent,
+        host,
+        "background_processes_list",
+        list_params(None, Some(false)),
+        LIST_TIMEOUT,
+        true,
+    )
+    .await
+    .ok()?;
+    if bridge_limit(&raw).is_some() {
+        return None;
+    }
+    let (_, tasks) = parse_list(&raw, agent, host);
+    Some(tasks.into_iter().filter(|t| !is_finished(t)).collect())
 }
 
 /// A bounded piece of a task's combined stdout/stderr: its tail, or what followed `since`.
@@ -470,7 +503,7 @@ pub async fn read_output(
     let task_id = required_task_id(task_id)?;
     Ok(
         match bridge_call(
-            state,
+            &state.links,
             cfg,
             agent,
             host,
@@ -501,7 +534,7 @@ pub async fn control(
         .ok_or_else(|| "A background task can be stopped, paused or resumed.".to_string())?;
     Ok(
         match bridge_call(
-            state,
+            &state.links,
             cfg,
             agent,
             host,
@@ -563,6 +596,8 @@ mod tests {
             "exit_code": null,
             "completion_reason": null,
             "detached": false,
+            "command_redacted": false,
+            "persist_on_release": true,
             "last_output_line": "listening on 5173",
             "can_stop": true,
             "can_pause": true,
@@ -610,6 +645,8 @@ mod tests {
                 "exitCode": null,
                 "completionReason": null,
                 "detached": false,
+                "commandRedacted": false,
+                "persistOnRelease": true,
                 "lastOutputLine": "listening on 5173",
                 "canStop": true,
                 "canPause": true,

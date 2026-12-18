@@ -33,6 +33,9 @@ use tokio::sync::broadcast;
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
+pub mod stopped_tasks;
+pub use stopped_tasks::MAX_BACKGROUND_TASKS_PER_SESSION;
+
 pub const JOURNAL_FILENAME: &str = "restart-resume.json";
 pub const DEFAULT_TTL_SECS: u64 = 1800;
 pub const EVENT_RESTART_RESUME_UPDATED: &str = "iris://restart-resume-updated";
@@ -40,10 +43,14 @@ pub const EVENT_RESTART_RESUME_UPDATED: &str = "iris://restart-resume-updated";
 pub const SKIP_WAITING_USER: &str = "waiting for user input/approval";
 pub const SKIP_ALREADY_COMPLETED: &str = "already completed";
 pub const SKIP_AUTO_RESUME_DISABLED: &str = "auto-resume disabled";
+pub const SKIP_TURN_STARTED: &str = "a turn was already running";
 const FAILED_REASON_PREFIX: &str = "failed: ";
 pub const SKIP_INTERRUPTED_RESUME: &str = "failed: interrupted before resume completed";
 
 pub const RESTART_CONTINUATION_PROMPT: &str = "The Hermes gateway restarted for an update while your previous turn was still in progress. Please inspect the current workspace and conversation transcript, verify what work was already completed, and continue from where you left off without repeating completed side effects.";
+
+/// Reading one agent's background tasks before a restart is given up on after this long.
+const BACKGROUND_CAPTURE_TIMEOUT: Duration = Duration::from_secs(8);
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -100,6 +107,8 @@ pub enum RestartSessionStatus {
     Running,
     NeedsApproval,
     NeedsInput,
+    /// The session's turn had finished, but it owned background tasks the gateway restart stops.
+    Idle,
 }
 
 impl RestartSessionStatus {
@@ -108,6 +117,7 @@ impl RestartSessionStatus {
         match (self, other) {
             (Self::NeedsApproval, _) | (_, Self::NeedsApproval) => Self::NeedsApproval,
             (Self::NeedsInput, _) | (_, Self::NeedsInput) => Self::NeedsInput,
+            (Self::Idle, Self::Idle) => Self::Idle,
             _ => Self::Running,
         }
     }
@@ -145,6 +155,39 @@ pub struct RestartSessionEntry {
     pub state: RestartSessionState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_reason: Option<String>,
+    /// Background tasks this session owned that the gateway restart stops (gateway restarts only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background_tasks: Vec<StoppedBackgroundTask>,
+    /// Further stopped tasks of this session beyond `MAX_BACKGROUND_TASKS_PER_SESSION`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub background_tasks_omitted: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// One background task (a command an agent started with a background terminal call) that was
+/// running when Iris restarted its gateway. Hermes ends every such process when its gateway shuts
+/// down, so after the restart the owning agent is told what was stopped. No environment is kept,
+/// and a command that looks like it holds a secret is stored redacted with `commandWithheld`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoppedBackgroundTask {
+    pub task_id: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_secs: Option<u64>,
+    /// Whether the task was started to outlive the agent's turn; absent when the bridge plugin
+    /// does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persist_on_release: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub command_withheld: bool,
 }
 
 impl RestartSessionEntry {
@@ -597,6 +640,14 @@ impl RestartResumeManager {
             journal.gateway_restarted = false;
             journal.awaiting_restart = false;
             journal.restarted_host_id = None;
+            // The gateway did not restart, so its background tasks are still running.
+            journal
+                .sessions
+                .retain(|e| e.status != RestartSessionStatus::Idle);
+            for entry in &mut journal.sessions {
+                entry.background_tasks.clear();
+                entry.background_tasks_omitted = 0;
+            }
             return save_journal_atomic(&self.path, &journal).is_ok();
         }
         remove_journal(&self.path);
@@ -843,38 +894,22 @@ pub async fn capture_before_restart(
         None
     };
 
-    // Key: (agent_id, session_id) -> (host_id, run_id, status)
-    let mut collected: BTreeMap<(String, String), (String, Option<String>, RestartSessionStatus)> =
-        BTreeMap::new();
-
-    let mut record = |agent_id: &str,
+    let mut collected: Collected = BTreeMap::new();
+    let mut record = |collected: &mut Collected,
+                      agent_id: &str,
                       host_id: &str,
                       session_id: &str,
                       run_id: Option<String>,
                       status: RestartSessionStatus| {
-        let agent_id = agent_id.trim();
-        let host_id = host_id.trim();
-        let session_id = session_id.trim();
-        if agent_id.is_empty() || host_id.is_empty() || session_id.is_empty() {
-            return;
-        }
-        if let Some(filter_host) = target_host_filter {
-            if host_id != filter_host {
-                return;
-            }
-        }
-        let key = (agent_id.to_string(), session_id.to_string());
-        match collected.get_mut(&key) {
-            Some(existing) => {
-                if existing.1.is_none() {
-                    existing.1 = run_id;
-                }
-                existing.2 = existing.2.merge(status);
-            }
-            None => {
-                collected.insert(key, (host_id.to_string(), run_id, status));
-            }
-        }
+        record_session(
+            collected,
+            target_host_filter,
+            agent_id,
+            host_id,
+            session_id,
+            run_id,
+            status,
+        )
     };
 
     // 1. In-memory native SessionLinks active non-terminal runs & open approval/clarify prompts.
@@ -887,6 +922,7 @@ pub async fn capture_before_restart(
             RestartSessionStatus::Running
         };
         record(
+            &mut collected,
             &active.agent_id,
             &active.host_id,
             &active.session_id,
@@ -922,6 +958,7 @@ pub async fn capture_before_restart(
         if let Some((agent_id, session_id)) = key.split_once(':') {
             if let Some((_, host)) = cfg.host_for_agent(agent_id) {
                 record(
+                    &mut collected,
                     agent_id,
                     &host.id,
                     session_id,
@@ -983,12 +1020,13 @@ pub async fn capture_before_restart(
             continue;
         };
         let status = classify_run_status(&run);
-        record(&agent_id, &host.id, session_id, Some(run_id), status);
+        record(&mut collected, &agent_id, &host.id, session_id, Some(run_id), status);
     }
 
     // 4. Flag any session with an open gateway-wide pending approval so it is NEVER auto-resumed.
     for approval in pending_approvals {
         record(
+            &mut collected,
             &approval.agent_id,
             &approval.host_id,
             &approval.session_id,
@@ -997,17 +1035,64 @@ pub async fn capture_before_restart(
         );
     }
 
+    // 5. Background tasks on the gateway about to restart. Hermes ends them all on shutdown, so
+    //    record them under the session that started them, including sessions whose turn had
+    //    already finished (`Idle`). Only a gateway restart stops them.
+    let mut stopped: BTreeMap<(String, String), (Vec<StoppedBackgroundTask>, u32)> = BTreeMap::new();
+    if gateway_restarted {
+        if let Some(host_id) = restarted_host_id.as_deref() {
+            let listed = capture_background_tasks(ctx, &cfg, host_id).await;
+            for (agent_id, task) in listed {
+                let candidates = stopped_tasks::owner_candidates(&task);
+                let Some(owner) = candidates
+                    .iter()
+                    .find(|sid| collected.contains_key(&(agent_id.clone(), (*sid).clone())))
+                    .or_else(|| candidates.first())
+                    .cloned()
+                else {
+                    continue; // no session to tell
+                };
+                let Some(record_task) = stopped_tasks::stopped_task_from_listing(&task) else {
+                    continue;
+                };
+                record(
+                    &mut collected,
+                    &agent_id,
+                    host_id,
+                    &owner,
+                    None,
+                    RestartSessionStatus::Idle,
+                );
+                let slot = stopped.entry((agent_id, owner)).or_default();
+                if slot.0.len() < MAX_BACKGROUND_TASKS_PER_SESSION {
+                    slot.0.push(record_task);
+                } else {
+                    slot.1 = slot.1.saturating_add(1);
+                }
+            }
+        }
+    }
+
     let entries: Vec<RestartSessionEntry> = collected
         .into_iter()
-        .map(|((agent_id, session_id), (host_id, run_id, status))| RestartSessionEntry {
-            agent_id,
-            host_id,
-            session_id,
-            run_id,
-            status,
-            state: RestartSessionState::Pending,
-            skip_reason: None,
+        .map(|((agent_id, session_id), (host_id, run_id, status))| {
+            let (background_tasks, background_tasks_omitted) = stopped
+                .remove(&(agent_id.clone(), session_id.clone()))
+                .unwrap_or_default();
+            RestartSessionEntry {
+                agent_id,
+                host_id,
+                session_id,
+                run_id,
+                status,
+                state: RestartSessionState::Pending,
+                skip_reason: None,
+                background_tasks,
+                background_tasks_omitted,
+            }
         })
+        // A session recorded only for its tasks keeps its place only while it still has some.
+        .filter(|e| e.status != RestartSessionStatus::Idle || !e.background_tasks.is_empty())
         .collect();
 
     ctx.manager.write_captured_journal_with_arm_at(
@@ -1017,6 +1102,84 @@ pub async fn capture_before_restart(
         gateway_restarted,
         now_secs(),
     )
+}
+
+type Collected = BTreeMap<(String, String), (String, Option<String>, RestartSessionStatus)>;
+
+/// Adds one captured session, merging with an earlier record of it (the more cautious status
+/// wins). Sessions on other hosts than `host_filter` are ignored.
+fn record_session(
+    collected: &mut Collected,
+    host_filter: Option<&str>,
+    agent_id: &str,
+    host_id: &str,
+    session_id: &str,
+    run_id: Option<String>,
+    status: RestartSessionStatus,
+) {
+    let agent_id = agent_id.trim();
+    let host_id = host_id.trim();
+    let session_id = session_id.trim();
+    if agent_id.is_empty() || host_id.is_empty() || session_id.is_empty() {
+        return;
+    }
+    if let Some(filter_host) = host_filter {
+        if host_id != filter_host {
+            return;
+        }
+    }
+    let key = (agent_id.to_string(), session_id.to_string());
+    match collected.get_mut(&key) {
+        Some(existing) => {
+            if existing.1.is_none() {
+                existing.1 = run_id;
+            }
+            existing.2 = existing.2.merge(status);
+        }
+        None => {
+            collected.insert(key, (host_id.to_string(), run_id, status));
+        }
+    }
+}
+
+/// The running background tasks of every agent on `host_id`, read through the bridge plugin in
+/// parallel, as `(agent_id, normalized task)`. An agent whose tasks cannot be read (no plugin,
+/// HTTP API host, no answer in time) adds nothing. A process reported to several profiles of one
+/// gateway is kept once.
+async fn capture_background_tasks(
+    ctx: &RestartResumeContext,
+    cfg: &IrisConfig,
+    host_id: &str,
+) -> Vec<(String, Value)> {
+    let Some(host) = cfg.hosts.iter().find(|h| h.id == host_id) else {
+        return Vec::new();
+    };
+    let calls = cfg
+        .agents
+        .iter()
+        .filter(|a| a.host_id == host_id)
+        .map(|agent| async move {
+            let listed = tokio::time::timeout(
+                BACKGROUND_CAPTURE_TIMEOUT,
+                crate::background_tasks::list_running_for_restart(&ctx.links, cfg, agent, host),
+            )
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+            (agent.id.clone(), listed)
+        });
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for (agent_id, tasks) in join_all(calls).await {
+        for task in tasks {
+            let id = task.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            if !id.is_empty() && seen.insert(id) {
+                out.push((agent_id.clone(), task));
+            }
+        }
+    }
+    out
 }
 
 fn classify_run_status(run: &Value) -> RestartSessionStatus {
@@ -1450,6 +1613,13 @@ async fn reconcile_claimed_entry(
                     );
                 }
                 if info.has_inflight {
+                    // A turn already runs; an extra one would queue behind it. The stopped
+                    // tasks stay recorded for the restart notice.
+                    let reason = (entry.status == RestartSessionStatus::Idle)
+                        .then(|| SKIP_TURN_STARTED.to_string());
+                    if reason.is_some() {
+                        return (RestartSessionState::Skipped, None, reason);
+                    }
                     return (RestartSessionState::Reattached, None, None);
                 }
             }
@@ -1534,15 +1704,33 @@ async fn reconcile_claimed_entry(
             .ok()
     };
 
-    if let Some(ref messages) = messages_opt {
-        if did_turn_complete_after_capture(messages, journal.captured_at_secs) {
-            return (
-                RestartSessionState::Skipped,
-                None,
-                Some(SKIP_ALREADY_COMPLETED.to_string()),
-            );
+    // A session captured only for its background tasks had finished its turn before the
+    // restart; for it this check does not apply.
+    let has_stopped_tasks =
+        !entry.background_tasks.is_empty() || entry.background_tasks_omitted > 0;
+    let mut tasks_only = entry.status == RestartSessionStatus::Idle;
+    if !tasks_only {
+        if let Some(ref messages) = messages_opt {
+            if did_turn_complete_after_capture(messages, journal.captured_at_secs) {
+                if !has_stopped_tasks {
+                    return (
+                        RestartSessionState::Skipped,
+                        None,
+                        Some(SKIP_ALREADY_COMPLETED.to_string()),
+                    );
+                }
+                // The turn finished before the gateway stopped, but its tasks did not survive.
+                tasks_only = true;
+            }
         }
     }
+    let Some(prompt) = continuation_prompt(entry, journal.captured_at_secs, tasks_only) else {
+        return (
+            RestartSessionState::Skipped,
+            None,
+            Some(SKIP_ALREADY_COMPLETED.to_string()),
+        );
+    };
 
     // Step 3.3: Respect `autoResumeAfterRestart` preference before submitting a continuation turn.
     if !cfg.ui.auto_resume_after_restart {
@@ -1570,7 +1758,7 @@ async fn reconcile_claimed_entry(
         match link
             .send_turn(
                 &entry.session_id,
-                RESTART_CONTINUATION_PROMPT,
+                &prompt,
                 Vec::new(),
                 pick.as_ref(),
                 &idempotency_key,
@@ -1587,7 +1775,7 @@ async fn reconcile_claimed_entry(
                         origin: "external".to_string(),
                         display_kind: None,
                         display_text: None,
-                        text: Some(RESTART_CONTINUATION_PROMPT.to_string()),
+                        text: Some(prompt.clone()),
                         in_progress: false,
                     },
                 );
@@ -1602,7 +1790,7 @@ async fn reconcile_claimed_entry(
     } else {
         let body = json!({
             "session_id": entry.session_id,
-            "input": RESTART_CONTINUATION_PROMPT,
+            "input": prompt,
         });
         match ctx
             .gateway
@@ -1624,7 +1812,7 @@ async fn reconcile_claimed_entry(
                             origin: "external".to_string(),
                             display_kind: None,
                             display_text: None,
-                            text: Some(RESTART_CONTINUATION_PROMPT.to_string()),
+                            text: Some(prompt.clone()),
                             in_progress: false,
                         },
                     );
@@ -1638,6 +1826,33 @@ async fn reconcile_claimed_entry(
             ),
         }
     }
+}
+
+/// The one continuation message a captured session is sent after a gateway restart: the
+/// interrupted-turn prompt followed by the stopped background tasks, or only the stopped tasks
+/// (`tasks_only`) for a session whose turn had finished. `None` when there is nothing to say.
+pub fn continuation_prompt(
+    entry: &RestartSessionEntry,
+    captured_at_secs: u64,
+    tasks_only: bool,
+) -> Option<String> {
+    if tasks_only {
+        return stopped_tasks::idle_background_prompt(
+            &entry.background_tasks,
+            entry.background_tasks_omitted,
+            captured_at_secs,
+        );
+    }
+    Some(
+        match stopped_tasks::background_tasks_section(
+            &entry.background_tasks,
+            entry.background_tasks_omitted,
+            captured_at_secs,
+        ) {
+            Some(section) => format!("{RESTART_CONTINUATION_PROMPT}\n\n{section}"),
+            None => RESTART_CONTINUATION_PROMPT.to_string(),
+        },
+    )
 }
 
 /// Spawns a lightweight background listener that triggers `run_restart_resume_with_context`
@@ -1770,6 +1985,8 @@ mod tests {
             status,
             state: RestartSessionState::Pending,
             skip_reason: None,
+            background_tasks: Vec::new(),
+            background_tasks_omitted: 0,
         }
     }
 
@@ -2002,7 +2219,11 @@ mod tests {
                         let id = frame.get("id").cloned().unwrap_or(Value::Null);
                         seen.lock().unwrap().push((method.to_string(), params.clone()));
                         let result = script(method, &params);
-                        let reply = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                        // A script answers `{"__error": {...}}` to make the gateway refuse.
+                        let reply = match result.get("__error") {
+                            Some(err) => json!({ "jsonrpc": "2.0", "id": id, "error": err }),
+                            None => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                        };
                         let _ = socket.send(Message::text(reply.to_string())).await;
                     }
                 });
@@ -2881,5 +3102,432 @@ mod tests {
         );
         assert_eq!(preserved.sessions.len(), 2);
         assert!(preserved.has_runnable_pending());
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Background tasks stopped by a gateway restart
+    // -----------------------------------------------------------------------------------
+
+    const BRIDGE_LIST: &str = "plugin.iris-gateway-bridge.background_processes_list";
+
+    fn bridge_process(id: &str, session: Option<&str>, command: &str) -> Value {
+        json!({
+            "id": id,
+            "command": command,
+            "label": command,
+            "session_id": session,
+            "session_key": session,
+            "cwd": "/workspace/demo-app",
+            "status": "running",
+            "started_at": 1000.0,
+            "pid": 4100,
+            "can_stop": true,
+            "persist_on_release": id.ends_with("persist"),
+            "command_redacted": false,
+        })
+    }
+
+    fn running_resume_answer(sid: &str) -> Value {
+        json!({
+            "session_id": sid,
+            "running": true,
+            "last_sequence": 1,
+            "replay_epoch": "e1",
+            "revision": 1,
+            "execution_generation": 1,
+            "pending": [{ "admission_id": "a-run", "status": "started", "execution_generation": 1 }],
+            "prompts": []
+        })
+    }
+
+    fn idle_resume_answer(sid: &str) -> Value {
+        json!({
+            "session_id": sid,
+            "running": false,
+            "last_sequence": 5,
+            "replay_epoch": "epoch-2",
+            "revision": 3,
+            "execution_generation": 4,
+            "pending": [],
+            "prompts": []
+        })
+    }
+
+    fn task_record(id: &str, command: &str) -> StoppedBackgroundTask {
+        StoppedBackgroundTask {
+            task_id: id.to_string(),
+            command: command.to_string(),
+            cwd: Some("/workspace/demo-app".to_string()),
+            label: None,
+            started_at_secs: Some(1000),
+            persist_on_release: Some(false),
+            command_withheld: false,
+        }
+    }
+
+    fn entry_with_tasks(
+        session_id: &str,
+        status: RestartSessionStatus,
+        tasks: Vec<StoppedBackgroundTask>,
+    ) -> RestartSessionEntry {
+        let mut entry = sample_entry(session_id, status);
+        if status == RestartSessionStatus::Idle {
+            entry.run_id = None;
+        }
+        entry.background_tasks = tasks;
+        entry
+    }
+
+    #[tokio::test]
+    async fn capture_records_stopped_tasks_per_session_with_idle_sessions_caps_and_redaction() {
+        let list_calls = Arc::new(AtomicUsize::new(0));
+        let list_counter = Arc::clone(&list_calls);
+        let script: Arc<dyn Fn(&str, &Value) -> Value + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "runtime.describe" => json!({
+                    "capabilities": ["durable-admission-v1", "event-replay-v1"],
+                    "session_create": { "sources": ["tui"], "parameters": ["cwd"] },
+                }),
+                "session.resume" => {
+                    let sid = params.get("session_id").and_then(Value::as_str).unwrap_or("");
+                    running_resume_answer(sid)
+                }
+                "session.list" => json!({ "sessions": [{ "session_id": "sess-run", "running": true }] }),
+                BRIDGE_LIST => {
+                    list_counter.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(params["include_exited"], false, "only running tasks are asked for");
+                    let mut processes = vec![
+                        bridge_process("proc_run_dev", Some("sess-run"), "pnpm run dev --port 5173"),
+                        bridge_process("proc_idle_persist", Some("sess-idle"), "python -m http.server 8000"),
+                        bridge_process("proc_secret", Some("sess-idle"), "API_TOKEN=abc123 node api.js"),
+                        bridge_process("proc_orphan", None, "sleep 600"),
+                    ];
+                    for i in 0..10 {
+                        processes.push(bridge_process(
+                            &format!("proc_many_{i}"),
+                            Some("sess-many"),
+                            &format!("npm run watch:{i}"),
+                        ));
+                    }
+                    json!({ "supported": true, "capabilities": { "stop": true }, "processes": processes, "truncated": false })
+                }
+                _ => json!({}),
+            });
+
+        let (ws_url, _calls) = start_scripted_ws_gateway(script).await;
+        let dir = tempdir().expect("tempdir");
+        let (ctx, _rx) = build_test_context(dir.path(), local_test_config(true), ws_url);
+        let cfg = ctx.snapshot_config().unwrap();
+        let link = ctx.links.link(&cfg, "agent-alpha").expect("link");
+        link.watch(Some("sess-run")).await.expect("watch run");
+
+        let journal = capture_before_restart(&ctx, true, Some("host-local".into()))
+            .await
+            .expect("capture");
+        assert_eq!(list_calls.load(Ordering::SeqCst), 1);
+
+        let by_id = |sid: &str| journal.sessions.iter().find(|s| s.session_id == sid).cloned();
+        let run = by_id("sess-run").expect("running session");
+        assert_eq!(run.status, RestartSessionStatus::Running, "a task never downgrades a running turn");
+        assert_eq!(run.background_tasks.len(), 1);
+        assert_eq!(run.background_tasks[0].command, "pnpm run dev --port 5173");
+        assert_eq!(run.background_tasks[0].cwd.as_deref(), Some("/workspace/demo-app"));
+        assert_eq!(run.background_tasks[0].started_at_secs, Some(1000));
+
+        let idle = by_id("sess-idle").expect("idle session with tasks is captured");
+        assert_eq!(idle.status, RestartSessionStatus::Idle);
+        assert_eq!(idle.background_tasks.len(), 2);
+        assert_eq!(idle.background_tasks[0].persist_on_release, Some(true));
+        let secret = &idle.background_tasks[1];
+        assert!(secret.command_withheld);
+        assert_eq!(secret.command, "API_TOKEN=*** node api.js");
+
+        let many = by_id("sess-many").expect("capped session");
+        assert_eq!(many.background_tasks.len(), MAX_BACKGROUND_TASKS_PER_SESSION);
+        assert_eq!(many.background_tasks_omitted, 2);
+
+        assert_eq!(journal.sessions.len(), 3, "a task without a session is not attached anywhere");
+        let on_disk = std::fs::read_to_string(ctx.manager.path()).unwrap();
+        assert!(!on_disk.contains("abc123"), "the secret never reaches the journal");
+
+        // An Iris-only restart leaves the gateway (and its tasks) running: nothing is listed.
+        ctx.manager.cancel_unarmed_journal(Some(&journal.restart_id));
+        let iris_only = capture_before_restart(&ctx, false, None).await.expect("capture");
+        assert_eq!(list_calls.load(Ordering::SeqCst), 1, "no bridge call for an Iris-only restart");
+        assert!(iris_only.sessions.iter().all(|s| s.background_tasks.is_empty()
+            && s.status != RestartSessionStatus::Idle));
+    }
+
+    #[tokio::test]
+    async fn capture_without_the_bridge_plugin_records_no_tasks_and_no_error() {
+        let script: Arc<dyn Fn(&str, &Value) -> Value + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "runtime.describe" => json!({
+                    "capabilities": ["durable-admission-v1", "event-replay-v1"],
+                    "session_create": { "sources": ["tui"], "parameters": ["cwd"] },
+                }),
+                "session.resume" => {
+                    let sid = params.get("session_id").and_then(Value::as_str).unwrap_or("");
+                    running_resume_answer(sid)
+                }
+                "session.list" => json!({ "sessions": [{ "session_id": "sess-run", "running": true }] }),
+                BRIDGE_LIST => json!({ "__error": { "code": -32601, "message": "Method not found" } }),
+                _ => json!({}),
+            });
+        let (ws_url, calls) = start_scripted_ws_gateway(script).await;
+        let dir = tempdir().expect("tempdir");
+        let (ctx, _rx) = build_test_context(dir.path(), local_test_config(true), ws_url);
+        let cfg = ctx.snapshot_config().unwrap();
+        ctx.links
+            .link(&cfg, "agent-alpha")
+            .expect("link")
+            .watch(Some("sess-run"))
+            .await
+            .expect("watch");
+
+        let journal = capture_before_restart(&ctx, true, Some("host-local".into()))
+            .await
+            .expect("capture succeeds without the plugin");
+        assert!(calls.lock().unwrap().iter().any(|(m, _)| m == BRIDGE_LIST));
+        assert_eq!(journal.sessions.len(), 1);
+        assert_eq!(journal.sessions[0].status, RestartSessionStatus::Running);
+        assert!(journal.sessions[0].background_tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn resume_sends_one_turn_per_session_carrying_stopped_tasks_at_most_once() {
+        let submits: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&submits);
+        let script: Arc<dyn Fn(&str, &Value) -> Value + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "runtime.describe" => json!({
+                    "capabilities": ["durable-admission-v1", "event-replay-v1"],
+                    "session_create": { "sources": ["tui"], "parameters": ["cwd"] },
+                }),
+                "session.resume" => {
+                    let sid = params.get("session_id").and_then(Value::as_str).unwrap_or("");
+                    if sid == "sess-approval" {
+                        let mut answer = idle_resume_answer(sid);
+                        answer["prompts"] = json!([{ "kind": "approval", "prompt_id": "p1", "execution_generation": 4, "command": "rm -rf build" }]);
+                        answer
+                    } else {
+                        idle_resume_answer(sid)
+                    }
+                }
+                // The idle session's last reply is older than the capture; the interrupted one
+                // ended on the user's message.
+                "session.transcript" => json!({
+                    "rows": [{ "row_id": 1, "role": "user", "text": "Start the server", "timestamp": 900 }]
+                }),
+                "prompt.submit" => {
+                    let mut list = seen.lock().unwrap();
+                    list.push(params.clone());
+                    json!({ "admission_id": format!("adm-{}", list.len()), "status": "queued" })
+                }
+                _ => json!({}),
+            });
+        let (ws_url, _calls) = start_scripted_ws_gateway(script).await;
+        let dir = tempdir().expect("tempdir");
+        let (ctx, _rx) = build_test_context(dir.path(), local_test_config(true), ws_url);
+
+        let journal = ctx
+            .manager
+            .write_captured_journal(
+                true,
+                Some("host-local".into()),
+                vec![
+                    entry_with_tasks(
+                        "sess-busy",
+                        RestartSessionStatus::Running,
+                        vec![task_record("proc_a", "pnpm run dev")],
+                    ),
+                    entry_with_tasks(
+                        "sess-idle",
+                        RestartSessionStatus::Idle,
+                        vec![task_record("proc_b", "python -m http.server 8000")],
+                    ),
+                    entry_with_tasks(
+                        "sess-approval",
+                        RestartSessionStatus::NeedsApproval,
+                        vec![task_record("proc_c", "npm run watch")],
+                    ),
+                ],
+            )
+            .expect("write");
+
+        let state = run_restart_resume_with_context(&ctx).await.unwrap().unwrap();
+        assert!(state.settled);
+        assert_eq!(state.counts.resumed, 2);
+        assert_eq!(state.counts.skipped, 1);
+        let approval = state.sessions.iter().find(|s| s.session_id == "sess-approval").unwrap();
+        assert_eq!(approval.skip_reason.as_deref(), Some(SKIP_WAITING_USER));
+        assert_eq!(approval.background_tasks.len(), 1, "the list is kept for the notice");
+
+        // A second pass, as after a repeated host-ready event, sends nothing more.
+        run_restart_resume_with_context(&ctx).await.unwrap();
+        let sent = submits.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2, "exactly one turn per session, never two");
+
+        let text_for = |sid: &str| {
+            let found: Vec<&Value> = sent.iter().filter(|p| p["session_id"] == sid).collect();
+            assert_eq!(found.len(), 1, "{sid} gets one turn");
+            assert_eq!(
+                found[0]["submission_id"],
+                resume_idempotency_key(&journal.restart_id, sid)
+            );
+            found[0]["text"].as_str().unwrap().to_string()
+        };
+        let busy = text_for("sess-busy");
+        assert!(busy.starts_with(RESTART_CONTINUATION_PROMPT));
+        assert!(busy.contains("`pnpm run dev` in `/workspace/demo-app`"));
+        assert!(busy.contains("not because they failed"));
+        let idle = text_for("sess-idle");
+        assert!(!idle.contains(RESTART_CONTINUATION_PROMPT), "an idle session gets only the task list");
+        assert!(idle.contains("`python -m http.server 8000`"));
+        assert!(idle.contains("Do not repeat one-shot jobs"));
+    }
+
+    #[tokio::test]
+    async fn auto_resume_off_sends_nothing_and_keeps_the_stopped_tasks_for_the_notice() {
+        let script: Arc<dyn Fn(&str, &Value) -> Value + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "runtime.describe" => json!({
+                    "capabilities": ["durable-admission-v1", "event-replay-v1"],
+                    "session_create": { "sources": ["tui"], "parameters": ["cwd"] },
+                }),
+                "session.resume" => {
+                    idle_resume_answer(params.get("session_id").and_then(Value::as_str).unwrap_or(""))
+                }
+                "session.transcript" => json!({ "rows": [] }),
+                _ => json!({}),
+            });
+        let (ws_url, calls) = start_scripted_ws_gateway(script).await;
+        let dir = tempdir().expect("tempdir");
+        let (ctx, mut events) = build_test_context(dir.path(), local_test_config(false), ws_url);
+        ctx.manager
+            .write_captured_journal(
+                true,
+                Some("host-local".into()),
+                vec![entry_with_tasks(
+                    "sess-idle",
+                    RestartSessionStatus::Idle,
+                    vec![task_record("proc_b", "python -m http.server 8000")],
+                )],
+            )
+            .unwrap();
+        let state = run_restart_resume_with_context(&ctx).await.unwrap().unwrap();
+        assert_eq!(state.counts.skipped, 1);
+        assert_eq!(state.sessions[0].skip_reason.as_deref(), Some(SKIP_AUTO_RESUME_DISABLED));
+        assert_eq!(state.sessions[0].background_tasks.len(), 1);
+        assert!(!calls.lock().unwrap().iter().any(|(m, _)| m == "prompt.submit"));
+        let mut event_tasks = 0;
+        while let Ok(ev) = events.try_recv() {
+            if ev.event == EVENT_RESTART_RESUME_UPDATED {
+                event_tasks = ev.payload["sessions"][0]["backgroundTasks"]
+                    .as_array()
+                    .map_or(0, Vec::len);
+            }
+        }
+        assert_eq!(event_tasks, 1, "the frontend learns how many tasks were stopped");
+    }
+
+    #[tokio::test]
+    async fn idle_session_with_a_turn_already_running_is_not_sent_a_second_turn() {
+        let script: Arc<dyn Fn(&str, &Value) -> Value + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "runtime.describe" => json!({
+                    "capabilities": ["durable-admission-v1", "event-replay-v1"],
+                    "session_create": { "sources": ["tui"], "parameters": ["cwd"] },
+                }),
+                "session.resume" => {
+                    let sid = params.get("session_id").and_then(Value::as_str).unwrap_or("");
+                    let mut answer = running_resume_answer(sid);
+                    answer["inflight"] = json!({ "user": "new question", "assistant": "" });
+                    answer
+                }
+                "session.events.since" => json!({ "events": [] }),
+                _ => json!({}),
+            });
+        let (ws_url, calls) = start_scripted_ws_gateway(script).await;
+        let dir = tempdir().expect("tempdir");
+        let (ctx, _rx) = build_test_context(dir.path(), local_test_config(true), ws_url);
+        ctx.manager
+            .write_captured_journal(
+                true,
+                Some("host-local".into()),
+                vec![entry_with_tasks(
+                    "sess-idle",
+                    RestartSessionStatus::Idle,
+                    vec![task_record("proc_b", "npm run dev")],
+                )],
+            )
+            .unwrap();
+        let state = run_restart_resume_with_context(&ctx).await.unwrap().unwrap();
+        assert_eq!(state.sessions[0].skip_reason.as_deref(), Some(SKIP_TURN_STARTED));
+        assert!(!calls.lock().unwrap().iter().any(|(m, _)| m == "prompt.submit"));
+    }
+
+    #[test]
+    fn journal_with_stopped_tasks_round_trips_and_older_journals_still_load() {
+        let dir = tempdir().expect("tempdir");
+        let mgr = RestartResumeManager::beside_config(&dir.path().join("config.json"));
+        let mut withheld = task_record("proc_x", "deploy --token ***");
+        withheld.command_withheld = true;
+        withheld.persist_on_release = None;
+        let mut entry = entry_with_tasks("sess-idle", RestartSessionStatus::Idle, vec![withheld]);
+        entry.background_tasks_omitted = 3;
+        mgr.write_captured_journal_at(true, Some("host-local".into()), vec![entry.clone()], 5000)
+            .unwrap();
+        let loaded = mgr.load_live_journal_at(5001).unwrap();
+        assert_eq!(loaded.sessions, vec![entry]);
+        let raw = std::fs::read_to_string(mgr.path()).unwrap();
+        assert!(raw.contains("\"status\": \"idle\""));
+        assert!(raw.contains("\"commandWithheld\": true"));
+        assert!(raw.contains("\"backgroundTasksOmitted\": 3"));
+        assert!(!raw.contains("persistOnRelease"), "an unknown flag is left out");
+
+        // A journal written before this field existed reads as having no stopped tasks.
+        let old = json!({
+            "restartId": "r-old", "capturedAtSecs": 5000, "gatewayRestarted": true,
+            "sessions": [{ "agentId": "agent-alpha", "hostId": "host-local", "sessionId": "s1",
+                           "status": "running", "state": "pending" }]
+        });
+        std::fs::write(mgr.path(), old.to_string()).unwrap();
+        let loaded = mgr.load_live_journal_at(5001).unwrap();
+        assert!(loaded.sessions[0].background_tasks.is_empty());
+        assert_eq!(loaded.sessions[0].background_tasks_omitted, 0);
+    }
+
+    #[test]
+    fn failed_gateway_restart_drops_task_only_sessions_from_a_merged_journal() {
+        let dir = tempdir().expect("tempdir");
+        let mgr = RestartResumeManager::beside_config(&dir.path().join("config.json"));
+        let gw = mgr
+            .write_captured_journal_with_arm_at(
+                true,
+                Some("host-local".into()),
+                vec![
+                    entry_with_tasks("sess-busy", RestartSessionStatus::Running, vec![task_record("p1", "a")]),
+                    entry_with_tasks("sess-idle", RestartSessionStatus::Idle, vec![task_record("p2", "b")]),
+                ],
+                true,
+                6000,
+            )
+            .unwrap();
+        mgr.write_captured_journal_at(false, None, vec![sample_entry("sess-other", RestartSessionStatus::Running)], 6001)
+            .unwrap();
+        assert!(mgr.cancel_unarmed_journal_at(Some(&gw.restart_id), 6002));
+        let left = mgr.load_live_journal_at(6003).unwrap();
+        assert!(!left.gateway_restarted);
+        let ids: Vec<&str> = left.sessions.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, vec!["sess-busy", "sess-other"]);
+        assert!(left.sessions.iter().all(|s| s.background_tasks.is_empty()), "the tasks still run");
+    }
+
+    #[test]
+    fn continuation_prompt_is_unchanged_without_stopped_tasks() {
+        let entry = sample_entry("s", RestartSessionStatus::Running);
+        assert_eq!(continuation_prompt(&entry, 0, false).as_deref(), Some(RESTART_CONTINUATION_PROMPT));
+        assert_eq!(continuation_prompt(&entry, 0, true), None);
     }
 }

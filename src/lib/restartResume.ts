@@ -82,6 +82,9 @@ export function sessionsToReattachFromResume(
   };
 
   for (const entry of source.sessions) {
+    // A session recorded only for its stopped background tasks is followed once it was sent
+    // its continuation turn.
+    if (entry.status === 'idle' && entry.state !== 'resumed') continue;
     const isWaitingForUser =
       entry.status === 'needs_approval' || entry.status === 'needs_input';
     const isActiveOrRecovered =
@@ -129,6 +132,25 @@ function readCounts(source: RestartResumeState | RestartResumeUpdatedEvent): Res
   };
 }
 
+function stoppedTaskCount(entry: RestartSessionEntry): number {
+  return (entry.backgroundTasks?.length ?? 0) + Math.max(0, entry.backgroundTasksOmitted ?? 0);
+}
+
+/** Background tasks the gateway restart stopped, split by whether their agent was asked to start them again. */
+export function countStoppedBackgroundTasks(
+  source: RestartResumeState | RestartResumeUpdatedEvent | null,
+): { handedToAgent: number; notHandedToAgent: number } {
+  let handedToAgent = 0;
+  let notHandedToAgent = 0;
+  for (const entry of source?.sessions ?? []) {
+    const count = stoppedTaskCount(entry);
+    if (count === 0) continue;
+    if (entry.state === 'resumed') handedToAgent += count;
+    else if (entry.state === 'skipped' || entry.state === 'reattached') notHandedToAgent += count;
+  }
+  return { handedToAgent, notHandedToAgent };
+}
+
 function plural(count: number, singular: string, pluralWord = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : pluralWord}`;
 }
@@ -144,18 +166,28 @@ export function describeRestartResumeNotice(
   if (!source) return null;
 
   const counts = readCounts(source);
+  const { handedToAgent, notHandedToAgent } = countStoppedBackgroundTasks(source);
   const waitingEntries = source.sessions.filter(isWaitingForUserEntry);
   const waitingSessions: ActiveSessionHint[] = waitingEntries.map((entry) => ({
     agentId: entry.agentId,
     sessionId: entry.sessionId,
   }));
 
-  const resumed = counts.resumed;
+  // Sessions whose turn had finished and were sent only the list of stopped tasks.
+  const tasksOnly = source.sessions.filter((e) => e.status === 'idle' && e.state === 'resumed').length;
+  const resumed = counts.resumed - tasksOnly;
   const reattached = counts.reattached;
   const waiting = waitingEntries.length;
   const failed = counts.failed;
 
-  if (resumed === 0 && reattached === 0 && waiting === 0 && failed === 0) {
+  if (
+    resumed === 0 &&
+    tasksOnly === 0 &&
+    reattached === 0 &&
+    waiting === 0 &&
+    failed === 0 &&
+    notHandedToAgent === 0
+  ) {
     return null;
   }
 
@@ -170,8 +202,12 @@ export function describeRestartResumeNotice(
     headline = `Re-attached ${plural(reattached, 'active session')} after restart`;
   } else if (waiting > 0) {
     headline = `${plural(waiting, 'session')} paused after restart — waiting for approval or your answer`;
-  } else {
+  } else if (failed > 0) {
     headline = `Could not resume ${plural(failed, 'session')} after restart`;
+  } else if (tasksOnly > 0) {
+    headline = `Asked the ${tasksOnly === 1 ? 'agent' : 'agents'} in ${plural(tasksOnly, 'chat')} to start stopped background tasks again`;
+  } else {
+    headline = `The gateway restart stopped ${plural(notHandedToAgent, 'background task')}`;
   }
 
   if ((resumed > 0 || reattached > 0) && waiting > 0) {
@@ -184,9 +220,27 @@ export function describeRestartResumeNotice(
     detailParts.push(`${plural(failed, 'session')} could not be resumed.`);
   }
 
+  if (handedToAgent > 0 && resumed > 0) {
+    detailParts.push(
+      `The agents were asked to start again any of the ${plural(handedToAgent, 'background task')} the restart stopped that are still needed.`,
+    );
+  }
+  if (notHandedToAgent > 0) {
+    const autoResumeOff = source.sessions.some(
+      (e) => stoppedTaskCount(e) > 0 && e.state === 'skipped' && e.skipReason === 'auto-resume disabled',
+    );
+    const subject =
+      headline.startsWith('The gateway restart stopped')
+        ? notHandedToAgent === 1 ? 'It was' : 'They were'
+        : `${plural(notHandedToAgent, 'background task')} stopped by the restart ${notHandedToAgent === 1 ? 'was' : 'were'}`;
+    detailParts.push(
+      `${subject} not handed back to ${notHandedToAgent === 1 ? 'its agent' : 'their agents'}${autoResumeOff ? ' because auto-resume is off' : ''}; ask in the chat if ${notHandedToAgent === 1 ? 'it is' : 'they are'} still needed.`,
+    );
+  }
+
   return {
     restartId: source.restartId,
-    tone: waiting > 0 || failed > 0 ? 'warn' : 'info',
+    tone: waiting > 0 || failed > 0 || notHandedToAgent > 0 ? 'warn' : 'info',
     headline,
     detail: detailParts.length > 0 ? detailParts.join(' ') : null,
     waitingSessions,
