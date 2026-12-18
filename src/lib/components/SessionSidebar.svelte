@@ -34,6 +34,11 @@
   import { labelModelIds } from '../modelDisplay';
   import { sessionKeyOf as sessionKey } from '../pendingSessions';
   import { deriveSmartFolders } from '../smartFolders';
+  import {
+    sessionTaskCount,
+    setSessionTurnsRunning,
+    watchSessionTasks,
+  } from '../sessionTaskActivity.svelte';
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
   import { textScaleStyle } from '../textZoom';
   import { pullToRefresh } from '../pullToRefresh';
@@ -198,6 +203,15 @@
     projectFilesBlocked = null,
     onRemoveProject = null,
   }: Props = $props();
+
+  // Rows mark sessions with a background task going. The list of tasks is read for every
+  // agent at once, and polled only while a turn or a task is running.
+  $effect(() => untrack(watchSessionTasks));
+  const anyTurnRunning = $derived(sessions.some((s) => s.status === 'running'));
+  $effect(() => {
+    const running = anyTurnRunning;
+    untrack(() => setSessionTurnsRunning(running));
+  });
 
   // Identifiers under which the two section headers remember their collapsed state.
   const PINNED_SECTION_ID = 'section:pinned';
@@ -1193,6 +1207,7 @@
     inFolder={folderId !== undefined}
     externalApproval={folderId !== undefined && hasExternalApproval(s)}
     olderApiChat={isOlderApiChat(s)}
+    backgroundTasks={sessionTaskCount(s)}
     renaming={renaming?.key === key && renaming.folderId === folderId}
     modelTag={s.model ? (modelLabels.get(s.model)?.tag ?? null) : null}
     onSelect={() => {

@@ -23,6 +23,8 @@
     externalApproval?: boolean;
     /** True for older HTTP-API chats on an agent that now uses native gateway sessions. */
     olderApiChat?: boolean;
+    /** Background tasks of the session still going (running or paused). */
+    backgroundTasks?: number;
     renaming: boolean;
     /** Disambiguator for the model label, when another model in the list reads the same. */
     modelTag?: string | null;
@@ -48,6 +50,7 @@
     inFolder = false,
     externalApproval = false,
     olderApiChat = false,
+    backgroundTasks = 0,
     renaming,
     modelTag = null,
     onSelect,
@@ -109,11 +112,18 @@
     externalApproval ? { ...session, status: 'needs_approval' } : session,
   ));
 
+  const tasksLabel = $derived(
+    backgroundTasks > 0
+      ? `${backgroundTasks} background task${backgroundTasks === 1 ? '' : 's'} running`
+      : null,
+  );
+
   // Title, then the status in words, then the details.
   const tooltip = $derived(
     [
       session.titlePending ? 'Naming this session…' : session.title,
       indicator.label,
+      tasksLabel,
       [
         session.agentName,
         projectBadge.label,
@@ -307,9 +317,21 @@
 
   <!-- The age and the actions button share one slot: hover or keyboard focus swaps them,
        so the row's width never changes. -->
-  <div class="relative flex min-w-5 shrink-0 items-center justify-end">
+  <div class="relative flex min-w-5 shrink-0 items-center justify-end gap-1">
+    {#if tasksLabel}
+      <!-- Stays visible when hover swaps the age for the actions button. -->
+      <span
+        class="iris-row-tasks inline-flex items-center"
+        role="img"
+        aria-label={tasksLabel}
+        title={tasksLabel}
+        data-session-tasks={backgroundTasks}
+      >
+        <SidebarIcon name="terminal" size={11} />
+      </span>
+    {/if}
     <span
-      class="whitespace-nowrap text-scaled-[10px] leading-none iris-dim transition-opacity group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0 pointer-coarse:!opacity-100"
+      class="{tasksLabel ? 'inline-block min-w-5 text-right' : ''} whitespace-nowrap text-scaled-[10px] leading-none iris-dim transition-opacity group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0 pointer-coarse:!opacity-100"
     >
       {formatRelativeTime(session.updatedAt)}
     </span>
@@ -373,7 +395,26 @@
     }
   }
 
+  /* A session with a background task going: a small command prompt that breathes softly. */
+  .iris-row-tasks {
+    color: var(--info);
+    animation: row-tasks 2.4s ease-in-out infinite alternate;
+  }
+
+  @keyframes row-tasks {
+    from {
+      opacity: 0.5;
+    }
+    to {
+      opacity: 0.95;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
+    .iris-row-tasks {
+      animation: none;
+      opacity: 0.8;
+    }
     .title-sweep {
       background-image: none;
       -webkit-text-fill-color: currentColor;

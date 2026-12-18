@@ -1,5 +1,6 @@
 import { describeControlFailure, describeUnsupportedSource, displayTaskLabel, taskKey, type BackgroundTaskApi } from './backgroundTasks';
 import { confirmDialog, quoteSubject } from './confirmDialog.svelte';
+import { refreshSessionTasks } from './sessionTaskActivity.svelte';
 import type { BackgroundTask, BackgroundTaskAction } from './types';
 
 /** Each task surface keeps its own pending actions and failures. */
@@ -52,6 +53,8 @@ export function taskControls(
     } catch (err) {
       if (mine === generation) errors = { ...errors, [key]: err instanceof Error ? err.message : String(err) };
     } finally {
+      // The session list's marks follow the change at once, not at their next poll.
+      void refreshSessionTasks();
       if (mine === generation) {
         const { [key]: _done, ...restBusy } = busy;
         busy = restBusy;
