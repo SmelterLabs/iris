@@ -8,7 +8,7 @@
 
 use crate::attachment_commands::{self, AttachmentState};
 use crate::web_auth::DeviceAuth;
-use crate::{account_pool, agent_models, folders, provider_auth, restart_resume, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, workspace_settings, AppState, IrisState};
+use crate::{account_pool, agent_models, folders, provider_auth, restart_resume, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, voice, workspace_settings, AppState, IrisState};
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State as AxumState};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -825,6 +825,20 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         ),
         "take_pending_deep_link" => ok_json(Value::Null),
 
+        // --- Live voice ---
+        "voice_live" => map_cmd(
+            voice::voice_live(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "action")?,
+                opt_arg(&args, "body")?,
+            )
+            .await,
+        ),
+        // Browsers manage microphone permissions through their own site settings; nothing to
+        // reset on the host, so Retry proceeds straight to asking the browser again.
+        "reset_microphone_permission" => ok_json(Value::Null),
+
         // --- Crons / jobs ---
         "list_all_jobs" => map_cmd(super::list_all_jobs(state).await),
         "list_agent_jobs" => {
@@ -1440,6 +1454,73 @@ mod tests {
             .unwrap();
         assert_eq!(run_resp.status(), reqwest::StatusCode::OK);
 
+        // Live voice commands are routed over HTTP: reset_microphone_permission is a browser
+        // no-op and voice_live reaches the shared voice handler with camelCase arguments.
+        let mic_reset = client
+            .post(format!("{base}/api/cmd/reset_microphone_permission"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mic_reset.status(), reqwest::StatusCode::OK);
+        assert_eq!(mic_reset.json::<Value>().await.unwrap(), Value::Null);
+
+        let voice_missing_arg = client
+            .post(format!("{base}/api/cmd/voice_live"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(voice_missing_arg.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(
+            voice_missing_arg.json::<Value>().await.unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .contains("agentId")
+        );
+
+        let voice_unknown_action = client
+            .post(format!("{base}/api/cmd/voice_live"))
+            .json(&json!({ "agentId": "agent-alpha", "action": "bogus" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(voice_unknown_action.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            voice_unknown_action.json::<Value>().await.unwrap()["error"],
+            "Unknown voice request."
+        );
+
+        let voice_status = client
+            .post(format!("{base}/api/cmd/voice_live"))
+            .json(&json!({ "agentId": "agent-alpha", "action": "status", "body": null }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(voice_status.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(
+            voice_status.json::<Value>().await.unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .contains("session connection")
+        );
+
+        let voice_configure_refused = client
+            .post(format!("{base}/api/cmd/voice_live"))
+            .json(&json!({
+                "agentId": "agent-alpha",
+                "action": "configure",
+                "body": { "key": "model.default", "value": "demo" }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(voice_configure_refused.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            voice_configure_refused.json::<Value>().await.unwrap()["error"],
+            "Iris cannot store this voice setting."
+        );
+
         server.abort();
     }
 
@@ -1557,6 +1638,8 @@ mod tests {
         let routes = [
             ("POST", "/api/cmd/get_app_bootstrap", 200),
             ("POST", "/api/cmd/list_running_sessions", 200),
+            ("POST", "/api/cmd/reset_microphone_permission", 200),
+            ("POST", "/api/cmd/voice_live", 400),
             ("GET", "/api/events", 200),
             ("POST", upload.as_str(), 200),
             ("GET", "/api/media/no-such-token", 404),

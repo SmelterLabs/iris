@@ -305,7 +305,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Voice call** — talk to the open chat through Hermes' GPT-Live, Grok Voice or Gemini Live engine, on the host's sign-in or API key (Gemini Live: API key only).
 - **Engine choice** — with more than one engine set up the microphone button lists them with their credentials; right-click shows the list at any time, with the reason beside an engine that is not set up.
 - **Voice settings** — Settings → Voice shows each engine's readiness, credential, model and voice per agent, and stores the engine, voice and credential preference in the agent's Hermes profile.
-- **Platforms** — Windows and macOS ask for the microphone on the first call; Linux asks nothing and offers GPT-Live only where the system webview has WebRTC, with the reason shown otherwise.
+- **Platforms** — Windows, macOS and paired browsers (Web and mobile access / `iris-web`, over HTTPS or `localhost`) ask for the microphone on the first call; Linux asks nothing and offers GPT-Live only where the system webview has WebRTC, with the reason shown otherwise.
 - **Refused microphone** — after a Block on Windows, **Try again** in the call's note forgets the answer and asks once more.
 - **Hand-off** — what you ask for becomes a normal turn in your words; the reply is read back, long ones from their start.
 - **Spoken lines** — the voice's own lines and small talk it answered itself stay in the chat as quiet rows, shown only and kept until Iris closes.
