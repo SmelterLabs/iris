@@ -1394,7 +1394,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
   }
 
-  progress(_delegationId: null | string, note: null | string): void {
+  progress(_delegationId: null | string, note: string): void {
     this.instruct(progressInstruction(note))
   }
 

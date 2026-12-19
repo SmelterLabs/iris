@@ -259,6 +259,8 @@ export class VoiceCall {
   private sentNote: null | string = null;
   private doneNoted: null | string = null;
   private lastProgressAt = 0;
+  /** The status note last said aloud in this delegation: a progress line is spoken only for a new one. */
+  private lastSpokenNote: null | string = null;
   /** Bumped by every hand-off: a refused steer must not resubmit after a newer request. */
   private generation = 0;
   /** This call has handed Hermes a task: a status question is about it. */
@@ -586,6 +588,7 @@ export class VoiceCall {
           this.setDelegation(null);
           this.forgetUnsaid();
           this.progressNote = null;
+          this.lastSpokenNote = null;
           this.sentNote = null;
           this.resultFlowing = false;
           this.refreshStatus();
@@ -635,6 +638,7 @@ export class VoiceCall {
           this.submittedAt = Date.now();
           floor.touch(this.submittedAt);
           this.lastProgressAt = 0;
+          this.lastSpokenNote = null;
           this.resultFlowing = false;
           this.consume();
           this.refreshStatus();
@@ -739,7 +743,8 @@ export class VoiceCall {
   }
 
   /** Before any reply: say once that the chat is waiting on the user, or a progress line on a
-   *  long silence. Approving is done in the chat, never by voice. */
+   *  long silence when the status has changed since the last one said (no note, or the same
+   *  note, stays silent: no "still working" filler). Approving is done in the chat, never by voice. */
   private speakWhileWaiting(session: VoiceLiveTransport, delegationId: string, now: number, hasReply: boolean): void {
     const run = this.awaitingFreshTurn ? null : this.run;
     const waitingOn = run?.pendingApproval
@@ -756,9 +761,18 @@ export class VoiceCall {
           : 'Hermes has a question for you in the chat.',
       );
     }
-    if (!hasReply && !waitingOn && this.ledger.empty && this.floor.progressDue(now, this.lastProgressAt)) {
+    const note = this.progressNote;
+    if (
+      !hasReply &&
+      !waitingOn &&
+      note &&
+      note !== this.lastSpokenNote &&
+      this.ledger.empty &&
+      this.floor.progressDue(now, this.lastProgressAt)
+    ) {
       this.lastProgressAt = now;
-      session.progress(delegationId, this.progressNote);
+      this.lastSpokenNote = note;
+      session.progress(delegationId, note);
     }
   }
 

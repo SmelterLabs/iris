@@ -547,7 +547,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   /** A spoken progress line in the voice's own words. Never commentary: GPT-Live paraphrases
    *  commentary aloud, so the note inside it was read out word for word. A thinking append that
    *  asks for one line is the vendor's documented way to get a reply without dictating it. */
-  progress(delegationId: null | string, note: null | string): void {
+  progress(delegationId: null | string, note: string): void {
     this.relaying = false
     this.appendThinking(delegationId, appendText(progressInstruction(note)))
   }

@@ -3,6 +3,7 @@
   import type { AgentConfig, HostConfig } from '../../types';
   import { CALL_ENGINES, engineChoices, type CallEngine } from '../../voice/engines';
   import { playVoicePreview, type VoicePreview } from '../../voice/preview';
+  import { modelDisplayName, modelTooltip } from '../../modelDisplay';
   import {
     fetchVoiceLiveStatus,
     isLiveEngineMode,
@@ -414,7 +415,9 @@
                   : `Not ready: ${row.reason ?? 'the gateway gave no reason'}.`}{row.credentials
                   ? ` ${signIn ? `${signIn.account} sign-in ${row.credentials.subscription ? 'held' : 'not held'}, ` : ''}API key ${row.credentials.apiKey ? 'held' : 'not held'}.`
                   : ''}{voices.length === 0
-                  ? ` Model: ${row.model || 'not reported'}, voice: ${row.voice || 'not reported'}.`
+                  ? [row.model && ` Model: ${modelDisplayName(row.model)}`, row.voice && `${row.model ? ', voice' : ' Voice'}: ${row.voice}`]
+                      .filter(Boolean)
+                      .join('') + (row.model || row.voice ? '.' : '')
                   : ''} {note}{engine in CALL_ENGINES
                   ? ''
                   : ' Iris cannot place a call on this engine yet; other Hermes clients can.'}"
@@ -425,6 +428,15 @@
                 >
                   {row.available ? 'Ready' : 'Not ready'}
                 </span>
+                {#if row.model}
+                  <span
+                    class="max-w-[14rem] truncate rounded px-1.5 py-0.5 text-[11px] iris-tint-info"
+                    title="The voice model a call on {name} runs on: {modelTooltip(row.model)}"
+                    data-voice-model={engine}
+                  >
+                    {modelDisplayName(row.model)}
+                  </span>
+                {/if}
                 {#if signIn && row.credentials?.subscription === false}
                   <button
                     type="button"
@@ -466,7 +478,7 @@
               {#if voices.length > 0}
                 <SettingRow
                   label="Voice"
-                  description="The voice of the next call on {name}. Model: {row.model || 'not reported'}. Preview plays a short sample on this engine's sign-in or API key."
+                  description="The voice of the next call on {name}.{row.model ? ` Model: ${modelDisplayName(row.model)}.` : ''} Preview plays a short sample on this engine's sign-in or API key."
                   controlId="voice-name-{block}"
                 >
                   {@render voicePicker(engine, voices, row.voice, `voice-name-${block}`)}
