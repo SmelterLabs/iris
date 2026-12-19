@@ -7,6 +7,7 @@
   import { menuTarget, openContextMenu, type MenuItem } from '../contextMenu.svelte';
   import type { VoiceCall, VoiceCallStatus } from '../voice/call.svelte';
   import type { CallEngine, EngineChoice } from '../voice/engines';
+  import { modelDisplayName, modelTooltip } from '../modelDisplay';
 
   interface Props {
     call: VoiceCall;
@@ -42,29 +43,42 @@
         : 'No voice engine that Iris can use is set up on this host: update Hermes to use one.',
   );
 
-  /** The engine and the credential a call runs on, in the host's own words. */
+  /** The engine, its model and the credential a call runs on, in the host's own words. */
   function paidBy(choice: EngineChoice | null | undefined): string {
-    if (!choice?.source) return choice?.name ?? call.engineName;
+    const name = !choice
+      ? call.engineName
+      : choice.model
+        ? `${choice.name} (${modelDisplayName(choice.model)})`
+        : choice.name;
+    if (!choice?.source) return name;
     const plan = choice.engine === 'grok-live' && choice.onPlan ? ", using your plan's allowance" : '';
-    return `${choice.name} on your ${choice.source}${plan}`;
+    return `${name} on your ${choice.source}${plan}`;
   }
 
-  const inUse = $derived(paidBy(engines.choices.find((choice) => choice.engine === call.engine)));
+  const current = $derived(engines.choices.find((choice) => choice.engine === call.engine));
+  const inUse = $derived(paidBy(current));
 
   function engineMenu(): MenuItem[] {
-    return engines.choices.map((choice) => ({
-      id: choice.engine,
-      // Short enough to be read whole in the menu; the row's title gives the full reason.
-      label: choice.webviewLimit
+    return engines.choices.map((choice) => {
+      // Short enough to be read whole in most menus; the row's title gives it all, or the full reason.
+      const label = choice.webviewLimit
         ? `${choice.name} · needs WebRTC`
-        : [choice.name, choice.available ? choice.source : (choice.reason ?? 'not set up on this host')]
+        : [
+            choice.name,
+            choice.available && choice.model ? modelDisplayName(choice.model) : null,
+            choice.available ? choice.source : (choice.reason ?? 'not set up on this host'),
+          ]
             .filter(Boolean)
-            .join(' · '),
-      icon: choice === engines.chosen ? 'check' : undefined,
-      disabled: !choice.available,
-      title: choice.reason ?? undefined,
-      run: () => onStart(choice.engine),
-    }));
+            .join(' · ');
+      return {
+        id: choice.engine,
+        label,
+        icon: choice === engines.chosen ? 'check' : undefined,
+        disabled: !choice.available,
+        title: choice.reason ?? (choice.available ? label : undefined),
+        run: () => onStart(choice.engine),
+      };
+    });
   }
 
   function handleStart(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
@@ -106,6 +120,12 @@
         aria-hidden="true"
       ></span>
       {label}
+      {#if current?.model}
+        <!-- Visible, not only in the tooltip: touch screens never show one. -->
+        <span class="-ml-1 max-w-[8rem] truncate" title={modelTooltip(current.model)} data-voice-model
+          >· {modelDisplayName(current.model)}</span
+        >
+      {/if}
     </span>
     <button
       type="button"

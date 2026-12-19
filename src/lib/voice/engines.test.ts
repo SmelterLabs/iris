@@ -46,6 +46,16 @@ describe('engineChoices', () => {
     expect(Object.keys(CALL_ENGINES)).toEqual(choices.map(choice => choice.engine))
   })
 
+  it('carries the model the gateway reports, and none when it reports none', () => {
+    const { choices } = choose('gpt-live', {
+      'gemini-live': { ...KEY_ONLY, model: '  ' },
+      'gpt-live': { ...KEY_ONLY, model: 'live-model-one', source: 'OpenAI API key' },
+      'grok-live': READY
+    })
+
+    expect(choices.map(choice => choice.model)).toEqual(['live-model-one', null, null])
+  })
+
   it('defaults to the engine the gateway resolved', () => {
     const engines = { 'gpt-live': READY, 'grok-live': READY }
 

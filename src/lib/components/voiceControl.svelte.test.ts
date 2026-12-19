@@ -222,6 +222,43 @@ describe('VoiceControl', () => {
     );
   });
 
+  it('names the model in the engine rows and the start button when the gateway reports one', () => {
+    const gpt = { ...GPT, model: 'live-model-one', source: 'OpenAI API key' };
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': gpt, 'grok-live': NO_GROK }) });
+    expect(startButton()?.title).toBe('Talk to this chat with GPT-Live (Live Model One) on your OpenAI API key');
+    if (mounted) unmount(mounted);
+
+    show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': gpt, 'grok-live': { ...NO_GROK, model: 'voice-two' } }) });
+    startButton()?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSync();
+    const [gptRow, grokRow] = menuRows();
+    expect(gptRow.textContent?.trim()).toBe('GPT-Live · Live Model One · OpenAI API key');
+    // An engine that cannot run names its reason, not a model it would not use.
+    expect(grokRow.textContent).not.toContain('voice-two');
+  });
+
+  it('shows the model of the call under way as text beside its state', () => {
+    const call = new VoiceCall(host);
+    call.engine = 'gpt-live';
+    call.status = 'listening';
+    show({ call, engines: engines({ 'gpt-live': { ...GPT, model: 'live-model-one' } }) });
+    const status = document.querySelector('[role="status"]');
+    expect(status?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Listening · Live Model One');
+    expect(document.querySelector('[data-voice-model]')?.getAttribute('title')).toBe('live-model-one');
+    expect(document.querySelector('[data-voice-call]')?.getAttribute('title')).toBe(
+      'GPT-Live (Live Model One) on your ChatGPT subscription',
+    );
+  });
+
+  it('adds nothing beside the state when the gateway reports no model', () => {
+    const call = new VoiceCall(host);
+    call.engine = 'gpt-live';
+    call.status = 'speaking';
+    show({ call, engines: engines({ 'gpt-live': { ...GPT, model: '' } }) });
+    expect(document.querySelector('[data-voice-model]')).toBeNull();
+    expect(document.querySelector('[role="status"]')?.textContent?.trim()).toBe('Speaking');
+  });
+
   it('shows the state of a call with mute and hang-up in place of the button', () => {
     const call = new VoiceCall(host);
     call.status = 'working';

@@ -183,7 +183,9 @@ describe('Settings → Voice', () => {
     expect(gpt.textContent).toContain('Ready on ChatGPT subscription.');
     expect(gpt.textContent).toContain('ChatGPT sign-in held, API key not held.');
     expect(gpt.textContent).toContain('is not documented by OpenAI and may change');
-    expect(rowOf('Voice').textContent).toContain('Model: live-model-one.');
+    expect(rowOf('Voice').textContent).toContain('Model: Live Model One.');
+    // The model is shown at a glance beside the engine's state, not only in the helper text.
+    expect(gpt.querySelector('[data-voice-model="gpt-live"]')?.textContent?.trim()).toBe('Live Model One');
     expect(rowOf('Voice').querySelector('select')?.value).toBe('cedar');
     // Only the open tab's panel is drawn.
     expect(() => rowOf('Grok Voice')).toThrow();
@@ -243,9 +245,21 @@ describe('Settings → Voice', () => {
     expect(rowOf('GPT-Live').textContent).not.toContain('voice: cedar');
     await openTab('elevenlabs-live');
     const row = rowOf('ElevenLabs');
-    expect(row.textContent).toContain('Ready on ElevenLabs API key. API key held. Model: realtime-model-four, voice: brian.');
+    expect(row.textContent).toContain('Ready on ElevenLabs API key. API key held. Model: Realtime Model Four, voice: brian.');
     expect(row.textContent).toContain('Iris cannot place a call on this engine yet');
     expect(() => rowOf('Voice')).toThrow();
+  });
+
+  it('shows no model and no placeholder when the gateway reports none', async () => {
+    const status = wireStatus();
+    status.engines['gpt-live'].model = '';
+    transport.invokeCommand.mockResolvedValue(status);
+    await show();
+
+    const gpt = rowOf('GPT-Live');
+    expect(gpt.querySelector('[data-voice-model]')).toBeNull();
+    expect(rowOf('Voice').textContent).not.toContain('Model:');
+    expect(target.textContent).not.toContain('not reported');
   });
 
   it('writes a choice to the profile, reads the status again and tells the chat', async () => {

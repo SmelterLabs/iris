@@ -31,6 +31,8 @@ export type CallEngine = keyof typeof CALL_ENGINES
 export interface EngineChoice {
   engine: CallEngine
   name: string
+  /** The voice model a call would run on, as the gateway reports it; null when it reports none. */
+  model: null | string
   available: boolean
   /** The credential a call would run on, in the gateway's words; null without one. */
   source: null | string
@@ -61,6 +63,7 @@ export function engineChoices(
           {
             available: row.available && !webviewLimit,
             engine,
+            model: row.model.trim() || null,
             name: CALL_ENGINES[engine].name,
             // Auto tries the subscription first (`speech/voice/live_auth.py`).
             onPlan: row.credentials?.subscription === true && (row.auth === 'auto' || row.auth === 'subscription'),
