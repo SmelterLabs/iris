@@ -151,8 +151,8 @@ export interface VoiceLiveTransport {
   start(history: LiveHistoryMessage[]): Promise<void>
   think(delegationId: null | string, content: string): void
   speak(delegationId: null | string, content: string): void
-  /** Say one short "still working" line now, from the latest status note (null: none yet). */
-  progress(delegationId: null | string, note: null | string): void
+  /** Say one short line now on what the task is doing, from a new status note. */
+  progress(delegationId: null | string, note: string): void
   /** The start of a long answer was spoken: close it in a sentence or two and point to the chat. */
   wrapUp(delegationId: null | string, fullAnswer: string, remainingItems: number): void
   instruct(content: string): void
@@ -324,13 +324,16 @@ export function greetingInstruction(greeting: string): string {
   return `The call just connected. Greet the user now with one short line in your own words, like "${greeting}", then listen.`
 }
 
-/** Tell a model-voiced engine to say one progress line while the task runs. */
-export function progressInstruction(note: null | string): string {
+/** Tell a model-voiced engine to say one progress line while the task runs. The call only asks
+ *  for one when the status note is new, so the line always has something concrete to say. */
+export function progressInstruction(note: string): string {
   return (
-    `The user's task is still running; it is not finished. Latest status: ${note ?? 'none yet'} ` +
-    'Tell the user in one short first-person sentence what you are doing now, from that status only ' +
-    '(such as "Still on it, checking prices on the last two now."). Never say any part is done, added ' +
-    'or ready, do not guess the result and do not call a tool.'
+    `The user's task is still running; it is not finished. New status: ${note} ` +
+    'Tell the user in one short first-person sentence the concrete thing being done right now, taken ' +
+    'from that status only, such as "Searching the web for flight prices now." or "Running a command ' +
+    'now, three steps in." Never say a line with nothing concrete in it, such as "still checking", ' +
+    '"still on it" or "still working". Never say any part is done, added or ready, do not guess the ' +
+    'result and do not call a tool.'
   )
 }
 

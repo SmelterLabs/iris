@@ -1,7 +1,7 @@
 // Adapted from the Hermes Agent desktop client (MIT, see NOTICE.md in this folder).
 import { describe, expect, it } from 'vitest'
 
-import type { LiveTranscriptFragment } from './types'
+import { type LiveTranscriptFragment, progressInstruction } from './types'
 
 import { delegationPrompt } from './prompt'
 
@@ -226,5 +226,18 @@ describe('delegationPrompt: request boundaries', () => {
         }
       }
     }
+  })
+})
+
+describe('progressInstruction', () => {
+  it('asks for the concrete step from the status and forbids bare filler', () => {
+    const text = progressInstruction('Status (do not read out): the task is still running; latest: Searching the web.')
+
+    expect(text).toContain('latest: Searching the web.')
+    expect(text).toContain('the concrete thing being done right now')
+    for (const filler of ['"still checking"', '"still on it"', '"still working"']) {
+      expect(text).toContain(filler)
+    }
+    expect(text).toMatch(/Never say a line with nothing concrete in it/)
   })
 })

@@ -9,6 +9,8 @@ const fake = vi.hoisted(() => ({
   handlers: null as null | VoiceLiveHandlers,
   spoken: [] as string[],
   notes: [] as string[],
+  /** The status notes the voice was asked to say a progress line from. */
+  progress: [] as string[],
   closed: 0,
   /** The socket sessions built, as `engine:agentId`. */
   socketSessions: [] as string[],
@@ -45,7 +47,9 @@ vi.mock('./gptLive', () => ({
     speak(_id: null | string, content: string) {
       fake.spoken.push(content);
     }
-    progress() {}
+    progress(_id: null | string, note: string) {
+      fake.progress.push(note);
+    }
     wrapUp(_id: null | string, _full: string, remaining: number) {
       fake.spoken.push(`wrap-up:${remaining}`);
     }
@@ -207,6 +211,7 @@ describe('VoiceCall', () => {
       handlers: null,
       spoken: [],
       notes: [],
+      progress: [],
       closed: 0,
       socketSessions: [],
       startError: null,
@@ -407,6 +412,67 @@ describe('VoiceCall', () => {
     await vi.advanceTimersByTimeAsync(6_000);
     expect(fake.spoken).toEqual(['Hermes needs your approval before it can go on. The request is in the chat.']);
     expect(call.status).toBe('needs-you');
+  });
+
+  describe('spoken progress during a long hand-off', () => {
+    const toolCall = (id: string, tool: string, status: 'completed' | 'running') => ({
+      id,
+      tool,
+      preview: '',
+      status,
+      startedAt: 1,
+    });
+
+    it('stays silent while there is no status note', async () => {
+      const call = new VoiceCall(host);
+      await call.start('gpt-live');
+      await handOff('d1', 'Find me a cheap flight to Lisbon.');
+      call.observeRun(run('r1'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fake.progress).toEqual([]);
+      expect(fake.spoken).toEqual([]);
+    });
+
+    it('says a status once, never again while it is unchanged, and a new one once after the interval', async () => {
+      const call = new VoiceCall(host);
+      await call.start('gpt-live');
+      await handOff('d1', 'Find me a cheap flight to Lisbon.');
+      call.observeRun(run('r1', { toolCalls: [toolCall('a', 'web_search', 'running')] }));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(fake.progress).toHaveLength(1);
+      const first = fake.progress[0];
+      expect(first).toContain('the task is still running');
+
+      // Nothing new happens: no "still working" line, however long the wait.
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(fake.progress).toEqual([first]);
+
+      call.observeRun(
+        run('r1', { toolCalls: [toolCall('a', 'web_search', 'completed'), toolCall('b', 'terminal', 'running')] }),
+      );
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(fake.progress).toHaveLength(2);
+      expect(fake.progress[1]).not.toBe(first);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fake.progress).toHaveLength(2);
+    });
+
+    it('waits out the interval before saying a new status', async () => {
+      const call = new VoiceCall(host);
+      await call.start('gpt-live');
+      await handOff('d1', 'Find me a cheap flight to Lisbon.');
+      call.observeRun(run('r1', { toolCalls: [toolCall('a', 'web_search', 'running')] }));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(fake.progress).toHaveLength(1);
+
+      call.observeRun(
+        run('r1', { toolCalls: [toolCall('a', 'web_search', 'completed'), toolCall('b', 'terminal', 'running')] }),
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fake.progress).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(fake.progress).toHaveLength(2);
+    });
   });
 
   it('does not send a status question about the running task as a new turn', async () => {
