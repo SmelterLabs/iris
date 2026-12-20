@@ -919,6 +919,7 @@ impl DeployManager {
                 let (links_ref, gw_ref, cfg_ref, host_id) =
                     (&links, &gw, &cfg, local_host.id.as_str());
                 let mgr_for_stage = Arc::clone(&mgr);
+                let retrying_after_refusal = waiting_since.is_some();
                 let attempt = drive_restart_wait(
                     RestartWait::new(budget, GATEWAY_RESTART_SETTLE),
                     move || async move {
@@ -936,7 +937,10 @@ impl DeployManager {
                     },
                     || attempt_started.elapsed(),
                     tokio::time::sleep,
-                    |stage| mgr_for_stage.set_restart_stage(stage),
+                    |stage| {
+                        mgr_for_stage
+                            .set_restart_stage(attempt_stage(retrying_after_refusal, stage))
+                    },
                     GATEWAY_RESTART_POLL_INTERVAL,
                 )
                 .await;
@@ -1039,6 +1043,16 @@ fn restart_command_line(custom_command: Option<&str>, interrupt: bool) -> String
             format!("{DEFAULT_GATEWAY_RESTART_COMMAND} {GATEWAY_RESTART_INTERRUPT_FLAG}")
         }
         None => DEFAULT_GATEWAY_RESTART_COMMAND.to_string(),
+    }
+}
+
+/// Stage shown while one restart attempt runs. A retry after a refusal keeps showing the
+/// wait until the gateway actually goes down: the old process answering `/health` is not
+/// news then, and flashing "Stopping" every few seconds would say something is stopping.
+fn attempt_stage(retrying_after_refusal: bool, observed: RestartStage) -> RestartStage {
+    match observed {
+        RestartStage::Stopping if retrying_after_refusal => RestartStage::WaitingForIdle,
+        other => other,
     }
 }
 
@@ -3009,6 +3023,16 @@ mod tests {
             Some(1)
         );
         assert_eq!(parse_live_session_refusal("Error: no such service"), None);
+    }
+
+    #[test]
+    fn a_retry_after_a_refusal_keeps_showing_the_wait_until_the_gateway_goes_down() {
+        assert_eq!(
+            attempt_stage(true, RestartStage::Stopping),
+            RestartStage::WaitingForIdle
+        );
+        assert_eq!(attempt_stage(true, RestartStage::Starting), RestartStage::Starting);
+        assert_eq!(attempt_stage(false, RestartStage::Stopping), RestartStage::Stopping);
     }
 
     #[test]
