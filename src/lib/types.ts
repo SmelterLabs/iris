@@ -1195,7 +1195,12 @@ export interface ActiveRunState {
   timing: RunTiming;
 }
 
-export type GatewayRestartStage = 'preparing' | 'stopping' | 'starting' | 'still_starting';
+export type GatewayRestartStage =
+  | 'preparing'
+  | 'waiting_for_idle'
+  | 'stopping'
+  | 'starting'
+  | 'still_starting';
 
 export interface DeployStatus {
   runningBuildSha: string;
@@ -1225,6 +1230,10 @@ export interface DeployStatus {
   restartingGateway: boolean;
   /** Stage of a restart started from Iris; `still_starting` once its budget ran out. */
   gatewayRestartStage: GatewayRestartStage | null;
+  /** While waiting for idle: live chats Hermes named when it last declined to restart. */
+  gatewayRestartLiveSessions?: number | null;
+  /** While waiting for idle: Iris can restart at once by interrupting those chats. */
+  gatewayRestartCanInterrupt?: boolean;
   gatewayRestartElapsedSecs: number | null;
   buildStage: string | null;
   lastError: string | null;

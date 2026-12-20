@@ -161,6 +161,48 @@ describe('describeDeployBanner', () => {
     expect(preparing.busy).toBe(true);
   });
 
+  it('waits for live chats instead of failing when Hermes declines to restart', () => {
+    const waiting = describeDeployBanner(
+      baseStatus({
+        restartingGateway: true,
+        gatewayRestartStage: 'waiting_for_idle',
+        gatewayRestartLiveSessions: 2,
+        gatewayRestartCanInterrupt: true,
+        gatewayRestartElapsedSecs: 40,
+        localGatewayHostName: 'Workstation',
+      }),
+    );
+    expect(waiting.tone).toBe('indigo');
+    expect(waiting.busy).toBe(true);
+    expect(waiting.headline).toBe(
+      'Waiting for 2 live chats to finish before restarting the gateway on Workstation…',
+    );
+    expect(waiting.detail).toContain('nothing has been stopped');
+    expect(waiting.detail).toContain('Restart now interrupts them.');
+    expect(waiting.activeRunsWarning).toBe('2 live chats in progress');
+    expect(waiting.primaryAction).toEqual({
+      kind: 'interrupt_gateway_restart',
+      label: 'Restart now',
+      disabled: false,
+    });
+
+    // A custom restart command cannot be told to interrupt, so only waiting is offered.
+    const customCommand = describeDeployBanner(
+      baseStatus({
+        restartingGateway: true,
+        gatewayRestartStage: 'waiting_for_idle',
+        gatewayRestartLiveSessions: 1,
+        gatewayRestartCanInterrupt: false,
+      }),
+    );
+    expect(customCommand.headline).toBe(
+      'Waiting for 1 live chat to finish before restarting the local gateway…',
+    );
+    expect(customCommand.detail).toContain('as soon as it finishes');
+    expect(customCommand.detail).not.toContain('Restart now');
+    expect(customCommand.primaryAction).toBeNull();
+  });
+
   it('never offers a gateway restart while one started from Iris is in flight', () => {
     // Even if a status ever reported both, the offline gateway is not a restart prompt.
     const model = describeDeployBanner(

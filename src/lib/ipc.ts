@@ -740,6 +740,14 @@ export async function restartLocalGateway(): Promise<DeployActionResult> {
   return invokeCommand<DeployActionResult>('restart_local_gateway');
 }
 
+/** While a gateway restart waits for live chats, restart at once and interrupt them. */
+export async function interruptGatewayRestart(): Promise<DeployActionResult> {
+  if (!isTauriRuntime()) {
+    return { action: 'noop', message: 'Gateway restart requires the native Iris desktop app.' };
+  }
+  return invokeCommand<DeployActionResult>('interrupt_gateway_restart');
+}
+
 export async function dismissDeployError(): Promise<void> {
   if (!isTauriRuntime()) return;
   return invokeCommand<void>('dismiss_deploy_error');
