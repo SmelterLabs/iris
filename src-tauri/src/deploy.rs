@@ -37,6 +37,13 @@ const GATEWAY_RESTART_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// (covers commands that only schedule the restart and return at once).
 const GATEWAY_RESTART_SETTLE: Duration = Duration::from_secs(10);
 const DEFAULT_GATEWAY_RESTART_COMMAND: &str = "hermes gateway restart";
+/// Flag that makes `hermes gateway restart` interrupt live sessions instead of refusing.
+const GATEWAY_RESTART_INTERRUPT_FLAG: &str = "--yes";
+/// Pause before the restart command is tried again after Hermes refused it because chats
+/// were still mid-reply.
+const GATEWAY_RESTART_IDLE_RETRY: Duration = Duration::from_secs(5);
+/// How long Iris keeps waiting for live chats to finish before it gives up on a restart.
+const GATEWAY_RESTART_IDLE_WAIT_MAX: Duration = Duration::from_secs(30 * 60);
 
 /// Build-time metadata stamped by `src-tauri/build.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +131,8 @@ pub enum PluginInstall {
 pub enum RestartStage {
     /// Syncing the plugin and launching the restart command.
     Preparing,
+    /// Hermes refused to restart while chats were mid-reply; Iris retries until they finish.
+    WaitingForIdle,
     /// The old gateway process still answers `/health`.
     Stopping,
     /// The port stopped answering; waiting for the new process.
@@ -139,6 +148,22 @@ pub enum CommandState {
     Succeeded,
     /// Non-zero exit (or a wait failure), with a message that includes the output tail.
     Failed(String),
+    /// Hermes declined because this many sessions were live. Nothing was stopped.
+    Refused { live_sessions: u32 },
+}
+
+/// Recognise `hermes gateway restart`'s refusal to interrupt live sessions in the command
+/// output and return how many sessions it named.
+pub fn parse_live_session_refusal(output: &str) -> Option<u32> {
+    const MARKER: &str = "Refusing to restart the gateway:";
+    let line = output.lines().find(|l| l.contains(MARKER))?;
+    let rest = &line[line.find(MARKER)? + MARKER.len()..];
+    let count = rest
+        .split_whitespace()
+        .next()
+        .and_then(|word| word.parse::<u32>().ok())
+        .unwrap_or(1);
+    Some(count.max(1))
 }
 
 type SharedCommandState = Arc<Mutex<CommandState>>;
@@ -219,6 +244,12 @@ pub struct DeployStatus {
     pub gateway_restart_stage: Option<RestartStage>,
     /// Seconds since the restart was started from Iris.
     pub gateway_restart_elapsed_secs: Option<u64>,
+    /// While waiting for idle: how many live sessions Hermes named when it last refused.
+    #[serde(default)]
+    pub gateway_restart_live_sessions: Option<u32>,
+    /// While waiting for idle: Iris can restart at once by interrupting those sessions.
+    #[serde(default)]
+    pub gateway_restart_can_interrupt: bool,
     pub build_stage: Option<String>,
     pub last_error: Option<String>,
     pub active_runs: u32,
@@ -237,6 +268,12 @@ struct DeployRuntimeState {
     gateway_restart: GatewayRestartState,
     /// The most recent restart command launched by Iris; it is never killed.
     restart_command: Option<SharedCommandState>,
+    /// Live sessions Hermes named when it last refused the restart, while Iris waits.
+    restart_live_sessions: Option<u32>,
+    /// Whether the waiting restart may be rerun with the interrupt flag (default command only).
+    restart_can_interrupt: bool,
+    /// Set by "Restart now": the next attempt interrupts the live sessions.
+    restart_interrupt_requested: bool,
     build_stage: Option<String>,
     last_error: Option<String>,
 }
@@ -533,18 +570,22 @@ impl DeployManager {
         let local_probe = local_health.as_ref().map(classify_gateway_health);
 
         // A restart that outlived its budget clears by itself once the gateway is healthy.
-        let (building_app, gateway_restart, build_stage, last_error) = match self.runtime.lock() {
-            Ok(mut rt) => {
-                rt.gateway_restart = rt.gateway_restart.reconciled_with(local_probe);
-                (
-                    rt.building_app,
-                    rt.gateway_restart,
-                    rt.build_stage.clone(),
-                    rt.last_error.clone(),
-                )
-            }
-            Err(_) => (false, GatewayRestartState::Idle, None, None),
-        };
+        let (building_app, gateway_restart, build_stage, last_error, live_sessions, can_interrupt) =
+            match self.runtime.lock() {
+                Ok(mut rt) => {
+                    rt.gateway_restart = rt.gateway_restart.reconciled_with(local_probe);
+                    let waiting = rt.gateway_restart.stage() == Some(RestartStage::WaitingForIdle);
+                    (
+                        rt.building_app,
+                        rt.gateway_restart,
+                        rt.build_stage.clone(),
+                        rt.last_error.clone(),
+                        if waiting { rt.restart_live_sessions } else { None },
+                        waiting && rt.restart_can_interrupt && !rt.restart_interrupt_requested,
+                    )
+                }
+                Err(_) => (false, GatewayRestartState::Idle, None, None, None, false),
+            };
 
         let hermes_home_explicit = local_host
             .as_ref()
@@ -635,6 +676,8 @@ impl DeployManager {
             gateway_restart_elapsed_secs: gateway_restart
                 .started_at()
                 .map(|at| at.elapsed().as_secs()),
+            gateway_restart_live_sessions: live_sessions,
+            gateway_restart_can_interrupt: can_interrupt,
             build_stage,
             last_error,
             active_runs,
@@ -792,6 +835,9 @@ impl DeployManager {
                 stage: RestartStage::Preparing,
             };
             rt.restart_command = None;
+            rt.restart_live_sessions = None;
+            rt.restart_can_interrupt = false;
+            rt.restart_interrupt_requested = false;
             rt.last_error = None;
         }
 
@@ -804,74 +850,134 @@ impl DeployManager {
 
         tokio::spawn(async move {
             let host_for_cmd = local_host.clone();
-            let launched =
-                tokio::task::spawn_blocking(move || -> Result<SharedCommandState, String> {
-                    if let Some(ref dir) = repo_dir {
-                        let plugin_src = plugin_source_dir(dir);
-                        let explicit_home =
-                            configured_hermes_home(host_for_cmd.hermes_home.as_deref()).is_some();
-                        if let Some(hermes_home) =
-                            resolve_hermes_home(host_for_cmd.hermes_home.as_deref())
-                                .filter(|_| plugin_src.is_dir())
-                        {
-                            let plugin_dst = installed_plugin_dir(&hermes_home);
-                            if explicit_home || plugin_dst.is_dir() {
-                                sync_plugin_to_hermes_home(&plugin_src, &hermes_home)?;
-                            }
+            let synced = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                if let Some(ref dir) = repo_dir {
+                    let plugin_src = plugin_source_dir(dir);
+                    let explicit_home =
+                        configured_hermes_home(host_for_cmd.hermes_home.as_deref()).is_some();
+                    if let Some(hermes_home) =
+                        resolve_hermes_home(host_for_cmd.hermes_home.as_deref())
+                            .filter(|_| plugin_src.is_dir())
+                    {
+                        let plugin_dst = installed_plugin_dir(&hermes_home);
+                        if explicit_home || plugin_dst.is_dir() {
+                            sync_plugin_to_hermes_home(&plugin_src, &hermes_home)?;
                         }
                     }
-                    spawn_gateway_restart_command(host_for_cmd.gateway_restart_command.as_deref())
-                })
+                }
+                Ok(())
+            })
+            .await;
+            let sync_error = match synced {
+                Ok(Ok(())) => None,
+                Ok(Err(err)) => Some(err),
+                Err(join_err) => Some(format!("Gateway restart task failed: {join_err}")),
+            };
+            if let Some(err) = sync_error {
+                if let Some(ref ctx) = resume_ctx {
+                    ctx.manager
+                        .cancel_unarmed_journal(captured_restart_id.as_deref());
+                }
+                mgr.finish_restart(RestartOutcome::Failed(err));
+                return;
+            }
+
+            let custom_command = local_host
+                .gateway_restart_command
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let can_interrupt = custom_command.is_none();
+            let mut waiting_since: Option<Instant> = None;
+
+            let outcome = loop {
+                let interrupt = mgr
+                    .runtime
+                    .lock()
+                    .map(|rt| rt.restart_interrupt_requested)
+                    .unwrap_or(false);
+                let command_str = restart_command_line(custom_command.as_deref(), interrupt);
+                let launched =
+                    tokio::task::spawn_blocking(move || spawn_gateway_restart_command(&command_str))
+                        .await;
+                let command = match launched {
+                    Ok(Ok(command)) => command,
+                    Ok(Err(err)) => break RestartOutcome::Failed(err),
+                    Err(join_err) => {
+                        break RestartOutcome::Failed(format!(
+                            "Gateway restart task failed: {join_err}"
+                        ))
+                    }
+                };
+                if let Ok(mut rt) = mgr.runtime.lock() {
+                    rt.restart_command = Some(Arc::clone(&command));
+                }
+
+                // Each attempt gets the full budget from the moment it is launched.
+                let attempt_started = Instant::now();
+                let (links_ref, gw_ref, cfg_ref, host_id) =
+                    (&links, &gw, &cfg, local_host.id.as_str());
+                let mgr_for_stage = Arc::clone(&mgr);
+                let attempt = drive_restart_wait(
+                    RestartWait::new(budget, GATEWAY_RESTART_SETTLE),
+                    move || async move {
+                        let health = crate::native_gateway::probe_host_health_live(
+                            links_ref, gw_ref, cfg_ref, host_id,
+                        )
+                        .await;
+                        classify_gateway_health(&health)
+                    },
+                    || {
+                        command
+                            .lock()
+                            .map(|st| st.clone())
+                            .unwrap_or(CommandState::Succeeded)
+                    },
+                    || attempt_started.elapsed(),
+                    tokio::time::sleep,
+                    |stage| mgr_for_stage.set_restart_stage(stage),
+                    GATEWAY_RESTART_POLL_INTERVAL,
+                )
                 .await;
 
-            let command = match launched {
-                Ok(Ok(command)) => command,
-                Ok(Err(err)) => {
-                    if let Some(ref ctx) = resume_ctx {
-                        ctx.manager
-                            .cancel_unarmed_journal(captured_restart_id.as_deref());
-                    }
-                    mgr.finish_restart(RestartOutcome::Failed(err));
-                    return;
+                let RestartOutcome::Refused { live_sessions } = attempt else {
+                    break attempt;
+                };
+                // Hermes stopped nothing. Wait for the live chats to finish, then try again.
+                let since = *waiting_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= GATEWAY_RESTART_IDLE_WAIT_MAX {
+                    break RestartOutcome::Failed(format!(
+                        "Hermes kept refusing to restart for {} because {} still had a reply in \
+                         progress. Nothing was stopped; try again when they finish.",
+                        format_duration(GATEWAY_RESTART_IDLE_WAIT_MAX),
+                        live_session_phrase(live_sessions)
+                    ));
                 }
-                Err(join_err) => {
-                    if let Some(ref ctx) = resume_ctx {
-                        ctx.manager
-                            .cancel_unarmed_journal(captured_restart_id.as_deref());
+                if let Ok(mut rt) = mgr.runtime.lock() {
+                    rt.restart_live_sessions = Some(live_sessions);
+                    rt.restart_can_interrupt = can_interrupt;
+                }
+                mgr.set_restart_stage(RestartStage::WaitingForIdle);
+                // Sleep in short steps so "Restart now" takes effect at once.
+                let retry_at = Instant::now() + GATEWAY_RESTART_IDLE_RETRY;
+                while Instant::now() < retry_at {
+                    let interrupt_now = mgr
+                        .runtime
+                        .lock()
+                        .map(|rt| rt.restart_interrupt_requested)
+                        .unwrap_or(false);
+                    if interrupt_now {
+                        break;
                     }
-                    mgr.finish_restart(RestartOutcome::Failed(format!(
-                        "Gateway restart task failed: {join_err}"
-                    )));
-                    return;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
                 }
             };
             if let Ok(mut rt) = mgr.runtime.lock() {
-                rt.restart_command = Some(Arc::clone(&command));
+                rt.restart_live_sessions = None;
+                rt.restart_can_interrupt = false;
+                rt.restart_interrupt_requested = false;
             }
-
-            let (links_ref, gw_ref, cfg_ref, host_id) =
-                (&links, &gw, &cfg, local_host.id.as_str());
-            let outcome = drive_restart_wait(
-                RestartWait::new(budget, GATEWAY_RESTART_SETTLE),
-                move || async move {
-                    let health = crate::native_gateway::probe_host_health_live(
-                        links_ref, gw_ref, cfg_ref, host_id,
-                    )
-                    .await;
-                    classify_gateway_health(&health)
-                },
-                || {
-                    command
-                        .lock()
-                        .map(|st| st.clone())
-                        .unwrap_or(CommandState::Succeeded)
-                },
-                || started_at.elapsed(),
-                tokio::time::sleep,
-                |stage| mgr.set_restart_stage(stage),
-                GATEWAY_RESTART_POLL_INTERVAL,
-            )
-            .await;
             let succeeded = matches!(outcome, RestartOutcome::Succeeded);
             let still_starting = matches!(outcome, RestartOutcome::StillStarting);
             mgr.finish_restart(outcome);
@@ -899,6 +1005,49 @@ impl DeployManager {
             message: "Restarting local Hermes gateway…".to_string(),
         })
     }
+
+    /// "Restart now" while a restart waits for live chats: the next attempt interrupts them.
+    pub fn interrupt_waiting_gateway_restart(&self) -> Result<DeployActionResult, String> {
+        let mut rt = self
+            .runtime
+            .lock()
+            .map_err(|_| "deploy state lock poisoned".to_string())?;
+        if rt.gateway_restart.stage() != Some(RestartStage::WaitingForIdle) {
+            return Err("No gateway restart is waiting for live chats.".to_string());
+        }
+        if !rt.restart_can_interrupt {
+            return Err(
+                "This host uses a custom restart command, so Iris cannot interrupt live chats \
+                 for it. Wait for them to finish."
+                    .to_string(),
+            );
+        }
+        rt.restart_interrupt_requested = true;
+        Ok(DeployActionResult {
+            action: "interrupting_live_sessions".to_string(),
+            message: "Restarting now and interrupting the live chats…".to_string(),
+        })
+    }
+}
+
+/// The restart command line for one attempt. Only the default command gets the interrupt
+/// flag: Iris cannot know how a custom command takes one.
+fn restart_command_line(custom_command: Option<&str>, interrupt: bool) -> String {
+    match custom_command {
+        Some(custom) => custom.to_string(),
+        None if interrupt => {
+            format!("{DEFAULT_GATEWAY_RESTART_COMMAND} {GATEWAY_RESTART_INTERRUPT_FLAG}")
+        }
+        None => DEFAULT_GATEWAY_RESTART_COMMAND.to_string(),
+    }
+}
+
+fn live_session_phrase(count: u32) -> String {
+    if count == 1 {
+        "1 chat".to_string()
+    } else {
+        format!("{count} chats")
+    }
 }
 
 /// Effective restart budget for a host: the configured `gatewayRestartTimeoutSecs`
@@ -923,6 +1072,8 @@ pub enum RestartOutcome {
     Succeeded,
     /// A real failure: the user may retry.
     Failed(String),
+    /// Hermes declined to interrupt live sessions; nothing was stopped. Iris waits and retries.
+    Refused { live_sessions: u32 },
     /// The budget ran out while the gateway was still down or booting. Not a failure of
     /// the restart: Iris keeps the action unavailable and reconnects when it is healthy.
     StillStarting,
@@ -959,6 +1110,11 @@ impl RestartWait {
         // A non-zero exit is a real failure whenever it arrives.
         if let CommandState::Failed(message) = command {
             return RestartStep::Done(RestartOutcome::Failed(message.clone()));
+        }
+        if let CommandState::Refused { live_sessions } = command {
+            return RestartStep::Done(RestartOutcome::Refused {
+                live_sessions: *live_sessions,
+            });
         }
         if *command == CommandState::Succeeded && self.command_done_at.is_none() {
             self.command_done_at = Some(elapsed);
@@ -1048,6 +1204,14 @@ fn state_after_outcome(
     match outcome {
         RestartOutcome::Succeeded => (GatewayRestartState::Idle, None),
         RestartOutcome::Failed(message) => (GatewayRestartState::Idle, Some(message)),
+        // The caller retries a refusal; reaching here means it gave up without a message.
+        RestartOutcome::Refused { live_sessions } => (
+            GatewayRestartState::Idle,
+            Some(format!(
+                "Hermes refused to restart while {} had a reply in progress. Nothing was stopped.",
+                live_session_phrase(live_sessions)
+            )),
+        ),
         RestartOutcome::StillStarting => (GatewayRestartState::StillStarting { started_at }, None),
     }
 }
@@ -2159,15 +2323,8 @@ fn restart_failure_message(status: &std::process::ExitStatus, output: &str) -> S
 /// command for as long as it takes and records how it ended; nothing ever kills it, because
 /// killing the shell wrapper would not stop the restart already under way and would only
 /// make Iris report a failure for a restart that then succeeds.
-fn spawn_gateway_restart_command(
-    custom_command: Option<&str>,
-) -> Result<SharedCommandState, String> {
+fn spawn_gateway_restart_command(command_str: &str) -> Result<SharedCommandState, String> {
     static LOG_SEQ: AtomicU64 = AtomicU64::new(0);
-
-    let command_str = custom_command
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_GATEWAY_RESTART_COMMAND);
 
     // stdout/stderr go to a temp file, never to pipes: on Windows the restart command spawns
     // a long-lived gateway process that inherits the handles, and a pipe would never reach
@@ -2220,7 +2377,10 @@ fn spawn_gateway_restart_command(
         let _ = fs::remove_file(&log_path);
         let finished = match waited {
             Ok(status) if status.success() => CommandState::Succeeded,
-            Ok(status) => CommandState::Failed(restart_failure_message(&status, &output_text)),
+            Ok(status) => match parse_live_session_refusal(&output_text) {
+                Some(live_sessions) => CommandState::Refused { live_sessions },
+                None => CommandState::Failed(restart_failure_message(&status, &output_text)),
+            },
             Err(e) => {
                 CommandState::Failed(format!("Failed waiting on gateway restart command: {e}"))
             }
@@ -2824,6 +2984,54 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_over_live_sessions_is_not_a_failure() {
+        let mut wait = RestartWait::new(BUDGET, SETTLE);
+        assert_eq!(
+            wait.observe(
+                secs(3),
+                &CommandState::Refused { live_sessions: 2 },
+                GatewayProbe::Healthy
+            ),
+            RestartStep::Done(RestartOutcome::Refused { live_sessions: 2 })
+        );
+    }
+
+    #[test]
+    fn the_live_session_refusal_is_recognised_in_hermes_output() {
+        let output = "dotenv: ignoring launch-only key\n\
+            \u{2717} Refusing to restart the gateway: 2 live session(s) would be interrupted.\n\
+              \u{2022} chat turn agent:main:local pid 1, running 2m07s\n\
+              Let them finish, or interrupt them deliberately:\n\
+                hermes gateway restart --yes   # interrupts 2 live session(s)\n";
+        assert_eq!(parse_live_session_refusal(output), Some(2));
+        assert_eq!(
+            parse_live_session_refusal("Refusing to restart the gateway: 1 live session(s)"),
+            Some(1)
+        );
+        assert_eq!(parse_live_session_refusal("Error: no such service"), None);
+    }
+
+    #[test]
+    fn only_the_default_command_gets_the_interrupt_flag() {
+        assert_eq!(restart_command_line(None, false), "hermes gateway restart");
+        assert_eq!(restart_command_line(None, true), "hermes gateway restart --yes");
+        assert_eq!(
+            restart_command_line(Some("systemctl --user restart hermes"), true),
+            "systemctl --user restart hermes"
+        );
+    }
+
+    #[test]
+    fn a_refusal_that_is_given_up_on_reads_as_a_plain_message() {
+        let started_at = Instant::now();
+        let (state, message) =
+            state_after_outcome(RestartOutcome::Refused { live_sessions: 1 }, started_at);
+        assert_eq!(state, GatewayRestartState::Idle);
+        let message = message.expect("message");
+        assert!(message.contains("1 chat had a reply in progress"), "{message}");
+    }
+
+    #[test]
     fn restart_budget_uses_the_host_override_with_a_floor() {
         assert_eq!(gateway_restart_budget(None), GATEWAY_RESTART_BUDGET);
         assert_eq!(gateway_restart_budget(Some(0)), GATEWAY_RESTART_BUDGET);
@@ -3022,16 +3230,25 @@ mod tests {
 
     #[test]
     fn restart_command_reports_exit_status_and_output_tail() {
-        let ok = spawn_gateway_restart_command(Some("echo restarted")).expect("spawn");
+        let ok = spawn_gateway_restart_command("echo restarted").expect("spawn");
         assert_eq!(wait_for_command(&ok), CommandState::Succeeded);
 
         let failed =
-            spawn_gateway_restart_command(Some("echo gateway-boom && exit 3")).expect("spawn");
+            spawn_gateway_restart_command("echo gateway-boom && exit 3").expect("spawn");
         let CommandState::Failed(message) = wait_for_command(&failed) else {
             panic!("expected a failed command");
         };
         assert!(message.starts_with("Gateway restart failed: "), "{message}");
         assert!(message.contains("gateway-boom"), "{message}");
+
+        let refused = spawn_gateway_restart_command(
+            "echo Refusing to restart the gateway: 2 live session(s) would be interrupted. && exit 1",
+        )
+        .expect("spawn");
+        assert_eq!(
+            wait_for_command(&refused),
+            CommandState::Refused { live_sessions: 2 }
+        );
     }
 
     #[test]

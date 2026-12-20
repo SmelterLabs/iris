@@ -1265,6 +1265,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         // --- Deploy & update checks ---
         "get_deploy_status" => map_cmd(super::get_deploy_status(state).await),
         "restart_local_gateway" => map_cmd(super::restart_local_gateway(state).await),
+        "interrupt_gateway_restart" => map_cmd(super::interrupt_gateway_restart(state)),
         "dismiss_deploy_error" => map_cmd(super::dismiss_deploy_error(state)),
         "check_app_updates" => {
             map_cmd(super::check_app_updates(state, opt_arg(&args, "channel")?).await)

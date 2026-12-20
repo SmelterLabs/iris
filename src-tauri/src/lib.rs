@@ -1593,6 +1593,11 @@ async fn set_delegation_backend(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+fn interrupt_gateway_restart(state: State<'_, AppState>) -> Result<DeployActionResult, String> {
+    state.deploy.interrupt_waiting_gateway_restart()
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 fn dismiss_deploy_error(state: State<'_, AppState>) -> Result<(), String> {
     state.deploy.dismiss_error();
     Ok(())
@@ -1857,6 +1862,7 @@ pub fn run() {
             get_deploy_status,
             reload_or_restart_app,
             restart_local_gateway,
+            interrupt_gateway_restart,
             dismiss_deploy_error,
             check_app_updates,
             apply_app_update,

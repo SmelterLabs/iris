@@ -9,6 +9,7 @@
   import {
     dismissDeployError,
     getDeployStatus,
+    interruptGatewayRestart,
     reloadOrRestartApp,
     restartLocalGateway,
   } from '../ipc';
@@ -28,7 +29,7 @@
 
   let status = $state<DeployStatus | null>(null);
   let dismissedKey = $state<string | null>(null);
-  let pendingAction = $state<'reload_app' | 'restart_gateway' | null>(null);
+  let pendingAction = $state<DeployBannerAction['kind'] | null>(null);
   let confirmingAction = $state<DeployBannerAction | null>(null);
   let localError = $state<string | null>(null);
 
@@ -127,6 +128,10 @@
   });
 
   function needsRunConfirmation(action: DeployBannerAction): boolean {
+    if (action.kind === 'interrupt_gateway_restart') {
+      // It cuts off replies in progress by design, so it is always confirmed.
+      return true;
+    }
     if (action.kind === 'restart_gateway') {
       return totalActiveRuns > 0;
     }
@@ -149,6 +154,8 @@
           window.location.reload();
           return;
         }
+      } else if (action.kind === 'interrupt_gateway_restart') {
+        await interruptGatewayRestart();
       } else {
         // Background tasks the gateway still runs are listed first; the user may cancel.
         const proceed = await confirmGatewayRestart({
@@ -170,7 +177,8 @@
   }
 
   function handleActionClick(action: DeployBannerAction) {
-    if (pendingAction || model.busy) return;
+    // A busy banner offers an action only while a restart waits for live chats.
+    if (pendingAction || (model.busy && action.kind !== 'interrupt_gateway_restart')) return;
     if (needsRunConfirmation(action)) {
       confirmingAction = action;
       return;

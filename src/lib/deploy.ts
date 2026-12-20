@@ -3,7 +3,7 @@ import type { DeployStatus } from './types';
 export type DeployBannerTone = 'amber' | 'indigo' | 'red';
 
 export interface DeployBannerAction {
-  kind: 'reload_app' | 'restart_gateway';
+  kind: 'reload_app' | 'restart_gateway' | 'interrupt_gateway_restart';
   label: string;
   disabled: boolean;
 }
@@ -100,6 +100,8 @@ export function describeDeployBanner(
 
   if (status.restartingGateway) {
     const progress = describeGatewayRestartProgress(status);
+    const waiting = status.gatewayRestartStage === 'waiting_for_idle';
+    const liveChats = liveChatsLabel(status.gatewayRestartLiveSessions);
     return {
       visible: true,
       tone: 'indigo',
@@ -107,8 +109,11 @@ export function describeDeployBanner(
       headline: progress.headline,
       detail: progress.detail,
       shaBadge,
-      activeRunsWarning: gatewayActiveRunsWarning,
-      primaryAction: null,
+      activeRunsWarning: waiting ? `${liveChats} in progress` : gatewayActiveRunsWarning,
+      primaryAction:
+        waiting && status.gatewayRestartCanInterrupt
+          ? { kind: 'interrupt_gateway_restart', label: 'Restart now', disabled: false }
+          : null,
       secondaryAction: null,
       dismissible: false,
     };
@@ -249,6 +254,17 @@ function describeGatewayRestartProgress(status: DeployStatus): {
   const elapsed = formatElapsed(status.gatewayRestartElapsedSecs);
   const suffix = elapsed ? ` Elapsed ${elapsed}.` : '';
   switch (status.gatewayRestartStage) {
+    case 'waiting_for_idle': {
+      const liveChats = liveChatsLabel(status.gatewayRestartLiveSessions);
+      return {
+        headline: `Waiting for ${liveChats} to finish before restarting the ${gatewayName(status)}…`,
+        detail:
+          `Hermes restarts only between replies, so nothing has been stopped. The restart ` +
+          `runs as soon as ${status.gatewayRestartLiveSessions === 1 ? 'it finishes' : 'they finish'}.` +
+          (status.gatewayRestartCanInterrupt ? ' Restart now interrupts them.' : '') +
+          suffix,
+      };
+    }
     case 'stopping':
       return {
         headline: `Stopping ${gatewayName(status)}…`,
@@ -275,6 +291,13 @@ function appActionLabel(status: DeployStatus): string {
     return 'Restart Iris';
   }
   return 'Rebuild & Restart';
+}
+
+/** `1 live chat`, `2 live chats`; a missing count reads as plural. */
+export function liveChatsLabel(count: number | null | undefined): string {
+  if (count === 1) return '1 live chat';
+  if (count != null && Number.isFinite(count) && count > 1) return `${count} live chats`;
+  return 'live chats';
 }
 
 /** How the banner names the gateway this copy of Iris can restart. */
