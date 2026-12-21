@@ -51,6 +51,8 @@ describe('levels of a model', () => {
     ['claude-fable-5-2[1m]', 'low medium high xhigh max'],
     ['anthropic/claude-fable-5.2', 'low medium high xhigh max'],
     ['claude-mythos-5-2', 'low medium high xhigh max'],
+    ['claude-opus-5-6[1m]', 'low medium high xhigh max'],
+    ['claude-sonnet-5.6', 'low medium high xhigh max'],
     ['claude-opus-5-5', 'low medium high xhigh max'],
     ['claude-sonnet-5.5', 'low medium high xhigh max'],
     ['claude-haiku-5-5[1m]', 'none low medium high xhigh max'],
