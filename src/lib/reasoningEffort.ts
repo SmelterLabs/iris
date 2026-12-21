@@ -88,7 +88,7 @@ const FAMILY_LEVELS: ReadonlyArray<{ test: RegExp; levels: readonly ReasoningEff
   { test: /^claude-(opus|sonnet)-4-6/, levels: ['none', 'low', 'medium', 'high', 'max'] },
   // Families whose thinking cannot be turned off.
   {
-    test: /^claude-(fable|mythos|(opus|sonnet)-5-5)/,
+    test: /^claude-(fable|mythos|(opus|sonnet)-5-[56])/,
     levels: ['low', 'medium', 'high', 'xhigh', 'max'],
   },
   { test: /^claude-/, levels: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] },
