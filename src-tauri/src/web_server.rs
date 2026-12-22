@@ -1230,6 +1230,16 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
+        "download_workspace_file" => {
+            let cfg = state.snapshot_config().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let agent_id: String = req_arg(&args, "agentId")?;
+            let path: String = req_arg(&args, "path")?;
+            let base: Option<String> = opt_arg(&args, "base")?;
+            map_cmd(
+                crate::workspace_files::download_file(&state, true, &cfg, &agent_id, &path, base.as_deref())
+                    .await,
+            )
+        }
         "list_workspace_dir" => map_cmd(
             super::list_workspace_dir(state, req_arg(&args, "agentId")?, req_arg(&args, "path")?)
                 .await,
@@ -1311,6 +1321,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "open_config_folder"
         | "open_local_media"
         | "open_workspace_folder"
+        | "open_page_in_browser"
         | "open_external_url"
         | "attachments_capture"
         | "reload_or_restart_app" => Err((
@@ -1681,6 +1692,66 @@ mod tests {
         }
         assert_eq!(devices.devices().len(), 1);
 
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_browser_previews_a_large_page_and_downloads_a_larger_one() {
+        use crate::workspace_files::MAX_HTML_PREVIEW_BYTES;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let ask = |command: &str, path: &str| {
+            client
+                .post(format!("{base}/api/cmd/{command}"))
+                .json(&json!({ "agentId": "local-root", "path": path, "base": dir.path() }))
+                .send()
+        };
+
+        // A page at the limit arrives whole, with characters JSON has to escape.
+        let head = "<!doctype html>\n<p title=\"caf\u{e9}\">\\ \u{1f4c8}</p><img src=\"data:image/png;base64,";
+        let page = format!("{head}{}\">", "A".repeat(MAX_HTML_PREVIEW_BYTES - head.len() - 2));
+        std::fs::write(dir.path().join("album.html"), &page).unwrap();
+        let preview: Value = ask("preview_workspace_file", "album.html").await.unwrap().json().await.unwrap();
+        assert_eq!(preview["status"], "ok");
+        assert_eq!(preview["size"], MAX_HTML_PREVIEW_BYTES);
+        assert!(preview["content"].as_str() == Some(page.as_str()));
+
+        // One byte more is not previewed, and can still be saved: as an attachment that no
+        // browser renders on this origin.
+        let film = format!("{page}x");
+        std::fs::write(dir.path().join("film.html"), &film).unwrap();
+        let preview: Value = ask("preview_workspace_file", "film.html").await.unwrap().json().await.unwrap();
+        assert_eq!(preview["status"], "too_large");
+        assert_eq!(preview["limit"], MAX_HTML_PREVIEW_BYTES);
+        let offered: Value = ask("download_workspace_file", "film.html").await.unwrap().json().await.unwrap();
+        assert_eq!(offered["name"], "film.html");
+        let url = offered["url"].as_str().unwrap();
+        assert!(url.starts_with("/api/media/") && !url.contains("film"));
+        let saved = client.get(format!("{base}{url}")).send().await.unwrap();
+        assert_eq!(saved.headers()["content-type"], "application/octet-stream");
+        assert_eq!(saved.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(
+            saved.headers()["content-disposition"],
+            "attachment; filename=\"film.html\"; filename*=UTF-8''film.html"
+        );
+        assert!(saved.bytes().await.unwrap() == film.as_bytes());
+
+        // What a preview refuses is not a download either, and a browser opens nothing here.
+        std::fs::write(dir.path().join(".env"), "TOKEN=demo").unwrap();
+        std::fs::write(dir.path().join("empty.zip"), "").unwrap();
+        for path in [".env", "gone.zip", "empty.zip", ".", r"\\fileserver\share\a.zip"] {
+            assert_eq!(ask("download_workspace_file", path).await.unwrap().status(), 400, "{path}");
+        }
+        assert_eq!(ask("open_page_in_browser", "album.html").await.unwrap().status(), 501);
         server.abort();
     }
 

@@ -28,14 +28,15 @@ pub(crate) struct Registry {
 
 pub(crate) enum Source {
     Local(Mutex<File>),
-    Remote { path: String, version: String },
+    /// A route of the bridge plugin that answers byte ranges, and what it is asked for.
+    Remote { route: &'static str, query: Vec<(&'static str, String)> },
 }
 
 struct Grant {
     source: Source,
     size: u64,
     mime: &'static str,
-    /// `Content-Disposition` value: names the file when the player's Download saves it.
+    /// `Content-Disposition` value: names the file when it is saved.
     disposition: String,
     agent: String,
     host: String,
@@ -72,7 +73,7 @@ impl Registry {
         source: Source,
         size: u64,
         mime: &'static str,
-        name: &str,
+        disposition: String,
     ) -> Result<String, String> {
         let (_, host) = cfg.host_for_agent(agent).ok_or("Unknown agent")?;
         let base = cfg.agent_base_url(agent).ok_or("Unknown agent")?;
@@ -122,7 +123,7 @@ impl Registry {
                 source,
                 size,
                 mime,
-                disposition: inline_disposition(name),
+                disposition,
                 agent: agent.into(),
                 host: host.id.clone(),
                 base,
@@ -136,13 +137,13 @@ impl Registry {
     }
 }
 
-/// `inline` keeps the player playing; the name is what a download of the stream is saved as
-/// instead of the random token in the address. Plain ASCII `filename` for old readers and
-/// RFC 5987 `filename*` for the exact name.
-fn inline_disposition(name: &str) -> String {
+/// `inline` keeps a player playing and `attachment` makes the address a download; the name is
+/// what the stream is saved as instead of the random token in the address. Plain ASCII
+/// `filename` for old readers and RFC 5987 `filename*` for the exact name.
+pub(crate) fn content_disposition(kind: &str, name: &str) -> String {
     let name = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
     if name.is_empty() {
-        return "inline".into();
+        return kind.into();
     }
     let ascii: String = name
         .chars()
@@ -159,7 +160,7 @@ fn inline_disposition(name: &str) -> String {
             encoded.push_str(&format!("%{byte:02X}"));
         }
     }
-    format!("inline; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+    format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
 }
 
 fn range(headers: &HeaderMap, size: u64) -> Option<(u64, u64)> {
@@ -270,14 +271,14 @@ async fn serve(
     }
     let body = match &grant.source {
         Source::Local(_) => local_body(grant.clone(), start, end),
-        Source::Remote { path, version } => {
+        Source::Remote { route, query } => {
             let upstream = grant
                 .gateway
-                .media_range(
+                .host_range(
                     &host,
                     &grant.base,
-                    path,
-                    version,
+                    route,
+                    query,
                     format!("bytes={start}-{end}"),
                 )
                 .await
@@ -304,11 +305,12 @@ async fn serve(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::resolve_playback;
 
-    fn fixture(dir: &tempfile::TempDir, base: &str) -> AppState {
+    /// Iris with one agent, `alpha`, on a host at `base`.
+    pub(crate) fn fixture(dir: &tempfile::TempDir, base: &str) -> AppState {
         let state = AppState::load_headless(Some(dir.path().join("config.json"))).unwrap();
         *state.config.write().unwrap() = serde_json::from_value(serde_json::json!({
             "version":1,"projects":[],
@@ -326,22 +328,26 @@ mod tests {
 
     #[test]
     fn disposition_names_the_file_and_keeps_the_header_valid() {
-        assert_eq!(inline_disposition(""), "inline");
-        assert_eq!(inline_disposition("/workspace/demo-app/"), "inline");
+        assert_eq!(content_disposition("inline", ""), "inline");
+        assert_eq!(content_disposition("attachment", "/workspace/demo-app/"), "attachment");
         assert_eq!(
-            inline_disposition("voice note.mp3"),
+            content_disposition("attachment", "report.html"),
+            "attachment; filename=\"report.html\"; filename*=UTF-8''report.html"
+        );
+        assert_eq!(
+            content_disposition("inline", "voice note.mp3"),
             "inline; filename=\"voice note.mp3\"; filename*=UTF-8''voice%20note.mp3"
         );
         assert_eq!(
-            inline_disposition("r\u{e9}sum\u{e9} \"v2\".ogg"),
+            content_disposition("inline", "r\u{e9}sum\u{e9} \"v2\".ogg"),
             "inline; filename=\"r_sum_ _v2_.ogg\"; filename*=UTF-8''r%C3%A9sum%C3%A9%20%22v2%22.ogg"
         );
         assert_eq!(
-            inline_disposition("/workspace/demo-app/clip.mp4"),
+            content_disposition("inline", "/workspace/demo-app/clip.mp4"),
             "inline; filename=\"clip.mp4\"; filename*=UTF-8''clip.mp4"
         );
         for name in ["a\r\nb.mp3", "tab\there.wav", "naïve.mp4"] {
-            assert!(axum::http::HeaderValue::from_str(&inline_disposition(name)).is_ok());
+            assert!(axum::http::HeaderValue::from_str(&content_disposition("inline", name)).is_ok());
         }
     }
 

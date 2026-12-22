@@ -16,6 +16,7 @@
     | 'unsplit'
     | 'maximize'
     | 'restore'
+    | 'download'
     | 'close';
 
   interface Props {
@@ -83,6 +84,8 @@
     <path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9" />
   {:else if name === 'restore'}
     <path d="M13.5 6.5h-4v-4M9.5 6.5 14 2M2.5 9.5h4v4M6.5 9.5 2 14" />
+  {:else if name === 'download'}
+    <path d="M8 2.25v7.5M4.75 6.75 8 10l3.25-3.25M2.75 11.25v1.5a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1v-1.5" />
   {:else if name === 'close'}
     <path d="m4 4 8 8M12 4l-8 8" />
   {/if}

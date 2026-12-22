@@ -11,6 +11,9 @@
 //! Every outcome is a `FilePreview` with a `status`; a refused or failed read is not an `Err`, so
 //! the viewer can show the matching state.
 //!
+//! `open_page_in_browser` and `download_file` take a file out of the viewer when the user asks:
+//! a web page of this computer in the default browser, or a copy of any file as a download.
+//!
 //! The Files tab of the right rail uses the next part of this module:
 //!
 //! - `list_dir` lists one folder, one level deep, for a tree that asks for a folder's children
@@ -28,6 +31,7 @@ use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
 use crate::gateway::{GatewayClient, GatewayError};
 use crate::inline_media::{is_denied_path, strip_file_scheme};
+use crate::media_stream::{content_disposition, Source};
 use base64::Engine;
 use directories::BaseDirs;
 use reqwest::Method;
@@ -41,8 +45,11 @@ use std::time::{Duration, Instant};
 
 const PREVIEW_ROUTE: &str = "/api/iris/fs/read";
 const MAX_PATH_CHARS: usize = 4096;
-/// Largest text file (Markdown, HTML, code, diffs) read for a preview: 2 MB.
+/// Largest text file (Markdown, code, diffs) read for a preview: 2 MB.
 pub const MAX_TEXT_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+/// Largest web page read for a preview: 25 MB. A self-contained page carries its pictures and
+/// fonts inside it, so it is as large as they are.
+pub const MAX_HTML_PREVIEW_BYTES: usize = 25 * 1024 * 1024;
 /// Largest image or PDF read for a preview: 25 MB.
 pub const MAX_BINARY_PREVIEW_BYTES: usize = 25 * 1024 * 1024;
 /// How much of a text file is inspected for NUL bytes before it is treated as text.
@@ -75,6 +82,8 @@ const UNSUPPORTED_BINARY_EXTS: &[&str] = &[
 pub enum PreviewClass {
     /// Read as UTF-8 text, up to `MAX_TEXT_PREVIEW_BYTES`.
     Text,
+    /// A web page: read as UTF-8 text, up to `MAX_HTML_PREVIEW_BYTES`.
+    Html,
     /// Read as bytes of the given media type, up to `MAX_BINARY_PREVIEW_BYTES`.
     Binary(&'static str),
     /// A known binary format with no viewer.
@@ -100,8 +109,18 @@ pub fn classify_preview(path: &Path) -> PreviewClass {
         "ico" => PreviewClass::Binary("image/x-icon"),
         "svg" => PreviewClass::Binary("image/svg+xml"),
         "pdf" => PreviewClass::Binary("application/pdf"),
+        "html" | "htm" => PreviewClass::Html,
         other if UNSUPPORTED_BINARY_EXTS.contains(&other) => PreviewClass::Unsupported,
         _ => PreviewClass::Text,
+    }
+}
+
+/// Most bytes of a file of this class that are read for a preview.
+fn preview_limit(class: PreviewClass) -> usize {
+    match class {
+        PreviewClass::Binary(_) => MAX_BINARY_PREVIEW_BYTES,
+        PreviewClass::Html => MAX_HTML_PREVIEW_BYTES,
+        _ => MAX_TEXT_PREVIEW_BYTES,
     }
 }
 
@@ -253,20 +272,14 @@ fn resolve_local_target(raw: &str, base: Option<&str>) -> Result<PathBuf, &'stat
 
 /// Read a file on this computer for a preview, with the default limits.
 pub fn read_local_preview(raw_path: &str, base: Option<&str>) -> FilePreview {
-    read_local_preview_with_limits(
-        raw_path,
-        base,
-        MAX_TEXT_PREVIEW_BYTES,
-        MAX_BINARY_PREVIEW_BYTES,
-    )
+    read_local_preview_with_limits(raw_path, base, preview_limit)
 }
 
 /// `read_local_preview` with explicit limits, so the limits can be tested with small files.
 pub fn read_local_preview_with_limits(
     raw_path: &str,
     base: Option<&str>,
-    text_limit: usize,
-    binary_limit: usize,
+    limit_of: impl Fn(PreviewClass) -> usize,
 ) -> FilePreview {
     let requested = strip_file_scheme(raw_path);
     let fallback_name = filename_of(&requested);
@@ -339,10 +352,7 @@ pub fn read_local_preview_with_limits(
         return fail("invalid", "This path is a folder, not a file.");
     }
 
-    let limit = match class {
-        PreviewClass::Binary(_) => binary_limit,
-        _ => text_limit,
-    };
+    let limit = limit_of(class);
     let size = meta.len();
     if size > limit as u64 {
         return FilePreview::too_large(&name, &shown, true, Some(size), limit);
@@ -504,10 +514,7 @@ pub async fn preview_file(
     if class == PreviewClass::Unsupported {
         return Ok(fail("unsupported", "Iris has no viewer for this kind of file."));
     }
-    let limit = match class {
-        PreviewClass::Binary(_) => MAX_BINARY_PREVIEW_BYTES,
-        _ => MAX_TEXT_PREVIEW_BYTES,
-    };
+    let limit = preview_limit(class);
     let limit_text = limit.to_string();
     let mut query: Vec<(&str, &str)> = vec![("path", cleaned.as_str()), ("max", limit_text.as_str())];
     let base = base.map(str::trim).filter(|b| !b.is_empty() && is_plain_text_path(b));
@@ -535,11 +542,132 @@ pub async fn preview_file(
         let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let (kind, reason) = classify_remote_failure(status, &json);
         if kind == "too_large" {
+            // A plugin from before web pages had a limit of their own stops them at the text
+            // limit, and does not name the limit it applied.
+            if class == PreviewClass::Html && json.pointer("/error/limit").is_none() {
+                return Ok(fail("too_large", OLD_BRIDGE_PAGE_LIMIT));
+            }
             return Ok(FilePreview::too_large(&name, &shown, false, None, limit));
         }
         return Ok(fail(kind, &reason));
     }
     Ok(finish_preview(&name, &shown, false, class, body, limit))
+}
+
+const OLD_BRIDGE_PAGE_LIMIT: &str = "The iris-gateway-bridge plugin on this host is an older \
+    version that reads web pages up to 2 MB. Update the plugin on that host to preview larger ones.";
+
+// --- Artifacts tab: taking a file out of the viewer ----------------------------------------
+//
+// Both run only from a button of the viewer. Nothing in a chat reaches them: a chip or a link
+// there goes through `inline_media::open_local_file`, which keeps refusing web pages.
+
+/// Open a web page of this computer in the default browser, outside the viewer's sandbox.
+pub fn open_page_in_browser(
+    cfg: &IrisConfig,
+    agent_id: &str,
+    raw_path: &str,
+    base: Option<&str>,
+) -> Result<(), String> {
+    let (_agent, host) = cfg
+        .host_for_agent(agent_id)
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    if !is_local_base_url(&host.base_url) {
+        return Err("Only pages on this computer can be opened in the browser.".into());
+    }
+    let page = selection_target(raw_path, base)?;
+    if !page.is_file() || classify_preview(&page) != PreviewClass::Html {
+        return Err("Only web pages can be opened in the browser.".into());
+    }
+    crate::provider_auth::open_in_system_browser(&display_path(&page))
+}
+
+/// A copy of a file, for the interface to start as an ordinary download.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDownload {
+    /// Temporary address that streams the file as an attachment (`media_stream.rs`).
+    pub url: String,
+    pub name: String,
+}
+
+/// Offer a file of any kind and size as a download, streamed from disk or through the bridge
+/// plugin. The files a preview refuses for what they hold are refused here too.
+pub(crate) async fn download_file(
+    state: &crate::AppState,
+    web: bool,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    raw_path: &str,
+    base: Option<&str>,
+) -> Result<FileDownload, String> {
+    let (_agent, host) = cfg
+        .host_for_agent(agent_id)
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    let (source, size, name) = if is_local_base_url(&host.base_url) {
+        let target = selection_target(raw_path, base)?;
+        if !target.is_file() {
+            return Err("Only files can be downloaded.".into());
+        }
+        let file = File::open(&target).map_err(|e| format!("This file could not be read: {e}"))?;
+        let size = file.metadata().map_err(|e| format!("This file could not be read: {e}"))?.len();
+        (Source::Local(file.into()), size, filename_of(&display_path(&target)))
+    } else {
+        let path = strip_file_scheme(raw_path);
+        if !is_plain_text_path(&path) || is_network_path(&path) {
+            return Err("This is not a valid file path.".into());
+        }
+        let name = filename_of(&path);
+        let mut query = vec![("path", path), ("download", "1".to_string())];
+        if let Some(base) = base.map(str::trim).filter(|b| !b.is_empty() && is_plain_text_path(b)) {
+            query.push(("base", base.to_string()));
+        }
+        let size = remote_download_size(&state.gateway, cfg, agent_id, host, &query).await?;
+        (Source::Remote { route: PREVIEW_ROUTE, query }, size, name)
+    };
+    if size == 0 {
+        return Err("This file is empty.".into());
+    }
+    let disposition = content_disposition("attachment", &name);
+    // Never the file's own type: on the web client this address is on Iris's own origin.
+    let mime = "application/octet-stream";
+    let url = state.media.register(state, cfg, agent_id, web, source, size, mime, disposition).await?;
+    Ok(FileDownload { url, name })
+}
+
+/// Ask the bridge plugin for the first byte of a download, which tells the size of the file and
+/// whether the plugin offers downloads at all.
+async fn remote_download_size(
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    host: &crate::config::HostConfig,
+    query: &[(&'static str, String)],
+) -> Result<u64, String> {
+    let agent_url = cfg.agent_base_url(agent_id).ok_or("This agent no longer exists.")?;
+    let answer = gateway
+        .host_range(host, &agent_url, PREVIEW_ROUTE, query, "bytes=0-0".into())
+        .await
+        .map_err(|_| "The host could not be reached. Check that its gateway is running.")?;
+    let status = answer.status().as_u16();
+    // `bytes 0-0/<size>`, or `bytes */0` with a 416 for an empty file.
+    let size = answer
+        .headers()
+        .get("content-range")
+        .and_then(|value| value.to_str().ok()?.rsplit('/').next()?.parse::<u64>().ok());
+    if let (206 | 416, Some(size)) = (status, size) {
+        return Ok(size);
+    }
+    // An older plugin ignores `download` and answers as it does for a preview.
+    if !matches!(status, 200 | 413 | 415) {
+        let (kind, reason) = classify_remote_failure(status, &answer.json().await.unwrap_or_default());
+        if kind != "no_bridge" {
+            return Err(reason);
+        }
+    }
+    Err("Downloading files from this host needs a newer iris-gateway-bridge plugin. Install or \
+         update it on that host."
+        .into())
 }
 
 // --- Files tab: folder listing -------------------------------------------------------------
@@ -1069,16 +1197,17 @@ fn file_manager_command(folder: &Path) -> (&'static str, String) {
     (program, display_path(folder))
 }
 
-/// Resolve chat targets with the same base and restrictions as local previews.
+/// Resolve a file or folder that is shown outside Iris, with the same base and restrictions as
+/// local previews.
 fn selection_target(raw: &str, base: Option<&str>) -> Result<PathBuf, String> {
     let path = resolve_local_target(raw, base)?;
     if !path.is_absolute() || is_network_path(&display_path(&path)) {
         return Err("Select a path on this computer.".into());
     }
     let target = fs::canonicalize(path)
-        .map_err(|_| "The linked file or folder was not found or cannot be accessed.")?;
+        .map_err(|_| "This file or folder was not found or cannot be accessed.")?;
     if is_network_path(&display_path(&target)) || is_denied_path(&target) || is_secret_file(&target) {
-        return Err("Iris cannot reveal network paths or private files and folders.".into());
+        return Err("Iris does not open or reveal network paths or private files and folders.".into());
     }
     if !target.is_file() && !target.is_dir() {
         return Err("Only files and folders can be revealed.".into());
@@ -1947,6 +2076,9 @@ mod tests {
             classify_preview(Path::new("/workspace/demo-app/bundle.zip")),
             PreviewClass::Unsupported
         );
+        for page in ["report.html", "report.HTM"] {
+            assert_eq!(classify_preview(Path::new(page)), PreviewClass::Html, "{page}");
+        }
     }
 
     #[test]
@@ -2076,36 +2208,46 @@ mod tests {
     }
 
     #[test]
-    fn enforces_the_text_and_binary_limits_separately() {
+    fn enforces_the_limit_of_each_class_separately() {
         let dir = tempdir().unwrap();
         let text = dir.path().join("big.log");
         fs::write(&text, "x".repeat(65)).unwrap();
         let image = dir.path().join("big.png");
         fs::write(&image, vec![7u8; 65]).unwrap();
+        let page = dir.path().join("big.html");
+        fs::write(&page, "x".repeat(65)).unwrap();
+        let read = |path: &Path, text: usize, html: usize, binary: usize| {
+            read_local_preview_with_limits(&path_text(path), None, |class| match class {
+                PreviewClass::Binary(_) => binary,
+                PreviewClass::Html => html,
+                _ => text,
+            })
+        };
 
-        let at_limit = read_local_preview_with_limits(&path_text(&text), None, 65, 128);
-        assert_eq!(at_limit.status, "ok");
+        assert_eq!(read(&text, 65, 1, 1).status, "ok");
 
-        let over = read_local_preview_with_limits(&path_text(&text), None, 64, 128);
+        let over = read(&text, 64, 128, 128);
         assert_eq!(over.status, "too_large");
         assert_eq!(over.size, Some(65));
         assert_eq!(over.limit, Some(64));
         assert!(over.content.is_none());
 
-        // The same 65 bytes pass as an image under the larger binary limit and fail under a
-        // smaller one.
-        assert_eq!(
-            read_local_preview_with_limits(&path_text(&image), None, 64, 128).status,
-            "ok"
-        );
-        let image_over = read_local_preview_with_limits(&path_text(&image), None, 128, 64);
+        // The same 65 bytes pass as an image or a page under the limit of that class and fail
+        // under a smaller one, whatever the others are.
+        assert_eq!(read(&image, 64, 64, 128).status, "ok");
+        let image_over = read(&image, 128, 128, 64);
         assert_eq!(image_over.status, "too_large");
         assert_eq!(image_over.limit, Some(64));
+        assert_eq!(read(&page, 64, 128, 64).status, "ok");
+        let page_over = read(&page, 128, 64, 128);
+        assert_eq!(page_over.status, "too_large");
+        assert_eq!(page_over.limit, Some(64));
     }
 
     #[test]
     fn default_limits_are_two_and_twenty_five_megabytes() {
         assert_eq!(MAX_TEXT_PREVIEW_BYTES, 2 * 1024 * 1024);
+        assert_eq!(MAX_HTML_PREVIEW_BYTES, 25 * 1024 * 1024);
         assert_eq!(MAX_BINARY_PREVIEW_BYTES, 25 * 1024 * 1024);
         let dir = tempdir().unwrap();
         let big = dir.path().join("big.txt");
@@ -2113,6 +2255,21 @@ mod tests {
         let preview = read_local_preview(&path_text(&big), None);
         assert_eq!(preview.status, "too_large");
         assert!(preview.reason.unwrap().contains("2 MB"));
+
+        // A self-contained page of the same size and more is read whole, up to its own limit.
+        for name in ["album.html", "album.HTM"] {
+            let page = dir.path().join(name);
+            fs::write(&page, vec![b'a'; MAX_HTML_PREVIEW_BYTES]).unwrap();
+            let preview = read_local_preview(&path_text(&page), None);
+            assert_eq!(preview.status, "ok", "{name}");
+            assert_eq!(preview.encoding.as_deref(), Some("text"));
+            assert_eq!(preview.content.unwrap().len(), MAX_HTML_PREVIEW_BYTES);
+            fs::write(&page, vec![b'a'; MAX_HTML_PREVIEW_BYTES + 1]).unwrap();
+            let over = read_local_preview(&path_text(&page), None);
+            assert_eq!(over.status, "too_large", "{name}");
+            assert_eq!(over.limit, Some(MAX_HTML_PREVIEW_BYTES as u64));
+            fs::remove_file(&page).unwrap();
+        }
     }
 
     #[test]
@@ -2149,6 +2306,135 @@ mod tests {
         assert_eq!(kind, "error");
         assert!(reason.contains("500"));
         assert!(classify_remote_failure(404, &Value::Null).1.contains("iris-gateway-bridge"));
+    }
+
+    /// A gateway on another computer (a loopback alias Iris does not take for this one) whose
+    /// plugin holds `/demo/<name>` files. `old` is a plugin from before pages had a limit of
+    /// their own and before downloads: it ignores `download` and names no limit.
+    async fn spawn_bridge(old: bool) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::extract::Query;
+        use axum::http::HeaderMap;
+        use axum::response::{IntoResponse, Response};
+        async fn read(old: bool, headers: HeaderMap, q: std::collections::HashMap<String, String>) -> Response {
+            let error = |status: u16, code: &str, limit: Option<usize>| {
+                let mut error = json!({ "type": "iris_bridge_error", "code": code, "message": code });
+                if let Some(limit) = limit {
+                    error["limit"] = limit.into();
+                }
+                (axum::http::StatusCode::from_u16(status).unwrap(), axum::Json(json!({ "error": error })))
+                    .into_response()
+            };
+            assert_eq!(headers["authorization"], "Bearer test-only");
+            assert_eq!(q["base"], "/demo");
+            let size = match q["path"].as_str() {
+                "small.html" => 40,
+                "report.html" => 5 * 1024 * 1024,
+                "film.html" => MAX_HTML_PREVIEW_BYTES + 1,
+                "data.zip" => 3000,
+                "empty.html" => 0,
+                "private.pem" => return error(403, "path_denied", None),
+                _ => return error(404, "not_found", None),
+            };
+            if !old && q.contains_key("download") {
+                let range = headers["range"].to_str().unwrap().trim_start_matches("bytes=").to_string();
+                if size == 0 {
+                    return (axum::http::StatusCode::RANGE_NOT_SATISFIABLE, [("content-range", "bytes */0")])
+                        .into_response();
+                }
+                let (start, end) = range.split_once('-').unwrap();
+                let len = end.parse::<usize>().unwrap() - start.parse::<usize>().unwrap() + 1;
+                return (
+                    axum::http::StatusCode::PARTIAL_CONTENT,
+                    [
+                        ("content-range", format!("bytes {range}/{size}")),
+                        ("content-type", "application/octet-stream".to_string()),
+                    ],
+                    vec![b'x'; len],
+                )
+                    .into_response();
+            }
+            let page_limit = if old { MAX_TEXT_PREVIEW_BYTES } else { MAX_HTML_PREVIEW_BYTES };
+            if q["path"].ends_with(".zip") {
+                error(415, "unsupported_type", None)
+            } else if size > page_limit {
+                error(413, "too_large", (!old).then_some(page_limit))
+            } else {
+                vec![b'x'; size].into_response()
+            }
+        }
+        let route = axum::routing::get(
+            move |headers: HeaderMap, Query(q): Query<std::collections::HashMap<String, String>>| {
+                read(old, headers, q)
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.1:{}", listener.local_addr().unwrap().port());
+        let app = axum::Router::new().route(PREVIEW_ROUTE, route);
+        (base, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
+    }
+
+    #[tokio::test]
+    async fn a_large_page_on_another_host_is_read_and_an_older_plugin_is_named() {
+        for old in [false, true] {
+            let (url, server) = spawn_bridge(old).await;
+            let dir = tempdir().unwrap();
+            let state = crate::media_stream::tests::fixture(&dir, &url);
+            let cfg = state.snapshot_config().unwrap();
+            let preview = |path: &'static str| preview_file(&state.gateway, &cfg, "alpha", path, Some("/demo"));
+
+            assert_eq!(preview("small.html").await.unwrap().status, "ok");
+            let report = preview("report.html").await.unwrap();
+            let film = preview("film.html").await.unwrap();
+            assert_eq!(film.status, "too_large");
+            if old {
+                for refused in [report, film] {
+                    assert_eq!(refused.status, "too_large");
+                    // The 25 MB limit is not the one that applied, so it is not named.
+                    assert_eq!(refused.limit, None);
+                    assert!(refused.reason.unwrap().contains("Update the plugin"));
+                }
+            } else {
+                assert_eq!(report.status, "ok");
+                assert_eq!(report.encoding.as_deref(), Some("text"));
+                assert_eq!(report.content.unwrap().len(), 5 * 1024 * 1024);
+                assert_eq!(film.limit, Some(MAX_HTML_PREVIEW_BYTES as u64));
+            }
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_on_another_host_is_downloaded_through_its_plugin() {
+        let (url, server) = spawn_bridge(false).await;
+        let dir = tempdir().unwrap();
+        let state = crate::media_stream::tests::fixture(&dir, &url);
+        let cfg = state.snapshot_config().unwrap();
+        let download = |path: &'static str| download_file(&state, false, &cfg, "alpha", path, Some("/demo"));
+
+        // Over the preview limit, and in a format without a viewer.
+        for (name, size) in [("film.html", MAX_HTML_PREVIEW_BYTES + 1), ("data.zip", 3000)] {
+            let offered = download(name).await.unwrap();
+            assert_eq!(offered.name, name);
+            let answer = reqwest::get(&offered.url).await.unwrap();
+            assert_eq!(answer.status(), 200);
+            assert_eq!(answer.headers()["content-type"], "application/octet-stream");
+            assert!(answer.headers()["content-disposition"].to_str().unwrap().starts_with("attachment; "));
+            assert_eq!(answer.bytes().await.unwrap().len(), size, "{name}");
+        }
+        assert!(download("empty.html").await.unwrap_err().contains("empty"));
+        assert_eq!(download("private.pem").await.unwrap_err(), "path_denied");
+        assert!(download("gone.zip").await.unwrap_err().contains("not found"));
+        assert!(download("//fileserver/share/a.zip").await.unwrap_err().contains("not a valid"));
+        server.abort();
+
+        let (url, server) = spawn_bridge(true).await;
+        let state = crate::media_stream::tests::fixture(&dir, &url);
+        let cfg = state.snapshot_config().unwrap();
+        for name in ["small.html", "film.html", "data.zip"] {
+            let refused = download_file(&state, false, &cfg, "alpha", name, Some("/demo")).await.unwrap_err();
+            assert!(refused.contains("newer iris-gateway-bridge"), "{name}: {refused}");
+        }
+        server.abort();
     }
 
     #[test]
@@ -2468,6 +2754,32 @@ UU src/conflict.ts\0!! dist/\0";
         assert!(selection_target("missing", Some(&base)).is_err());
         assert!(selection_target("demo app/index.html", None).is_err());
         assert!(selection_target(r"\\server\share", None).is_err());
+    }
+
+    /// Only the refusals: a page that passes would open in the browser of whoever runs the test.
+    #[test]
+    fn only_web_pages_of_this_computer_open_in_the_browser() {
+        let dir = tempdir().unwrap();
+        let base = path_text(dir.path());
+        for name in ["notes.md", "setup.exe", "logo.svg", "run.bat", "page.html.lnk"] {
+            fs::write(dir.path().join(name), "x").unwrap();
+        }
+        fs::create_dir(dir.path().join("folder.html")).unwrap();
+        fs::create_dir(dir.path().join(".ssh")).unwrap();
+        fs::write(dir.path().join(".ssh").join("page.html"), "x").unwrap();
+        let mut cfg = IrisConfig::default();
+        cfg.hosts[0].base_url = "http://localhost".into();
+        let open = |cfg: &IrisConfig, path: &str| {
+            open_page_in_browser(cfg, "local-root", path, Some(&base)).unwrap_err()
+        };
+        for name in ["notes.md", "setup.exe", "logo.svg", "run.bat", "page.html.lnk", "folder.html"] {
+            assert!(open(&cfg, name).contains("Only web pages"), "{name}");
+        }
+        assert!(open(&cfg, ".ssh/page.html").contains("private files"));
+        assert!(open(&cfg, "gone.html").contains("not found"));
+        open(&cfg, r"\\fileserver\share\page.html");
+        cfg.hosts[0].base_url = "http://remote.example".into();
+        assert!(open(&cfg, "gone.html").contains("this computer"));
     }
 
     #[test]

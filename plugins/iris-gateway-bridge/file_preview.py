@@ -3,9 +3,12 @@
 Route (behind the gateway's bearer-token check, mirrored under ``/p/<profile>``):
 
 - ``GET /api/iris/fs/read?path=<file>&base=<absolute folder>&max=<bytes>``
+- ``GET /api/iris/fs/read?path=<file>&base=<absolute folder>&download=1``
 
 It answers with the raw bytes of one file on the gateway host, so Iris can show a document, a
-page, an image or source code that lives on a computer whose disk it cannot see.
+page, an image or source code that lives on a computer whose disk it cannot see. With
+``download=1`` the file is streamed for the user to save instead: any format and size, with
+byte ranges, and the same refusals of credential and key files.
 
 Design rules:
 
@@ -38,6 +41,8 @@ logger = logging.getLogger(__name__)
 ROUTE_PATH = "/api/iris/fs/read"
 MAX_PATH_LENGTH = 4096
 MAX_TEXT_BYTES = 2 * 1024 * 1024
+# A self-contained web page carries its pictures and fonts inside it.
+MAX_HTML_BYTES = 25 * 1024 * 1024
 MAX_BINARY_BYTES = 25 * 1024 * 1024
 READ_CHUNK_BYTES = 65536
 
@@ -53,7 +58,9 @@ BINARY_MIME_BY_EXT: dict[str, str] = {
     ".svg": "image/svg+xml",
     ".pdf": "application/pdf",
 }
+HTML_EXTS = frozenset({".html", ".htm"})
 TEXT_MIME = "text/plain"
+DOWNLOAD_MIME = "application/octet-stream"
 
 # Known binary formats Iris has no viewer for.
 UNSUPPORTED_EXTS = frozenset(
@@ -77,11 +84,12 @@ SECRET_FILE_EXTS = frozenset({".pem", ".key", ".pfx", ".p12", ".kdbx", ".keystor
 class PreviewError(Exception):
     """A request the route refuses, with the HTTP status and a stable error code."""
 
-    def __init__(self, message: str, status: int, code: str) -> None:
+    def __init__(self, message: str, status: int, code: str, **details: Any) -> None:
         super().__init__(message)
         self.message = message
         self.status = status
         self.code = code
+        self.details = details
 
 
 # --------------------------------------------------------------------------- pure helpers
@@ -146,7 +154,7 @@ def limit_for(name: str, requested: Any = None) -> tuple[int, str]:
     if ext in UNSUPPORTED_EXTS:
         raise PreviewError("Iris has no viewer for this kind of file.", 415, "unsupported_type")
     mime = BINARY_MIME_BY_EXT.get(ext)
-    limit = MAX_BINARY_BYTES if mime else MAX_TEXT_BYTES
+    limit = MAX_BINARY_BYTES if mime else MAX_HTML_BYTES if ext in HTML_EXTS else MAX_TEXT_BYTES
     try:
         asked = int(requested) if requested not in (None, "") else None
     except (TypeError, ValueError):
@@ -157,15 +165,16 @@ def limit_for(name: str, requested: Any = None) -> tuple[int, str]:
 
 
 def _too_large(limit: int) -> PreviewError:
-    return PreviewError(f"This file is larger than the {limit} bytes a preview reads.", 413, "too_large")
+    # Iris reads ``limit``: a plugin from before web pages had their own limit does not send it.
+    return PreviewError(
+        f"This file is larger than the {limit} bytes a preview reads.", 413, "too_large", limit=limit
+    )
 
 
-def read_preview(raw_path: Any, raw_base: Any = None, requested_max: Any = None) -> tuple[bytes, str, str]:
-    """Read one validated file. Returns ``(bytes, media type, file name)``."""
-    real, name = resolve_target(raw_path, raw_base)
+def _open_regular(real: str) -> Any:
+    """Open a resolved path for reading; anything but a readable regular file is refused."""
     if os.path.isdir(real):
         raise PreviewError("This path is a folder, not a file.", 400, "not_a_file")
-    limit, mime = limit_for(name, requested_max)
     try:
         handle = open(real, "rb")
     except FileNotFoundError:
@@ -176,11 +185,26 @@ def read_preview(raw_path: Any, raw_base: Any = None, requested_max: Any = None)
         raise PreviewError("This path is a folder, not a file.", 400, "not_a_file") from None
     except OSError:
         raise PreviewError("This file could not be read.", 500, "read_failed") from None
+    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        handle.close()
+        raise PreviewError("This path is not a regular file.", 400, "not_a_file")
+    return handle
+
+
+def download_target(raw_path: Any, raw_base: Any = None) -> tuple[str, str]:
+    """Validate a file that is to be saved. Returns ``(resolved path, file name)``."""
+    real, name = resolve_target(raw_path, raw_base)
+    _open_regular(real).close()
+    return real, name
+
+
+def read_preview(raw_path: Any, raw_base: Any = None, requested_max: Any = None) -> tuple[bytes, str, str]:
+    """Read one validated file. Returns ``(bytes, media type, file name)``."""
+    real, name = resolve_target(raw_path, raw_base)
+    handle = _open_regular(real)
     try:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise PreviewError("This path is not a regular file.", 400, "not_a_file")
-        if info.st_size > limit:
+        limit, mime = limit_for(name, requested_max)
+        if os.fstat(handle.fileno()).st_size > limit:
             raise _too_large(limit)
         chunks: list[bytes] = []
         total = 0
@@ -213,8 +237,8 @@ def _json(payload: dict[str, Any], status: int = 200) -> Any:
         return SimpleNamespace(status=status, text=json.dumps(payload), body=json.dumps(payload).encode())
 
 
-def _error(message: str, status: int, code: str) -> Any:
-    return _json({"error": {"message": message, "type": "iris_bridge_error", "code": code}}, status)
+def _error(message: str, status: int, code: str, **details: Any) -> Any:
+    return _json({"error": {"message": message, "type": "iris_bridge_error", "code": code, **details}}, status)
 
 
 def _denied(adapter: Any, request: Any) -> Any:
@@ -229,30 +253,49 @@ async def handle_read_file(adapter: Any, request: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
     query = getattr(request, "query", None) or {}
+    if query.get("download") == "1":
+        return await _download(query)
     try:
         data, mime, name = await asyncio.to_thread(
             read_preview, query.get("path"), query.get("base"), query.get("max")
         )
     except PreviewError as exc:
-        return _error(exc.message, exc.status, exc.code)
+        return _error(exc.message, exc.status, exc.code, **exc.details)
     except Exception as exc:
         # The exception text is not forwarded: it can quote paths the caller did not ask about.
         logger.warning("iris-gateway-bridge: file preview failed: %s", type(exc).__name__)
         return _error("This file could not be read.", 500, "read_failed")
 
-    safe_name = "".join(ch for ch in name if 32 <= ord(ch) < 127 and ch not in '"\r\n\\') or "file"
-    headers = {
-        "X-Iris-File-Name": safe_name,
-        "X-Iris-File-Size": str(len(data)),
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-    }
+    headers = {**_file_headers(name), "X-Iris-File-Size": str(len(data))}
     try:
         from aiohttp import web
 
         return web.Response(body=data, status=200, content_type=mime, headers=headers)
     except ImportError:  # unit tests without aiohttp
         return SimpleNamespace(status=200, body=data, content_type=mime, headers=headers)
+
+
+def _file_headers(name: str) -> dict[str, str]:
+    safe_name = "".join(ch for ch in name if 32 <= ord(ch) < 127 and ch not in '"\r\n\\') or "file"
+    return {
+        "X-Iris-File-Name": safe_name,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+
+
+async def _download(query: Any) -> Any:
+    try:
+        from aiohttp import web
+
+        real, name = await asyncio.to_thread(download_target, query.get("path"), query.get("base"))
+    except PreviewError as exc:
+        return _error(exc.message, exc.status, exc.code)
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: file download failed: %s", type(exc).__name__)
+        return _error("This file could not be read.", 500, "read_failed")
+    # Streams from disk and answers byte ranges. The type is never the file's own.
+    return web.FileResponse(real, headers={**_file_headers(name), "Content-Type": DOWNLOAD_MIME})
 
 
 ROUTES: tuple[tuple[str, str, Callable[..., Any]], ...] = (("GET", ROUTE_PATH, handle_read_file),)

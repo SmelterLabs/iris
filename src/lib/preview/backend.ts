@@ -9,6 +9,7 @@
  * answer is rejected with a message that names Preview mode, so a part of the UI that cannot
  * work here says so instead of looking broken.
  */
+import type { FilePreview } from '../artifacts';
 import type {
   AgentConfig,
   AgentSettings,
@@ -2242,6 +2243,12 @@ const handlers: Record<string, Handler> = {
       local: false,
       reason: null,
     };
+  },
+  download_workspace_file: ({ path, base }) => {
+    const file = handlers.preview_workspace_file({ path, base }) as FilePreview;
+    if (file.content === null) throw new Error(`Preview mode: ${file.reason}`);
+    const blob = new Blob([file.content], { type: 'application/octet-stream' });
+    return { url: URL.createObjectURL(blob), name: file.name };
   },
   get_session_changes: ({ cwd }) => {
     const at = typeof cwd === 'string' ? locate(cwd) : null;

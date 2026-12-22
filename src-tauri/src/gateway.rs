@@ -1571,12 +1571,13 @@ impl GatewayClient {
         Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
     }
 
-    pub(crate) async fn media_range(
+    /// One byte range of a file on a host, from a bridge route that answers ranges.
+    pub(crate) async fn host_range(
         &self,
         host: &HostConfig,
         base: &str,
-        path: &str,
-        version: &str,
+        route: &str,
+        query: &[(&str, String)],
         range: String,
     ) -> Result<reqwest::Response, GatewayError> {
         // No redirects or whole-transfer deadline. Bound idle reads even on long seeks.
@@ -1589,9 +1590,9 @@ impl GatewayClient {
                 .build()
                 .expect("media client builds")
         });
-        let url = format!("{base}/api/iris/media");
+        let url = format!("{base}{route}");
         Ok(self.authed_request(client, Method::GET, &url, host)?
-            .query(&[("path", path), ("version", version)])
+            .query(query)
             .header("Range", range)
             .header("Accept-Encoding", "identity")
             .send().await?)
@@ -1599,6 +1600,9 @@ impl GatewayClient {
 
     /// Download raw bytes from an agent's base URL, enforcing a strict maximum byte cap so a
     /// large response cannot exhaust memory. Returns `(status, content_type, body_bytes)`.
+    ///
+    /// The transfer as a whole has no deadline, so 25 MB over a slow link arrives; a host that
+    /// sends nothing for `IDLE` ends it.
     pub(crate) async fn agent_get_bytes(
         &self,
         cfg: &IrisConfig,
@@ -1607,13 +1611,15 @@ impl GatewayClient {
         query: &[(&str, &str)],
         max_bytes: usize,
     ) -> Result<(u16, Option<String>, Vec<u8>), GatewayError> {
+        const IDLE: Duration = Duration::from_secs(20);
+        let stalled = |_| GatewayError::Http("the gateway stopped answering".to_string());
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}{path}");
-        let mut resp = self
-            .authed_request(&self.http, Method::GET, &url, host)?
+        let request = self
+            .authed_request(&self.stream_http, Method::GET, &url, host)?
             .query(query)
-            .send()
-            .await?;
+            .send();
+        let mut resp = tokio::time::timeout(IDLE, request).await.map_err(stalled)??;
         let status = resp.status().as_u16();
         let content_type = resp
             .headers()
@@ -1629,7 +1635,7 @@ impl GatewayClient {
             }
         }
         let mut out = Vec::new();
-        while let Some(chunk) = resp.chunk().await? {
+        while let Some(chunk) = tokio::time::timeout(IDLE, resp.chunk()).await.map_err(stalled)?? {
             if out.len().saturating_add(chunk.len()) > max_bytes {
                 return Err(GatewayError::Api {
                     status: 413,

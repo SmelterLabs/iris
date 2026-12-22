@@ -21,6 +21,7 @@ import php from 'highlight.js/lib/languages/php';
 import ruby from 'highlight.js/lib/languages/ruby';
 import scss from 'highlight.js/lib/languages/scss';
 import swift from 'highlight.js/lib/languages/swift';
+import { formatMediaSize } from './inlineMedia';
 
 // The languages of chat code blocks are registered by `markdown.ts` on the same instance.
 const EXTRA_LANGUAGES = {
@@ -44,6 +45,16 @@ for (const [name, language] of Object.entries(EXTRA_LANGUAGES)) {
 
 /** Above this many characters a file is shown without colours, to keep the viewer responsive. */
 export const MAX_HIGHLIGHT_CHARS = 400_000;
+/**
+ * Above this many characters a source is shown shortened. Text files are read up to 2 MB, so
+ * only a web page, which may be 25 MB, gets here: laid out whole it would freeze the window.
+ */
+export const MAX_SOURCE_CHARS = 2 * 1024 * 1024;
+/** A run of base64 characters at least this long is embedded data, not something to read. */
+const MIN_DATA_CHARS = 1024;
+const IS_DATA_CHAR = Array.from({ length: 128 }, (_, code) =>
+  /[A-Za-z0-9+/=]/.test(String.fromCharCode(code)),
+);
 
 function escapeHtml(raw: string): string {
   return raw.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -56,6 +67,8 @@ export interface HighlightedSource {
   gutter: string;
   lineCount: number;
   highlighted: boolean;
+  /** Embedded data was left out, or the end was cut, to keep the viewer responsive. */
+  shortened: boolean;
 }
 
 /** Number of lines a source has; a final line break does not start another line. */
@@ -68,20 +81,43 @@ export function countLines(source: string): number {
   return source.endsWith('\n') ? count - 1 : count;
 }
 
+/**
+ * The readable part of a large self-contained page: each long run of base64 (a picture, a
+ * font) becomes a note of its size, on the line it was on, and what is still too long is cut.
+ */
+function shortenSource(source: string): string {
+  let text = '';
+  let copied = 0;
+  let runStart = 0;
+  for (let i = 0; i <= source.length; i += 1) {
+    if (IS_DATA_CHAR[source.charCodeAt(i)]) continue;
+    if (i - runStart >= MIN_DATA_CHARS) {
+      const size = formatMediaSize(i - runStart);
+      text += `${source.slice(copied, runStart + 32)}… [${size} of embedded data not shown] …`;
+      copied = i;
+    }
+    runStart = i + 1;
+  }
+  text += source.slice(copied);
+  if (text.length <= MAX_SOURCE_CHARS) return text;
+  return `${text.slice(0, MAX_SOURCE_CHARS)}\n… [the rest of this file is not shown]`;
+}
+
 export function highlightSource(source: string, language: string): HighlightedSource {
-  const text = source.replace(/\r\n?/g, '\n');
+  const shortened = source.length > MAX_SOURCE_CHARS;
+  const text = (shortened ? shortenSource(source) : source).replace(/\r\n?/g, '\n');
   const lineCount = countLines(text);
   const gutter = Array.from({ length: lineCount }, (_, index) => index + 1).join('\n');
   const canHighlight =
     language !== 'text' && text.length <= MAX_HIGHLIGHT_CHARS && Boolean(hljs.getLanguage(language));
   if (!canHighlight) {
-    return { html: escapeHtml(text), gutter, lineCount, highlighted: false };
+    return { html: escapeHtml(text), gutter, lineCount, highlighted: false, shortened };
   }
   try {
     const html = hljs.highlight(text, { language, ignoreIllegals: true }).value;
-    return { html, gutter, lineCount, highlighted: true };
+    return { html, gutter, lineCount, highlighted: true, shortened };
   } catch {
-    return { html: escapeHtml(text), gutter, lineCount, highlighted: false };
+    return { html: escapeHtml(text), gutter, lineCount, highlighted: false, shortened };
   }
 }
 

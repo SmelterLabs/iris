@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { codeFileName, saveTextAsFile } from './saveFile';
+import { codeFileName, saveTextAsFile, startDownload } from './saveFile';
 
 afterEach(() => {
+  delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -44,5 +45,21 @@ describe('saving in the browser client', () => {
     expect(document.querySelector('a[download]')).toBeNull();
     vi.runAllTimers();
     expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:demo');
+  });
+});
+
+describe('downloading in the desktop app', () => {
+  it('uses one hidden frame, so an answer that is no download cannot replace the interface', () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click');
+    startDownload('http://127.0.0.1:4100/media/one', 'report.html');
+    startDownload('http://127.0.0.1:4100/media/two', 'data.zip');
+    const frames = document.querySelectorAll('iframe');
+    expect(frames).toHaveLength(1);
+    expect(frames[0].hidden).toBe(true);
+    expect(frames[0].getAttribute('src')).toBe('http://127.0.0.1:4100/media/two');
+    expect(frames[0].getAttribute('sandbox')).toBe('allow-downloads');
+    expect(click).not.toHaveBeenCalled();
+    frames[0].remove();
   });
 });

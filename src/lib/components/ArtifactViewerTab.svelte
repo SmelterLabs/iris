@@ -22,11 +22,16 @@
     renderMermaidBlocks,
     type HighlightedSource,
   } from '../artifactRender';
-  import { previewWorkspaceFile, type ArtifactLoader } from '../artifactsIpc';
+  import {
+    artifactFileActions,
+    previewWorkspaceFile,
+    type ArtifactFileActions,
+    type ArtifactLoader,
+  } from '../artifactsIpc';
   import { isRemoteHttpUrl } from '../inlineMedia';
   import { renderMarkdown } from '../markdown';
   import type { RightRailTabProps } from '../rightRailTabs';
-  import RightRailIcon from './RightRailIcon.svelte';
+  import RightRailIcon, { type RightRailIconName } from './RightRailIcon.svelte';
 
   /**
    * The Artifacts tab of the right rail: a shelf of the files opened in the session on
@@ -38,6 +43,8 @@
   interface Props extends RightRailTabProps {
     /** Reads a file. Replaced in tests. */
     load?: ArtifactLoader;
+    /** Opens or saves a file outside the tab. Replaced in tests. */
+    files?: ArtifactFileActions;
     /** Draws the diagrams of a rendered document. Replaced in tests. */
     drawDiagrams?: (root: HTMLElement, isCurrent: () => boolean) => Promise<number>;
   }
@@ -46,6 +53,7 @@
     active,
     context,
     load = previewWorkspaceFile,
+    files = artifactFileActions,
     drawDiagrams = renderMermaidBlocks,
   }: Props = $props();
 
@@ -84,6 +92,8 @@
   let imageSize = $state<{ width: number; height: number } | null>(null);
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let fileActionBusy = $state(false);
+  let fileActionError = $state('');
 
   let documentEl = $state<HTMLElement | null>(null);
   let documentUrls: string[] = [];
@@ -100,12 +110,16 @@
     releaseView();
     imageSize = null;
     copied = false;
+    fileActionError = '';
     if (target.text !== null) {
       view = { phase: 'ready', id: target.id, preview: null, text: target.text, url: null };
       return;
     }
     if (target.format.kind === 'unsupported') {
-      const preview = failedPreview('unsupported', target, '');
+      // The backend is not asked about this file, so where it is comes from its session.
+      const local =
+        target.agentId === context.session?.agentId && context.sessionIsLocal !== false;
+      const preview = { ...failedPreview('unsupported', target, ''), local };
       view = {
         phase: 'failed',
         id: target.id,
@@ -142,7 +156,7 @@
         };
         return;
       } else {
-        preview = failedPreview('unsupported', target, '');
+        preview = { ...failedPreview('unsupported', target, ''), local: preview.local };
       }
     } else if (preview.status === 'ok') {
       preview = failedPreview('error', target, '');
@@ -199,9 +213,50 @@
     if (source && !source.highlighted && item.format.language !== 'text') {
       parts.push('shown without colours');
     }
+    if (source?.shortened) parts.push('shortened');
     return parts.filter(Boolean).join(' · ');
   });
   const canCopy = $derived(Boolean(ready && ready.text !== null));
+
+  /**
+   * Ways to take the file on screen out of the viewer: offered beside a file that is shown and
+   * for one that cannot be shown because of its size or format, only ever run by a click here.
+   * On the desktop a file of this computer is opened where it is; any other is downloaded.
+   */
+  const fileActions = $derived.by(() => {
+    const shown = ready?.preview ?? failed?.preview;
+    if (!item || !shown || !['ok', 'too_large', 'unsupported'].includes(shown.status)) return [];
+    const { agentId, path, base } = item;
+    const { openInBrowser, reveal, download } = files;
+    const hostId = agentId === context.session?.agentId ? context.session.hostId : null;
+    const actions: { label: string; icon: RightRailIconName; run: () => Promise<void> }[] = [];
+    if (shown.local && openInBrowser && kind === 'html') {
+      const run = () => openInBrowser(agentId, path, base);
+      actions.push({ label: 'Open in browser', icon: 'browser', run });
+    }
+    if (shown.local && reveal && hostId) {
+      const run = () => reveal(agentId, path, base, hostId);
+      actions.push({ label: 'Reveal in folder', icon: 'files', run });
+    }
+    if (actions.length === 0) {
+      actions.push({ label: 'Download', icon: 'download', run: () => download(agentId, path, base) });
+    }
+    return actions;
+  });
+
+  async function runFileAction(run: () => Promise<void>) {
+    const token = loadToken;
+    fileActionBusy = true;
+    fileActionError = '';
+    try {
+      await run();
+    } catch (err) {
+      const reason = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
+      if (token === loadToken) fileActionError = reason || 'That did not work. Try again.';
+    } finally {
+      fileActionBusy = false;
+    }
+  }
 
   /** Folder that links and pictures inside the document on screen are relative to. */
   function documentBase(): string | null {
@@ -378,8 +433,9 @@
     </div>
 
     {#if item}
-      <div class="iris-hairline-b flex min-h-9 shrink-0 items-center gap-2 px-2.5 py-1">
-        <div class="min-w-0 flex-1">
+      <!-- In a narrow rail the controls move below the name instead of covering it. -->
+      <div class="iris-hairline-b flex min-h-9 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1">
+        <div class="min-w-28 flex-1">
           <div class="truncate text-xs font-medium iris-ink" title={shownPath} data-artifact-title>
             {item.name}
           </div>
@@ -455,8 +511,31 @@
               Reload
             </button>
           {/if}
+          {#if ready}
+            {#each fileActions as action (action.label)}
+              <button
+                type="button"
+                class="iris-artifact-action inline-flex items-center"
+                title={action.label}
+                aria-label={action.label}
+                disabled={fileActionBusy}
+                onclick={() => runFileAction(action.run)}
+              >
+                <RightRailIcon name={action.icon} />
+              </button>
+            {/each}
+          {/if}
         </div>
       </div>
+      {#if fileActionError}
+        <p
+          class="iris-hairline-b shrink-0 px-2.5 py-1.5 text-[11px] leading-relaxed iris-text"
+          role="alert"
+          data-artifact-action-error
+        >
+          {fileActionError}
+        </p>
+      {/if}
 
       {#if failed}
         <div
@@ -469,7 +548,17 @@
           {#if shownPath}
             <p class="max-w-full break-all font-mono text-[10.5px] iris-dim">{shownPath}</p>
           {/if}
-          <div class="mt-1 flex items-center gap-1.5">
+          <div class="mt-1 flex flex-wrap items-center justify-center gap-1.5">
+            {#each fileActions as action (action.label)}
+              <button
+                type="button"
+                class="iris-pill px-2.5 py-0.5 text-[11px]"
+                disabled={fileActionBusy}
+                onclick={() => runFileAction(action.run)}
+              >
+                {action.label}
+              </button>
+            {/each}
             {#if failed.problem.retry}
               <button type="button" class="iris-pill px-2.5 py-0.5 text-[11px]" onclick={reload}>
                 Try again

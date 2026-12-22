@@ -393,6 +393,15 @@ describe('the Preview mode backend', () => {
     expect(file).toMatchObject({ status: 'ok' });
     expect(file.content).toContain('ThemeChoice');
 
+    const blobs: Blob[] = [];
+    URL.createObjectURL = (blob) => `blob:demo-${blobs.push(blob as Blob)}`;
+    const sample = { agentId: 'agent-alpha', path: 'src/theme.ts', base: '/workspace/demo-app' };
+    expect(await call('download_workspace_file', sample)).toEqual({ url: 'blob:demo-1', name: 'theme.ts' });
+    expect(await blobs[0].text()).toBe(file.content);
+    await expect(call('download_workspace_file', { ...sample, path: 'gone.ts' })).rejects.toThrow(
+      'Preview mode',
+    );
+
     const changes = await call<{ status: string; files: unknown[] }>('get_session_changes', {
       agentId: 'agent-alpha',
       cwd: '/workspace/demo-app',

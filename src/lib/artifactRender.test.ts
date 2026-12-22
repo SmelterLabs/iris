@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_HIGHLIGHT_CHARS,
+  MAX_SOURCE_CHARS,
   countLines,
   findMermaidBlocks,
   highlightSource,
@@ -44,6 +45,43 @@ describe('highlightSource', () => {
     const result = highlightSource(long, 'typescript');
     expect(result.highlighted).toBe(false);
     expect(result.lineCount).toBe(Math.ceil(MAX_HIGHLIGHT_CHARS / 13) + 1);
+    expect(result.shortened).toBe(false);
+  });
+
+  it('leaves the embedded data of a 25 MB page out, and keeps its markup, lines and colours', () => {
+    const picture = `iVBORw0KGgo${'Ab+/'.repeat(3 * 1024 * 1024)}==`;
+    const icon = `data:image/png;base64,${'Q'.repeat(400)}`;
+    const page =
+      `<!doctype html>\r\n<img alt="chart" src="data:image/png;base64,${picture}">\r\n` +
+      `<img src="${icon}">\r\n<script>const font = '${picture}';</script>\r\n<p>The end</p>\r\n`;
+    expect(page.length).toBeGreaterThan(24 * 1024 * 1024);
+
+    const result = highlightSource(page, 'xml');
+    expect(result.shortened).toBe(true);
+    expect(result.highlighted).toBe(true);
+    expect(result.gutter).toBe('1\n2\n3\n4\n5');
+    expect(result.html.length).toBeLessThan(4000);
+    const shown = document.createElement('code');
+    shown.innerHTML = result.html;
+    expect(shown.textContent).toContain(
+      `src="data:image/png;base64,${picture.slice(0, 32)}… [12.0 MB of embedded data not shown] …">`,
+    );
+    expect(shown.textContent).toContain(`const font = '${picture.slice(0, 32)}… [12.0 MB`);
+    // A small picture is readable enough to stay.
+    expect(shown.textContent).toContain(icon);
+    expect(shown.textContent).toContain('<p>The end</p>');
+  });
+
+  it('cuts a page that is still too long without its embedded data', () => {
+    const row = '<tr><td>cell</td></tr>\n';
+    const page = row.repeat(Math.ceil((3 * MAX_SOURCE_CHARS) / row.length));
+    const result = highlightSource(page, 'xml');
+    expect(result.shortened).toBe(true);
+    expect(result.html).toContain('[the rest of this file is not shown]');
+    expect(result.lineCount).toBeLessThan(MAX_SOURCE_CHARS / row.length + 3);
+    // A file at the limit of the other text formats is shown whole.
+    const whole = highlightSource('x'.repeat(MAX_SOURCE_CHARS), 'text');
+    expect(whole).toMatchObject({ shortened: false, html: 'x'.repeat(MAX_SOURCE_CHARS) });
   });
 });
 

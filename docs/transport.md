@@ -250,7 +250,7 @@ The last row is the important one: a server that is failing, starting, behind a 
 
 - **Base URL.** `IrisConfig::agent_base_url`: the host's `baseUrl` without a trailing slash, plus `/p/<profile>` when the agent names a profile. Switching agent or host is a URL prefix change; nothing is started or stopped.
 - **Authentication.** `authed_request` resolves `secretRef` and adds bearer authorization in Rust. Without a stored token, normal gateway requests fail with `MissingSecret`. Health checks use `/health` without a key or `/health/detailed` with one; an authorization failure still proves reachability.
-- **Two HTTP clients.** The general client has a 4 s connect and 20 s total timeout. The streaming client has a 5 s connect timeout and no total timeout, so SSE can stay open. Individual calls set their own: `POST /v1/runs` 180 s (admission on a busy gateway can be slow, and a timeout must never strand an admitted run), run control and approval answers 45 s, the gateway-wide approval list 4 s per agent, model options up to 90 s. The Settings connection test uses its own 4 s / 8 s client.
+- **Two HTTP clients.** The general client has a 4 s connect and 20 s total timeout. The streaming client has a 5 s connect timeout and no total timeout, so SSE can stay open. File reads through the bridge (`agent_get_bytes`) use it too and give up after 20 s without any data, so a 25 MB file can take longer than 20 s. Individual calls set their own: `POST /v1/runs` 180 s (admission on a busy gateway can be slow, and a timeout must never strand an admitted run), run control and approval answers 45 s, the gateway-wide approval list 4 s per agent, model options up to 90 s. The Settings connection test uses its own 4 s / 8 s client.
 - **Errors.** A non-2xx answer becomes `GatewayError::Api { status, message }` with the gateway's own message extracted from the body; feature modules test the status (404/405, sometimes 501) to tell "route missing" from a real failure. Connection and timeout errors name the URL and the root cause.
 - **Fan-out.** Lists across agents (sessions, jobs, health, pending approvals, running sessions) are requested in parallel with `join_all`; an agent that fails contributes an entry in `errors` (sessions, jobs) or nothing (approvals, running sessions), never a failure of the whole list.
 - **Restarts.** The client is stateless between requests, so a gateway restart needs no Iris restart: requests fail until `/health` answers again, and the next refresh or poll succeeds.
@@ -403,7 +403,7 @@ Every gateway route Iris calls, with the backend command that calls it. Bridge r
 | `GET /api/iris/fs/files` | `attachments.py` | `search_project_files` | No remote project picker or `@` references |
 | `GET /api/iris/models/vision` | `attachments.py` | `attachments_model_vision` | Vision support unknown |
 | `GET /api/iris/media` | `attachments.py` | `resolve_inline_media` | Remote inline media shows an unavailable badge |
-| `GET /api/iris/fs/read` | `file_preview.py` | `preview_workspace_file` | Artifacts tab explains |
+| `GET /api/iris/fs/read` | `file_preview.py` | `preview_workspace_file`, `download_workspace_file` (`download=1`) | Artifacts tab explains |
 | `GET /api/iris/fs/tree`, `GET /api/iris/fs/git-status` | `file_tree.py` | `list_workspace_dir`, `workspace_git_status` | Files tab explains |
 | `GET /api/iris/git/changes`, `GET /api/iris/git/diff` | `git_changes.py` | `get_session_changes`, `get_session_change_diff` | Changes tab explains |
 
@@ -420,7 +420,7 @@ For agents on the computer Iris runs on, several of these features read the disk
 - **Fails open, per module.** Each module is installed in its own `try`; an import error or a renamed Hermes internal logs `iris-gateway-bridge: … unavailable` and leaves the rest working. If the adapter's layout changed, the session patches are skipped with a warning.
 - **Authentication.** Routes call the adapter's own `_check_auth(request)`, so they accept exactly the gateway's API key. Most modules refuse (503) when the adapter has no `_check_auth`; `approvals.py` does not (see [Known gaps](#known-gaps)).
 - **Answer envelope.** Most routes answer `bridge: { version: 1 }` and errors as `{ error: { message, type: "iris_bridge_error", code } }`; the `type` lets Iris tell a real "not found" from a gateway without the route. `account_pool.py` uses a top-level `bridge_api_version: 1` and `approvals.py` none; both send errors without `type`.
-- **Version.** `plugin.yaml` carries the plugin version (currently 0.8.1). Iris does not read it; features detect a route by asking it.
+- **Version.** `plugin.yaml` carries the plugin version (currently 0.11.0). Iris does not read it; features detect a route by asking it.
 
 ## Installing and syncing the bridge
 
