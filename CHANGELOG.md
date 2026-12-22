@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-22
+
 ### Added
 - **Steer a running turn with pictures and files:** Paste a screenshot, drop a file or pick one while the agent works, and press **Steer**: the attachments reach the agent in that same turn and show in your **You · steer** bubble, with or without text. The agent is given each picture and file by its path on its host and opens it, or looks at the picture with its vision tool. A gateway used over the HTTP API needs the Iris bridge plugin with uploads; without it the composer still offers **Stop & send** or **Keep for next message**. Update the bridge plugin on gateways whose agents run in a sandbox, so pictures are kept where the vision tool may read them.
 - **Open or save a file from the Artifacts tab:** **Open in browser** opens a web page in your default browser, **Reveal in folder** shows a file in the file manager, and **Download** saves a copy when the file is on another computer or you use Iris in a browser or on a phone. The same buttons are offered when a file is too large to preview or has no viewer, where the tab used to be a dead end. Files on another computer need version 0.11.0 of the Iris bridge plugin there.
