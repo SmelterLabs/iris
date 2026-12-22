@@ -736,7 +736,7 @@ The file opens in the Artifacts tab, opening the rail if it was closed. A path t
 | Format | How it is shown |
 |---|---|
 | Markdown (`.md`, `.markdown`) | Rendered, with tables, highlighted code blocks and Mermaid diagrams. Pictures beside the document are shown, and a link to another file opens it as another artifact. |
-| Web page (`.html`, `.htm`) | The page itself, with a **Preview / Source** switch. The page may run its own scripts but is isolated from Iris: it cannot read anything in the app, open windows or navigate away. Files the page refers to by a relative address (its own images, styles or scripts) are not loaded. |
+| Web page (`.html`, `.htm`) | The page itself, with a **Preview / Source** switch. The page may run its own scripts but is isolated from Iris: it cannot read anything in the app, open windows or navigate away. Pages up to 25 MB are shown, so a report or album with its pictures inside it opens here. **Source** leaves out the embedded pictures and fonts of a page over 2 MB and says how large each one is; **Copy** still copies the whole page. Files the page refers to by a relative address (its own images, styles or scripts) are not loaded. |
 | Images (`.svg`, `.png`, `.jpg`, `.webp`, `.gif`, `.bmp`, `.avif`, `.ico`) | On a checkered backdrop, so transparent areas show. **Fit** scales the picture to the pane; **100%** shows it at real size with scrolling. |
 | PDF (`.pdf`) | In the built-in PDF viewer, with its own page, zoom and search controls. |
 | Code, data and diffs (`.ts`, `.js`, `.rs`, `.py`, `.go`, `.json`, `.toml`, `.yaml`, `.css`, `.sql`, `.sh`, `.diff`, `.patch` and many more) | Read-only, with line numbers, language colours, a language badge and **Copy**. A file with an extension Iris does not know is shown as plain text if it is text. Very large files are shown without colours. |
@@ -745,15 +745,21 @@ The file opens in the Artifacts tab, opening the rail if it was closed. A path t
 
 **Reload** reads the file again, so you see what an agent changed since you opened it. Clicking the file in the chat again does the same. **Copy** copies the file's text.
 
+**Opening or saving a file outside Iris.** The buttons at the end of the tab's header take the file out of Iris. They are also offered when a file is too large to preview or has no viewer.
+
+- **Open in browser** opens a web page in your default browser. There it is an ordinary page, no longer isolated the way it is in the tab, so use it for pages you trust.
+- **Reveal in folder** shows the file in the file manager.
+- **Download** saves a copy. It takes the place of the other two when the file is on another computer or you use Iris in a browser or on a phone.
+
 **When a file cannot be shown, the tab says why:**
 
 - **File not found:** it was moved, renamed or deleted.
 - **This path cannot be opened:** for example, the path is relative and the session has no working folder to look in.
-- **File too large to preview:** text files are read up to 2 MB, images and PDFs up to 25 MB.
+- **File too large to preview:** text files are read up to 2 MB; web pages, images and PDFs up to 25 MB. Open or download the file instead.
 - **No preview for this kind of file:** archives, programs, office documents, audio, video and other binary files.
 - **This file is not opened here:** Iris does not open files that usually hold passwords or keys. That covers `.env` files, anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, saved sign-in files such as `.netrc` and `.npmrc`, and private key files such as `id_rsa` or `*.pem`. Files on a network share (`\\server\share\…`) are not opened either.
 
-**Agents on another computer.** The file is read on the computer the agent runs on. That needs the optional `iris-gateway-bridge` plugin, version 0.6.0 or later, on that host's gateway. Without it the tab shows **This host cannot show files yet**. After installing or updating the plugin and restarting that gateway, click **Try again**.
+**Agents on another computer.** The file is read on the computer the agent runs on. That needs the optional `iris-gateway-bridge` plugin, version 0.6.0 or later, on that host's gateway. Without it the tab shows **This host cannot show files yet**. Web pages over 2 MB and **Download** need version 0.11.0 or later; with an older one the tab says to update it. After installing or updating the plugin and restarting that gateway, click **Try again**.
 
 ### Files
 

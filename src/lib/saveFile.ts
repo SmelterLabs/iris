@@ -75,6 +75,36 @@ export function canSaveFiles(): boolean {
 }
 
 /**
+ * Start a download of an address: a blob of this page, or a file the backend offers.
+ *
+ * In the desktop app such a file is on another origin than the interface. A link there ignores
+ * `download`, and an answer that is not a download would replace the whole interface, so a
+ * hidden frame takes it. `downloads.ts` then reports it like any other download.
+ */
+export function startDownload(url: string, name: string): void {
+  if (isTauriRuntime()) {
+    let frame = document.querySelector<HTMLIFrameElement>('iframe[data-iris-download]');
+    if (!frame) {
+      frame = document.createElement('iframe');
+      frame.hidden = true;
+      frame.dataset.irisDownload = '';
+      frame.setAttribute('sandbox', 'allow-downloads');
+      document.body.appendChild(frame);
+    }
+    frame.src = url;
+    return;
+  }
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.rel = 'noopener';
+  link.hidden = true;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+/**
  * Save `text` under a name the user confirms. Resolves to the name it was saved under, or
  * null when the save dialog was cancelled.
  */
@@ -84,14 +114,7 @@ export async function saveTextAsFile(suggestedName: string, text: string): Promi
   }
   const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
   try {
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = suggestedName;
-    link.rel = 'noopener';
-    link.hidden = true;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    startDownload(url, suggestedName);
   } finally {
     // The browser has taken the download by the time the next task runs.
     setTimeout(() => URL.revokeObjectURL(url), 0);

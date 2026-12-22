@@ -13,13 +13,15 @@ import {
   type FilePreview,
   type FilePreviewStatus,
 } from '../artifacts';
-import type { ArtifactLoader } from '../artifactsIpc';
+import type { ArtifactFileActions, ArtifactLoader } from '../artifactsIpc';
+import type { RightRailContext } from '../rightRailTabs';
 import type { SessionSummary } from '../types';
 import ArtifactViewerTab from './ArtifactViewerTab.svelte';
 
 const SESSION = {
   id: 'session-1',
   agentId: 'agent-alpha',
+  hostId: 'host-local',
   cwd: '/workspace/demo-app',
 } as SessionSummary;
 const OTHER_SESSION = { ...SESSION, id: 'session-2' } as SessionSummary;
@@ -71,12 +73,40 @@ async function settle() {
   }
 }
 
-function render(load: ArtifactLoader, initial: Partial<{ active: boolean; session: SessionSummary | null }> = {}) {
+/** The actions of the desktop app or of a browser client, and what they were asked to do. */
+function fileActions(desktop: boolean, fail?: string) {
+  const calls: unknown[][] = [];
+  const record =
+    (name: string) =>
+    async (...args: unknown[]) => {
+      calls.push([name, ...args]);
+      if (fail) throw fail;
+    };
+  const files: ArtifactFileActions = {
+    openInBrowser: desktop ? record('browser') : null,
+    reveal: desktop ? record('reveal') : null,
+    download: record('download'),
+  };
+  return { files, calls };
+}
+
+interface Initial {
+  active: boolean;
+  session: SessionSummary | null;
+  sessionIsLocal: boolean;
+  files: ArtifactFileActions;
+}
+
+function render(load: ArtifactLoader, initial: Partial<Initial> = {}) {
   const drawDiagrams = vi.fn(async (_root: HTMLElement, _isCurrent: () => boolean) => 0);
   const props = $state({
     active: initial.active ?? true,
-    context: { session: initial.session === undefined ? SESSION : initial.session },
+    context: {
+      session: initial.session === undefined ? SESSION : initial.session,
+      sessionIsLocal: initial.sessionIsLocal,
+    } as RightRailContext,
     load,
+    files: initial.files ?? fileActions(true).files,
     drawDiagrams,
   });
   mounted = mount(ArtifactViewerTab, { target: document.body, props });
@@ -91,8 +121,11 @@ const view = () => document.querySelector<HTMLElement>('[data-artifact-view]');
 const errorState = () => document.querySelector<HTMLElement>('[data-artifact-error]');
 const button = (label: string) =>
   Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
-    (candidate) => candidate.textContent?.trim() === label,
+    (candidate) => (candidate.getAttribute('aria-label') ?? candidate.textContent?.trim()) === label,
   );
+/** Which of the ways out of the viewer are on screen. */
+const offered = () =>
+  ['Open in browser', 'Reveal in folder', 'Download'].filter((label) => Boolean(button(label)));
 
 function open(path: string) {
   openInArtifacts({ path });
@@ -281,6 +314,33 @@ describe('formats', () => {
     expect(document.querySelector('iframe[data-artifact-view="html"]')).not.toBeNull();
   });
 
+  it('previews a 25 MB page whole and shortens only its source', async () => {
+    const picture = 'Ab+/'.repeat(6 * 1024 * 1024);
+    const page = `<!doctype html>\n<h1>Album</h1>\n<img src="data:image/png;base64,${picture}">\n`;
+    const { load } = loader({
+      'album.html': ok('/workspace/demo-app/album.html', page, { limit: 25 * 1024 * 1024 }),
+    });
+    render(load);
+    open('album.html');
+    await settle();
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[data-artifact-view="html"]');
+    expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frame?.getAttribute('srcdoc') === page).toBe(true);
+
+    button('Source')?.click();
+    await settle();
+    const source = view()?.querySelector('.iris-artifact-source')?.textContent ?? '';
+    expect(source).toContain('<h1>Album</h1>');
+    expect(source).toContain('[24.0 MB of embedded data not shown]');
+    expect(source.length).toBeLessThan(400);
+    expect(document.querySelector('[data-artifact-details]')?.textContent).toContain('shortened');
+
+    // Copy still gives the file, not what is shown of it.
+    document.querySelector<HTMLButtonElement>('[data-artifact-copy]')?.click();
+    await settle();
+    expect(clipboard[0] === page).toBe(true);
+  });
+
   it('shows an image fitted to the pane, with a 100% switch, and frees it when closed', async () => {
     const { load } = loader({ 'logo.svg': binary('/workspace/demo-app/logo.svg', 'image/svg+xml') });
     render(load);
@@ -353,6 +413,117 @@ describe('formats', () => {
     expect(view()?.querySelector('.hljs-deletion')?.textContent).toBe('-const a = 1;');
     // Nothing on disk to read again.
     expect(document.querySelector('[data-artifact-reload]')).toBeNull();
+  });
+});
+
+describe('taking a file out of the viewer', () => {
+  const PAGE = '/workspace/demo-app/report.html';
+  const page = ok(PAGE, '<h1>Report</h1>');
+  const base = '/workspace/demo-app';
+
+  it('opens a page of this computer in the browser or its folder, only when clicked', async () => {
+    const { load } = loader({ 'report.html': page, 'notes.md': ok('/workspace/demo-app/notes.md', '# Notes') });
+    const { files, calls } = fileActions(true);
+    render(load, { files });
+    open('report.html');
+    await settle();
+    expect(offered()).toEqual(['Open in browser', 'Reveal in folder']);
+    expect(calls).toEqual([]);
+
+    button('Open in browser')?.click();
+    await settle();
+    button('Reveal in folder')?.click();
+    await settle();
+    expect(calls).toEqual([
+      ['browser', 'agent-alpha', 'report.html', base],
+      ['reveal', 'agent-alpha', 'report.html', base, 'host-local'],
+    ]);
+
+    // Only a web page is one for the browser.
+    open('notes.md');
+    await settle();
+    expect(offered()).toEqual(['Reveal in folder']);
+  });
+
+  it('downloads a file of another computer, and any file in a browser client', async () => {
+    const cases = [
+      { desktop: true, local: false },
+      { desktop: false, local: true },
+      { desktop: false, local: false },
+    ];
+    for (const { desktop, local } of cases) {
+      const { load } = loader({ 'report.html': { ...page, local } });
+      const { files, calls } = fileActions(desktop);
+      render(load, { files, sessionIsLocal: local });
+      open('report.html');
+      await settle();
+      expect(offered()).toEqual(['Download']);
+      button('Download')?.click();
+      await settle();
+      expect(calls).toEqual([['download', 'agent-alpha', 'report.html', base]]);
+      unmount(mounted!);
+      mounted = null;
+    }
+  });
+
+  it('gives a file that is too large or has no viewer the same ways out', async () => {
+    const tooLarge = { ...failure('too_large', PAGE), local: true };
+    for (const desktop of [true, false]) {
+      const { load } = loader({ 'report.html': tooLarge });
+      const { files, calls } = fileActions(desktop);
+      render(load, { files, sessionIsLocal: true });
+      open('report.html');
+      await settle();
+      expect(errorState()?.dataset.artifactError).toBe('too_large');
+      expect(offered()).toEqual(desktop ? ['Open in browser', 'Reveal in folder'] : ['Download']);
+      // Not opened in the viewer at all, and never asked about.
+      open('bundle.zip');
+      await settle();
+      expect(errorState()?.dataset.artifactError).toBe('unsupported');
+      expect(offered()).toEqual(desktop ? ['Reveal in folder'] : ['Download']);
+      button(offered()[0])?.click();
+      await settle();
+      expect(calls).toHaveLength(1);
+      unmount(mounted!);
+      mounted = null;
+    }
+
+    const { load } = loader({});
+    render(load, { sessionIsLocal: false });
+    open('bundle.zip');
+    await settle();
+    expect(offered()).toEqual(['Download']);
+  });
+
+  it('offers nothing for a file that is refused, missing or not a file', async () => {
+    const { load } = loader({ '.env': failure('denied', '/workspace/demo-app/.env') });
+    render(load);
+    for (const path of ['.env', 'gone.html']) {
+      open(path);
+      await settle();
+      expect(errorState()).not.toBeNull();
+      expect(offered()).toEqual([]);
+    }
+    openInArtifacts({ title: 'app.ts', text: '-a\n+b\n', formatHint: 'diff' });
+    await settle();
+    expect(view()).not.toBeNull();
+    expect(offered()).toEqual([]);
+  });
+
+  it('says why an action failed until another file is shown', async () => {
+    const { load } = loader({ 'report.html': page, 'notes.md': ok('/workspace/demo-app/notes.md', '# Notes') });
+    render(load, fileActions(true, 'Could not open the browser.'));
+    open('report.html');
+    await settle();
+    button('Open in browser')?.click();
+    await settle();
+    const problem = () => document.querySelector('[data-artifact-action-error]');
+    expect(problem()?.textContent?.trim()).toBe('Could not open the browser.');
+    expect(view()?.dataset.artifactView).toBe('html');
+    expect(button('Open in browser')?.disabled).toBe(false);
+    open('notes.md');
+    await settle();
+    expect(problem()).toBeNull();
   });
 });
 

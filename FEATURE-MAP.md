@@ -465,10 +465,11 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Open files from the chat** — File links, path-like inline code and previewable `MEDIA:` chips open in Artifacts; relative paths resolve against the session's working folder.
 - **Markdown viewer** — GFM with highlighted code, Mermaid diagrams, local pictures and links that open further artifacts.
-- **Isolated HTML viewer** — Script-only sandboxed `srcdoc` frame with a Preview/Source switch and no access to Iris.
+- **Isolated HTML viewer** — Script-only sandboxed `srcdoc` frame with a Preview/Source switch and no access to Iris; self-contained pages up to 25 MB, with embedded data left out of a large page's source.
 - **Image and PDF viewer** — Images with Fit/100% on a checkered backdrop; PDFs in the WebView's viewer.
 - **Code and diff viewer** — Highlighted read-only source with sticky line numbers, language badge and Copy.
 - **Per-session shelf** — Up to 12 pills per session, deduplicated by resolved path, kept in memory until quit.
+- **Open or save outside Iris** — [Open in browser, Reveal in folder or Download](docs/workspace.md#opening-or-saving-a-file-outside-iris), for files on screen and for those too large or without a viewer.
 - **Reload and error states** — Reload re-reads a file; missing, too large, unsupported, refused, invalid, no plugin and unreachable each get their own message.
 - **Secret-file refusal** — `.env`, key files, credential folders and network paths are never opened.
 - **Remote host files** — Files on another computer are read through the optional bridge plugin.

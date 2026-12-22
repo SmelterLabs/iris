@@ -15,7 +15,7 @@
 use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
 use crate::gateway::GatewayError;
-use crate::media_stream::Source;
+use crate::media_stream::{content_disposition, Source};
 use base64::Engine;
 use directories::BaseDirs;
 use image::{imageops::FilterType, ImageFormat, ImageReader};
@@ -604,7 +604,7 @@ pub(crate) async fn resolve_media(
                         Source::Local(file.into()),
                         result.size.unwrap(),
                         mime,
-                        &result.name,
+                        content_disposition("inline", &result.name),
                     )
                     .await?,
             );
@@ -679,12 +679,13 @@ pub(crate) async fn resolve_media(
         }
         let mime = mime.unwrap();
         let source = Source::Remote {
-            path: cleaned,
-            version: version.into(),
+            route: MEDIA_ROUTE,
+            query: vec![("path", cleaned), ("version", version.into())],
         };
+        let disposition = content_disposition("inline", remote_name);
         let url = state
             .media
-            .register(state, cfg, agent_id, web, source, size, mime, remote_name)
+            .register(state, cfg, agent_id, web, source, size, mime, disposition)
             .await?;
         return Ok(InlineMediaResult {
             status: "ok".into(),

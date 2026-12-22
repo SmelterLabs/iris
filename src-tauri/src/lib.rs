@@ -869,6 +869,32 @@ async fn preview_workspace_file(
     workspace_files::preview_file(&state.gateway, &cfg, &agent_id, &path, base.as_deref()).await
 }
 
+/// Open a web page the Artifacts tab shows in the default browser of this computer.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+fn open_page_in_browser(
+    state: State<'_, AppState>,
+    agent_id: String,
+    path: String,
+    base: Option<String>,
+) -> Result<(), String> {
+    let cfg = state.snapshot_config()?;
+    workspace_files::open_page_in_browser(&cfg, &agent_id, &path, base.as_deref())
+}
+
+/// A temporary address the interface downloads a copy of a file from.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn download_workspace_file(
+    state: State<'_, AppState>,
+    agent_id: String,
+    path: String,
+    base: Option<String>,
+) -> Result<workspace_files::FileDownload, String> {
+    let cfg = state.snapshot_config()?;
+    workspace_files::download_file(&state, false, &cfg, &agent_id, &path, base.as_deref()).await
+}
+
 /// One folder, one level deep, for the Files tab of the right rail.
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn list_workspace_dir(
@@ -1958,6 +1984,8 @@ pub fn run() {
             attachment_commands::sent_image_preview,
             resolve_inline_media,
             preview_workspace_file,
+            open_page_in_browser,
+            download_workspace_file,
             list_workspace_dir,
             workspace_git_status,
             open_workspace_folder,

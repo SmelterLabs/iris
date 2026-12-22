@@ -7,7 +7,7 @@ The workspace rail is the resizable pane on the right of the chat. It holds eigh
 | Tab | Id | Body | Backend |
 |---|---|---|---|
 | Environment | `environment` | [`EnvironmentTab.svelte`](../src/lib/components/EnvironmentTab.svelte) | Combines host health, project docs (`openInArtifacts`), session metrics (`ContextUsageDetail.svelte`), skills, `get_session_changes`, open artifacts and `list_background_tasks` |
-| Artifacts | `artifacts` | [`ArtifactViewerTab.svelte`](../src/lib/components/ArtifactViewerTab.svelte) | `preview_workspace_file` ([`workspace_files.rs`](../src-tauri/src/workspace_files.rs)) |
+| Artifacts | `artifacts` | [`ArtifactViewerTab.svelte`](../src/lib/components/ArtifactViewerTab.svelte) | `preview_workspace_file`, `open_page_in_browser`, `download_workspace_file` ([`workspace_files.rs`](../src-tauri/src/workspace_files.rs)) |
 | Files | `files` | [`FileExplorerTab.svelte`](../src/lib/components/FileExplorerTab.svelte) | `list_workspace_dir`, `workspace_git_status`, `open_workspace_folder`, `search_project_files` |
 | Terminal | `terminal` | [`TerminalTab.svelte`](../src/lib/components/TerminalTab.svelte) | `terminal_*` ([`terminal.rs`](../src-tauri/src/terminal.rs)) |
 | Browser | `web` | [`BrowserTab.svelte`](../src/lib/components/BrowserTab.svelte) | `browser_*` ([`browser.rs`](../src-tauri/src/browser.rs)) |
@@ -155,12 +155,29 @@ The function returns `false` when the request names nothing that can be shown: a
 
 - **Load order.** The body is imported on first show. `artifactRender.ts` (extra highlight.js languages, object URLs, Mermaid glue) is imported only by the viewer. Mermaid itself is imported the first time a document with a `mermaid` block is shown.
 - **Only the shown file's content is held.** It is read when its pill is shown while the tab is `active`, and dropped with its object URL when another pill is shown or the body unmounts. Switching rail tabs does not re-read the file. **Reload**, or opening the file again from the chat, does. A load token drops answers for a pill that is no longer shown.
-- **Header.** Name (full path as tooltip) and details line. **Preview / Source** for HTML. **Fit / 100%** for images, with natural pixel size added to the details. A language badge for code. **Copy** for any item with text. **Reload** for file items only; a diff has no Reload, and the Changes row is clicked again instead.
+- **Header.** Name (full path as tooltip) and details line. **Preview / Source** for HTML. **Fit / 100%** for images, with natural pixel size added to the details. A language badge for code. **Copy** for any item with text. **Reload** for file items only; a diff has no Reload, and the Changes row is clicked again instead. The [ways out of the viewer](#opening-or-saving-a-file-outside-iris) are icon buttons at the end. In a narrow rail the controls wrap below the name.
 - **Markdown** goes through `renderMarkdown` (GFM, highlight.js, DOMPurify) with caching off. Afterwards `renderMermaidBlocks` draws each `mermaid` block at Mermaid's `strict` security level. A block that cannot be drawn keeps its source and gets a note. Mermaid needs literal colours, so `mermaidThemeVariables` reads them from the live theme tokens. Up to 24 pictures referenced by local path are read through the same preview command and swapped in as object URLs. Remote `http(s)` and `data:` pictures are left alone.
 - **HTML** is shown in `<iframe sandbox="allow-scripts" srcdoc referrerpolicy="no-referrer">`. Without `allow-same-origin` the page gets an origin of its own: it cannot reach the app's DOM, storage or IPC, open windows, or navigate the top window. **Never add `allow-same-origin`, `allow-top-navigation` or `allow-popups` to this frame**; any one of them gives an agent-written page a way out. To recheck after a WebView or Tauri upgrade, open a page whose script calls `window.parent.__TAURI_INTERNALS__`, `fetch('ipc://localhost/…')`, `window.top.location = …`, `window.open(…)` and `localStorage`, and confirm each one fails and no command runs. Because the page is passed as `srcdoc`, addresses relative to the file do not resolve.
+- **The source of a large page is shortened.** A page may be 25 MB, most of it pictures and fonts as base64, and laying that out as text would freeze the window. Above `MAX_SOURCE_CHARS` (2 MB, the size other text files are read up to) `highlightSource` replaces each run of 1024 or more base64 characters with a note of its size, which keeps the markup, the line numbers and usually the colours. What is still over 2 MB is cut, and says so in its last line. The details line says "shortened". The preview and **Copy** always have the whole page.
 - **Images and PDF** arrive base64-encoded and are shown through a `Blob` object URL. Images use `<img>`, so an SVG's scripts never run, on a checkered backdrop. PDFs use an `<iframe>` that the WebView's own PDF viewer takes over. An image that fails to decode becomes the error state "This picture could not be displayed."
 - **Code** is highlighted as one block, with line numbers in a separate sticky column. Above `MAX_HIGHLIGHT_CHARS` (400 000 characters), or for an unknown language, it is shown without colours, and the details line says "shown without colours" when a language was expected.
 - **Styling** is in `glass.css` (`iris-artifact-*`) and uses theme tokens only. The HTML frame uses the system colour `Canvas` under `color-scheme: light`, so a page without its own background is not drawn on the dark pane.
+
+### Opening or saving a file outside Iris
+
+A file that is on screen, or that is `too_large` or `unsupported`, can be taken out of the viewer. Other error states offer nothing: there is no file to open, or Iris refuses it. The buttons are in the header, and in the middle of the pane in an error state (`fileActions` in the viewer, `artifactFileActions` in [`artifactsIpc.ts`](../src/lib/artifactsIpc.ts)).
+
+| Where the file is | Desktop app | Browser client |
+|---|---|---|
+| The computer Iris runs on | **Open in browser** (web pages only) and **Reveal in folder** | **Download** |
+| Another host | **Download** | **Download** |
+
+- **Only a click on these buttons runs them.** `open_page_in_browser` is separate from `open_local_media`, which serves the file chips of a chat and keeps refusing web pages (`SAFE_OPENABLE_DOC_EXTS`). Do not call the new command from a link or a chip: a page opened in the browser runs outside the viewer's sandbox.
+- **Open in browser** (`open_page_in_browser`) takes `.html` and `.htm` files of a local host, judged on the canonical path, and hands the path to the platform's default handler. It is a desktop command; `iris-web` answers 501.
+- **Reveal in folder** is `open_workspace_folder` with a `selectHostId`, as in the [chat menu](#links-in-the-chat).
+- **Download** (`download_workspace_file(agentId, path, base?)` → `{ url, name }`) offers a file of any format and size. The path passes the same checks as a reveal, so the files a preview refuses are refused here too. The address is a one-hour grant of the [media registry](../TECHNICAL-GUIDE.md#audio-and-video-streaming) that streams the file from disk or through the plugin. It is always sent as an `application/octet-stream` attachment, so a page is never rendered on Iris's own origin. An empty file is refused.
+- `startDownload` in [`saveFile.ts`](../src/lib/saveFile.ts) starts it: a link with `download` in a browser, a hidden frame in the desktop app. There the address is on another origin than the interface, and a link to an answer that is not a download would replace the interface. The desktop app then reports it like [any other download](conversation.md#inline-media-in-replies).
+- A failure is shown in a line under the header until another file is shown.
 
 ### Reading a file (`preview_workspace_file`)
 
@@ -169,7 +186,7 @@ The function returns `false` when the request names nothing that can be shown: a
 | Status | Title shown | Retry |
 |---|---|---|
 | `missing` | File not found | yes |
-| `too_large` | File too large to preview (with size and limit) | no |
+| `too_large` | File too large to preview (with size and limit, or a note to update an older plugin) | no |
 | `unsupported` | No preview for this kind of file | no |
 | `denied` | This file is not opened here | no |
 | `invalid` | This path cannot be opened | no |
@@ -183,13 +200,21 @@ The function returns `false` when the request names nothing that can be shown: a
 2. `~` is the home folder. A relative path is joined to `base`, which must be absolute; without a base the answer is `invalid` with "This path is relative and the session has no project folder to look in." Drive-relative forms (`C:name`, `\name`) are refused instead of guessed.
 3. The path is canonicalized, and every later check uses the canonical path.
 4. Refused as `denied`: anything inside `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`; `.env` and `.env.*`; `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`; `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.kdbx`, `*.keystore`, `*.jks`. A folder is `invalid`.
-5. The class comes from the canonical extension (`classify_preview`): image or PDF bytes, known binary formats refused, everything else tried as text.
-6. The file is opened once. Size is checked on that handle, and the read is capped at limit + 1 byte, so a file that grows cannot pass. Limits: `MAX_TEXT_PREVIEW_BYTES` 2 MB, `MAX_BINARY_PREVIEW_BYTES` 25 MB.
+5. The class comes from the canonical extension (`classify_preview`): image or PDF bytes, a web page, known binary formats refused, everything else tried as text.
+6. The file is opened once. Size is checked on that handle, and the read is capped at limit + 1 byte, so a file that grows cannot pass. The limit depends on the class (`preview_limit`):
+
+   | Class | Limit | Constant |
+   |---|---|---|
+   | Images and PDF | 25 MB | `MAX_BINARY_PREVIEW_BYTES` |
+   | Web pages (`.html`, `.htm`) | 25 MB | `MAX_HTML_PREVIEW_BYTES` |
+   | Other text (Markdown, code, data, diffs) | 2 MB | `MAX_TEXT_PREVIEW_BYTES` |
+
+   A web page has a limit of its own because a self-contained one carries its pictures and fonts inside it.
 7. Text must be UTF-8 with no NUL in the first 8 KB, otherwise it is `unsupported`. A byte order mark is removed.
 
 **There is no containment to the project folder.** The reader opens any file the user's account can read, apart from the refusals above, because agents work outside the project folder too and the content is only ever shown to the user. Do not reuse this command for anything that sends content elsewhere.
 
-**Remote host:** `GET /api/iris/fs/read?path=&max=&base=` on the agent's base URL. See [Remote hosts and the bridge plugin](#remote-hosts-and-the-bridge-plugin).
+**Remote host:** `GET /api/iris/fs/read?path=&max=&base=` on the agent's base URL. The transfer has no deadline as a whole, only 20 s without any data, so a large file arrives over a slow link. The plugin applies the same limits and names the one it applied (`error.limit`) when it refuses a file. A plugin before 0.11.0 stops web pages at 2 MB and names none; Iris then says to update it. See [Remote hosts and the bridge plugin](#remote-hosts-and-the-bridge-plugin).
 
 ## Files tab
 
@@ -520,7 +545,7 @@ Artifacts, Files and Changes read on the computer the agent runs on. For a host 
 - **The same rules on that computer:** absolute paths only, network paths refused, checks on the resolved path, the same refused folders and secret files, the same hidden names, the same git settings, and the gateway's own bearer check (a missing check answers 503 rather than serving unauthenticated). Unexpected errors answer 500 without the exception text.
 - **Plugin vs. local differences.** The plugin's git calls for Changes have a 30 s timeout (`git_timeout`, HTTP 504). The local Changes path has no time limit. The plugin does not special-case git's "dubious ownership" refusal; it reports it as a generic failure.
 - **Telling "no plugin" from "not found".** A 404, 405 or 501 without the plugin's error marker (`error.type == "iris_bridge_error"`) is `no_bridge`, and the tab explains the optional plugin. With the marker, a 404 is `missing`. A 401 is "The host rejected the access token." Transport failure is `unreachable`.
-- The plugin manifest ([`plugin.yaml`](../plugins/iris-gateway-bridge/plugin.yaml)) is at 0.8.1 and serves all routes above. The plugin README does not state the minimum version per route.
+- The plugin manifest ([`plugin.yaml`](../plugins/iris-gateway-bridge/plugin.yaml)) is at 0.11.0 and serves all routes above. Web pages over 2 MB and downloads need 0.11.0. The plugin README does not state the minimum version of the other routes.
 
 ## Path safety shared by Artifacts, Files and Changes
 
@@ -537,7 +562,7 @@ Run the project gates listed under [Verification](../TECHNICAL-GUIDE.md#verifica
 | Area | Frontend (Vitest) | Rust (`cargo test`) | Plugin (pytest) |
 |---|---|---|---|
 | Frame | `rightRail.test.ts`, `rightRailFrame.svelte.test.ts` | `config::tests` (ui round trip of `rightRail*`) | — |
-| Artifacts | `artifacts.test.ts`, `artifactRender.test.ts`, `artifactViewerTab.svelte.test.ts`, `markdown.test.ts`, `replyMarkdown.svelte.test.ts` | `workspace_files::tests` (classification, relative paths, network and malformed paths, secrets directly, via `..` and via links, missing, both limits, binary, remote classification, remote display paths) | `test_file_preview.py` |
+| Artifacts | `artifacts.test.ts`, `artifactRender.test.ts`, `artifactViewerTab.svelte.test.ts`, `saveFile.test.ts`, `markdown.test.ts`, `replyMarkdown.svelte.test.ts` | `workspace_files::tests` (classification, relative paths, network and malformed paths, secrets directly, via `..` and via links, missing, the limit of each class, binary, remote classification, remote display paths, large pages and downloads through a current and an older plugin, what opens in the browser), `web_server::tests` (a 25 MB page and a larger download over HTTP) | `test_file_preview.py` |
 | Files | `fileExplorer.test.ts`, `fileExplorerTab.svelte.test.ts` | `workspace_files::tests` (listing order, hidden names, limit, unsafe paths, links to refused folders, porcelain parsing, real repository status, remote answers, file-manager argument) | `test_file_tree.py` |
 | Changes | `changes.test.ts`, `changesTab.svelte.test.ts` | `workspace_files::tests` (porcelain and numstat parsing, joined list, repository path safety, real repository list and diff when git is installed, remote answers, project ids, note storage) | `test_git_changes.py` |
 | Terminal | `terminal.test.ts`, `terminalTab.svelte.test.ts` | `terminal::tests` (real shells: spawn in folder, write, resize, kill, exit code, `kill_all`, drop, limit, missing folder, unstartable shell, default shell, UTF-8 chunking) | — |
@@ -549,7 +574,7 @@ The agent-triggered opening in `App.svelte` (`handleRunStreamEvent`, once per re
 
 **By hand.** Start a test window with `IRIS_ALLOW_MULTI_INSTANCE=1`, a scratch `IRIS_CONFIG_PATH`, and (to inspect without the mouse) `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` plus a scratch `WEBVIEW2_USER_DATA_FOLDER`. Then:
 
-- **Artifacts:** one file of each format, a missing file, an oversized file, an archive and a `.env`, for a local agent and for a remote one with and without the plugin.
+- **Artifacts:** one file of each format, a self-contained page close to 25 MB (preview and source), a missing file, an oversized file, an archive and a `.env`, for a local agent and for a remote one with and without the plugin. Use each button that opens or saves a file. Click **Download** with a real pointer: WebView2 asks before a second download that no click started, so scripted clicks stall there.
 - **Files:** a session in a repository with changes. Try the tree, the filter, both toggles, every row action and a session switch.
 - **Changes:** a repository with changes, a clean one, a folder outside any repository, and a remote session with and without the plugin. Type in the scratchpad, close the rail or the window, and reopen.
 - **Browser (Windows):** use an isolated test profile. Check back/forward, an unsupported address, a download, an overlay and returning from Settings. Verify the pane stays hidden behind dialogs and releases its engine on close.

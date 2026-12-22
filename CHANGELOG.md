@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **Steer a running turn with pictures and files:** Paste a screenshot, drop a file or pick one while the agent works, and press **Steer**: the attachments reach the agent in that same turn and show in your **You · steer** bubble, with or without text. The agent is given each picture and file by its path on its host and opens it, or looks at the picture with its vision tool. A gateway used over the HTTP API needs the Iris bridge plugin with uploads; without it the composer still offers **Stop & send** or **Keep for next message**. Update the bridge plugin on gateways whose agents run in a sandbox, so pictures are kept where the vision tool may read them.
+- **Open or save a file from the Artifacts tab:** **Open in browser** opens a web page in your default browser, **Reveal in folder** shows a file in the file manager, and **Download** saves a copy when the file is on another computer or you use Iris in a browser or on a phone. The same buttons are offered when a file is too large to preview or has no viewer, where the tab used to be a dead end. Files on another computer need version 0.11.0 of the Iris bridge plugin there.
+
+### Fixed
+
+- **Large web pages open in the Artifacts tab:** A self-contained HTML report, album or deck with its pictures and fonts inside it is now shown up to 25 MB, like images and PDFs, instead of being refused above 2 MB. **Source** leaves out the embedded data of a page over 2 MB, so it stays quick to open and readable. For agents on another computer, update the Iris bridge plugin there to 0.11.0; until then the tab says that the plugin is the older one.
+- **Large files over a slow connection:** Reading a picture, PDF or web page from another computer no longer fails after 20 seconds while data is still arriving.
 
 ## [0.4.0] - 2026-12-18
 
