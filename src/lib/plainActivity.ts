@@ -296,6 +296,14 @@ function extractControlFlowBody(text: string): { kind: 'loop' | 'branch'; body: 
     while (i < trimmed.length && !/[\s;|&()\n"']/.test(trimmed[i])) {
       i += 1;
     }
+    if (i === wordStart) {
+      // A character no branch above consumes: a single `|` or `&` (a pipe, a background job,
+      // or a redirect such as `2>&1`) or an unmatched `)`. Step over it so the scan always advances.
+      const isRedirect = ch === '&' && (trimmed[i - 1] === '>' || trimmed[i - 1] === '<' || trimmed[i + 1] === '>');
+      if ((ch === '|' || ch === '&') && !isRedirect) atCmdStart = true;
+      i += 1;
+      continue;
+    }
     const word = trimmed.slice(wordStart, i).toLowerCase();
 
     if (atCmdStart) {

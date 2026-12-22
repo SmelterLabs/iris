@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Iris freezing while a background task runs:** A background task whose command was a shell loop or `if` containing a pipe (`|`), a redirect such as `2>&1`, a background `&` or an unmatched `)` made the window stop responding, and it froze again on every restart until that task ended. Naming such a task now always finishes.
+
 ## [0.4.1] - 2026-12-22
 
 ### Added

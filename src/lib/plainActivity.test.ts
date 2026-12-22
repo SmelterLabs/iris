@@ -101,6 +101,18 @@ describe('describeCommand', () => {
     expect(describeCommand('while true; do break; done')).toBe('Running shell loop');
     expect(describeCommand('if [ -f foo ]; then :; fi')).toBe('Running command');
   });
+
+  it('finishes on loops that contain a pipe, a redirect, a background job or a stray parenthesis', () => {
+    expect(describeCommand('while true; do python scripts/sync_data.py | tee sync.log; sleep 10; done'))
+      .toBe('Syncing data');
+    expect(describeCommand('until curl -s http://localhost:3000/health 2>&1 | grep -q ok; do sleep 2; done'))
+      .toBe('Waiting');
+    expect(describeCommand('for i in 1 2 3; do pnpm run check > check.log 2>&1; done')).toBe('Checking types');
+    expect(describeCommand('while true; do sleep 5 & done')).toBe('Waiting');
+    expect(describeCommand('for f in a b; do echo $f) ; done')).toBe('Running echo');
+    expect(describeCommand('if true | false; then make; fi')).toBe('Building project');
+    expect(describeCommand('while sleep 1 &')).toBe('Running shell loop');
+  });
 });
 
 describe('describeBackgroundTask', () => {
