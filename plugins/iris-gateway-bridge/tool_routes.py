@@ -1,9 +1,10 @@
 """Profile-scoped ``tool_routes`` configuration sync and scope discovery for Iris.
 
-Hermes supports per-turn temporary model routing during matching tool loops via the
-``tool_routes`` list in each profile's ``config.yaml`` (for example, a ``computer_use``
-route that switches to a fast GUI model during multi-step browser/desktop/MCP loops and
-restores the primary model afterward).
+The ``tool_routes`` list in a profile's ``config.yaml`` routes part of a turn to a temporary
+model during matching tool loops (for example, a ``computer_use`` route that switches to a
+fast GUI model during multi-step browser/desktop/MCP loops and restores the primary model
+afterward). It needs a Hermes build with ``agent.tool_turn_route``, which no released Hermes
+version includes yet.
 
 This module exposes safe, profile-scoped access to the ``name: computer_use`` entry and
 read-only discovery of available toolsets and MCP servers over both the legacy HTTP API
@@ -15,7 +16,7 @@ and native WebSocket ``plugin-rpc-v1``:
 Rules enforced here:
 - Only the ``name: computer_use`` entry is modified on write; any other user-defined
   ``tool_routes`` entries are preserved untouched in order.
-- Older Hermes builds without ``agent.tool_turn_route`` fail open with ``supported: false``.
+- Hermes builds without ``agent.tool_turn_route`` fail open with ``supported: false``.
 - Managed or read-only Hermes installs report ``writable: false`` and refuse writes with
   HTTP ``409``.
 - Secrets, endpoint URLs, commands, environment variables, and MCP headers are never

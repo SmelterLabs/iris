@@ -83,6 +83,11 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+function timezoneInput(root: HTMLElement): HTMLInputElement | null {
+  const label = [...root.querySelectorAll('label')].find((el) => el.textContent?.includes('Timezone'));
+  return label?.querySelector('input') ?? null;
+}
+
 describe('CronsWorkspace edit dialog', () => {
   it('shows the saved timezone on the row, prefills it in Edit, and preserves or clears it on save', async () => {
     const root = renderCrons();
@@ -97,7 +102,9 @@ describe('CronsWorkspace edit dialog', () => {
     expect(dialog).not.toBeNull();
     expect(dialog?.getAttribute('aria-modal')).toBe('true');
 
-    const tzInput = root.querySelector<HTMLInputElement>('input[placeholder="America/Chicago"]');
+    const tzInput = timezoneInput(root);
+    // The hint is this computer's own zone.
+    expect(tzInput?.placeholder).toBe(`e.g. ${new Intl.DateTimeFormat().resolvedOptions().timeZone}`);
     expect(tzInput?.value).toBe('America/Chicago');
 
     // Saving without changing timezone preserves it.
@@ -114,7 +121,7 @@ describe('CronsWorkspace edit dialog', () => {
     ipc.patchJob.mockClear();
     buttonByText(root, 'Edit').click();
     await settle();
-    const tzInput2 = root.querySelector<HTMLInputElement>('input[placeholder="America/Chicago"]')!;
+    const tzInput2 = timezoneInput(root)!;
     tzInput2.value = '';
     tzInput2.dispatchEvent(new Event('input', { bubbles: true }));
     await settle();

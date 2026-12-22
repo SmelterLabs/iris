@@ -151,7 +151,8 @@ describe('describeToolAction', () => {
     expect(describeToolAction('web_search', 'enterprise agent governance benchmarks'))
       .toBe('Searching the web: enterprise agent governance benchmarks');
     expect(describeToolAction('web_extract', 'https://docs.example.com/guide')).toBe('Reading docs.example.com');
-    expect(describeToolAction('mcp__workstation__remote_computer_click', '{}')).toBe('Using remote desktop');
+    expect(describeToolAction('mcp__sandbox__remote_computer_click', '{}')).toBe('Using remote desktop');
+    expect(describeToolAction('mcp__inventory__workstation_list', '{}')).toBe('Using Inventory');
     expect(describeToolAction('mcp__tracker__list_items', '{}')).toBe('Using Tracker');
   });
 });

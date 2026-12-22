@@ -1,0 +1,93 @@
+"""Build the Windows installer that gets published, then check it for build machine paths.
+
+Usage:
+    python scripts/build_release.py
+
+Differs from `pnpm run tauri build` in three ways:
+  - source paths are rewritten (`--remap-path-prefix`), so the program names no folder or user of
+    this machine;
+  - `IRIS_RELEASE_BUILD=1` makes `src-tauri/build.rs` leave the checkout folder out of the build;
+  - output goes to `src-tauri/target/installer`, apart from everyday builds, so a running copy of
+    the app is never overwritten and neither build invalidates the other's cache.
+
+The installer's path is printed only when `scripts/check_release_paths.py` passes. Publish that
+file and no other.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import check_release_paths
+
+ROOT = Path(__file__).resolve().parent.parent
+TARGET = ROOT / "src-tauri" / "target" / "installer"
+INSTALLERS = TARGET / "release" / "bundle" / "nsis"
+
+
+def remap_flags(root: Path, home: Path, cargo_home: Path, rustup_home: Path) -> list[str]:
+    """rustc uses the last matching prefix, so the most specific folder comes last."""
+    folders = [(home, "/home"), (rustup_home, "/rustup"), (cargo_home, "/cargo"), (root, "/iris")]
+    folders.sort(key=lambda pair: len(pair[0].parts))
+    return [f"--remap-path-prefix={folder}={name}" for folder, name in folders]
+
+
+def release_environment(env: dict[str, str]) -> dict[str, str]:
+    home = Path.home()
+    flags = remap_flags(
+        ROOT,
+        home,
+        Path(env.get("CARGO_HOME") or home / ".cargo"),
+        Path(env.get("RUSTUP_HOME") or home / ".rustup"),
+    )
+    # The encoded form is separated by 0x1f, so folders with spaces survive. It replaces
+    # RUSTFLAGS, so flags already set there are carried over.
+    encoded = env.get("CARGO_ENCODED_RUSTFLAGS")
+    existing = encoded.split("\x1f") if encoded else env.get("RUSTFLAGS", "").split()
+    return {
+        **env,
+        "CARGO_ENCODED_RUSTFLAGS": "\x1f".join([*existing, *flags]),
+        "CARGO_TARGET_DIR": str(TARGET),
+        "IRIS_RELEASE_BUILD": "1",
+    }
+
+
+def main() -> int:
+    if sys.platform != "win32":
+        print("the published installer is built on Windows", file=sys.stderr)
+        return 2
+    pnpm = shutil.which("pnpm")
+    if pnpm is None:
+        print("pnpm is not on PATH", file=sys.stderr)
+        return 2
+    try:
+        check_release_paths.seven_zip()  # Fail now rather than after the build.
+    except check_release_paths.CheckError as error:
+        print(error, file=sys.stderr)
+        return 2
+    # Leave only the installer of this run, so an older one cannot be published by mistake.
+    shutil.rmtree(INSTALLERS, ignore_errors=True)
+    build = subprocess.run(
+        [pnpm, "run", "tauri", "build", "--bundles", "nsis", "--", "--locked"],
+        cwd=ROOT,
+        env=release_environment(dict(os.environ)),
+    )
+    if build.returncode != 0:
+        return build.returncode
+    installers = sorted(INSTALLERS.glob("*.exe"))
+    if len(installers) != 1:
+        print(f"expected one installer in {INSTALLERS}, found {len(installers)}", file=sys.stderr)
+        return 2
+    # `dist` is compressed inside the program, so it is checked at its source.
+    result = check_release_paths.main([str(installers[0]), str(ROOT / "dist")])
+    if result == 0:
+        print(f"ready to publish: {installers[0]}")
+    return result
+
+
+if __name__ == "__main__":
+    sys.exit(main())

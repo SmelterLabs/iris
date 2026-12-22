@@ -46,12 +46,19 @@ pnpm run tauri dev
 # Build release desktop bundle
 pnpm run tauri build
 
+# Build the installer that gets published (Windows; needs 7-Zip)
+python scripts/build_release.py
+
 # Companion Hermes gateway plugin tests
 python -m pytest plugins/iris-gateway-bridge/tests
+
+# Release script tests
+python -m pytest scripts/tests
 ```
 
 ## Engineering Guardrails
 
+- **Publish only what `scripts/build_release.py` produced:** an installer from `pnpm run tauri build` contains the builder's user name and folders. Follow the [release steps](TECHNICAL-GUIDE.md#release-installer).
 - **Keep RAM and startup lean:** avoid heavy frontend state frameworks, unnecessary background polling, or keeping unused webviews alive.
 - **Credentials stay in Rust:** API bearer tokens are resolved and injected exclusively in the Rust backend; never send gateway bearer tokens to the frontend webview or persist them in browser `localStorage`.
 - **Stateless HTTP/SSE resilience:** the gateway may restart independently (e.g., during provider account switches or headless updates). Iris must degrade gracefully and reconnect cleanly when `/health` returns `200`, never requiring an app restart.

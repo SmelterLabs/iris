@@ -3,7 +3,8 @@
  * Focused component tests for ComputerUseModelRow in both global ("All agents") and per-agent
  * modes: default off state, activation hysteresis, built-in tools toggle, collapsible scope
  * disclosure, generic discovered MCP server chips, comma-separated extra/exit tool inputs,
- * and graceful notices when bridgeAvailable === false or supported === false.
+ * and the notice while a supporting host is away. Whether the row is shown at all is decided by
+ * the page (agentsSection.svelte.test.ts).
  */
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -208,49 +209,14 @@ describe('ComputerUseModelRow', () => {
     );
   });
 
-  it('shows graceful notices and still lets users configure Iris when bridgeAvailable or supported is false', () => {
-    const absentHost = hostToolRoutesResult({
-      bridgeAvailable: false,
-      supported: false,
-      writable: false,
-      computerUse: null,
-      availableScopes: { toolsets: [], mcpServers: [] },
-    });
-    let view = renderRow({
+  it('keeps the row but offers no control while a supporting host cannot be reached', () => {
+    const view = renderRow({
       mode: 'agent',
       value: ENABLED,
       source: null,
-      hasOwnOverride: true,
-      hostToolRoutes: absentHost,
+      hostToolRoutes: { ...READY_HOST, status: 'unavailable' },
     });
-    expect(view.target.querySelector('[data-agent-computer-use-absent]')).not.toBeNull();
-    expect(text(view.target.querySelector('[data-agent-computer-use-absent]'))).toContain(
-      'tool_routes',
-    );
-    // Picker and Use global remain editable even without bridge so settings still save in Iris.
-    expect(view.target.querySelector('[data-model-picker-trigger]')).not.toBeNull();
-    view.target.querySelector<HTMLButtonElement>('[data-agent-clear-computer-use]')!.click();
-    expect(view.onClearOverride).toHaveBeenCalledTimes(1);
-
-    for (const c of mounted.splice(0)) unmount(c);
-    document.body.innerHTML = '';
-
-    const unsupportedHost = hostToolRoutesResult({
-      bridgeAvailable: true,
-      supported: false,
-      writable: true,
-      computerUse: null,
-      availableScopes: { toolsets: [], mcpServers: [] },
-    });
-    view = renderRow({
-      mode: 'agent',
-      value: ENABLED,
-      source: 'agent',
-      hostToolRoutes: unsupportedHost,
-    });
-    expect(text(view.target.querySelector('[data-agent-computer-use-unsupported]'))).toContain(
-      'Needs Hermes update',
-    );
-    expect(view.target.querySelector('[data-model-picker-trigger]')).not.toBeNull();
+    expect(text(view.target)).toContain('Could not verify computer-use settings on Local Host.');
+    expect(view.target.querySelector('[data-model-picker-trigger]')).toBeNull();
   });
 });

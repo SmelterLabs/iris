@@ -20,6 +20,13 @@ const hostDelegations: Record<string, SubagentModelConfig> = {
 const hostToolRoutes: Record<string, GatewayToolRoutes> = JSON.parse(
   JSON.stringify(CHECK_TOOL_ROUTES),
 );
+// `?routes=0`: no host supports the computer-use model, as with a released Hermes version.
+if (new URLSearchParams(window.location.search).get('routes') === '0') {
+  for (const routes of Object.values(hostToolRoutes)) {
+    routes.supported = false;
+    routes.computerUse = null;
+  }
+}
 
 const fakeBackend = {
   invoke: async (command: string, args?: Record<string, unknown>): Promise<unknown> => {

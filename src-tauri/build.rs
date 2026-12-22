@@ -66,7 +66,6 @@ fn stamp_build_metadata() {
     )
     .unwrap_or_else(|| "unstamped".to_string());
 
-    let repo_dir_str = repo_dir.to_string_lossy().to_string();
     let (latest_tag, commits_ahead_of_tag) = build_git::release_distance(&repo_dir)
         .map(|(tag, count)| (tag, count.to_string()))
         .unwrap_or_default();
@@ -76,7 +75,12 @@ fn stamp_build_metadata() {
     println!("cargo:rustc-env=IRIS_UI_SOURCE_SHA={ui_source_sha}");
     println!("cargo:rustc-env=IRIS_RUST_SOURCE_SHA={rust_source_sha}");
     println!("cargo:rustc-env=IRIS_PLUGIN_SOURCE_SHA={plugin_source_sha}");
-    println!("cargo:rustc-env=IRIS_REPO_DIR={repo_dir_str}");
+    // A published installer runs on other machines, where this folder does not exist and would
+    // only reveal the builder's. Local builds keep it so they can find their checkout.
+    println!("cargo:rerun-if-env-changed=IRIS_RELEASE_BUILD");
+    if std::env::var_os("IRIS_RELEASE_BUILD").is_none() {
+        println!("cargo:rustc-env=IRIS_REPO_DIR={}", repo_dir.display());
+    }
     println!("cargo:rustc-env=IRIS_LATEST_TAG={latest_tag}");
     println!("cargo:rustc-env=IRIS_COMMITS_AHEAD_OF_TAG={commits_ahead_of_tag}");
 }

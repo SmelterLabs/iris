@@ -1275,7 +1275,7 @@ describe('computer use model settings', () => {
     expect(state[ALPHA.id]?.activation).toBe('immediate');
   });
 
-  it('lets an agent override MCP server chips without overwriting other agents, and saves locally when bridge is absent', async () => {
+  it('lets an agent override MCP server chips without overwriting other agents', async () => {
     const state = toolRouteProfiles(
       {
         enabled: true,
@@ -1318,25 +1318,71 @@ describe('computer use model settings', () => {
     await settle();
     expect(lastSaved(props).agents[0].computerUse?.mcpServers).toEqual(['browser-tools']);
     expect(state[ALPHA.id]?.mcpServers).toEqual(['browser-tools']);
+  });
 
-    // When bridgeAvailable is false, editing still saves cleanly in Iris without calling setAgentToolRoutes.
-    ipc.getAgentToolRoutes.mockResolvedValue(NO_TOOL_ROUTES_PLUGIN);
-    ipc.setAgentToolRoutes.mockClear();
-    for (const c of mounted.splice(0)) unmount(c);
-    document.body.innerHTML = '';
+  const globalRow = () => globalBlock().querySelector('[data-global-computer-use]');
+  const SAVED: ComputerUseRouteConfig = {
+    enabled: true,
+    model: BETA_ONE,
+    reasoningEffort: null,
+    includeBuiltinTools: true,
+    mcpServers: [],
+    extraTools: [],
+    exitTools: [],
+    activation: 'second_call',
+  };
+  const SAVED_SETTINGS = {
+    global: { defaultModel: null, fallbackModels: [], computerUse: SAVED },
+    agents: [],
+  };
 
-    const absentProps = renderSection();
+  it.each([
+    ['the bridge is absent', NO_TOOL_ROUTES_PLUGIN],
+    ['the host does not support it', { ...NO_TOOL_ROUTES_PLUGIN, bridgeAvailable: true, writable: true }],
+  ])('hides the setting everywhere when %s, and leaves a saved choice alone', async (_, answer) => {
+    ipc.getAgentToolRoutes.mockResolvedValue(answer);
+    const props = renderSection({ settings: SAVED_SETTINGS });
     await settle();
-    expect(cuRow(ALPHA).querySelector('[data-agent-computer-use-absent]')).not.toBeNull();
-    await pick(
-      cuRow(ALPHA).querySelector<HTMLElement>('[data-model-picker-trigger]')!,
-      'Provider Beta',
-      'Beta One',
-    );
-    expect(lastSaved(absentProps).agents[0].computerUse).toMatchObject({
-      enabled: true,
-      model: BETA_ONE,
-    });
+    expect(globalRow()).toBeNull();
+    expect(cuRow(ALPHA)).toBeNull();
+    expect(cuRow(BETA)).toBeNull();
+    expect(props.onUiChange).not.toHaveBeenCalled();
     expect(ipc.setAgentToolRoutes).not.toHaveBeenCalled();
+  });
+
+  it('shows it only on the agent whose host supports it, and under All agents', async () => {
+    ipc.getAgentToolRoutes.mockImplementation(async (id: string) =>
+      readyToolRoutes(null, { supported: id === ALPHA.id }),
+    );
+    renderSection();
+    expect(globalRow()).toBeNull(); // nothing has answered yet
+    await settle();
+    expect(globalRow()).not.toBeNull();
+    expect(cuRow(ALPHA)).not.toBeNull();
+    expect(cuRow(BETA)).toBeNull();
+  });
+
+  it('stays hidden while a host has never answered', async () => {
+    ipc.getAgentToolRoutes.mockRejectedValue(new Error('offline'));
+    renderSection({ settings: SAVED_SETTINGS });
+    await settle();
+    expect(globalRow()).toBeNull();
+    expect(cuRow(ALPHA)).toBeNull();
+  });
+
+  it('keeps the row when a supporting host drops out while the page is open', async () => {
+    toolRouteProfiles(SAVED, null);
+    renderSection({ settings: SAVED_SETTINGS });
+    await settle();
+    ipc.getAgentToolRoutes.mockRejectedValue(new Error('offline'));
+    // An edit re-reads the hosts first, and now cannot.
+    const activation = globalBlock().querySelector<HTMLSelectElement>(
+      '[data-global-computer-use] [data-computer-use-activation]',
+    )!;
+    activation.value = 'immediate';
+    activation.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(globalRow()).not.toBeNull();
+    expect(text(cuRow(ALPHA))).toContain('Could not verify computer-use settings');
   });
 });

@@ -82,8 +82,7 @@
   const editable = $derived(
     mode === 'global'
       ? true
-      : (hostToolRoutes.status === 'ready' && hostToolRoutes.writable && !hostToolRoutes.pushing) ||
-          hostToolRoutes.status === 'absent',
+      : hostToolRoutes.status === 'ready' && hostToolRoutes.writable && !hostToolRoutes.pushing,
   );
 
   const discoveredMcp = $derived(hostToolRoutes.availableScopes.mcpServers);
@@ -191,8 +190,6 @@
           <span role="status">Could not verify computer-use settings on {hostName}.</span>
         {:else if hostToolRoutes.pushError}
           Current setting on {hostName}. The update is unconfirmed.
-        {:else if hostToolRoutes.status === 'absent'}
-          {hasOwnOverride ? 'Set for this agent (saved in Iris).' : 'Inherited from All agents (saved in Iris).'}
         {:else if source === 'host'}
           <span data-agent-computer-use-host-differs>
             Configured directly on {hostName}. Differs from Iris settings.
@@ -256,7 +253,7 @@
             Keep host setting
           </button>
         {/if}
-        {#if mode === 'agent' && onClearOverride && (source === 'agent' || source === 'host' || (hostToolRoutes.status === 'absent' && hasOwnOverride))}
+        {#if mode === 'agent' && onClearOverride && (source === 'agent' || source === 'host')}
           <button
             type="button"
             class="iris-control shrink-0 px-2 py-1 text-[11px]"
@@ -449,18 +446,7 @@
     </p>
   {/if}
 
-  {#if mode === 'agent' && hostToolRoutes.status === 'absent'}
-    <p class="mt-1.5 text-[11px] leading-relaxed iris-dim" role="status" data-agent-computer-use-absent>
-      Settings are saved in Iris, but {hostName} needs the Iris gateway bridge and Hermes
-      <code class="iris-ink">tool_routes</code> support to sync and activate computer-use routing.
-    </p>
-  {:else if mode === 'agent' && hostToolRoutes.status === 'ready' && !hostToolRoutes.supported}
-    <p class="mt-1.5 text-[11px] leading-relaxed iris-muted" role="status" data-agent-computer-use-unsupported>
-      <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">Needs Hermes update</span>
-      Settings are saved in Iris{hostToolRoutes.writable ? ` and synced to ${hostName}` : ''}, but
-      the Hermes build on {hostName} does not support <code class="iris-ink">tool_routes</code> yet.
-    </p>
-  {:else if mode === 'agent' && hostToolRoutes.status === 'ready' && !hostToolRoutes.pushing}
+  {#if mode === 'agent' && hostToolRoutes.status === 'ready' && !hostToolRoutes.pushing}
     <p
       class="mt-1.5 text-[11px] leading-relaxed iris-dim"
       data-agent-host-tool-routes-in-sync={source !== 'host' ? '' : undefined}

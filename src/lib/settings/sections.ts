@@ -116,7 +116,7 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'accounts',
     label: 'Accounts',
-    summary: 'The optional account switcher: its setup, the active accounts, and switching.',
+    summary: 'Provider accounts on each host: which one is active, and the order they are tried in.',
     component: AccountsSection,
   },
   {

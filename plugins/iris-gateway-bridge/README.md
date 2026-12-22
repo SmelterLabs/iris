@@ -325,14 +325,14 @@ Hermes reads `delegation.provider`, `delegation.model`, and `delegation.reasonin
 
 ## Tool Route Configuration Routes (`computer_use`)
 
-Hermes supports temporary per-turn model switching during matching tool loops through `tool_routes` in each profile's `config.yaml`. `tool_routes.py` exposes profile-scoped config sync for the `name: computer_use` entry and read-only toolset/MCP scope discovery over both Legacy HTTP (including `/p/<profile>`) and Native WS `plugin-rpc-v1`:
+`tool_routes` in a profile's `config.yaml` switches to another model for part of a turn, during matching tool loops. It needs a Hermes build with `agent.tool_turn_route`, which no released Hermes version includes yet. `tool_routes.py` exposes profile-scoped config sync for the `name: computer_use` entry and read-only toolset/MCP scope discovery over both Legacy HTTP (including `/p/<profile>`) and Native WS `plugin-rpc-v1`:
 
 | Route | Purpose |
 |---|---|
 | `GET /api/iris/model/tool-routes` | Return `{ "api_version": 1, "supported", "writable", "computer_use", "available_scopes": { "toolsets", "mcp_servers" } }`. |
 | `PUT /api/iris/model/tool-routes` | Update or remove only the `name: computer_use` entry under `tool_routes` using `{ "computer_use": {...} \| null }`. |
 
-- Older Hermes builds without `agent.tool_turn_route` fail open cleanly with `supported: false`.
+- Hermes builds without `agent.tool_turn_route` report `supported: false`, and Iris then hides the setting.
 - Writing updates only the `name: computer_use` entry in `tool_routes` and leaves any other user-defined `tool_routes` entries untouched.
 - Scope discovery delegates to `hermes_cli.inventory.list_tool_route_scopes()` when available and degrades cleanly to safe read-only discovery with names and enabled flags only; credentials, endpoint URLs, commands, environment variables, and MCP headers are never returned.
 - Managed or read-only configurations report `writable: false` and refuse writes with HTTP `409`.

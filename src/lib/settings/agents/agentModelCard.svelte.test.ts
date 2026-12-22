@@ -122,6 +122,7 @@ function renderCard(overrides: {
   options?: ModelOptionsResponse | null;
   hostDelegation?: HostDelegationView;
   hostToolRoutes?: HostToolRoutesView;
+  showComputerUse?: boolean;
   delegationRouting?: DelegationRoutingResponse | null;
 } = {}) {
   const onSubagentChange = vi.fn();
@@ -154,6 +155,7 @@ function renderCard(overrides: {
     onSubagentChange,
     onRetrySubagent,
     onAdoptHostSubagent,
+    showComputerUse: overrides.showComputerUse ?? true,
     hostToolRoutes: overrides.hostToolRoutes ?? readyToolRoutes(null),
     onComputerUseChange,
     onRetryComputerUse,
@@ -412,33 +414,12 @@ describe('AgentModelCard computer use model', () => {
     expect(text(warning)).toContain('Local Host does not offer the global computer-use model');
   });
 
-  it('degrades gracefully when bridgeAvailable is false or supported is false while keeping Iris controls editable', () => {
-    const absentView = renderCard({
+  it('has no computer-use row until the host has reported support', () => {
+    const view = renderCard({
       settings: setAgentComputerUse(EMPTY_AGENT_SETTINGS, ALPHA, CU_BETA),
-      hostToolRoutes: hostToolRoutesResult({
-        bridgeAvailable: false,
-        supported: false,
-        writable: false,
-        computerUse: null,
-        availableScopes: { toolsets: [], mcpServers: [] },
-      }),
+      showComputerUse: false,
     });
-    const absentCu = absentView.target.querySelector('[data-agent-computer-use]')!;
-    expect(absentCu.getAttribute('data-agent-host-tool-routes')).toBe('absent');
-    expect(absentCu.querySelector('[data-agent-computer-use-absent]')).not.toBeNull();
-    expect(absentCu.querySelector('[data-model-picker-trigger]')).not.toBeNull();
-
-    for (const c of mounted.splice(0)) unmount(c);
-    document.body.innerHTML = '';
-
-    const unsupportedView = renderCard({
-      settings: setAgentComputerUse(EMPTY_AGENT_SETTINGS, ALPHA, CU_BETA),
-      hostToolRoutes: readyToolRoutes(CU_BETA, { supported: false, writable: true }),
-    });
-    const unsupportedCu = unsupportedView.target.querySelector('[data-agent-computer-use]')!;
-    expect(text(unsupportedCu.querySelector('[data-agent-computer-use-unsupported]'))).toContain(
-      'Needs Hermes update',
-    );
-    expect(unsupportedCu.querySelector('[data-model-picker-trigger]')).not.toBeNull();
+    expect(view.target.querySelector('[data-agent-computer-use]')).toBeNull();
+    expect(text(view.target)).not.toContain('Computer use');
   });
 });

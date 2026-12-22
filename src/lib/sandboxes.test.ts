@@ -165,26 +165,26 @@ describe('sandbox form', () => {
 });
 
 describe('the sandbox an agent tool works in', () => {
-  const FARM: SandboxConfig = { ...MAIN, agentTools: ['remote_browser', 'Remote-Computer'] };
+  const DESKTOP: SandboxConfig = { ...MAIN, agentTools: ['remote_browser', 'Remote-Computer'] };
   const OTHER: SandboxConfig = { ...LOCAL, agentTools: ['kasm'] };
 
   it('matches a listed name inside the tool name, whatever the case and punctuation', () => {
-    expect(sandboxForTool([OTHER, FARM], 'mcp__farm__remote_browser_click', '')).toBe(FARM);
-    expect(sandboxForTool([OTHER, FARM], 'mcp__farm__remote_computer_run_steps', '')).toBe(FARM);
-    expect(sandboxForTool([OTHER, FARM], 'kasm_open', '')).toBe(OTHER);
-    expect(sandboxForTool([OTHER, FARM], 'mcp__farm__list_desktops', '')).toBeNull();
+    expect(sandboxForTool([OTHER, DESKTOP], 'mcp__sandbox__remote_browser_click', '')).toBe(DESKTOP);
+    expect(sandboxForTool([OTHER, DESKTOP], 'mcp__sandbox__remote_computer_run_steps', '')).toBe(DESKTOP);
+    expect(sandboxForTool([OTHER, DESKTOP], 'kasm_open', '')).toBe(OTHER);
+    expect(sandboxForTool([OTHER, DESKTOP], 'mcp__sandbox__list_desktops', '')).toBeNull();
   });
 
   it('reads the preview of the wrapper tool, where the gateway names the real one', () => {
-    expect(sandboxForTool([FARM], 'tool_call', 'Farm \u00b7 remote browser click')).toBe(FARM);
-    expect(sandboxForTool([FARM], 'tool_call', 'Mail \u00b7 fetch emails')).toBeNull();
+    expect(sandboxForTool([DESKTOP], 'tool_call', 'Sandbox \u00b7 remote browser click')).toBe(DESKTOP);
+    expect(sandboxForTool([DESKTOP], 'tool_call', 'Mail \u00b7 fetch emails')).toBeNull();
   });
 
   it('never matches the free text of another tool, or a sandbox that lists nothing', () => {
-    expect(sandboxForTool([FARM], 'terminal', 'grep remote_browser notes.txt')).toBeNull();
-    expect(sandboxForTool([MAIN, LOCAL], 'mcp__farm__remote_browser_click', '')).toBeNull();
+    expect(sandboxForTool([DESKTOP], 'terminal', 'grep remote_browser notes.txt')).toBeNull();
+    expect(sandboxForTool([MAIN, LOCAL], 'mcp__sandbox__remote_browser_click', '')).toBeNull();
     expect(sandboxForTool([{ ...MAIN, agentTools: ['', ' _ '] }], 'anything', '')).toBeNull();
-    expect(sandboxForTool([], 'mcp__farm__remote_browser_click', '')).toBeNull();
+    expect(sandboxForTool([], 'mcp__sandbox__remote_browser_click', '')).toBeNull();
   });
 });
 
