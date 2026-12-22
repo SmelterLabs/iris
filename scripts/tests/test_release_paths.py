@@ -1,0 +1,108 @@
+"""Tests for the release build's path rewriting and the installer check."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import build_release
+import check_release_paths as check
+
+CHECKOUT = Path("C:/work/demo-app")
+
+
+def found(data: bytes) -> dict[str, int]:
+    return dict(check.find_paths(data, [CHECKOUT]))
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        r"C:\work\demo-app\src\main.rs",
+        "c:/WORK/demo-app/src/main.rs",
+        r"C:\\work\\demo-app\\src",
+        r"C:\Users\alex\.cargo\registry\src\lib.rs",
+        "file:///D:/Users/alex/notes",
+        "/home/alex/project/main.c",
+        "/Users/alex/project/main.c",
+        # A program stores its strings end to end, with nothing between them.
+        r"some-eventC:\work\demo-app2026-01-01T00:00:00Z",
+        "some-event/home/alex/project/main.c",
+    ],
+)
+def test_machine_paths_are_found(text: str, encoding: str) -> None:
+    assert found(b"\x01\x00" + text.encode(encoding) + b"\x00\x00")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/cargo/registry/src/demo/lib.rs",
+        "/iris/src-tauri/src/lib.rs",
+        r"C:\work\other-app\main.rs",
+        r"C:\Users\Public\Desktop",
+        "https://example.com/home/",
+    ],
+)
+def test_other_text_is_not_a_leak(text: str, encoding: str) -> None:
+    assert found(b"\x01\x00" + text.encode(encoding) + b"\x00\x00") == {}
+
+
+def test_a_known_folder_is_counted_once() -> None:
+    data = rb"C:\Users\alex\a.rs C:\Users\alex\b.rs"
+    assert dict(check.find_paths(data, [Path("C:/Users/alex")])) == {str(Path("C:/Users/alex")): 2}
+
+
+def test_folder_scan_reports_the_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "clean.js").write_text("ok")
+    assert check.main([str(tmp_path)]) == 0
+    (tmp_path / "leak.js").write_text(r"C:\Users\alex\demo.ts")
+    assert check.main([str(tmp_path)]) == 1
+    assert "leak.js" in capsys.readouterr().out
+
+
+def test_a_check_that_cannot_run_does_not_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert check.main([]) == 2
+    assert check.main([str(tmp_path / "missing.exe")]) == 2
+    assert check.main([str(tmp_path)]) == 2  # nothing in it
+    installer = tmp_path / "setup.exe"
+    installer.write_bytes(b"not an installer")
+    monkeypatch.setattr(check, "unpack", lambda *_: (_ for _ in ()).throw(check.CheckError("no")))
+    assert check.main([str(installer)]) == 2
+
+
+def test_unpacking_must_yield_the_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(check, "seven_zip", lambda: sys.executable)
+    monkeypatch.setattr(
+        check.subprocess, "run", lambda *a, **k: type("Done", (), {"returncode": 0, "stderr": ""})()
+    )
+    with pytest.raises(check.CheckError):
+        check.unpack(tmp_path / "setup.exe", tmp_path)
+    (tmp_path / "iris.exe").write_bytes(b"")
+    check.unpack(tmp_path / "setup.exe", tmp_path)
+
+
+def test_the_most_specific_folder_is_remapped_last() -> None:
+    home = Path("/people/alex")
+    flags = build_release.remap_flags(
+        home / "code" / "demo-app", home, home / ".cargo", home / ".rustup"
+    )
+    assert flags[0].endswith("=/home")
+    assert flags[-1].endswith("=/iris")
+
+
+def test_release_environment_keeps_existing_flags() -> None:
+    env = build_release.release_environment({"RUSTFLAGS": "-C target-cpu=native", "KEEP": "1"})
+    flags = env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+    assert flags[:2] == ["-C", "target-cpu=native"]
+    assert len(flags) == 6
+    assert env["IRIS_RELEASE_BUILD"] == "1"
+    assert env["KEEP"] == "1"

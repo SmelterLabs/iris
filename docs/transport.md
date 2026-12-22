@@ -459,6 +459,7 @@ The web app is the same interface; what differs is what a browser and a headless
 |---|---|
 | Desktop app, development | `pnpm run tauri dev` |
 | Desktop release binary | `pnpm run tauri build --no-bundle` |
+| Installer to publish | `python scripts/build_release.py` ([steps](../TECHNICAL-GUIDE.md#release-installer)) |
 | Web interface bundle | `pnpm run build` (output `dist/`) |
 | Web server | `cargo build --release --manifest-path src-tauri/Cargo.toml --no-default-features --features web --bin iris-web` |
 | Rust tests (default features) | `cargo test --manifest-path src-tauri/Cargo.toml` |

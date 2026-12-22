@@ -28,7 +28,31 @@ pnpm run tauri dev
 
 For a second desktop window, set `IRIS_ALLOW_MULTI_INSTANCE=1` in the test process only. Set `IRIS_CONFIG_PATH` to a new file in a separate directory; on Windows use a separate `WEBVIEW2_USER_DATA_FOLDER` for the app webview, especially with different webview flags. The embedded Browser has its own profile. A different config file alone does **not** isolate OS credentials, the local gateway, OS protocol registration or external accounts. Use disposable host references and a test gateway. Close the test instance when finished.
 
-For a native build use `pnpm run tauri build --no-bundle` for the executable or `pnpm run tauri build` for platform bundles. The CLI runs the frontend build and embeds `dist/`; a bare Cargo build is not equivalent. Standard output is under `src-tauri/target/release/` unless the Cargo target directory was overridden. The Windows installer is under `bundle/nsis/` there. A local build does not publish a release.
+For a native build use `pnpm run tauri build --no-bundle` for the executable or `pnpm run tauri build` for platform bundles. The CLI runs the frontend build and embeds `dist/`; a bare Cargo build is not equivalent. Standard output is under `src-tauri/target/release/` unless the Cargo target directory was overridden. The Windows installer is under `bundle/nsis/` there. A local build does not publish a release, and its installer is **not fit to publish**: it carries the paths of the machine that built it. Use the release build below.
+
+### Release installer
+
+An ordinary build records where its source files were, so the program would show every user the builder's user name and folder layout. The published installer comes from its own command, on Windows, with [7-Zip](https://www.7-zip.org/) installed:
+
+```sh
+pnpm install --frozen-lockfile
+python scripts/build_release.py
+```
+
+[`build_release.py`](scripts/build_release.py) does three things an ordinary build does not:
+
+- **Rewrites source paths** with rustc's `--remap-path-prefix`: the checkout becomes `/iris`, the Cargo folder `/cargo`, the Rust folder `/rustup` and the rest of the home folder `/home`. Panic messages keep a readable crate path. Cargo's own `trim-paths` profile setting is not used because the reference toolchain rejects it as unstable.
+- **Leaves out the checkout folder** by setting `IRIS_RELEASE_BUILD=1`, which [`build.rs`](src-tauri/build.rs) reads. Every other build keeps the `IRIS_REPO_DIR` stamp, because [a local build uses it to find its checkout](#updates-and-recovery).
+- **Builds in `src-tauri/target/installer`**, so it neither overwrites a running local build nor discards its cache. The folder can be deleted at any time.
+
+It then runs [`check_release_paths.py`](scripts/check_release_paths.py), which unpacks the finished installer and scans every file in it, the installer itself and the frontend output `dist` (its files are compressed inside the program, out of reach of a scan). It fails on this machine's checkout, home, Cargo and Rust folders and on any other user profile path, in UTF-8 or UTF-16. Exit status 1 means a path was found; 2 means the check could not run, which is not a pass either.
+
+To publish a release:
+
+1. Set the new version, move the **Unreleased** changelog entries under it, merge, and tag that commit.
+2. Run `python scripts/build_release.py` on a clean checkout of the tag.
+3. Upload only the file it names after `ready to publish:`. If the check fails, fix the cause and build again; do not upload.
+4. Download the published file and run `python scripts/check_release_paths.py <file>` on it.
 
 ### Standalone Preview mode
 
@@ -267,7 +291,7 @@ Checks: `pnpm exec vitest run src/lib/voice` and `cargo test --manifest-path src
 
 ## Updates and recovery
 
-[Build stamps](src-tauri/build.rs) capture build time, revision, tag distance and separate UI, Rust and plugin revisions. `unstamped` is an unknown build, not proof of currency. [Deploy manager](src-tauri/src/deploy.rs) locates the local checkout from the running executable's enclosing Iris repository (`src-tauri/target/...`) first, then falls back to the stamped `IRIS_REPO_DIR` or its nearest enclosing Iris checkout so binaries built from a temporary worktree still update in place. [Updater](src-tauri/src/updater.rs) checks on startup, on a five-minute UI timer and on request. Both the status bar's **Update available** and **About → Update** ([AboutSection.svelte](src/lib/settings/sections/AboutSection.svelte)) open [the shared update dialog](src/lib/components/UpdateDialog.svelte) so the user reviews the target version, steps and restart notice before applying. The backend apply path checks again before running.
+[Build stamps](src-tauri/build.rs) capture build time, revision, tag distance and separate UI, Rust and plugin revisions. `unstamped` is an unknown build, not proof of currency. [Deploy manager](src-tauri/src/deploy.rs) locates the local checkout from the running executable's enclosing Iris repository (`src-tauri/target/...`) first, then falls back to the stamped `IRIS_REPO_DIR` or its nearest enclosing Iris checkout so binaries built from a temporary worktree still update in place. The [release installer](#release-installer) has no such stamp, so an installed copy never follows a checkout, not even on the machine that built it. [Updater](src-tauri/src/updater.rs) checks on startup, on a five-minute UI timer and on request. Both the status bar's **Update available** and **About → Update** ([AboutSection.svelte](src/lib/settings/sections/AboutSection.svelte)) open [the shared update dialog](src/lib/components/UpdateDialog.svelte) so the user reviews the target version, steps and restart notice before applying. The backend apply path checks again before running.
 
 - **Restart notices** come from `describeUpdatePlan` in [updater.ts](src/lib/updater.ts), which mirrors the backend apply path: `restartsGateway` is true only for a `git_rebuild` with a local gateway and a changed or stale bridge plugin (on `iris-web`, also when `gatewayRestartNeeded`). An installer or GitHub link never restarts the gateway. The dialog shows at most one notice about active runs. An Iris-only relaunch gets a neutral line ("will keep going and reconnect automatically"). A gateway restart gets one `describeGatewayRestartNotice` line: `info` with auto-resume on, `warn` with an **Open Settings** link when `ui.autoResumeAfterRestart` is off, plus a sentence for runs waiting on an approval or answer. A gateway restart counts `max(window runs, deployStatus.activeRuns)`. The dialog takes `waitingRuns` (in-flight runs waiting on an approval or answer, a subset of `activeRuns`; approvals from outside this window's runs are not counted) and `autoResumeAfterRestart` from state `App.svelte` already keeps, so it adds no polling. Only `warn` is amber; keep it for interruptions that will not recover by themselves. `/dev-checks/update-dialog.html` (under `pnpm run dev`) opens the real dialog for each state.
 
@@ -308,6 +332,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features web --lib --bin iris-web
 python -m pytest plugins/iris-gateway-bridge/tests
 python scripts/gen_gateway_contract.py --check
+python -m pytest scripts/tests
 python scripts/check_private_terms.py
 ```
 

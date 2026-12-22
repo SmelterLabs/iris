@@ -1087,7 +1087,7 @@ Open **Settings → Keyboard shortcuts** for platform-specific labels. Use Comma
 
 Use **Settings → About** to see the Iris build and configuration location. **Open containing folder** is a desktop action. The Hermes version belongs to the connected gateway. In About and the status bar, `v0.3.1+28` means the build is 28 commits past `v0.3.1`. Iris omits the count on the release itself or when it can’t verify that release tag in the build’s history.
 
-Choose **Stable** for tagged releases (default), or **Main** to follow the latest source. **Check** looks for an update; changing channels alone isn't an install. A standalone installation may open GitHub instead of rebuilding. A Main rebuild needs an accessible source checkout and build tools.
+Choose **Stable** for tagged releases (default), or **Main** to follow the latest source. **Check** looks for an update; changing channels alone isn't an install. A standalone installation may open GitHub instead of rebuilding. A Main rebuild needs build tools and a copy of Iris that you built and run from its source checkout; a copy installed with the downloaded installer isn't tied to a source folder.
 
 Select **Update available** on the status bar or **Update** in **Settings → About** to open the update dialog. Review the versions, the steps and the notice about active runs before confirming, or select **Check** to refresh the result. A web update affects the shared server, not just your tab.
 
