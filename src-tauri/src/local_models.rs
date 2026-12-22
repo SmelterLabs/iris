@@ -1,5 +1,6 @@
 //! Desktop-only, explicitly configured lifecycle of local OpenAI-compatible model servers.
 use crate::{config::IrisConfig, custom_endpoints::{request_endpoints, validate_url, EndpointRequest}, AppState, IrisState};
+use futures_util::future::{join_all, OptionFuture};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -7,7 +8,11 @@ use std::{collections::{HashMap, HashSet}, fs, net::{IpAddr, SocketAddr}, path::
 use tokio::{net::TcpStream, time::{sleep, timeout, Instant}};
 
 const POLL: Duration = Duration::from_millis(500);
+/// Budget of one loopback port or model-list check. Windows retries a refused loopback connection
+/// for two seconds before reporting it, so checks that do not depend on each other run together.
 const PROBE: Duration = Duration::from_secs(3);
+/// Budget of one gateway request. A gateway busy with turns can take well over a probe's budget.
+const GATEWAY: Duration = Duration::from_secs(20);
 // Large local models can take several minutes to map weights and warm up on a cold start.
 const WAIT: Duration = Duration::from_secs(600);
 
@@ -239,6 +244,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn servers_are_probed_together() {
+        // Each server holds its answer until the other has been asked too. Probed one after
+        // the other, the first would use up its budget and read as unknown.
+        let both_asked = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let mut urls = vec![];
+        for id in ["demo/a", "demo/b"] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            urls.push((format!("http://{}/v1", listener.local_addr().unwrap()), id));
+            let both_asked = both_asked.clone();
+            tokio::spawn(async move {
+                drop(listener.accept().await.unwrap());
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0; 4096]).await.unwrap();
+                both_asked.wait().await;
+                let body = format!(r#"{{"data":[{{"id":"{id}"}}]}}"#);
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+        }
+        let probes = probe_all(urls.iter().map(|(url, _)| url.as_str()).collect()).await;
+        for (url, id) in &urls { assert_eq!(probes[url.as_str()], Probe::Served(id.to_string())); }
+    }
+
+    #[tokio::test]
+    async fn conflict_port_reports_a_listener_on_either_address() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let number = listener.local_addr().unwrap().port();
+        assert_eq!(conflict_listener(number).await, Some(true));
+    }
+
+    #[tokio::test]
     async fn health_requires_exact_single_model_and_rejects_ambiguous_payloads() {
         assert_eq!(probe_response(r#"{"data":[{"id":"demo/exact"}]}"#).await, Probe::Served("demo/exact".into()));
         assert_eq!(probe_response(r#"{"data":[{"id":"demo/other"}]}"#).await, Probe::Served("demo/other".into()));
@@ -322,6 +358,23 @@ async fn probe(base: &str) -> Probe {
     }
 }
 
+async fn probe_all(urls: HashSet<&str>) -> HashMap<&str, Probe> {
+    join_all(urls.into_iter().map(|url| async move { (url, probe(url).await) })).await.into_iter().collect()
+}
+
+/// Whether another app listens on `number` on either loopback address; `None` when unverifiable.
+async fn conflict_listener(number: u16) -> Option<bool> {
+    let (v4, v6) = tokio::join!(
+        port(SocketAddr::from(([127, 0, 0, 1], number))),
+        port(SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], number))),
+    );
+    match (v4, v6) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
 /// Whether a turn on `model` uses a server of the GPU group. A turn whose model is not known is
 /// assumed to: stopping a server under a running turn is the failure this check exists to prevent.
 fn uses_group(models: &HashSet<&str>, model: Option<&str>) -> bool {
@@ -359,6 +412,7 @@ fn streams_of<'a>(keys: impl Iterator<Item = &'a String>, agent_id: &str) -> usi
 /// model (a cloud provider, another GPU group) talk to a different server and are not counted.
 async fn active_turns(state: &AppState, cfg: &IrisConfig, models: &HashSet<&str>) -> Result<usize, String> {
     let unknown = || "Could not verify that every local session is idle.".to_string();
+    let late = |_| "Could not verify that every local session is idle: the gateway did not answer in time.".to_string();
     let local_agents: Vec<_> = cfg.agents.iter().filter(|agent| cfg.host_for_agent(&agent.id)
         .is_some_and(|(_, host)| crate::deploy::is_local_base_url(&host.base_url))).collect();
     // A stream is keyed by run, not session, so its model is not known here and it cannot be
@@ -367,20 +421,20 @@ async fn active_turns(state: &AppState, cfg: &IrisConfig, models: &HashSet<&str>
         let active = state.active_streams.lock().map_err(|_| unknown())?;
         local_agents.iter().map(|agent| streams_of(active.keys(), &agent.id)).collect()
     };
-    let mut count = 0;
-    let linked = state.links.active_non_terminal_sessions();
-    for (agent, streaming) in local_agents.into_iter().zip(streams) {
-        let Some((_, host)) = cfg.host_for_agent(&agent.id) else { count += streaming; continue; };
+    let linked = &state.links.active_non_terminal_sessions();
+    let counts = join_all(local_agents.into_iter().zip(streams).map(|(agent, streaming)| async move {
+        let Some((_, host)) = cfg.host_for_agent(&agent.id) else { return Ok::<usize, String>(streaming); };
         let mut listed = HashMap::new();
         if host.uses_legacy_http_api() {
-            let raw = timeout(PROBE, state.gateway.agent_json(cfg, &agent.id, reqwest::Method::GET, "/api/iris/sessions/running", None))
-                .await.map_err(|_| unknown())?.map_err(|_| unknown())?;
+            let raw = timeout(GATEWAY, state.gateway.agent_json(cfg, &agent.id, reqwest::Method::GET, "/api/iris/sessions/running", None))
+                .await.map_err(late)?.map_err(|_| unknown())?;
             for id in raw.get("session_ids").and_then(Value::as_array).ok_or_else(unknown)? {
                 listed.insert(id.as_str().ok_or_else(unknown)?.to_string(), (true, None));
             }
         } else {
             let (link, profile) = state.links.host_link_for_agent(cfg, &agent.id).ok_or_else(unknown)?;
-            let raw = link.rpc_call(profile.as_deref(), "session.list", json!({"scope":"live","limit":200,"include_hidden":true}), PROBE).await.map_err(|_| unknown())?;
+            let raw = link.rpc_call(profile.as_deref(), "session.list", json!({"scope":"live","limit":200,"include_hidden":true}), GATEWAY).await
+                .map_err(|err| format!("Could not verify that every local session is idle: {err}"))?;
             listed = listed_sessions(&raw).ok_or_else(unknown)?;
         }
         // A turn Iris just started may not be marked running by the gateway yet.
@@ -388,9 +442,9 @@ async fn active_turns(state: &AppState, cfg: &IrisConfig, models: &HashSet<&str>
         let sessions = turns_using(models, &listed, started, |id| state.gateway.session_model_choice(&agent.id, id).map(|choice| choice.model));
         // A streamed turn is also one of the profile's running sessions: the same turn seen
         // twice. The larger figure counts each turn once.
-        count += streaming.max(sessions);
-    }
-    Ok(count)
+        Ok(streaming.max(sessions))
+    })).await;
+    counts.into_iter().sum()
 }
 
 /// Refuses while a turn is running on a model of `group`: a load or swap never stops a server
@@ -425,10 +479,10 @@ async fn inspect(state: &AppState, cfg: &IrisConfig, entries: &[Entry], target: 
     // below. Other profiles' entries only name servers to probe, so one profile's unrelated
     // gateway hiccup cannot block another profile's load.
     verify_entry(state, cfg, target).await?;
-    let mut probes = HashMap::new();
-    for entry in &group {
-        if !probes.contains_key(&entry.binding.api_url) { probes.insert(entry.binding.api_url.clone(), probe(&entry.binding.api_url).await); }
-    }
+    let (probes, conflict) = tokio::join!(
+        probe_all(group.iter().map(|entry| entry.binding.api_url.as_str()).collect()),
+        OptionFuture::from(target.settings.conflict_port.filter(|_| !unload).map(conflict_listener)),
+    );
     // An occupied endpoint is actionable only if a member of this group accounts for it. Several
     // profiles may save the same server and model: that is one running model, not a conflict.
     // Prefer the requester's own entry, then any entry that can stop it.
@@ -458,13 +512,11 @@ async fn inspect(state: &AppState, cfg: &IrisConfig, entries: &[Entry], target: 
     if !unload && !ready && target.settings.start.is_none() { return Err("No start command is configured for this model.".into()); }
     if (unload || !ready) && current.as_ref().is_some_and(|e| e.settings.stop.is_none()) { return Err("The running model has no stop command.".into()); }
     let conflict_port = if !unload && !ready {
-        if let Some(p) = target.settings.conflict_port {
-            let a = port(SocketAddr::from(([127,0,0,1], p))).await;
-            let b = port(SocketAddr::from(([0,0,0,0,0,0,0,1], p))).await;
-            if a == Some(true) || b == Some(true) { Some(p) }
-            else if a == Some(false) && b == Some(false) { None }
-            else { return Err("Could not verify the other app's conflict port.".into()); }
-        } else { None }
+        match conflict {
+            Some(Some(true)) => target.settings.conflict_port,
+            Some(None) => return Err("Could not verify the other app's conflict port.".into()),
+            Some(Some(false)) | None => None,
+        }
     } else { None };
     let token = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&group, &current, &target.binding, unload, conflict_port)).map_err(|e| e.to_string())?));
     Ok((Plan { token, current_model: current.as_ref().map(|e| e.binding.model.clone()), requested_model: target.binding.model.clone(), conflict_port, unload, ready, active_turns }, current))
@@ -518,14 +570,15 @@ pub async fn local_model_runtime(state: IrisState<'_, AppState>, agent_id: Strin
     let mut entries = read_entries(&path)?;
     let available = cfg.host_for_agent(&agent_id).is_some_and(|(_, host)| crate::deploy::is_local_base_url(&host.base_url) && loopback_url(&host.base_url).is_ok());
     if let Request::List { probe: check } = request {
-        let mut rows = vec![];
+        let mut rows: Vec<Value> = vec![];
         if available {
-            for entry in entries.iter().filter(|e| e.agent_id == agent_id) {
-                let stale = !checked_entry(&cfg, &agent_id, entry.binding.clone(), entry.settings.clone()).is_ok_and(|checked| checked == *entry);
+            let (state, cfg, agent_id) = (&state, &cfg, &agent_id);
+            rows = join_all(entries.iter().filter(|e| &e.agent_id == agent_id).map(|entry| async move {
+                let stale = !checked_entry(cfg, agent_id, entry.binding.clone(), entry.settings.clone()).is_ok_and(|checked| checked == *entry);
                 let mut row = serde_json::to_value(entry).map_err(|e| e.to_string())?;
                 row["stale"] = json!(stale);
                 if check {
-                    let status = if !stale && verify_entry(&state, &cfg, entry).await.is_ok() {
+                    let status = if !stale && verify_entry(state, cfg, entry).await.is_ok() {
                         match probe(&entry.binding.api_url).await {
                             Probe::Served(model) if model == entry.binding.model => "Ready",
                             Probe::Down => "Stopped",
@@ -534,8 +587,8 @@ pub async fn local_model_runtime(state: IrisState<'_, AppState>, agent_id: Strin
                     } else { "Unverified" };
                     row["status"] = json!(status);
                 }
-                rows.push(row);
-            }
+                Ok::<Value, String>(row)
+            })).await.into_iter().collect::<Result<_, _>>()?;
         }
         return Ok(json!({"available":available,"entries":rows}));
     }
@@ -574,13 +627,13 @@ pub async fn local_model_runtime(state: IrisState<'_, AppState>, agent_id: Strin
                     wait_for(current, current.settings.stop.as_ref().ok_or("No stop command.")?, false).await?;
                 }
                 if !unload {
-                    let (after, running) = inspect(&state, &state.snapshot_config()?, &entries, target, false).await?;
-                    if running.is_some() || (after.conflict_port.is_some() && after.conflict_port != plan.conflict_port) {
-                        return Err("Local model conflicts changed during unloading. Review the action again.".into());
-                    }
-                    require_idle(&state, &state.snapshot_config()?, &group).await?;
-                    if probe(&target.binding.api_url).await != Probe::Down {
-                        return Err("The requested endpoint is no longer stopped. Review the action again.".into());
+                    // With nothing running, the plan above already verified every server of the group as stopped.
+                    if current.is_some() {
+                        let (after, running) = inspect(&state, &state.snapshot_config()?, &entries, target, false).await?;
+                        if running.is_some() || (after.conflict_port.is_some() && after.conflict_port != plan.conflict_port) {
+                            return Err("Local model conflicts changed during unloading. Review the action again.".into());
+                        }
+                        require_idle(&state, &state.snapshot_config()?, &group).await?;
                     }
                     state.emit_event("iris://local-model-progress", &json!({"agentId":agent_id,"endpointId":binding.endpoint_id,"phase":"Starting"}));
                     wait_for(target, target.settings.start.as_ref().ok_or("No start command.")?, true).await?;
