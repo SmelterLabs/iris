@@ -123,6 +123,8 @@
   let hostChains = $state<Record<string, HostChainView>>({});
   let hostDelegations = $state<Record<string, HostDelegationView>>({});
   let hostToolRoutes = $state<Record<string, HostToolRoutesView>>({});
+  /** The last definite answer per agent; a refresh or a dropped connection does not clear it. */
+  let toolRoutesSupported = $state<Record<string, boolean>>({});
   let delegationByAgent = $state<Record<string, DelegationRoutingResponse>>({});
   let savingDelegation = $state<Record<string, boolean>>({});
   let delegationError = $state<Record<string, string | null>>({});
@@ -143,6 +145,13 @@
 
   function hostToolRoutesOf(agentId: string): HostToolRoutesView {
     return hostToolRoutes[agentId] ?? UNKNOWN_HOST_TOOL_ROUTES;
+  }
+
+  function setHostToolRoutes(agentId: string, view: HostToolRoutesView) {
+    hostToolRoutes[agentId] = view;
+    if (view.status === 'ready' || view.status === 'absent') {
+      toolRoutesSupported[agentId] = view.supported;
+    }
   }
 
   async function readChain(agentId: string): Promise<HostChainView> {
@@ -214,7 +223,7 @@
     const cuPushError = hostToolRoutesOf(agentId).pushError;
     hostChains[agentId] = { ...UNKNOWN_HOST_CHAIN, pushError };
     hostDelegations[agentId] = { ...UNKNOWN_HOST_DELEGATION, pushError: subPushError };
-    hostToolRoutes[agentId] = { ...UNKNOWN_HOST_TOOL_ROUTES, pushError: cuPushError };
+    setHostToolRoutes(agentId, { ...UNKNOWN_HOST_TOOL_ROUTES, pushError: cuPushError });
     await Promise.all([
       readModels(agentId).then((result) => {
         if (requestSeq.get(agentId) === seq) models[agentId] = result;
@@ -229,7 +238,7 @@
       }),
       readToolRoutes(agentId).then((result) => {
         if (requestSeq.get(agentId) === seq) {
-          hostToolRoutes[agentId] = { ...result, pushError: cuPushError };
+          setHostToolRoutes(agentId, { ...result, pushError: cuPushError });
         }
       }),
       readDelegation(agentId).then((result) => {
@@ -315,6 +324,7 @@
     ),
   );
   const globalComputerUse = $derived(settings.global.computerUse ?? DEFAULT_COMPUTER_USE_ROUTE);
+  const showGlobalComputerUse = $derived(config.agents.some((a) => toolRoutesSupported[a.id]));
   const globalComputerUseWarning = $derived.by(() => {
     if (
       !globalComputerUse.enabled ||
@@ -625,7 +635,7 @@
     const shown = hostToolRoutesOf(id);
     const [host, modelState] = await Promise.all([readToolRoutes(id), readModels(id)]);
     models[id] = modelState;
-    hostToolRoutes[id] = { ...host, pushError: shown.pushError };
+    setHostToolRoutes(id, { ...host, pushError: shown.pushError });
     if (host.status === 'absent') {
       // No tool-routes bridge on this host: still save in Iris without attempting a host write.
       return null;
@@ -665,10 +675,10 @@
       if (result.status !== 'ready' || !computerUseRoutesEqual(result.route, target)) {
         throw new Error('The host did not confirm the requested computer-use setting.');
       }
-      hostToolRoutes[id] = result;
+      setHostToolRoutes(id, result);
     } catch (err) {
       const actual = await readToolRoutes(id);
-      hostToolRoutes[id] = {
+      setHostToolRoutes(id, {
         ...actual,
         pushError:
           actual.status === 'ready' && computerUseRoutesEqual(actual.route, target)
@@ -676,7 +686,7 @@
             : err instanceof Error
               ? err.message
               : String(err),
-      };
+      });
     }
   }
 
@@ -945,22 +955,24 @@
     {/if}
   </div>
 
-  <ComputerUseModelRow
-    mode="global"
-    idPrefix="agents-global"
-    subject="all agents"
-    sourceNote={globalSourceNote}
-    options={merged}
-    loading={anyLoading}
-    loadError={globalLoadError}
-    {favorites}
-    {busy}
-    value={globalComputerUse}
-    warning={globalComputerUseWarning}
-    onRefresh={config.agents.length > 0 ? reloadAll : null}
-    onToggleFavorite={handleToggleFavorite}
-    onChange={(next) => changeComputerUse(setGlobalComputerUse(settings, next))}
-  />
+  {#if showGlobalComputerUse}
+    <ComputerUseModelRow
+      mode="global"
+      idPrefix="agents-global"
+      subject="all agents"
+      sourceNote={globalSourceNote}
+      options={merged}
+      loading={anyLoading}
+      loadError={globalLoadError}
+      {favorites}
+      {busy}
+      value={globalComputerUse}
+      warning={globalComputerUseWarning}
+      onRefresh={config.agents.length > 0 ? reloadAll : null}
+      onToggleFavorite={handleToggleFavorite}
+      onChange={(next) => changeComputerUse(setGlobalComputerUse(settings, next))}
+    />
+  {/if}
 </section>
 
 <!-- Each agent -->
@@ -1010,6 +1022,7 @@
             agent,
             'keep',
           )}
+        showComputerUse={toolRoutesSupported[agent.id] ?? false}
         checkingComputerUse={checkingComputerUse.includes(agent.id)}
         hostToolRoutes={hostToolRoutesOf(agent.id)}
         onComputerUseChange={(route) =>

@@ -929,7 +929,6 @@ function describeMcpOrConnectorTool(tool: string): string {
   const lower = tool.toLowerCase();
   if (lower.includes('remote_browser')) return 'Using remote browser';
   if (lower.includes('remote_computer')) return 'Using remote desktop';
-  if (lower.includes('workstation_')) return 'Using remote workstation';
 
   const parts = tool.split('__').filter(Boolean);
   // `mcp__<server>__<action>` or `connectors__<app>__<action>`

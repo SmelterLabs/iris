@@ -16,6 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Large files over a slow connection:** Reading a picture, PDF or web page from another computer no longer fails after 20 seconds while data is still arriving.
 - **Sub-agent model for all agents:** Settings → Agents could read **Same as agent** for all agents while an agent's host was set to a different sub-agent model. Those agents are now listed right under that row with the model and effort they really use, and **Match** makes one follow the global setting. Agents that could not be checked are named as well.
 - **Installers no longer carry paths from the build machine:** The program inside earlier installers contained the folder names and user name of the computer it was built on. These are now removed, and an installer is unpacked and checked before it is published.
+- **Computer use model appears only where it works:** Settings → Agents offered this setting on every host, but it needs a Hermes feature that is not in a released version yet. It is now hidden until a connected host reports support. Saved choices are kept.
+- **Scheduled jobs suggest your own time zone:** The hint in a job's **Timezone** box shows this computer's time zone.
+- **Settings → Accounts is described correctly:** The page's description no longer mentions a separate account switcher that was removed.
+- **Tool names with `workstation_` in them:** They are now labelled by the service they belong to, not as a remote workstation.
 
 ## [0.4.0] - 2026-12-18
 

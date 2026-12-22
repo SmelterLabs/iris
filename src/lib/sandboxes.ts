@@ -323,9 +323,9 @@ function toolWords(text: string): string {
  * The sandbox an agent's tool call works in, or null.
  *
  * A sandbox lists tool names, or parts of them, in `agentTools`. Punctuation and case do not
- * count, so `remote_browser` matches the tool `mcp__farm__remote_browser_click`. A gateway
+ * count, so `remote_browser` matches the tool `mcp__sandbox__remote_browser_click`. A gateway
  * that runs on-demand tools through a wrapper tool reports the wrapper's name and puts the
- * real tool in the preview ("Farm - remote browser click"), so for the wrappers the preview
+ * real tool in the preview ("Sandbox - remote browser click"), so for the wrappers the preview
  * is read as well. The preview of any other tool is free text (a shell command, a search)
  * and is never matched.
  */

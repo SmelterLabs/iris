@@ -87,6 +87,8 @@
     onSubagentChange?: (subagent: SubagentModelConfig | null) => Promise<void> | void;
     onRetrySubagent?: () => void;
     onAdoptHostSubagent?: () => void;
+    /** Whether this agent's host has reported that it supports computer-use routing. */
+    showComputerUse?: boolean;
     checkingComputerUse?: boolean;
     hostToolRoutes?: HostToolRoutesView;
     onComputerUseChange?: (route: ComputerUseRouteConfig | null) => Promise<void> | void;
@@ -122,6 +124,7 @@
     onSubagentChange = () => {},
     onRetrySubagent = () => {},
     onAdoptHostSubagent = () => {},
+    showComputerUse = false,
     checkingComputerUse = false,
     hostToolRoutes = UNKNOWN_HOST_TOOL_ROUTES,
     onComputerUseChange = () => {},
@@ -795,32 +798,34 @@
   </div>
 
   <!-- Computer use model routing -->
-  <ComputerUseModelRow
-    mode="agent"
-    {idPrefix}
-    subject={agent.name}
-    {hostName}
-    {sourceNote}
-    {options}
-    {loading}
-    {loadError}
-    {favorites}
-    {busy}
-    value={displayedComputerUse}
-    source={cuSource}
-    hasOwnOverride={ownComputerUse !== null}
-    {hostToolRoutes}
-    checking={checkingComputerUse}
-    globalSummary={computerUseSummary(globalComputerUseTarget)}
-    retrySummary={computerUseSummary(retryComputerUseTarget)}
-    warning={cuWarning}
-    {onRefresh}
-    {onToggleFavorite}
-    onChange={(next) => onComputerUseChange(next)}
-    onClearOverride={() => onComputerUseChange(null)}
-    onAdoptHost={onAdoptHostComputerUse}
-    onRetry={onRetryComputerUse}
-  />
+  {#if showComputerUse}
+    <ComputerUseModelRow
+      mode="agent"
+      {idPrefix}
+      subject={agent.name}
+      {hostName}
+      {sourceNote}
+      {options}
+      {loading}
+      {loadError}
+      {favorites}
+      {busy}
+      value={displayedComputerUse}
+      source={cuSource}
+      hasOwnOverride={ownComputerUse !== null}
+      {hostToolRoutes}
+      checking={checkingComputerUse}
+      globalSummary={computerUseSummary(globalComputerUseTarget)}
+      retrySummary={computerUseSummary(retryComputerUseTarget)}
+      warning={cuWarning}
+      {onRefresh}
+      {onToggleFavorite}
+      onChange={(next) => onComputerUseChange(next)}
+      onClearOverride={() => onComputerUseChange(null)}
+      onAdoptHost={onAdoptHostComputerUse}
+      onRetry={onRetryComputerUse}
+    />
+  {/if}
 
   {@render extra?.()}
 </section>

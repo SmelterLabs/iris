@@ -16,6 +16,9 @@
   import ModelLabel from './ModelLabel.svelte';
   import RailToggleButton from './RailToggleButton.svelte';
 
+  /** An example in the right format that is likely to be the wanted one; never sent. */
+  const TIMEZONE_HINT = `e.g. ${new Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}`;
+
   interface Props {
     hosts: HostConfig[];
     agents: AgentConfig[];
@@ -610,7 +613,7 @@
             <input
               bind:value={formTimezone}
               type="text"
-              placeholder="America/Chicago"
+              placeholder={TIMEZONE_HINT}
               class="iris-input w-full px-2.5 py-2 font-mono text-xs"
             />
           </label>
