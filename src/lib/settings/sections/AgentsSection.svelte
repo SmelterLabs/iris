@@ -60,6 +60,7 @@
   import { chainNames, chainSource, hostResult, UNKNOWN_HOST_CHAIN, type HostChainView } from '../agents/hostChain';
   import {
     delegationSource,
+    differsFromGlobalSubagent,
     hostDelegationResult,
     subagentSummary,
     UNKNOWN_HOST_DELEGATION,
@@ -301,6 +302,17 @@
   const globalSubagentMissing = $derived(
     globalSubagent.model !== null &&
       globalModelAvailability(merged, everyHostAnswered, globalSubagent.model) === 'missing',
+  );
+  /** What the hosts really do, next to the global row, so it never reads as applying where it does not. */
+  const differingSubagents = $derived(
+    config.agents.filter((a) =>
+      differsFromGlobalSubagent(settings, a, stateOf(a.id).options, hostDelegationOf(a.id)),
+    ),
+  );
+  const unverifiedSubagents = $derived(
+    config.agents.filter(({ id }) =>
+      ['absent', 'unavailable'].includes(hostDelegationOf(id).status),
+    ),
   );
   const globalComputerUse = $derived(settings.global.computerUse ?? DEFAULT_COMPUTER_USE_ROUTE);
   const globalComputerUseWarning = $derived.by(() => {
@@ -898,6 +910,37 @@
           No host offers {modelDisplayName(globalSubagent.model.model, { provider: globalSubagent.model.provider })}
           now. The choice is kept and skipped until a host offers it again.
         </span>
+      </p>
+    {/if}
+    {#if differingSubagents.length > 0}
+      <ul class="w-full space-y-1 text-[11px]" data-global-subagent-differs>
+        {#each differingSubagents as agent (agent.id)}
+          {@const host = hostDelegationOf(agent.id)}
+          <li class="flex flex-wrap items-center gap-x-2 gap-y-1" data-differs-agent={agent.id}>
+            <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">Different</span>
+            <span class="min-w-0 iris-muted">
+              <span class="iris-text">{agent.name}</span> on {hostName(agent.hostId)}:
+              {host.customEndpoint ? 'a custom endpoint set on the host' : subagentSummary(host.defaults)}
+            </span>
+            {#if host.writable && !host.customEndpoint}
+              <button
+                type="button"
+                class="iris-control shrink-0 px-2 py-0.5 text-[11px]"
+                aria-label="Use the All agents sub-agent setting for {agent.name}"
+                disabled={busy}
+                onclick={() => changeSubagent(setAgentSubagentModel(settings, agent, null), agent)}
+              >
+                {host.pushing ? 'Updating…' : 'Match'}
+              </button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    {#if unverifiedSubagents.length > 0}
+      <p class="w-full text-[11px] iris-muted" data-global-subagent-unverified>
+        Could not check: {unverifiedSubagents.map((a) => a.name).join(', ')}. These may use a
+        different sub-agent setting.
       </p>
     {/if}
   </div>

@@ -277,7 +277,7 @@ Hermes executes `delegation.provider`, `delegation.model`, and `delegation.reaso
 
 - **Four combinations:** inherit model + inherit effort, inherit model + pinned effort (via the compact **Effort** selector shown whenever the model is **Same as agent**), pinned model + inherit effort (`allowInheritEffort` in `ModelPicker`), and pinned model + pinned effort.
 - **Stale-endpoint safety:** changing or clearing `delegation.provider` drops stale `base_url`, `api_mode`, and `api_key` keys on the host while preserving untouched keys (`backend`, `backends`, `fallback_providers`, `max_concurrent_children`). Secrets never leave the gateway.
-- **Drift and custom endpoints:** `delegationSource` detects host-edited defaults (**Keep host setting** / **Use global**). Hosts with a custom endpoint (model or `base_url` without a provider slug) report `customEndpoint: true` and are never overwritten by global edits. When `delegation.backend` is `model_map` or `profile_routes`, the card shows a quiet hint that named routes override the default sub-agent model.
+- **Drift and custom endpoints:** The host's value always wins, so the **All agents** row lists every agent whose host differs from it (`differsFromGlobalSubagent`, for a value set in Iris for that agent or directly on the host) with a **Match** action, and names the agents it could not check. `delegationSource` detects host-edited defaults (**Keep host setting** / **Use global**). Hosts with a custom endpoint (model or `base_url` without a provider slug) report `customEndpoint: true` and are never overwritten by global edits. When `delegation.backend` is `model_map` or `profile_routes`, the card shows a quiet hint that named routes override the default sub-agent model.
 
 ## Computer use model routing
 

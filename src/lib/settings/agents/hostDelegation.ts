@@ -3,6 +3,7 @@ import {
   EMPTY_SUBAGENT_MODEL,
   findAgentOverride,
   gatewaySubagentModelFor,
+  setAgentSubagentModel,
   subagentModelsEqual,
   type AgentRef,
   type ModelSource,
@@ -77,6 +78,25 @@ export function delegationSource(
     return findAgentOverride(settings, agent)?.subagentModel != null ? 'agent' : 'global';
   }
   return 'host';
+}
+
+/**
+ * Whether the agent's host will run sub-agents on something other than the All agents
+ * setting, whether that was set in Iris for this agent or directly on the host.
+ */
+export function differsFromGlobalSubagent(
+  settings: AgentSettings,
+  agent: AgentRef,
+  options: ModelOptionsResponse | null,
+  host: HostDelegationView,
+): boolean {
+  const inherited = setAgentSubagentModel(settings, agent, null);
+  const source = delegationSource(inherited, agent, options, host);
+  // Without the host's model list, a pinned global model it may not offer cannot be compared.
+  if (source === 'host' && !host.customEndpoint && !options) {
+    return applicableSubagentModel(inherited, agent).model === null;
+  }
+  return source === 'host';
 }
 
 export function subagentSummary(cfg: SubagentModelConfig): string {

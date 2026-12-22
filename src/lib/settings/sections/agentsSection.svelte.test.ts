@@ -1051,6 +1051,81 @@ describe('sub-agent default model & reasoning effort', () => {
     });
   });
 
+  const differing = () =>
+    [...globalBlock().querySelectorAll<HTMLElement>('[data-differs-agent]')].map((el) => el.dataset.differsAgent);
+
+  it('names the agents that do not follow the global row, and matches one on request', async () => {
+    const state = delegationProfiles(undefined, { model: GAMMA, reasoningEffort: 'max' });
+    renderSection();
+    await settle();
+
+    expect(differing()).toEqual([BETA.id]);
+    const row = globalBlock().querySelector<HTMLElement>(`[data-differs-agent="${BETA.id}"]`)!;
+    expect(text(row)).toContain('Beta on Remote Host: Gamma One (provider-gamma) · Max');
+    expect(ipc.setAgentDelegationDefaults).not.toHaveBeenCalled();
+
+    buttonByText(row, 'Match').click();
+    await settle();
+
+    expect(ipc.setAgentDelegationDefaults).toHaveBeenCalledExactlyOnceWith(BETA.id, {
+      model: null,
+      reasoningEffort: null,
+    });
+    expect(state[BETA.id]).toEqual({ model: null, reasoningEffort: null });
+    expect(differing()).toEqual([]);
+  });
+
+  it('keeps naming an agent whose different setting is saved in Iris, and drops it on Match', async () => {
+    delegationProfiles({ model: LARGE, reasoningEffort: null });
+    const props = renderSection({
+      settings: {
+        ...EMPTY_AGENT_SETTINGS,
+        agents: [
+          {
+            hostId: ALPHA.hostId,
+            agentId: ALPHA.id,
+            defaultModel: null,
+            fallbackModels: null,
+            subagentModel: { model: LARGE, reasoningEffort: null },
+            computerUse: null,
+          },
+        ],
+      },
+    });
+    await settle();
+    expect(differing()).toEqual([ALPHA.id]);
+
+    buttonByText(globalBlock().querySelector(`[data-differs-agent="${ALPHA.id}"]`)!, 'Match').click();
+    await settle();
+    expect(lastSaved(props).agents).toEqual([]);
+    expect(differing()).toEqual([]);
+  });
+
+  it('does not call an agent different because its host lacks the global model', async () => {
+    delegationProfiles({ model: BETA_TWO, reasoningEffort: null }, { model: null, reasoningEffort: null });
+    renderSection({
+      settings: {
+        ...EMPTY_AGENT_SETTINGS,
+        global: { ...EMPTY_AGENT_SETTINGS.global, subagentModel: { model: BETA_TWO, reasoningEffort: null } },
+      },
+    });
+    await settle();
+    expect(differing()).toEqual([]);
+  });
+
+  it('says which agents it could not check', async () => {
+    delegationProfiles();
+    const answer = ipc.getAgentDelegationDefaults.getMockImplementation()!;
+    ipc.getAgentDelegationDefaults.mockImplementation(async (id: string) => {
+      if (id === BETA.id) throw new Error('offline');
+      return answer(id);
+    });
+    renderSection();
+    await settle();
+    expect(differing()).toEqual([]);
+    expect(text(globalBlock().querySelector('[data-global-subagent-unverified]'))).toContain('Could not check: Beta.');
+  });
+
   it('degrades cleanly when bridgeAvailable is false', async () => {
     renderSection();
     await settle();
@@ -1087,6 +1162,10 @@ describe('sub-agent default model & reasoning effort', () => {
 
     expect(subRow(BETA).getAttribute('data-agent-subagent')).toBe('host');
     expect(subRow(BETA).querySelector('[data-agent-subagent-host-differs]')).not.toBeNull();
+    // Named beside the global row, without an action that could not be carried out.
+    const differs = globalBlock().querySelector<HTMLElement>(`[data-differs-agent="${BETA.id}"]`)!;
+    expect(text(differs)).toContain('a custom endpoint set on the host');
+    expect(differs.querySelector('button')).toBeNull();
 
     // Global effort-only edit updates Alpha, never touching Beta's custom endpoint.
     const effortSelect = globalBlock().querySelector<HTMLSelectElement>('[data-global-subagent-effort]')!;
