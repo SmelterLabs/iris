@@ -5,6 +5,7 @@ import type {
   ChatWidthMode,
   FavoriteModel,
   GroupByDial,
+  HiddenProject,
   HostConfig,
   MenuTransparency,
   NewSessionDefaults,
@@ -39,6 +40,8 @@ export interface SettingsUiState {
   orderDirection: OrderDirection;
   projectOrder: string[];
   projectOrderMode: ProjectOrderMode;
+  /** Folders taken out of the project list. Read only here: they have their own commands. */
+  hiddenProjects?: HiddenProject[];
   smartFolders: SmartFolderRule[];
   favoriteModels: FavoriteModel[];
   newSessionDefaults: NewSessionDefaults;

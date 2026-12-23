@@ -432,14 +432,27 @@ fn remove_project(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Vec<ProjectConfig>, String> {
-    let mut cfg = state.snapshot_config()?;
-    cfg.projects.retain(|p| p.id != project_id);
-    save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
-    let updated = cfg.projects.clone();
-    if let Ok(mut guard) = state.config.write() {
-        *guard = cfg;
+    workspace_settings::settings_remove_project(state, project_id, None)
+        .map(|snapshot| snapshot.projects)
+        .map_err(|e| e.message)
+}
+
+/// A session started in a folder that was taken out of the sidebar brings that folder back. The
+/// session exists by now, so a failed save is not reported as a failure to create it.
+fn show_started_folder(state: &AppState, session: &NormalizedSession) {
+    let mut probe = match state.snapshot_config() {
+        Ok(cfg) => cfg,
+        Err(_) => return,
+    };
+    if !workspace_settings::unhide_started_session(&mut probe, session) {
+        return;
     }
-    Ok(updated)
+    let saved = workspace_settings::apply_and_save(&state.config_path, &state.config, |cfg| {
+        Ok(workspace_settings::unhide_started_session(cfg, session))
+    });
+    if let Ok((_, cfg)) = saved {
+        state.emit_event(UI_CHANGED_EVENT, &serde_json::json!({ "ui": cfg.ui, "by": null }));
+    }
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -539,14 +552,16 @@ async fn create_session(
     // An agent whose gateway runs on this computer gets its sessions over the gateway's own
     // session connection; everything else, and any time that connection is not available,
     // over the HTTP API.
-    if let Some(session) = session_link::create_session(&state, &cfg, &agent_id, &request).await? {
-        return Ok(session);
-    }
-    state
-        .gateway
-        .create_session(&cfg, &agent_id, &request)
-        .await
-        .map_err(|e| e.to_string())
+    let session = match session_link::create_session(&state, &cfg, &agent_id, &request).await? {
+        Some(session) => session,
+        None => state
+            .gateway
+            .create_session(&cfg, &agent_id, &request)
+            .await
+            .map_err(|e| e.to_string())?,
+    };
+    show_started_folder(&state, &session);
+    Ok(session)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1953,6 +1968,8 @@ pub fn run() {
             workspace_settings::settings_create_project,
             workspace_settings::settings_update_project,
             workspace_settings::settings_remove_project,
+            workspace_settings::settings_hide_projects,
+            workspace_settings::settings_restore_project,
             sandboxes::sandboxes_list,
             sandboxes::sandboxes_create,
             sandboxes::sandboxes_update,

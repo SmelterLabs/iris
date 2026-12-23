@@ -163,8 +163,8 @@ export interface ProjectMenuInput {
   label: string;
   /**
    * The configured project behind the header. Null for a group Iris only inferred from its
-   * sessions' folders, and for the sessions without a project: there is nothing to rename,
-   * move or remove then.
+   * sessions' folders, and for the sessions without a project: there is nothing to rename or
+   * move then.
    */
   project: Pick<ProjectConfig, 'id' | 'name' | 'path'> | null;
   /** Another group is open that "Collapse others" would close. */
@@ -184,6 +184,11 @@ export interface ProjectMenuActions {
   collapseOthers: () => void;
   /** Asks for confirmation itself. */
   remove?: (() => void) | null;
+  /**
+   * Take a group that is no configured project out of the list. Asks for confirmation itself.
+   * Absent for the sessions without a project and for groups that are not projects.
+   */
+  hide?: (() => void) | null;
 }
 
 /** What a right-click on a project header of the session list offers. */
@@ -221,6 +226,14 @@ export function projectMenuItems(input: ProjectMenuInput, actions: ProjectMenuAc
         icon: 'trash',
         destructive: true,
         run: actions.remove,
+      },
+    !project &&
+      actions.hide && {
+        id: 'hide',
+        label: 'Remove from sidebar',
+        icon: 'trash',
+        destructive: true,
+        run: actions.hide,
       },
   ];
 }

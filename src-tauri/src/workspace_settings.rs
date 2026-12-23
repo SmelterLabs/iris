@@ -4,8 +4,11 @@
 //! running app. The Tauri commands at the bottom only load, apply, save and announce the change.
 //! Access tokens are written to the OS credential store here and are never returned to the webview.
 
-use crate::config::{save_config, AgentConfig, HostConfig, IrisConfig, ProjectConfig, SessionConnection};
+use crate::config::{
+    save_config, AgentConfig, HiddenProject, HostConfig, IrisConfig, ProjectConfig, SessionConnection,
+};
 use crate::deploy::{is_local_base_url, resolve_hermes_home};
+use crate::gateway::{find_matching_project, NormalizedSession};
 use crate::secrets::SecretStore;
 use crate::AppState;
 use reqwest::header::AUTHORIZATION;
@@ -14,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::RwLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::IrisState as State;
 
 /// Emitted with the complete new configuration after every successful settings change.
@@ -450,6 +453,18 @@ pub fn remove_host(
         }
     }
 
+    // Its hidden folders go with it, or along with its agents to the other host.
+    let hidden = std::mem::take(&mut cfg.ui.hidden_projects);
+    for mut entry in hidden {
+        if entry.host_id.as_deref() == Some(host_id) {
+            match agents {
+                HostAgentsDisposition::Reassign(target) => entry.host_id = Some(target.clone()),
+                _ => continue,
+            }
+        }
+        push_hidden(cfg, entry);
+    }
+
     Ok(cfg.hosts.remove(index))
 }
 
@@ -673,9 +688,10 @@ pub fn create_project(
     cfg.projects.push(ProjectConfig {
         id: id.clone(),
         name: clean.name,
-        path: clean.path,
+        path: clean.path.clone(),
         default_agent_id: clean.default_agent_id,
     });
+    unhide_folder(cfg, &clean.path);
     Ok(id)
 }
 
@@ -717,6 +733,7 @@ pub fn update_project(
                 agent.default_project = Some(clean.path.clone());
             }
         }
+        unhide_folder(cfg, &clean.path);
     }
 
     let project = cfg
@@ -731,7 +748,8 @@ pub fn update_project(
 }
 
 /// Remove a project, clear or reassign the default project of agents that pointed at its folder,
-/// and drop it from the saved sidebar project order.
+/// drop it from the saved sidebar project order and hide its folder. Without the last step its
+/// sessions would bring the heading straight back under the folder's name.
 pub fn remove_project(
     cfg: &mut IrisConfig,
     project_id: &str,
@@ -774,7 +792,149 @@ pub fn remove_project(
 
     let key = project_order_key(&removed.name);
     cfg.ui.project_order.retain(|k| k != &key);
+    push_hidden(
+        cfg,
+        HiddenProject {
+            name: removed.name.clone(),
+            path: removed.path.clone(),
+            host_id: None,
+            hidden_at: now_secs(),
+        },
+    );
     Ok(removed)
+}
+
+// --- Folders hidden from the project-grouped sidebar list -----------------------------------
+//
+// `src/lib/hiddenProjects.ts` holds the same rule for which session an entry hides.
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn is_hidden_entry(entry: &HiddenProject, path: &str, host_id: Option<&str>) -> bool {
+    entry.host_id.as_deref() == host_id && normalize_path_key(&entry.path) == normalize_path_key(path)
+}
+
+/// Add an entry, replacing the one for the same folder.
+fn push_hidden(cfg: &mut IrisConfig, entry: HiddenProject) {
+    cfg.ui
+        .hidden_projects
+        .retain(|e| !is_hidden_entry(e, &entry.path, entry.host_id.as_deref()));
+    cfg.ui.hidden_projects.push(entry);
+}
+
+/// The folder is a project now, so nothing about it stays hidden.
+fn unhide_folder(cfg: &mut IrisConfig, path: &str) {
+    let key = normalize_path_key(path);
+    cfg.ui
+        .hidden_projects
+        .retain(|e| normalize_path_key(&e.path) != key);
+}
+
+/// Hide folders Iris only knows from their sessions, each on its own host.
+pub fn hide_folders(cfg: &mut IrisConfig, folders: &[HiddenProject]) -> Result<(), SettingsError> {
+    for folder in folders {
+        let path = folder.path.trim();
+        let host_id = clean_optional(folder.host_id.as_deref());
+        if path.is_empty() || !cfg.hosts.iter().any(|h| Some(&h.id) == host_id.as_ref()) {
+            return Err(SettingsError::general("This project's folder is not known, so it cannot be hidden."));
+        }
+        let name = match folder.name.trim() {
+            "" => folder_basename(path),
+            name => name.to_string(),
+        };
+        push_hidden(
+            cfg,
+            HiddenProject {
+                name,
+                path: path.to_string(),
+                host_id,
+                hidden_at: now_secs(),
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Bring a hidden folder back. A removed project is configured again under its old name, so it
+/// returns even when it has no sessions; if another project took the name, only its sessions
+/// return, under the folder's name.
+pub fn restore_hidden(cfg: &mut IrisConfig, path: &str, host_id: Option<&str>) -> Result<(), SettingsError> {
+    let Some(index) = cfg
+        .ui
+        .hidden_projects
+        .iter()
+        .position(|e| is_hidden_entry(e, path, host_id))
+    else {
+        return Err(SettingsError::general("This project is no longer hidden."));
+    };
+    let entry = cfg.ui.hidden_projects.remove(index);
+    let name_taken = cfg
+        .projects
+        .iter()
+        .any(|p| project_order_key(&p.name) == project_order_key(&entry.name));
+    if entry.host_id.is_none() && !name_taken {
+        create_project(
+            cfg,
+            &ProjectInput {
+                name: entry.name,
+                path: entry.path,
+                default_agent_id: None,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether `entry` keeps a session out of the project-grouped list.
+fn hides_session(
+    cfg: &IrisConfig,
+    entry: &HiddenProject,
+    host_id: &str,
+    cwd: Option<&str>,
+    folder: &str,
+) -> bool {
+    let hidden = normalize_path_key(&entry.path);
+    let configured = cwd
+        .and_then(|c| find_matching_project(c, cfg))
+        .or_else(|| find_matching_project(folder, cfg));
+    if let Some(host) = entry.host_id.as_deref() {
+        return configured.is_none() && host == host_id && normalize_path_key(folder) == hidden;
+    }
+    let within = |path: &str| {
+        let key = normalize_path_key(path);
+        key == hidden || key.starts_with(&format!("{hidden}/"))
+    };
+    (cwd.is_some_and(within) || within(folder))
+        && configured.is_none_or(|p| normalize_path_key(&p.path).len() < hidden.len())
+}
+
+/// Bring back the folder a new session was just started in. Returns whether anything changed.
+pub fn unhide_started_session(cfg: &mut IrisConfig, session: &NormalizedSession) -> bool {
+    let filled = |value: &Option<String>| clean_optional(value.as_deref());
+    let cwd = filled(&session.cwd);
+    let default_folder = cfg
+        .agents
+        .iter()
+        .find(|a| a.id == session.agent_id)
+        .and_then(|a| filled(&a.default_project));
+    let Some(folder) = filled(&session.git_repo_root).or_else(|| cwd.clone()).or(default_folder) else {
+        return false;
+    };
+    let kept: Vec<HiddenProject> = cfg
+        .ui
+        .hidden_projects
+        .iter()
+        .filter(|e| !hides_session(cfg, e, &session.host_id, cwd.as_deref(), &folder))
+        .cloned()
+        .collect();
+    let changed = kept.len() != cfg.ui.hidden_projects.len();
+    cfg.ui.hidden_projects = kept;
+    changed
 }
 
 // --- Views sent to the webview --------------------------------------------------------------
@@ -1452,6 +1612,25 @@ pub fn settings_remove_project(
     Ok(snapshot)
 }
 
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn settings_hide_projects(
+    state: State<'_, AppState>,
+    folders: Vec<HiddenProject>,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let (_, snapshot) = commit(&state, |cfg| hide_folders(cfg, &folders))?;
+    Ok(snapshot)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn settings_restore_project(
+    state: State<'_, AppState>,
+    path: String,
+    host_id: Option<String>,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let (_, snapshot) = commit(&state, |cfg| restore_hidden(cfg, &path, host_id.as_deref()))?;
+    Ok(snapshot)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1865,6 +2044,132 @@ mod tests {
         assert_eq!(cfg.projects.len(), 1);
         assert!(cfg.agents.iter().all(|a| a.default_project.is_none()));
         assert_eq!(cfg.ui.project_order, vec!["docs site"]);
+    }
+
+    fn started(cwd: Option<&str>, root: Option<&str>) -> NormalizedSession {
+        serde_json::from_value(serde_json::json!({
+            "id": "session-new", "title": "New", "preview": "", "hostId": "local", "agentId": "local-root",
+            "agentName": "Primary", "agentColor": "#6366f1", "projectName": "", "projectInferred": false,
+            "cwd": cwd, "gitRepoRoot": root, "status": "idle", "pinned": false, "archived": false,
+            "createdAt": 1, "updatedAt": 1, "messageCount": 0, "titleOrigin": "none"
+        }))
+        .expect("session")
+    }
+
+    fn hidden(name: &str, path: &str, host: &str) -> HiddenProject {
+        HiddenProject {
+            name: name.to_string(),
+            path: path.to_string(),
+            host_id: Some(host.to_string()),
+            hidden_at: 0,
+        }
+    }
+
+    fn hidden_paths(cfg: &IrisConfig) -> Vec<&str> {
+        cfg.ui.hidden_projects.iter().map(|e| e.path.as_str()).collect()
+    }
+
+    #[test]
+    fn removing_a_project_hides_its_folder_and_restoring_configures_it_again() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let lock = RwLock::new(project_config());
+        apply_and_save(&path, &lock, |cfg| {
+            remove_project(cfg, "demo-app", &DefaultProjectDisposition::Clear)
+        })
+        .expect("remove");
+
+        let mut cfg = load_or_init_config(&path).expect("restart");
+        assert_eq!(cfg.ui.hidden_projects.len(), 1);
+        let entry = cfg.ui.hidden_projects[0].clone();
+        assert_eq!((entry.name.as_str(), entry.path.as_str()), ("Demo App", "/workspace/demo-app"));
+        assert_eq!(entry.host_id, None);
+        assert!(entry.hidden_at > 0);
+        assert!(hides_session(&cfg, &entry, "local", Some("/workspace/demo-app/web"), "/workspace/demo-app/web"));
+        assert!(!hides_session(&cfg, &entry, "local", None, "/workspace/demo-app-two"));
+
+        restore_hidden(&mut cfg, "/workspace/demo-app", None).expect("restore");
+        assert!(cfg.ui.hidden_projects.is_empty());
+        assert!(cfg.projects.iter().any(|p| p.name == "Demo App" && p.path == "/workspace/demo-app"));
+        assert!(restore_hidden(&mut cfg, "/workspace/demo-app", None).is_err());
+
+        // With the name taken meanwhile, the folder still comes back.
+        remove_project(&mut cfg, "demo-app", &DefaultProjectDisposition::Clear).expect("remove");
+        create_project(&mut cfg, &project_input("Demo App", "/workspace/other")).expect("same name");
+        restore_hidden(&mut cfg, "/workspace/demo-app", None).expect("restore");
+        assert!(cfg.ui.hidden_projects.is_empty());
+        assert!(!cfg.projects.iter().any(|p| p.path == "/workspace/demo-app"));
+    }
+
+    #[test]
+    fn folders_are_hidden_per_host_and_follow_their_host() {
+        let mut cfg = two_host_config();
+        let folders = [hidden("notes", "/work/notes", "local"), hidden("notes", "/work/notes", "host-remote")];
+        hide_folders(&mut cfg, &folders).expect("hide");
+        hide_folders(&mut cfg, &folders[..1]).expect("hiding again replaces the entry");
+        assert_eq!(cfg.ui.hidden_projects.len(), 2);
+        assert!(hide_folders(&mut cfg, &[hidden("notes", "/work/notes", "gone")]).is_err());
+        assert!(hide_folders(&mut cfg, &[hidden("notes", " ", "local")]).is_err());
+
+        restore_hidden(&mut cfg, "/work/notes/", Some("local")).expect("restore one");
+        assert_eq!(cfg.ui.hidden_projects[0].host_id.as_deref(), Some("host-remote"));
+        assert!(cfg.projects.is_empty(), "a folder that never was a project does not become one");
+
+        let mut moved = cfg.clone();
+        remove_host(&mut moved, "host-remote", &HostAgentsDisposition::Reassign("local".to_string())).unwrap();
+        assert_eq!(moved.ui.hidden_projects[0].host_id.as_deref(), Some("local"));
+        remove_host(&mut cfg, "host-remote", &HostAgentsDisposition::Remove).unwrap();
+        assert!(cfg.ui.hidden_projects.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_folder_comes_back_when_it_is_added_as_a_project() {
+        let mut cfg = project_config();
+        hide_folders(&mut cfg, &[hidden("notes", "/work/notes", "local"), hidden("misc", "/work/misc", "local")]).unwrap();
+        create_project(&mut cfg, &project_input("Notes", "/work/Notes/")).expect("add");
+        assert_eq!(hidden_paths(&cfg), vec!["/work/misc"]);
+        update_project(&mut cfg, "docs-site", &project_input("Docs Site", "/work/misc")).expect("move");
+        assert!(cfg.ui.hidden_projects.is_empty());
+    }
+
+    #[test]
+    fn a_new_session_brings_back_only_the_folder_it_was_started_in() {
+        let mut cfg = IrisConfig::default();
+        hide_folders(&mut cfg, &[hidden("notes", "/work/notes", "local"), hidden("repo", "/work/repo", "local")]).unwrap();
+        assert!(!unhide_started_session(&mut cfg, &started(None, None)));
+        assert!(!unhide_started_session(&mut cfg, &started(Some("/work/notes/deeper"), None)));
+        assert!(unhide_started_session(&mut cfg, &started(Some("/work/notes"), None)));
+        assert_eq!(hidden_paths(&cfg), vec!["/work/repo"]);
+        // A folder in a repository is grouped by the repository.
+        assert!(unhide_started_session(&mut cfg, &started(Some("/work/repo/web"), Some("/work/repo"))));
+
+        // Without a folder of its own a session is listed under its agent's default folder.
+        cfg.agents[0].default_project = Some("/work/notes".to_string());
+        hide_folders(&mut cfg, &[hidden("notes", "/work/notes", "local")]).unwrap();
+        assert!(unhide_started_session(&mut cfg, &started(None, None)));
+
+        // A project still configured inside a removed one is listed on its own.
+        create_project(&mut cfg, &project_input("Outer", "/work/outer")).unwrap();
+        create_project(&mut cfg, &project_input("Inner", "/work/outer/inner")).unwrap();
+        remove_project(&mut cfg, "outer", &DefaultProjectDisposition::Clear).unwrap();
+        assert!(!unhide_started_session(&mut cfg, &started(Some("/work/outer/inner"), None)));
+        assert!(unhide_started_session(&mut cfg, &started(Some("/work/outer/web"), None)));
+    }
+
+    #[test]
+    fn hidden_projects_survive_other_saves_and_unreadable_entries() {
+        let mut cfg = IrisConfig::default();
+        hide_folders(&mut cfg, &[hidden("notes", "/work/notes", "local")]).unwrap();
+        let ui = cfg.ui.patched(serde_json::json!({ "groupBy": "project" })).expect("patch");
+        assert_eq!(ui.hidden_projects, cfg.ui.hidden_projects);
+
+        let mut raw = serde_json::to_value(&cfg).unwrap();
+        raw["ui"]["hiddenProjects"].as_array_mut().unwrap().push(serde_json::json!({ "name": 3 }));
+        let loaded: IrisConfig = serde_json::from_value(raw.clone()).expect("one bad entry is skipped");
+        assert_eq!(loaded.ui.hidden_projects, cfg.ui.hidden_projects);
+        raw["ui"].as_object_mut().unwrap().remove("hiddenProjects");
+        let old: IrisConfig = serde_json::from_value(raw).expect("older file");
+        assert!(old.ui.hidden_projects.is_empty());
     }
 
     #[test]

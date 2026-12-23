@@ -32,6 +32,7 @@ export const UI_KEY_SCOPE = {
   projectOrder: 'shared',
   projectOrderMode: 'shared',
   agentOrder: 'shared',
+  hiddenProjects: 'shared',
   smartFolders: 'shared',
   collapsedGroups: 'shared',
   favoriteModels: 'shared',

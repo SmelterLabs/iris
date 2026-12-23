@@ -8,7 +8,8 @@
     suggestProjectName,
     type FolderVerdict,
   } from '../../projectFolder';
-  import type { AgentConfig, ProjectConfig } from '../../types';
+  import { hiddenProjectKey } from '../../hiddenProjects';
+  import type { AgentConfig, HiddenProject, ProjectConfig } from '../../types';
   import WorkspaceField from '../WorkspaceField.svelte';
   import type { SettingsSectionProps } from '../types';
   import {
@@ -39,17 +40,18 @@
     listHostProfiles,
     removeAgent,
     removeProject,
+    restoreProject,
     updateAgent,
     updateProject,
   } from '../workspaceIpc';
 
   /**
    * "Agents & projects": the agents Iris shows (a host plus an optional Hermes profile) and
-   * the project folders sessions are grouped under. It does not use the shared section props:
-   * it reads and writes through its own commands, and the rest of the app follows through
-   * `iris://config-changed`.
+   * the project folders sessions are grouped under. Of the shared section props it uses only the
+   * hidden projects: it reads and writes through its own commands, and the rest of the app
+   * follows through `iris://config-changed`.
    */
-  let _props: SettingsSectionProps = $props();
+  let { ui }: SettingsSectionProps = $props();
 
   /** Value of the default-project picker that reveals the folder chooser. */
   const CUSTOM_FOLDER = '__custom__';
@@ -78,6 +80,11 @@
   let agentFolderBaseline = $state<string | null>(null);
   let agentFolderVerdict = $state<FolderVerdict | null>(null);
   let suggestedProfiles = $state<Record<string, string[]>>({});
+
+  const hiddenProjects = $derived(ui.hiddenProjects ?? []);
+  /** The hidden project being restored, and why the last restore failed. */
+  let restoring = $state<string | null>(null);
+  let restoreError = $state<string | null>(null);
 
   let projectForm = $state<ProjectForm>({ name: '', path: '', defaultAgentId: '' });
   let projectRemoveChoice = $state<'clear' | 'reassign'>('clear');
@@ -336,6 +343,19 @@
       formError = parseCommandError(err).message;
     } finally {
       busy = false;
+    }
+  }
+
+  async function restore(entry: HiddenProject) {
+    if (restoring) return;
+    restoring = hiddenProjectKey(entry);
+    restoreError = null;
+    try {
+      workspace = await restoreProject(entry);
+    } catch (err) {
+      restoreError = parseCommandError(err).message;
+    } finally {
+      restoring = null;
     }
   }
 </script>
@@ -814,8 +834,8 @@
         <div class="iris-hairline-t mt-3 space-y-2.5 pt-3 text-xs">
           <p class="leading-relaxed iris-text">
             Remove <span class="font-medium iris-ink">{project.name}</span> from Iris? The folder and its
-            sessions are not touched; the sessions are then grouped by folder name, and the project
-            loses its place in a custom sidebar order.
+            sessions are kept, but the sidebar's project list no longer shows them, and the project
+            loses its place in a custom sidebar order. Restore it from Hidden projects below.
           </p>
           {#if dependents.length > 0}
             <p class="leading-relaxed iris-text">
@@ -869,3 +889,42 @@
     </div>
   {/each}
 </section>
+
+{#if hiddenProjects.length > 0}
+  <section class="space-y-3 pt-4" aria-labelledby="settings-hidden-projects-heading">
+    <div>
+      <h2 id="settings-hidden-projects-heading" class="text-[13px] font-semibold iris-ink">Hidden projects</h2>
+      <p class="mt-0.5 text-xs leading-relaxed iris-muted">
+        Taken out of the sidebar's project list. Their folders and sessions are kept.
+      </p>
+    </div>
+    {#if restoreError}
+      <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{restoreError}</p>
+    {/if}
+    <ul class="iris-card px-4">
+      {#each hiddenProjects as entry, index (hiddenProjectKey(entry))}
+        <li
+          class="flex items-center justify-between gap-4 py-2.5 {index > 0 ? 'iris-hairline-t' : ''}"
+          data-hidden-project={entry.path}
+        >
+          <div class="min-w-0 flex-1">
+            <div class="truncate text-[13px] font-medium iris-ink">{entry.name}</div>
+            <div class="mt-0.5 select-text break-all font-mono text-[11px] iris-muted">{entry.path}</div>
+            {#if entry.hostId && hosts.length > 1}
+              <div class="mt-0.5 text-[11px] iris-dim">On {hostName(entry.hostId)}</div>
+            {/if}
+          </div>
+          <button
+            type="button"
+            class="iris-control shrink-0 px-3 py-1.5 text-xs disabled:opacity-50"
+            aria-label="Restore {entry.name}"
+            disabled={restoring !== null}
+            onclick={() => restore(entry)}
+          >
+            {restoring === hiddenProjectKey(entry) ? 'Restoring…' : 'Restore'}
+          </button>
+        </li>
+      {/each}
+    </ul>
+  </section>
+{/if}

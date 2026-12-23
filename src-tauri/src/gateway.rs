@@ -2386,7 +2386,7 @@ fn derive_project(
     }
 }
 
-fn find_matching_project<'a>(
+pub(crate) fn find_matching_project<'a>(
     path_str: &str,
     cfg: &'a IrisConfig,
 ) -> Option<&'a crate::config::ProjectConfig> {

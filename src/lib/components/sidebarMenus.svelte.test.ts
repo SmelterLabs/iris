@@ -6,7 +6,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { confirmDialogState, settleConfirmDialog } from '../confirmDialog.svelte';
 import { _resetContextMenuForTest } from '../contextMenu.svelte';
-import type { AgentConfig, HostConfig, ProjectConfig, SessionSummary } from '../types';
+import type { AgentConfig, HiddenProject, HostConfig, ProjectConfig, SessionSummary } from '../types';
 import SessionSidebar from './SessionSidebar.svelte';
 
 const HOSTS: HostConfig[] = [
@@ -248,7 +248,13 @@ describe('project header', () => {
     onChangeProjectFolder: vi.fn(),
     onOpenProjectInFiles: vi.fn(),
     onRemoveProject: vi.fn(async () => {}),
+    onHideProjects: vi.fn(async (_folders: HiddenProject[]) => {}),
   });
+  /** A session in a folder that is no configured project. */
+  const loose = (overrides: Partial<SessionSummary> = {}) =>
+    session({ id: 'session-notes', title: 'Notes session', projectName: 'notes', cwd: '/work/notes', ...overrides });
+  const headings = (root: ParentNode) =>
+    [...root.querySelectorAll<HTMLElement>('[data-group-header]')].map((el) => el.dataset.groupHeader);
   const twoGroups = () => [
     session(),
     session({ id: 'session-2', title: 'Loose session', projectName: undefined, cwd: null }),
@@ -300,13 +306,88 @@ describe('project header', () => {
     expect(item('Open folder in Files').title).toBe('Open a session to browse files in the Files tab');
   });
 
-  it('gives a group that is no configured project only the items that apply', () => {
-    const { root } = renderSidebar({ ...projectHandlers(), sessions: twoGroups() });
-    const loose = [...root.querySelectorAll<HTMLElement>('[data-group-header]')].find(
-      (el) => !el.textContent?.includes('Demo App'),
-    )!;
-    rightClick(loose);
+  it('gives an inferred group the items that apply, with Remove from sidebar last', () => {
+    const { root } = renderSidebar({ ...projectHandlers(), sessions: [session(), loose()] });
+    rightClick(header(root, 'notes'));
+    expect(labels()).toEqual(['New session here', '—', 'Collapse others', '—', 'Remove from sidebar']);
+    expect(item('Remove from sidebar').classList.contains('iris-context-danger')).toBe(true);
+  });
+
+  it('does not offer to remove Unassigned, or an agent heading', () => {
+    const first = renderSidebar({ ...projectHandlers(), sessions: twoGroups() });
+    rightClick(header(first.root, 'unassigned'));
     expect(labels()).toEqual(['New session here', '—', 'Collapse others']);
+
+    _resetContextMenuForTest({ desktop: true });
+    const byAgent = renderSidebar({ ...projectHandlers(), sessions: [loose()], groupBy: 'agent' });
+    rightClick(byAgent.root.querySelector('[data-group-header]')!);
+    expect(labels()).toEqual(['New session here']);
+  });
+
+  it.each(['updated', 'status', 'none'])('has no heading menu when grouped by %s', (groupBy) => {
+    const { root } = renderSidebar({ ...projectHandlers(), sessions: [loose()], groupBy });
+    expect(root.querySelector('[data-group-header]')).toBeNull();
+  });
+
+  it('asks before hiding an inferred group, and hides each folder on its own host', async () => {
+    const handlers = projectHandlers();
+    const { root } = renderSidebar({
+      ...handlers,
+      sessions: [
+        loose(),
+        loose({ id: 'session-sub', cwd: '/work/notes/sub', gitRepoRoot: '/work/notes' }),
+        loose({ id: 'session-far', hostId: 'host-remote', cwd: '/srv/notes' }),
+      ],
+    });
+    rightClick(header(root, 'notes'));
+    choose('Remove from sidebar');
+    const options = confirmDialogState.current!.options;
+    expect(options).toMatchObject({ title: 'Remove from sidebar?', confirmLabel: 'Remove', destructive: true });
+    expect(options.detail).toContain('/work/notes, /srv/notes');
+    expect(options.detail).toContain('sessions are kept');
+    expect(options.detail).toContain('Settings → Agents & projects');
+    settleConfirmDialog(false);
+    await tick();
+    expect(handlers.onHideProjects).not.toHaveBeenCalled();
+
+    rightClick(header(root, 'notes'));
+    choose('Remove from sidebar');
+    settleConfirmDialog(true);
+    await tick();
+    await tick();
+    expect(handlers.onHideProjects).toHaveBeenCalledExactlyOnceWith([
+      { name: 'notes', path: '/work/notes', hostId: 'host-local' },
+      { name: 'notes', path: '/srv/notes', hostId: 'host-remote' },
+    ]);
+  });
+
+  it('lists a removed project no more, and still finds its sessions elsewhere', () => {
+    // What the sidebar is given after "Remove project": the sessions carry their folder's name.
+    const removed = {
+      ...projectHandlers(),
+      projects: [],
+      hiddenProjects: [{ name: 'Demo App', path: '/workspace/demo-app', hiddenAt: 5 }],
+      sessions: [
+        session({ projectName: 'demo-app' }),
+        session({ id: 'session-web', title: 'Web session', projectName: 'web', cwd: '/workspace/demo-app/web' }),
+        session({ id: 'session-pin', title: 'Pinned session', projectName: 'demo-app', pinned: true }),
+      ],
+    };
+    const { root } = renderSidebar(removed);
+    expect(headings(root)).toEqual([]);
+    expect(rows(root).map((row) => row.textContent)).toEqual([expect.stringContaining('Pinned session')]);
+    expect(root.textContent).toContain('These projects are hidden.');
+
+    const search = root.querySelector<HTMLInputElement>('input[aria-label="Search sessions"]')!;
+    search.value = 'web session';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(rows(root).map((row) => row.textContent)).toEqual([expect.stringContaining('Web session')]);
+
+    const byAgent = renderSidebar({ ...removed, groupBy: 'agent' });
+    expect(rows(byAgent.root)).toHaveLength(3);
+    // Without the entry the headings are back: this is what removing a project used to leave.
+    expect(headings(renderSidebar({ ...removed, hiddenProjects: [] }).root)).toEqual(['demo-app', 'web']);
   });
 
   it('has no project items where the app cannot change projects', () => {
@@ -383,6 +464,26 @@ describe('project header', () => {
     settleConfirmDialog(true);
     await tick();
     await tick();
-    expect(handlers.onRemoveProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'demo-app' }));
+    expect(handlers.onRemoveProject).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'demo-app' }),
+      [],
+    );
+  });
+
+  it('removes a project together with a same-name folder listed under its heading', async () => {
+    const handlers = projectHandlers();
+    const { root } = renderSidebar({
+      ...handlers,
+      sessions: [session(), session({ id: 'session-copy', cwd: '/srv/demo app', projectName: 'demo app' })],
+    });
+    rightClick(header(root, 'demo app'));
+    choose('Remove project');
+    expect(confirmDialogState.current?.options.detail).toContain('/srv/demo app');
+    settleConfirmDialog(true);
+    await tick();
+    await tick();
+    expect(handlers.onRemoveProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'demo-app' }), [
+      { name: expect.any(String), path: '/srv/demo app', hostId: 'host-local' },
+    ]);
   });
 });

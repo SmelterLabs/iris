@@ -97,6 +97,22 @@ Project groups follow `ui.projectOrderMode`: `manual` applies the saved `ui.proj
 - **Holding still:** in `recent` mode the group order is frozen while the pointer is over the sidebar, a control in it has keyboard focus (`:focus-visible`; focus left by a mouse click does not count) or a drag is under way. New groups are inserted after their nearest predecessor (`holdGroupOrder`) and the real order applies when the hold ends. Sessions inside groups are not held. Group wrappers animate with `animate:flip` for 180 ms, 0 under reduced motion.
 - **Renaming or removing a project** in Settings renames or drops its key in `ui.projectOrder` (`workspace_settings.rs`).
 
+## Hidden projects
+
+`ui.hiddenProjects` lists folders the project-grouped list leaves out. A heading is only a folder's basename, so entries are keyed by folder: unrelated folders of the same name stay apart. There are two kinds:
+
+| Entry | Written by | Hides |
+| --- | --- | --- |
+| With `hostId` | **Remove from sidebar** on an inferred group, one per host and folder listed under it (`unconfiguredFolders`) | Sessions grouped by exactly that folder on that host, while no configured project holds them |
+| Without `hostId` | Removing a project, which has a path but no host | Sessions in that folder or below it on every host, except those of a project configured further inside |
+
+- **The rule** is `hiddenSessionTest` in [`hiddenProjects.ts`](../src/lib/hiddenProjects.ts) and `hides_session` in [`workspace_settings.rs`](../src-tauri/src/workspace_settings.rs); change both together. Sessions without a recorded folder count under their agent's default folder.
+- **Why removing a project hides it:** its sessions would otherwise be grouped by their folders' names and bring the heading straight back. Same-name folders listed under the project's heading are hidden with it, named in the confirmation.
+- **Only the project groups are filtered** (`listed` in `SessionSidebar.svelte`). Search, Pinned, Smart Folders, the other groupings and unread counts on agent chips use the full list. The top bar's waiting pill, the window title and notifications come from runs and external approvals, not from the sidebar, so a hidden session waiting for the user is still announced.
+- **An entry goes** when it is restored (`settings_restore_project`; a removed project is configured again unless its name is taken), when a project is created at or moved to its folder, or when `create_session` succeeds in it. New activity and forks leave it. A new session is created with its first message; until then its local row is shown when it is newer than `hiddenAt`.
+- **Rust is the only writer** (`settings_hide_projects`, `settings_restore_project`, `settings_remove_project`, `create_session`). `currentUi` leaves the key out, so a window saving its preferences cannot write back an older list.
+- **Limit:** removing a project clears it as an agent's default, so sessions without a folder of their own go to Unassigned; nothing records that they belonged to it.
+
 ## Smart Folders
 
 A Smart Folder is a saved rule, `{ id, name, titlePrefix, alsoShowInRegular, open }` in `ui.smartFolders`, that collects sessions whose displayed title starts with a prefix, across projects and agents. There are no built-in rules.
@@ -252,7 +268,7 @@ All files sit beside `config.json`, so `IRIS_CONFIG_PATH` isolates them for test
 | `session-state.json` | `local_state.rs` (opaque JSON), `parseLocalSessionState` (shape) | pending sessions worth keeping, `orphanedSessions`, `leftoverCleanupAgents`, `titleRecords`, `usualReasoningEffort` | temp file and rename, 250 ms debounce |
 | `session-folders.json` | `gateway.rs` | requested folders not yet confirmed by a gateway, per agent and session | temp file and rename on change |
 | `session-models.json` | `session_models.rs` | the model chosen per session (see the model guide) | on change |
-| `config.json` `ui` keys | `config.rs` | `groupBy`, `orderBy`, `orderDirection`, `density`, `projectOrder`, `projectOrderMode`, `smartFolders`, `sidebarWidth`, `sidebarCollapsed`, `collapsedGroups`, `hostFilter`, `startupAgentId`, `newSessionDefaults`, `folderStartDirs` | `save_config` (temp file and rename, unknown keys preserved) |
+| `config.json` `ui` keys | `config.rs` | `groupBy`, `orderBy`, `orderDirection`, `density`, `projectOrder`, `projectOrderMode`, `hiddenProjects`, `smartFolders`, `sidebarWidth`, `sidebarCollapsed`, `collapsedGroups`, `hostFilter`, `startupAgentId`, `newSessionDefaults`, `folderStartDirs` | `save_config` (temp file and rename, unknown keys preserved) |
 
 `App.svelte` writes the complete `ui` object on every save (`currentUi()`), so one preference never drops another. `ui.hostFilter` is always written, also as `null`, because a missing key would be copied back from disk by the unknown-key merge; `ui.startupAgentId` is removed after that merge when cleared for the same reason. A missing or damaged `session-state.json` or `session-seen.json` reads as empty, never as an error.
 
@@ -272,6 +288,7 @@ The optional `iris-gateway-bridge` plugin adds what stock Hermes lacks for sessi
 
 | What | Where |
 |---|---|
+| Hidden projects | [`hiddenProjects.test.ts`](../src/lib/hiddenProjects.test.ts), [`sidebarMenus.svelte.test.ts`](../src/lib/components/sidebarMenus.svelte.test.ts), `workspace_settings.rs`, `web_server.rs` |
 | Grouping, ordering, filtering (including internal sources), project paths, project order, holding | [`sessions.test.ts`](../src/lib/sessions.test.ts), [`projectOrder.svelte.test.ts`](../src/lib/components/projectOrder.svelte.test.ts) |
 | List merging | [`sessionList.test.ts`](../src/lib/sessionList.test.ts) |
 | Status symbols | [`sessionStatus.test.ts`](../src/lib/sessionStatus.test.ts), [`sessionStatusRow.svelte.test.ts`](../src/lib/components/sessionStatusRow.svelte.test.ts), [`sessionDetailRow.svelte.test.ts`](../src/lib/components/sessionDetailRow.svelte.test.ts) |

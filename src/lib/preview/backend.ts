@@ -23,6 +23,7 @@ import type {
   CustomEndpoint,
   FavoriteModel,
   GatewayToolRoutes,
+  HiddenProject,
   HostConfig,
   IrisConfig,
   JobRecord,
@@ -36,6 +37,7 @@ import type {
   SubagentModelConfig,
   UiPreferences,
 } from '../types';
+import { hiddenProjectKey, hiddenSessionTest } from '../hiddenProjects';
 import { parseReasoningEffort } from '../reasoningEffort';
 import { bindingFor, matchesBinding, type LocalModelEntry, type LocalModelPlan, type LocalModelSettings, type ModelBinding } from '../localModels';
 import {
@@ -543,6 +545,24 @@ function removeProjectById(projectId: unknown, reassignTo: unknown): void {
       ? { ...agent, defaultProject: replacement?.path ?? null }
       : agent,
   );
+  pushHidden({ name: removed.name, path: removed.path });
+}
+
+function hiddenList(): HiddenProject[] {
+  return state.config.ui.hiddenProjects ?? [];
+}
+
+function pushHidden(entry: HiddenProject): void {
+  const key = hiddenProjectKey(entry);
+  state.config.ui.hiddenProjects = [
+    ...hiddenList().filter((e) => hiddenProjectKey(e) !== key),
+    { ...entry, hiddenAt: nowSecs() },
+  ];
+}
+
+/** The folder is a project now, so nothing about it stays hidden. */
+function unhideFolder(path: string): void {
+  state.config.ui.hiddenProjects = hiddenList().filter((e) => normalizePath(e.path) !== normalizePath(path));
 }
 
 // --- Sample folders ------------------------------------------------------------------------
@@ -1410,7 +1430,16 @@ const handlers: Record<string, Handler> = {
     };
     if (created.cwd && projectForPath(created.cwd)) created.gitBranch = 'main';
     state.sessions = [created, ...state.sessions];
-    return summarize(created);
+    const summary = summarize(created);
+    // As the real backend: a session started in a hidden folder brings the folder back.
+    const kept = hiddenList().filter(
+      (entry) => !hiddenSessionTest([entry], state.config.projects, state.config.agents)(summary),
+    );
+    if (kept.length !== hiddenList().length) {
+      state.config.ui.hiddenProjects = kept;
+      emit('iris://ui-changed', { ui: clone(state.config.ui), by: null });
+    }
+    return summary;
   },
   get_session: ({ agentId, sessionId }) => summarize(findSession(agentId, sessionId)),
   patch_session: ({ agentId, sessionId, patch }) => {
@@ -2065,7 +2094,9 @@ const handlers: Record<string, Handler> = {
   settings_create_project: ({ input }) => {
     const id = slugId(str(record(input).name) ?? 'project', state.config.projects.map((p) => p.id));
     const base: ProjectConfig = { id, name: 'New project', path: `/workspace/${id}`, defaultAgentId: null };
-    state.config.projects = [...state.config.projects, projectFromInput(record(input), base)];
+    const created = projectFromInput(record(input), base);
+    state.config.projects = [...state.config.projects, created];
+    unhideFolder(created.path);
     return workspaceChanged();
   },
   settings_update_project: ({ projectId, input }) => {
@@ -2078,11 +2109,31 @@ const handlers: Record<string, Handler> = {
       state.config.agents = state.config.agents.map((a) =>
         a.defaultProject === before.path ? { ...a, defaultProject: after.path } : a,
       );
+      unhideFolder(after.path);
     }
     return workspaceChanged();
   },
   settings_remove_project: ({ projectId, reassignTo }) => {
     removeProjectById(projectId, reassignTo);
+    return workspaceChanged();
+  },
+  settings_hide_projects: ({ folders }) => {
+    for (const folder of folders as HiddenProject[]) pushHidden(folder);
+    return workspaceChanged();
+  },
+  settings_restore_project: ({ path, hostId }) => {
+    const key = hiddenProjectKey({ path: String(path), hostId: str(hostId) });
+    const entry = hiddenList().find((e) => hiddenProjectKey(e) === key);
+    if (!entry) throw new Error('This project is no longer hidden.');
+    state.config.ui.hiddenProjects = hiddenList().filter((e) => e !== entry);
+    const name = entry.name.trim().toLowerCase();
+    if (!entry.hostId && !state.config.projects.some((p) => p.name.trim().toLowerCase() === name)) {
+      const id = slugId(entry.name, state.config.projects.map((p) => p.id));
+      state.config.projects = [
+        ...state.config.projects,
+        { id, name: entry.name, path: entry.path, defaultAgentId: null },
+      ];
+    }
     return workspaceChanged();
   },
 

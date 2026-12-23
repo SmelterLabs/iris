@@ -1039,6 +1039,15 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             req_arg(&args, "projectId")?,
             opt_arg(&args, "reassignTo")?,
         )),
+        "settings_hide_projects" => map_settings(workspace_settings::settings_hide_projects(
+            state,
+            req_arg(&args, "folders")?,
+        )),
+        "settings_restore_project" => map_settings(workspace_settings::settings_restore_project(
+            state,
+            req_arg(&args, "path")?,
+            opt_arg(&args, "hostId")?,
+        )),
         "sandboxes_list" => map_settings(sandboxes::sandboxes_list(state)),
         "sandboxes_create" => {
             map_settings(sandboxes::sandboxes_create(state, req_arg(&args, "input")?))
@@ -1609,6 +1618,55 @@ mod tests {
         assert_eq!(event.payload["ui"]["newSessionDefaults"]["autoName"], false);
         assert_eq!(event.payload["ui"]["sidebarWidth"], 412);
 
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn projects_are_hidden_and_restored_over_the_web_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        std::fs::write(
+            &cfg_path,
+            json!({
+                "version": 1,
+                "hosts": [{ "id": "host-local", "name": "Local", "baseUrl": "http://127.0.0.1:1", "secretRef": "iris:host:host-local" }],
+                "agents": [],
+                "projects": [{ "id": "demo-app", "name": "Demo App", "path": "/workspace/demo-app" }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let mut events = app_state.web_events.subscribe();
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let call = |name: &str, body: Value| {
+            client.post(format!("http://{addr}/api/cmd/{name}")).json(&body).send()
+        };
+        let on_disk = || serde_json::from_str::<Value>(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+
+        let folder = json!({ "name": "notes", "path": "/work/notes", "hostId": "host-local" });
+        let hidden = call("settings_hide_projects", json!({ "folders": [folder] })).await.unwrap();
+        assert_eq!(hidden.status(), reqwest::StatusCode::OK);
+        let event = events.try_recv().expect("other clients are told");
+        assert_eq!(event.payload["ui"]["hiddenProjects"][0]["path"], "/work/notes");
+        // The older command hides the folder too.
+        let removed = call("remove_project", json!({ "projectId": "demo-app" })).await.unwrap();
+        assert_eq!(removed.json::<Value>().await.unwrap(), json!([]));
+        assert_eq!(on_disk()["ui"]["hiddenProjects"][1]["path"], "/workspace/demo-app");
+
+        for body in [json!({ "path": "/work/notes", "hostId": "host-local" }), json!({ "path": "/workspace/demo-app" })] {
+            let restored = call("settings_restore_project", body).await.unwrap();
+            assert_eq!(restored.status(), reqwest::StatusCode::OK);
+        }
+        assert_eq!(on_disk()["ui"]["hiddenProjects"], json!([]));
+        assert_eq!(on_disk()["projects"][0]["name"], "Demo App");
         server.abort();
     }
 
