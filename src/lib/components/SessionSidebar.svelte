@@ -33,6 +33,7 @@
   } from '../hostFilter';
   import { labelModelIds } from '../modelDisplay';
   import { sessionKeyOf as sessionKey } from '../pendingSessions';
+  import { hiddenSessionTest, unconfiguredFolders } from '../hiddenProjects';
   import { deriveSmartFolders } from '../smartFolders';
   import {
     sessionTaskCount,
@@ -53,6 +54,7 @@
     AgentConfig,
     AgentFetchError,
     GroupByDial,
+    HiddenProject,
     HostConfig,
     OrderByDial,
     OrderDirection,
@@ -144,8 +146,15 @@
     onOpenProjectInFiles?: ((project: ProjectConfig) => void) | null;
     /** Why a folder cannot be shown in the Files tab right now; null when it can. */
     projectFilesBlocked?: string | null;
-    /** Remove a project from Iris. Its folder and its sessions stay. */
-    onRemoveProject?: ((project: ProjectConfig) => Promise<void>) | null;
+    /**
+     * Remove a project from Iris. Its folder and its sessions stay. `others` are folders of the
+     * same name listed under its heading, which leave the list with it.
+     */
+    onRemoveProject?: ((project: ProjectConfig, others: HiddenProject[]) => Promise<void>) | null;
+    /** Folders the project-grouped list leaves out. */
+    hiddenProjects?: HiddenProject[];
+    /** Take folders that are no configured project out of the project-grouped list. */
+    onHideProjects?: ((folders: HiddenProject[]) => Promise<void>) | null;
   }
 
   let {
@@ -202,6 +211,8 @@
     onOpenProjectInFiles = null,
     projectFilesBlocked = null,
     onRemoveProject = null,
+    hiddenProjects = [],
+    onHideProjects = null,
   }: Props = $props();
 
   // Rows mark sessions with a background task going. The list of tasks is read for every
@@ -293,6 +304,14 @@
   const sort = $derived({ orderBy, direction: orderDirection });
   const view = $derived(deriveSmartFolders(eligible, smartFolders, sort));
   const searchResults = $derived(filterSessions(view.search, { search, showArchived, hideAutomated }));
+
+  // Only the project-grouped list leaves hidden folders out: search, Pinned, Smart Folders
+  // and the other groupings still show their sessions.
+  const listed = $derived.by(() => {
+    if (groupBy !== 'project') return view.regular;
+    const isHidden = hiddenSessionTest(hiddenProjects, projects, agents);
+    return view.regular.filter((s) => !isHidden(s));
+  });
 
   const projectOrderMode = $derived(
     projectOrderModeProp ?? parseProjectOrderMode(null, projectOrder),
@@ -387,7 +406,7 @@
   );
 
   function automaticGroups(): SessionGroup[] {
-    const base = organizeSessions(view.regular, {
+    const base = organizeSessions(listed, {
       groupBy,
       orderBy,
       direction: orderDirection,
@@ -1059,23 +1078,55 @@
     }
   }
 
+  const RESTORE_HINT =
+    'Search, Pinned and the other groupings still show the sessions. To bring it back, open Settings → Agents & projects → Hidden projects.';
+
   /** Ask before removing. The menu has closed and given the focus back by now. */
-  async function confirmRemoveProject(project: ProjectConfig) {
+  async function confirmRemoveProject(project: ProjectConfig, others: HiddenProject[]) {
     if (!onRemoveProject) return;
     const starting = agentsUsingProject(agents, project).length;
+    const detail = ['Its folder and its sessions are kept.'];
+    if (starting > 0) {
+      detail.push(
+        `${starting === 1 ? '1 agent that starts' : `${starting} agents that start`} there will have no default project.`,
+      );
+    }
+    if (others.length > 0) {
+      detail.push(`This also hides the sessions listed here from ${others.map((f) => f.path).join(', ')}.`);
+    }
+    detail.push(RESTORE_HINT);
     const confirmed = await confirmDialog({
       title: 'Remove project?',
       message: `${quoteSubject(project.name, 'This project')} will be removed from Iris.`,
-      detail:
-        starting > 0
-          ? `Its folder and its sessions are kept. ${starting === 1 ? '1 agent that starts' : `${starting} agents that start`} there will have no default project.`
-          : 'Its folder and its sessions are kept.',
+      detail: detail.join(' '),
       confirmLabel: 'Remove',
       destructive: true,
     });
     if (!confirmed) return;
     try {
-      await onRemoveProject(project);
+      await onRemoveProject(project, others);
+    } catch (err) {
+      showOrderNotice(parseCommandError(err).message);
+    }
+  }
+
+  /** Ask before taking a group that is no configured project out of the list. */
+  async function confirmHideGroup(label: string, folders: HiddenProject[]) {
+    if (!onHideProjects) return;
+    const kept =
+      folders.length > 1
+        ? `The ${folders.length} folders listed here (${folders.map((f) => f.path).join(', ')}) and their sessions are kept.`
+        : 'Its folder and its sessions are kept.';
+    const confirmed = await confirmDialog({
+      title: 'Remove from sidebar?',
+      message: `${quoteSubject(label, 'This project')} will be taken out of the project list.`,
+      detail: `${kept} ${RESTORE_HINT}`,
+      confirmLabel: 'Remove',
+      destructive: true,
+    });
+    if (!confirmed) return;
+    try {
+      await onHideProjects(folders);
     } catch (err) {
       showOrderNotice(parseCommandError(err).message);
     }
@@ -1086,6 +1137,11 @@
     const project = projectOfGroup(group.key);
     const own = collapsedGroupId(groupBy, group.key);
     const others = foldIds.filter((id) => id !== own);
+    // This menu is shared with agent headings, and Unassigned is not a project.
+    const folders =
+      groupBy === 'project' && group.key !== UNASSIGNED_GROUP_KEY
+        ? unconfiguredFolders(group.sessions, projects, agents, group.label)
+        : [];
     return projectMenuItems(
       {
         label: group.label,
@@ -1103,7 +1159,9 @@
           onCollapsedGroupsChange(
             setCollapsedGroups(setCollapsedGroups(collapsedGroups, others, true), [own], false),
           ),
-        remove: project && onRemoveProject ? () => void confirmRemoveProject(project) : null,
+        remove: project && onRemoveProject ? () => void confirmRemoveProject(project, folders) : null,
+        hide:
+          folders.length > 0 && onHideProjects ? () => void confirmHideGroup(group.label, folders) : null,
       },
     );
   }
@@ -1678,9 +1736,11 @@
         sessionsHeaderActions,
       )}
       {#if !collapsedSet.has(SESSIONS_SECTION_ID)}
-        {#if !view.regular.length && (groupBy !== 'project' || groups.length === 0)}
+        {#if !listed.length && (groupBy !== 'project' || groups.length === 0)}
           {@render emptyNote(
-            view.search.length > view.pinned.length
+            view.regular.length > 0
+              ? 'These projects are hidden. Restore them in Settings → Agents & projects.'
+              : view.search.length > view.pinned.length
               ? 'Matching sessions are in Smart Folders below.'
               : agentFilter || hostFilter
                 ? 'No sessions match these filters'

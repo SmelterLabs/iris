@@ -10,7 +10,7 @@ import {
   listenEvent,
   type TransportUnlistenFn as UnlistenFn,
 } from '../transport';
-import type { IrisConfig } from '../types';
+import type { HiddenProject, IrisConfig } from '../types';
 import type {
   AgentInput,
   ConnectionTestResult,
@@ -99,6 +99,16 @@ export function removeProject(
   reassignTo: string | null,
 ): Promise<WorkspaceSnapshot> {
   return call('settings_remove_project', { projectId, reassignTo });
+}
+
+/** Take folders known only from their sessions out of the project-grouped sidebar list. */
+export function hideProjects(folders: HiddenProject[]): Promise<WorkspaceSnapshot> {
+  return call('settings_hide_projects', { folders });
+}
+
+/** Bring a hidden folder back; a removed project is configured again. */
+export function restoreProject(entry: HiddenProject): Promise<WorkspaceSnapshot> {
+  return call('settings_restore_project', { path: entry.path, hostId: entry.hostId ?? null });
 }
 
 /**

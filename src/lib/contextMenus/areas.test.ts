@@ -345,6 +345,15 @@ describe('a project header', () => {
     expect(labels(items)).toEqual(['New session here', '—', 'Collapse others']);
   });
 
+  it('offers Remove from sidebar for an inferred group only', () => {
+    const withHide = { ...actions(), hide: vi.fn() };
+    const inferred = projectMenuItems({ label: 'notes', project: null, canCollapseOthers: false }, withHide);
+    expect(labels(inferred)).toEqual(['New session here', '—', 'Remove from sidebar']);
+    expect(find(inferred, 'hide')?.destructive).toBe(true);
+    const configured = projectMenuItems({ label: 'Demo App', project, canCollapseOthers: false }, withHide);
+    expect(find(configured, 'hide')).toBeUndefined();
+  });
+
   it('hides Collapse others when nothing else is open', () => {
     const items = projectMenuItems({ label: 'Demo App', project, canCollapseOthers: false }, actions());
     expect(find(items, 'collapse-others')).toBeUndefined();

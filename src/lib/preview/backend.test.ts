@@ -195,6 +195,33 @@ describe('the Preview mode backend', () => {
     await expect(call('get_session', ref)).rejects.toThrow(/no longer exists/);
   });
 
+  it('hides and restores projects, and brings a folder back for a new session or project', async () => {
+    const hidden = async () => (await call<AppBootstrap>('get_app_bootstrap')).config.ui.hiddenProjects ?? [];
+    const notes = { name: 'notes', path: '/workspace/notes', hostId: 'host-local' };
+    const start = () => call('create_session', { agentId: 'agent-alpha', request: { cwd: '/workspace/notes' } });
+
+    await call('settings_hide_projects', { folders: [notes] });
+    expect(await hidden()).toMatchObject([notes]);
+    const events: string[] = [];
+    connectPreviewEvents((name) => events.push(name));
+    await start();
+    expect(await hidden()).toEqual([]);
+    expect(events).toEqual(['iris://ui-changed']);
+
+    await call('settings_hide_projects', { folders: [notes] });
+    await call('settings_create_project', { input: { name: 'Notes', path: '/workspace/notes' } });
+    expect(await hidden()).toEqual([]);
+
+    await call('settings_remove_project', { projectId: 'demo-app', reassignTo: null });
+    expect(await hidden()).toMatchObject([{ name: 'Demo App', path: '/workspace/demo-app' }]);
+    const restored = await call<{ projects: Array<{ name: string }> }>('settings_restore_project', {
+      path: '/workspace/demo-app',
+      hostId: null,
+    });
+    expect(restored.projects.map((p) => p.name)).toContain('Demo App');
+    expect(await hidden()).toEqual([]);
+  });
+
   it('creates a session in a project folder and streams a scripted reply to a message', async () => {
     const events: RunStreamPayload[] = [];
     connectPreviewEvents((name, payload) => {

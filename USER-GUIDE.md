@@ -227,6 +227,16 @@ Under the folder Iris says **Folder found** (with the git branch, **Inside a git
 
 Iris remembers where you last chose a folder on each host. To change a project, open **Settings → Agents & projects**, choose **Edit** beside the project, change the name, folder or **Default agent**, then choose **Save project**. Changing the folder also updates agents that use it as their default; it does not move files. **Remove** lets you clear or reassign those agents’ default project. Confirm with **Remove project**. Your folder stays on disk.
 
+### Removing and restoring a project
+
+Right-click any project heading in the sidebar and choose **Remove project**, or **Remove from sidebar** for a heading that is only a folder name. After you confirm, the heading and its sessions leave the project list and stay out, also after a restart and when there is new activity. Nothing is deleted or archived. **Unassigned** cannot be removed.
+
+- **Where the sessions are:** search, **Pinned**, Smart Folders and the other groupings still show them. If one waits for your approval or answer, the pill in the top bar counts it as always; click the pill to open it.
+- **Restore:** open **Settings → Agents & projects → Hidden projects** and choose **Restore**. The list appears only while something is hidden. A project you had set up returns under its name and folder; choose its default agent again if it had one.
+- **It also comes back** when you add its folder as a project, or send the first message of a new session you start in that folder from Iris.
+- **Folders with the same name:** hiding applies to the folders listed under the heading, each on its own host. The confirmation names them when there are several. Another folder of the same name that turns up later gets its own heading.
+- **Sessions without a recorded folder** that were listed under a removed project because it was their agent's default project move to **Unassigned**, or to the project you reassign the agent to.
+
 ### Project folders, inferred and Unassigned
 
 - Sessions are listed under the project whose folder they work in.
@@ -1045,7 +1055,7 @@ Right-click shows the actions of what is under the pointer, in an Iris menu. `Sh
 | Any other text field (search, Settings) | **Cut**, **Copy**, **Paste**, **Select all** |
 | The model button under the message box | **Switch model…**, **Set as default for** the agent, **Add to favorites** or **Remove from favorites** |
 | A session in the sidebar | [Session actions](#session-actions) |
-| A project heading in the sidebar | **New session here**, **Rename**, **Change folder…** (opens the project in Settings), **Open folder in Files**, **Collapse others**, **Remove project** |
+| A project heading in the sidebar | **New session here**, **Rename**, **Change folder…** (opens the project in Settings), **Open folder in Files**, **Collapse others**, **Remove project**. A heading that is only a folder name has **New session here**, **Collapse others** and **Remove from sidebar** |
 | An agent chip above the session list | **New session with** the agent, **Show only** the agent (or **Show all agents**), **Move left**, **Move right**, **Reset agent order**, **Set default model…**, **Agent settings…** |
 | A file or folder in the Files tab | **Open in Artifacts** (files), **Attach to chat**, **Copy path**, **Copy relative path**, **Show only this folder** (folders), **Reveal in file manager** |
 | The terminal | **Copy**, **Paste**, **Send selection to chat**, **Clear**, **New shell**, **End shell** |
@@ -1055,9 +1065,9 @@ Right-click shows the actions of what is under the pointer, in an Iris menu. `Sh
 | A sub-agent pill in the conversation, or a worker in the agent pane or the Agents tab | **Open stream**, **Steer…**, **Compare…**, **Copy output**, **Stop** |
 | Selected text anywhere else | **Copy** |
 
-An item that cannot be used right now is dimmed; hover it for the reason. The arrow keys stop on a dimmed item too, and a screen reader announces it as unavailable together with the reason; choosing it does nothing. An item that removes or ends something (**Delete**, **Remove project**, **End shell**, **Stop**) is last, in red. **Delete**, **Remove project** and **End shell** on a running shell ask before they act; **Stop** acts at once, like the **Stop** button of the worker.
+An item that cannot be used right now is dimmed; hover it for the reason. The arrow keys stop on a dimmed item too, and a screen reader announces it as unavailable together with the reason; choosing it does nothing. An item that removes or ends something (**Delete**, **Remove project**, **Remove from sidebar**, **End shell**, **Stop**) is last, in red. **Delete**, **Remove project**, **Remove from sidebar** and **End shell** on a running shell ask before they act; **Stop** acts at once, like the **Stop** button of the worker.
 
-- **Remove project** takes the project off the list. Its folder and its sessions are kept.
+- **Remove project** and **Remove from sidebar** take the heading and its sessions out of the project list. The folder and the sessions are kept. See [Removing and restoring a project](#removing-and-restoring-a-project).
 - **Close tab** ends what that tab was running (a shell, a page) and frees its memory; the tab starts afresh the next time you open it.
 - **Hide** takes one item off the status bar on this computer until you show it again; every item, the message count included, is shown until you hide it. The update notice cannot be hidden. **Copy usage figures** copies every figure of the open session, hidden or not, and the context window figure shown by the ring beside **Send**.
 - **Open stream** opens the worker's stream in **Agents**. **Steer…** opens it with the cursor in its steer field, and **Stop** opens it and stops the worker. **Steer…** and **Stop** appear while the worker runs and need a host with the session connection. **Steer…** is dimmed until the worker takes steering, as its steer field is. **Compare…** is offered only when the session has two or more sub-agents; it opens the comparison on the worker you clicked beside another one. If **Copy output** cannot reach the clipboard, a short note says so where the menu was. A dimmed item takes the highlight when the pointer moves onto it, so `Enter` there does nothing rather than running the item the pointer was on before.

@@ -111,7 +111,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Code, links, pictures and attachments** — Copy code; open a link in the Browser pane or the external browser, or copy it; preview or copy a picture.
 - **Text fields** — Cut, Copy, Paste and Select all; the message box adds plain-text paste and the attach shortcuts.
 - **Sessions and agent chips** — the session actions; a new session with an agent, the agent filter and its settings.
-- **Projects** — from a project heading: new session, rename in place, change folder, open the folder in Files, collapse the others, remove the project.
+- **Projects** — from a project heading: new session, rename in place, change folder, open the folder in Files, collapse the others, remove the project; a heading that is only a folder name can be removed from the sidebar.
 - **Code blocks** — send the code to the terminal's command line, or save it as a file.
 - **Model button** — switch model, make it the agent's default, star it.
 - **Files, terminal and rail tabs** — file actions and paths; copy, paste, clear, new and end shell, send the selection to the chat; reload or close a tab.
@@ -146,6 +146,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **New project dialog** — choose a folder, name it and add it from the Projects header.
 - **Edit or remove a project** — update the folder, name and default agent; reassign affected defaults without moving files.
+- **Hidden projects** — a removed heading stays out of the project list, for configured projects and plain folders; Settings lists and restores them.
 - **Remember folder locations** — start from the last picker location for each host.
 - **Local folder picker** — the system folder dialog for hosts on this computer.
 - **Remote folder browser** — browse folders on another computer's host (bridge plugin).

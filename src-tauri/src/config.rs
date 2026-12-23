@@ -258,6 +258,38 @@ pub struct SmartFolderRule {
     pub extra: serde_json::Map<String, Value>,
 }
 
+/// A folder whose sessions the project-grouped sidebar list leaves out. The folder is the key,
+/// not the heading: headings are folder names, which unrelated folders can share.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenProject {
+    /// The heading it had, for the list in Settings.
+    pub name: String,
+    pub path: String,
+    /// The host of a folder Iris only knew from its sessions; that exact folder is hidden.
+    /// `None` for a removed project, which had no host: its folder and everything below it is
+    /// hidden on every host, the same sessions the project held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    /// Unix seconds. A new session started after this is shown before its first message.
+    #[serde(default)]
+    pub hidden_at: i64,
+}
+
+/// Skips entries that cannot be read, so one bad row never fails the whole config load.
+fn lenient_hidden_projects<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<HiddenProject>, D::Error> {
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    let Some(Value::Array(items)) = raw else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value(item).ok())
+        .collect())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UiPreferences {
@@ -279,6 +311,11 @@ pub struct UiPreferences {
     /// matches no agent is ignored by the UI and dropped on its next save.
     #[serde(default)]
     pub agent_order: Vec<String>,
+    /// Folders taken out of the project-grouped sidebar list. Changed only through the
+    /// commands in `workspace_settings.rs`; a `save_ui_preferences` payload leaves it out,
+    /// which keeps the saved list.
+    #[serde(default, deserialize_with = "lenient_hidden_projects")]
+    pub hidden_projects: Vec<HiddenProject>,
     /// Omission preserves saved rules. An explicit empty array removes the last folder
     /// and must still be serialized when merging with the previous file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -896,6 +933,7 @@ impl Default for UiPreferences {
             project_order: Vec::new(),
             project_order_mode: None,
             agent_order: Vec::new(),
+            hidden_projects: Vec::new(),
             smart_folders: None,
             favorite_models: Vec::new(),
             chat_width: default_chat_width(),

@@ -196,7 +196,7 @@
   import { viewport } from './lib/compactViewport.svelte';
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
-  import { listenConfigChanged, removeProject, updateProject } from './lib/settings/workspaceIpc';
+  import { hideProjects, listenConfigChanged, removeProject, updateProject } from './lib/settings/workspaceIpc';
   import { connectUi } from './lib/uiPreferences';
   import { overlayRunOnSession } from './lib/sessionStatus';
   import { inlineMediaCache } from './lib/inlineMedia';
@@ -329,6 +329,7 @@
     HostHealthStatus,
     IrisConfig,
     LocalSessionState,
+    HiddenProject,
     ProjectConfig,
     ModelNotice,
     ModelOptionsResponse,
@@ -399,6 +400,8 @@
   let density = $state<SessionDensity>('comfortable');
   let projectOrder = $state<string[]>([]);
   let projectOrderMode = $state<ProjectOrderMode>('recent');
+  /** Folders left out of the project list. Rust is the only writer, so `currentUi` omits them. */
+  let hiddenProjects = $state<HiddenProject[]>([]);
   /** The order the user gave the sidebar's agent chips, as agent ids; empty is as configured. */
   let agentOrder = $state<string[]>([]);
   let smartFolders = $state<SmartFolderRule[]>([]);
@@ -495,6 +498,7 @@
     if ('orderDirection' in ui && ui.orderDirection) orderDirection = ui.orderDirection;
     if ('density' in ui && ui.density) density = ui.density;
     if ('projectOrder' in ui) projectOrder = ui.projectOrder ?? [];
+    if ('hiddenProjects' in ui) hiddenProjects = ui.hiddenProjects ?? [];
     if ('smartFolders' in ui) smartFolders = ui.smartFolders ?? [];
     if ('projectOrderMode' in ui) projectOrderMode = parseProjectOrderMode(ui.projectOrderMode, projectOrder);
     if ('agentOrder' in ui) agentOrder = parseAgentOrder(ui.agentOrder);
@@ -3300,8 +3304,13 @@
     });
   }
 
-  async function removeProjectFromSidebar(project: ProjectConfig) {
+  async function removeProjectFromSidebar(project: ProjectConfig, others: HiddenProject[]) {
     await removeProject(project.id, null);
+    if (others.length > 0) await hideProjects(others);
+  }
+
+  async function hideProjectsFromSidebar(folders: HiddenProject[]) {
+    await hideProjects(folders);
   }
 
   /** The model button's "Set as default for this agent" (Settings, Agents holds the same value). */
@@ -4595,6 +4604,8 @@
         onOpenProjectInFiles={openProjectInFiles}
         projectFilesBlocked={railSession ? null : 'Open a session to browse files in the Files tab'}
         onRemoveProject={removeProjectFromSidebar}
+        {hiddenProjects}
+        onHideProjects={hideProjectsFromSidebar}
       />
     {:else}
       <aside class="iris-sidebar flex w-full min-w-0 items-center justify-center p-4 text-xs iris-dim">
@@ -4896,6 +4907,7 @@
             orderDirection,
             projectOrder,
             projectOrderMode,
+            hiddenProjects,
             smartFolders,
             favoriteModels,
             newSessionDefaults,

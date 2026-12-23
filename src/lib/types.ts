@@ -111,6 +111,17 @@ export interface SmartFolderRule {
   open: boolean;
 }
 
+/** A folder the project-grouped sidebar list leaves out (see `hiddenProjects.ts`). */
+export interface HiddenProject {
+  /** The heading it had. */
+  name: string;
+  path: string;
+  /** Host of a folder known only from its sessions; absent for a removed project, which had none. */
+  hostId?: string | null;
+  /** Unix seconds; set by the backend. */
+  hiddenAt?: number;
+}
+
 export interface UiPreferences {
   groupBy: GroupByDial;
   orderBy: OrderByDial;
@@ -125,6 +136,8 @@ export interface UiPreferences {
    * empty means the configured order; agents it does not name follow the ones it does.
    */
   agentOrder?: string[];
+  /** Changed only through `hideProjects` and `restoreProject`; never part of a save. */
+  hiddenProjects?: HiddenProject[];
   /** Omit to keep the saved rules. Send [] to remove the last folder. */
   smartFolders?: SmartFolderRule[];
   favoriteModels?: FavoriteModel[];
