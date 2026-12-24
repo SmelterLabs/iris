@@ -16,6 +16,7 @@ use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
 use crate::gateway::GatewayError;
 use crate::media_stream::{content_disposition, Source};
+use crate::workspace_files::is_network_path;
 use base64::Engine;
 use directories::BaseDirs;
 use image::{imageops::FilterType, ImageFormat, ImageReader};
@@ -237,12 +238,16 @@ fn expand_local_path(raw: &str) -> Option<PathBuf> {
         return None;
     }
     // Reject UNC network paths (`\\server\share` or `//server/share`) to avoid implicit SMB auth.
-    if cleaned.starts_with("\\\\") || cleaned.starts_with("//") {
+    if is_network_path(&cleaned) {
         return None;
     }
     if cleaned == "~" || cleaned.starts_with("~/") || cleaned.starts_with("~\\") {
         let home = BaseDirs::new()?.home_dir().to_path_buf();
         let rest = cleaned.get(2..).unwrap_or("");
+        // Joining a network path would replace the home folder with it.
+        if is_network_path(rest) {
+            return None;
+        }
         return Some(if rest.is_empty() {
             home
         } else {
@@ -945,6 +950,17 @@ mod tests {
         assert_eq!(strip_file_scheme("file://fileserver/share/plot.png"), "");
         assert!(expand_local_path(r"\\fileserver\share\plot.png").is_none());
         assert!(expand_local_path("//fileserver/share/plot.png").is_none());
+        for path in [
+            r"\/192.0.2.1/share/plot.png",
+            r"/\192.0.2.1\share\plot.png",
+            "~///192.0.2.1/share/plot.png",
+            r"~\\\192.0.2.1\share\plot.png",
+            r"~/\/192.0.2.1/share/plot.png",
+        ] {
+            assert!(expand_local_path(path).is_none(), "{path:?}");
+        }
+        let home = BaseDirs::new().unwrap().home_dir().to_path_buf();
+        assert_eq!(expand_local_path("~/plot.png"), Some(home.join("plot.png")));
     }
 
     #[test]

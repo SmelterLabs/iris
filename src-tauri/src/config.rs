@@ -1,3 +1,4 @@
+use crate::private_files;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1185,7 +1186,7 @@ fn keep_unknown_fields(next: &mut Value, existing: &Value) {
 /// Write the configuration atomically (temp file, then rename), keeping unknown fields.
 pub fn save_config(path: &Path, cfg: &IrisConfig) -> Result<(), ConfigError> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
+        private_files::create_dir_all(parent).map_err(|source| ConfigError::Write {
             path: path.to_path_buf(),
             source,
         })?;
@@ -1208,7 +1209,7 @@ pub fn save_config(path: &Path, cfg: &IrisConfig) -> Result<(), ConfigError> {
     }
     let body = serde_json::to_string_pretty(&value).expect("config serializes");
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, &body).map_err(|source| ConfigError::Write {
+    private_files::write(&tmp, &body).map_err(|source| ConfigError::Write {
         path: tmp.clone(),
         source,
     })?;
@@ -1233,21 +1234,25 @@ pub fn default_config_path() -> Result<PathBuf, ConfigError> {
     if let Some(path) = config_path_override(std::env::var(CONFIG_PATH_ENV).ok()) {
         return Ok(path);
     }
-    let dirs = ProjectDirs::from("dev", "iris", "Iris").ok_or(ConfigError::NoConfigDir)?;
-    Ok(dirs.config_dir().join("config.json"))
+    Ok(platform_config_dir().ok_or(ConfigError::NoConfigDir)?.join("config.json"))
+}
+
+/// Iris's own config folder on this platform, whether or not another config file is in use.
+pub fn platform_config_dir() -> Option<PathBuf> {
+    ProjectDirs::from("dev", "iris", "Iris").map(|dirs| dirs.config_dir().to_path_buf())
 }
 
 pub fn load_or_init_config(path: &Path) -> Result<IrisConfig, ConfigError> {
     if !path.exists() {
         let cfg = IrisConfig::default();
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
+            private_files::create_dir_all(parent).map_err(|source| ConfigError::Write {
                 path: path.to_path_buf(),
                 source,
             })?;
         }
         let body = serde_json::to_string_pretty(&cfg).expect("default config serializes");
-        fs::write(path, body).map_err(|source| ConfigError::Write {
+        private_files::write(path, body).map_err(|source| ConfigError::Write {
             path: path.to_path_buf(),
             source,
         })?;

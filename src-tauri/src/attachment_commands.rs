@@ -5,7 +5,7 @@
 
 use crate::attachment_host::{self, HostCapabilities};
 use crate::attachment_send::{
-    compose, hash_from_stored_path, load_item, Composed, Item, Payload, SentImage, SentImageCache,
+    compose, hash_from_stored_path, listed_line, load_item, Composed, Item, Payload, SentImage, SentImageCache,
 };
 #[cfg(feature = "desktop")]
 use crate::attachments::capture_target;
@@ -592,7 +592,10 @@ pub fn steer_text_with_pictures(input_text: &str, pictures: &[(String, String, S
     if !pictures.is_empty() {
         let lines: Vec<String> = pictures
             .iter()
-            .map(|(name, mime, path)| format!("- picture \"{}\" ({mime}): {path}", name.replace('\\', "\\\\").replace('"', "\\\"")))
+            .map(|(name, mime, path)| {
+                let name = name.replace('\\', "\\\\").replace('"', "\\\"");
+                listed_line("picture", &name, Some(mime.clone()), path)
+            })
             .collect();
         if !text.is_empty() {
             text.push_str("\n\n");
@@ -891,6 +894,12 @@ mod tests {
             format!(
                 "Match this layout\n\n{PICTURES_BLOCK_HEADER}\n- picture \"shot.png\" (image/png): /srv/hermes/cache/images/upload_1.png\n- picture \"say \\\"hi\\\".jpg\" (image/jpeg): /srv/hermes/cache/iris-pictures/iris_ab_x.jpg\n{PICTURES_BLOCK_FOOTER}"
             )
+        );
+        // A reference in a picture's name is made inert: a gateway can read a steer as a message.
+        let named = [("a @diff.png".to_string(), "image/png".to_string(), "/cache/iris_ab_a @diff.png".to_string())];
+        assert_eq!(
+            steer_text_with_pictures("", &named).unwrap(),
+            format!("{PICTURES_BLOCK_HEADER}\n- picture \"a \u{FF20}diff.png\" (image/png, \u{FF20} stands for @): /cache/iris_ab_a \u{FF20}diff.png\n{PICTURES_BLOCK_FOOTER}")
         );
         assert_eq!(steer_text_with_pictures("", &[]), Err("There is nothing to send.".to_string()));
         let long = "x".repeat(MAX_STEER_CHARS + 1);

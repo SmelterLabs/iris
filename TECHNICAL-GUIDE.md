@@ -142,6 +142,8 @@ The same directory scopes [session state](src-tauri/src/local_state.rs), [seen m
 
 The desktop-only [local model lifecycle](docs/models.md#desktop-local-model-lifecycle) stores explicit executable and argv settings in `local-models.json` beside the configuration. The native command revalidates the exact profile and endpoint binding and serializes confirmed process operations against local turn admissions. The web dispatcher exposes only an unavailable capability response for lifecycle listing.
 
+On Unix, Iris closes what it keeps there to other accounts ([private files](src-tauri/src/private_files.rs)): the folders it creates get mode `0700`, the files `0600`, and at startup it tightens files, attachments and notes that an earlier version left open. The platform's own Iris folder is tightened as well; a folder chosen with `--config` or `IRIS_CONFIG_PATH` that already exists keeps its mode, because other programs may share it. A gateway on this computer that runs under another account cannot open a file Iris made itself (a screenshot, pasted text, an upload from a phone) and hands over by path. The Browser tab's data folder is not covered.
+
 ## Interface contracts
 
 [Inline media](docs/conversation.md#inline-media-in-replies) belongs to the mounted reply. A refreshed session summary can reach the same keyed reply repeatedly. Rebuilding a video even from a cached URL resets playback and starts metadata sizing again, so the renderer retains unchanged players. Fullscreen uses the same player and browser controls. Run the [chat media check](src/dev/check_chat_media.py) against the dev server with Python Playwright, Chromium and FFmpeg to verify playback, keyboard focus and scroll across refreshes.

@@ -7,7 +7,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 #[cfg(feature = "desktop")]
@@ -2333,23 +2332,33 @@ fn restart_failure_message(status: &std::process::ExitStatus, output: &str) -> S
     }
 }
 
+/// Create the restart command's output file. The temp folder can be shared with other
+/// accounts, so an entry that already exists at `path` (a link included) is an error, never
+/// opened or truncated, and on Unix only the current user can read the new file.
+fn create_restart_log(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
 /// Launch the gateway restart command and return at once. A helper thread waits for the
 /// command for as long as it takes and records how it ended; nothing ever kills it, because
 /// killing the shell wrapper would not stop the restart already under way and would only
 /// make Iris report a failure for a restart that then succeeds.
 fn spawn_gateway_restart_command(command_str: &str) -> Result<SharedCommandState, String> {
-    static LOG_SEQ: AtomicU64 = AtomicU64::new(0);
-
     // stdout/stderr go to a temp file, never to pipes: on Windows the restart command spawns
     // a long-lived gateway process that inherits the handles, and a pipe would never reach
     // EOF. The name is unique per launch because that inherited handle can keep an earlier
-    // log file pending deletion, which would make re-creating the same path fail.
-    let log_path = std::env::temp_dir().join(format!(
-        "iris-gw-restart-{}-{}.log",
-        std::process::id(),
-        LOG_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let log_file = fs::File::create(&log_path)
+    // log file pending deletion, which would make re-creating the same path fail. It is
+    // random so that no other account can occupy it in advance.
+    let log_path =
+        std::env::temp_dir().join(format!("iris-gw-restart-{}.log", uuid::Uuid::new_v4()));
+    let log_file = create_restart_log(&log_path)
         .map_err(|e| format!("Failed creating restart log file: {e}"))?;
     let log_file_err = log_file
         .try_clone()
@@ -3273,6 +3282,42 @@ mod tests {
             wait_for_command(&refused),
             CommandState::Refused { live_sessions: 2 }
         );
+    }
+
+    #[test]
+    fn restart_log_never_opens_an_existing_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("restart.log");
+        fs::write(&path, "keep me").unwrap();
+
+        let err = create_restart_log(&path).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "keep me");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_log_follows_no_link_and_is_private() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let dir = tempdir().unwrap();
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, "keep me").unwrap();
+        let link = dir.path().join("link.log");
+        symlink(&victim, &link).unwrap();
+        assert!(create_restart_log(&link).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me");
+
+        let missing = dir.path().join("missing.txt");
+        let dangling = dir.path().join("dangling.log");
+        symlink(&missing, &dangling).unwrap();
+        assert!(create_restart_log(&dangling).is_err());
+        assert!(!missing.exists());
+
+        let path = dir.path().join("restart.log");
+        create_restart_log(&path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
     }
 
     #[test]

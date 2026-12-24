@@ -18,11 +18,13 @@
 //! text comes back from the gateway's history, so a message looks the same live and reloaded.
 
 use crate::attachments::{decode_picture, encode_picture, sniff_image, AttachmentKind, StagedAttachment};
+use crate::private_files;
 use base64::Engine;
 use image::DynamicImage;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -58,6 +60,14 @@ pub const PAGES_BLOCK_HEADER: &str =
 pub const PAGES_BLOCK_FOOTER: &str = "[End of attached web pages]";
 /// The most web pages one message carries.
 pub const MAX_PAGES_PER_MESSAGE: usize = 5;
+/// The full-width `@`, put in place of an `@` that would start a reference in text the user did
+/// not type. People and the agent still read it; no gateway expands it.
+const INERT_AT: char = '\u{FF20}';
+/// Tells the agent about the replacement: the first line of a text file it was made in, and the
+/// remark beside a listed path.
+pub const INERT_TEXT_NOTE: &str =
+    "[Note from Iris: \u{FF20} before a word such as diff, file: or url: stands for a plain @ in the original file. Write @ when you reproduce that text.]";
+pub const INERT_PATH_NOTE: &str = "\u{FF20} stands for @";
 
 // --- References ------------------------------------------------------------------------------
 
@@ -140,21 +150,23 @@ pub fn parse_mentions(text: &str) -> Vec<Mention> {
 
 /// What a mention becomes in the text that is sent. A Hermes gateway looks a `@file:` reference up
 /// in its own working folder, which is not the session's project folder, so Iris resolves the
-/// path itself (see the files block) and leaves a plain `@path` in the sentence.
+/// path itself (see the files block) and leaves a plain `@path` in the sentence. The user chose the
+/// file, not its name, so a reference within the name (`notes @diff.md`) is made inert.
 pub fn mention_as_sent(mention: &Mention) -> String {
     let written = &mention.raw[mention.kind.len() + 2..];
-    // `@word:rest` could be read as a reference of another kind (a drive letter, for one).
-    let reads_as_reference = written
-        .split_once(':')
-        .is_some_and(|(head, _)| {
+    // `@diff.txt` would be read as `@diff`, and `@word:rest` could be read as a reference of
+    // another kind (a drive letter, for one).
+    let reads_as_reference = starts_reference(written)
+        || written.split_once(':').is_some_and(|(head, _)| {
             head.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
                 && head.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         });
-    if reads_as_reference {
+    let sent = if reads_as_reference {
         format!("`{}`", written.replace('`', "'"))
     } else {
         format!("@{written}")
-    }
+    };
+    inert_references(&sent).into_owned()
 }
 
 /// A web address Iris sends: `http` or `https`, no spaces, no sign-in details.
@@ -239,10 +251,65 @@ fn quoted_name(name: &str) -> String {
     name.replace(['"', '\n', '\r'], "'")
 }
 
+/// Whether what follows an `@` makes it one of the references built into Hermes: the whole word
+/// `diff` or `staged`, or `file:`, `folder:`, `git:` or `url:` with a value. One that ends the text
+/// right after the colon counts too, because a value may be joined to it. Any other `@word:value`
+/// is ordinary text (`@update:modelValue`, `@get:Rule`), also where a gateway plugin adds that kind.
+fn starts_reference(after_at: &str) -> bool {
+    let is_word = ["diff", "staged"].iter().any(|word| {
+        after_at
+            .strip_prefix(word)
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+    });
+    is_word
+        || ["file:", "folder:", "git:", "url:"].iter().any(|kind| {
+            after_at.strip_prefix(kind).is_some_and(|value| !value.starts_with(char::is_whitespace))
+        })
+}
+
+/// Text the user did not type, with the `@` of every reference built into Hermes (see
+/// `starts_reference`) replaced by `INERT_AT`, so a gateway leaves it as text. Without this, the
+/// author of an attached file could make the gateway fetch a page or read a file.
+pub fn inert_references(text: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (at, _) in text.match_indices('@') {
+        // Inside a word or a path (`demo@file:server`) no gateway reads a reference. Only ASCII
+        // counts as a word here, so a letter the gateway judges differently hides nothing.
+        let inside_word = text[..at]
+            .ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '/'));
+        if !inside_word && starts_reference(&text[at + 1..]) {
+            out.push_str(&text[copied..at]);
+            out.push(INERT_AT);
+            copied = at + 1;
+        }
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
+}
+
 /// A text file written into the message. The same wording older versions of Iris used, so
-/// messages sent before this module read the same.
+/// messages sent before this module read the same. References in it are made inert, and the
+/// agent is told when that changed something.
 pub fn inline_text_section(name: &str, content: &str) -> String {
-    format!("--- Attached file: {name} ---\n{content}\n--- End of {name} ---")
+    let name = inert_references(name);
+    let content = inert_references(content);
+    let note = if matches!(content, Cow::Owned(_)) { format!("{INERT_TEXT_NOTE}\n") } else { String::new() };
+    format!("--- Attached file: {name} ---\n{note}{content}\n--- End of {name} ---")
+}
+
+/// One attachment the agent opens by its path: `- file "name" (detail): path`, with `name` already
+/// safe to put in quotes. A name or path that holds a reference is made inert like the text of a
+/// file, with a remark so the agent can still open the path.
+pub fn listed_line(kind: &str, name: &str, detail: Option<String>, path: &str) -> String {
+    let (name, path) = (inert_references(name), inert_references(path));
+    let changed = matches!(name, Cow::Owned(_)) || matches!(path, Cow::Owned(_));
+    let details: Vec<String> = detail.into_iter().chain(changed.then(|| INERT_PATH_NOTE.to_string())).collect();
+    let details = if details.is_empty() { String::new() } else { format!(" ({})", details.join(", ")) };
+    format!("- {kind} \"{name}\"{details}: {path}")
 }
 
 // --- What a message is made of ---------------------------------------------------------------
@@ -395,17 +462,13 @@ pub fn compose(text: &str, items: Vec<Item>, cwd: Option<&str>) -> Result<Compos
         match item.payload {
             Payload::Image { bytes } => pictures.push((item.name, bytes)),
             Payload::Text { content } => sections.push(inline_text_section(&item.name, &content)),
-            Payload::HostFile { path, mime, size } => block.push(format!(
-                "- file \"{}\" ({mime}, {}): {path}",
-                quoted_name(&item.name),
-                format_size(size)
-            )),
+            Payload::HostFile { path, mime, size } => {
+                let detail = format!("{mime}, {}", format_size(size));
+                block.push(listed_line("file", &quoted_name(&item.name), Some(detail), &path));
+            }
             Payload::HostPath { path, is_dir } => {
-                block.push(format!(
-                    "- {} \"{}\": {path}",
-                    if is_dir { "folder" } else { "file" },
-                    quoted_name(&item.name)
-                ));
+                let kind = if is_dir { "folder" } else { "file" };
+                block.push(listed_line(kind, &quoted_name(&item.name), None, &path));
                 listed.push(path);
             }
             Payload::Page { url } => {
@@ -430,7 +493,7 @@ pub fn compose(text: &str, items: Vec<Item>, cwd: Option<&str>) -> Result<Compos
         })?;
         // A file that is also attached as a chip is listed once.
         if !listed.contains(&path) {
-            block.push(format!("- {} \"{}\": {path}", mention.kind, quoted_name(&mention.value)));
+            block.push(listed_line(&mention.kind, &quoted_name(&mention.value), None, &path));
             listed.push(path);
         }
     }
@@ -552,6 +615,23 @@ pub fn hash_from_stored_path(path: &str) -> Option<String> {
     content_folder(path).map(|folder| folder[..32].to_string())
 }
 
+/// Whether an absolute path starts at a drive letter. On Windows, only looking at any other kind
+/// (`\\server\share` with either slash, or a `\\?\` or `\\.\` device path) can make the computer
+/// sign in to a server the path names. Decided from the text alone, without touching the path.
+#[cfg(windows)]
+fn starts_at_a_drive(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    )
+}
+
+#[cfg(not(windows))]
+fn starts_at_a_drive(_path: &Path) -> bool {
+    true
+}
+
 fn picture_data_url(bytes: &[u8], mime: &str) -> String {
     format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
 }
@@ -589,17 +669,17 @@ impl SentImageCache {
             return Some(existing);
         }
         let image = image::load_from_memory(bytes).ok()?;
-        fs::create_dir_all(&self.dir).ok()?;
+        private_files::create_dir_all(&self.dir).ok()?;
         let (thumb, thumb_mime) =
             encode_picture(&image.thumbnail(SENT_THUMBNAIL_EDGE, SENT_THUMBNAIL_EDGE), 82).ok()?;
-        fs::write(self.file(hash, "thumb"), &thumb).ok()?;
+        private_files::write(&self.file(hash, "thumb"), &thumb).ok()?;
         let larger = if image.width().max(image.height()) > SENT_PREVIEW_EDGE {
             image.thumbnail(SENT_PREVIEW_EDGE, SENT_PREVIEW_EDGE)
         } else {
             image
         };
         if let Ok((preview, _)) = encode_picture(&larger, 86) {
-            let _ = fs::write(self.file(hash, "full"), preview);
+            let _ = private_files::write(&self.file(hash, "full"), preview);
         }
         Some(picture_data_url(&thumb, thumb_mime))
     }
@@ -613,13 +693,15 @@ impl SentImageCache {
     }
 
     /// A picture the gateway on this computer recorded but that was not sent from this Iris: read
-    /// it from the recorded path. Only a file named like the gateway names pictures is opened.
+    /// it from the recorded path. Only a file named like the gateway names pictures is opened. The
+    /// path is text from a stored message, which its sender may have typed, so a network path is
+    /// refused before anything looks at it.
     pub fn adopt_from_disk(&self, hash: &str, stored_path: &str) -> Option<String> {
         if hash_from_stored_path(stored_path).as_deref() != Some(hash) {
             return None;
         }
         let path = Path::new(stored_path);
-        if !path.is_absolute() || !path.is_file() {
+        if !path.is_absolute() || !starts_at_a_drive(path) || !path.is_file() {
             return None;
         }
         // A file that is not named by its content must be the content its folder names.
@@ -865,6 +947,137 @@ mod tests {
         }
         let many: Vec<Item> = (0..=MAX_PAGES_PER_MESSAGE).map(|i| page(&format!("https://example.test/{i}"))).collect();
         assert!(compose("x", many, None).unwrap_err().contains("up to 5 web pages"));
+    }
+
+    /// The built-in references a gateway reads in a message, by the rule Hermes documents: an `@`
+    /// that does not follow a word character or `/`, then `diff`, `staged` or `kind:value`.
+    fn references(text: &str) -> Vec<String> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut found = Vec::new();
+        for i in 0..chars.len() {
+            if chars[i] != '@' || (i > 0 && (chars[i - 1].is_ascii_alphanumeric() || "_/".contains(chars[i - 1]))) {
+                continue;
+            }
+            let run: String = chars[i + 1..].iter().take_while(|c| !c.is_whitespace()).collect();
+            let word: String = run.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            let with_value = matches!(word.as_str(), "file" | "folder" | "git" | "url")
+                && run[word.len()..].starts_with(':')
+                && run.len() > word.len() + 1;
+            if with_value || matches!(word.as_str(), "diff" | "staged") {
+                found.push(format!("@{run}"));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn references_in_an_attached_text_file_are_made_inert() {
+        let content = [
+            "@url:http://192.0.2.10/latest first",
+            "see (@file:notes/private.md:1-5), @folder:`some dir`, @git:3, \"@file:'a b.txt'\"",
+            "@diff and @staged, @diff-stat @@url:http://192.0.2.10/a",
+            "chained @file:@url:http://192.0.2.10/b \u{e9}@url:http://192.0.2.10/c",
+            "ends with @file:",
+        ]
+        .join("\n");
+        assert_eq!(references(&content).len(), 12, "{:?}", references(&content));
+
+        let composed = compose(
+            "Summarise @file:src/app.ts and this",
+            vec![
+                item("log @diff.txt", Payload::Text { content: content.clone() }),
+                item("https://example.test/a", Payload::Page { url: "https://example.test/a".to_string() }),
+            ],
+            Some("/workspace/demo-app"),
+        )
+        .unwrap();
+        // Only the page the user attached is left for the gateway to fetch.
+        assert_eq!(references(&composed.input_text), vec!["@url:https://example.test/a"], "{}", composed.input_text);
+        assert_eq!(composed.input, Value::String(composed.input_text.clone()));
+        // The agent is told, and has every word of the file.
+        assert!(composed.input_text.contains(&format!(
+            "--- Attached file: log \u{FF20}diff.txt ---\n{INERT_TEXT_NOTE}\n\u{FF20}url:http://192.0.2.10/latest first\n"
+        )));
+        assert!(composed.input_text.contains("\n--- End of log \u{FF20}diff.txt ---"));
+        assert_eq!(inert_references(&content).replace(INERT_AT, "@"), content);
+    }
+
+    #[test]
+    fn attached_text_without_references_is_sent_unchanged() {
+        let content = [
+            "mail demo@example.test, git@example.test:demo.git, demo@file:server",
+            "@Component({}) @different @param: x @diff_view @file: x @files:x",
+            "import '@scope/pkg'; \"@types\": 1; a/@diff; image@sha256:0a; @ alone; @",
+            "<Field @update:modelValue=\"x\" @click:clear=\"y\" />",
+            "@get:Rule val rule = createRule()",
+            "<xsl:value-of select=\"@xml:lang\"/> //a[@xlink:href]",
+        ]
+        .join("\n");
+        assert!(matches!(inert_references(&content), Cow::Borrowed(_)));
+        assert_eq!(
+            inline_text_section("notes.md", &content),
+            format!("--- Attached file: notes.md ---\n{content}\n--- End of notes.md ---")
+        );
+    }
+
+    #[test]
+    fn a_mentioned_file_name_does_not_become_a_reference() {
+        let composed = compose(
+            "Compare @file:diff.txt, @folder:staged/new, @file:`notes @diff.md` and @file:x-@file:private.md with @file:different.md",
+            Vec::new(),
+            Some("/workspace/demo-app"),
+        )
+        .unwrap();
+        assert!(references(&composed.input_text).is_empty(), "{}", composed.input_text);
+        let expected = [
+            "Compare `diff.txt`, `staged/new`, @`notes \u{FF20}diff.md` and @x-\u{FF20}file:private.md with @different.md",
+            "",
+            FILES_BLOCK_HEADER,
+            "- file \"diff.txt\": /workspace/demo-app/diff.txt",
+            "- folder \"staged/new\": /workspace/demo-app/staged/new",
+            "- file \"notes \u{FF20}diff.md\" (\u{FF20} stands for @): /workspace/demo-app/notes \u{FF20}diff.md",
+            "- file \"x-\u{FF20}file:private.md\" (\u{FF20} stands for @): /workspace/demo-app/x-\u{FF20}file:private.md",
+            "- file \"different.md\": /workspace/demo-app/different.md",
+            FILES_BLOCK_FOOTER,
+        ]
+        .join("\n");
+        assert_eq!(composed.input_text, expected);
+        // A reference the user types is still the gateway's to expand.
+        assert_eq!(compose("What changed? @diff", Vec::new(), None).unwrap().input_text, "What changed? @diff");
+    }
+
+    #[test]
+    fn references_in_attached_names_and_paths_are_made_inert() {
+        let composed = compose(
+            "Check @file:src/app.ts",
+            vec![
+                item(
+                    "a @url:192.0.2.10.pdf",
+                    Payload::HostFile {
+                        path: "/srv/attachments/iris_01_a @url:192.0.2.10.pdf".to_string(),
+                        mime: "application/pdf".to_string(),
+                        size: 812,
+                    },
+                ),
+                item("@diff", Payload::HostPath { path: "D:\\work\\@diff".to_string(), is_dir: true }),
+            ],
+            Some("/workspace/demo @staged"),
+        )
+        .unwrap();
+        assert!(references(&composed.input_text).is_empty(), "{}", composed.input_text);
+        let expected = [
+            "Check @src/app.ts",
+            "",
+            FILES_BLOCK_HEADER,
+            "- file \"a \u{FF20}url:192.0.2.10.pdf\" (application/pdf, 812 B, \u{FF20} stands for @): /srv/attachments/iris_01_a \u{FF20}url:192.0.2.10.pdf",
+            "- folder \"\u{FF20}diff\" (\u{FF20} stands for @): D:\\work\\\u{FF20}diff",
+            "- file \"src/app.ts\" (\u{FF20} stands for @): /workspace/demo \u{FF20}staged/src/app.ts",
+            FILES_BLOCK_FOOTER,
+        ]
+        .join("\n");
+        assert_eq!(composed.input_text, expected);
+        // The quote after a name that ends with `@file:` would be read as its value.
+        assert!(references(&listed_line("file", "a @file:", None, "/workspace/a")).is_empty());
     }
 
     #[test]
@@ -1120,6 +1333,33 @@ mod tests {
         assert!(cache.adopt_from_disk("0".repeat(32).as_str(), &recorded.display().to_string()).is_none());
         assert!(cache.adopt_from_disk(&hash, &recorded.display().to_string()).is_some());
         assert!(cache.thumbnail(&hash).is_some());
+    }
+
+    /// Checks the text of the paths only: none of them is looked up.
+    #[cfg(windows)]
+    #[test]
+    fn only_a_recorded_path_on_a_drive_may_be_looked_at() {
+        let name = format!("api_{}.png", "0123456789abcdef".repeat(2));
+        for start in [
+            r"\\192.0.2.1\share\",
+            "//192.0.2.1/share/",
+            r"\/192.0.2.1\share\",
+            r"/\192.0.2.1/share/",
+            r"\\192.0.2.1@80\share\",
+            r"\\?\UNC\192.0.2.1\share\",
+            "//?/UNC/192.0.2.1/share/",
+            r"\\.\UNC\192.0.2.1\share\",
+            r"\\?\GLOBALROOT\Device\Mup\192.0.2.1\share\",
+        ] {
+            let recorded = format!("{start}{name}");
+            // Everything else about the path is what the gateway would record.
+            assert!(hash_from_stored_path(&recorded).is_some(), "{recorded}");
+            assert!(Path::new(&recorded).is_absolute(), "{recorded}");
+            assert!(!starts_at_a_drive(Path::new(&recorded)), "{recorded}");
+        }
+        for start in [r"C:\hermes\cache\images\", "d:/hermes/cache/images/", r"\\?\C:\hermes\cache\images\"] {
+            assert!(starts_at_a_drive(Path::new(&format!("{start}{name}"))), "{start}");
+        }
     }
 
     #[test]

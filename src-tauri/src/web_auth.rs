@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -212,18 +213,27 @@ impl DeviceAuth {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Replace `path` through a temporary file and a rename. The temporary file is always a
+    /// new one, and on Unix only this user can open it from the moment it exists: whoever
+    /// opens a file before its mode is changed can go on reading it afterwards.
     fn write(path: &Path, body: &impl Serialize) -> Result<(), String> {
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(body).expect("serializes"))
-            .and_then(|()| {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-                }
-                std::fs::rename(&tmp, path)
+        let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+            .open(&tmp)
+            .and_then(|mut file| file.write_all(&serde_json::to_vec_pretty(body).expect("serializes")))
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .map_err(|e| {
+                // The name is never used again, so nothing else would clear the file away.
+                let _ = std::fs::remove_file(&tmp);
+                format!("Iris could not save {}: {e}", path.display())
             })
-            .map_err(|e| format!("Iris could not save {}: {e}", path.display()))
     }
 
     fn save_devices(&self, state: &Inner) -> Result<(), String> {
@@ -719,6 +729,53 @@ mod tests {
             }
         }
         assert_eq!(checked, CODE_TRIES);
+    }
+
+    #[test]
+    fn a_pending_code_is_only_ever_written_to_a_new_file_of_its_own() {
+        use std::io::Read;
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        // Someone already holds a file under the predictable temporary name open.
+        let predictable = dir.path().join("web-pairing-code.json.tmp");
+        std::fs::write(&predictable, "").unwrap();
+        let mut held = std::fs::File::open(&predictable).unwrap();
+
+        let code = auth.new_code(T0).unwrap();
+        // A wrong try writes the pending code again.
+        assert_eq!(auth.pair(PEER, &wrong(&code.code), "x", T0), Err(PairError::Wrong));
+
+        let mut seen = String::new();
+        held.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "");
+        assert_eq!(auth.current_code(T0).unwrap().code, code.code);
+        // Nothing sets the mode after the file is created, so this is the mode it began with.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let written = std::fs::metadata(dir.path().join("web-pairing-code.json")).unwrap();
+            assert_eq!(written.permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn no_temporary_file_stays_behind_whether_or_not_the_write_worked() {
+        let names = |dir: &Path| -> Vec<String> {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        auth_in(dir.path()).new_code(T0).unwrap();
+        assert_eq!(names(dir.path()), ["web-pairing-code.json"]);
+
+        // A folder in the file's place makes the rename fail.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("web-pairing-code.json")).unwrap();
+        assert!(auth_in(dir.path()).new_code(T0).is_err());
+        assert_eq!(names(dir.path()), ["web-pairing-code.json"]);
     }
 
     #[test]

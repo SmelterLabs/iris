@@ -59,6 +59,11 @@
 
   /** Most pictures of one Markdown document that are read from disk. */
   const MAX_DOCUMENT_IMAGES = 24;
+  /**
+   * The only media type the PDF frame is given. The frame has no sandbox and an object URL has
+   * the origin of Iris, so a file of another type (an SVG, say) could run scripts as Iris.
+   */
+  const PDF_MIME = 'application/pdf';
 
   type View =
     | { phase: 'idle' }
@@ -137,8 +142,11 @@
     }
     if (token !== loadToken) return;
     const binary = target.format.kind === 'image' || target.format.kind === 'pdf';
+    // The kind comes from the name that was asked for and the type from the file that was read,
+    // which can differ: `report.pdf#x.svg`, or a symlink `manual.pdf` to an SVG.
+    const notPdf = target.format.kind === 'pdf' && preview.mime !== PDF_MIME;
     if (preview.status === 'ok' && preview.content !== null) {
-      if (binary && preview.encoding === 'base64') {
+      if (binary && preview.encoding === 'base64' && !notPdf) {
         try {
           const url = base64ToObjectUrl(preview.content, preview.mime ?? 'application/octet-stream');
           view = { phase: 'ready', id: target.id, preview: { ...preview, content: null }, text: null, url };
@@ -613,7 +621,7 @@
         >
           <img src={ready.url} alt={item.name} onload={handleImageLoad} onerror={handleImageError} />
         </div>
-      {:else if kind === 'pdf' && ready.url}
+      {:else if kind === 'pdf' && ready.url && ready.preview?.mime === PDF_MIME}
         <iframe
           class="iris-artifact-frame"
           title={item.name}

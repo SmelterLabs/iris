@@ -209,8 +209,10 @@ fn display_path(path: &Path) -> String {
     }
 }
 
-fn is_network_path(text: &str) -> bool {
-    text.starts_with("\\\\") || text.starts_with("//")
+/// Whether a path starts with two slashes of either kind. Windows reads `\\host`, `//host`,
+/// `\/host` and `/\host` alike as the name of another computer.
+pub(crate) fn is_network_path(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
 }
 
 fn is_plain_text_path(text: &str) -> bool {
@@ -236,8 +238,9 @@ fn resolve_local_target(raw: &str, base: Option<&str>) -> Result<PathBuf, &'stat
     if !is_plain_text_path(&cleaned) {
         return Err("This is not a valid file path.");
     }
+    const NETWORK_REFUSED: &str = "Files on a network share are not previewed.";
     if is_network_path(&cleaned) {
-        return Err("Files on a network share are not previewed.");
+        return Err(NETWORK_REFUSED);
     }
     if cleaned == "~" || cleaned.starts_with("~/") || cleaned.starts_with("~\\") {
         let home = BaseDirs::new()
@@ -245,6 +248,10 @@ fn resolve_local_target(raw: &str, base: Option<&str>) -> Result<PathBuf, &'stat
             .home_dir()
             .to_path_buf();
         let rest = cleaned.get(2..).unwrap_or("");
+        // Joining a network path would replace the home folder with it.
+        if is_network_path(rest) {
+            return Err(NETWORK_REFUSED);
+        }
         return Ok(if rest.is_empty() { home } else { home.join(rest) });
     }
     let path = PathBuf::from(&cleaned);
@@ -635,6 +642,27 @@ pub(crate) async fn download_file(
     Ok(FileDownload { url, name })
 }
 
+/// Most of an error answer that is read. The bridge plugin's own are a few hundred bytes.
+const MAX_ERROR_ANSWER_BYTES: usize = 64 * 1024;
+/// Longest the body of an error answer may take to arrive as a whole.
+const ERROR_ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The JSON body of an error answer. `Null` when it is not JSON, is over the limit or has not
+/// ended within `wait`: the host decides how much it sends and for how long.
+async fn read_error_answer(mut answer: reqwest::Response, wait: Duration) -> Value {
+    let read = async {
+        let mut body = Vec::new();
+        while let Some(chunk) = answer.chunk().await.ok()? {
+            if body.len() + chunk.len() > MAX_ERROR_ANSWER_BYTES {
+                return None;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).ok()
+    };
+    tokio::time::timeout(wait, read).await.ok().flatten().unwrap_or_default()
+}
+
 /// Ask the bridge plugin for the first byte of a download, which tells the size of the file and
 /// whether the plugin offers downloads at all.
 async fn remote_download_size(
@@ -660,7 +688,8 @@ async fn remote_download_size(
     }
     // An older plugin ignores `download` and answers as it does for a preview.
     if !matches!(status, 200 | 413 | 415) {
-        let (kind, reason) = classify_remote_failure(status, &answer.json().await.unwrap_or_default());
+        let body = read_error_answer(answer, ERROR_ANSWER_TIMEOUT).await;
+        let (kind, reason) = classify_remote_failure(status, &body);
         if kind != "no_bridge" {
             return Err(reason);
         }
@@ -2043,10 +2072,10 @@ pub fn write_project_note(path: &Path, text: &str) -> Result<(), String> {
         };
     }
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(failed)?;
+        crate::private_files::create_dir_all(parent).map_err(failed)?;
     }
     let tmp = path.with_extension("md.tmp");
-    fs::write(&tmp, text).map_err(failed)?;
+    crate::private_files::write(&tmp, text).map_err(failed)?;
     fs::rename(&tmp, path).map_err(failed)
 }
 
@@ -2153,6 +2182,30 @@ mod tests {
         let network_base = read_local_preview("notes.md", Some(r"\\fileserver\share"));
         assert_eq!(network_base.status, "invalid");
         assert_eq!(read_local_preview(&path_text(dir.path()), None).status, "invalid");
+    }
+
+    /// These paths are only resolved, never opened, so a failure here cannot contact the host.
+    #[test]
+    fn refuses_network_paths_with_either_slash_and_after_the_home_folder() {
+        for path in [
+            r"\/192.0.2.1/share/notes.md",
+            r"/\192.0.2.1\share\notes.md",
+            "file:///%5C192.0.2.1/share/notes.md",
+            "~///192.0.2.1/share/notes.md",
+            r"~\\\192.0.2.1\share\notes.md",
+            r"~/\/192.0.2.1/share/notes.md",
+            r"~//\192.0.2.1\share\notes.md",
+        ] {
+            let reason = resolve_local_target(path, None).unwrap_err();
+            assert!(reason.contains("network share"), "{path:?}: {reason}");
+        }
+        for base in [r"\/192.0.2.1/share", r"/\192.0.2.1\share"] {
+            assert!(resolve_local_target("notes.md", Some(base)).is_err(), "{base:?}");
+        }
+
+        let home = BaseDirs::new().unwrap().home_dir().to_path_buf();
+        assert_eq!(resolve_local_target("~", None).unwrap(), home);
+        assert_eq!(resolve_local_target("~/notes.md", None).unwrap(), home.join("notes.md"));
     }
 
     #[test]
@@ -2434,6 +2487,66 @@ mod tests {
             let refused = download_file(&state, false, &cfg, "alpha", name, Some("/demo")).await.unwrap_err();
             assert!(refused.contains("newer iris-gateway-bridge"), "{name}: {refused}");
         }
+        server.abort();
+    }
+
+    /// A loopback server that answers the preview route with a 500 and the body `body` makes.
+    async fn spawn_failing_bridge(
+        body: impl Fn() -> axum::body::Body + Clone + Send + Sync + 'static,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let route = axum::routing::get(move || {
+            let body = body();
+            async move { (axum::http::StatusCode::INTERNAL_SERVER_ERROR, body) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(PREVIEW_ROUTE, route);
+        (base, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
+    }
+
+    #[tokio::test]
+    async fn an_error_answer_to_a_download_is_read_up_to_a_limit() {
+        // Both answers are valid; only the length tells them apart.
+        let padded = |len: usize| {
+            let error = json!({ "error": { "type": "iris_bridge_error", "message": "disk failed" } });
+            format!("{error}{}", " ".repeat(len - error.to_string().len()))
+        };
+        for (len, reason) in [
+            (MAX_ERROR_ANSWER_BYTES, "disk failed"),
+            (MAX_ERROR_ANSWER_BYTES + 1, "The host answered with HTTP 500."),
+        ] {
+            let body = padded(len);
+            let (url, server) = spawn_failing_bridge(move || body.clone().into()).await;
+            let dir = tempdir().unwrap();
+            let state = crate::media_stream::tests::fixture(&dir, &url);
+            let cfg = state.snapshot_config().unwrap();
+            let host = cfg.host_for_agent("alpha").unwrap().1;
+            let refused = remote_download_size(&state.gateway, &cfg, "alpha", host, &[]).await;
+            assert_eq!(refused.unwrap_err(), reason, "{len}");
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_answer_that_never_ends_is_given_up() {
+        // One byte at a time, never idle for long and far below the size limit.
+        let (url, server) = spawn_failing_bridge(|| {
+            axum::body::Body::from_stream(futures_util::stream::unfold((), |()| async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Some((Ok::<_, std::io::Error>(" "), ()))
+            }))
+        })
+        .await;
+        let dir = tempdir().unwrap();
+        let state = crate::media_stream::tests::fixture(&dir, &url);
+        let cfg = state.snapshot_config().unwrap();
+        let host = cfg.host_for_agent("alpha").unwrap().1;
+        let range = "bytes=0-0".to_string();
+        let answer = state.gateway.host_range(host, &url, PREVIEW_ROUTE, &[], range).await.unwrap();
+        assert_eq!(answer.status(), 500);
+        let read = read_error_answer(answer, Duration::from_millis(300));
+        let body = tokio::time::timeout(Duration::from_secs(10), read).await.expect("gives up");
+        assert_eq!(body, Value::Null);
         server.abort();
     }
 

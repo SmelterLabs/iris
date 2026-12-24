@@ -15,6 +15,7 @@
 //! A file the user picked stays where it is and is read from there when the message is sent, so a
 //! large file is never copied. Nothing here talks to a gateway.
 
+use crate::private_files;
 use base64::Engine;
 use image::{DynamicImage, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
@@ -374,9 +375,10 @@ impl AttachmentStore {
     }
 
     fn save_meta(&self, meta: &StagedAttachment) -> Result<(), String> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("Could not prepare the attachment folder: {e}"))?;
+        private_files::create_dir_all(&self.dir)
+            .map_err(|e| format!("Could not prepare the attachment folder: {e}"))?;
         let body = serde_json::to_vec(meta).map_err(|e| e.to_string())?;
-        fs::write(self.meta_path(&meta.id), body)
+        private_files::write(&self.meta_path(&meta.id), body)
             .map_err(|e| format!("Could not record the attachment: {e}"))
     }
 
@@ -470,8 +472,8 @@ impl AttachmentStore {
         }
         let id = self.new_id();
         let path = self.data_path(&id);
-        fs::create_dir_all(&self.dir)
-            .and_then(|_| fs::write(&path, bytes))
+        private_files::create_dir_all(&self.dir)
+            .and_then(|_| private_files::write(&path, bytes))
             .map_err(|e| StageError::new(&name, None, "staging_failed", format!("Could not keep \"{name}\": {e}")))?;
         let staged = self.describe(id, name, &path, true, source).inspect_err(|_| {
             let _ = fs::remove_file(&path);
@@ -486,7 +488,8 @@ impl AttachmentStore {
     /// Where the bytes of an upload from another device are written as they arrive (the web
     /// server streams a browser's file here). Follow with `finish_upload` or `abandon_upload`.
     pub fn begin_upload(&self) -> Result<(String, PathBuf), String> {
-        fs::create_dir_all(&self.dir).map_err(|e| format!("Could not prepare the attachment folder: {e}"))?;
+        private_files::create_dir_all(&self.dir)
+            .map_err(|e| format!("Could not prepare the attachment folder: {e}"))?;
         let id = self.new_id();
         let path = self.data_path(&id);
         Ok((id, path))

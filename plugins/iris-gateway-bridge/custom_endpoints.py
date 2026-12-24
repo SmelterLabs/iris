@@ -3,21 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import http.client
+import io
 import ipaddress
 import json
 import re
 import socket
 import threading
 import time
+import types
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit, urlunsplit
 
 from .tool_routes import HermesConfigAccess, _denied, _error, _json
 
 ROUTE = "/api/iris/model/custom-endpoints"
+# One probe in total. A name lookup counts too, but only the system resolver can end it.
+PROBE_SECONDS = 10
 _write_lock = threading.Lock()
+# Probes wait for servers the gateway does not control. On their own threads, slow ones
+# delay other probes only, not the routes that share asyncio's default executor.
+_probe_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="iris-endpoint-probe")
 
 
 def allowed_ip(ip):
@@ -107,8 +115,42 @@ def is_loopback(url):
         return False
 
 
+def limit_timeout(sock, give_up_at):
+    """Shorten the socket's timeout so that its next operation ends by the deadline."""
+    remaining = give_up_at - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Endpoint took too long.")
+    if sock.gettimeout() > remaining:
+        sock.settimeout(remaining)
+
+
+class DeadlineReader(io.RawIOBase):
+    """A socket's read side with one deadline for all receives together.
+
+    A socket timeout alone starts again with every receive, so a server that keeps sending
+    single bytes would never reach it.
+    """
+
+    def __init__(self, sock, give_up_at):
+        self._sock = sock
+        self._give_up_at = give_up_at
+        self._raw = sock.makefile("rb", buffering=0)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        limit_timeout(self._sock, self._give_up_at)
+        return self._raw.readinto(buffer)
+
+    def close(self):
+        self._raw.close()
+        super().close()
+
+
 def discover(url):
     """A single bounded, unauthenticated GET, with pinned DNS and no redirects or proxies."""
+    give_up_at = time.monotonic() + PROBE_SECONDS
     try:
         parts = urlsplit(clean_url(url))
         port = parts.port or (443 if parts.scheme == "https" else 80)
@@ -122,20 +164,29 @@ def discover(url):
         # Keep the original host for TLS hostname verification and HTTP Host, but connect
         # to the address that was validated above instead of resolving the name again.
         def connect(_address, timeout, source_address):
-            deadline = time.monotonic() + timeout
+            deadline = min(give_up_at, time.monotonic() + timeout)
             for family, kind, protocol, _, sockaddr in addresses:
+                if time.monotonic() >= give_up_at:
+                    break
                 sock = socket.socket(family, kind, protocol)
                 try:
                     sock.settimeout(max(0.01, deadline - time.monotonic()))
                     if source_address:
                         sock.bind(source_address)
                     sock.connect(sockaddr)
+                    limit_timeout(sock, give_up_at)  # Also covers the TLS handshake.
                     return sock
                 except OSError:
                     sock.close()
             raise OSError("Endpoint is unavailable.")
 
+        # The status line, headers and body are all read through this one file object.
+        def respond(sock, *args, **kwargs):
+            reader = io.BufferedReader(DeadlineReader(sock, give_up_at))
+            return http.client.HTTPResponse(types.SimpleNamespace(makefile=lambda _mode: reader), *args, **kwargs)
+
         conn._create_connection = connect
+        conn.response_class = respond
         try:
             path = parts.path.rstrip("/")
             path = path + "/models" if path else "/v1/models"
@@ -278,6 +329,14 @@ def execute(body, load=None, save=None, writable=None, probe=discover):
     return result
 
 
+async def execute_off_loop(body):
+    if not isinstance(body, dict) or body.get("action") not in ("discover", "status"):
+        return await asyncio.to_thread(execute, body)
+    # As asyncio.to_thread does, carry the request's context (its profile scope) to the thread.
+    context = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(_probe_pool, context.run, execute, body)
+
+
 def install_routes(adapter_cls):
     table = getattr(adapter_cls, "_http_route_table", None)
     if not callable(table) or getattr(table, "_iris_custom_endpoints_patched", False):
@@ -292,7 +351,7 @@ def install_routes(adapter_cls):
                 return denied
             try:
                 body = await request.json()
-                result = await asyncio.to_thread(execute, body)
+                result = await execute_off_loop(body)
             except ValueError:
                 return _error("Invalid endpoint or configuration change.", 400, "invalid_endpoint")
             except Exception:

@@ -5,6 +5,7 @@
 //! be deleted, and which agents already had their one-time cleanup. The webview owns the shape
 //! of the content (`src/lib/pendingSessions.ts`); this module only reads and writes the file.
 
+use crate::private_files;
 use serde_json::Value;
 use std::fs;
 use std::io;
@@ -47,10 +48,10 @@ pub fn save_local_state(path: &Path, state: &Value) -> io::Result<()> {
         ));
     }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
+        private_files::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, body)?;
+    private_files::write(&tmp, body)?;
     fs::rename(&tmp, path)
 }
 

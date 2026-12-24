@@ -118,6 +118,54 @@ describe('wide content detection', () => {
     expect(hasWideContent('')).toBe(false);
     expect(hasWideContent(null)).toBe(false);
   });
+
+  it.each([
+    '|---|',
+    '---|',
+    '|---',
+    '---|---',
+    '|-|-|',
+    '| :--- | :---: | ---: |',
+    '  |  ---  |  ---  |  ',
+    '\t|---|\t---\t|',
+    '| --- --- |',
+    '|:-:-:|',
+    'Mode | Limit\r\n--- | ---\r\nNarrow | 40rem',
+  ])('reads %j as a table', (text) => {
+    expect(hasWideContent(text)).toBe(true);
+  });
+
+  it.each([
+    '|',
+    '||',
+    '|:|',
+    '---',
+    '--- ---',
+    ':---:',
+    '||---|',
+    '|---||---|',
+    '|--- x',
+    '|---|---|x',
+    '|-:::-|',
+    '|---+---+---|',
+  ])('does not read %j as a table', (text) => {
+    expect(hasWideContent(text)).toBe(false);
+  });
+
+  // Each text almost holds a delimiter row. The sizes are chosen so that a pattern that
+  // backtracks takes seconds and fails here, instead of hanging the test run.
+  it.each([
+    ['dashes', `|${'-'.repeat(28)}x`],
+    ['dashes after a first cell', `-|${'-'.repeat(28)}x`],
+    ['spaced dashes', `|${'- '.repeat(28)}x`],
+    ['dashes and colons', `|${'-:'.repeat(28)}x`],
+    ['spaces after a cell', `|-${' '.repeat(40_000)}x`],
+    ['blank lines', `|${'\n'.repeat(40_000)}x`],
+  ])('answers at once for many %s', (_name, text) => {
+    const started = performance.now();
+    expect(hasWideContent(text)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
 });
 
 describe('agent bubble width', () => {

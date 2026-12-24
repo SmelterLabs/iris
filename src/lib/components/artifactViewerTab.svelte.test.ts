@@ -377,6 +377,52 @@ describe('formats', () => {
     expect(document.querySelector('[data-artifact-details]')?.textContent).toContain('PDF');
   });
 
+  it.each([
+    ['docs/report.pdf#x.svg', 'image/svg+xml'],
+    ['docs/report.pdf?x.svg', 'image/svg+xml'],
+    // A symlink: the type is that of the file it leads to.
+    ['manual.pdf', 'image/svg+xml'],
+    ['manual.pdf', 'text/html'],
+    ['manual.pdf', null],
+  ])('does not frame %s as a PDF when it was read as %s', async (path, mime) => {
+    const { load } = loader({ [path]: { ...binary(`/workspace/demo-app/${path}`, ''), mime } });
+    render(load);
+    open(path);
+    await settle();
+
+    expect(document.querySelector('iframe')).toBeNull();
+    expect(objectUrls).toEqual([]);
+    expect(errorState()?.dataset.artifactError).toBe('unsupported');
+    // The file can still be taken out of the viewer.
+    expect(offered()).toEqual(['Reveal in folder']);
+  });
+
+  it('does not frame a picture on screen when its file is opened again as a PDF', async () => {
+    const asPicture = 'file:///workspace/demo-app/report.pdf%23x.svg';
+    const asPdf = '/workspace/demo-app/report.pdf#x.svg';
+    const { load } = loader({
+      [asPicture]: binary(asPdf, 'image/svg+xml'),
+      [asPdf]: binary(asPdf, 'image/svg+xml'),
+    });
+    const { props } = render(load);
+    open(asPicture);
+    await settle();
+    expect(view()?.dataset.artifactView).toBe('image');
+
+    // The two paths are one item. Until it is read again, the picture is what is loaded for it.
+    props.active = false;
+    await settle();
+    open(asPdf);
+    await settle();
+    expect(pills()).toHaveLength(1);
+    expect(document.querySelector('iframe')).toBeNull();
+
+    props.active = true;
+    await settle();
+    expect(document.querySelector('iframe')).toBeNull();
+    expect(errorState()?.dataset.artifactError).toBe('unsupported');
+  });
+
   it('shows code with line numbers, a language badge and a Copy button', async () => {
     const code = 'export const answer = 42;\nconsole.log(answer);\n';
     const { load } = loader({ 'src/app.ts': ok('/workspace/demo-app/src/app.ts', code) });

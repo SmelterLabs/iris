@@ -422,13 +422,13 @@ pub fn load_journal_at(path: &Path, now: u64) -> Option<RestartResumeJournal> {
 pub fn save_journal_atomic(path: &Path, journal: &RestartResumeJournal) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
+            crate::private_files::create_dir_all(parent)?;
         }
     }
     let body = serde_json::to_string_pretty(journal).map_err(std::io::Error::other)?;
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
-    std::fs::write(&tmp, body)?;
+    crate::private_files::write(&tmp, body)?;
     if let Err(err) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(err);
