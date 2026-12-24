@@ -19,8 +19,8 @@
 //! - `list_dir` lists one folder, one level deep, for a tree that asks for a folder's children
 //!   only when it is expanded. A remote host answers through `GET /api/iris/fs/tree`.
 //! - `git_status` reports the changed files below a folder by running `git status` there
-//!   (`GET /api/iris/fs/git-status` on a remote host). Nothing is written: optional index locks
-//!   are off and the repository's own file-system monitor hook is not run.
+//!   (`GET /api/iris/fs/git-status` on a remote host). Nothing is written, and no program that
+//!   the repository names is run (see `sealed_git.rs`).
 //! - `open_folder_in_file_manager` shows a folder of this computer in the platform file manager.
 //!
 //! The last part of the file serves the Changes tab: the changed files of a session's git
@@ -32,6 +32,7 @@ use crate::deploy::is_local_base_url;
 use crate::gateway::{GatewayClient, GatewayError};
 use crate::inline_media::{is_denied_path, strip_file_scheme};
 use crate::media_stream::{content_disposition, Source};
+use crate::sealed_git::{GitFailure, GitOutput, Limits, SealedRepo};
 use base64::Engine;
 use directories::BaseDirs;
 use reqwest::Method;
@@ -40,8 +41,8 @@ use serde_json::Value;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 const PREVIEW_ROUTE: &str = "/api/iris/fs/read";
 const MAX_PATH_CHARS: usize = 4096;
@@ -195,7 +196,7 @@ fn filename_of(path: &str) -> String {
 }
 
 /// A path as it is shown: Windows extended-length prefixes removed.
-fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         return format!(r"\\{rest}");
@@ -708,10 +709,9 @@ pub const MAX_DIR_ENTRIES: usize = 2000;
 /// Most changed paths a git status answer carries.
 pub const MAX_GIT_ENTRIES: usize = 5000;
 /// Most bytes of `git status` output that are read.
-const MAX_GIT_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
-const GIT_TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MAX_GIT_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+/// Longest that git may take for the dots of the Files tab, submodules included.
+const GIT_STATUS_TIME: Duration = Duration::from_secs(10);
 
 /// Names the tree hides until hidden entries are asked for: version-control data, dependencies
 /// and build output.
@@ -1073,77 +1073,24 @@ pub fn parse_porcelain_status(output: &[u8], prefix: &str, limit: usize) -> (Vec
     (entries, truncated)
 }
 
-enum GitRun {
-    Done { success: bool, stdout: Vec<u8> },
-    /// Git is not installed, or did not finish in time.
-    Unavailable,
-}
-
-/// Run git in `folder` and collect its output, without ever writing to the repository: optional
-/// index locks are off and a file-system monitor hook named by the repository's config is not run.
-fn run_git(folder: &Path, args: &[&str], timeout: Duration) -> GitRun {
-    let mut cmd = Command::new("git");
-    cmd.arg("--no-optional-locks")
-        .args(["-c", "core.fsmonitor=false", "-c", "core.quotepath=false"])
-        .arg("-C")
-        .arg(folder)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let Ok(mut child) = cmd.spawn() else {
-        return GitRun::Unavailable;
-    };
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        return GitRun::Unavailable;
-    };
-    // Read on a thread so a large answer cannot fill the pipe and stall git.
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stdout.take(MAX_GIT_OUTPUT_BYTES).read_to_end(&mut bytes);
-        bytes
-    });
-    let started = Instant::now();
-    let success = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(15)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                return GitRun::Unavailable;
-            }
-        }
-    };
-    GitRun::Done { success, stdout: reader.join().unwrap_or_default() }
-}
-
 /// The changed files below a folder on this computer.
 pub fn local_git_status(raw_path: &str) -> GitStatusOutcome {
     let Ok(folder) = resolve_local_folder(raw_path) else {
         return GitStatusOutcome::without_entries("not_a_repo");
     };
-    let prefix = match run_git(&folder, &["rev-parse", "--show-prefix"], GIT_TIMEOUT) {
-        GitRun::Unavailable => return GitStatusOutcome::without_entries("unavailable"),
-        GitRun::Done { success: false, .. } => return GitStatusOutcome::without_entries("not_a_repo"),
-        GitRun::Done { stdout, .. } => String::from_utf8_lossy(&stdout).trim().to_string(),
-    };
-    let args = ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", "."];
-    match run_git(&folder, &args, GIT_TIMEOUT) {
-        GitRun::Unavailable => GitStatusOutcome::without_entries("unavailable"),
-        GitRun::Done { success: false, .. } => GitStatusOutcome::without_entries("error"),
-        GitRun::Done { stdout, .. } => {
-            let (entries, truncated) = parse_porcelain_status(&stdout, &prefix, MAX_GIT_ENTRIES);
-            GitStatusOutcome { status: "ok".to_string(), entries, truncated }
+    let limits = Limits::new(GIT_STATUS_TIME);
+    let read = SealedRepo::open(&folder, &limits).and_then(|repo| {
+        let options = ["--untracked-files=normal", "--", "."];
+        Ok((repo.status(&folder, &options, MAX_GIT_OUTPUT_BYTES)?, repo.prefix(&folder)))
+    });
+    match read {
+        Ok((output, prefix)) => {
+            let (entries, cut) = parse_porcelain_status(&output.bytes, &prefix, MAX_GIT_ENTRIES);
+            GitStatusOutcome { status: "ok".to_string(), entries, truncated: cut || output.truncated }
         }
+        Err(GitFailure::NotInstalled | GitFailure::TimedOut) => GitStatusOutcome::without_entries("unavailable"),
+        Err(GitFailure::Failed) => GitStatusOutcome::without_entries("error"),
+        Err(_) => GitStatusOutcome::without_entries("not_a_repo"),
     }
 }
 
@@ -1302,6 +1249,8 @@ pub fn open_folder_in_file_manager(
 
 const CHANGES_ROUTE: &str = "/api/iris/git/changes";
 const DIFF_ROUTE: &str = "/api/iris/git/diff";
+/// Longest that git may take for one list of changes or one diff.
+const GIT_CHANGES_TIME: Duration = Duration::from_secs(60);
 /// Most output of `git status` or of the diff stat that is read.
 const MAX_GIT_LIST_BYTES: usize = 4 * 1024 * 1024;
 /// Most changed files that are listed.
@@ -1549,111 +1498,14 @@ fn usable_folder(raw: Option<&str>) -> Option<PathBuf> {
     (path.is_absolute() && path.is_dir()).then_some(path)
 }
 
-enum GitFailure {
-    /// The `git` program is not installed, or not on the search path.
-    NotInstalled,
-    Failed,
-}
-
-/// `git` in `dir`, set up to read only: no prompts, no index refresh written back, no programs
-/// named by the repository's own configuration, and paths taken literally.
-fn git_command(dir: &Path) -> std::process::Command {
-    let mut cmd = std::process::Command::new("git");
-    cmd.current_dir(dir)
-        .args(["-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "color.ui=false"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
-
-fn spawn_failure(err: &std::io::Error) -> GitFailure {
-    if err.kind() == std::io::ErrorKind::NotFound {
-        GitFailure::NotInstalled
-    } else {
-        GitFailure::Failed
-    }
-}
-
-/// Run a git command with a short answer. Returns whether it succeeded, its output and its
-/// error text.
-fn git_probe(dir: &Path, args: &[&str]) -> Result<(bool, String, String), GitFailure> {
-    let output = git_command(dir).args(args).output().map_err(|e| spawn_failure(&e))?;
-    Ok((
-        output.status.success(),
-        String::from_utf8_lossy(&output.stdout).trim().to_string(),
-        String::from_utf8_lossy(&output.stderr).to_string(),
-    ))
-}
-
-struct GitText {
-    text: String,
-    exit_code: Option<i32>,
-    /// The output was longer than the limit and was cut there.
-    truncated: bool,
-}
-
-/// Run a git command whose output can be long, reading at most `limit` bytes of it. Error text
-/// is discarded so that a flood of warnings cannot block the command.
-fn git_read(dir: &Path, args: &[&str], limit: usize) -> Result<GitText, GitFailure> {
-    let mut child = git_command(dir)
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| spawn_failure(&e))?;
-    let mut bytes = Vec::new();
-    let read = match child.stdout.take() {
-        Some(stdout) => stdout.take(limit as u64 + 1).read_to_end(&mut bytes).is_ok(),
-        None => false,
+/// A list of NUL-ended entries as text, without a last one that was cut off.
+fn complete_entries(output: &GitOutput) -> String {
+    let end = match output.bytes.iter().rposition(|b| *b == 0) {
+        Some(at) if output.truncated => at + 1,
+        None if output.truncated => 0,
+        _ => output.bytes.len(),
     };
-    let truncated = bytes.len() > limit;
-    if truncated || !read {
-        let _ = child.kill();
-    }
-    let status = child.wait().map_err(|_| GitFailure::Failed)?;
-    if !read {
-        return Err(GitFailure::Failed);
-    }
-    bytes.truncate(limit);
-    Ok(GitText {
-        text: String::from_utf8_lossy(&bytes).into_owned(),
-        exit_code: status.code(),
-        truncated,
-    })
-}
-
-/// A list that was cut mid-entry, without its last, incomplete entry.
-fn complete_entries(output: &GitText) -> &str {
-    if !output.truncated {
-        return &output.text;
-    }
-    match output.text.rfind('\0') {
-        Some(end) => &output.text[..=end],
-        None => "",
-    }
-}
-
-/// What a diff is taken against: the last commit, or the empty tree in a repository that has no
-/// commit yet.
-fn diff_base(root: &Path) -> Result<String, GitFailure> {
-    let (has_head, ..) = git_probe(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
-    if has_head {
-        return Ok("HEAD".to_string());
-    }
-    // With nothing on its input, this prints the id of the empty tree.
-    let (ok, empty_tree, _) = git_probe(root, &["hash-object", "-t", "tree", "--stdin"])?;
-    if ok && !empty_tree.is_empty() {
-        Ok(empty_tree)
-    } else {
-        Err(GitFailure::Failed)
-    }
+    String::from_utf8_lossy(&output.bytes[..end]).into_owned()
 }
 
 /// Lines of an untracked text file, which all count as added. `None` for anything that is not a
@@ -1677,12 +1529,27 @@ fn count_untracked_lines(root: &Path, rel: &str) -> Option<u32> {
 }
 
 fn git_failure_changes(failure: GitFailure) -> SessionChanges {
-    match failure {
-        GitFailure::NotInstalled => SessionChanges::failed("no_git", true, None),
-        GitFailure::Failed => {
-            SessionChanges::failed("error", true, Some("Git could not be run in this folder.".to_string()))
-        }
-    }
+    let (status, reason) = match failure {
+        GitFailure::NotInstalled => ("no_git", None),
+        GitFailure::NotRepo => ("not_repo", None),
+        GitFailure::OtherOwner => (
+            "error",
+            Some(
+                "Git refuses to read this repository because its folder belongs to another user. \
+                 Add the folder to git's safe.directory setting to allow it.",
+            ),
+        ),
+        GitFailure::OtherWorkTree => (
+            "error",
+            Some(
+                "This repository's settings name another folder as its working folder \
+                 (core.worktree). Iris does not list changes there.",
+            ),
+        ),
+        GitFailure::TimedOut => ("error", Some("Git took too long to answer.")),
+        GitFailure::Failed => ("error", Some("Git could not be run in this folder.")),
+    };
+    SessionChanges::failed(status, true, reason.map(ToString::to_string))
 }
 
 /// The changed files of the repository that holds `cwd`, on this computer.
@@ -1690,67 +1557,34 @@ pub fn collect_local_changes(cwd: Option<&str>) -> SessionChanges {
     let Some(folder) = usable_folder(cwd) else {
         return SessionChanges::failed("no_folder", true, None);
     };
-    let (in_repo, top_level, stderr) = match git_probe(&folder, &["rev-parse", "--show-toplevel"]) {
-        Ok(answer) => answer,
-        Err(failure) => return git_failure_changes(failure),
-    };
-    if !in_repo || top_level.is_empty() {
-        if stderr.contains("dubious ownership") {
-            return SessionChanges::failed(
-                "error",
-                true,
-                Some(
-                    "Git refuses to read this repository because its folder belongs to another \
-                     user. Add the folder to git's safe.directory setting to allow it."
-                        .to_string(),
-                ),
-            );
-        }
-        return SessionChanges::failed("not_repo", true, None);
-    }
-    let root = PathBuf::from(&top_level);
-
-    let listed = (|| -> Result<SessionChanges, GitFailure> {
-        let branch = git_probe(&root, &["symbolic-ref", "--short", "--quiet", "HEAD"])
-            .ok()
-            .filter(|(ok, name, _)| *ok && !name.is_empty())
-            .map(|(_, name, _)| name);
-        let base = diff_base(&root)?;
-        let status = git_read(
-            &root,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-            MAX_GIT_LIST_BYTES,
-        )?;
-        if status.exit_code != Some(0) && !status.truncated {
-            return Err(GitFailure::Failed);
-        }
-        let numstat = git_read(
-            &root,
-            &["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", &base, "--"],
-            MAX_GIT_LIST_BYTES,
-        )?;
-        let entries = parse_porcelain(complete_entries(&status));
-        let stats = parse_numstat(complete_entries(&numstat));
+    let limits = Limits::new(GIT_CHANGES_TIME);
+    let listed = SealedRepo::open(&folder, &limits).and_then(|repo| {
+        let status = repo.status(&repo.top, &["--untracked-files=all"], MAX_GIT_LIST_BYTES)?;
+        let numstat = repo.diff(&["--numstat", "-z"], &[], MAX_GIT_LIST_BYTES)?;
+        let entries = parse_porcelain(&complete_entries(&status));
+        let stats = parse_numstat(&complete_entries(&numstat));
         let untracked_lines = entries
             .iter()
             .filter(|entry| entry.index == '?')
             .take(MAX_UNTRACKED_COUNTED)
-            .filter_map(|entry| Some((entry.path.clone(), count_untracked_lines(&root, &entry.path)?)))
+            .filter_map(|entry| Some((entry.path.clone(), count_untracked_lines(&repo.top, &entry.path)?)))
             .collect();
         let (files, cut) = build_changed_files(entries, &stats, &untracked_lines, MAX_CHANGED_FILES);
         Ok(SessionChanges {
             status: "ok".to_string(),
-            root: Some(display_path(&root)),
-            branch,
+            root: Some(display_path(&repo.top)),
+            branch: repo.branch(),
             files,
             truncated: cut || status.truncated,
             local: true,
             reason: None,
         })
-    })();
+    });
     listed.unwrap_or_else(git_failure_changes)
 }
 
+const CHANGED_INSIDE_SUBMODULE: &str =
+    "Files inside this submodule were changed. Open a session in its folder to see them.";
 const DIFF_DENIED_REASON: &str = "Iris does not show files that usually hold passwords or keys.";
 
 /// The unified diff of one changed file against the last commit, on this computer. `root` is the
@@ -1773,8 +1607,7 @@ pub fn read_local_diff(root: &str, path: &str, old_path: Option<&str>, untracked
         return fail("denied", DIFF_DENIED_REASON);
     }
 
-    let common = ["--no-ext-diff", "--no-textconv", "--no-color"];
-    let result = if untracked {
+    if untracked {
         match fs::symlink_metadata(&target) {
             Ok(meta) if meta.is_dir() => return fail("invalid", "This path is a folder, not a file."),
             Ok(meta) if meta.len() > MAX_TEXT_PREVIEW_BYTES as u64 => {
@@ -1783,28 +1616,30 @@ pub fn read_local_diff(root: &str, path: &str, old_path: Option<&str>, untracked
             Ok(_) => {}
             Err(_) => return fail("missing", "This file was not found. It may have been moved or deleted."),
         }
-        let mut args = vec!["diff", "--no-index"];
-        args.extend(common);
-        // git reads `/dev/null` as "no file" on every platform.
-        args.extend(["--", "/dev/null", path]);
-        git_read(&root, &args, MAX_TEXT_PREVIEW_BYTES)
-    } else {
-        diff_base(&root).and_then(|base| {
-            let mut args = vec!["diff"];
-            args.extend(common);
-            args.extend([base.as_str(), "--"]);
-            args.extend(old_path);
-            args.push(path);
-            git_read(&root, &args, MAX_TEXT_PREVIEW_BYTES)
-        })
-    };
+    }
+    let limits = Limits::new(GIT_CHANGES_TIME);
+    let result = SealedRepo::open(&root, &limits).and_then(|repo| {
+        // Paths are below the working folder, and only that one was listed.
+        if fs::canonicalize(&repo.top).ok() != fs::canonicalize(&root).ok() {
+            return Err(GitFailure::NotRepo);
+        }
+        if untracked {
+            return repo.diff_untracked(path, MAX_TEXT_PREVIEW_BYTES);
+        }
+        let paths: Vec<&str> = old_path.into_iter().chain([path]).collect();
+        repo.diff(&[], &paths, MAX_TEXT_PREVIEW_BYTES)
+    });
     match result {
         Err(GitFailure::NotInstalled) => fail("no_git", "Git is not installed on this computer."),
-        Err(GitFailure::Failed) => fail("error", "Git could not produce this diff."),
+        Err(GitFailure::TimedOut) => fail("error", "Git took too long to answer."),
+        Err(_) => fail("error", "Git could not produce this diff."),
         Ok(output) if output.truncated => fail("too_large", "This diff is too large to show."),
+        Ok(output) if output.bytes.is_empty() && target.join(".git").exists() => {
+            fail("empty", CHANGED_INSIDE_SUBMODULE)
+        }
         // A comparison outside the index ends with 1 when the files differ.
         Ok(output) if output.exit_code == Some(0) || (untracked && output.exit_code == Some(1)) => {
-            ChangeDiff::from_text(path, output.text)
+            ChangeDiff::from_text(path, String::from_utf8_lossy(&output.bytes).into_owned())
         }
         Ok(_) => fail("error", "Git could not produce this diff."),
     }
@@ -1988,7 +1823,7 @@ pub async fn session_change_diff(
                         ChangeDiff::from_text(path, diff.to_string())
                     }
                 }
-                Some(status @ ("too_large" | "denied" | "invalid" | "missing" | "not_repo" | "no_git")) => {
+                Some(status @ ("empty" | "too_large" | "denied" | "invalid" | "missing" | "not_repo" | "no_git")) => {
                     ChangeDiff::failed(
                         status,
                         path,
@@ -2080,7 +1915,7 @@ pub fn write_project_note(path: &Path, text: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use tempfile::tempdir;
@@ -2743,18 +2578,12 @@ UU src/conflict.ts\0!! dist/\0";
         }
         let dir = tempdir().unwrap();
         let root = dir.path();
-        assert!(matches!(
-            run_git(root, &["init", "--quiet"], GIT_TIMEOUT),
-            GitRun::Done { success: true, .. }
-        ));
+        git_in(root, &["init", "--quiet"]);
         fs::create_dir(root.join("web")).unwrap();
         fs::write(root.join("web").join("staged.ts"), "export {};\n").unwrap();
         fs::write(root.join("web").join("loose.ts"), "export {};\n").unwrap();
         fs::write(root.join("top.md"), "# Top\n").unwrap();
-        assert!(matches!(
-            run_git(root, &["add", "web/staged.ts"], GIT_TIMEOUT),
-            GitRun::Done { success: true, .. }
-        ));
+        git_in(root, &["add", "web/staged.ts"]);
 
         let whole = local_git_status(&path_text(root));
         assert_eq!(whole.status, "ok");
@@ -3039,11 +2868,11 @@ UU src/conflict.ts\0!! dist/\0";
         assert_eq!(collect_local_changes(Some(&path_text(&gone))).status, "no_folder");
     }
 
-    fn git_available() -> bool {
+    pub(crate) fn git_available() -> bool {
         std::process::Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
     }
 
-    fn git_in(dir: &Path, args: &[&str]) {
+    pub(crate) fn git_in(dir: &Path, args: &[&str]) {
         let output = std::process::Command::new("git")
             .current_dir(dir)
             .args(["-c", "user.name=Demo", "-c", "user.email=demo@example.com", "-c", "core.autocrlf=false"])

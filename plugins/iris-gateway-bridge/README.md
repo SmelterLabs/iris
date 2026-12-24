@@ -188,7 +188,7 @@ The answer names the folder, its parent, the path separator, the home folder, th
 - Only absolute paths are accepted (`~` is expanded); network (UNC) paths answer 400. A missing folder answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without these routes.
 - Every check is made on the resolved path, so a link cannot lead into a refused folder. Anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker` answers 403.
 - `hidden` is true for `.git`, `node_modules`, `target` and `__pycache__` and for entries with the Windows hidden or system attribute. They are still listed; Iris decides whether to show them.
-- Git status runs `git rev-parse --show-prefix` and `git status --porcelain=v1 -z --untracked-files=normal` in the folder, with a 10 second limit. Git is started with `--no-optional-locks` and `-c core.fsmonitor=false`, so it writes nothing to the repository and does not run a file-system monitor hook named by the repository's configuration. When git is not installed or does not answer in time, `status` is `unavailable`.
+- Git status runs `git status --porcelain=v1 -z --untracked-files=normal` in the folder, with a 10 second limit. It writes nothing to the repository and runs no program that the repository names ([how](#how-git-is-run)). When git is not installed or does not answer in time, `status` is `unavailable`.
 
 ## File Preview Route
 
@@ -218,13 +218,23 @@ The answer is the file's raw bytes with its media type (`text/plain` for anythin
 | Route | Query parameters | Answer |
 |---|---|---|
 | `/api/iris/git/changes` | `cwd`: the session's folder (absolute). | `status` (`ok`, `no_folder`, `not_repo` or `no_git`) and, when `ok`: `root`, `branch`, `porcelain` (the output of `git status --porcelain=v1 -z --untracked-files=all`), `numstat` (the output of `git diff --numstat -z` against the last commit), `untracked_lines` (line counts of untracked text files) and `truncated`. |
-| `/api/iris/git/diff` | `root`: the repository root the first route named. `path`: a file below it. `old_path`: the earlier path of a renamed file. `untracked`: `1` for a file git does not track. | `status` (`ok`, `too_large`, `missing`, `not_repo` or `no_git`) and, when `ok`, `diff`: the unified diff against the last commit. |
+| `/api/iris/git/diff` | `root`: the repository root the first route named. `path`: a file below it. `old_path`: the earlier path of a renamed file. `untracked`: `1` for a file git does not track. | `status` (`ok`, `empty`, `too_large`, `missing`, `not_repo` or `no_git`) and, when `ok`, `diff`: the unified diff against the last commit. `empty` is a submodule in which only files changed; `message` says so. |
 
 - Both routes require the gateway's API key, checked by the gateway's own code.
-- Read-only: only `git rev-parse`, `symbolic-ref`, `hash-object`, `status` and `diff` are run. Nothing is staged, committed, checked out or written.
-- git runs without prompts, without the programs a repository's own configuration can name (external diff, text conversion, file monitor), and with paths taken literally.
+- Read-only: only `git rev-parse`, `symbolic-ref`, `config --list`, `hash-object`, `ls-files`, `status` and `diff` are run. Nothing is staged, committed, checked out or written to the repository.
 - `path` and `old_path` must be relative paths below the root, without `..`; anything else answers 400. The files the file preview route refuses (`.env`, key files, `.ssh` and similar) answer 403 here too, so their content is never part of a diff.
-- Limits: 4 MB of status output, 2 MB per diff. A longer diff answers `too_large`.
+- Limits: 4 MB of status output, 2 MB per diff, 30 seconds. A longer diff answers `too_large`.
+
+### How git is run
+
+A repository's own configuration can name programs that git starts while it only compares files: filters, hooks, a file-system monitor, the command that fetches a missing object. For both groups of routes, `git status` and `git diff` therefore never open it ([`sealed_git.py`](sealed_git.py)). They get a temporary git directory with a copy of the index and ignore rules and with the settings that name no program.
+
+- Filters of the gateway account's own git configuration, such as Git LFS, keep working. Those of the repository do not run.
+- Submodules are read in the same way and listed when anything inside them changed.
+- A repository whose `core.worktree` names another folder is refused: a prepared project could have the files there listed and shown.
+- Objects missing from a partial clone are not fetched.
+- At most 512 MB is copied for one answer.
+- git is started from an absolute folder of `PATH`, never from the folder the gateway runs in.
 
 ## Session Titles Route
 

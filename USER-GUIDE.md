@@ -828,9 +828,13 @@ Each git-tracked row shows a letter for the kind of change, the path with its fo
 
 **When the list is updated:** when you open the tab, as file-mutating tools finish during a run, when a turn of the session finishes, and when you click **Refresh**. Iris does not poll in the background, so click **Refresh** after you change files or commit yourself.
 
-**The tab only looks.** It never stages, commits, discards or changes anything in the repository.
+**The tab only looks.** It never stages, commits, discards or changes anything in the repository. The Files and Changes tabs also run no program that a project's own git settings name, so opening a project you do not know is safe in this respect. That has three effects:
 
-**When there is no list, the tab says why:** **This session** shows **No files changed in this session** (and still lists session edits in non-git folders). **Repo** reports **No changes**, **Not a git repository**, **No project folder**, **Git is not installed** (install git, then click **Refresh**), **Changes are not available for this host**, **Host not reachable**, or **Could not read the changes**. That last one includes git's reason, for example a repository folder owned by another user.
+- **Filters** set up in the project itself (git-crypt does this, for example) are left out: such a file can show as modified after it was only saved again, and its diff compares the stored form with the file on disk. Filters from your own git settings, such as Git LFS, work as usual.
+- **Submodules** are listed when anything inside them changed. To see which files, open a session in the submodule's folder.
+- **Partial clones:** contents that were never downloaded are not fetched, so line counts or a diff can be missing.
+
+**When there is no list, the tab says why:** **This session** shows **No files changed in this session** (and still lists session edits in non-git folders). **Repo** reports **No changes**, **Not a git repository**, **No project folder**, **Git is not installed** (install git, then click **Refresh**), **Changes are not available for this host**, **Host not reachable**, or **Could not read the changes**. That last one includes the reason, for example a repository folder owned by another user, or a project whose settings name another folder as its working folder.
 
 No diff is shown for a file that usually holds passwords or keys, or for a diff larger than 2 MB. Such a file is still listed by name.
 
