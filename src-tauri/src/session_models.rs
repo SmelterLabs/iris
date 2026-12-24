@@ -254,7 +254,7 @@ fn read_store(path: &Path) -> ChoiceMap {
 
 fn write_store(path: &Path, choices: &ChoiceMap) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        crate::private_files::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(&StoreFile {
         version: STORE_VERSION,
@@ -262,7 +262,7 @@ fn write_store(path: &Path, choices: &ChoiceMap) -> std::io::Result<()> {
     })
     .map_err(std::io::Error::other)?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
+    crate::private_files::write(&tmp, json)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }

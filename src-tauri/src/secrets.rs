@@ -181,7 +181,7 @@ impl FileSecretStore {
             message: "secret file lock poisoned".to_string(),
         })?;
         if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| SecretError::Keyring {
+            crate::private_files::create_dir_all(parent).map_err(|e| SecretError::Keyring {
                 secret_ref: String::new(),
                 message: format!("failed to create secrets dir: {e}"),
             })?;

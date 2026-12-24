@@ -180,7 +180,11 @@ const HOST_PATTERN = /^(localhost|\[[0-9a-f:.]+\]|(\d{1,3}\.){3}\d{1,3}|([a-z0-9
 
 function isLocalHost(host: string): boolean {
   const name = host.replace(/:\d+$/, '').toLowerCase();
-  return name === 'localhost' || name === '[::1]' || /^127\.|^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(name);
+  if (name === 'localhost' || name === '[::1]') return true;
+  // A host is an IPv4 address only when its last part is a number (decimal or hex, as the
+  // URL parser reads it). Without this, a public name such as `10.example.com` would pass.
+  if (!/\.(\d+|0x[\da-f]*)$/.test(name)) return false;
+  return /^127\.|^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(name);
 }
 
 /**

@@ -152,8 +152,9 @@ fn clean_optional(value: Option<&str>) -> Option<String> {
 /// computer and where files are written: the gateway restart command (a shell command)
 /// and the Hermes folder. `stored` is the host as saved, or `None` for a new host.
 ///
-/// The desktop app's web server asks this before a browser's edit is accepted: a paired
-/// phone can do a great deal, but it must not be able to give Iris a command to run.
+/// The web server asks this before a browser's edit is accepted, in the desktop app and in
+/// `iris-web`: a browser can do a great deal, but it must not be able to give Iris a command
+/// to run.
 pub fn keeps_computer_only_host_settings(stored: Option<&HostConfig>, input: &HostInput) -> bool {
     let saved = |field: fn(&HostConfig) -> &Option<String>| stored.and_then(|host| clean_optional(field(host).as_deref()));
     clean_optional(input.gateway_restart_command.as_deref()) == saved(|host| &host.gateway_restart_command)

@@ -31,6 +31,7 @@ mod media_stream;
 pub mod microphone;
 pub mod local_state;
 pub mod native_gateway;
+mod private_files;
 pub mod project_files;
 pub mod provider_auth;
 pub mod restart_resume;
@@ -166,6 +167,7 @@ impl AppState {
     #[cfg(feature = "desktop")]
     fn load() -> Result<Self, String> {
         let config_path = default_config_path().map_err(|e| e.to_string())?;
+        private_files::restrict_existing(&config_path, config::platform_config_dir().as_deref());
         let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
@@ -203,6 +205,7 @@ impl AppState {
             Some(path) => path,
             None => default_config_path().map_err(|e| e.to_string())?,
         };
+        private_files::restrict_existing(&config_path, config::platform_config_dir().as_deref());
         let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
@@ -1032,14 +1035,14 @@ async fn create_job(
 ) -> Result<Value, String> {
     let cfg = state.snapshot_config()?;
     if let Some(val) =
-        native_gateway::job_action_native(&state, &cfg, &agent_id, Method::POST, "", Some(&body))
+        native_gateway::job_action_native(&state, &cfg, &agent_id, Method::POST, None, None, Some(&body))
             .await?
     {
         return Ok(val);
     }
     state
         .gateway
-        .job_action(&cfg, &agent_id, Method::POST, "", Some(&body))
+        .job_action(&cfg, &agent_id, Method::POST, None, None, Some(&body))
         .await
         .map_err(|e| e.to_string())
 }
@@ -1057,7 +1060,8 @@ async fn patch_job(
         &cfg,
         &agent_id,
         Method::PATCH,
-        &format!("/{job_id}"),
+        Some(&job_id),
+        None,
         Some(&body),
     )
     .await?
@@ -1066,7 +1070,7 @@ async fn patch_job(
     }
     state
         .gateway
-        .job_action(&cfg, &agent_id, Method::PATCH, &format!("/{job_id}"), Some(&body))
+        .job_action(&cfg, &agent_id, Method::PATCH, Some(&job_id), None, Some(&body))
         .await
         .map_err(|e| e.to_string())
 }
@@ -1083,7 +1087,8 @@ async fn delete_job(
         &cfg,
         &agent_id,
         Method::DELETE,
-        &format!("/{job_id}"),
+        Some(&job_id),
+        None,
         None,
     )
     .await?
@@ -1092,7 +1097,7 @@ async fn delete_job(
     }
     state
         .gateway
-        .job_action(&cfg, &agent_id, Method::DELETE, &format!("/{job_id}"), None)
+        .job_action(&cfg, &agent_id, Method::DELETE, Some(&job_id), None, None)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1109,7 +1114,8 @@ async fn pause_job(
         &cfg,
         &agent_id,
         Method::POST,
-        &format!("/{job_id}/pause"),
+        Some(&job_id),
+        Some("pause"),
         None,
     )
     .await?
@@ -1118,7 +1124,7 @@ async fn pause_job(
     }
     state
         .gateway
-        .job_action(&cfg, &agent_id, Method::POST, &format!("/{job_id}/pause"), None)
+        .job_action(&cfg, &agent_id, Method::POST, Some(&job_id), Some("pause"), None)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1135,7 +1141,8 @@ async fn resume_job(
         &cfg,
         &agent_id,
         Method::POST,
-        &format!("/{job_id}/resume"),
+        Some(&job_id),
+        Some("resume"),
         None,
     )
     .await?
@@ -1144,7 +1151,7 @@ async fn resume_job(
     }
     state
         .gateway
-        .job_action(&cfg, &agent_id, Method::POST, &format!("/{job_id}/resume"), None)
+        .job_action(&cfg, &agent_id, Method::POST, Some(&job_id), Some("resume"), None)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1161,7 +1168,8 @@ async fn run_job_now(
         &cfg,
         &agent_id,
         Method::POST,
-        &format!("/{job_id}/run"),
+        Some(&job_id),
+        Some("run"),
         None,
     )
     .await?
@@ -1170,7 +1178,7 @@ async fn run_job_now(
     }
     state
         .gateway
-        .job_action(&cfg, &agent_id, Method::POST, &format!("/{job_id}/run"), None)
+        .job_action(&cfg, &agent_id, Method::POST, Some(&job_id), Some("run"), None)
         .await
         .map_err(|e| e.to_string())
 }

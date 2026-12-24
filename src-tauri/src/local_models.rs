@@ -301,7 +301,7 @@ fn read_entries(path: &Path) -> Result<Vec<Entry>, String> {
 fn save_entries(path: &Path, entries: &[Entry]) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(entries).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, bytes).and_then(|_| fs::rename(tmp, path)).map_err(|_| "Could not save local model settings.".into())
+    crate::private_files::write(&tmp, bytes).and_then(|_| fs::rename(tmp, path)).map_err(|_| "Could not save local model settings.".into())
 }
 
 async fn verify_entry(state: &AppState, cfg: &IrisConfig, entry: &Entry) -> Result<(), String> {

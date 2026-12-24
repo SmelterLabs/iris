@@ -317,7 +317,8 @@ async fn handle_attachment_upload(
         Ok(started) => started,
         Err(message) => return upload_error(StatusCode::INTERNAL_SERVER_ERROR, message),
     };
-    let mut file = match tokio::fs::File::create(&path).await {
+    let options = tokio::fs::OpenOptions::from(crate::private_files::write_options());
+    let mut file = match options.open(&path).await {
         Ok(file) => file,
         Err(e) => {
             return upload_error(
@@ -422,18 +423,21 @@ fn opt_arg<T: DeserializeOwned>(args: &Value, key: &str) -> Result<Option<T>, (S
     }
 }
 
-/// In the desktop app, a browser's edit of a host must leave alone what decides which
-/// command Iris runs on the computer and where it writes; those are set in the app's own
-/// window. (`iris-web` has no window, so there its own Settings page stays the place.)
-#[cfg(feature = "desktop")]
+/// A browser's edit of a host must leave alone what decides which command Iris runs on the
+/// computer and where it writes. Those are set in the desktop app's own window, or, for
+/// `iris-web`, which has no window, in its config file.
 fn computer_only(kept: bool) -> Result<(), (StatusCode, String)> {
     if kept {
         return Ok(());
     }
+    let place = if cfg!(feature = "desktop") {
+        "in Iris on the computer itself"
+    } else {
+        "in the config file on the computer that runs iris-web"
+    };
     Err((
         StatusCode::FORBIDDEN,
-        "The gateway restart command and the Hermes folder can only be changed in Iris on the computer itself."
-            .to_string(),
+        format!("The gateway restart command and the Hermes folder can only be changed {place}."),
     ))
 }
 
@@ -968,19 +972,15 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "settings_get_workspace" => map_settings(workspace_settings::settings_get_workspace(state)),
         "settings_create_host" => {
             let input: workspace_settings::HostInput = req_arg(&args, "input")?;
-            #[cfg(feature = "desktop")]
             computer_only(workspace_settings::keeps_computer_only_host_settings(None, &input))?;
             map_settings(workspace_settings::settings_create_host(state, input, opt_arg(&args, "token")?))
         }
         "settings_update_host" => {
             let host_id: String = req_arg(&args, "hostId")?;
             let input: workspace_settings::HostInput = req_arg(&args, "input")?;
-            #[cfg(feature = "desktop")]
-            {
-                let cfg = state.snapshot_config().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-                let stored = cfg.hosts.iter().find(|host| host.id == host_id);
-                computer_only(workspace_settings::keeps_computer_only_host_settings(stored, &input))?;
-            }
+            let cfg = state.snapshot_config().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let stored = cfg.hosts.iter().find(|host| host.id == host_id);
+            computer_only(workspace_settings::keeps_computer_only_host_settings(stored, &input))?;
             map_settings(workspace_settings::settings_update_host(state, host_id, input))
         }
         "settings_remove_host" => map_settings(workspace_settings::settings_remove_host(
@@ -1545,6 +1545,78 @@ mod tests {
         server.abort();
     }
 
+    /// Over HTTP, without pairing: no edit of a host sets or changes the command that
+    /// **Restart Gateway** runs in a shell, or the Hermes folder; every other edit still works.
+    #[tokio::test]
+    async fn a_host_saved_over_http_keeps_its_restart_command_and_hermes_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        std::fs::write(
+            &cfg_path,
+            r#"{"version":1,"hosts":[
+                {"id":"host-plain","name":"Plain","baseUrl":"http://127.0.0.1:18642","secretRef":"iris:host:host-plain"},
+                {"id":"host-set","name":"Set","baseUrl":"http://127.0.0.1:18643","secretRef":"iris:host:host-set",
+                 "gatewayRestartCommand":"echo restart","hermesHome":"/workspace/hermes"}
+            ],"agents":[],"projects":[]}"#,
+        )
+        .unwrap();
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let post = |command: &str, body: Value| {
+            client.post(format!("http://{addr}/api/cmd/{command}")).json(&body).send()
+        };
+
+        let before = std::fs::read_to_string(&cfg_path).unwrap();
+        let plain = json!({ "name": "Plain", "baseUrl": "http://127.0.0.1:18642" });
+        let set = json!({
+            "name": "Set", "baseUrl": "http://127.0.0.1:18643",
+            "gatewayRestartCommand": "echo restart", "hermesHome": "/workspace/hermes"
+        });
+        let new = json!({ "name": "New", "baseUrl": "http://127.0.0.1:18644" });
+        let with = |input: &Value, key: &str, value: Value| {
+            let mut input = input.clone();
+            input[key] = value;
+            input
+        };
+        for (key, value) in [("gatewayRestartCommand", "echo changed"), ("hermesHome", "/workspace/other")] {
+            for (command, body) in [
+                ("settings_create_host", json!({ "input": with(&new, key, json!(value)) })),
+                ("settings_update_host", json!({ "hostId": "host-plain", "input": with(&plain, key, json!(value)) })),
+                ("settings_update_host", json!({ "hostId": "host-set", "input": with(&set, key, json!(value)) })),
+                ("settings_update_host", json!({ "hostId": "host-set", "input": with(&set, key, Value::Null) })),
+            ] {
+                let refused = post(command, body.clone()).await.unwrap();
+                assert_eq!(refused.status(), reqwest::StatusCode::FORBIDDEN, "{command} {body}");
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), before);
+
+        // What the Settings page sends for any other change goes through.
+        for (command, body) in [
+            ("settings_create_host", json!({ "input": new })),
+            ("settings_update_host", json!({ "hostId": "host-plain", "input": with(&plain, "name", json!("Renamed")) })),
+            ("settings_update_host", json!({ "hostId": "host-set", "input": with(&set, "gatewayRestartTimeoutSecs", json!(600)) })),
+        ] {
+            let saved = post(command, body.clone()).await.unwrap();
+            assert_eq!(saved.status(), reqwest::StatusCode::OK, "{command} {body}");
+        }
+        let hosts = serde_json::from_str::<Value>(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap()["hosts"].clone();
+        assert_eq!(hosts[0]["name"], "Renamed");
+        assert_eq!(hosts[1]["gatewayRestartTimeoutSecs"], 600);
+        assert_eq!(hosts[1]["gatewayRestartCommand"], "echo restart");
+        assert_eq!(hosts[1]["hermesHome"], "/workspace/hermes");
+        assert_eq!(hosts[2]["name"], "New");
+
+        server.abort();
+    }
+
     #[tokio::test]
     async fn saving_some_preferences_keeps_the_rest_and_tells_every_client() {
         let dir = tempfile::tempdir().unwrap();
@@ -1936,27 +2008,24 @@ mod frontend_tests {
         }
     }
 
-    /// In the desktop app a browser must not be able to hand Iris a command to run. Both
-    /// ways of saving a host check the edit first, and the check is compiled into exactly
-    /// the build that has a desktop window.
+    /// A browser must not be able to hand Iris a command to run. Both ways of saving a host
+    /// check the edit first, and the check is compiled into every build.
     #[test]
-    fn a_browser_cannot_set_what_iris_runs_on_the_computer_in_the_desktop_app() {
+    fn a_browser_cannot_set_what_iris_runs_on_the_computer() {
         let source = include_str!("web_server.rs");
         let dispatcher = &source[source.find("async fn dispatch_command").unwrap()
             ..source.find("pub fn resolve_dist_dir").unwrap()];
         for arm in ["\"settings_create_host\" =>", "\"settings_update_host\" =>"] {
             let body = &dispatcher[dispatcher.find(arm).unwrap()..];
             let body = &body[..body.find("map_settings(").unwrap()];
-            assert!(body.contains("#[cfg(feature = \"desktop\")]"), "{arm}");
+            assert!(!body.contains("#[cfg("), "{arm}");
             assert!(body.contains("computer_only(workspace_settings::keeps_computer_only_host_settings("), "{arm}");
         }
-        #[cfg(feature = "desktop")]
-        {
-            assert!(computer_only(true).is_ok());
-            let (status, message) = computer_only(false).unwrap_err();
-            assert_eq!(status, StatusCode::FORBIDDEN);
-            assert!(message.contains("only be changed in Iris on the computer itself"), "{message}");
-        }
+        assert!(computer_only(true).is_ok());
+        let (status, message) = computer_only(false).unwrap_err();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let place = if cfg!(feature = "desktop") { "in Iris on the computer itself" } else { "in the config file" };
+        assert!(message.contains(&format!("only be changed {place}")), "{message}");
     }
 
     #[tokio::test]

@@ -57,8 +57,16 @@ export function bubbleClass(side: BubbleSide, width: BubbleWidth = 'fit'): strin
 }
 
 const FENCED_CODE = /^ {0,3}(```|~~~)/m;
-/** The delimiter row under a table header, for example `|---|:--:|`. */
-const TABLE_DELIMITER_ROW = /^\s*(\|\s*:?-+:?\s*\|?|:?-+:?\s*\|)(\s*:?-+:?\s*\|?)*\s*$/m;
+/**
+ * The delimiter row under a table header, for example `|---|:--:|`.
+ *
+ * A finished reply can hold any text and is tested on the UI thread, so the pattern may read
+ * a row in only one way: a cell takes its whole run of dashes and the colon after it, and
+ * white space belongs to what stands before it. With a choice there, a line that almost
+ * matches takes twice as long for every further dash, colon or space.
+ */
+const TABLE_DELIMITER_ROW =
+  /^[^\S\r\n\u2028\u2029]*(?:\|\s*(?=[:-])|:?-+:?\s*\|\s*)(?::?-+(?::|(?![:-]))\s*(?:\|\s*)?)*$/m;
 const MARKDOWN_IMAGE = /!\[[^\]]*\]\(/;
 const WIDE_HTML = /<(table|pre|img|details)\b/i;
 

@@ -210,6 +210,27 @@ describe('address field', () => {
     expect(normalizeAddress('192.168.1.20')).toEqual({ kind: 'url', url: 'http://192.168.1.20/' });
     expect(normalizeAddress('10.0.0.5:9000')).toEqual({ kind: 'url', url: 'http://10.0.0.5:9000/' });
     expect(normalizeAddress('203.0.113.7')).toEqual({ kind: 'url', url: 'https://203.0.113.7/' });
+    expect(normalizeAddress('172.16.0.5')).toEqual({ kind: 'url', url: 'http://172.16.0.5/' });
+    // Short and hex spellings of an IPv4 address, which the URL parser writes out in full.
+    expect(normalizeAddress('10.0.10')).toEqual({ kind: 'url', url: 'http://10.0.0.10/' });
+    expect(normalizeAddress('10.0.0.0x10')).toEqual({ kind: 'url', url: 'http://10.0.0.16/' });
+  });
+
+  it('uses https:// for a site name that only begins like a private address', () => {
+    for (const host of [
+      '10.example.com',
+      '127.example.com',
+      '192.168.example.com',
+      '172.16.example.com',
+      '10.0.0.5.example.com',
+      '127.0.0.1.example.com',
+    ]) {
+      expect(normalizeAddress(host), host).toEqual({ kind: 'url', url: `https://${host}/` });
+    }
+    expect(normalizeAddress('10.example.com:8080/login')).toEqual({
+      kind: 'url',
+      url: 'https://10.example.com:8080/login',
+    });
   });
 
   it('searches for anything that is not an address', () => {

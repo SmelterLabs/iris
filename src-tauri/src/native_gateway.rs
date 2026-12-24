@@ -104,7 +104,7 @@ impl SessionCacheStore {
             };
             if let Ok(json) = serde_json::to_string(&disk) {
                 let tmp = path.with_extension("json.tmp");
-                if std::fs::write(&tmp, json).is_ok() {
+                if crate::private_files::write(&tmp, json).is_ok() {
                     let _ = std::fs::rename(&tmp, path);
                 }
             }
@@ -1436,26 +1436,43 @@ pub async fn list_all_jobs_hybrid(state: &AppState, cfg: &IrisConfig) -> AllJobs
     AllJobsResponse { jobs, errors }
 }
 
+/// The path below a jobs route: nothing for the list itself, else one job and the action on
+/// it. The id comes from the caller, so it is kept to one path segment and cannot lead to
+/// another gateway route.
+pub(crate) fn job_path(job_id: Option<&str>, action: Option<&str>) -> Result<String, String> {
+    let Some(job_id) = job_id else {
+        return Ok(String::new());
+    };
+    if matches!(job_id, "" | "." | "..") || job_id.contains(['/', '\\']) {
+        return Err("Invalid job id.".to_string());
+    }
+    let job = urlencoding_simple(job_id);
+    Ok(match action {
+        Some(action) => format!("/{job}/{action}"),
+        None => format!("/{job}"),
+    })
+}
+
 pub async fn job_action_native(
     state: &AppState,
     cfg: &IrisConfig,
     agent_id: &str,
     method: Method,
-    suffix: &str,
+    job_id: Option<&str>,
+    action: Option<&str>,
     body: Option<&Value>,
 ) -> Result<Option<Value>, String> {
+    let (native_method, native_action) = match (method, action) {
+        (Method::PATCH, action) => (Method::PUT, action),
+        (_, Some("run")) => (Method::POST, Some("trigger")),
+        other => other,
+    };
+    let job_path = job_path(job_id, native_action)?;
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
-    let (native_method, native_suffix) = if method == Method::PATCH {
-        (Method::PUT, suffix.to_string())
-    } else if let Some(prefix) = suffix.strip_suffix("/run") {
-        (Method::POST, format!("{prefix}/trigger"))
-    } else {
-        (method, suffix.to_string())
-    };
     let path = format!(
-        "/api/cron/jobs{native_suffix}?{}",
+        "/api/cron/jobs{job_path}?{}",
         profile_query_required(profile.as_deref())
     );
     let resp = match host_link
@@ -3010,6 +3027,106 @@ mod tests {
             "expected actionable native-unavailable health error, got: {:?}",
             health.error
         );
+    }
+
+    #[tokio::test]
+    async fn a_job_id_never_leaves_the_jobs_route() {
+        use crate::session_link::ticket_client::{
+            DialError, DialWsFuture, HostDialer, HttpTicketGrant, MintHttpFuture,
+        };
+        use crate::session_link::SessionLinks;
+        use crate::EventEmitter;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct Dialer {
+            origin: String,
+            tickets: Arc<AtomicUsize>,
+        }
+        impl HostDialer for Dialer {
+            fn dial_ws(&self) -> DialWsFuture {
+                Box::pin(async { Err(DialError::Unsupported("unused".into())) })
+            }
+            fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
+                self.tickets.fetch_add(1, Ordering::SeqCst);
+                let api_origin = self.origin.clone();
+                Box::pin(async move {
+                    Ok(HttpTicketGrant { api_origin, ticket: "t-1".into(), expires_in: 30 })
+                })
+            }
+            fn probe_succeeded(&self) -> bool {
+                true
+            }
+            fn invalidate_channel(&self) {}
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = Arc::clone(&seen);
+        let app = axum::Router::new().fallback(
+            move |method: axum::http::Method, uri: axum::http::Uri| {
+                log.lock().unwrap().push(format!("{method} {uri}"));
+                async { axum::Json(json!({})) }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = crate::media_stream::tests::fixture(&dir, &origin);
+        let tickets = Arc::new(AtomicUsize::new(0));
+        let minted = Arc::clone(&tickets);
+        state.links = Arc::new(SessionLinks::with_dialer_factory(
+            EventEmitter::for_channel(state.web_events.clone()),
+            Arc::new(move |_, _| {
+                Arc::new(Dialer { origin: origin.clone(), tickets: Arc::clone(&minted) })
+            }),
+        ));
+        let cfg = state.snapshot_config().unwrap();
+        let body = json!({ "name": "Nightly check" });
+
+        for (method, id, action, native, api) in [
+            (Method::POST, None, None, "POST /api/cron/jobs", "POST /api/jobs"),
+            (Method::PATCH, Some("job-1"), None, "PUT /api/cron/jobs/job-1", "PATCH /api/jobs/job-1"),
+            (Method::DELETE, Some("job-1"), None, "DELETE /api/cron/jobs/job-1", "DELETE /api/jobs/job-1"),
+            (Method::POST, Some("job-1"), Some("pause"), "POST /api/cron/jobs/job-1/pause", "POST /api/jobs/job-1/pause"),
+            (Method::POST, Some("job-1"), Some("resume"), "POST /api/cron/jobs/job-1/resume", "POST /api/jobs/job-1/resume"),
+            (Method::POST, Some("job-1"), Some("run"), "POST /api/cron/jobs/job-1/trigger", "POST /api/jobs/job-1/run"),
+            // What a URL would read as something else stays part of the id.
+            (Method::PATCH, Some("a b?c#d"), None, "PUT /api/cron/jobs/a%20b%3Fc%23d", "PATCH /api/jobs/a%20b%3Fc%23d"),
+            (Method::PATCH, Some("%2e%2e"), None, "PUT /api/cron/jobs/%252e%252e", "PATCH /api/jobs/%252e%252e"),
+            (Method::PATCH, Some(".\t."), None, "PUT /api/cron/jobs/.%09.", "PATCH /api/jobs/.%09."),
+        ] {
+            seen.lock().unwrap().clear();
+            job_action_native(&state, &cfg, "alpha", method.clone(), id, action, Some(&body))
+                .await
+                .unwrap()
+                .expect("a local agent is reached over the session connection");
+            state.gateway.job_action(&cfg, "alpha", method, id, action, Some(&body)).await.unwrap();
+            assert_eq!(*seen.lock().unwrap(), [format!("{native}?profile=default"), api.to_string()]);
+        }
+
+        seen.lock().unwrap().clear();
+        tickets.store(0, Ordering::SeqCst);
+        for id in ["", ".", "..", "../../config", "../../config#", "..\\..\\config", "job-1/run", "/"] {
+            for (method, action) in [
+                (Method::PATCH, None),
+                (Method::DELETE, None),
+                (Method::POST, Some("pause")),
+                (Method::POST, Some("run")),
+            ] {
+                let native =
+                    job_action_native(&state, &cfg, "alpha", method.clone(), Some(id), action, Some(&body)).await;
+                assert_eq!(native.unwrap_err(), "Invalid job id.", "{id:?}");
+                let api = state.gateway.job_action(&cfg, "alpha", method, Some(id), action, Some(&body)).await;
+                assert!(api.unwrap_err().to_string().contains("Invalid job id."), "{id:?}");
+            }
+        }
+        assert_eq!(tickets.load(Ordering::SeqCst), 0, "no ticket is asked for");
+        assert!(seen.lock().unwrap().is_empty(), "nothing reaches the gateway");
+        server.abort();
     }
 
     #[test]

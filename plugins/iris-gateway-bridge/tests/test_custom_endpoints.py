@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import copy
 import importlib
 import json
+import socket
 import sys
 import threading
+import time
 import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -189,6 +192,112 @@ def test_probe_reads_models_and_never_follows_redirects():
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def probe_raw_server(answer, scheme="http"):
+    """Probe a loopback server that hands its one connection to `answer(client, stop)`."""
+    stop = threading.Event()
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(5)
+
+    def serve():
+        try:
+            client, _ = listener.accept()
+            with client:
+                client.recv(65536)
+                answer(client, stop)
+        except OSError:
+            pass  # The probe hung up, which is what ends a dripping answer.
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        started = time.monotonic()
+        found = endpoints.discover(f"{scheme}://127.0.0.1:{listener.getsockname()[1]}/v1")
+        return found, time.monotonic() - started
+    finally:
+        stop.set()
+        thread.join(5)
+        listener.close()
+
+
+@pytest.mark.parametrize(("scheme", "start"), [
+    ("http", b"HTTP/1.1 200 OK\r\n\r\n"),
+    ("http", b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n"),
+    ("http", b"HTTP/1.1 200 OK\r\nX-Demo: "),
+    ("http", b"HTTP/1.1 200 "),
+    ("https", b"\x16\x03\x03\x40\x00"),
+], ids=["body", "sized-body", "header", "status-line", "tls-handshake"])
+def test_probe_of_a_dripping_server_ends_at_the_overall_deadline(monkeypatch, scheme, start):
+    monkeypatch.setattr(endpoints, "PROBE_SECONDS", 0.5)
+
+    def drip(client, stop):
+        client.sendall(start)
+        give_up = time.monotonic() + 5
+        while time.monotonic() < give_up and not stop.wait(0.05):
+            client.sendall(b"1")
+
+    found, seconds = probe_raw_server(drip, scheme)
+    assert found == []
+    assert 0.3 < seconds < 2.5
+
+
+def test_probe_accepts_an_answer_that_arrives_in_pieces_before_the_deadline():
+    body = b'{"data":[{"id":"demo/slow"}]}'
+
+    def trickle(client, stop):
+        client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body))
+        for i in range(0, len(body), 5):
+            stop.wait(0.05)
+            client.sendall(body[i:i + 5])
+
+    assert probe_raw_server(trickle)[0] == ["demo/slow"]
+
+
+def test_waiting_probes_leave_the_shared_executor_free(monkeypatch):
+    profile = contextvars.ContextVar("profile", default=None)
+    release = threading.Event()
+    seen = []
+
+    def execute(body):
+        seen.append((body["action"], profile.get()))
+        if body["action"] != "list":
+            release.wait(10)
+        return {"endpoints": []}
+
+    monkeypatch.setattr(endpoints, "execute", execute)
+
+    class Adapter:
+        def _http_route_table(self):
+            return []
+
+        def _check_auth(self, request):
+            return None
+
+    class Request:
+        def __init__(self, action):
+            self.action = action
+
+        async def json(self):
+            return {"action": self.action}
+
+    endpoints.install_routes(Adapter)
+    handler = Adapter()._http_route_table()[0][2]
+
+    async def scenario():
+        profile.set("agent-alpha")
+        # More than asyncio's default executor has threads on any computer.
+        probes = [asyncio.create_task(handler(Request(action))) for action in ("discover", "status") * 20]
+        try:
+            await asyncio.sleep(0.1)
+            listed = await asyncio.wait_for(handler(Request("list")), 5)
+        finally:
+            release.set()
+        return [listed, *await asyncio.gather(*probes)]
+
+    assert {response.status for response in asyncio.run(scenario())} == {200}
+    assert len(seen) == 41
+    assert {name for _, name in seen} == {"agent-alpha"}
 
 
 def test_legacy_route_auth_and_native_rpc_use_the_same_operation(monkeypatch):

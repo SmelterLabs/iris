@@ -68,11 +68,11 @@ pub fn save_session_seen_file(path: &Path, markers: &SeenMarkers) -> std::io::Re
     }
     let _guard = SAVE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        crate::private_files::create_dir_all(parent)?;
     }
     let json = serde_json::to_string(markers).map_err(std::io::Error::other)?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
+    crate::private_files::write(&tmp, json)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }

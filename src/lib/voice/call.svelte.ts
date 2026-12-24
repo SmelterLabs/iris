@@ -432,6 +432,8 @@ export class VoiceCall {
     this.starting = true;
     const epoch = ++this.epoch;
     this.notice = null;
+    // Before the first await: Mute can be pressed from here on, and that choice must hold.
+    this.muted = false;
     this.status = 'connecting';
     // Whatever an earlier call saw belongs to another chat; this chat's turn is observed anew.
     this.run = null;
@@ -697,7 +699,8 @@ export class VoiceCall {
     const session = CALL_ENGINES[engine].create(handlers, agentId);
     this.session = session;
     this.starting = false;
-    this.muted = false;
+    // Mute pressed while the history loaded, before there was a session to tell.
+    if (this.muted) session.setMuted(true);
 
     try {
       await session.start(history);

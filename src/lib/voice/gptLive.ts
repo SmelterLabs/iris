@@ -248,12 +248,20 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     })
 
     for (const track of this.microphone.getAudioTracks()) {
+      // A mute pressed before the microphone opened found no track to disable: apply it here.
+      track.enabled = !this.micMuted
       connection.addTrack(track, this.microphone)
     }
 
     // Register the data channel before the offer so its m-line is negotiated.
     const events = connection.createDataChannel('oai-events')
     this.events = events
+    events.addEventListener('open', () => {
+      // A mute pressed before the channel opened could not be sent: tell the vendor now.
+      if (this.micMuted) {
+        this.setMuted(true)
+      }
+    })
     events.addEventListener('message', ({ data }) => this.handleEvent(String(data)))
     events.addEventListener('close', () => {
       if (!this.finalized) {

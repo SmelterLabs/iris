@@ -5,8 +5,9 @@
 //!
 //! - **Chromium browsers are asked.** The user switches on the browser's own "Allow remote
 //!   debugging" setting. Iris reads the address the browser then publishes in the
-//!   `DevToolsActivePort` file of its data folder, makes one connection, and sends one
-//!   `Storage.getCookies` call. The browser decides whether to prompt before answering.
+//!   `DevToolsActivePort` file of its data folder, makes one connection, checks that the
+//!   program at its other end is that browser or at least runs under the user's own account,
+//!   and sends one `Storage.getCookies` call. The browser decides whether to prompt before answering.
 //! - **Firefox's cookie file is read.** It is an unencrypted SQLite file. It is opened
 //!   read-only and never copied, and only when a consistent read is possible.
 //!
@@ -116,6 +117,17 @@ impl ImportError {
 
     fn unreadable(name: &str, why: &str) -> Self {
         Self::new("unreadable", format!("The cookies of {name} could not be read: {why}"))
+    }
+
+    fn not_the_browser(name: &str) -> Self {
+        Self::unreadable(
+            name,
+            &format!(
+                "the program that answers at its debugging address could not be confirmed to be \
+                 {name} or to run under your Windows account, so it was not asked. Close {name} \
+                 completely, start it again, switch on its remote debugging setting, and try again."
+            ),
+        )
     }
 
     fn cancelled() -> Self {
@@ -652,14 +664,305 @@ enum FetchFailure {
     TimedOut,
     /// The browser answered with something that is not a cookie list.
     Garbled,
+    /// Something listens on the port, and it is not known to be the user's browser.
+    NotTheBrowser,
+}
+
+/// Who serves a connection to a port of this computer, from the operating system's table of
+/// connections, and what is known about that process.
+#[cfg(windows)]
+mod port_owner {
+    use std::ffi::c_void;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+    use std::path::Path;
+
+    const AF_INET: u32 = 2;
+    const TCP_TABLE_OWNER_MODULE_ALL: i32 = 8;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    pub const STATE_LISTEN: u32 = 2;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const TOKEN_QUERY: u32 = 0x8;
+    const TOKEN_USER: i32 = 1;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_PROCESS_IDS_USING_FILE_INFORMATION: i32 = 47;
+
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn GetExtendedTcpTable(
+            table: *mut c_void,
+            size: *mut u32,
+            sorted: i32,
+            family: u32,
+            class: i32,
+            reserved: u32,
+        ) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> RawHandle;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn GetProcessTimes(
+            process: RawHandle,
+            created: *mut [u32; 2],
+            exited: *mut [u32; 2],
+            kernel: *mut [u32; 2],
+            user: *mut [u32; 2],
+        ) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(process: RawHandle, access: u32, token: *mut RawHandle) -> i32;
+        fn GetTokenInformation(
+            token: RawHandle,
+            class: i32,
+            information: *mut c_void,
+            length: u32,
+            needed: *mut u32,
+        ) -> i32;
+        fn EqualSid(one: *const c_void, other: *const c_void) -> i32;
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationFile(
+            file: RawHandle,
+            status: *mut [usize; 2],
+            information: *mut c_void,
+            length: u32,
+            class: i32,
+        ) -> i32;
+    }
+
+    /// One line of the table (`MIB_TCPROW_OWNER_MODULE`). Addresses and ports are in network
+    /// byte order.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Row {
+        pub state: u32,
+        pub local_ip: u32,
+        pub local_port: u32,
+        pub remote_ip: u32,
+        pub remote_port: u32,
+        /// The process that opened the socket. It may be gone, and its number in use again.
+        pub pid: u32,
+        /// When the socket was bound, in the system's 100-nanosecond steps since 1601.
+        pub since: i64,
+        pub module: [u64; 16],
+    }
+
+    impl Row {
+        fn local(&self) -> SocketAddrV4 {
+            address(self.local_ip, self.local_port)
+        }
+
+        fn remote(&self) -> SocketAddrV4 {
+            address(self.remote_ip, self.remote_port)
+        }
+    }
+
+    fn address(ip: u32, port: u32) -> SocketAddrV4 {
+        SocketAddrV4::new(Ipv4Addr::from(ip.to_ne_bytes()), u16::from_be(port as u16))
+    }
+
+    /// Every IPv4 TCP connection and listening socket of this computer.
+    pub fn table() -> Option<Vec<Row>> {
+        let mut buffer = vec![0u64; 8192];
+        // The table can grow between two calls, so the size that was asked for may not do.
+        for _ in 0..8 {
+            let mut size = u32::try_from(std::mem::size_of_val(buffer.as_slice())).ok()?;
+            // SAFETY: `buffer` is writable and `size` is its length in bytes.
+            let status = unsafe {
+                GetExtendedTcpTable(buffer.as_mut_ptr().cast(), &mut size, 0, AF_INET, TCP_TABLE_OWNER_MODULE_ALL, 0)
+            };
+            match status {
+                0 => {
+                    // The number of lines, then the lines at the next multiple of eight bytes.
+                    let (head, lines) = buffer.split_first()?;
+                    let count = (*head as u32) as usize;
+                    let room = std::mem::size_of_val(lines) / std::mem::size_of::<Row>();
+                    // SAFETY: a `Row` is plain numbers aligned to eight bytes, as `lines` is,
+                    // and `count` is kept to what `lines` has room for.
+                    let rows = unsafe { std::slice::from_raw_parts(lines.as_ptr().cast::<Row>(), count.min(room)) };
+                    return Some(rows.to_vec());
+                }
+                ERROR_INSUFFICIENT_BUFFER => buffer = vec![0u64; size as usize / 8 + 1024],
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The process that serves the connection from `client` to `server`, and since when it
+    /// has listened there. `None` unless the same process holds both this very connection and
+    /// a listening socket for it: a listener alone may not be the one that took the connection.
+    pub fn server_of(rows: &[Row], server: SocketAddrV4, client: SocketAddrV4) -> Option<(u32, i64)> {
+        let pid = rows.iter().find(|row| row.local() == server && row.remote() == client)?.pid;
+        let since = rows
+            .iter()
+            .filter(|row| row.state == STATE_LISTEN && row.pid == pid && row.local().port() == server.port())
+            .filter(|row| [*server.ip(), Ipv4Addr::UNSPECIFIED].contains(row.local().ip()))
+            .map(|row| row.since)
+            .min()?;
+        Some((pid, since))
+    }
+
+    /// Whether process `pid` runs under the user account Iris runs under and was already
+    /// running at `since`. The table keeps the number of a process that is gone, and a socket
+    /// can outlive the process that opened it: a process younger than the socket only got the
+    /// number later and says nothing about who listens.
+    pub fn runs_as_this_user(pid: u32, since: i64) -> bool {
+        // SAFETY: the call takes no pointer. A handle it returns is owned here alone.
+        let process = unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle == 0 {
+                return false;
+            }
+            OwnedHandle::from_raw_handle(handle as RawHandle)
+        };
+        if !started(process.as_raw_handle()).is_some_and(|at| at <= since) {
+            return false;
+        }
+        // SAFETY: the call has no conditions. What it returns needs no closing.
+        let this = unsafe { GetCurrentProcess() };
+        match (token_user(process.as_raw_handle()), token_user(this)) {
+            // SAFETY: each buffer begins with a pointer to the account's identifier, which is
+            // in the same buffer, and both buffers are alive.
+            (Some(one), Some(other)) => unsafe {
+                EqualSid(*one.as_ptr().cast::<*const c_void>(), *other.as_ptr().cast::<*const c_void>()) != 0
+            },
+            _ => false,
+        }
+    }
+
+    /// When a process was started, in the same steps as [`Row::since`].
+    fn started(process: RawHandle) -> Option<i64> {
+        let (mut created, mut exited, mut kernel, mut user) = ([0u32; 2], [0u32; 2], [0u32; 2], [0u32; 2]);
+        // SAFETY: every pointer is to a writable value of the size of a `FILETIME`.
+        let read = unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) };
+        (read != 0).then(|| (i64::from(created[1]) << 32) | i64::from(created[0]))
+    }
+
+    /// The account a process runs under: a `TOKEN_USER`, with the identifier it points to
+    /// behind it. On the heap, so the pointer stays right when the result is moved.
+    fn token_user(process: RawHandle) -> Option<Vec<u64>> {
+        let mut token: RawHandle = std::ptr::null_mut();
+        // SAFETY: `token` is writable. A handle written to it is owned here alone.
+        let token = unsafe {
+            if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+                return None;
+            }
+            OwnedHandle::from_raw_handle(token)
+        };
+        // Room for more than the longest identifier there is (68 bytes).
+        let mut buffer = vec![0u64; 32];
+        let mut needed = 0;
+        let length = std::mem::size_of_val(buffer.as_slice()) as u32;
+        // SAFETY: `buffer` is writable and `length` is its length in bytes.
+        let read = unsafe {
+            GetTokenInformation(token.as_raw_handle(), TOKEN_USER, buffer.as_mut_ptr().cast(), length, &mut needed)
+        };
+        (read != 0).then_some(buffer)
+    }
+
+    /// Whether process `pid` has `file` open. The file system answers this, so it needs no
+    /// access to the process: it can be told of one that runs as administrator too. Looking
+    /// opens the file for its attributes only, which works although its holder shares it with
+    /// nobody, and does not count as having it open.
+    pub fn has_open(pid: u32, file: &Path) -> bool {
+        let Ok(file) = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(file) else {
+            return false;
+        };
+        // The number of processes, then the number of each, all as wide as a pointer.
+        let mut buffer = vec![0usize; 1024];
+        let mut status = [0usize; 2];
+        let length = std::mem::size_of_val(buffer.as_slice()) as u32;
+        // SAFETY: `file` is open during the call, `status` has the size of an
+        // `IO_STATUS_BLOCK`, and `buffer` is writable and `length` is its length in bytes.
+        let read = unsafe {
+            NtQueryInformationFile(
+                file.as_raw_handle(),
+                &mut status,
+                buffer.as_mut_ptr().cast(),
+                length,
+                FILE_PROCESS_IDS_USING_FILE_INFORMATION,
+            )
+        };
+        let count = (buffer[0] as u32) as usize;
+        read == 0 && buffer[1..].iter().take(count).any(|holder| *holder == pid as usize)
+    }
+}
+
+/// Whether process `pid`, which has listened since `since`, is the browser that runs in the
+/// data folder `user_data`. Both must hold:
+///
+/// - It has the browser's lock file open. That takes access to the folder, which another
+///   account does not have unless it is an administrator's.
+/// - It already listened when the browser published its address. The table of connections can
+///   name a process that is gone, whose number the browser got later; a socket that was bound
+///   to the port after the browser had let go of it is not the browser's, whatever its number.
+///
+/// This compares the socket with the port file and not with the start of the process: the
+/// browser writes the file right after it begins to listen, while the clock may have been set
+/// back since the browser was started.
+#[cfg(windows)]
+fn is_browser_of(pid: u32, since: i64, user_data: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    /// Two seconds in steps of 100 nanoseconds: the coarsest file time there is.
+    const FILE_TIME_STEP: i64 = 20_000_000;
+    let published = std::fs::metadata(user_data.join(ACTIVE_PORT_FILE))
+        .ok()
+        .and_then(|file| i64::try_from(file.last_write_time()).ok());
+    published.is_some_and(|at| (1..=at.saturating_add(FILE_TIME_STEP)).contains(&since))
+        && port_owner::has_open(pid, &user_data.join(RUNNING_FILE))
+}
+
+/// Whether the program at the other end of `stream`, a connection to a port of this
+/// computer, is the browser that runs in `user_data` or at least runs under the user account
+/// Iris runs under. Every account of a computer shares the same local ports, and the
+/// browser's port file can outlive its debugging connection, so another account's program may
+/// be what answers. Anything that cannot be found out is a no.
+#[cfg(windows)]
+fn served_by_the_browser(stream: &tokio::net::TcpStream, user_data: &Path) -> bool {
+    served_by_the_browser_with(stream, user_data, port_owner::runs_as_this_user)
+}
+
+/// [`served_by_the_browser`] with the check of the account passed in. The account of a
+/// browser that runs as administrator cannot be looked up while Iris does not run so itself.
+#[cfg(windows)]
+fn served_by_the_browser_with(
+    stream: &tokio::net::TcpStream,
+    user_data: &Path,
+    runs_as_this_user: impl FnOnce(u32, i64) -> bool,
+) -> bool {
+    use std::net::SocketAddr;
+    let (Ok(SocketAddr::V4(server)), Ok(SocketAddr::V4(client))) = (stream.peer_addr(), stream.local_addr()) else {
+        return false;
+    };
+    port_owner::table()
+        .and_then(|rows| port_owner::server_of(&rows, server, client))
+        .is_some_and(|(pid, since)| runs_as_this_user(pid, since) || is_browser_of(pid, since, user_data))
+}
+
+/// The import is not offered here ([`unavailable_reason`]), and must not be before this can
+/// tell whose program answers. Only the tests' own stand-ins are let through.
+#[cfg(not(windows))]
+fn served_by_the_browser(_stream: &tokio::net::TcpStream, _user_data: &Path) -> bool {
+    cfg!(test)
 }
 
 /// Connect once to the browser endpoint on this computer, send one `Storage.getCookies`
 /// call and return its answer. The exchange, including any consent prompt, may take `wait`.
+/// `trusted` says whether the right program is at the other end. It is asked about the
+/// connection itself, before anything is sent on it.
 async fn fetch_cookies(
     port: u16,
     path: &str,
     wait: Duration,
+    trusted: impl FnOnce(&tokio::net::TcpStream) -> bool,
 ) -> Result<(Vec<ImportedCookie>, usize), FetchFailure> {
     use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
     use tokio_tungstenite::tungstenite::Message;
@@ -668,6 +971,9 @@ async fn fetch_cookies(
         Ok(Ok(stream)) => stream,
         _ => return Err(FetchFailure::NoListener),
     };
+    if !trusted(&stream) {
+        return Err(FetchFailure::NotTheBrowser);
+    }
     let exchange = async {
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_REPLY_BYTES))
@@ -750,7 +1056,7 @@ async fn read_chromium_with(
     let Some((port, path)) = endpoint else {
         return Err(ImportError::debugging_off(name, address));
     };
-    match fetch_cookies(port, &path, wait).await {
+    match fetch_cookies(port, &path, wait, |stream| served_by_the_browser(stream, user_data)).await {
         Ok((cookies, partitioned)) => Ok(ReadOutcome { cookies, skipped: partitioned }),
         // A port file nothing listens behind is left over from an earlier run of the browser.
         Err(FetchFailure::NoListener) => Err(ImportError::debugging_off(name, address)),
@@ -759,6 +1065,7 @@ async fn read_chromium_with(
         Err(FetchFailure::Garbled) => {
             Err(ImportError::unreadable(name, "the browser's answer was not a list of cookies."))
         }
+        Err(FetchFailure::NotTheBrowser) => Err(ImportError::not_the_browser(name)),
     }
 }
 
@@ -2313,7 +2620,7 @@ mod tests {
     async fn one_connection_and_one_call_fetch_the_cookies() {
         let browser = fake_browser(Endpoint::Answers).await;
         let (cookies, partitioned) =
-            fetch_cookies(browser.port, ENDPOINT, Duration::from_secs(5)).await.expect("cookies");
+            fetch_cookies(browser.port, ENDPOINT, Duration::from_secs(5), |_| true).await.expect("cookies");
         assert_eq!(cookies.len(), 2);
         assert_eq!(partitioned, 1);
         // Let the endpoint see the close before counting.
@@ -2329,18 +2636,18 @@ mod tests {
     async fn the_ways_a_browser_does_not_answer_are_told_apart() {
         let wait = Duration::from_secs(5);
         let declined = fake_browser(Endpoint::Declines).await;
-        assert_eq!(fetch_cookies(declined.port, ENDPOINT, wait).await.unwrap_err(), FetchFailure::Refused);
+        assert_eq!(fetch_cookies(declined.port, ENDPOINT, wait, |_| true).await.unwrap_err(), FetchFailure::Refused);
         assert_eq!(declined.connections.load(Ordering::SeqCst), 1, "a refusal is not retried");
 
         let hung_up = fake_browser(Endpoint::HangsUp).await;
-        assert_eq!(fetch_cookies(hung_up.port, ENDPOINT, wait).await.unwrap_err(), FetchFailure::Refused);
+        assert_eq!(fetch_cookies(hung_up.port, ENDPOINT, wait, |_| true).await.unwrap_err(), FetchFailure::Refused);
 
         let refused = fake_browser(Endpoint::RefusesTheCall).await;
-        assert_eq!(fetch_cookies(refused.port, ENDPOINT, wait).await.unwrap_err(), FetchFailure::Refused);
+        assert_eq!(fetch_cookies(refused.port, ENDPOINT, wait, |_| true).await.unwrap_err(), FetchFailure::Refused);
 
         let silent = fake_browser(Endpoint::Silent).await;
         assert_eq!(
-            fetch_cookies(silent.port, ENDPOINT, Duration::from_millis(200)).await.unwrap_err(),
+            fetch_cookies(silent.port, ENDPOINT, Duration::from_millis(200), |_| true).await.unwrap_err(),
             FetchFailure::TimedOut
         );
 
@@ -2348,7 +2655,188 @@ mod tests {
         let free = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = free.local_addr().expect("address").port();
         drop(free);
-        assert_eq!(fetch_cookies(port, ENDPOINT, wait).await.unwrap_err(), FetchFailure::NoListener);
+        assert_eq!(fetch_cookies(port, ENDPOINT, wait, |_| true).await.unwrap_err(), FetchFailure::NoListener);
+    }
+
+    #[tokio::test]
+    async fn a_program_that_is_not_the_browser_is_sent_nothing() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let received = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut bytes = Vec::new();
+            let _ = stream.read_to_end(&mut bytes).await;
+            bytes
+        });
+        let outcome = fetch_cookies(port, ENDPOINT, Duration::from_secs(5), |_| false).await;
+        assert_eq!(outcome.unwrap_err(), FetchFailure::NotTheBrowser);
+        assert!(received.await.expect("the listener").is_empty(), "closed without a byte sent");
+
+        let error = ImportError::not_the_browser("Demo Browser");
+        assert_eq!(error.kind, "unreadable");
+        assert!(error.message.contains("Close Demo Browser completely"), "{}", error.message);
+    }
+
+    /// The answer must not depend on how quickly the browser takes the connection.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_listener_of_this_user_is_recognised_before_it_takes_the_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        // Nothing in the folder vouches for the listener, so it is the account that does.
+        let folder = tempfile::tempdir().expect("folder");
+        for _ in 0..20 {
+            let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.expect("connect");
+            assert!(served_by_the_browser(&stream, folder.path()), "waiting to be accepted");
+            let (_accepted, _) = listener.accept().await.expect("accept");
+            assert!(served_by_the_browser(&stream, folder.path()), "accepted");
+        }
+    }
+
+    /// The lock file as a running browser has it: open for writing, and gone when it closes.
+    #[cfg(windows)]
+    fn hold_lock_file(folder: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(folder.join(RUNNING_FILE))
+            .expect("lock file")
+    }
+
+    /// A browser that runs as administrator: its account cannot be looked up from Iris.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_browser_that_holds_the_data_folder_is_asked_when_its_account_is_not_known() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let folder = tempfile::tempdir().expect("folder");
+        let port_file = folder.path().join(ACTIVE_PORT_FILE);
+        std::fs::write(&port_file, format!("{}\n{ENDPOINT}\n", address.port())).expect("port file");
+        let stream = tokio::net::TcpStream::connect(address).await.expect("connect");
+        let trusted = |known: bool| served_by_the_browser_with(&stream, folder.path(), |_, _| known);
+
+        let held = hold_lock_file(folder.path());
+        assert!(trusted(false), "it holds the lock file and published its address");
+
+        // The port file of an earlier run: whoever listens now began after it was written.
+        let file = std::fs::OpenOptions::new().write(true).open(&port_file).expect("port file");
+        let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+        file.set_modified(earlier).expect("an older port file");
+        assert!(!trusted(false), "it did not listen when the address was published");
+        assert!(trusted(true), "the account alone is enough");
+        file.set_modified(std::time::SystemTime::now()).expect("a current port file");
+        assert!(trusted(false));
+
+        // Neither: a lock file nobody holds, and no lock file.
+        drop(held);
+        assert!(!folder.path().join(RUNNING_FILE).exists());
+        assert!(!trusted(false), "no lock file");
+        std::fs::write(folder.path().join(RUNNING_FILE), b"").expect("lock file");
+        assert!(!trusted(false), "a lock file that is only there");
+        assert!(trusted(true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn holding_the_lock_file_vouches_for_the_holder_only() {
+        let folder = tempfile::tempdir().expect("folder");
+        std::fs::write(folder.path().join(ACTIVE_PORT_FILE), "9222\n").expect("port file");
+        let _held = hold_lock_file(folder.path());
+        let this = std::process::id();
+        assert!(is_browser_of(this, 1, folder.path()));
+        // The operating system's own process does not hold it.
+        assert!(!is_browser_of(4, 1, folder.path()));
+        // A socket of unknown age is not known to be older than the port file.
+        assert!(!is_browser_of(this, 0, folder.path()));
+        // Without a port file nothing was published.
+        std::fs::remove_file(folder.path().join(ACTIVE_PORT_FILE)).expect("remove");
+        assert!(!is_browser_of(this, 1, folder.path()));
+    }
+
+    /// The time a socket was bound is what tells a process from a later one with its number.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_table_says_which_process_listens_and_since_when() {
+        use std::net::SocketAddr;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        // Steps of 100 nanoseconds since 1601, give or take the system clock's own tick.
+        let clock = || {
+            let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos() / 100;
+            i64::try_from(since_1970).expect("fits") + 116_444_736_000_000_000
+        };
+        const TICK: i64 = 1_000_000;
+        let before = clock() - TICK;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let after = clock() + TICK;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let stream = tokio::net::TcpStream::connect(listener.local_addr().expect("address")).await.expect("connect");
+        let (Ok(SocketAddr::V4(server)), Ok(SocketAddr::V4(client))) = (stream.peer_addr(), stream.local_addr()) else {
+            panic!("an IPv4 connection");
+        };
+        let rows = port_owner::table().expect("table");
+        let (pid, since) = port_owner::server_of(&rows, server, client).expect("this listener");
+        assert_eq!(pid, std::process::id());
+        assert!((before..=after).contains(&since), "{before} <= {since} <= {after}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_process_of_another_account_or_younger_than_the_socket_is_not_trusted() {
+        use port_owner::runs_as_this_user;
+        let this = std::process::id();
+        assert!(runs_as_this_user(this, i64::MAX));
+        // The number of a process that is gone can go to a process of this user: that one
+        // was started after the socket was bound.
+        assert!(!runs_as_this_user(this, 1));
+        // The operating system's own process, which never runs as a user, and no process.
+        assert!(!runs_as_this_user(4, i64::MAX));
+        assert!(!runs_as_this_user(0, i64::MAX));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_server_is_the_process_that_holds_both_the_connection_and_the_listener() {
+        use port_owner::{server_of, Row, STATE_LISTEN};
+        use std::net::{Ipv4Addr, SocketAddrV4};
+        const ESTABLISHED: u32 = 5;
+        let at = |port| SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        let row = |state, local: SocketAddrV4, remote: SocketAddrV4, pid, since| Row {
+            state,
+            local_ip: u32::from_ne_bytes(local.ip().octets()),
+            local_port: u32::from(local.port().to_be()),
+            remote_ip: u32::from_ne_bytes(remote.ip().octets()),
+            remote_port: u32::from(remote.port().to_be()),
+            pid,
+            since,
+            module: [0; 16],
+        };
+        let nobody = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+        let (server, client) = (at(9222), at(50_000));
+        let listening = |local, pid, since| row(STATE_LISTEN, local, nobody, pid, since);
+        let served = |pid| row(ESTABLISHED, server, client, pid, 30);
+        // Iris's own end of the connection says nothing about the server.
+        let own_end = row(ESTABLISHED, client, server, 7, 30);
+
+        assert_eq!(server_of(&[own_end, listening(server, 11, 20), served(11)], server, client), Some((11, 20)));
+        // Listening on every address of the computer serves this one too.
+        let everywhere = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 9222);
+        assert_eq!(server_of(&[listening(everywhere, 11, 20), served(11)], server, client), Some((11, 20)));
+
+        // A listener of one process does not vouch for a connection another one took.
+        assert_eq!(server_of(&[listening(everywhere, 11, 20), served(12)], server, client), None);
+        assert_eq!(server_of(&[listening(at(9223), 11, 20), served(11)], server, client), None);
+        assert_eq!(server_of(&[listening(server, 11, 20)], server, client), None);
+        assert_eq!(server_of(&[served(11)], server, client), None);
+        // Two listeners under one process number: the older one decides, so a number that was
+        // given out again is not hidden behind a new listener.
+        let rows = [listening(everywhere, 11, 25), listening(server, 11, 20), served(11)];
+        assert_eq!(server_of(&rows, server, client), Some((11, 20)));
     }
 
     fn chromium_source(folder: &Path) -> Source {

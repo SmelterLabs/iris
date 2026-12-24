@@ -14,6 +14,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **A removed project stays removed:** Removing a project that still had sessions brought its heading straight back under the folder's name. It now stays out of the project list until you restore it, add the folder again or start a new session there.
 - **Iris freezing while a background task runs:** A background task whose command was a shell loop or `if` containing a pipe (`|`), a redirect such as `2>&1`, a background `&` or an unmatched `)` made the window stop responding, and it froze again on every restart until that task ended. Naming such a task now always finishes.
+- **Iris freezing on certain replies:** A finished reply with a long row of dashes that is almost a table could freeze the window each time its chat was opened. It is now read at once.
+- **Mute holds from the first moment of a GPT-Live call:** Pressing **Mute** while a call was still connecting showed **Muted** but left the microphone on. It now stays off until you unmute.
+
+### Security
+
+- **Restart command and Hermes folder:** `iris-web` no longer lets a browser change a host's **Gateway restart command** or **Hermes home**, as the desktop app already did. Set them in its config file. Everything else about a host can still be edited in the browser. `iris-web` still accepts any browser that can reach it unless you start it with `--pairing`.
+- **`@` references in attached files:** Text such as `@url:…`, `@file:…` or `@diff` inside a file you attach, or in its name, is no longer carried out by the gateway. The agent sees it with a full-width `＠` and is told what that stands for.
+- **Links to other computers' files:** More spellings of a network address are refused when Iris opens a file link or restores a picture in an earlier message, so a message cannot make Windows sign in to a file server.
+- **PDF preview:** The Artifacts tab shows a file as a PDF only when it is one. A file that is only named like a PDF is reported as not viewable.
+- **Files private to your account on Linux and macOS:** Settings, sessions, notes, attachments, pairing codes and the gateway restart log are now readable by your account only. Files from an earlier version are closed to others when Iris starts.
+- **Importing sign-ins:** Before asking your browser for its cookies, Iris checks that the program answering is that browser or runs under your own Windows account.
+- **Scheduled jobs:** A job id can no longer lead a request to another part of the gateway.
+- **Browser tab:** A site whose name only begins like a private address, such as `10.example.com`, now opens over `https`.
+- **Slow or endless answers:** Error answers from a gateway and the model check of a custom endpoint are now limited in size and time.
 
 ## [0.4.1] - 2026-12-22
 

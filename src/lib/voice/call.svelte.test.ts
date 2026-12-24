@@ -15,6 +15,8 @@ const fake = vi.hoisted(() => ({
   /** The socket sessions built, as `engine:agentId`. */
   socketSessions: [] as string[],
   startError: null as null | Error,
+  /** Each time the session was started, muted or unmuted, in order. */
+  mic: [] as string[],
   window: [] as { speaker: 'assistant' | 'user'; text: string; startMs: number; endMs: number }[],
   /** The commands the call sent to the backend, and what the next one is refused with. */
   commands: [] as string[],
@@ -39,6 +41,7 @@ vi.mock('./gptLive', () => ({
       fake.handlers = handlers;
     }
     async start() {
+      fake.mic.push('start');
       if (fake.startError) throw fake.startError;
     }
     think(_id: null | string, content: string) {
@@ -54,7 +57,9 @@ vi.mock('./gptLive', () => ({
       fake.spoken.push(`wrap-up:${remaining}`);
     }
     instruct() {}
-    setMuted() {}
+    setMuted(muted: boolean) {
+      fake.mic.push(muted ? 'mute' : 'unmute');
+    }
     dropQueuedSpeech() {}
     close() {
       fake.closed += 1;
@@ -652,7 +657,7 @@ describe('VoiceCall captions and notices', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(100_000);
-    Object.assign(fake, { handlers: null, spoken: [], notes: [], closed: 0, startError: null, window: [] });
+    Object.assign(fake, { handlers: null, spoken: [], notes: [], closed: 0, startError: null, mic: [], window: [] });
   });
 
   afterEach(() => {
@@ -708,5 +713,34 @@ describe('VoiceCall captions and notices', () => {
     expect(call.muted).toBe(true);
     call.end();
     expect(call.muted).toBe(false);
+  });
+
+  it('keeps a mute pressed while the chat\'s history loads, and mutes the session before it starts', async () => {
+    let loaded: () => void = () => undefined;
+    const seedHistory = () => new Promise<[]>((resolve) => (loaded = () => resolve([])));
+    const call = new VoiceCall({ ...host, seedHistory });
+    const started = call.start('gpt-live');
+    call.toggleMute();
+    loaded();
+    await started;
+    expect(call.muted).toBe(true);
+    expect(fake.mic).toEqual(['mute', 'start']);
+
+    call.toggleMute();
+    expect(call.muted).toBe(false);
+    expect(fake.mic).toEqual(['mute', 'start', 'unmute']);
+  });
+
+  it('starts a call unmuted after one that ended muted', async () => {
+    const call = new VoiceCall(host);
+    await call.start('gpt-live');
+    call.toggleMute();
+    fake.handlers!.onClosed('connection_lost', null);
+    expect(call.active).toBe(false);
+
+    fake.mic = [];
+    await call.start('gpt-live');
+    expect(call.muted).toBe(false);
+    expect(fake.mic).toEqual(['start']);
   });
 });

@@ -1749,11 +1749,14 @@ impl GatewayClient {
         cfg: &IrisConfig,
         agent_id: &str,
         method: Method,
-        path_suffix: &str,
+        job_id: Option<&str>,
+        action: Option<&str>,
         body: Option<&Value>,
     ) -> Result<Value, GatewayError> {
+        let job_path =
+            crate::native_gateway::job_path(job_id, action).map_err(GatewayError::Http)?;
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}/api/jobs{path_suffix}");
+        let url = format!("{base_url}/api/jobs{job_path}");
         let mut req = self.authed_request(&self.http, method, &url, host)?;
         if let Some(payload) = body {
             req = req
@@ -1956,7 +1959,7 @@ impl GatewayClient {
         let resp = req.send().await?;
         let status = resp.status();
         if !status.is_success() {
-            let bytes = resp.bytes().await.unwrap_or_default();
+            let bytes = read_error_body(resp, ERROR_BODY_DEADLINE).await;
             return Err(GatewayError::Api {
                 status: status.as_u16(),
                 message: extract_error_message(&bytes, status),
@@ -2221,12 +2224,12 @@ fn save_session_cwds(
     map: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        crate::private_files::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(map)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
+    crate::private_files::write(&tmp, json)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -2432,6 +2435,35 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     } else {
         head
     }
+}
+
+/// The most that is kept of an error answer's body: ample for the short message taken from it.
+const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+/// How long the body of an error answer may take to arrive, as a whole.
+const ERROR_BODY_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Reads the body of an error answer to a `stream_http` request, which has no timeout of its
+/// own. Stops at `MAX_ERROR_BODY_BYTES` or after `deadline` and returns what arrived by then;
+/// a body that breaks off counts as empty.
+async fn read_error_body(mut resp: reqwest::Response, deadline: Duration) -> Vec<u8> {
+    let mut body = Vec::new();
+    let read = async {
+        while body.len() < MAX_ERROR_BODY_BYTES {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    let room = MAX_ERROR_BODY_BYTES - body.len();
+                    body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    body.clear();
+                    break;
+                }
+            }
+        }
+    };
+    let _ = tokio::time::timeout(deadline, read).await;
+    body
 }
 
 fn extract_error_message(bytes: &[u8], status: StatusCode) -> String {
@@ -2799,6 +2831,79 @@ mod tests {
         );
 
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn an_endless_error_answer_to_a_run_subscription_is_cut_off() {
+        // Far more than the socket buffers hold, so only a client that hangs up ends the write
+        // early. After it the server keeps the connection open instead of ending the body.
+        const SENT_AT_MOST: usize = 64 * 1024 * 1024;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let cfg = test_config(format!("http://{}", listener.local_addr().unwrap()));
+        let client = GatewayClient::new(Arc::new(
+            MemorySecretStore::new().with_secret("iris:host:local", "test-secret"),
+        ));
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_http_request(&mut socket).await;
+            let body = r#"{"error":{"message":"Run not found: run-gone"}}"#;
+            let response = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            drop(socket);
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_http_request(&mut socket).await;
+            let head = "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n";
+            socket.write_all(head.as_bytes()).await.unwrap();
+            let block = vec![b'x'; 64 * 1024];
+            for _ in 0..SENT_AT_MOST / block.len() {
+                if socket.write_all(&block).await.is_err() {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        });
+
+        let subscribe = |run_id: &'static str| {
+            let (client, cfg) = (&client, &cfg);
+            async move {
+                let run = client.stream_run_events(cfg, "agent-root", run_id, None, |_| true);
+                match tokio::time::timeout(Duration::from_secs(30), run).await {
+                    Ok(Err(GatewayError::Api { status, message })) => (status, message),
+                    other => panic!("expected an API error, got {other:?}"),
+                }
+            }
+        };
+        assert_eq!(subscribe("run-gone").await, (404, "Run not found: run-gone".to_string()));
+        assert_eq!(subscribe("run-endless").await, (500, format!("{}…", "x".repeat(200))));
+        tokio::time::timeout(Duration::from_secs(30), server)
+            .await
+            .expect("the connection is closed")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_error_body_is_bounded_in_size_and_in_total_time() {
+        use futures_util::stream;
+        let answer = |body| reqwest::Response::from(axum::http::Response::new(body));
+
+        let endless = stream::repeat_with(|| Ok::<_, std::io::Error>(vec![b'x'; 1000]));
+        let endless = answer(reqwest::Body::wrap_stream(endless));
+        let body = read_error_body(endless, Duration::from_secs(30)).await;
+        assert_eq!(body.len(), MAX_ERROR_BODY_BYTES);
+
+        // Something keeps arriving, so only a deadline for the whole body ends this one.
+        let trickle = stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            Some((Ok::<_, std::io::Error>("y"), ()))
+        });
+        let trickle = answer(reqwest::Body::wrap_stream(trickle));
+        let read = read_error_body(trickle, Duration::from_millis(300));
+        let body = tokio::time::timeout(Duration::from_secs(30), read).await.expect("deadline");
+        assert!(!body.is_empty() && body.len() < MAX_ERROR_BODY_BYTES);
     }
 
     #[test]
