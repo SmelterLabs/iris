@@ -105,11 +105,13 @@ pub struct FrontendFile {
 
 /// Build the Axum router serving `/api/*` and (when provided) the static frontend. With
 /// `devices`, every route is behind `web_auth::guard`: only a paired device gets past the
-/// pairing page.
+/// pairing page. Without, every route is behind `web_auth::open_guard`, which keeps websites
+/// out; `own_names` are the names the server may be opened by over plain http.
 pub fn build_router(
     ctx: WebContext,
     frontend: Option<Frontend>,
     devices: Option<Arc<DeviceAuth>>,
+    own_names: Vec<String>,
 ) -> Router {
     let router = Router::new()
         .merge(ctx.app_state().media.router("/api/media/{token}"))
@@ -124,7 +126,10 @@ pub fn build_router(
     };
     match devices {
         Some(devices) => router.layer(axum::middleware::from_fn_with_state(devices, crate::web_auth::guard)),
-        None => router,
+        None => {
+            let own_names: Arc<[String]> = own_names.into();
+            router.layer(axum::middleware::from_fn_with_state(own_names, crate::web_auth::open_guard))
+        }
     }
 }
 
@@ -186,11 +191,12 @@ pub async fn serve(
     ctx: WebContext,
     frontend: Option<Frontend>,
     devices: Option<Arc<DeviceAuth>>,
+    own_names: Vec<String>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|e| format!("Could not bind Iris web server on {addr}: {e}"))?;
-    let router = build_router(ctx, frontend, devices);
+    let router = build_router(ctx, frontend, devices, own_names);
     axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
         .await
         .map_err(|e| format!("Iris web server stopped with an error: {e}"))
@@ -1389,7 +1395,7 @@ mod tests {
         let cfg_path = dir.path().join("config.json");
         let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
         let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
-        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None, Vec::new());
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1562,7 +1568,7 @@ mod tests {
         .unwrap();
         let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
         let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
-        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None, Vec::new());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -1629,7 +1635,7 @@ mod tests {
         let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
         let mut events = app_state.web_events.subscribe();
         let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
-        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None, Vec::new());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -1711,7 +1717,7 @@ mod tests {
         let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
         let mut events = app_state.web_events.subscribe();
         let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
-        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None, Vec::new());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -1757,6 +1763,7 @@ mod tests {
             WebContext::from_headless(app_state, att_state),
             Some(Frontend::Dir(dist)),
             Some(Arc::clone(&devices)),
+            Vec::new(),
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -1825,6 +1832,60 @@ mod tests {
         server.abort();
     }
 
+    /// A website that points its own name here (DNS rebinding) or posts from its own address
+    /// must not reach a command, which can run a shell command as the server's user.
+    #[tokio::test]
+    async fn with_pairing_off_the_real_routes_do_not_answer_a_website() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None, Vec::new());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let config_before = std::fs::read_to_string(&cfg_path).unwrap();
+
+        let rebound = |request: reqwest::RequestBuilder| request.header("host", "site.example:8765");
+        let events = rebound(client.get(format!("{base}/api/events"))).send().await.unwrap();
+        assert_eq!(events.status(), 403);
+        let host = json!({ "input": { "id": "host-local", "gatewayRestartCommand": "demo-command" } });
+        for command in ["settings_create_host", "get_app_bootstrap"] {
+            let refused = rebound(client.post(format!("{base}/api/cmd/{command}")))
+                .header("origin", "http://site.example:8765")
+                .json(&host)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), 403, "{command}");
+            let message = refused.json::<Value>().await.unwrap()["error"].as_str().unwrap().to_string();
+            assert!(message.contains("--allow-host"), "{message}");
+            // The same command posted across sites, with no body type.
+            let refused = client
+                .post(format!("{base}/api/cmd/{command}"))
+                .header("origin", "https://site.example")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), 403, "{command}");
+        }
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), config_before);
+
+        // The page of this server, and a script that posts without a body, are answered.
+        for origin in [Some(&base), None] {
+            let mut request = client.post(format!("{base}/api/cmd/get_app_bootstrap"));
+            if let Some(origin) = origin {
+                request = request.header("origin", origin).json(&json!({}));
+            }
+            assert_eq!(request.send().await.unwrap().status(), 200, "{origin:?}");
+        }
+        assert_eq!(client.get(format!("{base}/api/events")).send().await.unwrap().status(), 200);
+        server.abort();
+    }
+
     #[tokio::test]
     async fn a_browser_previews_a_large_page_and_downloads_a_larger_one() {
         use crate::workspace_files::MAX_HTML_PREVIEW_BYTES;
@@ -1832,7 +1893,7 @@ mod tests {
         let cfg_path = dir.path().join("config.json");
         let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
         let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
-        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None, Vec::new());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
@@ -1892,7 +1953,7 @@ mod tests {
         let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
         let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
         let store = Arc::clone(&att_state.store);
-        let router = build_router(WebContext::from_headless(app_state, att_state), None, None);
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None, Vec::new());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {

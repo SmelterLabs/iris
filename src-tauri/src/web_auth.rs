@@ -4,7 +4,8 @@
 //! computer, to `POST /api/pair`. It gets back a random 256-bit device key in a cookie. Only
 //! the SHA-256 of the key is kept, in `web-devices.json` beside the config file. `guard` is
 //! the one middleware in front of every route: without a valid key only the pairing page,
-//! the pairing exchange and `/api/health` answer.
+//! the pairing exchange and `/api/health` answer. A server without pairing has `open_guard`
+//! there instead: it signs nobody in, but keeps websites out.
 //!
 //! The pending code lives in `web-pairing-code.json` beside the config file, so a code can
 //! be issued by another process (`iris-web pair`) for a server that is already running.
@@ -430,6 +431,97 @@ fn from_this_address(headers: &HeaderMap) -> bool {
     }
 }
 
+/// How the page that made a request relates to the address it asked. Only the browser can set
+/// it (no script may set a `Sec-` header), and it does so only when it asks an https address
+/// or this computer itself (`localhost`, `127.0.0.1`).
+const FETCH_SITE: &str = "sec-fetch-site";
+
+/// The host in an address such as `iris.example:8765` or `[::1]:8765`, in lower case.
+pub fn host_of(address: &str) -> Option<String> {
+    let address = address.trim().parse::<axum::http::uri::Authority>().ok()?;
+    let host = address.host().trim_matches(['[', ']']).trim_end_matches('.');
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// Whether the address a request was sent to can be told from one that a website pointed at
+/// this server (DNS rebinding). Such a website is opened over plain http, by its own name:
+///
+/// - It has no certificate for a server it does not run, so over https it never gets here.
+///   `Sec-Fetch-Site` on a request for a name therefore means that a forwarder in front of
+///   this server answers https. `X-Forwarded-Proto` does not: a page can write it itself.
+/// - Otherwise every name the request gives must be an IP address, `localhost`, or one the
+///   operator listed. A website can point none of those here.
+fn at_known_address(headers: &HeaderMap, own_names: &[String]) -> bool {
+    let known = |address: &str| {
+        host_of(address).is_some_and(|host| {
+            host == "localhost" || host.parse::<IpAddr>().is_ok() || own_names.contains(&host)
+        })
+    };
+    headers.contains_key(FETCH_SITE)
+        || ["host", "x-forwarded-host"]
+            .into_iter()
+            .flat_map(|name| headers.get_all(name))
+            .all(|value| value.to_str().is_ok_and(|names| names.split(',').all(known)))
+}
+
+/// `from_this_address` for a server without pairing, where a forwarder may replace `Host` and
+/// not say so. The browser's own word counts first; without it, a page at a name the operator
+/// listed is a page of this server too.
+fn from_own_page(headers: &HeaderMap, own_names: &[String]) -> bool {
+    if let Some(site) = headers.get(FETCH_SITE) {
+        return site == "same-origin" || site == "none";
+    }
+    from_this_address(headers)
+        || headers
+            .get(header::ORIGIN)
+            .and_then(|origin| origin.to_str().ok()?.split_once("://"))
+            .and_then(|(_, address)| host_of(address))
+            .is_some_and(|host| own_names.contains(&host))
+}
+
+/// The middleware in front of every route of a server without pairing. Whoever can reach the
+/// server may use it, but a website open in their browser may not. `own_names` are the names
+/// the operator listed, as `host_of` gives them.
+pub async fn open_guard(State(own_names): State<Arc<[String]>>, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let path = request.uri().path();
+    let reads = request.method() == Method::GET || request.method() == Method::HEAD;
+    // A browser names the page in `Origin` on every request that is not a `GET` or `HEAD`.
+    // One with neither header comes from a program, which no website can speak through.
+    let program = !reads && !headers.contains_key(header::ORIGIN) && !headers.contains_key(FETCH_SITE);
+    // What tells a website nothing: the interface's own files, the health answer, and media,
+    // whose address holds a random token that only a command gives out.
+    let harmless = reads
+        && (!path.starts_with("/api/") || path == "/api/health" || path.starts_with("/api/media/"));
+
+    if !program && !harmless && !at_known_address(headers, &own_names) {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "This Iris server does not know the name in its address. Open it by its IP address \
+             or over https, or start iris-web with --allow-host and the name.",
+        );
+    }
+    if !reads {
+        if !from_own_page(headers, &own_names) {
+            return refuse(StatusCode::FORBIDDEN, "This request did not come from Iris.");
+        }
+        // JSON is a body type a page of another site cannot send without asking first; the
+        // upload route checks for its own. A program may leave the type out of a command
+        // without arguments (`curl -X POST`): the check is there for browsers.
+        let allowed = match headers.get(header::CONTENT_TYPE) {
+            None => program,
+            Some(kind) => kind.to_str().is_ok_and(|kind| {
+                let kind = kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+                kind == "application/json" || (kind.starts_with("application/") && kind.ends_with("+json"))
+            }),
+        };
+        if !allowed && path != crate::web_server::UPLOAD_ROUTE {
+            return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Send the request as application/json.");
+        }
+    }
+    next.run(request).await
+}
+
 fn device_cookie(key: &str, headers: &HeaderMap) -> HeaderValue {
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
     let https = text("origin").starts_with("https://")
@@ -449,7 +541,7 @@ struct PairRequest {
     name: String,
 }
 
-/// The one middleware in front of every route of the web server.
+/// The one middleware in front of every route of a server with pairing on.
 pub async fn guard(State(auth): State<Arc<DeviceAuth>>, request: Request, next: Next) -> Response {
     let now = now_secs();
     let path = request.uri().path().to_string();
@@ -521,12 +613,12 @@ pub async fn guard(State(auth): State<Arc<DeviceAuth>>, request: Request, next: 
             }
             Err(PairError::NoCode) => refuse(
                 StatusCode::FORBIDDEN,
-                "That code is no longer good. On your computer, open Settings → Web and mobile \
-                 access and choose Pair a device to get a new one.",
+                "That code is no longer good. Get a new one: on your computer, open Settings → Web \
+                 and mobile access and choose Pair a device, or run iris-web pair on a server.",
             ),
             Err(PairError::Wrong) => refuse(
                 StatusCode::FORBIDDEN,
-                "That code is not right. Check the six digits on your computer and try again.",
+                "That code is not right. Check the six digits and try again.",
             ),
         };
     }
@@ -903,7 +995,7 @@ mod tests {
     // --- The guard, over HTTP ----------------------------------------------------------
 
     /// The routes of the real server, each answering with its own name.
-    fn guarded(auth: &Arc<DeviceAuth>) -> Router {
+    fn routes() -> Router {
         Router::new()
             .route("/api/health", get(|| async { "health" }))
             .route("/api/cmd/{name}", post(|| async { "cmd" }))
@@ -919,7 +1011,16 @@ mod tests {
                 }),
             )
             .fallback(|| async { "page" })
-            .layer(axum::middleware::from_fn_with_state(Arc::clone(auth), guard))
+    }
+
+    fn guarded(auth: &Arc<DeviceAuth>) -> Router {
+        routes().layer(axum::middleware::from_fn_with_state(Arc::clone(auth), guard))
+    }
+
+    /// The routes of a server without pairing, whose operator listed `own_names`.
+    fn open(own_names: &[&str]) -> Router {
+        let own_names: Arc<[String]> = own_names.iter().map(|name| name.to_string()).collect();
+        routes().layer(axum::middleware::from_fn_with_state(own_names, open_guard))
     }
 
     async fn serve(router: Router) -> String {
@@ -1311,5 +1412,178 @@ mod tests {
         let renewed = client.get(format!("{base}{DEVICE_ROUTE}")).header("cookie", &key).send().await.unwrap();
         let again = renewed.headers()["set-cookie"].to_str().unwrap();
         assert!(again.starts_with(&key) && again.contains("Max-Age=34560000"), "{again}");
+    }
+
+    // --- Without pairing ---------------------------------------------------------------
+
+    /// Send a request to a server without pairing and return the status of the answer. The
+    /// names are only written in headers: every connection goes to the test's own server.
+    async fn status(base: &str, method: &str, path: &str, headers: &[(&str, &str)]) -> u16 {
+        let mut request = reqwest::Client::new().request(method.parse().unwrap(), format!("{base}{path}"));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.send().await.unwrap().status().as_u16()
+    }
+
+    const JSON: (&str, &str) = ("content-type", "application/json");
+
+    #[test]
+    fn the_host_of_an_address_is_read_without_port_brackets_or_case() {
+        for (address, host) in [
+            ("Iris.Example:8765", "iris.example"),
+            (" iris.example. ", "iris.example"),
+            ("127.0.0.1:8765", "127.0.0.1"),
+            ("[::1]:8765", "::1"),
+        ] {
+            assert_eq!(host_of(address).as_deref(), Some(host), "{address}");
+        }
+        for address in ["", ":8765", "https://iris.example", "iris.example/x", "a b"] {
+            assert_eq!(host_of(address), None, "{address}");
+        }
+    }
+
+    /// DNS rebinding: a page opened as `http://site.example:8765` whose name then leads here.
+    #[tokio::test]
+    async fn without_pairing_a_website_that_points_its_name_here_is_refused() {
+        let base = serve(open(&["iris.example"])).await;
+        let page = [("host", "site.example:8765"), ("origin", "http://site.example:8765")];
+        // Everything its script may add, meant to look like a forwarder or a known address.
+        let disguises: [&[(&str, &str)]; 5] = [
+            &[],
+            &[("x-forwarded-host", "127.0.0.1:8765")],
+            &[("x-forwarded-host", "iris.example"), ("x-forwarded-proto", "https")],
+            &[("x-forwarded-host", "site.example:8765"), ("x-forwarded-for", "127.0.0.1")],
+            &[("forwarded", "host=iris.example;proto=https")],
+        ];
+        for disguise in disguises {
+            let post = [&page[..], &[JSON], disguise].concat();
+            assert_eq!(status(&base, "POST", "/api/cmd/x", &post).await, 403, "{disguise:?}");
+            let upload = [&page[..], &[("content-type", "application/octet-stream")], disguise].concat();
+            assert_eq!(status(&base, "POST", crate::web_server::UPLOAD_ROUTE, &upload).await, 403, "{disguise:?}");
+            // A browser puts no `Origin` on a page's `GET` to its own address.
+            let read = [&page[..1], disguise].concat();
+            assert_eq!(status(&base, "GET", "/api/events", &read).await, 403, "{disguise:?}");
+        }
+        // Names that only look like a known one, and a page that hides or fakes its origin.
+        for host in ["127.0.0.1.site.example", "localhost.site.example", "iris.example.site.example", "xiris.example"] {
+            assert_eq!(status(&base, "GET", "/api/events", &[("host", host)]).await, 403, "{host}");
+        }
+        for origin in ["null", "https://site.example:8765"] {
+            let post = [page[0], ("origin", origin), JSON];
+            assert_eq!(status(&base, "POST", "/api/cmd/x", &post).await, 403, "{origin}");
+        }
+        // Through a forwarder that puts its own `Host` and names the real one beside it.
+        let forwarded = [("host", "127.0.0.1:8765"), ("x-forwarded-host", "site.example"), ("origin", "http://site.example"), JSON];
+        assert_eq!(status(&base, "POST", "/api/cmd/x", &forwarded).await, 403);
+        assert_eq!(status(&base, "GET", "/api/events", &forwarded[..2]).await, 403);
+
+        // What is the same for everyone answers at any name, so the page can say what is wrong.
+        for path in ["/", "/assets/app.js", "/api/health", "/api/media/some-token"] {
+            assert_eq!(status(&base, "GET", path, &page[..1]).await, 200, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_pairing_a_request_from_another_site_is_refused() {
+        let base = serve(open(&["iris.example"])).await;
+        let host = base.strip_prefix("http://").unwrap();
+        // A page of another site, asking this computer (the browser says so) or a home-network
+        // address (it only names the page). With no body type a command used to run.
+        for from in [
+            &[("origin", "https://site.example"), ("sec-fetch-site", "cross-site")][..],
+            &[("origin", "http://127.0.0.1:1"), ("sec-fetch-site", "same-site")][..],
+            &[("origin", base.as_str()), ("sec-fetch-site", "cross-site")][..],
+            &[("sec-fetch-site", "cross-site")][..],
+            &[("origin", "https://site.example")][..],
+            &[("origin", "http://127.0.0.1:1")][..],
+            &[("origin", "null")][..],
+            &[("origin", "")][..],
+        ] {
+            for kind in [&[][..], &[JSON][..], &[("content-type", "text/plain")][..]] {
+                let headers = [from, kind].concat();
+                assert_eq!(status(&base, "POST", "/api/cmd/x", &headers).await, 403, "{headers:?}");
+            }
+            assert_eq!(status(&base, "OPTIONS", "/api/cmd/x", from).await, 403, "{from:?}");
+        }
+        // Anything that comes from a page needs a body type a form cannot send.
+        for kind in [&[][..], &[("content-type", "text/plain")][..], &[("content-type", "application/x-www-form-urlencoded")][..]] {
+            for from in [("origin", base.as_str()), ("sec-fetch-site", "same-origin")] {
+                let headers = [&[from][..], kind].concat();
+                assert_eq!(status(&base, "POST", "/api/cmd/x", &headers).await, 415, "{headers:?}");
+            }
+        }
+        assert_eq!(status(&base, "POST", "/api/cmd/x", &[("host", host), ("content-type", "text/plain")]).await, 415);
+    }
+
+    #[tokio::test]
+    async fn without_pairing_iris_opened_directly_works() {
+        let base = serve(open(&[])).await;
+        for address in ["127.0.0.1:8765", "localhost:8765", "192.0.2.10:8765", "[2001:db8::1]:8765"] {
+            let origin = format!("http://{address}");
+            let page = [("host", address), ("origin", origin.as_str()), JSON];
+            assert_eq!(status(&base, "POST", "/api/cmd/x", &page).await, 200, "{address}");
+            assert_eq!(status(&base, "GET", "/api/events", &page[..1]).await, 200, "{address}");
+        }
+        let upload = [("origin", base.as_str()), ("content-type", "application/octet-stream")];
+        assert_eq!(status(&base, "POST", crate::web_server::UPLOAD_ROUTE, &upload).await, 200);
+    }
+
+    /// A server behind a forwarder that answers https works by any name with nothing set,
+    /// whatever the forwarder does with `Host`.
+    #[tokio::test]
+    async fn without_pairing_a_forwarder_with_https_needs_no_setting() {
+        let base = serve(open(&[])).await;
+        let origin = ("origin", "https://iris.example");
+        let site = ("sec-fetch-site", "same-origin");
+        for names in [
+            &[("host", "iris.example")][..],
+            &[("host", "iris.example"), ("x-forwarded-host", "iris.example"), ("x-forwarded-proto", "https")][..],
+            &[("host", "127.0.0.1:8765"), ("x-forwarded-host", "iris.example")][..],
+            &[("host", "127.0.0.1:8765")][..],
+            &[("host", "iris-upstream:8765")][..],
+        ] {
+            let command = [names, &[origin, site, JSON]].concat();
+            assert_eq!(status(&base, "POST", "/api/cmd/x", &command).await, 200, "{names:?}");
+            let events = [names, &[site]].concat();
+            assert_eq!(status(&base, "GET", "/api/events", &events).await, 200, "{names:?}");
+            // Opened from a bookmark, and from a link on another site.
+            for from in ["none", "cross-site"] {
+                let opened = [names, &[("sec-fetch-site", from)]].concat();
+                assert_eq!(status(&base, "GET", "/", &opened).await, 200, "{names:?} {from}");
+            }
+            // Another site is still another site.
+            let other = [names, &[("origin", "https://site.example"), ("sec-fetch-site", "cross-site"), JSON]].concat();
+            assert_eq!(status(&base, "POST", "/api/cmd/x", &other).await, 403, "{names:?}");
+        }
+    }
+
+    /// Over plain http a name works once the operator listed it, also behind a forwarder that
+    /// replaces `Host` without saying what it was.
+    #[tokio::test]
+    async fn without_pairing_a_listed_name_works_over_plain_http() {
+        for (own_names, expected) in [(&["iris.example"][..], 200), (&[][..], 403)] {
+            let base = serve(open(own_names)).await;
+            for origin in ["http://iris.example:8765", "https://iris.example"] {
+                for host in ["Iris.Example:8765", "127.0.0.1:8765"] {
+                    let command = [("host", host), ("origin", origin), JSON];
+                    assert_eq!(status(&base, "POST", "/api/cmd/x", &command).await, expected, "{host} {origin}");
+                }
+            }
+            assert_eq!(status(&base, "GET", "/api/events", &[("host", "iris.example:8765")]).await, expected);
+        }
+    }
+
+    /// A program is not a page: it sends neither `Origin` nor `Sec-Fetch-Site`.
+    #[tokio::test]
+    async fn without_pairing_a_program_may_post_by_any_name_and_without_a_body() {
+        let base = serve(open(&[])).await;
+        for host in ["127.0.0.1:8765", "iris.example"] {
+            for kind in [&[][..], &[JSON][..], &[("content-type", "application/vnd.demo+json; charset=utf-8")][..]] {
+                let headers = [&[("host", host)][..], kind].concat();
+                assert_eq!(status(&base, "POST", "/api/cmd/x", &headers).await, 200, "{headers:?}");
+            }
+        }
+        assert_eq!(status(&base, "GET", "/api/events", &[]).await, 200);
     }
 }

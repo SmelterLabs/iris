@@ -1131,7 +1131,7 @@ Iris also runs in a web browser, on a phone, a tablet or another computer. There
 
 Either way the browser shows the same Iris, with [a few differences](#whats-different-in-the-browser).
 
-**For an operator's server, use a trusted, access-controlled connection.** Such a server has no sign-in of its own unless it was started with device pairing (it then asks for a six-digit code the operator gives you). People who can reach the server can use its agents and change its settings. The server may store gateway keys in an unencrypted file. Never expose it directly to the public internet or a shared network.
+**For an operator's server, use a trusted, access-controlled connection.** Such a server asks each new browser for a six-digit code the operator gives you, unless the operator turned device pairing off. If Iris says that it does not know the name in its address, the operator has to allow that name ([server setup](TECHNICAL-GUIDE.md#web-server)). Without pairing, people who can reach the server can use its agents and change its settings; with it, every paired browser can. The server may store gateway keys in an unencrypted file. Never expose it directly to the public internet or a shared network.
 
 ### Use your own Iris from a phone or tablet
 

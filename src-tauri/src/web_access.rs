@@ -352,7 +352,7 @@ mod desktop {
                 Some(FrontendFile { bytes: asset.bytes, mime_type: asset.mime_type })
             }));
             // Always behind the guard: being on means pairing is enforced.
-            let router = build_router(WebContext::from_app(app.clone()), Some(frontend), Some(devices(app)));
+            let router = build_router(WebContext::from_app(app.clone()), Some(frontend), Some(devices(app)), Vec::new());
             let ip = if local_only() || private_only { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
             access.start(ip.into(), port, router).await;
         } else {
