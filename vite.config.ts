@@ -31,7 +31,9 @@ export default defineConfig(({ mode }) => {
       watch: {
         ignored: ['**/src-tauri/**'],
       },
-      proxy: apiTarget ? { '/api': { target: apiTarget, changeOrigin: true } } : undefined,
+      // `xfwd` passes on the address the page was opened at, which the server compares with
+      // the page a command comes from.
+      proxy: apiTarget ? { '/api': { target: apiTarget, changeOrigin: true, xfwd: true } } : undefined,
     },
     envPrefix: ['VITE_', 'TAURI_ENV_*'],
   };
