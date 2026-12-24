@@ -19,9 +19,8 @@ Design rules:
   folder the gateway happens to run in. Network (UNC) paths are refused.
 - Every check is made on the resolved path, so a link cannot lead into a refused folder: folders
   that usually hold credentials or keys are not listed.
-- Git status runs ``git status`` in the folder with a time limit. It takes no optional index
-  lock, so it writes nothing, and it does not run a file-system monitor hook named by the
-  repository's own configuration.
+- Git status runs ``git status`` in the folder with a time limit. It writes nothing to the
+  repository and runs no program that the repository names (see ``sealed_git.py``).
 """
 
 from __future__ import annotations
@@ -31,9 +30,10 @@ import functools
 import json
 import logging
 import os
-import subprocess
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
+
+from .sealed_git import FAILED, NOT_INSTALLED, TIMED_OUT, GitFailure, Limits, open_repo
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,6 @@ HIDDEN_NAMES = frozenset({".git", "node_modules", "target", "__pycache__"})
 DENIED_PATH_PARTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
 
 _WINDOWS_HIDDEN_OR_SYSTEM = 0x2 | 0x4
-_CREATE_NO_WINDOW = 0x08000000
 
 
 class TreeError(Exception):
@@ -213,39 +212,7 @@ def parse_porcelain_status(
     return entries, False
 
 
-def _run_git(folder: str, args: list[str]) -> Optional[tuple[bool, bytes]]:
-    """Run git in ``folder``. ``None`` when git is not installed or did not finish in time."""
-    command = [
-        "git",
-        "--no-optional-locks",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.quotepath=false",
-        "-C",
-        folder,
-        *args,
-    ]
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
-    try:
-        done = subprocess.run(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=GIT_TIMEOUT_SECONDS,
-            env=env,
-            creationflags=_CREATE_NO_WINDOW if os.name == "nt" else 0,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return done.returncode == 0, done.stdout[:MAX_GIT_OUTPUT_BYTES]
-
-
-def describe_git_status(
-    raw_path: Any, run: Callable[[str, list[str]], Optional[tuple[bool, bytes]]] = _run_git
-) -> dict[str, Any]:
+def describe_git_status(raw_path: Any) -> dict[str, Any]:
     """The ``GET /api/iris/fs/git-status`` payload. Blocking: call from a worker thread.
 
     ``status`` is ``ok``, ``not_a_repo``, ``unavailable`` (git is not installed or did not answer
@@ -263,20 +230,14 @@ def describe_git_status(
     path = resolve_folder(raw_path)
     if not os.path.isdir(path):
         return answer("not_a_repo")
-    prefix = run(path, ["rev-parse", "--show-prefix"])
-    if prefix is None:
-        return answer("unavailable")
-    if not prefix[0]:
-        return answer("not_a_repo")
-    status = run(path, ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", "."])
-    if status is None:
-        return answer("unavailable")
-    if not status[0]:
-        return answer("error")
-    entries, truncated = parse_porcelain_status(
-        status[1], prefix[1].decode("utf-8", errors="replace").strip()
-    )
-    return answer("ok", entries, truncated)
+    try:
+        with open_repo(path, Limits(GIT_TIMEOUT_SECONDS)) as repo:
+            output = repo.status(path, ("--untracked-files=normal", "--", "."), MAX_GIT_OUTPUT_BYTES)
+            entries, truncated = parse_porcelain_status(output.data, repo.prefix(path))
+    except GitFailure as failure:
+        statuses = {NOT_INSTALLED: "unavailable", TIMED_OUT: "unavailable", FAILED: "error"}
+        return answer(statuses.get(failure.kind, "not_a_repo"))
+    return answer("ok", entries, truncated or output.truncated)
 
 
 # --------------------------------------------------------------------------- HTTP handlers

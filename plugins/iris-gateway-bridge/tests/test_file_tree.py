@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import importlib
 import json
 import os
 import shutil
 import subprocess
+import sys
+import types
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,12 +16,11 @@ import pytest
 
 
 def _load():
-    path = Path(__file__).resolve().parents[1] / "file_tree.py"
-    spec = importlib.util.spec_from_file_location("iris_gateway_bridge_file_tree", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """The module inside a package of its own, as the gateway loads it."""
+    package = types.ModuleType("iris_file_tree_test")
+    package.__path__ = [str(Path(__file__).resolve().parents[1])]
+    sys.modules[package.__name__] = package
+    return importlib.import_module(f"{package.__name__}.file_tree")
 
 
 ft = _load()
@@ -208,49 +210,25 @@ def test_porcelain_parsing_survives_odd_input_and_honours_the_limit():
     assert truncated is True
 
 
-def test_git_status_reports_each_way_git_can_fail(project):
-    def scripted(*answers):
-        calls = iter(answers)
-        return lambda _folder, _args: next(calls)
+def test_git_status_reports_each_way_git_can_fail(project, monkeypatch):
+    sealed = sys.modules[f"{ft.__package__}.sealed_git"]
 
-    assert ft.describe_git_status(str(project), run=scripted(None))["status"] == "unavailable"
-    assert ft.describe_git_status(str(project), run=scripted((False, b"")))["status"] == "not_a_repo"
-    assert ft.describe_git_status(str(project), run=scripted((True, b""), None))["status"] == "unavailable"
-    assert ft.describe_git_status(str(project), run=scripted((True, b""), (False, b"")))["status"] == "error"
+    @contextmanager
+    def failing(_folder, _limits):
+        raise sealed.GitFailure(kind)
+        yield
 
-    done = ft.describe_git_status(
-        str(project), run=scripted((True, b"web/\n"), (True, b" M web/app.ts\x00?? web/new/\x00"))
-    )
-    assert done["status"] == "ok"
-    assert done["entries"] == [
-        {"path": "app.ts", "status": "modified", "dir": False},
-        {"path": "new", "status": "untracked", "dir": True},
-    ]
+    monkeypatch.setattr(ft, "open_repo", failing)
+    for kind, status in [
+        (sealed.NOT_INSTALLED, "unavailable"),
+        (sealed.TIMED_OUT, "unavailable"),
+        (sealed.NOT_REPO, "not_a_repo"),
+        (sealed.OTHER_OWNER, "not_a_repo"),
+        (sealed.OTHER_WORK_TREE, "not_a_repo"),
+        (sealed.FAILED, "error"),
+    ]:
+        assert ft.describe_git_status(str(project))["status"] == status
     assert ft.describe_git_status(str(project / "gone"))["status"] == "not_a_repo"
-
-
-def test_git_is_run_without_optional_locks_and_without_the_repository_monitor_hook(project, monkeypatch):
-    seen = {}
-
-    def fake_run(command, **kwargs):
-        seen["command"] = command
-        seen["kwargs"] = kwargs
-        return SimpleNamespace(returncode=0, stdout=b"")
-
-    monkeypatch.setattr(ft.subprocess, "run", fake_run)
-    assert ft._run_git(str(project), ["status"]) == (True, b"")
-    command = seen["command"]
-    assert command[0] == "git"
-    assert "--no-optional-locks" in command
-    assert "core.fsmonitor=false" in command
-    assert command[command.index("-C") + 1] == str(project)
-    assert seen["kwargs"]["timeout"] == ft.GIT_TIMEOUT_SECONDS
-
-    def missing(*_args, **_kwargs):
-        raise FileNotFoundError("git")
-
-    monkeypatch.setattr(ft.subprocess, "run", missing)
-    assert ft._run_git(str(project), ["status"]) is None
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
@@ -315,18 +293,10 @@ def test_tree_handler_reports_missing_file_and_relative_paths(project):
     assert _tree().status == 400
 
 
-def test_git_handler_answers_for_a_folder_that_is_no_repository(tmp_path, monkeypatch):
-    monkeypatch.setattr(ft, "_run_git", lambda _folder, _args: (False, b""))
-    response = _run(
-        ft._serve(
-            OpenAdapter(),
-            FakeRequest(path=str(tmp_path)),
-            lambda raw: ft.describe_git_status(raw, run=ft._run_git),
-            "git status failed",
-        )
-    )
+def test_git_handler_answers_for_a_folder_that_is_no_repository(tmp_path):
+    response = _git(path=str(tmp_path))
     assert response.status == 200
-    assert _body(response)["status"] == "not_a_repo"
+    assert _body(response)["status"] in ("not_a_repo", "unavailable")
     assert _git(path="demo-app").status == 400
 
 

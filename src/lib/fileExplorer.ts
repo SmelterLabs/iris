@@ -362,7 +362,8 @@ export function buildGitIndex(outcome: GitStatusOutcome | null | undefined): Git
 /** The dot of a row, from its path below the root. Null for an unchanged entry. */
 export function gitDotFor(index: GitIndex, relative: string | null, isFolder: boolean): GitDot | null {
   if (!relative) return null;
-  const direct = isFolder ? index.folders.get(relative) : index.files.get(relative);
+  // Git reports a changed submodule, which is a folder here, the way it reports a file.
+  const direct = (isFolder ? index.folders.get(relative) : undefined) ?? index.files.get(relative);
   if (direct) return direct;
   return index.untrackedFolders.some((folder) => relative.startsWith(folder)) ? 'untracked' : null;
 }

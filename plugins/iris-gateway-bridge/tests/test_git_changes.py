@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import importlib
 import json
 import shutil
 import subprocess
+import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,12 +14,11 @@ import pytest
 
 
 def _load():
-    path = Path(__file__).resolve().parents[1] / "git_changes.py"
-    spec = importlib.util.spec_from_file_location("iris_gateway_bridge_git_changes", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """The module inside a package of its own, as the gateway loads it."""
+    package = types.ModuleType("iris_git_changes_test")
+    package.__path__ = [str(Path(__file__).resolve().parents[1])]
+    sys.modules[package.__name__] = package
+    return importlib.import_module(f"{package.__name__}.git_changes")
 
 
 gc = _load()
@@ -108,10 +109,7 @@ def test_a_folder_outside_a_repository_is_not_repo(tmp_path):
 
 
 def test_git_not_installed_is_reported(tmp_path, monkeypatch):
-    def missing(*args, **kwargs):
-        raise FileNotFoundError("git")
-
-    monkeypatch.setattr(gc.subprocess, "Popen", missing)
+    monkeypatch.setenv("PATH", str(tmp_path))
     assert _body(_changes(cwd=str(tmp_path))) == {"status": "no_git"}
     answer = _body(_diff(root=str(tmp_path), path="a.md"))
     assert answer["status"] == "no_git"

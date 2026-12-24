@@ -284,6 +284,17 @@ describe('git status', () => {
     expect(gitDotFor(index, 'assets/old.png', false)).toBeNull();
   });
 
+  it('gives a changed submodule, a folder that git reports like a file, its dot', () => {
+    const submodule = buildGitIndex({
+      status: 'ok',
+      entries: [{ path: 'libs/demo', status: 'modified', dir: false }],
+      truncated: false,
+    });
+    expect(gitDotFor(submodule, 'libs/demo', true)).toBe('modified');
+    expect(gitDotFor(submodule, 'libs', true)).toBe('modified');
+    expect(gitDotFor(submodule, 'libs/demo/src', true)).toBeNull();
+  });
+
   it('has no dots outside a repository or when git cannot answer', () => {
     for (const outcome of ['not_a_repo', 'unavailable', 'error'] as const) {
       expect(buildGitIndex({ status: outcome, entries: [], truncated: false })).toBe(EMPTY_GIT_INDEX);

@@ -36,6 +36,7 @@ pub mod project_files;
 pub mod provider_auth;
 pub mod restart_resume;
 pub mod sandboxes;
+mod sealed_git;
 pub mod secrets;
 pub mod session_link;
 pub mod session_models;

@@ -10,13 +10,13 @@ show the diff of one file, when the session runs on a computer whose disk Iris c
 
 Design rules:
 
-- Read-only. Only ``git rev-parse``, ``symbolic-ref``, ``hash-object``, ``status`` and ``diff``
-  are run; nothing is staged, committed, checked out or written.
+- Read-only. Only ``git rev-parse``, ``symbolic-ref``, ``config --list``, ``hash-object``,
+  ``ls-files``, ``status`` and ``diff`` are run; nothing is staged, committed, checked out or
+  written to the repository.
 - The same bearer token as every other gateway route. A request without a usable bearer-token
   check is refused (fail closed).
-- git is run without prompts, without writing a refreshed index back, without the programs a
-  repository's own configuration can name (external diff, text conversion, file monitor), and
-  with paths taken literally.
+- No program that a repository names is run: filter, hook, external diff, text conversion, file
+  monitor, or the command that fetches a missing object. See ``sealed_git.py``.
 - The changes route returns git's own output (``status --porcelain=v1 -z`` and
   ``diff --numstat -z``) and Iris parses it, so local and remote repositories share one parser.
 - A diff is asked for by a path below the repository root: no ``..``, no absolute path. Files
@@ -32,9 +32,19 @@ import json
 import logging
 import os
 import stat
-import subprocess
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
+
+from .sealed_git import (
+    NOT_INSTALLED,
+    NOT_REPO,
+    OTHER_OWNER,
+    OTHER_WORK_TREE,
+    TIMED_OUT,
+    GitFailure,
+    Limits,
+    open_repo,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,11 +56,7 @@ MAX_DIFF_BYTES = 2 * 1024 * 1024
 MAX_UNTRACKED_COUNTED = 300
 MAX_UNTRACKED_COUNT_BYTES = 1024 * 1024
 BINARY_SNIFF_BYTES = 8192
-READ_CHUNK_BYTES = 65536
 GIT_TIMEOUT_SECONDS = 30
-
-GIT_OPTIONS = ("-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "color.ui=false")
-DIFF_OPTIONS = ("--no-ext-diff", "--no-textconv", "--no-color")
 
 DENIED_PATH_PARTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
 SECRET_FILE_NAMES = frozenset(
@@ -67,10 +73,6 @@ class GitError(Exception):
         self.message = message
         self.status = status
         self.code = code
-
-
-class GitMissing(Exception):
-    """The ``git`` program is not installed on this computer."""
 
 
 # --------------------------------------------------------------------------- pure helpers
@@ -120,55 +122,25 @@ def is_secret_path(path: str) -> bool:
     )
 
 
-def _git_env() -> dict[str, str]:
-    env = dict(os.environ)
-    env.update(
-        {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_LITERAL_PATHSPECS": "1"}
-    )
-    return env
-
-
-def run_git(folder: str, args: tuple[str, ...], limit: int) -> tuple[Optional[int], bytes, bool]:
-    """Run git in ``folder``. Returns ``(exit code, output, truncated)``; the output is read up
-    to ``limit`` bytes and error text is discarded."""
-    try:
-        process = subprocess.Popen(
-            ("git", *GIT_OPTIONS, *args),
-            cwd=folder,
-            env=_git_env(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+def refusal(failure: GitFailure) -> GitError:
+    """What a failure means for the person who asked."""
+    if failure.kind == TIMED_OUT:
+        return GitError("Git took too long to answer.", 504, "git_timeout")
+    if failure.kind == OTHER_OWNER:
+        return GitError(
+            "Git refuses to read this repository because its folder belongs to another user. Add the "
+            "folder to git's safe.directory setting to allow it.",
+            500,
+            "git_other_owner",
         )
-    except FileNotFoundError:
-        raise GitMissing() from None
-    except OSError:
-        raise GitError("Git could not be run in this folder.", 500, "git_failed") from None
-    chunks: list[bytes] = []
-    total = 0
-    truncated = False
-    try:
-        assert process.stdout is not None
-        while True:
-            chunk = process.stdout.read(min(READ_CHUNK_BYTES, limit + 1 - total))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            total += len(chunk)
-            if total > limit:
-                truncated = True
-                process.kill()
-                break
-        code = process.wait(timeout=GIT_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
-        raise GitError("Git took too long to answer.", 504, "git_timeout") from None
-    finally:
-        if process.stdout is not None:
-            process.stdout.close()
-    return code, b"".join(chunks)[:limit], truncated
+    if failure.kind == OTHER_WORK_TREE:
+        return GitError(
+            "This repository's settings name another folder as its working folder (core.worktree). "
+            "Iris does not list changes there.",
+            500,
+            "git_other_work_tree",
+        )
+    return GitError("Git could not be run in this folder.", 500, "git_failed")
 
 
 def _text(data: bytes) -> str:
@@ -181,19 +153,6 @@ def _complete_entries(data: bytes, truncated: bool) -> str:
         end = data.rfind(b"\x00")
         data = data[: end + 1] if end >= 0 else b""
     return _text(data)
-
-
-def diff_base(root: str) -> str:
-    """What a diff is taken against: the last commit, or the empty tree before the first one."""
-    code, _, _ = run_git(root, ("rev-parse", "--verify", "--quiet", "HEAD"), 256)
-    if code == 0:
-        return "HEAD"
-    # With nothing on its input, this prints the id of the empty tree.
-    code, out, _ = run_git(root, ("hash-object", "-t", "tree", "--stdin"), 256)
-    empty_tree = _text(out).strip()
-    if code != 0 or not empty_tree:
-        raise GitError("Git could not be run in this folder.", 500, "git_failed")
-    return empty_tree
 
 
 def count_untracked_lines(root: str, rel: str) -> Optional[int]:
@@ -224,24 +183,15 @@ def collect_changes(raw_cwd: Any) -> dict[str, Any]:
     if folder is None:
         return {"status": "no_folder"}
     try:
-        code, out, _ = run_git(folder, ("rev-parse", "--show-toplevel"), MAX_PATH_LENGTH * 4)
-        root = _text(out).strip()
-        if code != 0 or not root:
-            return {"status": "not_repo"}
-        code, out, _ = run_git(root, ("symbolic-ref", "--short", "--quiet", "HEAD"), 1024)
-        branch = _text(out).strip() if code == 0 else ""
-        base = diff_base(root)
-        code, status_out, status_cut = run_git(
-            root, ("status", "--porcelain=v1", "-z", "--untracked-files=all"), MAX_LIST_BYTES
-        )
-        if code != 0 and not status_cut:
-            raise GitError("Git could not be run in this folder.", 500, "git_failed")
-        _, numstat_out, numstat_cut = run_git(
-            root, ("diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", base, "--"), MAX_LIST_BYTES
-        )
-    except GitMissing:
-        return {"status": "no_git"}
-    porcelain = _complete_entries(status_out, status_cut)
+        with open_repo(folder, Limits(GIT_TIMEOUT_SECONDS)) as repo:
+            root, branch = repo.top, repo.branch()
+            status = repo.status(root, ("--untracked-files=all",), MAX_LIST_BYTES)
+            numstat = repo.diff(("--numstat", "-z"), (), MAX_LIST_BYTES)
+    except GitFailure as failure:
+        if failure.kind in (NOT_INSTALLED, NOT_REPO):
+            return {"status": "no_git" if failure.kind == NOT_INSTALLED else "not_repo"}
+        raise refusal(failure) from None
+    porcelain = _complete_entries(status.data, status.truncated)
     untracked_lines: dict[str, int] = {}
     for rel in _untracked_paths(porcelain)[:MAX_UNTRACKED_COUNTED]:
         lines = count_untracked_lines(root, rel)
@@ -249,12 +199,13 @@ def collect_changes(raw_cwd: Any) -> dict[str, Any]:
             untracked_lines[rel] = lines
     return {
         "status": "ok",
-        "root": root,
+        # With the separator git uses, on every platform.
+        "root": root.replace(os.sep, "/"),
         "branch": branch or None,
         "porcelain": porcelain,
-        "numstat": _complete_entries(numstat_out, numstat_cut),
+        "numstat": _complete_entries(numstat.data, numstat.truncated),
         "untracked_lines": untracked_lines,
-        "truncated": status_cut,
+        "truncated": status.truncated,
     }
 
 
@@ -270,31 +221,41 @@ def read_diff(raw_root: Any, raw_path: Any, raw_old_path: Any = None, untracked:
     # Judged by the name in the repository and by where a link leads.
     if is_secret_path(target) or is_secret_path(os.path.realpath(target)):
         raise GitError("Iris does not show files that usually hold passwords or keys.", 403, "path_denied")
+    if untracked:
+        try:
+            info = os.lstat(target)
+        except OSError:
+            return {"status": "missing", "message": "This file was not found. It may have been moved or deleted."}
+        if stat.S_ISDIR(info.st_mode):
+            raise GitError("This path is a folder, not a file.", 400, "not_a_file")
+        if info.st_size > MAX_DIFF_BYTES:
+            return {"status": "too_large", "message": "This file is too large to show as a diff."}
     try:
-        if untracked:
-            try:
-                info = os.lstat(target)
-            except OSError:
-                return {"status": "missing", "message": "This file was not found. It may have been moved or deleted."}
-            if stat.S_ISDIR(info.st_mode):
-                raise GitError("This path is a folder, not a file.", 400, "not_a_file")
-            if info.st_size > MAX_DIFF_BYTES:
-                return {"status": "too_large", "message": "This file is too large to show as a diff."}
-            # git reads /dev/null as "no file" on every platform.
-            args = ("diff", "--no-index", *DIFF_OPTIONS, "--", "/dev/null", raw_path)
-            accepted = (0, 1)
-        else:
-            base = diff_base(root)
-            args = ("diff", *DIFF_OPTIONS, base, "--", *((old_path,) if old_path else ()), raw_path)
-            accepted = (0,)
-        code, out, truncated = run_git(root, args, MAX_DIFF_BYTES)
-    except GitMissing:
-        return {"status": "no_git", "message": "Git is not installed on the host."}
-    if truncated:
+        with open_repo(root, Limits(GIT_TIMEOUT_SECONDS)) as repo:
+            # Paths are below the working folder, and only that one was listed.
+            if not os.path.samefile(repo.top, root):
+                raise GitFailure(NOT_REPO)
+            if untracked:
+                output = repo.diff_untracked(raw_path, MAX_DIFF_BYTES)
+            else:
+                output = repo.diff((), (*((old_path,) if old_path else ()), raw_path), MAX_DIFF_BYTES)
+    except GitFailure as failure:
+        if failure.kind == NOT_INSTALLED:
+            return {"status": "no_git", "message": "Git is not installed on the host."}
+        if failure.kind == NOT_REPO:
+            return {"status": "not_repo", "message": "The repository folder was not found."}
+        raise refusal(failure) from None
+    if output.truncated:
         return {"status": "too_large", "message": "This diff is too large to show."}
-    if code not in accepted:
+    # A comparison outside the index ends with 1 when the files differ.
+    if output.code not in ((0, 1) if untracked else (0,)):
         raise GitError("Git could not produce this diff.", 500, "git_failed")
-    return {"status": "ok", "diff": _text(out)}
+    if not output.data and os.path.lexists(os.path.join(target, ".git")):
+        return {
+            "status": "empty",
+            "message": "Files inside this submodule were changed. Open a session in its folder to see them.",
+        }
+    return {"status": "ok", "diff": _text(output.data)}
 
 
 # --------------------------------------------------------------------------- HTTP handlers
