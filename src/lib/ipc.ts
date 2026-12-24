@@ -506,7 +506,9 @@ export async function listenSessionTurns(
 
 export interface GatewayPushEvent {
   hostId: string;
+  type?: string;
   sessionId?: string;
+  title?: string;
   reason?: string;
   kind?: string;
 }

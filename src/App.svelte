@@ -2606,14 +2606,18 @@
    * unfinished run is asked for its state and followed again from the last event seen.
    * Without this a run stays frozen on screen until the window is reloaded.
    */
-  function handleEventStreamReconnected() {
-    inlineMediaCache.clearStreams();
+  function reconcileActiveRunsAfterReconnect() {
     for (const [key, run] of Object.entries(activeRuns)) {
       if (isRunTerminal(run.status)) continue;
       const fresh = { ...run, reconnectAttempts: 0 };
       activeRuns = { ...activeRuns, [key]: fresh };
       void recoverStreamDisconnect(key, fresh);
     }
+  }
+
+  function handleEventStreamReconnected() {
+    inlineMediaCache.clearStreams();
+    reconcileActiveRunsAfterReconnect();
     void refreshAll();
     // Shared preferences changed on another device while this page was away.
     void getAppBootstrap()
@@ -2800,11 +2804,15 @@
       unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
       unlistenSessionTurns = await listenSessionTurns(handleSessionTurn);
       unlistenSubagentEvents = await listenSubagentEvents(handleSubagentEvent);
-      unlistenSessionsChanged = await listenSessionsChanged(() => {
+      unlistenSessionsChanged = await listenSessionsChanged((event) => {
+        if (event?.type === 'host.reconnected') {
+          reconcileActiveRunsAfterReconnect();
+        }
         scheduleGatewayRefresh(250);
       });
       unlistenHostLinkReady = await listenHostLinkReady(() => {
         void refreshSessionLinks();
+        reconcileActiveRunsAfterReconnect();
         scheduleGatewayRefresh(50);
         if (watchedSession) {
           void refreshSessionSubagents(watchedSession.agentId, watchedSession.id);

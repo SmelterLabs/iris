@@ -2697,11 +2697,23 @@ impl HostLink {
         };
         let fresh = track.conn != conn_id;
         let snap_last_seq = int("last_sequence").unwrap_or(0);
-        track.conn = conn_id;
-        track.replay_epoch = snapshot
+        let prev_epoch = track.replay_epoch.clone();
+        let next_epoch = snapshot
             .get("replay_epoch")
             .and_then(Value::as_str)
+            .filter(|e| !e.is_empty())
             .map(str::to_string);
+        let epoch_changed = (prev_epoch.is_some() && next_epoch.is_some() && prev_epoch != next_epoch)
+            || (fresh && snap_last_seq < track.last_seq);
+        track.conn = conn_id;
+        track.replay_epoch = next_epoch;
+        if epoch_changed {
+            // The gateway restarted or rotated its replay stream: old sequence numbers and
+            // prompt IDs belong to the dead process, so reset the watermark and stale prompts.
+            track.last_seq = 0;
+            track.prompts.clear();
+            track.active = None;
+        }
         track.generation = track.generation.max(int("execution_generation").unwrap_or(0));
         track.revision = track.revision.max(int("revision").unwrap_or(0));
         track.running = snapshot
@@ -2775,7 +2787,7 @@ impl HostLink {
                 }));
             }
         }
-        if fresh {
+        if fresh || epoch_changed {
             if let Some(track) = state.sessions.get_mut(&key) {
                 if discovered_new_inflight && snap_last_seq > 0 {
                     // Keep `last_seq = 0` so `attach_session` can replay the running turn's event ring
@@ -2784,6 +2796,8 @@ impl HostLink {
                     if let Some(admission) = started.clone() {
                         inflight_replay = Some((admission, replay_epoch_for_inflight, snap_last_seq));
                     }
+                } else if epoch_changed {
+                    track.last_seq = snap_last_seq;
                 } else {
                     track.last_seq = track.last_seq.max(snap_last_seq);
                 }
@@ -3462,16 +3476,30 @@ impl HostLink {
             }
             submit_req.model_override = Some(Value::Object(chosen));
         }
+        let submit_payload = serde_json::to_value(&submit_req).unwrap_or_else(|_| json!({}));
         if let Some(track) = self.lock().sessions.get_mut(&key) {
             track.in_flight += 1;
         }
-        let answer = conn
-            .call(
-                "prompt.submit",
-                serde_json::to_value(submit_req).unwrap_or_else(|_| json!({})),
-                SUBMIT_TIMEOUT,
-            )
+        let mut answer = conn
+            .call("prompt.submit", submit_payload.clone(), SUBMIT_TIMEOUT)
             .await;
+        // If a prior gateway restart left an unsettled `unknown` admission blocking the session's
+        // FIFO queue, force a fresh resume to settle it and retry the same submission once.
+        if matches!(
+            &answer,
+            Err(LinkError::Refused { reason, data })
+                if reason == "unknown_execution"
+                    || data.get("reason").and_then(Value::as_str) == Some("unknown_execution")
+        ) {
+            let _ = self
+                .attach_session_detailed(agent_id, profile, session_id, true)
+                .await;
+            if let Ok(retry_conn) = self.connection().await {
+                answer = retry_conn
+                    .call("prompt.submit", submit_payload, SUBMIT_TIMEOUT)
+                    .await;
+            }
+        }
         let (admission_id, status_str, needs_reconcile) = {
             let mut guard = self.lock();
             let state = &mut *guard;
@@ -3642,7 +3670,84 @@ impl HostLink {
                 CALL_TIMEOUT,
             )
             .await?;
-        if receipt.get("status").and_then(Value::as_str) != Some("terminal") {
+        let receipt_status = receipt.get("status").and_then(Value::as_str).unwrap_or("");
+        if receipt_status == "started" {
+            let mut out = Vec::new();
+            {
+                let mut guard = self.lock();
+                let state = &mut *guard;
+                if let Some(track) = state.sessions.get_mut(&key) {
+                    track.active = Some(admission.to_string());
+                    track.running = true;
+                }
+                if let Some(run) = state.runs.get_mut(admission) {
+                    if run.status == RunStatus::Queued {
+                        run.status = RunStatus::Running;
+                        let frame = Self::frame(
+                            agent_id,
+                            &run_id_of(admission),
+                            None,
+                            json!({ "event": "message.start" }),
+                        );
+                        Self::deliver(state, admission, frame, &mut out);
+                    }
+                }
+            }
+            self.send_out(out);
+            return Ok(());
+        }
+        if receipt_status == "unknown" {
+            let generation = receipt
+                .get("execution_generation")
+                .and_then(Value::as_i64)
+                .unwrap_or_else(|| {
+                    self.lock()
+                        .sessions
+                        .get(&key)
+                        .map_or(0, |t| t.generation)
+                });
+            let mut out = Vec::new();
+            {
+                let mut guard = self.lock();
+                let state = &mut *guard;
+                if let Some(track) = state.sessions.get_mut(&key) {
+                    if track.active.as_deref() == Some(admission) {
+                        track.active = None;
+                        track.running = false;
+                    }
+                }
+                if let Some(run) = state.runs.get_mut(admission) {
+                    if !run.status.is_terminal() {
+                        run.status = RunStatus::Interrupted;
+                        let message = "The gateway restarted while this turn was running.";
+                        run.error = Some(message.to_string());
+                        let frame = Self::frame(
+                            agent_id,
+                            &run_id_of(admission),
+                            None,
+                            json!({ "event": "message.complete", "status": "interrupted", "error": message }),
+                        );
+                        Self::deliver(state, admission, frame, &mut out);
+                    }
+                }
+            }
+            self.send_out(out);
+            let resolve_req = PromptResolveUnknownParams {
+                session_id: session_id.clone(),
+                admission_id: admission.to_string(),
+                execution_generation: generation,
+                profile: profile.map(str::to_string),
+            };
+            let _ = conn
+                .call(
+                    "prompt.resolve_unknown",
+                    serde_json::to_value(resolve_req).unwrap_or_else(|_| json!({})),
+                    CALL_TIMEOUT,
+                )
+                .await;
+            return Ok(());
+        }
+        if receipt_status != "terminal" {
             return Ok(());
         }
         let detailed_req = PromptReceiptParams {

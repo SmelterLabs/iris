@@ -2679,3 +2679,240 @@ async fn rejected_submit_after_direct_error_event_does_not_steal_concurrent_send
         assert_eq!(track.expecting_remaining(), 0);
     }
 }
+
+#[tokio::test]
+async fn gateway_restart_resets_last_seq_when_replay_epoch_rotates_on_resume() {
+    let resume_calls = Arc::new(AtomicUsize::new(0));
+    let submit_calls = Arc::new(AtomicUsize::new(0));
+    let resume_n = Arc::clone(&resume_calls);
+    let submit_n = Arc::clone(&submit_calls);
+    let fake = Fake::start(basic(move |method, _| match method {
+        "session.resume" => {
+            let n = resume_n.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                Some(Reply::Ok(json!({
+                    "session_id": SID,
+                    "running": false,
+                    "last_sequence": 100,
+                    "replay_epoch": "epoch-before-restart",
+                    "execution_generation": 3,
+                    "revision": 10,
+                    "pending": [],
+                })))
+            } else {
+                // New gateway process after restart: fresh replay_epoch and last_sequence reset to 0.
+                Some(Reply::Ok(json!({
+                    "session_id": SID,
+                    "running": false,
+                    "last_sequence": 0,
+                    "replay_epoch": "epoch-after-restart",
+                    "execution_generation": 4,
+                    "revision": 11,
+                    "pending": [],
+                })))
+            }
+        }
+        "prompt.submit" => {
+            let n = submit_n.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                Some(Reply::Ok(json!({ "admission_id": "pre-1", "status": "started" })))
+            } else {
+                Some(Reply::Ok(json!({ "admission_id": "post-2", "status": "queued" })))
+            }
+        }
+        _ => None,
+    }))
+    .await;
+    let mut b = bench(&fake);
+
+    // 1. Run a turn before restart so `track.last_seq` advances well past 100.
+    let (run1, _) = b.link.send_turn(SID, "before restart", Vec::new(), None, "sub-pre").await.expect("send pre");
+    b.link.subscribe(&run1, false).await.expect("sub pre");
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": "message.start",
+            "session_id": SID,
+            "seq": 101,
+            "replay_epoch": "epoch-before-restart",
+            "execution_generation": 3,
+            "admission_id": "pre-1",
+            "payload": {}
+        }
+    })));
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": "message.complete",
+            "session_id": SID,
+            "seq": 120,
+            "replay_epoch": "epoch-before-restart",
+            "execution_generation": 3,
+            "admission_id": "pre-1",
+            "payload": { "text": "Done before restart", "status": "complete", "outcome": "completed" }
+        }
+    })));
+    assert_eq!(b.next_frame().await["event"], "message.start");
+    assert_eq!(b.next_frame().await["event"], "message.complete");
+
+    // 2. Simulate gateway restart: drop connection, let reconnect/re-attach run against epoch-after-restart.
+    let _ = fake.push.send(Push::Hangup);
+    // Wait briefly for disconnect to clear `track.conn`, then force a fresh attach via watch().
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    b.link.watch(Some(SID)).await.expect("re-attach after restart");
+
+    // 3. Submit a follow-up turn whose gateway events start again at seq=1 under the new epoch.
+    let (run2, status2) = b.link.send_turn(SID, "continue", Vec::new(), None, "sub-post").await.expect("send post");
+    assert_eq!(status2, "queued");
+    b.link.subscribe(&run2, false).await.expect("sub post");
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": "message.start",
+            "session_id": SID,
+            "seq": 1,
+            "replay_epoch": "epoch-after-restart",
+            "execution_generation": 4,
+            "admission_id": "post-2",
+            "payload": {}
+        }
+    })));
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": "message.delta",
+            "session_id": SID,
+            "seq": 2,
+            "replay_epoch": "epoch-after-restart",
+            "execution_generation": 4,
+            "admission_id": "post-2",
+            "payload": { "text": "Resumed cleanly" }
+        }
+    })));
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": "message.complete",
+            "session_id": SID,
+            "seq": 3,
+            "replay_epoch": "epoch-after-restart",
+            "execution_generation": 4,
+            "admission_id": "post-2",
+            "payload": { "text": "Resumed cleanly", "status": "complete", "outcome": "completed" }
+        }
+    })));
+
+    assert_eq!(b.next_frame().await["event"], "message.start");
+    let delta = b.next_frame().await;
+    assert_eq!(delta["event"], "message.delta");
+    assert_eq!(delta["delta"], "Resumed cleanly");
+    let done = b.next_frame().await;
+    assert_eq!(done["event"], "message.complete");
+    assert_eq!(done["status"], "completed");
+    assert_eq!(done["output"], "Resumed cleanly");
+}
+
+#[tokio::test]
+async fn reconcile_promotes_queued_run_on_started_receipt_and_resolves_unknown_receipt() {
+    let receipt_mode = Arc::new(AtomicUsize::new(0));
+    let resolved = Arc::new(AtomicUsize::new(0));
+    let mode_c = Arc::clone(&receipt_mode);
+    let resolved_c = Arc::clone(&resolved);
+    let fake = Fake::start(basic(move |method, _| match method {
+        "prompt.submit" => Some(Reply::Ok(json!({ "admission_id": "q-1", "status": "queued" }))),
+        "prompt.receipt" => {
+            if mode_c.load(Ordering::SeqCst) == 0 {
+                Some(Reply::Ok(json!({ "admission_id": "q-1", "status": "started", "execution_generation": 2 })))
+            } else {
+                Some(Reply::Ok(json!({ "admission_id": "q-1", "status": "unknown", "execution_generation": 2 })))
+            }
+        }
+        "prompt.resolve_unknown" => {
+            resolved_c.fetch_add(1, Ordering::SeqCst);
+            Some(Reply::Ok(json!({ "ok": true })))
+        }
+        _ => None,
+    }))
+    .await;
+    let mut b = bench(&fake);
+
+    let (run_id, status) = b.link.send_turn(SID, "hello", Vec::new(), None, "sub-q1").await.expect("send");
+    assert_eq!(status, "queued");
+    b.link.subscribe(&run_id, false).await.expect("sub");
+
+    // 1. Receipt reports `started`: reconcile promotes Queued -> Running and delivers message.start.
+    let polled1 = b.link.get_run(&run_id).await.expect("get_run started");
+    assert_eq!(polled1["status"], "running");
+    assert_eq!(b.next_frame().await["event"], "message.start");
+
+    // 2. Receipt reports `unknown`: reconcile marks Interrupted, delivers message.complete, and resolves unknown.
+    receipt_mode.store(1, Ordering::SeqCst);
+    let polled2 = b.link.get_run(&run_id).await.expect("get_run unknown");
+    assert_eq!(polled2["status"], "interrupted");
+    let frame = b.next_frame().await;
+    assert_eq!(frame["event"], "message.complete");
+    assert_eq!(frame["status"], "interrupted");
+    assert_eq!(resolved.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn send_turn_recovers_from_unknown_execution_refusal_by_resolving_and_retrying() {
+    let submit_calls = Arc::new(AtomicUsize::new(0));
+    let resolved = Arc::new(AtomicUsize::new(0));
+    let resume_calls = Arc::new(AtomicUsize::new(0));
+    let submit_c = Arc::clone(&submit_calls);
+    let resolved_c = Arc::clone(&resolved);
+    let resume_c = Arc::clone(&resume_calls);
+    let fake = Fake::start(basic(move |method, _| match method {
+        "session.resume" => {
+            let n = resume_c.fetch_add(1, Ordering::SeqCst) + 1;
+            let pending = if n >= 2 {
+                json!([{ "admission_id": "stale-unk", "status": "unknown", "execution_generation": 5 }])
+            } else {
+                json!([])
+            };
+            Some(Reply::Ok(json!({
+                "session_id": SID,
+                "running": false,
+                "last_sequence": 0,
+                "replay_epoch": "epoch-unk",
+                "execution_generation": 5,
+                "revision": 2,
+                "pending": pending,
+            })))
+        }
+        "prompt.resolve_unknown" => {
+            resolved_c.fetch_add(1, Ordering::SeqCst);
+            Some(Reply::Ok(json!({ "ok": true })))
+        }
+        "prompt.submit" => {
+            let n = submit_c.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                Some(Reply::Refuse(json!({
+                    "reason": "unknown_execution",
+                    "message": "previous turn outcome is unknown",
+                })))
+            } else {
+                Some(Reply::Ok(json!({ "admission_id": "recovered-1", "status": "started" })))
+            }
+        }
+        _ => None,
+    }))
+    .await;
+    let b = bench(&fake);
+
+    let (run_id, status) = b
+        .link
+        .send_turn(SID, "continue", Vec::new(), None, "sub-unk-retry")
+        .await
+        .expect("send_turn should settle unknown_execution and retry once");
+    assert_eq!(run_id, run_id_of("recovered-1"));
+    assert_eq!(status, "started");
+    assert_eq!(submit_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(resolved.load(Ordering::SeqCst), 1);
+}
