@@ -152,3 +152,37 @@ it('never saves the sidebar as closed because of the rail', async () => {
   expect(vi.mocked(ipc.saveUiPreferences)).toHaveBeenCalled();
   expect(saved).not.toContain('"sidebarCollapsed":true');
 });
+
+it.each([
+  ['becomes a drawer', 'R', true],
+  ['is closed', 'b', false],
+])('ends a drag of its edge without saving when the sidebar %s', async (_, key, shiftKey) => {
+  await start(1024);
+  const handle = query('[aria-label="Resize sidebar"]')!;
+  const width = handle.parentElement!.style.width;
+  handle.setPointerCapture = vi.fn();
+  const pointer = (type: string, clientX: number) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 });
+    Object.defineProperty(event, 'pointerId', { value: 1 });
+    handle.dispatchEvent(event);
+    flushSync();
+  };
+  pointer('pointerdown', 320);
+  pointer('pointermove', 400);
+  expect(document.body.style.cursor).toBe('col-resize');
+
+  window.dispatchEvent(
+    new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey, bubbles: true, cancelable: true }),
+  );
+  await settle();
+  expect(sidebarShown()).toBe(false);
+  expect(document.body.style.cursor).toBe('');
+  expect(document.body.style.userSelect).toBe('');
+
+  window.dispatchEvent(
+    new KeyboardEvent('keydown', { key, ctrlKey: true, shiftKey, bubbles: true, cancelable: true }),
+  );
+  await settle();
+  expect(sidebarShown()).toBe(true);
+  expect(query('[aria-label="Resize sidebar"]')!.parentElement!.style.width).toBe(width);
+});

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, type Snippet } from 'svelte';
+  import { onDestroy, untrack, type Snippet } from 'svelte';
   import {
     MAIN_PANE_MIN_WIDTH,
     SIDEBAR_DEFAULT_WIDTH,
@@ -134,6 +134,11 @@
     e.preventDefault();
     commit(next);
   }
+
+  // The handle goes away with the docked sidebar, and with it the release that ends a drag.
+  $effect(() => {
+    if (drawer || collapsed) untrack(() => endDrag(false));
+  });
 
   onDestroy(() => endDrag(false));
 </script>
