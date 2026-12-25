@@ -85,9 +85,9 @@ Open the view menu with the filter button in the **Sessions** header. Choices ap
 
 - **Grouping**
   - **Updated** (default): the most recent run of sessions first without a caption, then **Earlier today**, **Yesterday**, **Earlier this week**, **Last week**, **Earlier this month** and one caption per earlier month.
-  - **Project:** one row per project with its three most recent sessions; **Show all N sessions** lists the rest and **Show fewer** folds them again. Configured projects appear even before they have a session. With an agent chip selected, projects without a session of that agent go into a collapsed **N other projects** list at the bottom, where you can still start a session. Sessions without a project are under **Unassigned**, always last.
+  - **Project:** one row per project with its three most recent sessions, plus every other one that is unread, waiting for your approval or answer, or failed. The session you have open stays listed too. **Show all N sessions** lists the rest and **Show fewer** folds them again. Configured projects appear even before they have a session. With an agent chip selected, projects without a session of that agent go into a collapsed **N other projects** list at the bottom, where you can still start a session. Sessions without a project are under **Unassigned**, always last.
   - **Status:** **Working** (running or waiting for approval), **Failed**, **Unread**, **Done**. Empty groups are left out.
-  - **Agent:** one row per agent with the same three-session preview.
+  - **Agent:** one row per agent with the same preview.
   - **None:** one plain list.
 - **Ordering:** **Updated**, **Created**, **Status** (waiting for approval, working, failed, unread, read, archived), **Name**, **Project** or **Agent**, plus **Reverse order**. Ordering applies inside each group. Agent and project groups are listed with the most recently active first, or by name when ordering by name or by the grouping itself.
 - **Compact rows** shows one line per session. Smart Folder rows keep their second line.
@@ -96,7 +96,7 @@ Open the view menu with the filter button in the **Sessions** header. Choices ap
 
 **Settings → Sidebar** has the same grouping, ordering, direction and project order choices.
 
-Click the **Pinned** or **Sessions** header, a project or agent row, or a date or status caption to collapse it. Collapsed groups are remembered separately for each grouping and survive a restart. When a collapsed group, or the part behind **Show all**, holds an unread session, its header shows a small green dot.
+Click the **Pinned** or **Sessions** header, a project or agent row, or a date or status caption to collapse it. Collapsed groups are remembered separately for each grouping and survive a restart. When a collapsed group holds an unread session, its header shows a small green dot. A collapsed project or agent also shows the amber diamond when a session inside is waiting for you or has failed.
 
 ### Arranging projects
 
@@ -145,7 +145,7 @@ The symbol in front of a session's name says what it is doing. Its colour belong
 
 When more than one applies, the one higher in the table is shown. While a session is thinking, using a tool or writing, a soft band of light moves across its name. With reduced motion switched on in your system, symbols hold still and the band is off; shapes and colours still tell the states apart.
 
-The thinking, tool and writing symbols follow replies this Iris window is receiving. A session busy elsewhere shows **Thinking** until it is done (see [Sessions started in other apps](#sessions-started-in-other-apps)). Approvals for replies Iris is not receiving itself are counted in the top bar and in Smart Folders, but a regular sidebar row shows the amber diamond only for replies this window is receiving.
+The thinking, tool and writing symbols follow replies this Iris window is receiving. A session busy elsewhere shows **Thinking** until it is done (see [Sessions started in other apps](#sessions-started-in-other-apps)). Approvals for replies Iris is not receiving itself are counted in the top bar and in Smart Folders, but a regular sidebar row shows the amber diamond only for replies this window is receiving. Such a session still stays listed, and its closed project or agent heading shows the diamond.
 
 **Session rows.** The first line has the status symbol, the name and the time since the last activity. The second line (in comfortable density) shows a folder icon with the project, **(inferred)** when the folder was not recorded, the git branch, the agent in its colour, and the model on the right. Under a project or agent header that part is left out. Hover or focus a row to reveal **Session actions** in place of the time.
 
