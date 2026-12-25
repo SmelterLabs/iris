@@ -26,7 +26,7 @@ export const ENVIRONMENT_SECTIONS: readonly EnvironmentSectionMeta[] = [
   { id: 'connectors', label: 'Connectors & MCP' },
   { id: 'contextUsage', label: 'Context & Usage' },
   { id: 'skills', label: 'Skills Used' },
-  { id: 'modifiedFiles', label: 'Modified Files' },
+  { id: 'modifiedFiles', label: 'Changed in this chat' },
   { id: 'outputs', label: 'Outputs' },
   { id: 'backgroundTasks', label: 'Background Tasks' },
 ];

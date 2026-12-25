@@ -62,8 +62,13 @@ export interface WebAccessInfo {
   status: WebAccessStatus;
   /** The best address another device can open right now; the pairing code leads here. */
   address: string | null;
-  /** This computer's address on its own network: while on, and while it is on one. */
+  /** This computer's address on its own network: while on, on one, and answering there. */
   homeAddress: string | null;
+  /**
+   * Iris answers only through a private address, not on the home network. Stays so while
+   * that address cannot be found, until the person gives it up or it is clearly gone.
+   */
+  privateOnly: boolean;
   /** What the last look found; null before the first look and while off. */
   privateAddress: PrivateAddress | null;
   /** Who provides private addresses, for labels. */
@@ -114,7 +119,10 @@ export function setUpPrivateAddress(): Promise<WebAccessInfo> {
   return invokeCommand<WebAccessInfo>('web_access_set_up_private_address');
 }
 
-/** Take the private address away again; nothing else the provider shares is touched. */
+/**
+ * Do without the private address: take it away when there is one, and answer on the home
+ * network again. Nothing else the provider shares is touched.
+ */
 export function removePrivateAddress(): Promise<WebAccessInfo> {
   return invokeCommand<WebAccessInfo>('web_access_remove_private_address');
 }
@@ -145,7 +153,9 @@ export function describeWebAccess(info: WebAccessInfo): WebAccessSummary {
         headline: 'On',
         detail: info.address
           ? `${moved}Paired devices can open Iris while this computer is on and you are signed in to it. Closing this window keeps Iris running: open or quit it from the Iris icon in the tray.`
-          : `${moved}This computer is not connected to a network right now, so no other device can reach it.`,
+          : info.privateOnly
+            ? `${moved}Iris answers only through your private address, and could not find that address just now. See “How will you connect?” below.`
+            : `${moved}This computer is not connected to a network right now, so no other device can reach it.`,
       };
     }
     case 'starting':

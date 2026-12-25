@@ -1,6 +1,9 @@
 <script lang="ts">
   import type { RunApprovalExpiry, RunApprovalRequest } from '../types';
+  import { approvalLabel } from '../approvalText';
+  import ApprovalText from './ApprovalText.svelte';
   import {
+    CARD_GUARD_MS,
     approvalDeadline,
     expiredApprovalCopy,
     formatTimeLeft,
@@ -8,16 +11,36 @@
   } from '../approvalExpiry';
 
   interface Props {
+    /** The request this card is for. Mount a new card for each request, never swap it. */
     approval: RunApprovalRequest;
     submitting: boolean;
-    onRespond: (choice: string) => Promise<void>;
+    /** How many further requests wait behind this one. */
+    waiting?: number;
+    /** Answers `approval`, the request the buttons were drawn for. */
+    onRespond: (approval: RunApprovalRequest, choice: string) => Promise<void>;
     /** Called once when the deadline passes while the card is on screen. */
     onExpire?: () => void;
     /** Removes the card once it no longer takes an answer. */
     onDismiss?: () => void;
   }
 
-  let { approval, submitting, onRespond, onExpire, onDismiss }: Props = $props();
+  let { approval, submitting, waiting = 0, onRespond, onExpire, onDismiss }: Props = $props();
+
+  const shownAt = Date.now();
+  let commandUnread = $state(false);
+  let descriptionUnread = $state(false);
+  /**
+   * Part of what is asked was never on screen. The description counts as much as the command:
+   * for a scheduled job the gateway puts the script in it and only a label in the command.
+   */
+  const unread = $derived(
+    Boolean((approval.command && commandUnread) || (approval.description && descriptionUnread)),
+  );
+
+  /** Only a refusal can be given without having seen all of what is asked. */
+  function canAnswer(choice: string): boolean {
+    return choice === 'deny' || !unread;
+  }
 
   let copied = $state(false);
   let activeChoice = $state<string | null>(null);
@@ -70,7 +93,7 @@
       case 'deny':
         return 'Deny';
       default:
-        return choice;
+        return approvalLabel(choice);
     }
   }
 
@@ -97,10 +120,10 @@
   });
 
   async function handleClick(choice: string) {
-    if (expiry) return;
+    if (expiry || !canAnswer(choice) || Date.now() - shownAt < CARD_GUARD_MS) return;
     activeChoice = choice;
     try {
-      await onRespond(choice);
+      await onRespond(approval, choice);
     } finally {
       activeChoice = null;
     }
@@ -153,11 +176,14 @@
       </span>
       {#if approval.tool}
         <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10px] iris-muted">
-          {approval.tool}
+          {approvalLabel(approval.tool)}
         </span>
       {/if}
     </div>
     <div class="flex shrink-0 items-center gap-2">
+      {#if waiting > 0 && !expiry}
+        <span class="iris-pill px-2 py-0.5 text-scaled-[11px] iris-muted" data-approval-waiting>{waiting} more waiting</span>
+      {/if}
       {#if countdown}
         <span
           class="iris-pill inline-flex items-center gap-1 px-2 py-0.5 font-mono text-scaled-[11px] tabular-nums {lastMinute
@@ -174,7 +200,7 @@
       {/if}
       {#if approval.reason && !expiry}
         <span class="iris-tint-warn shrink-0 rounded-full px-2 py-0.5 text-scaled-[10px] font-medium">
-          {approval.reason}
+          {approvalLabel(approval.reason)}
         </span>
       {/if}
     </div>
@@ -184,9 +210,11 @@
   {#if copy}
     <p class="mt-2 text-xs leading-relaxed iris-muted" data-approval-expired-detail>{copy.detail}</p>
   {:else if approval.description}
-    <p class="mt-2 text-xs leading-relaxed iris-muted">
-      {approval.description}
-    </p>
+    <div class="mt-2">
+      {#key approval.description}
+        <ApprovalText text={approval.description} bind:unread={descriptionUnread} />
+      {/key}
+    </div>
   {/if}
 
   <!-- Command / Target -->
@@ -196,7 +224,9 @@
       class:opacity-70={Boolean(expiry)}
       style="background: var(--glass-code-bg); box-shadow: inset 0 0 0 1px var(--glass-hairline);"
     >
-      <pre class="min-w-0 flex-1 max-h-28 overflow-auto font-mono text-scaled-[11px] leading-relaxed whitespace-pre-wrap break-all iris-ink">{approval.command}</pre>
+      {#key approval.command}
+        <ApprovalText text={approval.command} command bind:unread={commandUnread} />
+      {/key}
       <button
         type="button"
         class="iris-wash-hover shrink-0 rounded px-1.5 py-0.5 text-[10px] iris-dim"
@@ -222,7 +252,8 @@
       {#each orderedChoices as choice (choice)}
         <button
           type="button"
-          disabled={submitting}
+          disabled={submitting || !canAnswer(choice)}
+          title={canAnswer(choice) ? undefined : 'Read the text above to its end first'}
           class="px-3.5 py-1.5 text-xs disabled:opacity-50 {buttonStyle(choice)}"
           onclick={() => void handleClick(choice)}
         >

@@ -20,7 +20,7 @@ import { LiveFinishedNote } from './finishedNote';
 import { CALL_ENGINES, type CallEngine } from './engines';
 import { VoiceFloor } from './floor';
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from './progress';
-import { answeredByVoice, delegationPrompt, delegationTurn, requestKey } from './prompt';
+import { answeredByVoice, delegationPrompt, requestKey } from './prompt';
 import { replySentences, SpokenLedger, unheardAnswerContext } from './reply';
 import { capSpokenReply, cutReplyClosing } from './replyLength';
 import { sanitizeTextForSpeech } from './speechText';
@@ -47,8 +47,19 @@ const UTTERANCE_SETTLE_MS = 1_500;
 const STOP_FOLLOW_UP_MS = 1_500;
 /** GPT-Live cancels its own spoken acknowledgement on any note, so the first one waits. */
 const PROGRESS_NOTE_HOLD_MS = 2_500;
+/** A tool call can arrive before the words it is for have transcribed: how long they are awaited. */
+const USER_WORDS_WAIT_MS = 4_000;
+const USER_WORDS_POLL_MS = 100;
+/** An engine that cannot say when a transcript is complete: this long without more words. */
+const USER_WORDS_QUIET_MS = 600;
+/** Words the captions filed as answered by the voice can still be a hand-off's for this long. */
+const ANSWERED_WORDS_MAX_AGE_MS = 10_000;
+/** Tool calls this close together are for the same words. */
+const SAME_WORDS_MS = 2_000;
 /** Quiet between two stretches of the voice's words that makes the second a new caption line. */
 const CAPTION_LINE_GAP_MS = 1_200;
+const NOTHING_HEARD =
+  'The voice wanted to pass something on, but nothing you said was heard for it. Nothing was sent: please say it again.';
 const TICK_MS = 200;
 /** The newest spoken lines kept for display, across every chat, until the app closes. */
 const MAX_SPOKEN_LINES = 600;
@@ -270,6 +281,8 @@ export class VoiceCall {
   /** Where that boundary stood before the captions last took words as answered by the voice: a
    *  hand-off that then arrives with no newer words is for those words after all. */
   private captionTakenFrom: null | { from: LiveTranscriptFragment | null } = null;
+  /** The last tool call that took words of the user, and where the boundary stood before it. */
+  private lastToolCall: null | { from: LiveTranscriptFragment | null; at: number; cancel: boolean } = null;
   private spokenLineId = 0;
   /** The voice's own words as lines of the chat; what it reads out for Hermes is marked `relayed`
    *  by the session and never becomes one. */
@@ -445,6 +458,7 @@ export class VoiceCall {
     this.taskInCall = false;
     this.delegatedThrough = null;
     this.captionTakenFrom = null;
+    this.lastToolCall = null;
     this.consume();
 
     const current = () => this.session === session;
@@ -490,6 +504,58 @@ export class VoiceCall {
 
     const withoutTaskStatus = (prompt: string, action: VoiceLiveDelegationOptions['action']) =>
       (action !== 'cancel' && this.taskInCall && withoutStatusQuestions(prompt)) || prompt;
+
+    /** The user words a hand-off takes: those after the boundary or, when none are newer, the ones
+     *  the captions last took as answered by the voice (a hand-off still came). */
+    const wordsTaken = (context: LiveTranscriptFragment[]) => {
+      const taken = this.captionTakenFrom;
+      const fresh = delegationPrompt(context, this.delegatedThrough);
+      const owned = !fresh.said && taken ? taken.from : this.delegatedThrough;
+      return { heard: owned === this.delegatedThrough ? fresh : delegationPrompt(context, owned), owned };
+    };
+
+    /**
+     * The words of the user a tool call is for, or null when there are none. A tool call is the
+     * voice model's own text, and that model also reads the agent's replies, which can quote
+     * anyone: only something the user said before it, and that no other call took, makes it theirs.
+     */
+    const wordsForToolCall = (calledAt: number, cancel: boolean) => {
+      // The boundaries stay in, whenever they were said: without one, all before it would count as new.
+      const boundaries = [this.delegatedThrough, this.captionTakenFrom?.from, this.lastToolCall?.from];
+      const context = session
+        .contextWindow()
+        .filter(
+          (fragment) =>
+            fragment.speaker !== 'user' ||
+            (fragment.spokenAt ?? fragment.startMs) <= calledAt ||
+            boundaries.includes(fragment),
+        );
+      const words = wordsTaken(context);
+      const lastSaid = words.heard.through?.endMs ?? 0;
+      if (words.heard.said) {
+        const answered = words.owned !== this.delegatedThrough;
+        if (!answered || calledAt - lastSaid <= ANSWERED_WORDS_MAX_AGE_MS) return { ...words, lastSaid };
+      }
+      // "Cancel that and check something else" is two calls for one thing said.
+      const last = this.lastToolCall;
+      if (!last?.cancel || cancel || calledAt - last.at > SAME_WORDS_MS) return null;
+      const heard = delegationPrompt(context, last.from);
+      return heard.said ? { heard, owned: last.from, lastSaid } : null;
+    };
+
+    /** `wordsForToolCall`, once the words have transcribed. */
+    const awaitWords = async (cancel: boolean) => {
+      const calledAt = Date.now();
+      for (;;) {
+        const words = wordsForToolCall(calledAt, cancel);
+        const settled = session.userWordsSettled?.(calledAt);
+        const now = Date.now();
+        const complete = settled ?? Boolean(words && now - words.lastSaid >= USER_WORDS_QUIET_MS);
+        if (complete || now - calledAt >= USER_WORDS_WAIT_MS) return words;
+        await new Promise((resolve) => window.setTimeout(resolve, USER_WORDS_POLL_MS));
+        if (!current()) return null;
+      }
+    };
 
     const handlers: VoiceLiveHandlers = {
       onAuthFallback: whileCurrent((fallback) => {
@@ -556,20 +622,30 @@ export class VoiceCall {
       },
       onDelegation: async (delegationId, context, options) => {
         if (!current()) return;
-        // The user words this hand-off takes: those after the boundary or, when none are newer,
-        // the ones the captions last took as answered by the voice (a hand-off still came).
-        const taken = this.captionTakenFrom;
+        const action = options?.action;
+        const toolCall = action === 'ask' || action === 'steer' || action === 'cancel';
+        const words = toolCall ? await awaitWords(action === 'cancel') : wordsTaken(context);
+        if (!current()) return;
+        if (!words) {
+          const request = requestKey(options?.request);
+          const repeated =
+            (this.lastToolCall && Date.now() - this.lastToolCall.at <= USER_WORDS_WAIT_MS + SAME_WORDS_MS) ||
+            (request !== null && request === this.runningRequest);
+          if (!repeated) this.notice = { kind: 'info', text: NOTHING_HEARD };
+          return;
+        }
+        const { heard, owned } = words;
         this.captionTakenFrom = null;
-        const fresh = delegationPrompt(context, this.delegatedThrough);
-        const owned = !fresh.said && taken ? taken.from : this.delegatedThrough;
-        const heard = owned === this.delegatedThrough ? fresh : delegationPrompt(context, owned);
-        // The chat shows what the user said, never the voice's rewrite of it.
-        const { prompt: said, restatement } = delegationTurn(
-          heard,
-          options?.request,
-          session.userWordsSettled?.() === true,
+        if (toolCall) {
+          this.lastToolCall = { from: owned, at: Date.now(), cancel: action === 'cancel' };
+          this.delegatedThrough = heard.through;
+        }
+        // The chat shows what the user said, never the voice's rewrite of it. (The `request` of an
+        // aside is the user's own transcript.)
+        const heardPrompt = withoutTaskStatus(
+          toolCall ? heard.said : options?.request?.trim() || heard.prompt,
+          action,
         );
-        const heardPrompt = withoutTaskStatus(said, options?.action);
 
         const ignored =
           options?.action === 'aside'
@@ -609,7 +685,7 @@ export class VoiceCall {
           if (!current()) return;
           reread = delegationPrompt(session.contextWindow(), owned);
         }
-        const voiceContext = `${reread?.context ?? heard.context}${restatement}`;
+        const voiceContext = reread?.context ?? heard.context;
         const prompt = reread ? reread.prompt : heardPrompt;
         this.delegatedThrough = (reread ?? heard).through;
         if (stopOnly && (!prompt || isVoiceStopCommand(prompt))) {

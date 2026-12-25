@@ -106,6 +106,35 @@ describe('ResponseTurns', () => {
     }
   )
 
+  it('tells a turn of ours from an answer to the user, a late one included', () => {
+    const turns = new ResponseTurns({ create: vi.fn(), say: vi.fn() })
+    const ownTurn = (id: string) => {
+      turns.responseCreated(id)
+      const own = turns.ownTurn()
+      turns.responseDone(id)
+
+      return own
+    }
+
+    turns.requestResponse('progress')
+    expect(ownTurn('progress')).toBe(true)
+    expect(turns.ownTurn()).toBe(false)
+    turns.requestResponse('close')
+    expect(ownTurn('close')).toBe(true)
+    turns.requestResponse('nudge')
+    expect(ownTurn('nudge')).toBe(false)
+    expect(ownTurn('server')).toBe(false)
+
+    // The server answers the user later than our turn waits for it.
+    turns.userSpeechStarted()
+    turns.userSpeechStopped()
+    turns.requestResponse('close')
+    vi.advanceTimersByTime(1_600)
+    expect(ownTurn('late-answer')).toBe(false)
+    turns.requestResponse('close')
+    expect(ownTurn('close-2')).toBe(true)
+  })
+
   it('repeated "respond now" presses while the slot is busy start one reply, keeping its place before a close', () => {
     const log: string[] = []
     const io = { create: () => log.push('create'), say: vi.fn() }

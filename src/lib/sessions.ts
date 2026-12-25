@@ -75,6 +75,25 @@ export const DEFAULT_SESSION_VIEW: {
 /** Sessions shown under a project or agent header before "Show all" is clicked. */
 export const GROUP_PREVIEW_COUNT = 3;
 
+/** A session waiting for an approval or an answer, or one that failed. */
+export function sessionNeedsUser(session: Pick<SessionSummary, 'status'>): boolean {
+  return session.status === 'needs_approval' || session.status === 'error';
+}
+
+/**
+ * The sessions a project or agent group lists before "Show all" is clicked: the first
+ * `GROUP_PREVIEW_COUNT`, plus every other one that is unread, needs the user or is kept by
+ * `keep`. The extras have no limit, and the order of `sessions` is unchanged.
+ */
+export function previewSessions(
+  sessions: readonly SessionSummary[],
+  keep: (session: SessionSummary) => boolean = () => false,
+): SessionSummary[] {
+  return sessions.filter(
+    (s, i) => i < GROUP_PREVIEW_COUNT || Boolean(s.unread) || sessionNeedsUser(s) || keep(s),
+  );
+}
+
 export function isSessionViewCustomized(view: {
   groupBy: GroupByDial;
   orderBy: OrderByDial;

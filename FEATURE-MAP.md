@@ -26,8 +26,8 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Compact rows** — one line per session instead of two.
 - **Pinned section** — pinned sessions listed apart; Shift-click a row to pin or unpin.
 - **Collapsing** — collapse sections and groups, remembered per grouping across restarts; Collapse all / Expand all.
-- **Group previews** — project and agent groups show three sessions with Show all / Show fewer.
-- **Hidden unread marker** — a dot on a group header when an unread session in it is not listed.
+- **Group previews** — project and agent groups show three sessions, plus every unread, waiting or failed one, with Show all / Show fewer.
+- **Hidden session markers** — a green dot on a collapsed group with an unread session, and an amber diamond on a collapsed project or agent with a waiting or failed one.
 - **Other projects drawer** — with an agent chip selected, configured projects without its sessions in a collapsed list.
 - **Reset to defaults** — restores the default view, density and filters.
 - **Sidebar settings** — Settings → Sidebar mirrors grouping, ordering, direction and project order.
@@ -232,7 +232,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#inline-media-in-replies)
 
-- **Inline images** — `MEDIA:` tags and Markdown images that point at files show inline, scaled down, with a full-resolution preview.
+- **Inline images** — `MEDIA:` tags and Markdown images that point at files show inline, scaled down, with a full-resolution preview. Pictures, audio and video from the web load on a click.
 - **Fullscreen viewing** — click a sent picture, reply image or video surface to fit it to the screen. `Space` plays or pauses a focused video. `Esc` or **×** returns to the same chat position.
 - **Inline audio and video** — stream and seek through audio and video larger than 25 MB in a reply. Select **Retry** after a playback error. Unchanged players keep their position across chat refreshes.
 - **File pills** — other delivered files show name and size and open in Artifacts or, for safe local documents, their own app.
@@ -398,8 +398,8 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Per-agent fallback list** — Set, inherit, clear or keep the host's own fallback list for one agent.
 - **Host fallback list view** — See the list Hermes actually uses, including read-only and longer host lists.
 - **Confirmed clearing** — Confirm once before any fallback list is cleared, with every affected agent named.
-- **Global & per-agent sub-agent default model and reasoning effort** — Set a global or per-agent default sub-agent model and reasoning effort in Settings → Agents (all four inherit/pin combinations, compact effort selector when Same as agent, host drift detection with Keep host setting / Use global, a **Different** list with **Match** under the All agents row, inline availability warning, quiet named-route hint for `model_map`/`profile_routes`, and graceful degradation without the bridge), synced directly to each profile's `delegation.provider`, `delegation.model`, and `delegation.reasoning_effort`.
-- **Global & per-agent computer use model** — Configure a temporary model and reasoning effort for multi-step browser, desktop, and MCP tool loops in Settings → Agents (activation after 2nd step or immediately on 1st step, built-in toolset toggle, per-agent collapsible scope disclosure with dynamically discovered MCP server chips and optional extra/exit tool lists, host drift detection with Keep host setting / Use global, inline availability warnings, shown only when a connected host reports `tool_routes` support, which no released Hermes version has yet), synced to each profile's `tool_routes` (`name: computer_use`). [Details](docs/models.md#computer-use-model-routing)
+- **Global & per-agent sub-agent default model and reasoning effort** — Set a global or per-agent default sub-agent model and reasoning effort in Settings → Agent models (all four inherit/pin combinations, compact effort selector when Same as agent, host drift detection with Keep host setting / Use global, a **Different** list with **Match** under the All agents row, inline availability warning, quiet named-route hint for `model_map`/`profile_routes`, and graceful degradation without the bridge), synced directly to each profile's `delegation.provider`, `delegation.model`, and `delegation.reasoning_effort`.
+- **Global & per-agent computer use model** — Configure a temporary model and reasoning effort for multi-step browser, desktop, and MCP tool loops in Settings → Agent models (activation after 2nd step or immediately on 1st step, built-in toolset toggle, per-agent collapsible scope disclosure with dynamically discovered MCP server chips and optional extra/exit tool lists, host drift detection with Keep host setting / Use global, inline availability warnings, shown only when a connected host reports `tool_routes` support, which no released Hermes version has yet), synced to each profile's `tool_routes` (`name: computer_use`). [Details](docs/models.md#computer-use-model-routing)
 - **Failed host update recovery** — See when a host did not take a list and retry after a fresh check.
 - **Removed agents' settings** — Keep or remove model settings of agents that are no longer configured.
 - **Offline host recovery** — Keep saved values while a host is offline and reload when it answers.
@@ -445,7 +445,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **[Floating background tasks](src/lib/components/BackgroundTasksWorkingPane.svelte)** — Scan sleek single-line command rows (with spinning running indicator, plain-language titles, elapsed times, and a collapsible finished-tasks section) docked flush to the right edge of the chat, and select a task to open its output and controls in Agents. Collapse or tuck the list into a micro-count pull-out pill lip independently beneath sub-agents. Check both panes alongside Agents in the [pills fixture](dev-checks/subagent-pills.html).
 - **Background tasks** — In the Agents tab: the commands agents left running in the background, for **This chat** or **All profiles**, with agent badge, link to the owning chat, live run time and state; in-place output viewer (follow, **Jump to latest**, **Refresh**); **Pause** / **Resume** where the gateway supports it and **Stop** behind a confirmation. Compact rows leave room for both details. The two sections scroll independently. Refresh preserves output and marks unavailable tasks stale until confirmed. Both scopes discover new commands during a running turn. The visible list also polls for running or paused tasks and connecting gateways. It explains what is missing on hosts that cannot list tasks. A gateway restart from Iris (banner or update) first lists the running tasks with Cancel, stop-and-continue and continue-without-stopping.
 - **Compare modal** — Side-by-side comparison of two to four or more workers' final answers or full transcripts, one column each in a row that scrolls sideways, with **Add worker** and per-column remove (`Esc` closes). A glass panel on a dimmed backdrop; each column's heading carries its model's tint and logo, a status pill (green Returned, red Failed or Needs approval, amber Stopped, accent Working, plain Queued, always with the words), chips for time, tool calls and tokens, and its own Copy, dimmed while there is nothing to copy. Full transcript opens on the newest 200 rows with **Load earlier** for the rest. Focus stays inside the view and the two views are keyboard tabs. Each column's picker is a bounded list of one-line entries (model, status, duration, start of the task) with full keyboard support, and final answers render as markdown. Offered wherever a session has two or more workers; the right-click **Compare…** item is left out below that.
-- **First-class `@model` routing** — Unified `@` composer palette inserts `@model:<provider>/<model>` chips; `iris_models` delegation provider routes `delegate_task` with fail-closed validation against authenticated providers; [bridge sync](src-tauri/src/deploy.rs) enables it in existing configurations that allow the bridge and have no backend set and preserves explicit choices in Settings → Agents.
+- **First-class `@model` routing** — Unified `@` composer palette inserts `@model:<provider>/<model>` chips; `iris_models` delegation provider routes `delegate_task` with fail-closed validation against authenticated providers; [bridge sync](src-tauri/src/deploy.rs) enables it in existing configurations that allow the bridge and have no backend set and preserves explicit choices in Settings → Agent models.
 - **Inline model mention pills** — `@model:` mentions in the composer and sent user messages render as static model-tinted pills with the model's logo and readable name: recognised models, every model the composer offers (custom providers included) and named routes. A pill is selected as one unit, the typed text stays what is selected and copied, a screen reader reads it as text in the sentence, and unknown or malformed mentions stay plain text. The composer's draft chips read the text by the same rules.
 
 ## Workspace rail frame
@@ -454,9 +454,10 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Open and close the rail** — panel button at the right end of the chat header (the Crons header, or the corner of the empty view), `Ctrl+Shift+R`, or the rail's × (when one pane is open); tab content loads on demand.
 - **Split panes and maximize** — Split into up to two independent side-by-side panes (`Ctrl+\` or the header Split button); each pane has its own **×** button (and **Close pane** in its tab menu) to close that pane while keeping the other open, and Maximize expands the rail over the center chat column while keeping the sidebar visible.
-- **Switch tabs** — Seven tabs (Environment, Artifacts, Files, Terminal, Sandbox, Changes, Agents) by click or arrow keys, `Home` and `End`; icon-only below 568 px per pane.
-- **Resize the rail** — Drag, keyboard or double-click the left edge, from 320 px wide to a minimum of 288 px of chat beside the sidebar when space allows; `Esc` cancels a drag.
+- **Switch tabs** — Seven tabs (Environment, Artifacts, Files, Terminal, Sandbox, Changes, Agents) by click or arrow keys, `Home` and `End`; all named from 568 px per pane; below that only the open tab, while every tab still fits.
+- **Resize the rail** — Drag, keyboard or double-click the left edge, from 320 px wide to a minimum of 480 px of chat beside the sidebar when space allows; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
+- **Room for the chat in small windows** — Where the sidebar, the chat and the rail do not all fit, the sidebar closes while the rail is open, slides over the chat when asked for, and returns when the rail closes.
 - **Overlay in narrow windows** — In a phone-sized window the rail covers the workspace, cannot be resized, and names the open tab.
 - **Remembered rail state** — Open state, width, tab, split state and secondary tab are saved in `ui` and restored at launch; the Sandbox tab is per session and never starts open.
 
@@ -472,7 +473,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Per-session shelf** — Up to 12 pills per session, deduplicated by resolved path, kept in memory until quit.
 - **Open or save outside Iris** — [Open in browser, Reveal in folder or Download](docs/workspace.md#opening-or-saving-a-file-outside-iris), for files on screen and for those too large or without a viewer.
 - **Reload and error states** — Reload re-reads a file; missing, too large, unsupported, refused, invalid, no plugin and unreachable each get their own message.
-- **Secret-file refusal** — `.env`, key files, credential folders and network paths are never opened.
+- **Secret-file refusal** — `.env`, key files, credential folders, Hermes and Iris keys, `.git` contents and network paths are never opened.
 - **Remote host files** — Files on another computer are read through the optional bridge plugin.
 
 ## Files
@@ -493,9 +494,9 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/workspace.md#changes-tab)
 
-- **Session-specific scope (`This session` default)** — Lists only files created, edited, patched, moved or deleted during the open session (from persisted tool calls and live runs), cross-referenced with git badges/line counts and working in non-git or already-committed folders; empty state links to **Repo** when unrelated uncommitted files exist.
+- **Session-specific scope (`This session` default)** — Lists only files created, edited, patched, moved or deleted during the open session (from persisted tool calls and live runs), cross-referenced with git badges/line counts and working in non-git folders; a file without a difference reads **committed** only when the chat proves the commit, else **no current change**; empty state links to **Repo** when unrelated uncommitted files exist.
 - **Repository scope (`Repo`)** — Full list of files differing from the last commit across the repository, labelled **Repository**, with branch, kind letter and line counts; read-only.
-- **Diff and file preview in Artifacts** — Clicking a git-changed row opens or replaces its unified diff in the Artifacts tab; clicking a non-git or already-committed session file opens its workspace file preview in Artifacts (deleted files show a clear notice).
+- **Diff and file preview in Artifacts** — Clicking a git-changed row opens or replaces its unified diff in the Artifacts tab; clicking a session file without a git change opens its workspace file preview in Artifacts (deleted files show a clear notice).
 - **Refresh on tool and turn end** — List reloads on open, on Refresh, when a live file-mutating tool finishes, and when a session turn finishes, with no timer.
 - **Secret diff refusal** — Secret files are listed but their diffs are never shown.
 - **Remote repository changes** — Changes on another computer listed through the bridge plugin.
@@ -537,7 +538,8 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](TECHNICAL-GUIDE.md#interface-contracts) · [Shortcut registry](src/lib/shortcuts.ts)
 
-- **Settings navigation** — switch sections by mouse or keyboard; preferences and explicit forms save separately.
+- **Settings search** — find a page, a single setting or a keyboard shortcut by name and open it.
+- **Settings navigation** — sections under four headings, switched by mouse or keyboard; preferences and explicit forms save separately.
 - **Chat width** — choose one of four transcript widths above a centered message box with its own width limit. Both shrink to fit beside open panels. [Long links and inline code wrap](src/dev/check_chat_links.py) while fenced code scrolls independently.
 - **Regional text zoom** — adjust and reset sidebar and chat independently by key, wheel or setting.
 - **Surface contrast** — select popup transparency with system accessibility overrides.
@@ -576,7 +578,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Device pairing** — a browser pairs once with a one-time code, scanned as a QR code or typed as six digits, and stays signed in; nothing but the pairing page answers an unpaired browser. [Details](docs/transport.md#device-pairing)
 - **Paired devices** — list, rename and remove devices in Settings; removing one signs it out at once, and turning access off keeps the list.
 - **A layout per device** — sidebar, rail, text sizes, density, chat width and status bar are kept by each browser for itself; Smart Folders, grouping, ordering, favorites and the other workspace settings are shared and follow to every open device. [Details](docs/workspace.md#saved-preferences-per-device-or-shared)
-- **A private address** — with Tailscale on the computer, one button gives Iris a private https address for your own devices, at home or away, that a phone can install Iris from; it becomes the address in the pairing code, and a second button removes it. Without it, Iris offers the home-network address and says what it cannot do. [Details](docs/transport.md#a-private-address)
+- **A private address** — with Tailscale on the computer, one button gives Iris a private https address for your own devices, at home or away, that a phone can install Iris from; it becomes the address in the pairing code, and a second button removes it. While it is in use the home network stays closed. Without it, Iris offers the home-network address and says what it cannot do. [Details](docs/transport.md#a-private-address)
 - **Keeps running for your devices** — while access is on, closing the window leaves Iris in the tray (Open Iris, the access switch, Quit Iris), with a one-time note the first time; an optional setting starts Iris hidden when you sign in to the computer. With access off, closing the window quits as before. [Details](docs/transport.md#keeping-iris-running)
 - **Pairing for `iris-web`** — the same sign-in is in front of the headless server unless it is started with `--no-pairing`; `iris-web pair` prints a code.
 - **Installable web app** — The manifest and a cache-free service worker make Iris installable. An installed copy still needs the server.

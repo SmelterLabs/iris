@@ -1,26 +1,27 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import importlib.util
 import json
 import os
+import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
 
-def _load(file_name: str, module_name: str):
-    path = Path(__file__).resolve().parents[1] / file_name
-    spec = importlib.util.spec_from_file_location(module_name, path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _load(name: str = "attachments"):
+    """A module inside a package of its own, as the gateway loads it."""
+    package = ModuleType("iris_attachments_test")
+    package.__path__ = [str(Path(__file__).resolve().parents[1])]
+    sys.modules[package.__name__] = package
+    return importlib.import_module(f"{package.__name__}.{name}")
 
 
-at = _load("attachments.py", "iris_gateway_bridge_attachments")
+at = _load()
 
 
 def _body(response) -> dict:
@@ -664,7 +665,7 @@ def test_install_routes_extends_the_route_table_idempotently(project):
 
 
 def test_install_routes_coexists_with_the_folder_routes():
-    folders = _load("folders.py", "iris_gateway_bridge_folders_for_attachments")
+    folders = _load("folders")
 
     for first, second in ((folders, at), (at, folders)):
 
@@ -734,6 +735,52 @@ def test_media_rejects_non_media_extensions_and_denied_dirs(tmp_path):
     resp_denied = _call(at.handle_media, FakeRequest(path=str(sneaky)))
     assert resp_denied.status == 403
     assert _body(resp_denied)["error"]["code"] == "path_denied"
+
+
+def test_media_refuses_what_the_file_preview_refuses(tmp_path, monkeypatch, no_known_homes):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    for place in ("home/backups/a.png", ".git/objects/a.png", ".codex/auth.json", "home/config.yaml", "server.key"):
+        path = tmp_path / place
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"invented")
+        for meta in ("0", "1"):
+            resp = _call(at.handle_media, FakeRequest(path=str(path), meta=meta))
+            assert (resp.status, _body(resp)["error"]["code"]) == (403, "path_denied"), place
+    shown = tmp_path / "home" / "cache" / "images" / "a.png"
+    shown.parent.mkdir(parents=True)
+    shown.write_bytes(b"public")
+    assert _call(at.handle_media, FakeRequest(path=str(shown))).status == 200
+
+
+@pytest.mark.parametrize("name", ["a.png", "a.mp4"])
+def test_media_refuses_a_link_put_in_place_after_the_path_was_checked(
+    tmp_path, monkeypatch, link_in_place_of, name
+):
+    for folder, content in (("docs", b"public"), (".ssh", b"invented")):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / name).write_bytes(content)
+    path = str(tmp_path / "docs" / name)
+    assert _call(at.handle_media, FakeRequest(path=path)).status == 200
+
+    check = at._validate_media_path
+
+    def check_then_replace(raw_path):
+        resolved = check(raw_path)
+        link_in_place_of(tmp_path / "docs", tmp_path / ".ssh")
+        return resolved
+
+    monkeypatch.setattr(at, "_validate_media_path", check_then_replace)
+    resp = _call(at.handle_media, FakeRequest(path=path))
+    assert (resp.status, _body(resp)["error"]["code"]) == (403, "path_denied")
+
+
+def test_media_is_only_sent_as_the_type_that_was_opened(tmp_path, monkeypatch):
+    path = tmp_path / "a.png"
+    path.write_bytes(b"public")
+    opened = at.open_checked
+    monkeypatch.setattr(at, "open_checked", lambda real: (opened(real)[0], str(tmp_path / "notes.txt")))
+    resp = _call(at.handle_media, FakeRequest(path=str(path)))
+    assert (resp.status, _body(resp)["error"]["code"]) == (403, "path_denied")
 
 
 def test_media_meta_mode_returns_file_metadata_without_bytes(tmp_path):

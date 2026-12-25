@@ -1,6 +1,6 @@
 [package]
 name = "iris"
-version = "0.4.1"
+version = "0.4.5"
 description = "Fast native desktop client for headless Hermes Agent gateways"
 authors = ["Iris Contributors"]
 license = "MIT"
@@ -40,6 +40,7 @@ desktop = [
 web = [
     "dep:tower-http",
     "dep:tokio-stream",
+    "dep:hyper-util",
 ]
 
 [build-dependencies]
@@ -53,6 +54,9 @@ axum = { version = "0.8", features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
 tower-http = { version = "0.6", features = ["fs", "cors"], optional = true }
 tokio-stream = { version = "0.1", features = ["sync"], optional = true }
+# The connections of the web server: `axum::serve` has no time limit for a request head. The
+# same version and features axum already builds with.
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net"] }

@@ -20,7 +20,7 @@ Install it on every gateway host whose agents you use from Iris. HTTP routes mou
 
 For a gateway on the same computer as an Iris checkout, Iris checks the root Hermes home and every non-disabled named profile under `<HERMES_HOME>/profiles/`. When files differ or a profile is missing or hasn't enabled the bridge yet, Iris offers **Sync & Restart Gateway**, which copies the top-level files (never `tests/`), adds `iris-gateway-bridge` to `plugins.enabled` when unlisted (respecting `plugins.disabled`), and restarts the gateway. That sync does not remove files that were deleted from the checkout.
 
-Sync keeps the root plugin files current even if the root disables the bridge. It skips disabled named profiles and never creates a missing `config.yaml`. In existing configurations that allow the bridge, sync sets `delegation.backend` to `iris_models` when unset, enabling per-worker model and reasoning effort selection. It preserves explicit backends, including `default`. Use **Settings → Agents** to change routing per profile or enable it after a manual install.
+Sync keeps the root plugin files current even if the root disables the bridge. It skips disabled named profiles and never creates a missing `config.yaml`. In existing configurations that allow the bridge, sync sets `delegation.backend` to `iris_models` when unset, enabling per-worker model and reasoning effort selection. It preserves explicit backends, including `default`. Use **Settings → Agent models** to change routing per profile or enable it after a manual install.
 
 The plugin needs nothing beyond Hermes itself. It is a standard directory plugin (`plugin.yaml` plus `register(ctx)` in `__init__.py`); `plugin.yaml` carries its version.
 
@@ -207,8 +207,19 @@ The answer is the file's raw bytes with its media type (`text/plain` for anythin
 - Read-only, one file per request: nothing is listed, created, changed, deleted or run.
 - Limits: 2 MB for text, 25 MB for web pages (`.html`, `.htm`; 2 MB before 0.11.0), images and PDF files, checked on the opened file and again while reading. A larger file answers 413 with the limit in `error.limit`.
 - With `download=1` there is no size limit and no format is refused. The file is streamed from disk as `application/octet-stream` and answers byte ranges. The path rules below apply unchanged, except that archives, office documents and the like are not refused.
-- Every check is made on the resolved path, so a link cannot lead to a refused file. Refused with 403: anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, `.env` files, saved sign-in files (`.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`), and private key and key store files (`id_rsa`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.kdbx` and similar). Network (UNC) paths and a relative path without an absolute `base` answer 400. Archives, executables, office documents, audio, video and fonts answer 415.
+- Every check is made on the resolved path, so a link cannot lead to a refused file. The [files that are never shown](#files-that-are-never-shown) answer 403. The file is sent from the handle that was checked. Network (UNC) paths and a relative path without an absolute `base` answer 400. Archives, executables, office documents, audio, video and fonts answer 415.
 - A missing file answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without this route.
+
+
+### Files that are never shown
+
+The preview, download, media and diff routes refuse the same files ([`secret_files.py`](secret_files.py)). The rule is applied to the resolved path and again to the file that was opened:
+
+- anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, and names that start with `.env`;
+- private keys and key stores (`id_rsa`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.kdbx` and similar) and saved sign-ins (`.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, and those of common command line programs);
+- anything inside a `.git` folder, and the system's process and secret folders;
+- in a Hermes home and its profiles: credential folders, and settings, databases and other files that lie directly in the home. Documents, scripts, logs, pictures and recordings there are shown, and so are attachments, skills, memories and workspaces;
+- the files in which Iris keeps gateway keys, paired devices and pairing codes.
 
 
 ## Git Changes Routes
@@ -222,8 +233,9 @@ The answer is the file's raw bytes with its media type (`text/plain` for anythin
 
 - Both routes require the gateway's API key, checked by the gateway's own code.
 - Read-only: only `git rev-parse`, `symbolic-ref`, `config --list`, `hash-object`, `ls-files`, `status` and `diff` are run. Nothing is staged, committed, checked out or written to the repository.
-- `path` and `old_path` must be relative paths below the root, without `..`; anything else answers 400. The files the file preview route refuses (`.env`, key files, `.ssh` and similar) answer 403 here too, so their content is never part of a diff.
-- Limits: 4 MB of status output, 2 MB per diff, 30 seconds. A longer diff answers `too_large`.
+- `path` and `old_path` must be relative paths below the root, without `..`; anything else answers 400. Git takes a path as a folder too and shows a renamed file with its old name, so every file in the diff is checked: one of the [files that are never shown](#files-that-are-never-shown) answers 403 for all of it.
+- `untracked=1` shows a file as new only when git lists it as one. Any other file is compared with the last commit.
+- Limits: 4 MB of status output, 2 MB and 500 files per diff, 30 seconds. A longer diff answers `too_large`.
 
 ### How git is run
 
@@ -293,17 +305,17 @@ Vision lookup:
 
 Inline media:
 
-- Only absolute paths are accepted (`~` is expanded), and every check is made on the resolved path. Anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, and `.env` files, answer 403 (`path_denied`).
+- Only absolute paths are accepted (`~` is expanded), and every check is made on the resolved path. The [files that are never shown](#files-that-are-never-shown) answer 403 (`path_denied`).
 - Only image (`png`, `jpg`, `gif`, `webp`, `bmp`, `avif`, `ico`, `svg`), audio (`mp3`, `wav`, `ogg`, `opus`, `m4a`, `aac`, `flac`) and video (`mp4`, `mov`, `webm`, `mkv`, `m4v`, `ogv`) files are served; anything else answers 415. Whole-file requests and images are limited to 25 MB (413 above it).
 - Audio and video support one authenticated byte range without that cap. Read `rangeVersion` from `meta=1`, pass it as `version` on each seek and send `Range: bytes=start-end`, `bytes=start-` or `bytes=-length`. A changed file returns 412. Success returns 206 with `Accept-Ranges: bytes`, `Content-Length` and `Content-Range: bytes start-end/size`. Invalid or multiple ranges return 416 with `Content-Range: bytes */size`.
-- The path is not limited to a project folder: any readable file of those types outside the refused folders can be fetched by a caller holding the gateway's API key.
+- The path is not limited to a project folder: any readable file of those types that is not refused can be fetched by a caller holding the gateway's API key.
 - Answers are marked `Cache-Control: private, max-age=300`.
 
 Every route requires the gateway's API key, checked by the gateway's own code, and refuses to answer if that check is missing. Error answers never quote host paths the caller did not send.
 
 ## Fallback Model Chain Routes
 
-Hermes keeps an ordered list of fallback models per profile (`fallback_providers` in the profile's `config.yaml`) and moves along it by itself when the model in use cannot answer. The stock API server has no route for that list and does not report a switch. These routes let Iris show and set the list in **Settings → Agents**, and tell the user in the chat when a turn ran on another model:
+Hermes keeps an ordered list of fallback models per profile (`fallback_providers` in the profile's `config.yaml`) and moves along it by itself when the model in use cannot answer. The stock API server has no route for that list and does not report a switch. These routes let Iris show and set the list in **Settings → Agent models**, and tell the user in the chat when a turn ran on another model:
 
 | Route | Purpose |
 |---|---|
@@ -313,8 +325,8 @@ Hermes keeps an ordered list of fallback models per profile (`fallback_providers
 
 All three also exist under `/p/<profile>` and act on that profile.
 
-- The chain is written with Hermes's own `load_config` / `save_config`, the same way `hermes fallback` writes it. If your Hermes version lacks them, `PUT` answers `501` and reading keeps working.
-- Only `provider` and `model` are returned. An entry that carries more (a base URL, the name of a key variable) keeps it on the gateway; replacing the chain keeps those keys for entries that stay.
+- The chain is saved with Hermes's own `save_config`, in the form `hermes fallback` gives it. If your Hermes version lacks what this needs, `PUT` answers `501` and reading keeps working.
+- Only `provider` and `model` are returned. An entry that carries more (a base URL, the name of a key variable) keeps it on the gateway; replacing the chain keeps those keys for entries that stay. [Environment references](#environment-references-in-model-settings) are listed as written, and a new one is refused with HTTP `400`.
 - Hermes reads the chain when it prepares a run, so a new chain applies to the next turn without a gateway restart. It belongs to the profile, so every client of that profile uses it, and so do its cron jobs that name no model.
 - Switches are recorded by listening to the agent's own status notices; the listener Hermes already installed still runs. The record is kept in memory (the last 20 per session, for the most recently active sessions) and is empty after a gateway restart.
 - The plugin never retries a turn and never changes which model a turn runs on; Hermes does the switching.
@@ -330,7 +342,7 @@ Hermes reads `delegation.provider`, `delegation.model`, and `delegation.reasonin
 
 - Whenever a configured `delegation.provider` changes or is cleared back to inherit, stale `delegation.base_url`, `delegation.api_mode`, and `delegation.api_key` keys are removed so spawned sub-agents never 404 against the previous provider's endpoint.
 - Profiles configured with a custom endpoint (`delegation.model` or `delegation.base_url` without `delegation.provider`) report `custom_endpoint: true` so Iris treats them as configured directly on the host rather than inheriting global defaults, and writes with `provider: null` leave their `model`, `base_url`, `api_mode`, and `api_key` intact.
-- All untouched `delegation` keys (`backend`, `backends`, `fallback_providers`, `max_concurrent_children`, etc.) are preserved, and secrets or endpoint URLs are never returned.
+- All untouched `delegation` keys (`backend`, `backends`, `fallback_providers`, `max_concurrent_children`, etc.) are preserved, and secrets or endpoint URLs are never returned. [Environment references](#environment-references-in-model-settings) are listed as written, and a new one is refused with HTTP `400`.
 - Managed or read-only configurations (including `hermes_cli.config.is_managed()`) report `writable: false` and refuse writes with HTTP `409`.
 
 ## Tool Route Configuration Routes (`computer_use`)
@@ -343,9 +355,19 @@ Hermes reads `delegation.provider`, `delegation.model`, and `delegation.reasonin
 | `PUT /api/iris/model/tool-routes` | Update or remove only the `name: computer_use` entry under `tool_routes` using `{ "computer_use": {...} \| null }`. |
 
 - Hermes builds without `agent.tool_turn_route` report `supported: false`, and Iris then hides the setting.
-- Writing updates only the `name: computer_use` entry in `tool_routes` and leaves any other user-defined `tool_routes` entries untouched.
+- Writing updates only the `name: computer_use` entry in `tool_routes` and leaves any other user-defined `tool_routes` entries untouched. [Environment references](#environment-references-in-model-settings) are listed as written, and a new one is refused with HTTP `400`.
 - Scope discovery delegates to `hermes_cli.inventory.list_tool_route_scopes()` when available and degrades cleanly to safe read-only discovery with names and enabled flags only; credentials, endpoint URLs, commands, environment variables, and MCP headers are never returned.
 - Managed or read-only configurations report `writable: false` and refuse writes with HTTP `409`.
+
+## Environment references in model settings
+
+Hermes replaces `${NAME}` in its configuration by the environment variable of that name, which can be a key. The fallback chain, sub-agent default, `computer_use` and custom endpoint routes therefore share these rules, over HTTP and native RPC:
+
+- Only the host's owner adds a reference, in the Hermes configuration. A provider, model, toolset, MCP server or tool name with a new one is refused; one that the same field already holds can be sent back.
+- Answers show the reference as written, never its value. Settings that are not names (on/off, effort, counts) show their value.
+- A plain name that a stored reference stands for keeps that reference, with the endpoint and key settings beside it. The answer to that change repeats the name as it was sent.
+- Other settings, and entries that move or stay, are saved as written, so a key kept in a variable does not end up in `config.yaml`.
+- While the configuration cannot be read (for example broken YAML), these routes report an error without quoting it and change nothing.
 
 ## Native Gateway RPCs (`plugin-rpc-v1`)
 
@@ -392,7 +414,7 @@ When a local gateway has not yet synced `0.9.0`, Iris falls back to native WS `a
 
 `POST /api/iris/model/custom-endpoints` and native `plugin.iris-gateway-bridge.custom_endpoints` share the same profile-scoped operation. The action is `list`, `save` (optional existing `id`, `name`, `api_url`, `model`), `delete` (existing `id`), `discover` (`api_url`) or `status` (saved endpoint `ids`). List and mutation replies contain `writable` and the allow-listed `endpoints`; loopback entries of the profile's named `providers` mapping are included with `read_only: true` and cannot be saved or deleted. Discovery returns `models`; status returns the selected endpoints with their discovered models. Both transports require the gateway's authorization. The bridge uses Hermes's `custom_providers` configuration, makes no changes to credentials and issues no model lifecycle commands.
 
-Probes use the gateway's network perspective, access only HTTP(S) model lists without credentials, and refuse redirects and unsupported destination addresses. A missing model or failed probe can be handled by saving the exact model ID manually.
+Probes use the gateway's network perspective, access only HTTP(S) model lists without credentials, and refuse redirects and unsupported destination addresses. A missing model or failed probe can be handled by saving the exact model ID manually. A model ID cannot add an environment reference; see [Environment references](#environment-references-in-model-settings).
 
 ## Tests
 

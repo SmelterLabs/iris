@@ -69,8 +69,8 @@ export function defaultSecondaryRightRailTab(primary: RightRailTabId): RightRail
 
 export const RIGHT_RAIL_DEFAULT_WIDTH = 420;
 export const RIGHT_RAIL_MIN_WIDTH = 320;
-// Keep this much chat visible between the sidebar and rail when both fit.
-export const RIGHT_RAIL_CHAT_WIDTH = 288;
+// Keep this much chat beside the rail: enough to read an approval and its buttons.
+export const RIGHT_RAIL_CHAT_WIDTH = 480;
 // The config stores the preferred width as a Rust u32, independent of the window.
 const MAX_SAVED_WIDTH = 0xffff_ffff;
 /** Pixels moved by one arrow-key press on the resize handle. */
@@ -79,8 +79,8 @@ export const RIGHT_RAIL_KEYBOARD_STEP = 16;
 export const RIGHT_RAIL_WIDE_FRACTION = 0.5;
 /**
  * Below this rail width the tab strip shows icons only. The seven labels need ~556 pixels
- * beside the rail's own buttons; this leaves a little room to spare. At the default width
- * the strip therefore shows icons.
+ * beside the rail's own buttons; this leaves a little room to spare. Narrower than this, only
+ * the open tab may have a name, which the frame decides by measuring.
  */
 export const RIGHT_RAIL_LABELS_MIN_WIDTH = 568;
 
@@ -104,6 +104,15 @@ export function rightRailMaxWidthFor(
   const reserved = isUsableSize(reservedWidth) ? Math.ceil(reservedWidth) : 0;
   const room = Math.floor(viewportWidth) - reserved - RIGHT_RAIL_CHAT_WIDTH;
   return Math.max(RIGHT_RAIL_MIN_WIDTH, room);
+}
+
+/**
+ * Whether a sidebar of `sidebarWidth` pixels, the chat and the narrowest rail all fit side by
+ * side. When they do not, the sidebar gives up its place while the rail is open.
+ */
+export function sidebarFitsBesideRail(sidebarWidth: number, viewportWidth?: number | null): boolean {
+  if (!isUsableSize(viewportWidth)) return true;
+  return viewportWidth - sidebarWidth >= RIGHT_RAIL_CHAT_WIDTH + RIGHT_RAIL_MIN_WIDTH;
 }
 
 /**

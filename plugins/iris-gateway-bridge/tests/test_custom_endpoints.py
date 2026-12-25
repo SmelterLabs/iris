@@ -136,8 +136,9 @@ def test_raw_profile_file_round_trip_preserves_templates_and_refuses_broken_yaml
     assert stored["unrelated"]["token"] == "${DEMO_TOKEN}"
     assert stored["custom_providers"][0]["base_url"] == "http://localhost:8080/v1"
     path.write_text("custom_providers: [broken", encoding="utf-8")
-    with pytest.raises(yaml.YAMLError):
+    with pytest.raises(RuntimeError, match="could not be read") as refused:
         endpoints.execute({"action": "delete", "id": "custom:demo"})
+    assert "broken" not in str(refused.value)
     assert path.read_text(encoding="utf-8") == "custom_providers: [broken"
 
 

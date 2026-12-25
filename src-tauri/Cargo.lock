@@ -2240,7 +2240,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "iris"
-version = "0.4.1"
+version = "0.4.5"
 dependencies = [
  "arboard",
  "axum",
@@ -2248,6 +2248,7 @@ dependencies = [
  "directories",
  "futures-util",
  "getrandom 0.3.4",
+ "hyper-util",
  "image",
  "keyring",
  "libloading 0.8.9",

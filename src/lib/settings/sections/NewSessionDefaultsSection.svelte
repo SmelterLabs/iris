@@ -286,15 +286,6 @@
   {/if}
 </div>
 
-<!-- The default model lives with the other per-agent model settings -->
-<div class="iris-card px-4 py-3.5" data-default-model-moved>
-  <div class="text-[13px] font-medium iris-ink">Default model</div>
-  <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-    The model a new session starts on is set under <span class="iris-text">Agents</span>, for
-    all agents or for one agent, together with the fallback models.
-  </p>
-</div>
-
 <!-- Auto-name sessions -->
 <div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
   <div class="min-w-[12rem] flex-1">

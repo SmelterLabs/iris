@@ -156,7 +156,9 @@ it('keeps both project previews stable across six completions, opens the origina
   await settle();
   expect(query(folder)).toBeNull();
   expect(headers()).toEqual(['website', 'docs']);
-  expect(query('[data-reorder-block="website"] [data-unread-marker]')).toBeTruthy();
+  // Unread sessions are listed without "Show all", so the open heading needs no marker.
+  expect(query('[data-reorder-block="website"] [data-unread-marker]')).toBeNull();
+  expect(titles('[data-reorder-block="website"]')).toEqual(runs.slice(1).reverse().map((s) => s.title));
   button('Show all 8 sessions').click();
   flushSync();
   expect(titles()).toEqual([...runs.slice(1).reverse(), ...chats, runs[0], baseline[0]].map((s) => s.title));
@@ -226,6 +228,9 @@ it('reports an external approval while collapsed and answers it from the origina
   await settle();
   query(folder + ' [data-symbol="approval"]').click();
   await settle();
+  // The buttons of a card that just appeared take no click for a moment.
+  await vi.advanceTimersByTimeAsync(1000);
+  flushSync();
   button('Approve Once').click();
   await settle();
   expect(ipc.respondPendingApproval).toHaveBeenCalledWith('local-root', {

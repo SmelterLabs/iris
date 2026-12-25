@@ -8,7 +8,7 @@
 export const SIDEBAR_DEFAULT_WIDTH = 320;
 export const SIDEBAR_MIN_WIDTH = 240;
 export const SIDEBAR_MAX_WIDTH = 560;
-/** Width always left for the main pane, whatever the saved sidebar width is. */
+/** Width left for the main pane unless the caller asks for more, whatever the saved sidebar width is. */
 export const MAIN_PANE_MIN_WIDTH = 360;
 /** Pixels moved by one arrow-key press on the resize handle. */
 export const SIDEBAR_KEYBOARD_STEP = 16;
@@ -17,15 +17,19 @@ export const COLLAPSED_GROUPS_LIMIT = 200;
 
 /**
  * Largest sidebar width a window of `viewportWidth` allows. Never below the minimum
- * width, so a very narrow window still shows a usable sidebar.
+ * width, so a very narrow window still shows a usable sidebar. `mainWidth` is what the panes
+ * beside it need: more than the default while the workspace rail is open next to the chat.
  */
-export function sidebarMaxWidthFor(viewportWidth?: number | null): number {
+export function sidebarMaxWidthFor(
+  viewportWidth?: number | null,
+  mainWidth: number = MAIN_PANE_MIN_WIDTH,
+): number {
   if (typeof viewportWidth !== 'number' || !Number.isFinite(viewportWidth) || viewportWidth <= 0) {
     return SIDEBAR_MAX_WIDTH;
   }
   return Math.max(
     SIDEBAR_MIN_WIDTH,
-    Math.min(SIDEBAR_MAX_WIDTH, Math.floor(viewportWidth) - MAIN_PANE_MIN_WIDTH),
+    Math.min(SIDEBAR_MAX_WIDTH, Math.floor(viewportWidth) - mainWidth),
   );
 }
 
@@ -33,10 +37,14 @@ export function sidebarMaxWidthFor(viewportWidth?: number | null): number {
  * Clamp a requested width to whole pixels between the minimum and the maximum allowed
  * for the window. Anything that is not a finite number becomes the default width.
  */
-export function clampSidebarWidth(width: unknown, viewportWidth?: number | null): number {
+export function clampSidebarWidth(
+  width: unknown,
+  viewportWidth?: number | null,
+  mainWidth: number = MAIN_PANE_MIN_WIDTH,
+): number {
   const requested =
     typeof width === 'number' && Number.isFinite(width) ? Math.round(width) : SIDEBAR_DEFAULT_WIDTH;
-  return Math.max(SIDEBAR_MIN_WIDTH, Math.min(sidebarMaxWidthFor(viewportWidth), requested));
+  return Math.max(SIDEBAR_MIN_WIDTH, Math.min(sidebarMaxWidthFor(viewportWidth, mainWidth), requested));
 }
 
 /** Read a saved width: clamped to the fixed limits, independent of the current window. */

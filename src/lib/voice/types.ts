@@ -124,6 +124,9 @@ export interface LiveTranscriptFragment {
    *  of both speakers order by when they were said, not when their text arrived. */
   startMs: number
   endMs: number
+  /** When the user was last heard by the time the text arrived, on an engine whose transcript says
+   *  only when it arrived (Gemini Live). */
+  spokenAt?: number
   /** A user fragment's utterance (one per thing the user said; GPT-Live numbers them): whoever acts
    *  on an utterance (a delegation, a card answer, an aside) owns it, and nothing else may. */
   utterance?: number
@@ -162,10 +165,9 @@ export interface VoiceLiveTransport {
   dropQueuedSpeech?(): void
   /** The recent transcript window, newest last (re-read after a bare stop phrase settles). */
   contextWindow(): LiveTranscriptFragment[]
-  /** Every word the user said is already in `contextWindow()` when a delegation arrives: the
-   *  user's own words become the turn, and the voice's restated `request` reaches the model only.
-   *  Absent: a delegation's `request`, when it has one, is the turn. */
-  userWordsSettled?(): boolean
+  /** Whether every word the user began to say before `at` is in `contextWindow()`. A tool call
+   *  waits for that. Absent: the engine cannot tell, and the call waits until no more words come. */
+  userWordsSettled?(at: number): boolean
 }
 
 export interface VoiceLiveHandlers {
@@ -195,6 +197,10 @@ export interface VoiceLiveHandlers {
   /** Auto moved this call off the subscription (plan refused or allowance spent) onto the API key. */
   onAuthFallback?: (fallback: LiveAuthFallback) => void
 }
+
+/** The receipt of a tool call made in a turn Iris asked for (a result, a status line, a close): the
+ *  text such a turn is given can quote anyone, so nothing in it hands work off. */
+export const NOT_ASKED_BY_USER = 'Not sent: the user did not ask for this.'
 
 export const CLOSE_TIMEOUT_MS = 15_000
 // Host candidates gather in a few ms (no STUN/TURN servers are configured) and the vendor

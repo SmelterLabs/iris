@@ -1,0 +1,218 @@
+import { SHORTCUTS, detectPlatform, shortcutLabel, type ShortcutId } from '../shortcuts';
+import type { SettingsSection } from './sections';
+
+/**
+ * What the search box of Settings finds: the pages, the single settings on them and the
+ * keyboard shortcuts. Shortcuts come from their registry. The settings are listed here,
+ * because a page is only built while it is open; `settingsSearch.test.ts` fails when a
+ * labelled setting on a page is missing from this list or a label here is on no page.
+ */
+interface SettingEntry {
+  /** Id of the page in the registry. */
+  section: string;
+  /** The setting's name exactly as its page shows it, without a trailing "(optional)". */
+  label: string;
+  /** Other words people may type for it. */
+  words?: string;
+  /** Where or when the page shows it, for a setting that is not simply there. */
+  where?: string;
+}
+
+/** Other words for whole pages. */
+const PAGE_WORDS: Record<string, string> = {
+  shortcuts: 'keys hotkeys',
+  about: 'version build',
+  voice: 'calls speech engine preview',
+  'models-providers': 'sign in login api key',
+  accounts: 'priority active credential pool',
+  hosts: 'server connection health add',
+  'web-access': 'phone tablet browser remote',
+  sandboxes: 'remote browser docker add test connection',
+};
+
+const WHEN_ON = 'once it is on';
+
+export const SETTING_ENTRIES: readonly SettingEntry[] = [
+  { section: 'appearance', label: 'Chat width', words: 'narrow comfortable wide full column' },
+  { section: 'appearance', label: 'Chat text size', words: 'font zoom larger smaller' },
+  { section: 'appearance', label: 'Sidebar text size', words: 'font zoom larger smaller' },
+  { section: 'appearance', label: 'Activity detail', words: 'tool calls reasoning compact expanded hidden' },
+  { section: 'appearance', label: 'Show message timestamps', words: 'time date' },
+  { section: 'appearance', label: 'Show message usage', words: 'tokens' },
+  { section: 'appearance', label: 'Session list density', words: 'compact comfortable rows' },
+  { section: 'appearance', label: 'Menu transparency', words: 'glass solid contrast' },
+  { section: 'appearance', label: 'Status bar', words: 'context cache tokens' },
+  { section: 'appearance', label: 'Status bar GPU status', words: 'video memory' },
+  { section: 'appearance', label: 'Status bar account usage', words: 'quota' },
+
+  { section: 'sidebar', label: 'Grouping', words: 'group sessions by date' },
+  { section: 'sidebar', label: 'Ordering', words: 'sort sessions by title sorting' },
+  { section: 'sidebar', label: 'Reverse order', words: 'sort direction ascending descending oldest newest' },
+  { section: 'sidebar', label: 'Project order', words: 'sort manual most recent first' },
+  { section: 'sidebar', label: 'Smart Folders', words: 'title rules' },
+
+  { section: 'new-session', label: 'Default host' },
+  { section: 'new-session', label: 'Default agent' },
+  { section: 'new-session', label: 'Default project', words: 'folder' },
+  { section: 'new-session', label: 'Agent shown at startup', words: 'filter' },
+  { section: 'new-session', label: 'Auto-name sessions', words: 'automatic title' },
+  { section: 'new-session', label: 'Naming model', words: 'title' },
+  { section: 'new-session', label: 'Favorite models', words: 'favourite star' },
+
+  { section: 'about', label: 'Iris app', words: 'version build commit date' },
+  { section: 'about', label: 'Updates', words: 'check for updates status' },
+  { section: 'about', label: 'Update channel', words: 'stable main release' },
+  { section: 'about', label: 'Resume active sessions after restarts', words: 'continue' },
+  { section: 'about', label: 'Configuration file', words: 'config folder path' },
+  { section: 'about', label: 'Old Browser tab data', words: 'delete', where: 'while any is left' },
+
+  { section: 'agents', label: 'Agents', words: 'add edit remove roster' },
+  { section: 'agents', label: 'Color', words: 'agent colour', where: 'Edit an agent' },
+  { section: 'agents', label: 'Hermes profile', where: 'Edit an agent' },
+  { section: 'agents', label: 'Default project', words: 'folder', where: 'Edit an agent' },
+  { section: 'agents', label: 'Projects', words: 'add edit remove folder' },
+  { section: 'agents', label: 'Default agent', where: 'Edit a project' },
+  { section: 'agents', label: 'Hidden projects', words: 'restore removed', where: 'while any is hidden' },
+
+  { section: 'agent-settings', label: 'Default model', words: 'new session reasoning effort' },
+  { section: 'agent-settings', label: 'Fallback models', words: 'chain' },
+  { section: 'agent-settings', label: 'Sub-agent model', words: 'subagent delegation reasoning effort routing' },
+  {
+    section: 'agent-settings',
+    label: 'Computer use model',
+    words: 'browser desktop tools',
+    where: 'on hosts that support it',
+  },
+
+  { section: 'voice', label: 'Active default', words: 'default voice engine' },
+  { section: 'voice', label: 'Credential', words: 'subscription api key', where: 'for engines with a sign-in' },
+
+  { section: 'models-providers', label: 'Local & custom endpoints', words: 'base url commands gpu' },
+
+  { section: 'hosts', label: 'Gateway address', words: 'url port', where: 'Edit a host' },
+  { section: 'hosts', label: 'Access token', words: 'api key password', where: 'Edit a host' },
+  { section: 'hosts', label: 'Hermes home', words: 'folder', where: 'Edit a local host' },
+  { section: 'hosts', label: 'Gateway restart command', where: 'Edit a local host' },
+  { section: 'hosts', label: 'Restart timeout', words: 'gateway seconds', where: 'Edit a local host' },
+  { section: 'hosts', label: 'Connection mode', words: 'native http api', where: 'Edit a local host' },
+
+  { section: 'web-access', label: 'How will you connect?', words: 'private address home network', where: WHEN_ON },
+  { section: 'web-access', label: 'Pair a device', words: 'code qr phone tablet', where: WHEN_ON },
+  { section: 'web-access', label: 'Paired devices', words: 'rename remove phone tablet' },
+  { section: 'web-access', label: 'Start Iris when I sign in to this computer', words: 'autostart login', where: WHEN_ON },
+  { section: 'web-access', label: 'Port', where: WHEN_ON },
+];
+
+/** Words a shortcut's description leaves out. */
+const SHORTCUT_WORDS: Partial<Record<ShortcutId, string>> = {
+  'app.textSizeIncrease': 'size font zoom',
+  'app.textSizeDecrease': 'size font zoom',
+  'app.textSizeReset': 'font zoom',
+};
+
+export interface SettingsSearchResult {
+  /** Unique among the results. */
+  key: string;
+  kind: 'page' | 'setting' | 'shortcut';
+  sectionId: string;
+  label: string;
+  /** Second line: the page, and where on it. */
+  detail: string;
+  shortcutId?: ShortcutId;
+}
+
+interface Candidate extends SettingsSearchResult {
+  haystack: string;
+}
+
+function candidates(sections: readonly SettingsSection[]): Candidate[] {
+  const found: Candidate[] = [];
+  for (const { id, label } of sections) {
+    found.push({
+      key: `page:${id}`,
+      kind: 'page',
+      sectionId: id,
+      label,
+      detail: 'Page',
+      haystack: `${label} ${PAGE_WORDS[id] ?? ''}`,
+    });
+    for (const entry of SETTING_ENTRIES) {
+      if (entry.section !== id) continue;
+      found.push({
+        key: `setting:${id}:${entry.label}`,
+        kind: 'setting',
+        sectionId: id,
+        label: entry.label,
+        detail: entry.where ? `${label} · ${entry.where}` : label,
+        haystack: `${entry.label} ${entry.words ?? ''} ${label}`,
+      });
+    }
+  }
+  const page = sections.find((section) => section.id === 'shortcuts');
+  if (page) {
+    const platform = detectPlatform();
+    for (const shortcut of SHORTCUTS) {
+      const keys = shortcutLabel(shortcut.id, platform);
+      found.push({
+        key: `shortcut:${shortcut.id}`,
+        kind: 'shortcut',
+        sectionId: page.id,
+        shortcutId: shortcut.id,
+        label: shortcut.description,
+        detail: `${page.label} · ${keys}`,
+        haystack: `${shortcut.description} ${keys} ${SHORTCUT_WORDS[shortcut.id] ?? ''}`,
+      });
+    }
+  }
+  return found;
+}
+
+/** 0 is best: the name is the query, starts with it, holds every word of it, then the rest. */
+function rank(label: string, query: string, words: string[]): number {
+  if (label === query) return 0;
+  if (label.startsWith(query)) return 1;
+  return words.every((word) => label.includes(word)) ? 2 : 3;
+}
+
+/**
+ * Pages, settings and shortcuts holding every word of `query`, best match first and
+ * otherwise in page order with the shortcuts last. An empty query finds nothing.
+ */
+export function searchSettings(
+  query: string,
+  sections: readonly SettingsSection[],
+): SettingsSearchResult[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  return candidates(sections)
+    .filter(({ haystack }) => {
+      const text = haystack.toLowerCase();
+      return words.every((word) => text.includes(word));
+    })
+    .map(({ haystack: _, ...result }) => ({
+      result,
+      rank: rank(result.label.toLowerCase(), words.join(' '), words),
+    }))
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ result }) => result);
+}
+
+const shown = (el: Element) => (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+
+/** The card or row of a result on its open page, or null when the page does not show it. */
+export function findSettingElement(
+  page: ParentNode,
+  result: SettingsSearchResult,
+): HTMLElement | null {
+  if (result.shortcutId) {
+    return page.querySelector<HTMLElement>(`[data-shortcut-id="${result.shortcutId}"]`);
+  }
+  for (const el of page.querySelectorAll<HTMLElement>('h2, h3, label, div')) {
+    if (el.childElementCount > 0) continue;
+    const text = shown(el);
+    if (text === result.label || text.startsWith(`${result.label} (`)) {
+      return el.closest<HTMLElement>('.iris-card') ?? el;
+    }
+  }
+  return null;
+}

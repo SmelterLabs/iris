@@ -1,7 +1,16 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { registerArtifactRail, resetArtifacts } from '../artifacts';
+import {
+  activeArtifact,
+  artifacts,
+  registerArtifactRail,
+  resetArtifacts,
+  shelfFor,
+  type ArtifactsState,
+} from '../artifacts';
+import type { ChangedFile } from '../changes';
+import type { ChangesApi } from '../changesIpc';
 import {
   ENVIRONMENT_SECTIONS,
   parseHiddenEnvironmentSections,
@@ -11,6 +20,7 @@ import { railRequests } from '../railRequests.svelte';
 import type { RightRailContext } from '../rightRailTabs';
 import { toSessionMetricsView } from '../statusBar';
 import type { PersistedMessage, SessionSummary } from '../types';
+import ChangesTab, { _resetChangesScopeForTest } from './ChangesTab.svelte';
 import ContextUsageDetail from './ContextUsageDetail.svelte';
 import EnvironmentTab from './EnvironmentTab.svelte';
 
@@ -63,6 +73,39 @@ const METRICS = toSessionMetricsView(
   },
   1_700_000_500_000,
 );
+
+function changedFile(path: string, added: number, deleted: number): ChangedFile {
+  return { path, kind: 'modified', staged: false, added, deleted, oldPath: null, binary: false };
+}
+
+/** A repository with `files` changed, and a chat that edited `edited`. */
+function changesBackend(files: ChangedFile[], edited: string[]) {
+  return {
+    loadChanges: vi.fn(async () => ({
+      status: 'ok' as const,
+      root: '/workspace/demo-app',
+      branch: 'main',
+      files,
+      truncated: false,
+      local: true,
+      reason: null,
+    })),
+    loadDiff: vi.fn(),
+    loadSessionMessages: vi.fn(async () => [
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: edited.map((path, i) => ({
+          id: `edit-${i}`,
+          type: 'function',
+          function: { name: 'edit_file', arguments: JSON.stringify({ path }) },
+        })),
+      } as PersistedMessage,
+    ]),
+    loadNote: vi.fn(async () => ''),
+    saveNote: vi.fn(async () => {}),
+  } satisfies ChangesApi;
+}
 
 let mounted: Record<string, unknown> | null = null;
 
@@ -132,13 +175,7 @@ describe('EnvironmentTab', () => {
       },
     });
 
-    const changesLoader = vi.fn().mockResolvedValue({
-      status: 'ok',
-      root: '/workspace/demo-app',
-      branch: 'main',
-      reason: null,
-      files: [{ path: 'src/app.ts', kind: 'modified', staged: false, added: 14, deleted: 3, oldPath: null, binary: false }],
-    });
+    const api = changesBackend([changedFile('src/app.ts', 14, 3)], ['src/app.ts']);
     const tasksLoader = vi.fn().mockResolvedValue({
       supported: true,
       tasks: [],
@@ -148,7 +185,7 @@ describe('EnvironmentTab', () => {
 
     mounted = mount(EnvironmentTab, {
       target: document.body,
-      props: { active: true, context, changesLoader, tasksLoader },
+      props: { active: true, context, api, tasksLoader },
     });
     await settle();
 
@@ -195,13 +232,87 @@ describe('EnvironmentTab', () => {
       props: {
         active: true,
         context: { session: SESSION, metrics: METRICS },
-        changesLoader: vi.fn().mockResolvedValue({ status: 'no_repo', root: null, branch: null, reason: null, files: [] }),
+        api: changesBackend([], []),
         tasksLoader: vi.fn().mockResolvedValue({ supported: false, tasks: [], sources: [], truncated: false }),
       },
     });
     await settle();
     expect(document.querySelector('[data-context-usage-detail]')).not.toBeNull();
     expect(railRequests.contextUsage).toBe(false);
+  });
+});
+
+describe('Changed in this chat', () => {
+  const noTasks = vi.fn().mockResolvedValue({ supported: false, tasks: [], sources: [], truncated: false });
+  const section = () => document.querySelector<HTMLElement>('[data-env-section="modifiedFiles"]')!;
+  const words = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ').trim();
+  const show = async (api: ChangesApi, context: Partial<RightRailContext> = {}) => {
+    mounted = mount(EnvironmentTab, {
+      target: document.body,
+      props: { active: true, context: { session: SESSION, ...context }, api, tasksLoader: noTasks },
+    });
+    await settle();
+  };
+
+  it('lists the same files and figures as This session in the Changes tab, not the whole project', async () => {
+    const api = changesBackend(
+      [changedFile('README.md', 4, 0), changedFile('src/a.ts', 9, 2), changedFile('src/b.ts', 10, 0)],
+      ['src/a.ts', 'src/b.ts', 'src/undone.ts'],
+    );
+    await show(api);
+    expect(section().querySelector('h3')?.textContent).toBe('Changed in this chat');
+    const listed = [...section().querySelectorAll<HTMLElement>('[data-env-changed-file]')];
+    expect(listed.map(words)).toEqual([
+      'src/a.ts +9/−2',
+      'src/b.ts +10/−0',
+      'src/undone.ts no current change',
+    ]);
+    expect(section().textContent).not.toContain('README.md');
+    expect(words(section())).toContain('+19 −2 3');
+
+    _resetChangesScopeForTest();
+    const changesTab = mount(ChangesTab, {
+      target: document.body,
+      props: { active: true, context: { session: SESSION }, api },
+    });
+    await settle();
+    expect(
+      [...document.querySelectorAll<HTMLElement>('[data-change-file]')].map((row) => row.dataset.changeFile),
+    ).toEqual(listed.map((row) => row.dataset.envChangedFile));
+    expect(words(document.querySelector('[data-changes-totals] [aria-hidden]'))).toBe('+19');
+    void unmount(changesTab);
+  });
+
+  it('says so when the chat changed nothing, whatever else is changed in the project', async () => {
+    await show(changesBackend([changedFile('README.md', 4, 0)], []));
+    expect(words(section())).toBe('Changed in this chat 0 No files changed in this chat.');
+  });
+
+  it('opens a file, and all of them in Changes on This session', async () => {
+    const paths = Array.from({ length: 10 }, (_, i) => `src/f${i}.ts`);
+    const openRailTab = vi.fn();
+    await show(changesBackend(paths.map((path) => changedFile(path, 1, 0)), paths), { openRailTab });
+    expect(section().querySelectorAll('[data-env-changed-file]')).toHaveLength(8);
+
+    section().querySelector<HTMLButtonElement>('[data-env-changed-file="src/f3.ts"]')!.click();
+    let state: ArtifactsState = { shelves: {} };
+    artifacts.subscribe((next) => (state = next))();
+    expect(activeArtifact(shelfFor(state, 'agent-alpha:session-env-1'))?.path).toBe(
+      '/workspace/demo-app/src/f3.ts',
+    );
+
+    const all = section().querySelector<HTMLButtonElement>('[data-env-changed-all]')!;
+    expect(words(all)).toBe('View all 10 in Changes');
+    all.click();
+    expect(openRailTab).toHaveBeenCalledWith('changes');
+    expect(railRequests.sessionChanges).toBe(true);
+  });
+
+  it('reads nothing while its section is hidden', async () => {
+    const api = changesBackend([], []);
+    await show(api, { environmentHiddenSections: ['modifiedFiles'] });
+    expect(api.loadChanges).not.toHaveBeenCalled();
+    expect(api.loadSessionMessages).not.toHaveBeenCalled();
   });
 });
 

@@ -9,9 +9,10 @@
 //! branch, and git itself is never run. The gateway bearer token is attached in `GatewayClient`
 //! and never returned.
 
-use crate::config::{save_config, HostConfig, IrisConfig};
+use crate::config::{HostConfig, IrisConfig};
 use crate::deploy::is_local_base_url;
 use crate::gateway::{GatewayClient, GatewayError};
+use crate::workspace_settings::apply_and_save;
 use crate::AppState;
 use serde::Serialize;
 use serde_json::Value;
@@ -510,17 +511,12 @@ pub fn remember_folder_start_dir(
     host_id: Option<String>,
     folder: String,
 ) -> Result<(), String> {
-    let mut guard = state
-        .config
-        .write()
-        .map_err(|_| "config lock poisoned".to_string())?;
-    let mut next = guard.clone();
-    if !remember_start_dir(&mut next, host_id.as_deref(), &folder) {
-        return Ok(());
-    }
-    save_config(&state.config_path, &next).map_err(|e| e.to_string())?;
-    *guard = next;
-    Ok(())
+    apply_and_save(&state.config_path, &state.config, |cfg| {
+        remember_start_dir(cfg, host_id.as_deref(), &folder);
+        Ok(())
+    })
+    .map(|_| ())
+    .map_err(|e| e.message)
 }
 
 #[cfg(test)]

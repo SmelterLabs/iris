@@ -201,6 +201,14 @@ struct UploadProgress {
     total: u64,
 }
 
+struct AbortOnDrop(AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Copy a staged file to the agent's host. Progress arrives as `iris://attachment-progress`
 /// events. Resolves with the attachment, now carrying where its copy is.
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -234,6 +242,9 @@ pub async fn attachments_upload(
         })
         .await
     });
+    // The upload ends with the request that asked for it, also when that is dropped where it
+    // waits: a browser that went away, or whose access ended.
+    let _ends_with_request = AbortOnDrop(task.abort_handle());
     if let Ok(mut uploads) = attachments.uploads.lock() {
         uploads.insert(id.clone(), task.abort_handle());
     }
@@ -749,6 +760,41 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
             .unwrap();
         out
+    }
+
+    /// The command takes a plain `AppState` only in the web build.
+    #[cfg(not(feature = "desktop"))]
+    #[tokio::test]
+    async fn an_upload_to_an_agents_host_ends_with_the_request_that_asked_for_it() {
+        use tokio::io::AsyncReadExt;
+        // A host that takes the connection and never answers.
+        let host = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dir = tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        let config = serde_json::json!({
+            "version": 1, "projects": [],
+            "hosts": [{ "id": "host-remote", "name": "Remote", "baseUrl": format!("http://{}", host.local_addr().unwrap()),
+                        "secretRef": "iris:host:host-remote", "sessionConnection": "api" }],
+            "agents": [{ "id": "agent-alpha", "hostId": "host-remote", "profile": null, "name": "Alpha", "color": "#6366f1" }],
+        });
+        std::fs::write(&config_path, config.to_string()).unwrap();
+        let state = AppState::load_headless(Some(config_path.clone())).unwrap();
+        state.gateway.secret_store().set_secret("iris:host:host-remote", "test-secret-123456").unwrap();
+        let attachments = AttachmentState::beside_config(&config_path);
+        let staged = attachments.store.stage_bytes("notes.txt", b"alpha", "upload").unwrap();
+
+        let upload = attachments_upload(State(&state), State(&attachments), "agent-alpha".to_string(), staged.id);
+        let mut connection = tokio::select! {
+            outcome = upload => panic!("the upload did not wait for the host: {outcome:?}"),
+            accepted = host.accept() => accepted.unwrap().0,
+        };
+        // The request is gone by now. The upload must not go on without it.
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut sent = Vec::new();
+            let _ = connection.read_to_end(&mut sent).await;
+        })
+        .await;
+        assert!(ended.is_ok(), "the upload outlived its request");
     }
 
     #[test]

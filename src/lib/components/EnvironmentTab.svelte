@@ -8,7 +8,6 @@
   } from '../artifacts';
   import { describeContextUsage } from '../contextUsage';
   import { changesApi, type ChangesApi } from '../changesIpc';
-  import type { SessionChanges } from '../changes';
   import {
     ENVIRONMENT_SECTIONS,
     instructionDocCandidates,
@@ -17,6 +16,8 @@
     toggleHiddenEnvironmentSection,
     type EnvironmentSectionId,
   } from '../environmentTab';
+  import { createSessionChangesFeed } from '../sessionChangesFeed.svelte';
+  import { sessionChangeTotals, sessionRowTag, type SessionChangeRow } from '../sessionChanges';
   import { listBackgroundTasks } from '../ipc';
   import { railRequests } from '../railRequests.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
@@ -26,14 +27,14 @@
 
   interface Props extends RightRailTabProps {
     /** Optional overrides for tests. */
-    changesLoader?: ChangesApi['loadChanges'];
+    api?: ChangesApi;
     tasksLoader?: typeof listBackgroundTasks;
   }
 
   let {
     active,
     context,
-    changesLoader = changesApi.loadChanges,
+    api = changesApi,
     tasksLoader = listBackgroundTasks,
   }: Props = $props();
 
@@ -41,7 +42,6 @@
   let customizeOpen = $state(false);
   let refreshNonce = $state(0);
 
-  let changes = $state<SessionChanges | null>(null);
   let taskList = $state<BackgroundTaskList | null>(null);
 
   const session = $derived(context.session);
@@ -80,33 +80,37 @@
     if (!session && viewMode === 'usage') viewMode = 'overview';
   });
 
-  // Lazily load Modified Files and Background Tasks only while active and their sections are shown.
+  // The same files and figures as `This session` in the Changes tab, read only while shown.
+  const wantChanges = $derived(
+    active && viewMode === 'overview' && isSectionVisible('modifiedFiles'),
+  );
+  const feed = createSessionChangesFeed({
+    context: () => context,
+    active: () => wantChanges,
+    wantsHistory: () => true,
+    api: () => api,
+    rereadWhenShown: true,
+  });
+  const changedRows = $derived(feed.sessionRows);
+  const changedTotals = $derived(sessionChangeTotals(changedRows));
+
+  function refresh() {
+    refreshNonce += 1;
+    if (wantChanges) void feed.refresh({ forceMessages: true });
+  }
+
+  // Lazily load Background Tasks only while active and their section is shown.
   $effect(() => {
     const s = session;
-    const cwd = effectiveCwd;
-    const wantChanges = active && viewMode === 'overview' && isSectionVisible('modifiedFiles');
     const wantTasks = active && viewMode === 'overview' && isSectionVisible('backgroundTasks');
     void refreshNonce;
 
     if (!s) {
-      changes = null;
       taskList = null;
       return;
     }
 
     let cancelled = false;
-    if (wantChanges && cwd) {
-      changesLoader(s.agentId, cwd)
-        .then((res) => {
-          if (!cancelled) changes = res;
-        })
-        .catch(() => {
-          if (!cancelled) changes = null;
-        });
-    } else if (!cwd) {
-      changes = null;
-    }
-
     if (wantTasks && !s.localOnly) {
       tasksLoader(s.agentId, { sessionId: s.id, includeExited: true })
         .then((res) => {
@@ -142,16 +146,11 @@
     });
   }
 
-  function openChangedFile(path: string) {
-    if (!session || !changes?.root) {
-      context.openRailTab?.('changes');
-      return;
-    }
-    const root = changes.root.replace(/[\\/]+$/, '');
-    const sep = root.includes('\\') && !root.includes('/') ? '\\' : '/';
-    const fullPath = `${root}${sep}${path.replace(/^[/\\]+/, '')}`;
+  function openChangedFile(row: SessionChangeRow) {
+    if (!session) return;
     openInArtifacts({
-      path: fullPath,
+      path: row.openPath,
+      base: row.openBase,
       sessionKey: artifactSessionKey(session),
       agentId: session.agentId,
     });
@@ -174,13 +173,6 @@
     context.sessionLink?.state === 'connected' || Boolean(context.hostHealth?.online),
   );
 
-  const modifiedFiles = $derived(changes?.status === 'ok' ? changes.files : []);
-  const diffAdded = $derived(
-    modifiedFiles.reduce((sum, f) => sum + (f.added ?? 0), 0),
-  );
-  const diffDeleted = $derived(
-    modifiedFiles.reduce((sum, f) => sum + (f.deleted ?? 0), 0),
-  );
   const tasks = $derived(taskList?.supported ? taskList.tasks : []);
 
   const totalTokensSummary = $derived.by(() => {
@@ -210,7 +202,7 @@
           class="iris-wash-hover iris-focus-ring flex h-6 w-6 items-center justify-center rounded-md iris-dim"
           aria-label="Refresh environment"
           title="Refresh"
-          onclick={() => (refreshNonce += 1)}
+          onclick={refresh}
         >
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
@@ -419,45 +411,59 @@
         {#if isSectionVisible('modifiedFiles')}
           <section class="iris-card space-y-1.5 p-3" data-env-section="modifiedFiles">
             <div class="flex items-center justify-between gap-2">
-              <h3 class="text-[10.5px] font-semibold uppercase tracking-wider iris-dim">Modified Files</h3>
+              <h3 class="text-[10.5px] font-semibold uppercase tracking-wider iris-dim">Changed in this chat</h3>
               <div class="flex items-center gap-1.5 font-mono text-[10px]">
-                {#if diffAdded > 0 || diffDeleted > 0}
-                  <span class="iris-ok-ink">+{diffAdded}</span>
-                  <span class="iris-err-ink">-{diffDeleted}</span>
+                {#if changedTotals.hasCounts}
+                  <span class="iris-ok-ink">+{changedTotals.added}</span>
+                  <span class="iris-err-ink">−{changedTotals.deleted}</span>
                 {/if}
-                <span class="iris-pill px-1.5 py-0.2 iris-muted">{modifiedFiles.length}</span>
+                <span class="iris-pill px-1.5 py-0.2 iris-muted">{changedRows.length}</span>
               </div>
             </div>
-            {#if modifiedFiles.length === 0}
+            {#if changedRows.length === 0}
               <p class="text-[11px] iris-dim">
-                {effectiveCwd ? 'No uncommitted changes detected.' : 'No project folder attached.'}
+                {!feed.sessionHistoryKnown && (feed.loading || feed.backfillLoading)
+                  ? 'Reading the changes…'
+                  : 'No files changed in this chat.'}
               </p>
             {:else}
               <div class="space-y-0.5">
-                {#each modifiedFiles.slice(0, 8) as file (file.path)}
+                {#each changedRows.slice(0, 8) as row (row.path)}
                   <button
                     type="button"
                     class="iris-wash-hover iris-focus-ring flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[11px]"
-                    onclick={() => openChangedFile(file.path)}
+                    data-env-changed-file={row.path}
+                    onclick={() => openChangedFile(row)}
                   >
-                    <span class="truncate font-mono iris-text" title={file.path}>{file.path}</span>
+                    <span class="truncate font-mono iris-text" title={row.path}>{row.path}</span>
                     <span class="shrink-0 font-mono text-[10px] iris-dim">
-                      {file.added !== null || file.deleted !== null
-                        ? `+${file.added ?? 0}/-${file.deleted ?? 0}`
-                        : file.kind}
+                      {#if !row.inProgress && row.gitFile && (row.gitFile.added !== null || row.gitFile.deleted !== null)}
+                        +{row.gitFile.added ?? 0}/−{row.gitFile.deleted ?? 0}
+                      {:else}
+                        {sessionRowTag(row) || row.gitFile?.kind}
+                      {/if}
                     </span>
                   </button>
                 {/each}
-                {#if modifiedFiles.length > 8}
+                {#if changedRows.length > 8}
                   <button
                     type="button"
                     class="px-1.5 py-0.5 text-[10.5px] iris-accent-ink hover:underline"
-                    onclick={() => context.openRailTab?.('changes')}
+                    data-env-changed-all
+                    onclick={() => {
+                      railRequests.showSessionChanges();
+                      context.openRailTab?.('changes');
+                    }}
                   >
-                    View all {modifiedFiles.length} in Changes
+                    View all {changedRows.length} in Changes
                   </button>
                 {/if}
               </div>
+            {/if}
+            {#if feed.historyTruncated}
+              <p class="text-[11px] iris-dim">
+                Only the most recent {feed.maxScannedMessagesLabel} messages were checked.
+              </p>
             {/if}
           </section>
         {/if}

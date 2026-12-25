@@ -351,28 +351,44 @@ describe('ReplyMarkdown', () => {
     expect(loadMedia).toHaveBeenCalledTimes(1);
   });
 
-  it('opens preview for standalone HTTPS images but leaves linked images to their anchor', () => {
+  it('loads a picture from the web on a click, keeps it, and leaves a linked one to its link', () => {
     const onPreview = vi.fn<(subject: PreviewSubject) => void>();
-    mounted = mount(ReplyMarkdown, {
-      target: document.body,
-      props: {
-        text: '![Architecture](https://example.com/arch.png)\n\n[![Badge](https://example.com/badge.png)](https://example.com/docs)',
-        agentId: 'agent-alpha',
-        onPreview,
-      },
+    const picture = '![Architecture](https://example.com/arch.png)';
+    const props = $state({
+      text: `${picture}\n\n[![Badge](https://example.com/badge.png)](https://example.com/docs)`,
+      agentId: 'agent-alpha',
+      onPreview,
     });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
     flushSync();
+    const waiting = () => [...document.querySelectorAll<HTMLElement>('[data-remote-media]')];
+    const images = () => [...document.querySelectorAll<HTMLImageElement>('.iris-md img')];
+    expect(images()).toEqual([]);
+    expect(waiting().map((button) => button.textContent)).toEqual([
+      'Load image from example.com· Architecture',
+      'Load image from example.com· Badge',
+    ]);
 
-    const imgs = document.querySelectorAll<HTMLImageElement>('img[data-media-preview-url]');
-    expect(imgs).toHaveLength(2);
-
-    imgs[0].click();
-    expect(onPreview).toHaveBeenCalledTimes(1);
+    waiting()[0].click();
+    expect(images().map((img) => img.src)).toEqual(['https://example.com/arch.png']);
+    expect(onPreview).not.toHaveBeenCalled();
+    images()[0].click();
     expect(onPreview.mock.calls[0][0]).toMatchObject({ fullscreen: true, title: 'Architecture' });
 
-    imgs[1].click();
+    // The first click on a linked picture only loads it.
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    waiting()[0].dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    images()[1].click();
     expect(onPreview).toHaveBeenCalledTimes(1);
+
+    // The text is drawn anew: what was loaded stays, another address waits.
+    props.text = `${picture} and ![Other](https://example.com/other.png)`;
+    flushSync();
+    expect(images().map((img) => img.src)).toEqual(['https://example.com/arch.png']);
+    expect(waiting()).toHaveLength(1);
   });
+
   it('opens a clicked file link or file path in the Artifacts tab', () => {
     const openArtifact = vi.fn<(agentId: string, path: string) => void>();
     mounted = mount(ReplyMarkdown, {

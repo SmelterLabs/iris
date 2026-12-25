@@ -941,6 +941,8 @@ describe('the composer', () => {
     });
     const { props } = renderComposer();
     await settle();
+    // A video from the web is loaded by a click.
+    q('[data-remote-media="video"]')!.click();
     const player = q<HTMLVideoElement>('.iris-media-video-card video')!;
     const card = player.parentElement!;
     const scroll = q('[data-transcript-scroll]')!;

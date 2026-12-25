@@ -100,12 +100,14 @@
     applyRunStreamPayload,
     buildApprovalResponseBody,
     clearAnsweredQuestion,
+    couldAllowQueued,
     createInitialRunState,
     dismissExpiredApproval,
     expireRunApproval,
     isAlreadyResolvedResponse,
     isApprovalAlreadySettled,
     isRunTerminal,
+    isSameApproval,
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseAgentOrder, parseHostFilter, parseStartupAgentId, resolveStartupView } from './lib/hostFilter';
@@ -273,19 +275,23 @@
   } from './lib/unread';
   import {
     SIDEBAR_DEFAULT_WIDTH,
+    clampSidebarWidth,
     parseCollapsedGroups,
     parseSidebarWidth,
   } from './lib/sidebarLayout';
   import { parseHiddenEnvironmentSections } from './lib/environmentTab';
   import {
+    RIGHT_RAIL_CHAT_WIDTH,
     RIGHT_RAIL_DEFAULT_TAB,
     RIGHT_RAIL_DEFAULT_WIDTH,
+    RIGHT_RAIL_MIN_WIDTH,
     defaultSecondaryRightRailTab,
     parseRightRailOpen,
     parseRightRailSecondaryTab,
     parseRightRailSplit,
     parseRightRailTab,
     parseRightRailWidth,
+    sidebarFitsBesideRail,
   } from './lib/rightRail';
   import {
     NO_SESSION_KEY,
@@ -341,6 +347,7 @@
     PersistedMessage,
     RightRailTabId,
     RunApprovalRequest,
+    RunQuestion,
     SessionTurnEvent,
     RunStreamPayload,
     RunUsage,
@@ -1871,11 +1878,13 @@
 
   const externalApprovalsBySession = $derived.by(() => {
     const out: Record<string, GatewayPendingApproval> = {};
+    const seenAt = (item: GatewayPendingApproval) => externalApprovalFirstSeen.get(externalApprovalKey(item)) ?? 0;
     for (const item of gatewayApprovals) {
       const key = `${item.agentId}:${item.sessionId}`;
       if (activeRuns[key]?.pendingApproval) continue;
       if (closedExternalApprovals[externalApprovalKey(item)]) continue;
-      if (!out[key]) out[key] = item;
+      // The one seen first stays on the card, whatever order a later listing has.
+      if (!out[key] || seenAt(item) < seenAt(out[key])) out[key] = item;
     }
     return out;
   });
@@ -2550,6 +2559,7 @@
       sessionKey: key,
       files: extracted.files,
       callIds: extracted.callIds,
+      commits: extracted.commits,
       hasMore: Boolean(hasMore && nextCursor),
       nextCursor: hasMore ? nextCursor : null,
     };
@@ -3070,9 +3080,26 @@
 
   const isMobileViewport = $derived(viewport.compact);
   let mobileDrawerOpen = $state(false);
+  let windowWidth = $state(0);
+  const railBesideChat = $derived(shownRightRail.open && !rightRailMaximized && !isMobileViewport);
+  const shownSidebarWidth = $derived(clampSidebarWidth(sidebarWidth, windowWidth));
+  /**
+   * The sidebar slides over the workspace instead of standing in it: in a compact window, and
+   * while the open rail would otherwise squeeze the chat. Nothing is saved for this, so the
+   * sidebar is back in its place once the rail closes or the window is wide enough.
+   */
+  const sidebarIsDrawer = $derived(
+    isMobileViewport || (railBesideChat && !sidebarFitsBesideRail(shownSidebarWidth, windowWidth)),
+  );
+  const sidebarHidden = $derived(sidebarIsDrawer ? !mobileDrawerOpen : sidebarCollapsed);
+
+  // A drawer left out must not come back by itself the next time the sidebar is one.
+  $effect(() => {
+    if (!sidebarIsDrawer) mobileDrawerOpen = false;
+  });
 
   function toggleSidebar() {
-    if (isMobileViewport) {
+    if (sidebarIsDrawer) {
       mobileDrawerOpen = !mobileDrawerOpen;
       return;
     }
@@ -3334,7 +3361,7 @@
 
   /** Focus the session search box, showing the sidebar first when it is hidden. */
   async function focusSessionSearch() {
-    if (sidebarCollapsed) {
+    if (sidebarHidden) {
       toggleSidebar();
       await tick();
     }
@@ -4022,26 +4049,48 @@
   }
 
   /** Answer the question the agent asked in this session's turn; an empty answer skips it. */
-  async function handleAnswerQuestion(s: SessionSummary, answer: string) {
+  async function handleAnswerQuestion(s: SessionSummary, asked: RunQuestion, answer: string) {
     const key = sessionKey(s);
     const run = activeRuns[key];
     const question = run?.pendingQuestion;
     if (!run || !question) return;
+    if (question.requestId !== asked.requestId) {
+      throw new Error('The question changed before your answer was sent. Nothing was sent: check the question shown now.');
+    }
     await answerRunQuestion(s.agentId, run.runId, question.requestId, question.executionGeneration, answer);
     const latest = activeRuns[key];
     if (latest) activeRuns = { ...activeRuns, [key]: clearAnsweredQuestion(latest, question) };
   }
 
-  async function handleApproveTurn(s: SessionSummary, choice: string) {
+  /**
+   * Send the user's choice for `approval`, the request that was on the card they clicked. When
+   * that is no longer the open one, nothing is sent: a choice never counts for another request.
+   */
+  async function handleApproveTurn(s: SessionSummary, approval: RunApprovalRequest, choice: string) {
     const key = sessionKey(s);
     const run = activeRuns[key];
+    const replaced = 'The approval request changed before your answer was sent. Nothing was sent: check the request shown now.';
     if (run?.pendingApproval) {
+      if (!isSameApproval(run.pendingApproval, approval)) throw new Error(replaced);
       let polled: Record<string, unknown> | null = null;
       if (run.pendingApproval.executionGeneration == null || !run.pendingApproval.requestId) {
         try {
           polled = await getRun(s.agentId, run.runId);
         } catch {
           // Fall back to the fields already present on the SSE approval event
+        }
+        // Read again: requests may have arrived or ended during the lookup.
+        const now = activeRuns[key];
+        if (!now?.pendingApproval || !isSameApproval(now.pendingApproval, approval)) throw new Error(replaced);
+        if (!approval.requestId && !polled && choice !== 'deny') {
+          throw new Error(
+            'This gateway does not say which request an answer is for, and it could not be asked what is waiting. Nothing was sent: try again.',
+          );
+        }
+        if (couldAllowQueued(now, choice)) {
+          throw new Error(
+            'Another approval is waiting, and this gateway does not say which one an answer is for. Nothing was sent: deny this request or stop the turn.',
+          );
         }
       }
       const answered = run.pendingApproval;
@@ -4066,6 +4115,7 @@
 
     const ext = externalApprovalsBySession[key];
     if (!ext) return;
+    if (ext.requestId !== approval.requestId) throw new Error(replaced);
     if (ext.executionGeneration === null) {
       throw new Error('Pending approval is missing execution_generation; refresh and try again.');
     }
@@ -4315,6 +4365,7 @@
 </script>
 
 <svelte:window
+  bind:innerWidth={windowWidth}
   onkeydown={handleKeydown}
   onfocus={() => (windowFocused = true)}
   onblur={() => (windowFocused = false)}
@@ -4347,10 +4398,10 @@
           type="button"
           class="iris-wash-hover -ml-1 flex h-7 w-7 items-center justify-center rounded-md iris-dim compact:h-10 compact:w-10"
           onclick={toggleSidebar}
-          aria-label={(isMobileViewport ? !mobileDrawerOpen : sidebarCollapsed) ? 'Show sidebar' : 'Hide sidebar'}
-          aria-expanded={isMobileViewport ? mobileDrawerOpen : !sidebarCollapsed}
+          aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
+          aria-expanded={!sidebarHidden}
           aria-keyshortcuts="Control+B"
-          title="{(isMobileViewport ? !mobileDrawerOpen : sidebarCollapsed) ? 'Show' : 'Hide'} sidebar (Ctrl+B)"
+          title="{sidebarHidden ? 'Show' : 'Hide'} sidebar (Ctrl+B)"
         >
           <svg
             viewBox="0 0 16 16"
@@ -4362,7 +4413,7 @@
           >
             <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
             <path d="M6 2.75v10.5" />
-            {#if isMobileViewport ? mobileDrawerOpen : !sidebarCollapsed}
+            {#if !sidebarHidden}
               <path d="M3.4 5.5h1M3.4 7.5h1" stroke-linecap="round" />
             {/if}
           </svg>
@@ -4529,7 +4580,11 @@
     <SidebarFrame
       width={sidebarWidth}
       collapsed={sidebarCollapsed}
+      drawer={sidebarIsDrawer}
       {mobileDrawerOpen}
+      mainWidth={railBesideChat && !sidebarIsDrawer
+        ? RIGHT_RAIL_CHAT_WIDTH + RIGHT_RAIL_MIN_WIDTH
+        : undefined}
       onCloseMobileDrawer={() => (mobileDrawerOpen = false)}
       onWidthChange={handleSidebarWidthChange}
     >
@@ -4572,11 +4627,11 @@
         onSelectSession={(s) => {
           selectedSessionKey = sessionKey(s);
           activeView = 'sessions';
-          if (isMobileViewport) mobileDrawerOpen = false;
+          mobileDrawerOpen = false;
         }}
         onNewSession={(preset) => {
           startNewSession(preset ?? null);
-          if (isMobileViewport) mobileDrawerOpen = false;
+          mobileDrawerOpen = false;
         }}
         onAddProject={() => (showAddProject = true)}
         revealProject={projectReveal}
@@ -4703,8 +4758,8 @@
           voice={chatVoice}
           spokenLines={voiceCall.spokenLines.filter((line) => line.chat === selKey)}
           onVoiceStart={(engine) => startVoiceCall(selectedSession, engine)}
-          onApprove={(choice) => handleApproveTurn(selectedSession, choice)}
-          onAnswerQuestion={(answer) => handleAnswerQuestion(selectedSession, answer)}
+          onApprove={(approval, choice) => handleApproveTurn(selectedSession, approval, choice)}
+          onAnswerQuestion={(question, answer) => handleAnswerQuestion(selectedSession, question, answer)}
           directSend={canSendDirectly(selectedSession, connectionAgents)}
           olderApiChat={isOlderApiChat(selectedSession, connectionAgents)}
           onDismissRun={() => {
@@ -4780,8 +4835,8 @@
         <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
           <div class="iris-card max-w-md space-y-3 p-6">
             <h1 class="text-xl font-semibold tracking-tight iris-ink">Iris Workspace</h1>
-            {#if isMobileViewport}
-              <!-- No keyboard and no session list in view: the two ways forward are buttons. -->
+            {#if sidebarIsDrawer}
+              <!-- No session list in view: the two ways forward are buttons. -->
               <p class="text-[13px] leading-relaxed iris-muted">
                 Pick up a session where you left it, or start a new one on any host and agent.
               </p>
@@ -4830,7 +4885,7 @@
       secondaryTab={rightRailSecondaryTab}
       maximized={rightRailMaximized}
       unloadedTabs={railUnloadedTabs}
-      reservedWidth={sidebarCollapsed || isMobileViewport ? 0 : sidebarWidth}
+      reservedWidth={sidebarCollapsed || sidebarIsDrawer ? 0 : shownSidebarWidth}
       context={{
         session: railSession,
         sessionIsLocal: railSessionIsLocal,

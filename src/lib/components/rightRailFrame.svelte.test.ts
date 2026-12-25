@@ -144,6 +144,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   if (mounted) void unmount(mounted);
   mounted = null;
   _resetContextMenuForTest();
@@ -245,15 +246,44 @@ describe('tab strip', () => {
     props.width = RIGHT_RAIL_MIN_WIDTH;
     flushSync();
     expect(rail()?.dataset.labels).toBe('icons');
-    expect(tab('artifacts').textContent?.trim()).toBe('');
+    expect(tab('artifacts').querySelector('span:not(.invisible)')).toBeNull();
     // The name is still there for a tooltip and for assistive technology.
     expect(tab('artifacts').title).toBe('Artifacts');
     expect(tab('artifacts').getAttribute('aria-label')).toBe('Artifacts');
   });
 
-  it('shows icons only at the default width, where six labels do not fit', () => {
+  it('shows icons only at the default width, where seven labels do not fit', () => {
     render();
     expect(rail()?.dataset.labels).toBe('icons');
+  });
+
+  it('names the open tab alone, and only while every tab still fits', () => {
+    // Seven tabs of 24 px and a name of 60 px: 204 px with the icon's own tab counted once.
+    let room = 204;
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => room);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.tagName === 'SPAN' ? 60 : 24;
+    });
+    const named = () =>
+      tabs()
+        .filter((el) => el.querySelector('span:not(.invisible)'))
+        .map((el) => el.textContent?.trim());
+
+    const { props } = render({ tab: 'environment' });
+    expect(named()).toEqual(['Environment']);
+    expect(tab('environment').title).toBe('');
+    expect(tab('files').title).toBe('Files');
+    props.tab = 'files';
+    flushSync();
+    expect(named()).toEqual(['Files']);
+
+    room = 203;
+    props.tab = 'environment';
+    flushSync();
+    expect(named()).toEqual([]);
+    expect(tab('environment').title).toBe('Environment');
   });
 });
 
@@ -265,26 +295,26 @@ describe('width', () => {
   });
 
   it('clamps the width shown to the window without rewriting the saved one', () => {
-    const { calls } = render({ width: 900, reservedWidth: 320 });
-    expect(rail()?.style.width).toBe('900px');
-    setWindowWidth(1000);
-    expect(rail()?.style.width).toBe('392px');
-    expect(handle().getAttribute('aria-valuemax')).toBe('392');
+    const { calls } = render({ width: 780, reservedWidth: 320 });
+    expect(rail()?.style.width).toBe('780px');
+    setWindowWidth(1200);
+    expect(rail()?.style.width).toBe('400px');
+    expect(handle().getAttribute('aria-valuemax')).toBe('400');
     expect(calls.widths).toEqual([]);
     setWindowWidth(WINDOW_WIDTH);
-    expect(rail()?.style.width).toBe('900px');
+    expect(rail()?.style.width).toBe('780px');
   });
 
   it('fits a saved width around sidebar changes without rewriting it', () => {
     setWindowWidth(2560);
     const { calls, props } = render({ width: 2272, reservedWidth: 320 });
-    expect(rail()?.style.width).toBe('1952px');
+    expect(rail()?.style.width).toBe('1760px');
     props.reservedWidth = 460;
     flushSync();
-    expect(rail()?.style.width).toBe('1812px');
+    expect(rail()?.style.width).toBe('1620px');
     props.reservedWidth = 0;
     flushSync();
-    expect(rail()?.style.width).toBe('2272px');
+    expect(rail()?.style.width).toBe('2080px');
     expect(calls.widths).toEqual([]);
   });
 
@@ -300,7 +330,7 @@ describe('width', () => {
       RIGHT_RAIL_DEFAULT_WIDTH + RIGHT_RAIL_KEYBOARD_STEP,
       RIGHT_RAIL_DEFAULT_WIDTH,
       RIGHT_RAIL_MIN_WIDTH,
-      WINDOW_WIDTH - 288,
+      WINDOW_WIDTH - 480,
       RIGHT_RAIL_DEFAULT_WIDTH,
     ]);
   });
@@ -339,11 +369,11 @@ describe('width', () => {
     expect(frames.length).toBe(1);
     frames[0](0);
     flushSync();
-    expect(rail()?.style.width).toBe('1952px');
+    expect(rail()?.style.width).toBe('1760px');
     expect(handle().classList.contains('iris-resize-handle-active')).toBe(true);
     expect(calls.widths).toEqual([]);
     pointer('pointerup', 220);
-    expect(calls.widths).toEqual([1952]);
+    expect(calls.widths).toEqual([1760]);
     expect(handle().classList.contains('iris-resize-handle-active')).toBe(false);
     press(handle(), 'Enter');
     expect(rail()?.style.width).toBe('420px');
@@ -381,9 +411,6 @@ describe('narrow window', () => {
     setWindowWidth(390);
     render();
     expect(rail()?.dataset.labels).toBe('icons');
-    // One name fits: the tab that is open.
-    const named = tabs().filter((tab) => tab.querySelector('span'));
-    expect(named.map((tab) => tab.getAttribute('aria-selected'))).toEqual(['true']);
   });
 
   it('docks again, at the saved width, when the window grows', () => {
@@ -413,11 +440,11 @@ describe('width presets', () => {
   });
 
   it('keeps Wide within the space beside the sidebar and chat', () => {
-    setWindowWidth(1200);
+    setWindowWidth(1400);
     const { calls } = render({ reservedWidth: 320 });
     presetButton().click();
     flushSync();
-    expect(calls.widths).toEqual([592]);
+    expect(calls.widths).toEqual([600]);
     expect(presetButton().dataset.preset).toBe('normal');
   });
 });

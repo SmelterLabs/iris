@@ -134,7 +134,6 @@ export function base64ToObjectUrl(base64: string, mime: string): string {
 type Mermaid = (typeof import('mermaid'))['default'];
 
 let mermaidLoad: Promise<Mermaid> | null = null;
-let diagramCount = 0;
 
 /** A theme token as Mermaid can use it: a six-digit hex colour, or undefined. */
 function hexToken(styles: CSSStyleDeclaration, name: string): string | undefined {
@@ -171,6 +170,12 @@ function loadMermaid(): Promise<Mermaid> {
         startOnLoad: false,
         securityLevel: 'strict',
         suppressErrorRendering: true,
+        // What a diagram may not change about its own drawing.
+        secure: [
+          'secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'suppressErrorRendering', 'maxEdges',
+          'themeCSS', 'fontFamily', 'altFontFamily', 'dompurifyConfig',
+        ],
+        dompurifyConfig: { FORBID_TAGS: ['style', 'img', 'form', 'input', 'button', 'select', 'textarea'] },
         // With every token found, Mermaid builds its palette from them; otherwise its own
         // dark theme is the closest match.
         theme: variables.background && variables.primaryColor ? 'base' : 'dark',
@@ -191,6 +196,43 @@ export function findMermaidBlocks(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>('.iris-code-block')).filter((block) =>
     Boolean(block.querySelector('code.language-mermaid')),
   );
+}
+
+/**
+ * Whether drawing a diagram would load a file from an address in it, or let its styles reach
+ * beyond the drawing. Mermaid builds the drawing in the page, so this is known from the source.
+ */
+export function diagramReachesOut(source: string): boolean {
+  return (
+    /(?:url|image|image-set|src)\s*\(|@import/i.test(source) ||
+    /<\s*(?:img|image|picture|video|audio|source|iframe|object|embed|link|style)\b/i.test(source) ||
+    source.split('}').some((part) => part.includes('@{') && /\bimg\b/i.test(part.slice(part.indexOf('@{')))) ||
+    /^[^\S\r\n\u2028\u2029]*(?:classDef|style|linkStyle)\b.*[{}\\@<>]/im.test(source)
+  );
+}
+
+const LOADING_ELEMENTS = 'script, iframe, object, embed, form, input, img, image, video, audio, link';
+
+/** The drawing as nodes, parsed where nothing loads, without anything that would load a file. */
+function diagramNodes(svg: string): Node[] {
+  const { body } = new DOMParser().parseFromString(svg, 'text/html');
+  for (const element of body.querySelectorAll(LOADING_ELEMENTS)) {
+    const address = element.getAttribute('src') ?? element.getAttribute('href') ?? element.getAttribute('xlink:href');
+    if (!/^data:image\//i.test(address ?? '')) element.remove();
+  }
+  for (const link of body.querySelectorAll('a')) {
+    link.setAttribute('target', '_blank');
+    link.setAttribute('rel', 'noopener noreferrer');
+  }
+  return [...body.childNodes];
+}
+
+function addDiagramNote(block: HTMLElement, text: string): void {
+  if (!block.isConnected || block.querySelector('.iris-artifact-diagram-note')) return;
+  const note = document.createElement('div');
+  note.className = 'iris-artifact-diagram-note';
+  note.textContent = text;
+  block.append(note);
 }
 
 /**
@@ -215,23 +257,24 @@ export async function renderMermaidBlocks(
   for (const block of blocks) {
     if (!isCurrent() || !block.isConnected) break;
     const source = block.querySelector('code.language-mermaid')?.textContent ?? '';
-    diagramCount += 1;
+    if (diagramReachesOut(source)) {
+      addDiagramNote(block, 'This diagram loads files or styles from outside it, so its source is shown instead.');
+      continue;
+    }
     try {
-      const { svg } = await mermaid.render(`iris-diagram-${diagramCount}`, source);
+      // A name the document cannot know: its links and styles would otherwise find the drawing.
+      const id = `iris-diagram-${crypto.getRandomValues(new Uint32Array(3)).join('-')}`;
+      const { svg } = await mermaid.render(id, source);
       if (!isCurrent() || !block.isConnected) break;
       const figure = document.createElement('div');
       figure.className = 'iris-artifact-diagram';
       figure.dataset.diagram = 'mermaid';
       // Mermaid sanitizes the SVG itself at the strict security level.
-      figure.innerHTML = svg;
+      figure.append(...diagramNodes(svg));
       block.replaceWith(figure);
       drawn += 1;
     } catch {
-      if (!block.isConnected || block.querySelector('.iris-artifact-diagram-note')) continue;
-      const note = document.createElement('div');
-      note.className = 'iris-artifact-diagram-note';
-      note.textContent = 'This diagram could not be drawn. Its source is shown instead.';
-      block.append(note);
+      addDiagramNote(block, 'This diagram could not be drawn. Its source is shown instead.');
     }
   }
   return drawn;

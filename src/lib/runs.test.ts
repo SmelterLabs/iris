@@ -5,6 +5,7 @@ import {
   buildApprovalResponseBody,
   clearAnsweredApproval,
   clearAnsweredQuestion,
+  couldAllowQueued,
   createInitialRunState,
   isApprovalAlreadySettled,
   LIVE_DETAIL_LIMIT,
@@ -733,6 +734,26 @@ describe('limit of a live run', () => {
     state = applyRunStreamPayload(state, framePayload('run_1', 21, { event: 'run.completed', output: 'Done.' }), 1050);
     expect(state.status).toBe('completed');
     expect(state.parts.length).toBe(3);
+  });
+
+  it('counts requests for approval that wait behind the open one, and keeps one of them', () => {
+    let state = start();
+    for (let seq = 0; seq < 10; seq += 1) {
+      const request = { event: 'approval.request', command: `${seq}${text}` };
+      state = applyRunStreamPayload(state, framePayload('run_1', seq, request), 1010);
+    }
+    expect(state.pendingApproval?.command?.[0]).toBe('0');
+    expect(state.queuedApprovals!.length).toBeLessThan(9);
+    expect(couldAllowQueued(state, 'once')).toBe(true);
+
+    let full = { ...start(), liveSize: LIVE_RUN_LIMIT };
+    for (let seq = 0; seq < 5; seq += 1) {
+      const request = { event: 'approval.request', command: `run ${seq}` };
+      full = applyRunStreamPayload(full, framePayload('run_1', seq, request), 1010) as typeof full;
+    }
+    expect(full.pendingApproval?.command).toBe('run 0');
+    expect(full.queuedApprovals?.map((request) => request.command)).toEqual(['run 1']);
+    expect(couldAllowQueued(full, 'once')).toBe(true);
   });
 
   it('counts notes and final answers sent again and again', () => {

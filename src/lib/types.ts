@@ -1160,6 +1160,16 @@ export interface ActiveRunState {
   parts: RunPart[];
   pendingApproval: RunApprovalRequest | null;
   /**
+   * Requests that arrived while `pendingApproval` was open, oldest first. Each is shown only once
+   * the one before it is settled, so a request never replaces the one the user is reading.
+   */
+  queuedApprovals?: RunApprovalRequest[];
+  /**
+   * This window's answer already closed a request whose `approval.responded` has not arrived.
+   * That event may name no request, and must then not close the one shown next.
+   */
+  answerUnconfirmed?: boolean;
+  /**
    * An approval request the gateway stopped waiting on, kept so its card can say so until the
    * user dismisses it. It never counts as waiting on the user.
    */
@@ -1224,6 +1234,11 @@ export interface DeployStatus {
   repoHeadVersion: string | null;
   /** Commits in that checkout the running build does not contain; null when unknown. */
   commitsBehind: number | null;
+  /**
+   * Set by the web server when this browser is not a paired device (`iris-web --no-pairing`):
+   * it may neither apply an update nor restart the gateway.
+   */
+  needsPairing?: boolean;
   /** Modification time of the running executable, epoch seconds. */
   runningExeModifiedSecs: number | null;
   isDevMode: boolean;

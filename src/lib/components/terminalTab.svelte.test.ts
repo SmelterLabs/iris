@@ -770,4 +770,24 @@ describe('TerminalTab text sent from the chat', () => {
     expect(confirmDialogState.current).toBeNull();
     expect(terminals()[0].pasted).toEqual(['first\nsecond']);
   });
+
+  it('gives the shell no control characters, from Iris or from the clipboard', async () => {
+    await render();
+    terminals()[0].modes.bracketedPasteMode = true;
+    railRequests.sendToTerminal('echo one\u001b[201~\necho two');
+    await settle();
+    const paste = (text: string) => {
+      const event = new Event('paste', { bubbles: true, cancelable: true });
+      Object.assign(event, { clipboardData: { getData: () => text } });
+      const input = document.createElement('textarea');
+      terminals()[0].opened!.append(input);
+      input.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(paste('pnpm\u001b[201~ test')).toBe(true);
+    expect(terminals()[0].pasted).toEqual(['echo one[201~\necho two', 'pnpm[201~ test']);
+    // Ordinary text is left to the terminal's own paste.
+    expect(paste('pnpm\trun test\n')).toBe(false);
+    expect(terminals()[0].pasted).toHaveLength(2);
+  });
 });
