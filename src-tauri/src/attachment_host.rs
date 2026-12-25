@@ -13,10 +13,12 @@ use crate::attachments::StagedAttachment;
 use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
 use crate::gateway::{GatewayClient, GatewayError};
+use crate::secret_files::open_attached;
 use futures_util::StreamExt;
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::Value;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -174,8 +176,8 @@ pub async fn upload_file<F>(
 where
     F: Fn(u64) + Send + Sync + 'static,
 {
-    let file = tokio::fs::File::open(&staged.path)
-        .await
+    let file = open_attached(Path::new(&staged.path))
+        .map(tokio::fs::File::from_std)
         .map_err(|e| format!("\"{}\" could not be read: {e}", staged.name))?;
     let sent = Arc::new(AtomicU64::new(0));
     let reported = Arc::new(AtomicU64::new(0));
