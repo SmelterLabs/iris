@@ -544,7 +544,7 @@ The model button sits in the row under the message box, next to the **+** (Attac
 
 ### Using the model picker
 
-Every place where you choose a model uses this same picker: the model button in the chat, the default, fallback, sub-agent and computer-use models in **Settings → Agents**, and the naming model in **Settings → New session defaults**.
+Every place where you choose a model uses this same picker: the model button in the chat, the default, fallback, sub-agent and computer-use models in **Settings → Agent models**, and the naming model in **Settings → New session defaults**.
 
 - **Favorites** come first: click **☆** on any model's row to keep it at the top of every picker; click **★** to remove it. The star shows when you point at a row. A favorite your gateway no longer offers stays listed, crossed out and marked **unavailable**, until you unstar it.
 - **All models:** the providers your gateway is signed in to, each with its logo, name and model count; **default** marks the gateway's default provider and **custom** a custom endpoint. Click a provider to show its models. The provider of the model you are on is open when the picker opens, unless that model is one of your favorites. Providers the gateway is not signed in to are folded under **Not connected** at the end.
@@ -572,7 +572,7 @@ Everywhere Iris shows a model (the sidebar, the model button, the picker, Settin
 
 ### Default model and fallback models
 
-Open **Settings → Agents**. (**Agents & projects** is a different page, where you add and remove agents.)
+Open **Settings → Agent models**. (**Agents & projects** is a different page, where you add and remove agents.)
 
 **All agents** at the top applies to every agent without its own setting.
 
@@ -723,7 +723,7 @@ Follow delegated work from the pills under a reply, the floating agent pane, or 
   - **Copy:** each column has its own **Copy**, which copies that sub-agent's answer as written (its last reply, or its summary when no reply is stored), whichever view is showing. The button is dimmed, with the tooltip **Nothing to copy yet**, while the sub-agent has written nothing; placeholder text such as **Still working…** is never copied. It reads **Copied** for a moment afterwards, or **Copy failed** when the clipboard is not available.
   - **Full transcript:** each column opens on the newest 200 rows of its sub-agent's transcript. When there is more, **Load earlier** at the top of the column reads the 200 rows before them and keeps your place; the button goes away once the start is reached, and a failed read says **Could not load earlier messages. Try again.**
   - **Keyboard:** focus moves into the view when it opens, stays inside it (`Tab` and `Shift+Tab` wrap round) and returns to what opened it when it closes. **Final answer** and **Full transcript** are tabs: with the focus on one, `Left`, `Right`, `Home` and `End` switch between them. Each column's text can take the focus, so the arrow keys and `Page Up` / `Page Down` scroll it.
-- **Per-worker `@model` routing:** When Iris syncs `iris-gateway-bridge`, it enables **Iris `@model` routing (`iris_models`)** when the profile has a `config.yaml` file, allows the bridge and has no delegation backend set. Sync keeps any explicit choice. To opt out, select `default` in **Settings → Agents**. You can switch back there at any time. Type `@` in the composer to pick any configured model and insert an `@model:<provider>/<model>` chip so the agent delegates that worker to that exact model, failing closed if a model is unknown or unauthenticated.
+- **Per-worker `@model` routing:** When Iris syncs `iris-gateway-bridge`, it enables **Iris `@model` routing (`iris_models`)** when the profile has a `config.yaml` file, allows the bridge and has no delegation backend set. Sync keeps any explicit choice. To opt out, select `default` in **Settings → Agent models**. You can switch back there at any time. Type `@` in the composer to pick any configured model and insert an `@model:<provider>/<model>` chip so the agent delegates that worker to that exact model, failing closed if a model is unknown or unauthenticated.
 - **Model mentions in drafts and sent messages** — Pick a model from the `@` list to insert a pill at the cursor. Keep typing after it, or use Backspace immediately beside it to remove the whole mention. In the composer and after sending, each recognised `@model:` mention appears as a rounded pill in that model's colour, with its logo and readable name (for example **Opus 5.5** for `@model:anthropic/claude-opus-5-5`). Every mention the composer's `@` list offers becomes a pill: a model of any connected provider, a custom one included, and a named route, which is shown under its own name with the logo of the model it runs. So does a model Iris recognises by itself. Hover a pill to see the identifier as you typed it. A pill is selected as a whole, by dragging over it, double-clicking it or selecting the message around it, and copying always gives the original `@model:...` text. A screen reader reads a pill as part of the sentence: the maker and name of the model, and the provider or route behind it. A mention of something the agent does not offer, a mistyped one, or one that runs straight into a bracket (`@model:name(…)`) stays as the plain text you wrote. The chips above the message box while you type follow the same rules as the pills after you send: text that would not become a pill (two mentions run together, a mention run into a bracket, a malformed identifier) is not offered as a chip either.
 
 ### Environment tab, split panes and maximize
@@ -982,6 +982,8 @@ Sandboxes are saved in the `sandboxes` list of your config file:
 - **Using Iris in a browser:** **Open in dedicated window** opens a browser window. Allow pop-ups for Iris if nothing appears.
 
 ## Reading and navigation
+
+Settings lists its pages under four headings: **Iris**, **Agents**, **Models** and **Connections**. Type in **Search settings** at the top to find a page, a single setting or a keyboard shortcut. `↓` and `↑` move through the results, and `Enter` or a click opens the page and marks the setting for a moment. A result says when its setting is not always shown, for example **Edit a host**. `Esc` clears the search.
 
 Open **Settings → Appearance**. Appearance choices take effect as you make them; forms with **Save** or **Add** buttons require that action. Use Up and Down in the Settings navigation to move between sections. **Esc** closes the current popup or Settings.
 

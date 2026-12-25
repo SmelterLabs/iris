@@ -20,7 +20,7 @@ Install it on every gateway host whose agents you use from Iris. HTTP routes mou
 
 For a gateway on the same computer as an Iris checkout, Iris checks the root Hermes home and every non-disabled named profile under `<HERMES_HOME>/profiles/`. When files differ or a profile is missing or hasn't enabled the bridge yet, Iris offers **Sync & Restart Gateway**, which copies the top-level files (never `tests/`), adds `iris-gateway-bridge` to `plugins.enabled` when unlisted (respecting `plugins.disabled`), and restarts the gateway. That sync does not remove files that were deleted from the checkout.
 
-Sync keeps the root plugin files current even if the root disables the bridge. It skips disabled named profiles and never creates a missing `config.yaml`. In existing configurations that allow the bridge, sync sets `delegation.backend` to `iris_models` when unset, enabling per-worker model and reasoning effort selection. It preserves explicit backends, including `default`. Use **Settings → Agents** to change routing per profile or enable it after a manual install.
+Sync keeps the root plugin files current even if the root disables the bridge. It skips disabled named profiles and never creates a missing `config.yaml`. In existing configurations that allow the bridge, sync sets `delegation.backend` to `iris_models` when unset, enabling per-worker model and reasoning effort selection. It preserves explicit backends, including `default`. Use **Settings → Agent models** to change routing per profile or enable it after a manual install.
 
 The plugin needs nothing beyond Hermes itself. It is a standard directory plugin (`plugin.yaml` plus `register(ctx)` in `__init__.py`); `plugin.yaml` carries its version.
 
@@ -303,7 +303,7 @@ Every route requires the gateway's API key, checked by the gateway's own code, a
 
 ## Fallback Model Chain Routes
 
-Hermes keeps an ordered list of fallback models per profile (`fallback_providers` in the profile's `config.yaml`) and moves along it by itself when the model in use cannot answer. The stock API server has no route for that list and does not report a switch. These routes let Iris show and set the list in **Settings → Agents**, and tell the user in the chat when a turn ran on another model:
+Hermes keeps an ordered list of fallback models per profile (`fallback_providers` in the profile's `config.yaml`) and moves along it by itself when the model in use cannot answer. The stock API server has no route for that list and does not report a switch. These routes let Iris show and set the list in **Settings → Agent models**, and tell the user in the chat when a turn ran on another model:
 
 | Route | Purpose |
 |---|---|
