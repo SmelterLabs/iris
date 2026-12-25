@@ -60,6 +60,14 @@ describe('HTML written in a reply', () => {
     }
   });
 
+  it('drops a style declaration without a colon', () => {
+    // Each is a known property with one letter too many, which must not be read as name and value.
+    for (const style of ['colors', 'widths', 'borders', 'color', 'color red', ';;']) {
+      expect(plainStyle(style), style).toBe('');
+    }
+    expect(plainStyle('colors; color:red; widths')).toBe('color:red');
+  });
+
   it('has no fields, forms or buttons', () => {
     const root = draw(
       '<form action="https://example.com/x"><label>Password <input name="p"></label><button>Sign in</button><select><option>a</option></select><textarea>b</textarea></form>',

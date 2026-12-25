@@ -95,6 +95,7 @@ export function plainStyle(style: string): string {
     .split(';')
     .flatMap((declaration) => {
       const colon = declaration.indexOf(':');
+      if (colon < 0) return [];
       const name = declaration.slice(0, colon).trim().toLowerCase();
       const value = declaration.slice(colon + 1).replace(/!\s*important\s*$/i, '').trim();
       return Object.hasOwn(STYLE_VALUES, name) && STYLE_VALUES[name].test(value) ? [`${name}:${value}`] : [];
