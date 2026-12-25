@@ -12,6 +12,8 @@ export interface SessionListContext {
   isLive: (key: string) => boolean;
   /** When Iris created a session, by session key. */
   createdAtMs: ReadonlyMap<string, number>;
+  /** An open session that was read on its own because no list reaches that far back. */
+  openedKey?: string | null;
   /** Reconcile the title with the row on screen, just as for a single-session read. */
   reviewTitle: (previous: SessionSummary | undefined, fresh: SessionSummary) => SessionSummary;
 }
@@ -20,6 +22,7 @@ export interface SessionListContext {
  * The sessions to show after a session list arrived.
  *
  * - A session Iris created after the list was requested is not in it yet and is kept.
+ * - An open session that is older than the list reaches is kept, so it does not close itself.
  * - A session with a running turn keeps the message Iris already counted.
  * - A session renamed after the list was requested keeps its new name.
  */
@@ -36,11 +39,12 @@ export function mergeSessionList(
     return ctx.reviewTitle(existing, merged);
   });
   const listedKeys = new Set(listed.map(sessionKeyOf));
-  const createdMeanwhile = previous.filter((s) => {
+  const kept = previous.filter((s) => {
     const key = sessionKeyOf(s);
-    return !listedKeys.has(key) && (ctx.createdAtMs.get(key) ?? -Infinity) >= ctx.requestedAtMs;
+    if (listedKeys.has(key)) return false;
+    return key === ctx.openedKey || (ctx.createdAtMs.get(key) ?? -Infinity) >= ctx.requestedAtMs;
   });
-  return [...createdMeanwhile, ...listed];
+  return [...kept, ...listed];
 }
 
 /** The fields a rename changes. */

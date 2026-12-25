@@ -95,7 +95,8 @@
     /** Remembered collapsed groups, each as `<groupBy>:<group key>`. */
     collapsedGroups: string[];
     onCollapsedGroupsChange: (next: string[]) => void;
-    searchInput?: HTMLInputElement | null;
+    /** Open the search over the window, which also reads messages, with these words. */
+    onSearchMessages?: (query: string) => void;
     onSelectSession: (session: SessionSummary) => void;
     /** Start a new session for what the action was taken on (`quickSession.ts`). */
     onNewSession: (trigger?: NewSessionTrigger) => void;
@@ -182,7 +183,7 @@
     projectOrderMode: projectOrderModeProp,
     collapsedGroups,
     onCollapsedGroupsChange,
-    searchInput = $bindable(null),
+    onSearchMessages,
     onSelectSession,
     onNewSession,
     onAddProject,
@@ -1578,13 +1579,11 @@
     <div class="flex items-center gap-1.5">
       <div class="relative min-w-0 flex-1">
         <input
-          bind:this={searchInput}
           bind:value={search}
           type="text"
           placeholder="Search sessions…"
           aria-label="Search sessions"
-          aria-keyshortcuts="Control+K"
-          title="Search sessions (Ctrl+K)"
+          title="Search the names of the sessions in this list"
           class="iris-input w-full px-2.5 py-1.5 pr-6 text-xs"
           onkeydown={(e) => {
             if (e.key === 'Escape' && search) {
@@ -1736,6 +1735,18 @@
             {@render sessionRow(s, false)}
           {/each}
         </div>
+      {/if}
+      {#if onSearchMessages}
+        <button
+          type="button"
+          class="iris-row iris-focus-ring mt-1 flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs pointer-coarse:min-h-10"
+          title="Search inside messages, settings and actions (Ctrl+K)"
+          data-search-messages
+          onclick={() => onSearchMessages(search.trim())}
+        >
+          <SidebarIcon name="search" size={12} class="shrink-0" />
+          <span class="min-w-0 truncate">Search messages for “{search.trim()}”</span>
+        </button>
       {/if}
     {:else}
       <!-- PINNED -->

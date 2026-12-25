@@ -815,6 +815,17 @@ async fn get_session_messages(
         .map_err(|e| e.to_string())
 }
 
+/// The chats of one agent whose messages hold the words of `query`, where the host can search.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn search_messages(
+    state: State<'_, AppState>,
+    agent_id: String,
+    query: String,
+) -> Result<native_gateway::MessageSearchResult, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::search_messages(&state, &cfg, &agent_id, &query).await
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn list_skills(
     state: State<'_, AppState>,
@@ -1934,6 +1945,7 @@ pub fn run() {
             rewind_session,
             compress_session,
             get_session_messages,
+            search_messages,
             list_skills,
             get_model_options,
             set_session_model,

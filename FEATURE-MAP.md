@@ -57,7 +57,9 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/sessions.md#search-and-filters)
 
-- **Session search** — Ctrl+K; flat results over names, previews, agent, project, branch, model and folder of loaded sessions.
+- **Search everything** — Ctrl+K; words inside messages, chats by name, settings and actions on every host, naming hosts that could not be searched.
+- **Open a found message** — reads back to it in a long chat, scrolls to the words and marks them.
+- **Sidebar search** — flat results over names, previews, agent, project, branch, model and folder of loaded sessions.
 - **Archived filter** — show archived sessions.
 - **Bot and cron filter** — show automated sessions, hidden by default.
 - **Internal worker filtering** — hide recognized tool, subagent and delegate sessions from the sidebar.
