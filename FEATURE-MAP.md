@@ -329,6 +329,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Steer** — send guidance into a running turn, shown as your own bubble labelled Steer.
 - **Attachments during a running turn** — pasted screenshots, dropped or picked files go with a steer into the running turn (also without text); pictures and other files are put on the agent's host and named by path, text files go in the text, and the **Steer** bubble shows them. On a host that cannot take them (HTTP API without the bridge's uploads) a note offers **Stop & send** or **Keep for next message**. Attachments are never dropped silently.
+- **Send when done** — holds the next message, with attachments, until the agent has finished; it waits above the message box with **Edit** and **Remove**. After failed or stopped work, or a restart of Iris, it asks before sending.
 - **Undelivered steer** — a steer that missed the turn can be restored to the composer.
 - **Stop** — Stop or `/stop` cancels the running turn.
 - **Dismiss** — notes about a stopped or failed turn can be cleared without removing the turn.
