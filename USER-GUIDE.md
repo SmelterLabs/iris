@@ -1220,7 +1220,7 @@ It needs the secure Iris site: an address that starts with `https`, such as a [p
 | Samsung Internet | **Install** in Iris's bar, or the arrow in the address bar → **Add**. Google Play Protect then says it has not seen this app before: choose **Scan app**, wait a few seconds, then **Install**. Choosing **Don't install app**, or leaving the question unanswered, ends with "Couldn't install web app". If that happens, install with Chrome instead. |
 | Safari on iPhone or iPad | **Share** → **Add to Home Screen**. |
 
-A device is paired per browser. If you pair in one browser and install from another, pair that browser too. You still need a network connection. Reopen the site after a server update. Pull down from the top of the session list to refresh. If your device suspends the app, Iris tries to reconnect and catch up when you return. Check the conversation before sending again.
+A device is paired per browser. If you pair in one browser and install from another, pair that browser too. You still need a network connection. Reopen the site after a server update. Pull down from the top of the session list to refresh. If your device suspends the app, or its connection is too slow to keep up, Iris reads what it missed by itself. A reply that is still being written can pause for a moment while it does. If the gateway no longer has a part, a line in the reply says so until the reply is finished. Check the conversation before sending again.
 
 ### On a phone
 

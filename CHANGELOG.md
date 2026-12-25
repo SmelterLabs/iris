@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Export session saves the whole chat:** It now writes every saved message, not only the latest 200, and says how many. If the messages cannot all be read, it says why and saves nothing; before, it could save a file without messages and report success. The desktop app now saves files of up to 128 MB this way (it was 16 MB).
 - **Room for the chat beside the workspace rail:** On a tablet or in a small window, opening the rail no longer squeezes the chat until an approval cannot be read. The chat now keeps 480 pixels where the window has them (it was 288). If the sidebar does not fit as well, it closes while the rail is open and comes back afterwards; the sidebar button or `Ctrl+B` slides it over the chat in the meantime.
 - **Sessions that need you stay in the list:** A project or agent in the sidebar still lists three sessions, and now also every other one that is unread, waiting for your approval or answer, or failed. When you close the project or agent, its heading shows the amber diamond for waiting or failed sessions and the green dot for unread ones.
+- **A phone or browser that falls behind catches up:** When a phone, tablet or browser misses updates, because its connection is slow or it was in the background, it now reads them again by itself. Before, it was not told about updates it was too slow for, and a reply that was being written could stay without its middle part until it was finished.
 
 ### Security
 
