@@ -11,11 +11,7 @@ pub mod background_tasks;
 #[cfg(test)]
 mod build_git;
 #[cfg(feature = "desktop")]
-pub mod browser;
-#[cfg(feature = "desktop")]
-pub mod browser_extensions;
-#[cfg(feature = "desktop")]
-pub mod browser_import;
+pub mod browser_leftovers;
 pub mod config;
 pub mod deep_link;
 pub mod deploy;
@@ -1693,20 +1689,23 @@ async fn apply_app_update(
     .await
 }
 
+/// Label of the main window and of its own webview.
+#[cfg(feature = "desktop")]
+pub(crate) const MAIN_LABEL: &str = "main";
+
 /// Wrap the command handler so that only the Iris interface can call a command.
 ///
 /// Tauri checks the capability files for plugin commands and for every call from a remote
 /// page, but an app command called from a page it counts as local is let through. Iris shows
-/// other pages in webviews of their own (the Browser tab's pane, a sandbox window); none of
-/// them may ever reach a command, whatever address they manage to load, so every webview
-/// but `main` is refused here before a command runs.
+/// a sandbox in a window of its own; that page may never reach a command, whatever address
+/// it manages to load, so every webview but `main` is refused here before a command runs.
 #[cfg(feature = "desktop")]
 fn main_webview_only<F>(handler: F) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
 where
     F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static,
 {
     move |invoke| {
-        if invoke.message.webview_ref().label() != browser::MAIN_LABEL {
+        if invoke.message.webview_ref().label() != MAIN_LABEL {
             invoke
                 .resolver
                 .reject("Iris commands are not available to this page.");
@@ -1736,7 +1735,6 @@ pub fn run() {
         .unwrap_or(false);
 
     let attachment_state = attachment_commands::AttachmentState::beside_config(&state.config_path);
-    let browser_pane = browser::BrowserPane::beside_config(&state.config_path);
 
     let mut builder = tauri::Builder::default();
     if !allow_multi {
@@ -1775,7 +1773,7 @@ pub fn run() {
                 .app
                 .windows
                 .iter()
-                .find(|w| w.label == browser::MAIN_LABEL)
+                .find(|w| w.label == MAIN_LABEL)
                 .cloned()
             {
                 let download_app = app.handle().clone();
@@ -1830,7 +1828,6 @@ pub fn run() {
                     })?;
                 }
             }
-            browser_extensions::init(app.handle());
             // Web and mobile access costs nothing while it is off: no listener, no task.
             if startup_cfg.as_ref().is_some_and(|cfg| cfg.web_access.enabled) {
                 let web_app = app.handle().clone();
@@ -1856,8 +1853,6 @@ pub fn run() {
         .manage(pending_deep_link)
         .manage(attachment_state)
         .manage(terminal::TerminalManager::new())
-        .manage(browser_pane)
-        .manage(browser_import::ImportState::default())
         .manage(downloads::DownloadTracker::default())
         .manage(web_access::WebAccess::default())
         .manage(web_access::PairedDevices::default())
@@ -1938,6 +1933,7 @@ pub fn run() {
             provider_auth::cancel_provider_login,
             provider_auth::set_provider_api_key,
             provider_auth::open_external_url,
+            provider_auth::open_web_link,
             session_metrics::get_session_metrics,
             running_sessions::list_running_sessions,
             session_link::watch_session,
@@ -2026,29 +2022,8 @@ pub fn run() {
             terminal::terminal_kill,
             save_file::save_text_file,
             downloads::reveal_download,
-            browser::browser_support,
-            browser::browser_open,
-            browser::browser_close,
-            browser::browser_place,
-            browser::browser_navigate,
-            browser::browser_back,
-            browser::browser_forward,
-            browser::browser_stop,
-            browser::browser_reload,
-            browser::browser_open_external,
-            browser::browser_clear_data,
-            browser_extensions::browser_extensions_list,
-            browser_extensions::browser_extensions_add,
-            browser_extensions::browser_extensions_set_enabled,
-            browser_extensions::browser_extensions_remove,
-            browser_extensions::browser_extensions_menu,
-            browser_extensions::browser_extensions_open,
-            browser_import::browser_import_sources,
-            browser_import::browser_import_begin,
-            browser_import::browser_import_read,
-            browser_import::browser_import_write,
-            browser_import::browser_import_cancel,
-            browser_import::browser_import_drop,
+            browser_leftovers::browser_leftovers,
+            browser_leftovers::browser_leftovers_delete,
             web_access::get_web_access,
             web_access::set_web_access,
             web_access::web_access_new_code,

@@ -540,9 +540,42 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     open_in_system_browser(&safe)
 }
 
+/// A link of a reply, as the address that goes to the system browser: `http` or `https`, with a
+/// site name. Parsing also escapes what a shell or the address bar could read otherwise.
+#[cfg(any(feature = "desktop", test))]
+fn web_link(url: &str) -> Result<String, String> {
+    reqwest::Url::parse(url.trim())
+        .ok()
+        .filter(|parsed| {
+            matches!(parsed.scheme(), "http" | "https")
+                && parsed.host_str().is_some_and(|host| !host.is_empty())
+                && parsed.as_str().len() <= 8192
+        })
+        .map(String::from)
+        .ok_or_else(|| "Only web links can be opened.".to_string())
+}
+
+/// Open a link of a reply in the system browser.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn open_web_link(url: String) -> Result<(), String> {
+    open_in_system_browser(&web_link(&url)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_of_a_reply_opens_web_pages_only() {
+        assert_eq!(web_link(" http://example.org/a?q=1#b ").unwrap(), "http://example.org/a?q=1#b");
+        assert_eq!(web_link("https://example.org/a b\"c").unwrap(), "https://example.org/a%20b%22c");
+        assert!(web_link("http://localhost:6901/").is_ok());
+        for bad in ["", "example.org", "file:///etc/passwd", "javascript:alert(1)", "mailto:a@example.org", "\\\\host\\share", "https://"] {
+            assert!(web_link(bad).is_err(), "{bad} should be refused");
+        }
+        assert!(web_link(&format!("https://example.org/{}", "a".repeat(9000))).is_err());
+    }
     use crate::secrets::MemorySecretStore;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

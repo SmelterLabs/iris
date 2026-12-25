@@ -11,7 +11,6 @@ import NewSessionDefaultsSection from './sections/NewSessionDefaultsSection.svel
 import SidebarSection from './sections/SidebarSection.svelte';
 import VoiceSection from './sections/VoiceSection.svelte';
 import WebAccessSection from './sections/WebAccessSection.svelte';
-import BrowserSection from './BrowserSection.svelte';
 import SandboxesSection from './SandboxesSection.svelte';
 import { isTauriRuntime } from '../transport';
 import type { SettingsSectionProps } from './types';
@@ -86,13 +85,6 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     summary: 'Your own remote browsers, shown in the Sandbox tab of the workspace rail.',
     // Reads and writes through its own commands; the shared section props are unused.
     component: SandboxesSection as unknown as Component<SettingsSectionProps>,
-  },
-  {
-    id: 'browser',
-    label: 'Browser',
-    summary: 'The Browser tab of the workspace rail: its sign-ins and browsing data.',
-    // Reads and writes through its own commands; the shared section props are unused.
-    component: BrowserSection as unknown as Component<SettingsSectionProps>,
   },
   WEB_ACCESS_SECTION,
   {

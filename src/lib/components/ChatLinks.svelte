@@ -1,18 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { browserDesktopRuntime, browserOpenExternal, browserSupport } from '../browserPaneIpc';
   import { registerMenuArea } from '../contextMenu.svelte';
   import { copyText } from '../contextMenus/clipboard';
+  import { openWebLink } from '../ipc';
+  import { isTauriRuntime } from '../transport';
 
-  let { onPane, onError }: {
-    onPane: (url: string) => void;
-    onError: (message: string) => void;
-  } = $props();
-
-  let available = $state(false);
+  let { onError }: { onError: (message: string) => void } = $props();
 
   function external(url: string) {
-    void browserOpenExternal(url).catch(() => onError('Could not open the link in your external browser.'));
+    void openWebLink(url).catch(() => onError('Could not open the link in your external browser.'));
   }
 
   const webLink = (target: Element) => {
@@ -32,8 +28,7 @@
 
   onMount(() => {
     // In the web client leave new tabs and the browser's own link menu alone.
-    if (!browserDesktopRuntime()) return;
-    void browserSupport().then((support) => (available = support.available), () => {});
+    if (!isTauriRuntime()) return;
     const controller = new AbortController();
     const options = { capture: true, signal: controller.signal };
     document.addEventListener('click', route, options);
@@ -50,7 +45,6 @@
         if (!anchor) return null;
         const url = anchor.href;
         return [
-          available && { id: 'open-pane', label: 'Open in Browser pane', icon: 'globe', run: () => onPane(url) },
           { id: 'open-external', label: 'Open in external browser', icon: 'external', run: () => external(url) },
           {
             id: 'copy-link',

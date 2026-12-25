@@ -841,6 +841,27 @@ export async function openExternalUrl(url: string): Promise<void> {
   return invokeCommand<void>('open_external_url', { url });
 }
 
+/** Open a link of a reply (`http` or `https`) in the system browser. Desktop app only. */
+export async function openWebLink(url: string): Promise<void> {
+  return invokeCommand<void>('open_web_link', { url });
+}
+
+/** Data the Browser tab of earlier versions left on this computer. */
+export interface BrowserLeftovers {
+  path: string;
+  bytes: number;
+}
+
+/** That data, or null when there is none. The desktop app alone ever wrote any. */
+export async function getBrowserLeftovers(): Promise<BrowserLeftovers | null> {
+  if (!isNativeTauriRuntime()) return null;
+  return invokeCommand<BrowserLeftovers | null>('browser_leftovers');
+}
+
+export async function deleteBrowserLeftovers(): Promise<void> {
+  return invokeCommand<void>('browser_leftovers_delete');
+}
+
 // --- In-app updater (Stable / Main channels) ---
 
 export async function checkAppUpdates(channel?: UpdateChannel): Promise<UpdateCheckResult> {

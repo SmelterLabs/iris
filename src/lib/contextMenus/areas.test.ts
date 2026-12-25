@@ -180,7 +180,7 @@ describe('a tab of the right rail', () => {
 
   it('shows Reload disabled while the tab says it cannot reload', () => {
     const items = railTabMenuItems(
-      { label: 'Browser', selected: true, mounted: true, actions: { reload: { run: vi.fn(), disabled: true } } },
+      { label: 'Sandbox', selected: true, mounted: true, actions: { reload: { run: vi.fn(), disabled: true } } },
       handlers(),
     );
     expect(find(items, 'reload')?.disabled).toBe(true);

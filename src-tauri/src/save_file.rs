@@ -44,7 +44,7 @@ async fn pick_target(app: &AppHandle, name: &str) -> Option<std::path::PathBuf> 
     if let Some(ext) = extension_of(name) {
         dialog = dialog.add_filter(format!("{} file", ext.to_uppercase()), &[ext]);
     }
-    if let Some(window) = app.get_window(crate::browser::MAIN_LABEL) {
+    if let Some(window) = app.get_webview_window(crate::MAIN_LABEL) {
         dialog = dialog.set_parent(&window);
     }
     dialog.save_file(move |picked: Option<tauri_plugin_dialog::FilePath>| {

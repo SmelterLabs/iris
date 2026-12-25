@@ -510,29 +510,6 @@ describe('tab bodies', () => {
     expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 1 });
   });
 
-  it('tells a body that the width is being dragged, from the press to the release', async () => {
-    vi.stubGlobal('requestAnimationFrame', () => 1);
-    vi.stubGlobal('cancelAnimationFrame', () => {});
-    render({ tab: 'files', bodies: { files: fixture } });
-    await settle();
-    const body = () => document.querySelector<HTMLElement>('[data-fixture-body]');
-    expect(body()?.dataset.resizing).toBe('false');
-    handle().setPointerCapture = vi.fn();
-    const pointer = (type: string, clientX: number) => {
-      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 });
-      Object.defineProperty(event, 'pointerId', { value: 1 });
-      handle().dispatchEvent(event);
-      flushSync();
-    };
-    pointer('pointerdown', 1000);
-    // Before the pointer has moved at all.
-    expect(body()?.dataset.resizing).toBe('true');
-    pointer('pointermove', 960);
-    expect(body()?.dataset.resizing).toBe('true');
-    pointer('pointerup', 960);
-    expect(body()?.dataset.resizing).toBe('false');
-  });
-
   it('offers another try when a body fails to load', async () => {
     let attempts = 0;
     const loader = vi.fn(() => {

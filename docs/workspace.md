@@ -1,6 +1,6 @@
 # Workspace Rail
 
-The workspace rail is the resizable pane on the right of the chat. It holds eight tabs: Environment, Artifacts, Files, Terminal, Browser, Sandbox, Changes and Agents. It also supports splitting into at most two independent panes side by side (`Ctrl+\` or the header Split button) and maximizing over the center chat column while keeping the left sidebar visible. This guide covers the rail frame, how `App.svelte` feeds it, every tab body, the backend commands and bridge plugin routes behind them, their tests and their limits. Global shortcuts, the Settings view as a whole and the project-wide build and test commands are described in [TECHNICAL-GUIDE.md](../TECHNICAL-GUIDE.md).
+The workspace rail is the resizable pane on the right of the chat. It holds seven tabs: Environment, Artifacts, Files, Terminal, Sandbox, Changes and Agents. It also supports splitting into at most two independent panes side by side (`Ctrl+\` or the header Split button) and maximizing over the center chat column while keeping the left sidebar visible. This guide covers the rail frame, how `App.svelte` feeds it, every tab body, the backend commands and bridge plugin routes behind them, their tests and their limits. Global shortcuts, the Settings view as a whole and the project-wide build and test commands are described in [TECHNICAL-GUIDE.md](../TECHNICAL-GUIDE.md).
 
 ## Overview
 
@@ -10,18 +10,17 @@ The workspace rail is the resizable pane on the right of the chat. It holds eigh
 | Artifacts | `artifacts` | [`ArtifactViewerTab.svelte`](../src/lib/components/ArtifactViewerTab.svelte) | `preview_workspace_file`, `open_page_in_browser`, `download_workspace_file` ([`workspace_files.rs`](../src-tauri/src/workspace_files.rs)) |
 | Files | `files` | [`FileExplorerTab.svelte`](../src/lib/components/FileExplorerTab.svelte) | `list_workspace_dir`, `workspace_git_status`, `open_workspace_folder`, `search_project_files` |
 | Terminal | `terminal` | [`TerminalTab.svelte`](../src/lib/components/TerminalTab.svelte) | `terminal_*` ([`terminal.rs`](../src-tauri/src/terminal.rs)) |
-| Browser | `web` | [`BrowserTab.svelte`](../src/lib/components/BrowserTab.svelte) | `browser_*` ([`browser.rs`](../src-tauri/src/browser.rs)) |
 | Sandbox | `browser` | [`SandboxBrowserTab.svelte`](../src/lib/components/SandboxBrowserTab.svelte) | `sandboxes_*` ([`sandboxes.rs`](../src-tauri/src/sandboxes.rs)) |
 | Changes | `changes` | [`ChangesTab.svelte`](../src/lib/components/ChangesTab.svelte) | `get_session_changes`, `get_session_change_diff`, `get_project_note`, `save_project_note` |
 
-The Sandbox tab was built first and kept the id `browser`. The built-in browser that came later is `web`. Saved configs depend on these ids, so do not rename them.
+The Sandbox tab's id is `browser`. Saved configs depend on these ids, so do not rename them, and do not use `web` again: it was the id of a built-in browser that versions up to 0.4.1 had, and a config that still names it opens on `artifacts` ([Data of the former Browser tab](#data-of-the-former-browser-tab)).
 
-Settings has two pages that belong to the rail: **Sandboxes** ([`SandboxesSection.svelte`](../src/lib/settings/SandboxesSection.svelte), section id `sandboxes`) and **Browser** ([`BrowserSection.svelte`](../src/lib/settings/BrowserSection.svelte), section id `browser`), which also mounts the sign-in import. Both pages read and write through their own commands and do not use the shared section props.
+Settings has one page that belongs to the rail: **Sandboxes** ([`SandboxesSection.svelte`](../src/lib/settings/SandboxesSection.svelte), section id `sandboxes`). It reads and writes through its own commands and does not use the shared section props.
 
 ## Rules every tab keeps
 
-- **Tab bodies load on demand.** Settings operations can still use a temporary browser. While `open` is false, `RightRailFrame` renders and imports nothing. A tab body is a dynamic import in [`rightRailTabs.ts`](../src/lib/rightRailTabs.ts) and is loaded the first time its tab is on screen. Never import a body statically from anywhere: that would put it, and everything it imports (xterm, highlight.js languages, Mermaid), in the start-up bundle.
-- **A body stays mounted until the rail closes.** It mounts the first time its tab is shown, stays mounted but hidden while another tab is shown, and unmounts when the rail closes. This lets a terminal, a sandbox frame or the browser page survive a tab switch. A body must stop its background work while its `active` prop is false. The one exception is a tab listed in the frame's `unloadedTabs` prop: its body is unmounted as soon as its tab is not the one shown. `App.svelte` lists the Sandbox tab there while the session on screen does not use the Sandbox ([Open per chat session](#open-per-chat-session)). **Close tab** in a background tab's right-click menu unmounts that one body in the same way; it mounts afresh the next time its tab is shown.
+- **Tab bodies load on demand.** While `open` is false, `RightRailFrame` renders and imports nothing. A tab body is a dynamic import in [`rightRailTabs.ts`](../src/lib/rightRailTabs.ts) and is loaded the first time its tab is on screen. Never import a body statically from anywhere: that would put it, and everything it imports (xterm, highlight.js languages, Mermaid), in the start-up bundle.
+- **A body stays mounted until the rail closes.** It mounts the first time its tab is shown, stays mounted but hidden while another tab is shown, and unmounts when the rail closes. This lets a terminal or a sandbox frame survive a tab switch. A body must stop its background work while its `active` prop is false. The one exception is a tab listed in the frame's `unloadedTabs` prop: its body is unmounted as soon as its tab is not the one shown. `App.svelte` lists the Sandbox tab there while the session on screen does not use the Sandbox ([Open per chat session](#open-per-chat-session)). **Close tab** in a background tab's right-click menu unmounts that one body in the same way; it mounts afresh the next time its tab is shown.
 - **No timers for workspace data.** Files and Changes read on first show, on **Refresh**, and when they come back on screen. Changes also reads at the end of a turn. Nothing polls in the background. The one timer is the Sandbox tab's reachability check, and it runs only while that tab is on screen and the document is visible.
 - **One entry point for files on screen.** Anything that wants a file or a diff in the Artifacts tab calls `openInArtifacts` ([Artifacts tab](#artifacts-tab)). Do not mount the viewer or switch the rail's tab yourself.
 - **Every refused or failed read is an answer with a status, not an error.** Preview, listing, changes and diff commands return a `status` field. The tab renders it as a sentence with **Try again** where retrying can help. An `Err` is reserved for an agent that no longer exists, and in the IPC wrappers for a missing backend.
@@ -82,9 +81,9 @@ Source: [`rightRail.ts`](../src/lib/rightRail.ts) (plain TypeScript, tests in [`
 
 - `App.svelte` mounts `RightRailFrame` as a flex sibling of `<main>` inside the workspace row, above the status bar and inside the wrapper that goes `inert` while Settings is open. The frame is `shrink-0` with a pixel width, and the main pane keeps `min-w-0 flex-1`, so the chat measures its column from its own box.
 - `App.svelte` owns `railState` (a `RailState` from [`sandboxSessions.ts`](../src/lib/sandboxSessions.ts)) and `rightRailWidth`. `railState.open` and `railState.tab` are the window-wide pair, written with the rest of `ui` as `rightRailOpen` and `rightRailTab` (`currentUi()`); `railState.sandboxUses` holds the sessions that have the Sandbox tab open and is not saved. What the frame gets is `shownRightRail = shownRail(railState, railKey)`, where `railKey` is the key of `railSession` (or `NO_SESSION_KEY`). The state changes only through `setRightRailOpen(open, tab?)`, which applies `setRail` for the session on screen and persists only when the window-wide pair changed, and `handleRightRailWidthChange`. `setRightRailOpen(true, …)` does nothing before the bootstrap has loaded.
-- Loading uses `parseRightRailOpen` (open only when the file says `true`), `parseRightRailWidth` (bounded by the minimum and config’s unsigned 32-bit range) and `parseRightRailTab` (an unknown id becomes `artifacts`), then `initialRailState`: the window-wide rail is never open on the Sandbox tab, so a file saved with `rightRailTab: "browser"` starts with the rail closed, and the first `setRightRailOpen(true)` opens the Sandbox for the session on screen. Because a saved open rail is restored at launch, the saved tab's body starts at launch too. For the Terminal tab that means one fresh shell; for the Browser tab, a webview on `about:blank`.
+- Loading uses `parseRightRailOpen` (open only when the file says `true`), `parseRightRailWidth` (bounded by the minimum and config’s unsigned 32-bit range) and `parseRightRailTab` (an unknown id becomes `artifacts`), then `initialRailState`: the window-wide rail is never open on the Sandbox tab, so a file saved with `rightRailTab: "browser"` starts with the rail closed, and the first `setRightRailOpen(true)` opens the Sandbox for the session on screen. Because a saved open rail is restored at launch, the saved tab's body starts at launch too. For the Terminal tab that means one fresh shell.
 - Entry points: the rail toggle ([`RailToggleButton.svelte`](../src/lib/components/RailToggleButton.svelte): `aria-pressed`, tooltip with the shortcut, marked `data-rail-toggle`), the `app.toggleRightRail` shortcut (registry in [`shortcuts.ts`](../src/lib/shortcuts.ts)), the rail's × button (focus returns to the element marked `data-rail-toggle`), `openInArtifacts`, and the agent sandbox trigger ([Sandbox tab](#sandbox-tab)).
-- Exactly one toggle is mounted, at the top right of the main pane next to the edge the rail opens from, never in the top bar: `ChatWorkspace.svelte` and `CronsWorkspace.svelte` render it as the last item of their header when given `railOpen` and `onToggleRail`, and `App.svelte` pins one to the same corner of the view with no session open. The rail applies in all three (Terminal, Browser and Sandbox need no session). The chat header is outside the chat stage, so the floating agent pane and stream pane cannot cover the toggle.
+- Exactly one toggle is mounted, at the top right of the main pane next to the edge the rail opens from, never in the top bar: `ChatWorkspace.svelte` and `CronsWorkspace.svelte` render it as the last item of their header when given `railOpen` and `onToggleRail`, and `App.svelte` pins one to the same corner of the view with no session open. The rail applies in all three (Terminal and Sandbox need no session). The chat header is outside the chat stage, so the floating agent pane and stream pane cannot cover the toggle.
 
 ### Tight windows
 
@@ -92,7 +91,7 @@ If the sidebar, 288 px of chat and the 320 px minimum rail cannot all fit, the c
 
 ## Tab context and App wiring
 
-Every body receives `RightRailTabProps`: `active`, `context` (`RightRailContext`), `rail` and `resizing`. `resizing` is true from the press on the handle until release; the Browser tab uses it to take its native page off screen.
+Every body receives `RightRailTabProps`: `active`, `context` (`RightRailContext`) and `rail`.
 
 `RightRailContext`, built in `App.svelte`:
 
@@ -342,138 +341,6 @@ Interactive shells on the computer Iris runs on, one per sub-tab. Source: [`term
 - **Keys.** Key presses inside a terminal do not reach the app's shortcuts, except `app.toggleRightRail`, which still closes the rail. `Ctrl+C` copies when text is selected and interrupts otherwise. `Ctrl+Shift+C` always copies. `Ctrl+V` pastes through the webview's paste event.
 - **Toolbar.** **Clear** empties the screen and scrollback of the shown terminal. **Send selection to chat** is enabled only with a selection and an open session. `fencedCodeBlock` trims terminal padding and picks a fence longer than any backtick run, and `insertIntoComposer` appends the block to that session's draft. Nothing is sent.
 
-## Browser tab
-
-One web page in a real browser engine inside the Iris window, with sign-ins that persist. Tab id `web`. It runs on Windows only. The desktop app on macOS and Linux, and the web app, explain this in the tab and in Settings → Browser. Source: [`browser.rs`](../src-tauri/src/browser.rs), [`browserPane.ts`](../src/lib/browserPane.ts) (tests in [`browserPane.test.ts`](../src/lib/browserPane.test.ts)), [`browserPaneIpc.ts`](../src/lib/browserPaneIpc.ts), [`BrowserTab.svelte`](../src/lib/components/BrowserTab.svelte) (tests in [`browserTab.svelte.test.ts`](../src/lib/components/browserTab.svelte.test.ts)), [`BrowserSection.svelte`](../src/lib/settings/BrowserSection.svelte) (tests in [`browserSection.svelte.test.ts`](../src/lib/settings/browserSection.svelte.test.ts)).
-
-### Browser constraints
-
-- **The page gets no Iris commands.** Three independent layers each block a remote page:
-  1. The pane's webview (label `web-pane`) is in no capability, and `capabilities/default.json` grants only to the webview `main` (`"webviews": ["main"]`, not `"windows"`, because the pane is a second webview of the same window).
-  2. `main_webview_only` in [`lib.rs`](../src-tauri/src/lib.rs) wraps the command handler and rejects any webview whose label is not `main` before a command runs. Tauri itself lets an app command through from a page it counts as local without consulting capabilities.
-  3. The pane refuses to navigate to Iris's own origins (`AppOrigins`: `tauri.localhost`, the `tauri:`, `ipc:` and `asset:` schemes, and in a dev build the dev server), so it can never become such a local page.
-
-  Tauri injects `window.__TAURI_INTERNALS__` into every webview, so the object exists in the page, but every call through it is refused.
-- **Its own data folder.** The engine profile is `<browser root>/profile`. The browser root is `browser/` in the machine-local data directory (`%LOCALAPPDATA%\iris\Iris\data\browser` on Windows, so a large cache never roams), or `browser/` beside the config file when `IRIS_CONFIG_PATH` is set, so a test window keeps its own sign-ins. `WEBVIEW2_USER_DATA_FOLDER` is lifted while the pane's engine is created.
-- **Nothing the interface draws is ever under the page.** The page is a native child webview above the interface; CSS cannot draw over it. It is taken off screen whenever something must appear there ([Hiding](#hiding)). Any new floating surface must carry `iris-float`, and any modal `iris-modal-backdrop`.
-- **Closed rail, no engine.** The webview exists only while the body is mounted. Closing the rail closes it and waits for the engine processes to exit.
-- **Extensions are opt-in.** Changing the enabled set restarts the pane and preserves its session cookies. See [Browser extensions](#browser-extensions).
-- **Only `http://` and `https://` pages, and never a silent download.**
-- **The engine's "save password" prompt is off** (`IsPasswordAutosaveEnabled`).
-
-### Architecture and lifecycle
-
-- **Child webview, not a second window.** The page is created with `Window::add_child`, behind Tauri's `unstable` cargo feature (enabled only by the `desktop` feature, together with `webview2-com` and `windows-core` at the versions Tauri's runtime uses). A child webview is clipped to, moves with and is destroyed with the main window. An aligned top-level window would need re-positioning on every move and z-ordering by hand. With `unstable`, Tauri creates the main webview as a child that fills and resizes with the window; nothing else changes for it.
-- **Engine access.** Whatever Tauri's `Webview` does not offer (history state, title, focus events, the password setting, clearing data, extensions, engine exit) goes through WebView2 COM inside `Webview::with_webview` on the main thread, in `mod engine` (`#[cfg(windows)]`, with a stub elsewhere). Completion callbacks are bridged to async code with one-shot channels and a time limit.
-- **State.** `BrowserPane` (managed state) holds the webview handle, `attached`, engine options, last bounds and visibility, the next address, and the last `PaneSnapshot`. A `tokio` mutex (`lifecycle`) serialises create, destroy, restart and temporary engines.
-- **Events.** `iris://browser-state` carries a `PaneSnapshot { open, url, title, loading, canGoBack, canGoForward }`. `iris://browser-notice` carries `{ kind: download_blocked | scheme_blocked | own_address_blocked, url }`.
-- **Lifecycle:**
-  1. On first show the body asks `browser_support`, then calls `browser_open(bounds, false)` once the placeholder has a size. The webview is created hidden, on the address it last showed in this run of Iris, or on `about:blank`.
-  2. A placement effect calls `browser_place(bounds | null, visible)` whenever the rectangle or hide reason changes, never repeating an unchanged placement.
-  3. Switching tabs keeps the body and engine alive and hides the page.
-  4. Closing the rail calls `browser_close`. `engine::destroy` waits up to 5 s for `BrowserProcessExited`, so the profile folder is free before the next engine starts. Quitting Iris destroys the child with its window.
-  5. The address is remembered while Iris runs, not across restarts.
-- **Commands:** `browser_support`, `browser_open { bounds, visible }`, `browser_close`, `browser_place { bounds, visible }`, `browser_navigate { url }`, `browser_back`, `browser_forward`, `browser_stop`, `browser_reload`, `browser_open_external { url? }`, `browser_clear_data`. All are desktop-only and `main`-only.
-
-### Hiding
-
-`BrowserTab.svelte` measures a placeholder (`getBoundingClientRect` on a `ResizeObserver`, window resize and device-pixel-ratio change). `paneBounds` rounds edges inwards to whole CSS pixels. Rust places the webview in logical coordinates. The placeholder keeps 4 px clear of the rail's resize handle. `paneHideReason` returns the first reason that applies, in this order:
-
-| Reason | When |
-|---|---|
-| `tab` | Another rail tab is showing. |
-| `window` | The document is hidden (minimised). |
-| `inert` | An ancestor is `inert`, which happens while Settings is open. |
-| `resizing` | The rail's handle is held, from the press on. |
-| `cover` | The tab shows its start screen or a message (the page is `about:blank`, or not opened yet). |
-| `size` | The placeholder is under 40 px in either direction, or not measured yet. |
-| `overlay` | An element with `iris-float`, `iris-modal-backdrop` or `iris-drag-overlay` that does not contain the placeholder overlaps it or comes within 8 px. |
-
-Floating surfaces are added and removed rather than hidden with CSS, so a `MutationObserver` on `document.body` finds them. While at least one exists, its rectangle is re-read once per animation frame. With none there is no frame loop, and all observers run only while the tab is on screen. Hiding takes one IPC round trip; the interface never waits for it. If the hidden page had keyboard focus, `place` returns focus to the main webview. A short note takes the page's place while it is hidden.
-
-### Navigation, new windows, downloads
-
-- **Address field** (`normalizeAddress`). `http(s)://…` is used as typed. Any other scheme is refused with a sentence. A host name (with optional port and path) gets `https://`, except `localhost`, `[::1]` and the IPv4 addresses `127.*`, `10.*`, `192.168.*` and `172.16–31.*`, which get `http://`; a name such as `10.example.com` is not one of them. Anything else becomes a web search at `https://duckduckgo.com/?q=`. `Esc` restores the address on screen. `parse_address` in Rust is the gate behind this: `http`/`https` only, and never an Iris address.
-- **Every navigation** passes `destination_for`. `http`, `https` and `about:blank` stay in the pane; extension pages do too, but only with extensions enabled. Iris's own addresses and other schemes are refused with a notice. A cancelled navigation never reports `loading`.
-- **New windows** (`window.open`, `target="_blank"`) are denied, and their address opens in the pane under the same rules. A request for an empty window is denied and nothing else happens.
-- **Downloads are cancelled** at the engine's download-starting event and reported as `download_blocked`, with **Open in system browser**. The tab has no downloads list, and the embedded engine runs without the reputation check a full browser applies to downloads, so the file is left to the system browser.
-- **Toolbar:** Back, Forward, Reload (Stop while loading), address field ("Enter an address or search"), **Open in system browser** (current page; `http`/`https` only). Start screen: "Enter an address above to open a page…" with **Browser settings**.
-
-### API for other Rust modules
-
-| Function | Purpose |
-|---|---|
-| `browser_root(app)` | Folder for everything Iris keeps for the Browser tab. A module stores its files in a sub-folder here, beside `profile/`. |
-| `data_dir(app)` | The engine profile folder. |
-| `engine_options` / `set_engine_options` | `{ extensions_enabled, extension_dirs }` for the next engine start. Default: off, no folders. |
-| `restart(app, options)` | Closes the webview, waits for the engine to exit, and recreates it with `options` on the same page. |
-| `navigate(app, url) -> bool` | Sends the page to `url` (caller trusted). Returns `false` when the tab is not mounted; the address then becomes the next start page. |
-| `set_cookies`, `cookies` | Write or read the pane's cookie store. |
-| `set_cookies_each(app, cookies)` | Writes cookies one by one and reads the store back. For each cookie it answers `Stored`, `NotStored`, `NeedsOpenTab` or `Expired`. See the rules below. Used by the sign-in import. |
-| `clear_browsing_data(app)` | Deletes cookies, site storage and cache of the profile and reloads a page on screen. Other folders in the browser root are untouched. |
-
-Cookie and clear functions work whether or not the tab is mounted. Without a page, `with_engine` starts a hidden webview on `about:blank`, runs the task and destroys it, even when creation or the task failed.
-
-`set_cookies_each` rules:
-
-- The engine acknowledges a write before storing it and silently drops cookies it rejects. The read-back is what makes the count true, and what keeps a temporary webview alive until writes land. If the read-back fails, the call fails and says some cookies may have been written.
-- A session cookie (no expiry) is written only while the tab's own webview is attached. Otherwise the answer is `NeedsOpenTab`: in a temporary webview it would replace a lasting cookie of the same name and then vanish with that webview.
-- Expiry is checked against the clock at the moment each cookie is written. A cookie within `COOKIE_EXPIRY_MARGIN_SECONDS` (60) of expiry is `Expired` and not written, because the engine treats an expired cookie as an instruction to delete the stored one.
-- The whole batch runs on the main thread (`run_on_main_thread`). A write issued from a worker thread would be queued and run later.
-
-Today only the sign-in import calls this API from outside the module.
-
-### Settings → Browser
-
-The page shows the description card and the data folder (`browserSupport().dataDir`), then the **Import sign-ins** entry, then **Clear browsing data** and the **Extensions** section. Clearing asks first ("Clear browsing data?", destructive), then reports "Browsing data cleared. Every site is signed out." or the error. Opening the page does not start the engine. Where the browser is unavailable, the page shows the same sentence as the tab.
-
-## Browser extensions
-
-[Browser extensions backend](../src-tauri/src/browser_extensions.rs) owns the store and coordinates [the browser engine](../src-tauri/src/browser.rs). The [Settings section](../src/lib/settings/BrowserExtensionsSection.svelte) edits the list; the [toolbar menu](../src/lib/components/BrowserExtensionsMenu.svelte) opens pages. Both use [the IPC adapter](../src/lib/browserExtensionsIpc.ts) and [shared presentation rules](../src/lib/browserExtensions.ts). Windows desktop only. No store client, bundled add-on or automatic updater.
-
-### Import and identity
-
-- `browser_extensions_add` opens the native folder or ZIP chooser. Cancellation returns null. Copy into `extensions/.incoming-<id>/` under the browser root; validate, rename to a generated 16-hex-digit folder and publish in `extensions/index.json`. The engine never depends on the original. A ZIP may include one wrapping directory. Extraction and copying reject unsafe paths and links and enforce 20,000 files and 512 MiB on actual output. The manifest and localized message files have separate 1 and 8 MiB bounds.
-- Validate manifest version 2 or 3, name (including locale lookup), version, key and declared pages. Normalize relative popup and options paths within the extension; do not expose missing targets. A fixed manifest key gives a stable engine identity; reject a second copy even if the first is disabled. Without a key, distinct copies can have distinct identities. The store ID is not the engine ID. Ambiguous engine IDs cannot be used to open pages.
-- `browser_extensions_list` reads the versioned index in saved order. It records `enabled`, learned `engineId` values and retired IDs. Missing index with surviving copies permits recovery disabled, not automatic activation. Do not partially interpret a corrupt index: membership controls deletion as well as loading. `browser_extensions_remove` commits the list before releasing engine handles and removing the private copy, with bounded retries. A leftover folder is reported; browser profile data may outlive removal. Clearing site data does not uninstall extensions.
-
-### Changing a running pane
-
-1. Serialize add, `browser_extensions_set_enabled` and remove. Compare old and new engine options. A changed active set requires a fresh engine on the same profile; a closed pane defers loading. Under the lifecycle lock, keep the open pane’s session cookies in Rust memory during the restart. This prevents imports or clearing site data from racing the handoff. Preserve the previous address unless it belonged to an unloaded extension. A successful store edit and a failed restart are distinct: show the saved list and `paneError`, not an invitation to add a duplicate.
-2. Start on a blank page. Under the pane lifecycle lock, recheck the index, load approved folders and record reported IDs immediately. Reconcile the profile against wanted and forbidden IDs before releasing navigation. If IDs cannot be determined, avoid destructive cleanup based on an incomplete set. An unverifiable forbidden extension or failed forbidden removal closes the engine. Keep the address for **Try again**. A temporary blank engine for import or clearing data must not consume it. An interrupted load that never reports an ID limits later matching of that copy.
-3. Restore session cookies before navigating, even when removing the last extension. WebView2’s in-process API preserves the leading dot on a domain, flags and partition keys. `session_for_restart` excludes persistent cookies and opaque partitions whose scope cannot be reproduced safely. A failed handoff closes the engine. No cookie values reach the interface or logs.
-4. Distinguish an unanswered load from confirmed refusal. Read `extension_load` and the last completed engine result without substituting a previous result for a still-pending current engine. `ExtensionChange` reports saved entries, pane state, subject, refused entries, leftover directory, failure and pending status. Settings retries pending results across reopenings. `browser_extensions_menu` lists enabled entries and reports loading or refusal; `browser_extensions_open` resolves the selected popup or options page using the loaded engine identity, not an arbitrary URL. It navigates the same pane. Extension welcome pages can replace the current page; toolbar badges and side panels have no native surface.
-
-[Menu tests](../src/lib/components/browserExtensionsMenu.svelte.test.ts), [Settings tests](../src/lib/settings/browserExtensionsSection.svelte.test.ts) and Rust tests cover persistence, identity, pending states, lifecycle and failures. For a native check, use an isolated browser profile and an inert test extension. Check disabled recovery, removal, pending display and back navigation as well as successful loading. Verify existing and imported sign-ins on the first page load after adding the first extension and removing the last. Do not infer compatibility with every extension from manifest validation.
-
-## Import sign-ins
-
-**Settings → Browser → Import sign-ins…** copies cookies from another browser on the same computer into the Browser tab's cookie store, for the sites the user chooses. It runs on Windows only; elsewhere `browser_import_sources` answers `available: false` with a sentence. Saved passwords, history and bookmarks are never part of it. Source: [`browser_import.rs`](../src-tauri/src/browser_import.rs), [`browserImport.ts`](../src/lib/browserImport.ts) (tests in [`browserImport.test.ts`](../src/lib/browserImport.test.ts)), [`browserImportIpc.ts`](../src/lib/browserImportIpc.ts), [`BrowserImportEntry.svelte`](../src/lib/settings/BrowserImportEntry.svelte), [`BrowserImportDialog.svelte`](../src/lib/components/BrowserImportDialog.svelte) (tests in [`browserImportDialog.svelte.test.ts`](../src/lib/components/browserImportDialog.svelte.test.ts)).
-
-### Import privacy rules
-
-- **Never decrypt another program's storage.** Chromium browsers on Windows encrypt their cookie files with a key bound to the browser. No code opens those files, reads that key or calls an OS decryption function, and no such route may be added. A test scans the module's own source for the names such a route would need.
-- **The debugging switch belongs to the user.** Iris never turns it on, never starts the user's browser and never passes it a flag. It makes one connection with one call per import. An error is shown, not retried.
-- **Only the user's browser is asked.** The browser's port file can be left over from an earlier run, and all accounts of a computer share its local ports. After connecting and before sending anything, Iris looks up the process at the other end in the system's connection table. The process must hold both the connection and the listening socket. It must also either run under the same Windows account as Iris and have started before that socket was bound, or be the browser of the chosen data folder: it has the folder's `lockfile` open, and the socket was bound before `DevToolsActivePort` was written. The second way covers a browser that runs as administrator, whose account Iris cannot look up. If neither can be confirmed, the read ends as `unreadable`.
-- **Filter before write.** Everything read is filtered to the chosen sites before any cookie reaches the engine.
-- **Memory only.** Cookies are held in Rust (`ImportState`, managed state) between the site list and the write. Nothing is written to disk except the pane's own cookie store, and the Firefox file is never copied. Held cookies are dropped after the write, when the dialog closes or goes back, when a newer read starts, when a write names a list that is no longer held, and `HOLD_LIMIT` (10 minutes) after the read.
-- **No cookie leaves the module** except into the pane's store. The interface gets site names and counts, errors carry fixed sentences, and the two log lines carry counts only. `ImportedCookie`'s `Debug` output omits the value.
-- **The result says "copied", never "signed in".** Some sites bind a session to a key held by the browser that created it.
-
-### Source and destination boundaries
-
-The import dialog enumerates supported installed browsers and works with the default profile. The browser controls Chromium access. Explain before the read that the browser may return its full cookie list without another prompt. Distinguish a browser that is unavailable from a refusal, timeout or unreadable result. The Firefox reader refuses a snapshot when pending changes could make it stale; a stale read could restore a signed-out session. Do not modify the source, include private or container sessions, or turn partitioned cookies into unrestricted ones.
-
-The user chooses sites after seeing counts and sensitive-site labels. Filter before writing, recheck expiry and preserve host scope and security attributes. An attachment to the actual Browser pane is required for session-only entries: temporary engines would discard them at shutdown. Closing the rail or quitting ends them. Changing extensions preserves them. Partial completion is distinct from refusal; a count is not proof of a valid login. A page already open may need a reload.
-
-### Commands and dialog
-
-The desktop adapter separates discovery, request start, consent and reading, selection, import, cancellation and disposal. The single-use selection expires; the web dispatcher does not expose these commands. All are desktop-only and `main`-only. Errors are `{ kind, message }`, with `kind` one of `unavailable`, `unknown_source`, `not_running`, `debugging_off`, `declined`, `timed_out`, `no_cookies`, `unreadable`, `cancelled`, `busy`, `expired`, `nothing_selected`, `write_failed`.
-
-**Cancelling names a request, and a cancelled request never reads.** `cancel(n)` covers request `n` and every older one, through a single `cancelled_through` number: a running read is stopped, held cookies are dropped, and a read that has not begun never will. A later request is never touched. Cancellation is checked after detection, after the port file is read and immediately before the one connection (nothing awaited in between), and inside the queued Firefox work before the database opens. Cookies are held only through `publish(id, …)`, under the same lock cancellation takes.
-
-The dialog is a portal-rendered `iris-float` panel in an `iris-modal-backdrop`, so the Browser tab's page is off screen while it is open. Its phases are `loading` ("Looking for browsers…"), `choose` (browser radio pills, per-browser steps, **Cancel**, **Read sign-ins**), `reading` (a waiting sentence and **Cancel**), `sites` (**Filter sites**, **Select all**, **Select none** acting on the rows shown, per-site label and count, **Back**, **Import N sites**), `writing` ("Importing…", close disabled), and `done` (headline, per-site results, notes, **Done**). Closing at any phase except `writing` cancels its own read or drops its own list. A request number that arrives after **Cancel** is never used or cancelled, and an answer for a cancelled read is ignored and dropped by its token. The entry row asks the backend nothing until its button is pressed.
-
 ## Sandbox tab
 
 Shows a remote browser or desktop the user runs themselves (noVNC, Kasm, a browser in Docker, any self-hosted remote browser), so sign-ins stay in the user's environment. Tab id `browser`. Iris stores a name, address, description, display mode and optional agent tool names per sandbox (`config.sandboxes`), never credentials. Source: [`sandboxes.rs`](../src-tauri/src/sandboxes.rs), [`sandboxes.ts`](../src/lib/sandboxes.ts) (tests in [`sandboxes.test.ts`](../src/lib/sandboxes.test.ts)), [`sandboxesIpc.ts`](../src/lib/sandboxesIpc.ts), [`SandboxBrowserTab.svelte`](../src/lib/components/SandboxBrowserTab.svelte), [`SandboxForm.svelte`](../src/lib/components/SandboxForm.svelte), [`SandboxSetupGuide.svelte`](../src/lib/components/SandboxSetupGuide.svelte), [`SandboxesSection.svelte`](../src/lib/settings/SandboxesSection.svelte) (surface tests in [`sandboxSurfaces.svelte.test.ts`](../src/lib/components/sandboxSurfaces.svelte.test.ts)).
@@ -496,7 +363,7 @@ Shows a remote browser or desktop the user runs themselves (noVNC, Kasm, a brows
   2. A `Content-Security-Policy` with `frame-ancestors` decides alone, ignoring `X-Frame-Options`. Every comma-separated policy must allow the embedder, and only the first `frame-ancestors` per policy counts. A source matches on `*`, on a scheme (`http:` also covers `https:`), on `'self'` with the same origin, or on a host source with matching scheme, host (`*.` wildcard) and port. No match: `window` with `frame_ancestors_none`, `_self` or `_other`.
   3. `X-Frame-Options: DENY` gives `window`. `SAMEORIGIN` gives `window` unless the origins are equal. `ALLOW-FROM` and unknown values are ignored.
   4. Otherwise `embedded`. `Content-Security-Policy-Report-Only` is not read.
-- **Sandbox window** (`sandboxes_open_window { sandboxId }`, desktop only, `async` because creating a window from a synchronous command deadlocks on Windows). It reads the address from config, never from the webview, and opens or focuses a `WebviewWindow` labelled `sandbox-<id>`. The window gets no Iris commands, through the same capability and `main_webview_only` rules as the Browser tab.
+- **Sandbox window** (`sandboxes_open_window { sandboxId }`, desktop only, `async` because creating a window from a synchronous command deadlocks on Windows). It reads the address from config, never from the webview, and opens or focuses a `WebviewWindow` labelled `sandbox-<id>`. The window gets no Iris commands, because no capability file names it and `main_webview_only` refuses every webview but the main one.
 - **System browser** (`sandboxes_open_external { sandboxId }`) reads the address from config and passes it to the system handler as one argument. It exists because `open_external_url` accepts `https://` only, while local sandboxes are usually `http://localhost`.
 - **Web server:** list, edit and test are dispatched by `iris-web`. The two open commands are desktop only; in a browser, `sandboxesIpc.ts` opens a browser window instead. `readCommandError` turns the web transport's JSON error text back into `{ message, fields }`.
 
@@ -537,9 +404,13 @@ Source: [`sandboxSessions.ts`](../src/lib/sandboxSessions.ts) (plain TypeScript,
 - A window-mode sandbox opens the tab showing **Open in dedicated window**; Iris never opens a window by itself.
 - To add another surface an agent can drive, make the same two calls at the same place: a function that names the surface for a tool call, and `setRightRailOpen(true, <tab>)`.
 
+## Data of the former Browser tab
+
+Versions up to 0.4.1 could show a web page in the rail on Windows. It was removed: it duplicated the system browser with far less, and it kept copied sign-ins and extensions that had to be secured. Its data stays on disk after an update, because Iris never deletes it unasked. [`browser_leftovers.rs`](../src-tauri/src/browser_leftovers.rs) finds it in the folder `browser/` of the machine-local Iris data directory, or beside the config file when a config path was given by hand. Only the two folders that tab wrote, `profile/` and `extensions/`, are reported, measured and deleted; a link in their place is ignored, and `browser/` itself goes only when nothing else is in it. `AboutSection.svelte` shows the card while `browser_leftovers` returns something and asks before it calls `browser_leftovers_delete`. Both commands are desktop only and have no web route.
+
 ## Remote hosts and the bridge plugin
 
-Artifacts, Files and Changes read on the computer the agent runs on. For a host that is not this computer (by `isLocalBaseUrl`), Rust calls the optional [`iris-gateway-bridge`](../plugins/iris-gateway-bridge/README.md) plugin on the agent's base URL, including under `/p/<profile>`, and attaches the host's bearer token in Rust. The Terminal and Browser tabs always run on this computer. The Sandbox tab is just a URL.
+Artifacts, Files and Changes read on the computer the agent runs on. For a host that is not this computer (by `isLocalBaseUrl`), Rust calls the optional [`iris-gateway-bridge`](../plugins/iris-gateway-bridge/README.md) plugin on the agent's base URL, including under `/p/<profile>`, and attaches the host's bearer token in Rust. The Terminal tab always runs on this computer. The Sandbox tab is just a URL.
 
 | Route | Plugin file | Used by |
 |---|---|---|
@@ -575,8 +446,7 @@ Run the project gates listed under [Verification](../TECHNICAL-GUIDE.md#verifica
 | Changes | `changes.test.ts`, `changesTab.svelte.test.ts` | `workspace_files::tests` (porcelain and numstat parsing, joined list, repository path safety, real repository list and diff when git is installed, remote answers, project ids, note storage) | `test_git_changes.py` |
 | Sealed git (Files and Changes) | — | `sealed_git::tests` (filters, hooks, monitor, external diff and fetch commands named by a repository or a submodule, a filter added meanwhile, overlong settings, `core.worktree`, bare and nested repositories, the user's filters and Git LFS, kept settings and layouts, submodule choices, the size and time limits) | `test_sealed_git.py` (the same, and that both lists of kept settings match) |
 | Terminal | `terminal.test.ts`, `terminalTab.svelte.test.ts` | `terminal::tests` (real shells: spawn in folder, write, resize, kill, exit code, `kill_all`, drop, limit, missing folder, unstartable shell, default shell, UTF-8 chunking) | — |
-| Browser | `browserPane.test.ts`, `browserTab.svelte.test.ts`, `browserSection.svelte.test.ts` | `browser::tests` (address and destination rules, own addresses, bounds, data folder, snapshot field names, no capability names the pane) | — |
-| Import | `browserImport.test.ts`, `browserImportDialog.svelte.test.ts` | `browser_import::tests` (sites, labels, filter-before-write, hold, token, cancel-by-request ordering, expiry at write, session cookies, trailing-dot hosts, port file, a stand-in DevTools endpoint, Chromium folder states, detection, `profiles.ini`, the Firefox reader against generated databases and file-state combinations, unchanged profile folders, no cookie value in logs, errors, `Debug` or serialised output, source scan for decryption names) | — |
+| Former Browser tab's data | `aboutSection.svelte.test.ts`, `rightRail.test.ts` (a saved `web` tab) | `browser_leftovers::tests` (where it is, size, nothing reported or deleted beyond the two folders, links) | — |
 | Sandbox | `sandboxes.test.ts`, `sandboxSessions.test.ts`, `sandboxSurfaces.svelte.test.ts` (including the rail and the tab across two sessions) | `sandboxes::tests`, `config::tests` (round trip, older files, unknown display mode, list edits, every `frame_verdict` branch, `probe_sandbox` against local test servers) | — |
 
 The agent-triggered opening in `App.svelte` (`handleRunStreamEvent`, once per reply, selected session only) has no automated test. `sandboxForTool` and `showSandbox`/`onShowSandbox` are unit-tested.
@@ -586,8 +456,6 @@ The agent-triggered opening in `App.svelte` (`handleRunStreamEvent`, once per re
 - **Artifacts:** one file of each format, a self-contained page close to 25 MB (preview and source), a missing file, an oversized file, an archive and a `.env`, for a local agent and for a remote one with and without the plugin. Use each button that opens or saves a file. Click **Download** with a real pointer: WebView2 asks before a second download that no click started, so scripted clicks stall there.
 - **Files:** a session in a repository with changes. Try the tree, the filter, both toggles, every row action and a session switch.
 - **Changes:** a repository with changes, a clean one, a folder outside any repository, and a remote session with and without the plugin. Type in the scratchpad, close the rail or the window, and reopen.
-- **Browser (Windows):** use an isolated test profile. Check back/forward, an unsupported address, a download, an overlay and returning from Settings. Verify the pane stays hidden behind dialogs and releases its engine on close.
-- **Import (Windows):** use generated fixtures, never real sign-ins. Check refusal, cancellation, expiry and a partial result; verify only selected sites are represented and no private values reach the UI.
 
 ## Known limits
 
@@ -596,8 +464,6 @@ The agent-triggered opening in `App.svelte` (`handleRunStreamEvent`, once per re
 - **Files:** the filter skips dependency and build folders and lists at most 200 matches. A folder lists at most 2000 entries.
 - **Changes:** read-only. The local git commands have no time limit. At most 2000 files are listed, and diffs are capped at 2 MB.
 - **Terminal:** local shells only, no SSH, and remote sessions start in the home folder. Shells are not restored after a restart. At most 16 shells.
-- **Browser:** Windows only. One page, with no tabs, bookmarks, history list, find in page, zoom or downloads. Keys go to the page while it has focus. The page hides under menus, dialogs, Settings and while resizing, and the first frame of a menu can be drawn before the page is gone. The address is not kept across restarts.
-- **Import:** Windows only. Only the browser's default profile is read. Partitioned, container and private-window cookies are not imported. Device-bound sessions stay signed out. Session cookies import only while the Browser tab is open. Firefox reads fail rather than ignore pending changes. The built-in label lists are short.
 - **Sandbox:**
   - A server may answer a frame differently from a plain request (by `Sec-Fetch-Dest`, cookies or user agent). If a frame is blank although the test passed, switch the sandbox to its own window.
   - Whether HTTP basic-auth prompts appear inside a frame depends on the webview.
