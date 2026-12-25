@@ -22,6 +22,7 @@ import ruby from 'highlight.js/lib/languages/ruby';
 import scss from 'highlight.js/lib/languages/scss';
 import swift from 'highlight.js/lib/languages/swift';
 import { formatMediaSize } from './inlineMedia';
+import { activeTheme, type ThemeName } from './theme.svelte';
 
 // The languages of chat code blocks are registered by `markdown.ts` on the same instance.
 const EXTRA_LANGUAGES = {
@@ -134,6 +135,8 @@ export function base64ToObjectUrl(base64: string, mime: string): string {
 type Mermaid = (typeof import('mermaid'))['default'];
 
 let mermaidLoad: Promise<Mermaid> | null = null;
+/** The theme Mermaid was last given its colours for. */
+let mermaidTheme: ThemeName | null = null;
 
 /** A theme token as Mermaid can use it: a six-digit hex colour, or undefined. */
 function hexToken(styles: CSSStyleDeclaration, name: string): string | undefined {
@@ -164,9 +167,15 @@ function mermaidThemeVariables(): Record<string, string> {
 
 function loadMermaid(): Promise<Mermaid> {
   mermaidLoad ??= import('mermaid')
-    .then((module) => {
+    .then((module) => module.default)
+    .catch((err) => {
+      mermaidLoad = null;
+      throw err;
+    });
+  return mermaidLoad.then((mermaid) => {
+    if (mermaidTheme !== activeTheme.name) {
       const variables = mermaidThemeVariables();
-      module.default.initialize({
+      mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
         suppressErrorRendering: true,
@@ -182,13 +191,10 @@ function loadMermaid(): Promise<Mermaid> {
         themeVariables: variables,
         fontFamily: 'inherit',
       });
-      return module.default;
-    })
-    .catch((err) => {
-      mermaidLoad = null;
-      throw err;
-    });
-  return mermaidLoad;
+      mermaidTheme = activeTheme.name;
+    }
+    return mermaid;
+  });
 }
 
 /** The Mermaid code blocks of a rendered Markdown document. */

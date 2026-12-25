@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { agentColorStyle } from '../agentColor';
   import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
   import { matchesShortcut } from '../shortcuts';
   import { modelDisplayName } from '../modelDisplay';
@@ -172,11 +173,11 @@
     <!-- Beside a project the two share the line and shrink together; alone, the agent keeps
          its name up to a cap. -->
     <span
-      class="inline-flex min-w-0 items-center gap-1 {projectShown ? 'shrink' : 'max-w-[45%] shrink-0'}"
-      style="color: {session.agentColor};"
+      class="iris-agent-name inline-flex min-w-0 items-center gap-1 {projectShown ? 'shrink' : 'max-w-[45%] shrink-0'}"
+      style={agentColorStyle(session.agentColor)}
       data-detail="agent"
     >
-      <span class="size-1 shrink-0 rounded-full" style="background-color: {session.agentColor};"></span>
+      <span class="iris-agent-dot size-1 shrink-0 rounded-full"></span>
       <span class="truncate">{session.agentName}</span>
     </span>
   {/if}

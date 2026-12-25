@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { agentColorStyle } from '../agentColor';
   import { onDestroy, tick, untrack, type Snippet } from 'svelte';
   import {
     addChips,
@@ -2905,8 +2906,8 @@
         <!-- Keeps the first line occupied, so a pill wider than the strip wraps out of sight. -->
         <span class="iris-chat-header-pills-stop" aria-hidden="true"></span>
         <span
-          class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 font-medium"
-          style="background-color: {session.agentColor}24; color: {session.agentColor}; box-shadow: inset 0 0 0 1px {session.agentColor}44;"
+          class="iris-agent-name inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 font-medium"
+          style="{agentColorStyle(session.agentColor)}; background-color: {session.agentColor}24; box-shadow: inset 0 0 0 1px {session.agentColor}44;"
           data-header-pill="agent"
         >
           {session.agentName}

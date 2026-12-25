@@ -2,7 +2,8 @@
  *
  * Deep indigo-charcoal canvas (#15141d) lit by a violet/purple upper-left glow
  * and a cool morning-blue bottom-right glow (with a faint orchid upper-right kiss).
- * All literal colors live here; glass.css references only custom properties.
+ * All literal colors live here; glass.css references only custom properties. The light theme,
+ * morning.css, replaces the colors and takes everything else from here.
  */
 
 :root,
@@ -135,6 +136,9 @@
   --subagent-stream-stop: rgb(242 115 140 / 0.24);
   /* The top highlight of a model mention pill in a sent message. */
   --model-mention-sheen: rgb(255 255 255 / 0.12);
+  /* The output of a background task. */
+  --task-output-well: rgb(0 0 0 / 0.28);
+  --task-output-well-edge: rgb(255 255 255 / 0.06);
 
   /* Heavy Glass Surface Layers */
   --glass-panel: rgb(255 255 255 / 0.042);

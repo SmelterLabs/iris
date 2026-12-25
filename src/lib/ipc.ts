@@ -111,6 +111,7 @@ export async function getAppBootstrap(): Promise<AppBootstrap> {
           chatTextSize: 100,
           sidebarTextSize: 100,
           menuTransparency: 'glass',
+          theme: 'dusk',
         },
       },
     };

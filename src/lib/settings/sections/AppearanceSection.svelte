@@ -3,6 +3,7 @@
   import { MENU_TRANSPARENCY_OPTIONS, menuTransparencyOption } from '../../menuGlass';
   import { detectPlatform, formatChord, shortcutKeys, type ShortcutId } from '../../shortcuts';
   import { TEXT_ZOOM_MAX, TEXT_ZOOM_MIN, formatTextZoom } from '../../textZoom';
+  import { THEME_OPTIONS, themeOption } from '../../theme.svelte';
   import { ACTIVITY_DETAIL_OPTIONS, activityDetailOption } from '../../transcript';
   import AlertSettings from '../AlertSettings.svelte';
   import ChoiceGroup from '../ChoiceGroup.svelte';
@@ -12,6 +13,12 @@
   import type { SettingsSectionProps } from '../types';
 
   let { ui, onUiChange }: SettingsSectionProps = $props();
+
+  const themeChoices = THEME_OPTIONS.map((option) => ({
+    value: option.id,
+    label: option.label,
+    title: option.description,
+  }));
 
   const widthChoices = CHAT_WIDTH_OPTIONS.map((option) => ({
     value: option.id,
@@ -41,6 +48,10 @@
     { value: 'hide', label: 'Hide' },
   ];
 </script>
+
+<SettingRow label="Theme" description="{themeOption(ui.theme).description} Each device keeps its own choice.">
+  <ChoiceGroup label="Theme" value={ui.theme} choices={themeChoices} onChange={(theme) => onUiChange({ theme })} />
+</SettingRow>
 
 <SettingRow
   label="Chat width"

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { agentColorStyle } from '../agentColor';
   import { onDestroy, onMount, untrack } from 'svelte';
   import {
     failedFirst,
@@ -595,8 +596,8 @@
                   </span>
 
                   <span
-                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                    style="background-color: {color}24; color: {color}; box-shadow: inset 0 0 0 1px {color}44;"
+                    class="iris-agent-name inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                    style="{agentColorStyle(color)}; background-color: {color}24; box-shadow: inset 0 0 0 1px {color}44;"
                   >
                     {job.agentName}
                   </span>

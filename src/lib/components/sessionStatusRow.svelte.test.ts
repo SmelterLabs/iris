@@ -190,7 +190,8 @@ describe('session row status symbol', () => {
       const agent = [...document.querySelectorAll<HTMLElement>('span[style]')].find((el) =>
         el.textContent?.includes('Alpha'),
       );
-      expect(agent?.style.color).not.toBe('');
+      expect(agent?.style.getPropertyValue('--agent-color')).not.toBe('');
+      expect(agent?.closest('.iris-agent-name')).not.toBeNull();
     }
   });
 

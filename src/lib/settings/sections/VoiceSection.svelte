@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { agentColorStyle } from '../../agentColor';
   import { onDestroy } from 'svelte';
   import type { AgentConfig, HostConfig } from '../../types';
   import { CALL_ENGINES, engineChoices, type CallEngine } from '../../voice/engines';
@@ -321,7 +322,7 @@
         title="{a.name} on {config.hosts.find((h) => h.id === a.hostId)?.name ?? a.hostId}"
         onclick={() => (agentId = a.id)}
       >
-        <span class="h-2 w-2 shrink-0 rounded-full" style="background: {a.color};" aria-hidden="true"></span>
+        <span class="iris-agent-dot h-2 w-2 shrink-0 rounded-full" style={agentColorStyle(a.color)} aria-hidden="true"></span>
         {a.name}
         <span class="iris-muted font-normal">· {config.hosts.find((h) => h.id === a.hostId)?.name ?? a.hostId}</span>
       </button>
