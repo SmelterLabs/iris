@@ -39,6 +39,13 @@ export const MAX_TITLE_CHARS = 60;
 export const MAX_RAW_TITLE_CHARS = 110;
 export const MAX_TITLE_WORDS = 12;
 export const MAX_FALLBACK_CHARS = 48;
+/**
+ * How much of a line a stand-in title is made from, and how much of a model's answer is read.
+ * The patterns below take time that grows with the square of a text's length.
+ */
+export const MAX_FALLBACK_INPUT_CHARS = 1000;
+export const MAX_PREVIEW_INPUT_CHARS = 200;
+export const MAX_ANSWER_INPUT_CHARS = 8000;
 /** How much of one message is sent to the title request. */
 export const MAX_TITLE_INPUT_CHARS = 1200;
 export const MAX_TITLE_MESSAGES = 6;
@@ -160,6 +167,7 @@ function cutAtWord(text: string, limit: number): string {
  */
 export function cleanGeneratedTitle(raw: unknown): CleanedTitle {
   if (typeof raw !== 'string') return { title: null, reason: 'empty' };
+  if (raw.length > MAX_ANSWER_INPUT_CHARS) return { title: null, reason: 'too_long' };
   let text = extractTitleText(raw).normalize('NFC');
   text = text.replace(/[\t\r\n]+/g, ' ').replace(CONTROL_RE, '').replace(EMOJI_RE, '');
   text = stripWrapping(collapse(text));
@@ -187,9 +195,11 @@ export function cleanGeneratedTitle(raw: unknown): CleanedTitle {
 export function fallbackTitle(
   prompt: string | null | undefined,
   attachments: readonly string[] = [],
+  maxInput = MAX_FALLBACK_INPUT_CHARS,
 ): string | null {
   let line = firstLine((prompt ?? '').replace(/```[\s\S]*?```/g, ' '));
   line = collapse(line.replace(CONTROL_RE, ' ').replace(EMOJI_RE, ''));
+  line = cutAtWord(line, maxInput);
   line = collapse(shortenPaths(line).replace(/^(?:#+\s*|[-*>•]\s+)/, ''));
   line = stripChars(line, QUOTE_CHARS).trim();
   if (line && (SECRET_RE.test(line) || EMAIL_RE.test(line))) {
@@ -229,7 +239,10 @@ export function isDerivedGatewayTitle(session: SessionSummary, prompt: string): 
 export function visibleTitle(session: SessionSummary, record?: TitleRecord | null): string | null {
   if (record?.phase === 'settled') return record.title;
   if (record?.phase === 'pending') return null;
-  return hasGatewayTitle(session) ? session.title : fallbackTitle(session.preview);
+  // Every row of the list asks for this, and the gateway decides how long its preview is.
+  return hasGatewayTitle(session)
+    ? session.title
+    : fallbackTitle(session.preview, [], MAX_PREVIEW_INPUT_CHARS);
 }
 
 // --- Records -------------------------------------------------------------------------------

@@ -1209,6 +1209,8 @@ export interface ActiveRunState {
   /** True when the terminal event reported that the gateway persisted this turn in session history. */
   persisted?: boolean;
   lastSeq: number | null;
+  /** Size of what the run's events added to this state (see `limitLiveRun`). */
+  liveSize?: number;
   reconnectAttempts: number;
   startedAt: number;
   updatedAt: number;

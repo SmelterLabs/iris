@@ -15,6 +15,7 @@
     describeHostSessionLink,
     emptyHostForm,
     hostFormFrom,
+    isSameAddress,
     parseCommandError,
     reassignConflict,
     showsLocalHostFields,
@@ -31,6 +32,7 @@
     clearHostToken,
     createHost,
     getWorkspace,
+    listenConfigChanged,
     removeHost,
     setHostToken,
     testHostConnection,
@@ -136,7 +138,22 @@
       void refreshHealth();
     })();
     const timer = setInterval(() => void refreshHealth(), HEALTH_POLL_MS);
+    // Another window or device may move a host while it is edited here. The form must know, so
+    // that a token is never saved for an address other than the one it was typed for.
+    let stopListening: (() => void) | null = null;
+    let gone = false;
+    void listenConfigChanged(() => {
+      getWorkspace().then(
+        (latest) => (workspace = latest),
+        () => {},
+      );
+    }).then((stop) => {
+      if (gone) stop();
+      else stopListening = stop;
+    });
     return () => {
+      gone = true;
+      stopListening?.();
       clearInterval(timer);
       healthRequest += 1;
     };
@@ -197,19 +214,33 @@
     formError = null;
     if (Object.keys(errors).length > 0) return;
 
+    const saved = hosts.find((h) => h.id === editingId);
+    const moved = saved !== undefined && !isSameAddress(form.baseUrl, saved.baseUrl);
     // Take the token out of the form before the call, so it does not stay in the webview.
-    const token = mode.kind === 'add' ? tokenInput : '';
+    const token = editingId === null || moved ? tokenInput : '';
     tokenInput = '';
     saving = true;
     try {
       workspace = editingId
         ? await updateHost(editingId, toHostInput(form))
         : await createHost(toHostInput(form), token.trim() ? token : null);
+      if (editingId && token.trim()) {
+        // Only now does the host have the address this token was entered for.
+        try {
+          workspace = await setHostToken(editingId, token, form.baseUrl);
+        } catch (err) {
+          tokenInput = token;
+          tokenError = `The address was saved, but the token was not: ${parseCommandError(err).message}`;
+          return;
+        }
+      }
       closeMode();
       void refreshHealth();
     } catch (err) {
       const failure = parseCommandError(err);
       errors = failure.fields;
+      // Trying again must not save the host without the token that was typed.
+      tokenInput = token;
       if (failure.fields.token) tokenError = failure.fields.token;
       formError = Object.keys(failure.fields).length > 0 ? null : failure.message;
     } finally {
@@ -253,7 +284,7 @@
     tokenError = null;
     tokenBusy = true;
     try {
-      workspace = await setHostToken(host.id, token);
+      workspace = await setHostToken(host.id, token, host.baseUrl);
       tokenNotice = host.tokenSet ? 'The access token was replaced.' : 'The access token was saved.';
       testResult = null;
       void refreshHealth();
@@ -540,6 +571,7 @@
     {@const dependents = agentsOnHost(agents, host.id)}
     {@const link = describeHostSessionLink(host, agents, sessionLinks)}
     {@const editing = mode.kind === 'edit' && mode.id === host.id}
+    {@const moved = editing && !isSameAddress(form.baseUrl, host.baseUrl)}
     {@const removingThis = mode.kind === 'remove' && mode.id === host.id}
     <div class="iris-card px-4 py-3.5">
       <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
@@ -620,11 +652,34 @@
               <label for="host-{host.id}-token" class="text-[11px] font-medium iris-muted">
                 Access token
               </label>
-              <span class="{TINT[token.tone]} rounded-full px-2 py-0.5 text-[10.5px]">
-                {host.tokenSet ? 'Set' : 'Not set'}
-              </span>
+              {#if !moved}
+                <span class="{TINT[token.tone]} rounded-full px-2 py-0.5 text-[10.5px]">
+                  {host.tokenSet ? 'Set' : 'Not set'}
+                </span>
+              {/if}
             </div>
-            {#if host.tokenEnvVar}
+            {#if moved}
+              <div class="flex">
+                {@render tokenInputField(`host-${host.id}-token`, 'Paste the API key for the new address')}
+              </div>
+              {#if tokenError}
+                <p class="text-[11px]" style="color: var(--err-ink);" role="alert">{tokenError}</p>
+              {/if}
+              {#if host.tokenEnvVar}
+                <p class="iris-tint-warn rounded-lg px-3 py-2 text-xs leading-relaxed" role="status">
+                  The new address does not get the token from
+                  <span class="font-mono">{host.tokenEnvVar}</span>. Enter its token here; it is saved
+                  together with the address.
+                </p>
+              {:else if host.tokenSet}
+                <p class="iris-tint-warn rounded-lg px-3 py-2 text-xs leading-relaxed" role="status">
+                  The saved token is only for the saved address. <strong class="font-medium">Save host</strong>
+                  deletes it, so enter the token for the new address here.
+                </p>
+              {:else}
+                <p class="text-[11px] leading-relaxed iris-dim">Saved together with the new address.</p>
+              {/if}
+            {:else if host.tokenEnvVar}
               <p class="text-[11px] leading-relaxed iris-dim">
                 This host reads its token from the environment variable
                 <span class="font-mono iris-muted">{host.tokenEnvVar}</span>, so it cannot be changed

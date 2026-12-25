@@ -88,10 +88,15 @@ function cleanPart(value: string | undefined): string | null {
   return text ? text : null;
 }
 
+/** Longest notice text that is read; a longer one is shown as it is. */
+const MAX_NOTICE_CHARS = 20_000;
+
 /** Read Hermes's fallback notice text; null when the text is not one. */
 export function parseFallbackText(text: string | null | undefined): ParsedFallbackText | null {
   if (!text) return null;
-  const match = FALLBACK_TEXT_RE.exec(text);
+  // Runs of blanks are made one first: the pattern takes far too long on a long run.
+  const line = text.replace(/\s+/g, ' ');
+  const match = line.length <= MAX_NOTICE_CHARS ? FALLBACK_TEXT_RE.exec(line) : null;
   if (!match?.groups) return null;
   const g = match.groups;
   const fromModel = cleanPart(g.from);
@@ -113,7 +118,9 @@ const SHORT_REASON_MAX = 80;
 export function shortFallbackReason(reason: string | null | undefined): string | null {
   const full = fullFallbackReason(reason);
   if (!full) return null;
-  const text = full.replace(/[.\s]+$/, '');
+  let end = full.length;
+  while (end > 0 && /[.\s]/.test(full[end - 1])) end -= 1;
+  const text = full.slice(0, end);
   if (text.length <= SHORT_REASON_MAX) return text || null;
   const cut = text.slice(0, SHORT_REASON_MAX);
   const space = cut.lastIndexOf(' ');

@@ -183,6 +183,7 @@ Agents deliver files with Hermes `MEDIA:<path>` directives, with Markdown images
 
 - Frames with a sequence number (`seq` in the JSON, else a numeric frame id) at or below `lastSeq` are dropped, so a replay after a `Last-Event-ID` reconnect is never applied twice. Any accepted frame resets `reconnectAttempts`.
 - Every event also advances generation timing (`turnTiming.ts`, see [Session metrics](#session-metrics)).
+- A run keeps at most `LIVE_RUN_LIMIT` (64 million characters, with a flat size added for every event and step) of what its gateway sends. The event that would pass it and all text and steps after it are left out, one note in the timeline says so, and the status of the run is still followed (`limitLiveRun`). Requests for approval that wait behind the open one count as well; past the limit the open one and one behind it stay.
 
 | Event | Effect |
 |---|---|

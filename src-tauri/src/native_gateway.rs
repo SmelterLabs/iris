@@ -149,6 +149,16 @@ fn urlencoding_simple(input: &str) -> String {
     out
 }
 
+/// An id as one segment of a gateway URL. Ids can come from a web client or from a gateway, so
+/// one that names no single segment is refused and everything special in the rest is encoded: an
+/// id can never lead to another gateway route.
+pub(crate) fn path_segment(kind: &str, id: &str) -> Result<String, String> {
+    if matches!(id, "" | "." | "..") || id.contains(['/', '\\']) {
+        return Err(format!("Invalid {kind} id."));
+    }
+    Ok(urlencoding_simple(id))
+}
+
 // Hermes namespaces RPCs by plugin id, not the Python import name.
 pub(crate) fn bridge_method(name: &str) -> String {
     format!("plugin.iris-gateway-bridge.{name}")
@@ -670,14 +680,15 @@ pub async fn get_session_native(
     agent_id: &str,
     session_id: &str,
 ) -> Result<Option<NormalizedSession>, String> {
+    let session = path_segment("session", session_id)?;
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
     let pq = profile_query(profile.as_deref());
     let path = if pq.is_empty() {
-        format!("/api/sessions/{}", urlencoding_simple(session_id))
+        format!("/api/sessions/{}", session)
     } else {
-        format!("/api/sessions/{}?{pq}", urlencoding_simple(session_id))
+        format!("/api/sessions/{}?{pq}", session)
     };
     let resp = match host_link
         .native_http(
@@ -716,7 +727,7 @@ fn build_session_messages_path(
     limit: Option<u32>,
     offset: Option<u32>,
     before_cursor: Option<&str>,
-) -> String {
+) -> Result<String, String> {
     let mut parts: Vec<String> = vec![
         "order=latest".to_string(),
         "include_compacted=true".to_string(),
@@ -733,11 +744,11 @@ fn build_session_messages_path(
     } else if let Some(off) = offset.filter(|&o| o > 0) {
         parts.push(format!("offset={off}"));
     }
-    format!(
+    Ok(format!(
         "/api/sessions/{}/messages?{}",
-        urlencoding_simple(session_id),
+        path_segment("session", session_id)?,
         parts.join("&")
-    )
+    ))
 }
 
 pub async fn get_session_messages_native(
@@ -781,7 +792,7 @@ pub(crate) async fn get_session_messages_native_with(
         limit,
         offset,
         before_cursor,
-    );
+    )?;
     match host_link
         .native_http(
             gateway.http_client(),
@@ -867,11 +878,12 @@ async fn fetch_session_fences(
     profile: Option<&str>,
     session_id: &str,
 ) -> Result<(i64, i64), LinkError> {
+    let session = path_segment("session", session_id).map_err(LinkError::Other)?;
     let pq = profile_query(profile);
     let path = if pq.is_empty() {
-        format!("/api/sessions/{}", urlencoding_simple(session_id))
+        format!("/api/sessions/{}", session)
     } else {
-        format!("/api/sessions/{}?{pq}", urlencoding_simple(session_id))
+        format!("/api/sessions/{}?{pq}", session)
     };
     let resp = host_link
         .native_http(http, Method::GET, &path, profile, None, None, HTTP_TIMEOUT)
@@ -1436,17 +1448,12 @@ pub async fn list_all_jobs_hybrid(state: &AppState, cfg: &IrisConfig) -> AllJobs
     AllJobsResponse { jobs, errors }
 }
 
-/// The path below a jobs route: nothing for the list itself, else one job and the action on
-/// it. The id comes from the caller, so it is kept to one path segment and cannot lead to
-/// another gateway route.
+/// The path below a jobs route: nothing for the list itself, else one job and the action on it.
 pub(crate) fn job_path(job_id: Option<&str>, action: Option<&str>) -> Result<String, String> {
     let Some(job_id) = job_id else {
         return Ok(String::new());
     };
-    if matches!(job_id, "" | "." | "..") || job_id.contains(['/', '\\']) {
-        return Err("Invalid job id.".to_string());
-    }
-    let job = urlencoding_simple(job_id);
+    let job = path_segment("job", job_id)?;
     Ok(match action {
         Some(action) => format!("/{job}/{action}"),
         None => format!("/{job}"),
@@ -1538,16 +1545,17 @@ pub async fn start_provider_login_native(
     agent_id: &str,
     provider_id: &str,
 ) -> Result<Option<DeviceLoginStart>, String> {
+    let provider = path_segment("provider", provider_id)?;
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
     let pq = profile_query(profile.as_deref());
     let path = if pq.is_empty() {
-        format!("/api/providers/oauth/{}/start", urlencoding_simple(provider_id))
+        format!("/api/providers/oauth/{}/start", provider)
     } else {
         format!(
             "/api/providers/oauth/{}/start?{pq}",
-            urlencoding_simple(provider_id)
+            provider
         )
     };
     let resp = match host_link
@@ -1576,6 +1584,8 @@ pub async fn poll_provider_login_native(
     provider_id: &str,
     session_id: &str,
 ) -> Result<Option<DeviceLoginStatus>, String> {
+    let provider = path_segment("provider", provider_id)?;
+    let login = path_segment("sign-in", session_id)?;
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
@@ -1583,14 +1593,14 @@ pub async fn poll_provider_login_native(
     let path = if pq.is_empty() {
         format!(
             "/api/providers/oauth/{}/poll/{}",
-            urlencoding_simple(provider_id),
-            urlencoding_simple(session_id)
+            provider,
+            login
         )
     } else {
         format!(
             "/api/providers/oauth/{}/poll/{}?{pq}",
-            urlencoding_simple(provider_id),
-            urlencoding_simple(session_id)
+            provider,
+            login
         )
     };
     let resp = match host_link
@@ -1627,6 +1637,7 @@ pub async fn cancel_provider_login_native(
     agent_id: &str,
     session_id: &str,
 ) -> Result<Option<()>, String> {
+    let login = path_segment("sign-in", session_id)?;
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(None);
     };
@@ -1634,12 +1645,12 @@ pub async fn cancel_provider_login_native(
     let path = if pq.is_empty() {
         format!(
             "/api/providers/oauth/sessions/{}",
-            urlencoding_simple(session_id)
+            login
         )
     } else {
         format!(
             "/api/providers/oauth/sessions/{}?{pq}",
-            urlencoding_simple(session_id)
+            login
         )
     };
     match host_link
@@ -3029,8 +3040,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_job_id_never_leaves_the_jobs_route() {
+    /// Iris with a local gateway at `origin` that is reached with tickets, and how many it asked for.
+    fn native_fixture(
+        dir: &tempfile::TempDir,
+        origin: String,
+    ) -> (AppState, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use crate::session_link::ticket_client::{
             DialError, DialWsFuture, HostDialer, HttpTicketGrant, MintHttpFuture,
         };
@@ -3060,6 +3074,46 @@ mod tests {
             fn invalidate_channel(&self) {}
         }
 
+        let mut state = crate::media_stream::tests::fixture(dir, &origin);
+        let tickets = Arc::new(AtomicUsize::new(0));
+        let minted = Arc::clone(&tickets);
+        state.links = Arc::new(SessionLinks::with_dialer_factory(
+            EventEmitter::for_channel(state.web_events.clone()),
+            Arc::new(move |_, _| {
+                Arc::new(Dialer { origin: origin.clone(), tickets: Arc::clone(&minted) })
+            }),
+        ));
+        (state, tickets)
+    }
+
+    #[tokio::test]
+    async fn a_native_answer_past_the_limit_is_refused() {
+        use futures_util::StreamExt;
+
+        // Ends at some point, so a reader without a limit fails the test instead of hanging it.
+        let app = axum::Router::new().fallback(|| async {
+            let chunks = futures_util::stream::iter(0..100)
+                .map(|_| Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b' '; 1024 * 1024])));
+            axum::body::Body::from_stream(chunks)
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let cfg = state.snapshot_config().unwrap();
+        let refused = get_session_native(&state, &cfg, "alpha", "sess-1").await.unwrap_err();
+        assert!(refused.contains("over the limit"), "{refused}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_job_id_never_leaves_the_jobs_route() {
+        use std::sync::atomic::Ordering;
+        use std::sync::Arc;
+
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
         let log = Arc::clone(&seen);
         let app = axum::Router::new().fallback(
@@ -3075,15 +3129,7 @@ mod tests {
         });
 
         let dir = tempfile::tempdir().unwrap();
-        let mut state = crate::media_stream::tests::fixture(&dir, &origin);
-        let tickets = Arc::new(AtomicUsize::new(0));
-        let minted = Arc::clone(&tickets);
-        state.links = Arc::new(SessionLinks::with_dialer_factory(
-            EventEmitter::for_channel(state.web_events.clone()),
-            Arc::new(move |_, _| {
-                Arc::new(Dialer { origin: origin.clone(), tickets: Arc::clone(&minted) })
-            }),
-        ));
+        let (state, tickets) = native_fixture(&dir, origin);
         let cfg = state.snapshot_config().unwrap();
         let body = json!({ "name": "Nightly check" });
 
@@ -3123,6 +3169,18 @@ mod tests {
                 let api = state.gateway.job_action(&cfg, "alpha", method, Some(id), action, Some(&body)).await;
                 assert!(api.unwrap_err().to_string().contains("Invalid job id."), "{id:?}");
             }
+            // The routes of sessions and sign-ins have the same rule.
+            let refused = [
+                get_session_native(&state, &cfg, "alpha", id).await.err(),
+                get_session_messages_native(&state, &cfg, "alpha", id, None, None, None).await.err(),
+                start_provider_login_native(&state, &cfg, "alpha", id).await.err(),
+                poll_provider_login_native(&state, &cfg, "alpha", "demo", id).await.err(),
+                cancel_provider_login_native(&state, &cfg, "alpha", id).await.err(),
+            ];
+            for (call, error) in refused.into_iter().enumerate() {
+                let message = error.unwrap_or_default();
+                assert!(message.starts_with("Invalid ") && message.ends_with(" id."), "{id:?} {call}: {message}");
+            }
         }
         assert_eq!(tickets.load(Ordering::SeqCst), 0, "no ticket is asked for");
         assert!(seen.lock().unwrap().is_empty(), "nothing reaches the gateway");
@@ -3130,17 +3188,27 @@ mod tests {
     }
 
     #[test]
+    fn an_id_stays_one_segment_of_a_url() {
+        assert_eq!(path_segment("session", "20260102_030405_ab12cd").unwrap(), "20260102_030405_ab12cd");
+        assert_eq!(path_segment("run", "link:1 2?#%2e%2e").unwrap(), "link%3A1%202%3F%23%252e%252e");
+        for id in ["", ".", "..", "a/b", "..\\b", "../../v1/runs"] {
+            assert_eq!(path_segment("session", id).unwrap_err(), "Invalid session id.", "{id:?}");
+            assert!(build_session_messages_path(id, None, None, None, None).is_err(), "{id:?}");
+        }
+    }
+
+    #[test]
     fn session_messages_path_always_requests_latest_order() {
         assert_eq!(
-            build_session_messages_path("local-1", None, Some(200), None, None),
+            build_session_messages_path("local-1", None, Some(200), None, None).unwrap(),
             "/api/sessions/local-1/messages?order=latest&include_compacted=true&limit=200"
         );
         assert_eq!(
-            build_session_messages_path("local-1", Some("worker"), Some(200), Some(0), None),
+            build_session_messages_path("local-1", Some("worker"), Some(200), Some(0), None).unwrap(),
             "/api/sessions/local-1/messages?order=latest&include_compacted=true&profile=worker&limit=200"
         );
         assert_eq!(
-            build_session_messages_path("local-1", Some("worker"), Some(50), Some(200), None),
+            build_session_messages_path("local-1", Some("worker"), Some(50), Some(200), None).unwrap(),
             "/api/sessions/local-1/messages?order=latest&include_compacted=true&profile=worker&limit=50&offset=200"
         );
         assert_eq!(
@@ -3150,7 +3218,8 @@ mod tests {
                 Some(200),
                 Some(50),
                 Some("cur+1/2=")
-            ),
+            )
+            .unwrap(),
             "/api/sessions/local-1/messages?order=latest&include_compacted=true&profile=worker&limit=200&before_cursor=cur%2B1%2F2%3D"
         );
     }

@@ -202,8 +202,8 @@ function stripMarkdown(text: string): string {
     text
       // Fenced code keeps its content, loses its fences.
       .replace(/```[\w-]*\n?/g, '')
-      // Images and links read as their text.
-      .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
+      // Images and links read as their text. The limits keep a run of brackets quick to read.
+      .replace(/!?\[([^\]\n]{0,200})\]\([^)\n]{0,2000}\)/g, '$1')
       // Line-leading marks: headings, quotes, list bullets, rules.
       .replace(/^[ \t]*(?:[-*_]{3,}|={3,})[ \t]*$/gm, '')
       .replace(/^[ \t]*#{1,6}[ \t]+/gm, '')

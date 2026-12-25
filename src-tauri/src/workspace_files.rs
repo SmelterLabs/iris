@@ -30,6 +30,7 @@
 use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
 use crate::gateway::{GatewayClient, GatewayError};
+use crate::gateway_answers::{parse_json, MAX_ANSWER_BYTES};
 use crate::inline_media::strip_file_scheme;
 use crate::media_stream::{content_disposition, Source};
 use crate::sealed_git::{GitFailure, GitOutput, Limits, SealedRepo};
@@ -521,7 +522,7 @@ pub async fn preview_file(
     };
 
     if !(200..300).contains(&status) {
-        let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let json: Value = parse_json(&body, MAX_ANSWER_BYTES).unwrap_or(Value::Null);
         let (kind, reason) = classify_remote_failure(status, &json);
         if kind == "too_large" {
             // A plugin from before web pages had a limit of their own stops them at the text
@@ -650,7 +651,7 @@ async fn read_error_answer(mut answer: reqwest::Response, wait: Duration) -> Val
             }
             body.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&body).ok()
+        parse_json(&body, MAX_ANSWER_BYTES).ok()
     };
     tokio::time::timeout(wait, read).await.ok().flatten().unwrap_or_default()
 }
@@ -1763,7 +1764,7 @@ async fn remote_git_json(
         }
         Err(_) => return Err(("unreachable", UNREACHABLE_REASON.to_string())),
     };
-    let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let json: Value = parse_json(&body, MAX_ANSWER_BYTES).unwrap_or(Value::Null);
     if !(200..300).contains(&status) {
         return Err(classify_remote_git_failure(status, &json));
     }

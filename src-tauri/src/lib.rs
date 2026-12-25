@@ -19,6 +19,7 @@ pub mod deploy;
 pub mod downloads;
 pub mod folders;
 pub mod gateway;
+mod gateway_answers;
 pub mod gpu;
 pub mod gateway_contract;
 pub mod inline_media;
@@ -107,11 +108,33 @@ impl<'a, T> std::ops::Deref for IrisState<'a, T> {
 
 use crate::IrisState as State;
 
-#[derive(Debug, Clone, Serialize)]
+/// Events the web event channel keeps for a reader that is behind.
+const WEB_EVENT_SLOTS: usize = 256;
+/// Memory one slot of that channel stands for. An event that takes up more is followed by empty
+/// events, which push out older ones, so what waits for a slow reader stays within 64 MB, or
+/// within one event if that is larger.
+const WEB_EVENT_SLOT_BYTES: usize = 256 * 1024;
+
+/// One without a name is empty: it only takes up a slot, and readers pass over it.
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebEvent {
     pub event: String,
     pub payload: Value,
+}
+
+/// Roughly the memory a JSON value takes up.
+fn json_memory(value: &Value) -> usize {
+    std::mem::size_of::<Value>()
+        + match value {
+            Value::String(text) => text.len(),
+            Value::Array(items) => items.iter().map(json_memory).sum(),
+            Value::Object(fields) => fields
+                .iter()
+                .map(|(name, field)| 256 + name.len() + json_memory(field))
+                .sum(),
+            _ => 0,
+        }
 }
 
 #[derive(Clone)]
@@ -133,10 +156,14 @@ impl EventEmitter {
 
     pub fn emit<T: Serialize>(&self, event: &str, payload: &T) {
         if let Ok(value) = serde_json::to_value(payload) {
+            let extra_slots = (json_memory(&value) / WEB_EVENT_SLOT_BYTES).min(WEB_EVENT_SLOTS - 1);
             let _ = self.web_tx.send(WebEvent {
                 event: event.to_string(),
                 payload: value,
             });
+            for _ in 0..extra_slots {
+                let _ = self.web_tx.send(WebEvent::default());
+            }
         }
         #[cfg(feature = "desktop")]
         if let Ok(guard) = self.app_handle.read() {
@@ -181,7 +208,7 @@ impl AppState {
             session_cwds_path,
             session_models_path,
         ));
-        let (web_events, _) = broadcast::channel(256);
+        let (web_events, _) = broadcast::channel(WEB_EVENT_SLOTS);
         let app_handle = Arc::new(RwLock::new(None));
         let links = Arc::new(session_link::SessionLinks::new(EventEmitter {
             web_tx: web_events.clone(),
@@ -222,7 +249,7 @@ impl AppState {
             session_cwds_path,
             session_models_path,
         ));
-        let (web_events, _) = broadcast::channel(256);
+        let (web_events, _) = broadcast::channel(WEB_EVENT_SLOTS);
         #[cfg(feature = "desktop")]
         let app_handle = Arc::new(RwLock::new(None));
         let links = Arc::new(session_link::SessionLinks::new(EventEmitter {
@@ -2062,6 +2089,41 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_events_leave_a_slow_reader_fewer_to_catch_up_on() {
+        let (tx, mut slow) = broadcast::channel(WEB_EVENT_SLOTS);
+        let mut quick = tx.subscribe();
+        let emitter = EventEmitter::for_channel(tx);
+        let take = |reader: &mut broadcast::Receiver<WebEvent>| {
+            let mut taken = Vec::new();
+            loop {
+                match reader.try_recv() {
+                    Ok(ev) if ev.event.is_empty() => {}
+                    Ok(ev) => taken.push(ev.payload["n"].as_u64().unwrap()),
+                    Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                    Err(_) => return taken,
+                }
+            }
+        };
+
+        // Ordinary events take one slot each.
+        let count = WEB_EVENT_SLOTS as u64;
+        for n in 0..count {
+            emitter.emit("small", &serde_json::json!({ "n": n }));
+        }
+        assert_eq!(take(&mut slow).len(), WEB_EVENT_SLOTS);
+        assert_eq!(take(&mut quick).len(), WEB_EVENT_SLOTS);
+
+        let text = "A".repeat(1024 * 1024);
+        for n in 0..100 {
+            emitter.emit("large", &serde_json::json!({ "n": n, "text": text }));
+            assert_eq!(take(&mut quick), [n]);
+        }
+        let waited = take(&mut slow);
+        assert!((32..=64).contains(&waited.len()), "{}", waited.len());
+        assert_eq!(waited.last(), Some(&99));
+    }
 
     #[test]
     fn reveal_command_targets_the_folder_that_holds_the_config_file() {

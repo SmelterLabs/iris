@@ -6,6 +6,7 @@
 //! every run of that session, and shows it on the session, so the model on screen is the model
 //! the next turn asks for. The file holds model and provider ids only, never a credential.
 
+use crate::gateway_answers::MAX_SESSION_ID_BYTES;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -75,6 +76,11 @@ impl SessionModelChoice {
     }
 }
 
+/// A session id comes from the gateway, so an endless one is not written to the store.
+fn is_storable(session_id: &str) -> bool {
+    !session_id.trim().is_empty() && session_id.len() <= MAX_SESSION_ID_BYTES
+}
+
 type ChoiceMap = BTreeMap<String, BTreeMap<String, SessionModelChoice>>;
 
 #[derive(Serialize, Deserialize)]
@@ -109,7 +115,7 @@ impl SessionModelStore {
     }
 
     pub fn remember(&self, agent_id: &str, session_id: &str, choice: SessionModelChoice) {
-        if agent_id.is_empty() || session_id.trim().is_empty() {
+        if agent_id.is_empty() || !is_storable(session_id) {
             return;
         }
         let Ok(mut guard) = self.choices.lock() else {
@@ -131,7 +137,7 @@ impl SessionModelStore {
         from_session_id: &str,
         session_id: &str,
     ) -> Option<SessionModelChoice> {
-        if agent_id.is_empty() || session_id.trim().is_empty() {
+        if agent_id.is_empty() || !is_storable(session_id) {
             return None;
         }
         let mut guard = self.choices.lock().ok()?;
@@ -444,5 +450,17 @@ mod tests {
         assert!(store.get("agent-alpha", "sess-0").is_none());
         assert!(store.get("agent-alpha", "sess-1").is_some());
         assert!(store.get("agent-alpha", "sess-new").is_some());
+    }
+
+    #[test]
+    fn a_session_id_of_unreasonable_length_is_never_stored() {
+        let store = SessionModelStore::load(None);
+        store.remember("agent-alpha", "sess-1", choice("alpha-small", "provider-alpha"));
+        let long = "s".repeat(MAX_SESSION_ID_BYTES + 1);
+        store.remember("agent-alpha", &long, choice("alpha-small", "provider-alpha"));
+        assert!(store.get("agent-alpha", &long).is_none());
+        assert!(store.inherit("agent-alpha", "sess-1", &long).is_none());
+        assert!(store.get("agent-alpha", &long).is_none());
+        assert!(store.inherit("agent-alpha", "sess-1", &long[1..]).is_some());
     }
 }

@@ -601,11 +601,15 @@ const STATUS_DISPLAY_KINDS: Record<string, string> = {
  * (`[OUT-OF-BAND USER MESSAGE ...]` ... `[/OUT-OF-BAND USER MESSAGE]`). The user typed
  * only what is inside it.
  */
-const STEER_ENVELOPE = /^\s*\[OUT-OF-BAND USER MESSAGE[^\]]*\]\s*([\s\S]*?)\s*\[\/OUT-OF-BAND USER MESSAGE\]\s*$/;
+const STEER_OPEN = '[OUT-OF-BAND USER MESSAGE';
+const STEER_CLOSE = '[/OUT-OF-BAND USER MESSAGE]';
 
 export function unwrapSteer(text: string): string {
-  const match = STEER_ENVELOPE.exec(text);
-  return match ? match[1] : text;
+  const whole = text.trim();
+  if (!whole.startsWith(STEER_OPEN) || !whole.endsWith(STEER_CLOSE)) return text;
+  const start = whole.indexOf(']') + 1;
+  const end = whole.length - STEER_CLOSE.length;
+  return start <= end ? whole.slice(start, end).trim() : text;
 }
 
 interface OpenTurn {

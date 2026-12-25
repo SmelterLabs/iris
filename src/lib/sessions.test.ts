@@ -30,6 +30,8 @@ import {
   sessionConnectionAgents,
   resolveProjectPathForGroup,
   resolveProjectPathForSession,
+  normalizePathKey,
+  trimEndSlashes,
 } from './sessions';
 import type { AgentConfig, ProjectConfig, SessionSummary } from './types';
 
@@ -881,5 +883,16 @@ describe('sending into a session as it is', () => {
     // Remote / HTTP-API-only agents do not mark their normal chats as older.
     expect(isOlderApiChat({ source: 'api_server', agentId: 'agent-delta' }, links)).toBe(false);
     expect(isOlderApiChat({ source: 'api_server', agentId: 'agent-gamma' }, links)).toBe(false);
+  });
+});
+
+describe('trimEndSlashes', () => {
+  it('cuts slashes at the end only, however many a path has', () => {
+    expect(trimEndSlashes('/workspace//demo-app///')).toBe('/workspace//demo-app');
+    expect(trimEndSlashes('///')).toBe('');
+    expect(trimEndSlashes('C:\\demo\\/\\', '/\\')).toBe('C:\\demo');
+    const started = performance.now();
+    expect(normalizePathKey(`${'/'.repeat(400_000)}a`)).toHaveLength(400_001);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });
