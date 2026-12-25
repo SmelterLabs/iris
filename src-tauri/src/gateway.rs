@@ -357,6 +357,14 @@ pub struct SseFrame {
     pub json: Option<Value>,
 }
 
+impl SseFrame {
+    /// The number of the event in its run, as the frontend reads it (`parseSeq` in `runs.ts`).
+    pub fn seq(&self) -> Option<i64> {
+        let id = self.id.as_deref().and_then(|id| id.trim().parse().ok());
+        id.or_else(|| self.json.as_ref()?.get("seq")?.as_i64())
+    }
+}
+
 // --- Raw Hermes :8642 wire types ---
 
 #[derive(Debug, Deserialize)]
@@ -646,9 +654,39 @@ pub struct GatewayClient {
     /// the model the request names, so the choice is kept here, sent with every run of the
     /// session and shown on it.
     session_models: SessionModelStore,
+    /// Per run followed over `/v1/runs/{id}/events` (`<agentId>:<runId>`), the number of the
+    /// last event sent on to the clients.
+    run_positions: Mutex<HashMap<String, i64>>,
 }
 
 impl GatewayClient {
+    pub fn run_position(&self, agent_id: &str, run_id: &str) -> Option<i64> {
+        self.run_positions.lock().ok()?.get(&format!("{agent_id}:{run_id}")).copied()
+    }
+
+    /// The run is followed from now on, after the event `last_event_id`.
+    pub fn set_run_position(&self, agent_id: &str, run_id: &str, last_event_id: Option<&str>) {
+        let seq = last_event_id.and_then(|id| id.trim().parse().ok()).unwrap_or(-1);
+        if let Ok(mut positions) = self.run_positions.lock() {
+            positions.insert(format!("{agent_id}:{run_id}"), seq);
+        }
+    }
+
+    pub fn advance_run_position(&self, agent_id: &str, run_id: &str, frame: &SseFrame) {
+        let Some(seq) = frame.seq() else { return };
+        if let Ok(mut positions) = self.run_positions.lock() {
+            if let Some(position) = positions.get_mut(&format!("{agent_id}:{run_id}")) {
+                *position = seq.max(*position);
+            }
+        }
+    }
+
+    pub fn forget_run_position(&self, agent_id: &str, run_id: &str) {
+        if let Ok(mut positions) = self.run_positions.lock() {
+            positions.remove(&format!("{agent_id}:{run_id}"));
+        }
+    }
+
     pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
         Self::with_local_stores(secrets, None, None)
     }
@@ -696,6 +734,7 @@ impl GatewayClient {
             session_cwds: Mutex::new(initial_cwds),
             session_cwds_path,
             session_models: SessionModelStore::load(session_models_path),
+            run_positions: Mutex::default(),
         }
     }
 

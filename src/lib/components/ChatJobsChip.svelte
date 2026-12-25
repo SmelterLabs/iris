@@ -11,6 +11,7 @@
     type ChatJobStatus,
   } from '../chatJobs';
   import { listAgentJobs, listenCronChanged } from '../ipc';
+  import { onEventsMissed } from '../transport';
   import { portal } from '../menuKeys';
   import { computePopoverPlacement, POPOVER_EDGE_GAP } from '../modelPicker';
   import type { JobRecord } from '../types';
@@ -130,6 +131,7 @@
   $effect(() => {
     const onFocus = () => void refresh();
     window.addEventListener('focus', onFocus);
+    const stopMissed = onEventsMissed(() => void refresh());
     let unlisten: (() => void) | null = null;
     let pushTimer: ReturnType<typeof setTimeout> | undefined;
     void Promise.resolve()
@@ -153,6 +155,7 @@
       clearTimeout(timer);
       clearTimeout(pushTimer);
       window.removeEventListener('focus', onFocus);
+      stopMissed();
       unlisten?.();
     };
   });

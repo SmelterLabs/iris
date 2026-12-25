@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { agentColorStyle } from '../../agentColor';
   import { onMount, tick, untrack } from 'svelte';
   import { settingsFocus } from '../settingsFocus.svelte';
   import FolderChooser from '../../components/FolderChooser.svelte';
@@ -676,8 +677,8 @@
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2">
             <span
-              class="h-2.5 w-2.5 shrink-0 rounded-full"
-              style="background-color: {agent.color};"
+              class="iris-agent-dot h-2.5 w-2.5 shrink-0 rounded-full"
+              style={agentColorStyle(agent.color)}
               aria-hidden="true"
             ></span>
             <span class="truncate text-[13px] font-medium iris-ink">{agent.name}</span>

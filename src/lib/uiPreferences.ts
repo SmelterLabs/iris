@@ -49,6 +49,7 @@ export const UI_KEY_SCOPE = {
   updateChannel: 'shared',
   autoResumeAfterRestart: 'shared',
   // How this screen is arranged: each device has its own.
+  theme: 'device',
   density: 'device',
   chatWidth: 'device',
   chatTextSize: 'device',

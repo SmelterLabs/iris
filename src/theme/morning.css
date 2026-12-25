@@ -1,0 +1,228 @@
+/* Morning — the light theme of Iris
+ *
+ * Pale grey-lavender page under the same violet and morning-blue glow as Dusk, white frosted
+ * glass and cool grey ink. This file holds colours only: fonts, blur, radii and the recipes
+ * that combine these tokens are in dusk.css and apply to both themes. A colour that dusk.css
+ * defines and this file does not would stay a dark theme's colour; theme.test.ts fails then.
+ */
+
+:root[data-theme="morning"] {
+  color-scheme: light;
+
+  /* Canvas & Dual-Light Ambient Glow */
+  --bg: #f4f6fb;
+  --glass-ambient:
+    radial-gradient(95% 120% at 0% 0%, rgb(123 104 238 / 0.20), transparent 75%),
+    radial-gradient(85% 100% at 100% 100%, rgb(76 141 255 / 0.18), transparent 75%),
+    radial-gradient(60% 75% at 80% 0%, rgb(160 150 240 / 0.08), transparent 75%);
+
+  /* Text Hierarchy */
+  --text: #2a2e36;
+  --ink: #1f2329;
+  --text-muted: #474c57;
+  --text-dim: #50555f;
+
+  /* Primary Violet Accent */
+  --accent: #6a56e6;
+  --accent-hover: #5b48d6;
+  --accent-ink: #4636b4;
+  --accent-on-fill: #ffffff;
+  --accent-soft: rgb(123 104 238 / 0.14);
+  --accent-selection: rgb(123 104 238 / 0.24);
+  --brand-gradient: linear-gradient(135deg, #8b7cf8, #5b48d6);
+
+  /* Semantic Tints. The plain colours are text as well (counts and marks of the Changes tab). */
+  --ok: #146c3a;
+  --ok-ink: #11602f;
+  --ok-soft: rgb(20 140 76 / 0.13);
+  --ok-edge: rgb(20 140 76 / 0.36);
+
+  --warn: #864e00;
+  --warn-ink: #754700;
+  --warn-soft: rgb(190 118 0 / 0.16);
+  --warn-edge: rgb(180 108 0 / 0.42);
+  --warn-glow: rgb(190 118 0 / 0.40);
+
+  --err: #b01f38;
+  --err-ink: #a01a31;
+  --err-soft: rgb(212 52 82 / 0.12);
+  --err-edge: rgb(212 52 82 / 0.36);
+
+  --info: #2a54bd;
+  --info-ink: #244ba8;
+  --info-soft: rgb(62 110 230 / 0.13);
+  --info-edge: rgb(62 110 230 / 0.36);
+
+  /* Status bar semantic icons */
+  --status-icon-warm: #c2540a;
+  --status-icon-cold: #0e78ac;
+  --status-icon-bolt: #a87400;
+
+  /* The band that sweeps across a working title */
+  --status-sweep: #8b7cf8;
+  /* On a light surface every logo keeps its own colours (labIcons.ts). */
+  --logo-dark-fill: initial;
+
+  /* Model tints */
+  --model-tint-gemini-bg: rgb(66 118 232 / 0.11);
+  --model-tint-gemini-edge: rgb(66 118 232 / 0.32);
+  --model-tint-gemini-ink: #1d3f8a;
+  --model-tint-gemini-halo: #3f74e6;
+  --model-tint-gemini-glow: rgb(66 118 232 / 0.34);
+  --model-tint-gemini-mark: currentColor;
+
+  --model-tint-claude-bg: rgb(204 102 66 / 0.12);
+  --model-tint-claude-edge: rgb(204 102 66 / 0.36);
+  --model-tint-claude-ink: #7a3419;
+  --model-tint-claude-halo: #c9623c;
+  --model-tint-claude-glow: rgb(204 102 66 / 0.34);
+  --model-tint-claude-mark: currentColor;
+
+  --model-tint-openai-bg: rgb(20 145 92 / 0.11);
+  --model-tint-openai-edge: rgb(20 145 92 / 0.34);
+  --model-tint-openai-ink: #0f5636;
+  --model-tint-openai-halo: #178a58;
+  --model-tint-openai-glow: rgb(20 145 92 / 0.32);
+  --model-tint-openai-mark: #14734a;
+
+  --model-tint-grok-bg: rgb(60 68 92 / 0.08);
+  --model-tint-grok-edge: rgb(60 68 92 / 0.24);
+  --model-tint-grok-ink: #2f3442;
+  --model-tint-grok-halo: #5a6378;
+  --model-tint-grok-glow: rgb(60 68 92 / 0.28);
+  --model-tint-grok-mark: #3a4050;
+
+  --model-tint-accent-bg: rgb(123 104 238 / 0.13);
+  --model-tint-accent-edge: rgb(123 104 238 / 0.34);
+  --model-tint-accent-ink: #4032a6;
+  --model-tint-accent-halo: #6a56e6;
+  --model-tint-accent-glow: rgb(123 104 238 / 0.34);
+  --model-tint-accent-mark: currentColor;
+  --model-halo-spark: #3b2d9e;
+  --model-logo-shadow: rgb(52 44 120 / 0.14);
+
+  /* Sub-agent pills, rows, working panes and the stream pane */
+  --subagent-pill-sheen: rgb(255 255 255 / 0.70);
+  --subagent-pill-quiet: rgb(31 35 41 / 0.06);
+  --subagent-pill-quiet-hover: rgb(31 35 41 / 0.11);
+  --subagent-row-wash: rgb(31 35 41 / 0.025);
+  --subagent-row-wash-hover: rgb(31 35 41 / 0.06);
+  --agent-pane-tick-bar: rgb(31 35 41 / 0.30);
+  --agent-pane-glow: rgb(123 104 238 / 0.18);
+  --working-pane-border: rgb(31 35 41 / 0.10);
+  --working-pane-border-hover: rgb(31 35 41 / 0.20);
+  --working-pane-shadow: 0 6px 20px -10px rgb(52 44 120 / 0.34);
+  --working-spinner: #5a63e0;
+  --working-spinner-track: rgb(90 99 224 / 0.24);
+  --subagent-stream-task: rgb(123 104 238 / 0.13);
+  --subagent-stream-task-edge: rgb(123 104 238 / 0.28);
+  --subagent-stream-well: rgb(255 255 255 / 0.60);
+  --subagent-stream-well-edge: rgb(31 35 41 / 0.09);
+  --subagent-stream-reply: rgb(255 255 255 / 0.55);
+  --subagent-stream-foot: rgb(255 255 255 / 0.45);
+  --subagent-stream-stop: rgb(212 52 82 / 0.20);
+  --model-mention-sheen: rgb(255 255 255 / 0.60);
+  --task-output-well: rgb(255 255 255 / 0.65);
+  --task-output-well-edge: rgb(31 35 41 / 0.10);
+
+  /* Glass Surface Layers: white frost on the page, a trace of the ink inside a pane */
+  --glass-panel: rgb(255 255 255 / 0.45);
+  --glass-panel-strong: rgb(255 255 255 / 0.62);
+  --glass-card: rgb(255 255 255 / 0.66);
+  --glass-card-hover: rgb(255 255 255 / 0.80);
+  --glass-card-user: rgb(123 104 238 / 0.14);
+  --glass-pill: rgb(255 255 255 / 0.66);
+  --glass-pill-hover: rgb(255 255 255 / 0.92);
+  --glass-wash: rgb(31 35 41 / 0.04);
+  --glass-wash-hover: rgb(31 35 41 / 0.065);
+  --glass-wash-active: rgb(31 35 41 / 0.095);
+  --glass-selected: rgb(123 104 238 / 0.18);
+  --glass-selected-edge: rgb(123 104 238 / 0.42);
+  --glass-input: rgb(255 255 255 / 0.80);
+  --glass-input-focus: rgb(106 86 230 / 0.70);
+  --glass-code-bg: rgb(255 255 255 / 0.82);
+  --glass-code-header: rgb(31 35 41 / 0.035);
+  --glass-option-bg: #ffffff;
+  --glass-drag-overlay: rgb(238 236 253 / 0.82);
+
+  /* Specular Rim, Top Sheen & Lift */
+  --glass-edge: rgb(255 255 255 / 0.70);
+  --glass-sheen: #ffffff;
+  --glass-hairline: rgb(31 35 41 / 0.08);
+  --glass-hairline-strong: rgb(31 35 41 / 0.14);
+  --glass-shadow: rgb(40 36 90 / 0.22);
+  --glass-lift: rgb(52 44 120 / 0.34);
+  --glass-lift-near: rgb(52 44 120 / 0.10);
+  --glass-scrollbar: rgb(31 35 41 / 0.22);
+  --glass-scrollbar-hover: rgb(31 35 41 / 0.36);
+
+  /* Syntax Highlighting */
+  --hljs-comment: #5b606b;
+  --hljs-keyword: #4636b4;
+  --hljs-string: #126b38;
+  --hljs-number: #7a4a00;
+  --hljs-title: #2450b0;
+  --hljs-attr: #0b6273;
+  --hljs-deletion: #a01a31;
+
+  /* Floating Glass Surfaces. Here the hard case is a dark picture behind the surface, so the
+   * surface covers more of it and nothing is darkened. */
+  --float-surface: #f8f8fd;
+  --float-alpha-glass: 90%;
+  --float-alpha-more-solid: 96%;
+  --float-backdrop-brightness: 1;
+  --float-sheen-top: rgb(255 255 255 / 0.60);
+  --float-border: rgb(52 44 120 / 0.18);
+  --float-border-contrast: rgb(31 35 41 / 0.70);
+  --float-highlight: #ffffff;
+  --float-text-dim: #4b505a;
+  --float-shadow:
+    0 1px 2px rgb(52 44 120 / 0.10),
+    0 10px 22px -10px rgb(52 44 120 / 0.26),
+    0 30px 64px -24px rgb(52 44 120 / 0.38);
+  --float-scrim: rgb(64 54 130 / 0.22);
+
+  /* Tailwind's own colours, where a component uses them directly. Each one keeps its role in
+   * Morning: a light text shade becomes a dark one, a dark wash a pale one, and white, which
+   * only draws hairlines and faint fills, becomes ink. Text on a filled button is not
+   * `text-white` but --accent-on-fill. */
+  --color-white: #1f2329;
+  --color-black: #ffffff;
+  --color-zinc-100: #1f2329;
+  --color-zinc-200: #2a2e36;
+  --color-amber-100: #5c3800;
+  --color-amber-200: #6b4100;
+  --color-amber-300: #e2a43c;
+  --color-amber-400: #d08a1c;
+  --color-amber-500: #b46c00;
+  --color-amber-900: #fbe3b4;
+  --color-amber-950: #fbe6c0;
+  --color-emerald-300: #11602f;
+  --color-emerald-400: #1a9358;
+  --color-emerald-500: #148c4c;
+  --color-indigo-100: #33278c;
+  --color-indigo-400: #6a56e6;
+  --color-indigo-500: #6a56e6;
+  --color-indigo-950: #dcd7fb;
+  --color-red-100: #7d1426;
+  --color-red-400: #e0566c;
+  --color-red-500: #e0667a;
+  --color-red-950: #fbd9de;
+  --color-rose-400: #d43452;
+  --color-sky-400: #1c86c4;
+}
+
+/* This shade is both a button's fill, which stays light, and text, which cannot. */
+:root[data-theme="morning"] .text-amber-300 {
+  color: var(--warn);
+}
+
+/* Dusk fades these by their opacity, which leaves too little contrast on white. */
+:root[data-theme="morning"] ::placeholder {
+  color: var(--text-dim);
+  opacity: 1;
+}
+
+:root[data-theme="morning"] .iris-model-label-tag {
+  opacity: 0.8;
+}

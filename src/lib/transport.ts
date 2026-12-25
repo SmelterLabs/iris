@@ -208,6 +208,8 @@ const attachedTypes = new Set<string>();
 
 /** The server sends this event on a timer, so a silent stream can be told from a dead one. */
 export const HEARTBEAT_EVENT = 'iris://heartbeat';
+/** The server sends this event in place of those this page was too slow to receive. */
+export const EVENTS_MISSED_EVENT = 'iris://events-missed';
 /** With a heartbeat every 10 s, this long without any event means the stream is dead. */
 export const STREAM_STALE_MS = 35_000;
 /** Hidden for at least this long, the stream is replaced on return without asking. */
@@ -219,8 +221,8 @@ let hiddenSince: number | null = null;
 let watchdog: ReturnType<typeof setInterval> | null = null;
 let lifecycleAttached = false;
 
-function notifyReconnected(): void {
-  for (const fn of [...reconnectListeners]) {
+function notifyMissed(): void {
+  for (const fn of [...missedListeners]) {
     try {
       fn();
     } catch {
@@ -272,10 +274,14 @@ function openEventSource(replacement: boolean): EventSource {
     lastEventAt = Date.now();
     if (!streamIsDown) return;
     streamIsDown = false;
-    notifyReconnected();
+    notifyMissed();
   });
   es.addEventListener(HEARTBEAT_EVENT, () => {
     lastEventAt = Date.now();
+  });
+  es.addEventListener(EVENTS_MISSED_EVENT, () => {
+    lastEventAt = Date.now();
+    if (sharedEventSource === es) notifyMissed();
   });
   for (const eventName of eventListeners.keys()) {
     attachEventType(es, eventName);
@@ -359,7 +365,7 @@ function detachLifecycle(): void {
   hiddenSince = null;
 }
 
-const reconnectListeners = new Set<() => void>();
+const missedListeners = new Set<() => void>();
 
 /** Deliver an event made on this page (Preview mode) to its listeners. */
 function emitLocalEvent(eventName: string, payload: unknown): void {
@@ -375,13 +381,14 @@ function emitLocalEvent(eventName: string, payload: unknown): void {
 }
 
 /**
- * Called each time the web event stream comes back after a drop (the server restarted, the
- * network blinked, a tablet woke up). Never called in the desktop app, whose events do not
- * travel over a connection that can drop.
+ * Called each time this page has missed events: the web event stream came back after a drop
+ * (the server restarted, the network blinked, a tablet woke up), or the server says that the
+ * page fell too far behind. The call comes after the last event before the gap and before the
+ * first one after it. Never called in the desktop app, whose events cannot get lost this way.
  */
-export function onEventStreamReconnected(handler: () => void): () => void {
-  reconnectListeners.add(handler);
-  return () => reconnectListeners.delete(handler);
+export function onEventsMissed(handler: () => void): () => void {
+  missedListeners.add(handler);
+  return () => missedListeners.delete(handler);
 }
 
 function attachEventType(es: EventSource, eventName: string): void {
@@ -460,7 +467,7 @@ export function _resetWebEventSourceForTest(): void {
   }
   eventListeners.clear();
   attachedTypes.clear();
-  reconnectListeners.clear();
+  missedListeners.clear();
   detachLifecycle();
   browserBackend = null;
   browserBackendProbe = null;

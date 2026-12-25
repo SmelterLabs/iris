@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { agentColorStyle } from '../../agentColor';
   import type { Snippet } from 'svelte';
   import ModelLabel from '../../components/ModelLabel.svelte';
   import ModelPicker from '../../components/ModelPicker.svelte';
@@ -306,7 +307,7 @@
   data-agent-card="{agent.hostId}/{agent.id}"
 >
   <header class="flex flex-wrap items-center gap-x-2 gap-y-1">
-    <span class="h-2 w-2 shrink-0 rounded-full" style="background: {agent.color};" aria-hidden="true"></span>
+    <span class="iris-agent-dot h-2 w-2 shrink-0 rounded-full" style={agentColorStyle(agent.color)} aria-hidden="true"></span>
     <h3 class="text-[13px] font-medium iris-ink">{agent.name}</h3>
     <span class="font-mono text-[10px] iris-dim">{profileLabel}</span>
     {#if loading}

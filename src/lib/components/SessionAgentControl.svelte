@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { agentColorStyle } from '../agentColor';
   import {
     AGENT_FIXED_NOTE,
     agentProfileLabel,
@@ -70,8 +71,8 @@
 
 {#snippet label()}
   <span
-    class="h-1.5 w-1.5 shrink-0 rounded-full"
-    style="background-color: {color};"
+    class="iris-agent-dot h-1.5 w-1.5 shrink-0 rounded-full"
+    style={agentColorStyle(color)}
     aria-hidden="true"
   ></span>
   <span class="min-w-0 truncate">{name}</span>
@@ -121,8 +122,8 @@
               >
                 <span class="flex min-w-0 items-center gap-1.5">
                   <span
-                    class="h-2 w-2 shrink-0 rounded-full"
-                    style="background-color: {agent.color};"
+                    class="iris-agent-dot h-2 w-2 shrink-0 rounded-full"
+                    style={agentColorStyle(agent.color)}
                     aria-hidden="true"
                   ></span>
                   <span class="min-w-0 truncate text-[11.5px] {selected ? 'iris-ink' : 'iris-text'}">

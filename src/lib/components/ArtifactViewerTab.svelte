@@ -46,6 +46,7 @@
   import { loadClickedMedia, showAllowedMedia } from '../remoteMedia.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import DiffView from './DiffView.svelte';
+  import { activeTheme } from '../theme.svelte';
   import RightRailIcon, { type RightRailIconName } from './RightRailIcon.svelte';
   import TextComments from './TextComments.svelte';
 
@@ -421,6 +422,7 @@
   $effect(() => {
     const root = documentEl;
     const html = documentHtml;
+    void activeTheme.name;
     const current = item;
     if (!root || !html || !current) return;
     const token = loadToken;
@@ -796,8 +798,9 @@
                   onStart={beginComment}
                 />
               {/if}
-              <!-- Comments are put into the document, so a changed one starts from a new element. -->
-              {#key documentHtml}
+              <!-- Comments are put into the document, so a changed one starts from a new element.
+                   Diagrams are drawn in the theme's colours, so another theme does too. -->
+              {#key activeTheme.name + documentHtml}
                 <!-- svelte-ignore a11y_click_events_have_key_events -->
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
                 <div

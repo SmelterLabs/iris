@@ -553,6 +553,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Chat width** — choose one of four widths for the transcript and the message box, whose edges line up with the replies. Both shrink to fit beside open panels. [Long links and inline code wrap](src/dev/check_chat_links.py) while fenced code scrolls independently.
 - **Regional text zoom** — adjust and reset sidebar and chat independently by key, wheel or setting.
 - **Surface contrast** — select popup transparency with system accessibility overrides.
+- **Themes** — Dusk (dark), Morning (light) or the system's choice, kept per device and applied before the first paint. [Theme checks](src/lib/theme.svelte.test.ts), [contrast checks](src/theme/theme.test.ts)
 - **Bundled fonts** — the same text and code fonts on every computer, [with their licences](src/assets/fonts/README.md).
 - **Status bar layout** — show, hide or compact indicators as width changes; the message count of the open session sits with the session figures.
 - **GPU status** — follow the current chat host's NVIDIA utilization and video memory, open connected-host device details, unload a loaded local model from the panel, and show or hide the item from Appearance or the status bar menu. [Polling and formatting checks](src/lib/gpuStatus.test.ts).
@@ -593,7 +594,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Keeps running for your devices** — while access is on, closing the window leaves Iris in the tray (Open Iris, the access switch, Quit Iris), with a one-time note the first time; an optional setting starts Iris hidden when you sign in to the computer. With access off, closing the window quits as before. [Details](docs/transport.md#keeping-iris-running)
 - **Pairing for `iris-web`** — the same sign-in is in front of the headless server unless it is started with `--no-pairing`; `iris-web pair` prints a code.
 - **Installable web app** — The manifest and a cache-free service worker make Iris installable. An installed copy still needs the server.
-- **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network, and unfinished runs catch up.
+- **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network. A page that missed updates, also because it was too slow for them, reads them again, so a running reply has no gaps. [Details](docs/transport.md#catching-up-after-missed-events)
 - **Desktop-only features explained** — Terminal and desktop rebuilds require the native app.
 - **Attachments from a browser** — a phone, tablet or other browser attaches its own photos and files through the device's picker, paste or drop; each is sent to the server and then handled like any other attachment.
 

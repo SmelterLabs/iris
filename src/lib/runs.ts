@@ -606,6 +606,16 @@ function appendToParts(
   return [...parts, { kind, id: `${kind}-${parts.length}`, text, at: nowMs }];
 }
 
+const MISSED_PART = '*Part of this reply did not reach this device. It appears when the reply is finished.*';
+
+/** Marks the place in the timeline where events of the run were lost for good, once per gap. */
+export function noteMissedPart(run: ActiveRunState, nowMs: number = Date.now()): ActiveRunState {
+  const last = run.parts[run.parts.length - 1];
+  if (last?.kind === 'note' && last.text === MISSED_PART) return run;
+  const note: RunPart = { kind: 'note', id: `note-${run.parts.length}`, text: MISSED_PART, at: nowMs };
+  return { ...run, parts: [...run.parts, note] };
+}
+
 /**
  * Makes sure the final answer reported by the gateway is present in the timeline.
  * Streamed text normally already contains it; a run that streamed nothing (or was

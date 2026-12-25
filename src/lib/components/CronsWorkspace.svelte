@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { agentColorStyle } from '../agentColor';
   import { onDestroy, onMount, untrack } from 'svelte';
   import {
     failedFirst,
@@ -40,6 +41,7 @@
   } from '../jobSchedule';
   import { isLocalBaseUrl } from '../settings/workspace';
   import { messagesFromResponse } from '../sessionTitles';
+  import { onEventsMissed } from '../transport';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import type { AgentConfig, AgentFetchError, HostConfig, JobRecord } from '../types';
   import ModelLabel from './ModelLabel.svelte';
@@ -399,17 +401,18 @@
   let unlistenCronChanged: UnlistenFn | null = null;
   let cronPushTimer: ReturnType<typeof setTimeout> | null = null;
 
+  function refreshJobsSoon() {
+    if (cronPushTimer) clearTimeout(cronPushTimer);
+    cronPushTimer = setTimeout(() => {
+      cronPushTimer = null;
+      if (!loading) void refreshJobs();
+    }, 250);
+  }
+  const stopMissed = onEventsMissed(refreshJobsSoon);
+
   onMount(() => {
     void refreshJobs();
-    void Promise.resolve(
-      listenCronChanged(() => {
-        if (cronPushTimer) clearTimeout(cronPushTimer);
-        cronPushTimer = setTimeout(() => {
-          cronPushTimer = null;
-          if (!loading) void refreshJobs();
-        }, 250);
-      }),
-    ).then((unsub) => {
+    void Promise.resolve(listenCronChanged(refreshJobsSoon)).then((unsub) => {
       if (typeof unsub === 'function') unlistenCronChanged = unsub;
     });
   });
@@ -418,6 +421,7 @@
     closed = true;
     runsGeneration += 1;
     unlistenCronChanged?.();
+    stopMissed();
     if (cronPushTimer) clearTimeout(cronPushTimer);
   });
 </script>
@@ -592,8 +596,8 @@
                   </span>
 
                   <span
-                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                    style="background-color: {color}24; color: {color}; box-shadow: inset 0 0 0 1px {color}44;"
+                    class="iris-agent-name inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                    style="{agentColorStyle(color)}; background-color: {color}24; box-shadow: inset 0 0 0 1px {color}44;"
                   >
                     {job.agentName}
                   </span>

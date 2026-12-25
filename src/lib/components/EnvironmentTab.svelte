@@ -400,7 +400,7 @@
                       onclick={() => openPin(pin)}
                     >
                       <span class="flex items-center justify-between gap-2">
-                        <span class="truncate {gone ? 'iris-dim' : 'iris-text'}">{name}</span>
+                        <span class="truncate {gone ? 'iris-muted' : 'iris-text'}">{name}</span>
                         <span class="max-w-[55%] shrink-0 truncate text-[10px] iris-dim">
                           {pinDetails(pin, projectPins.agents)}
                         </span>

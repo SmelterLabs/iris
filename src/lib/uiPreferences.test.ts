@@ -116,6 +116,7 @@ describe('the split of the saved interface preferences', () => {
         'statusBarAccountUsage',
         'statusBarHiddenItems',
         'statusBarVisible',
+        'theme',
       ].sort(),
     );
     for (const key of ['smartFolders', 'groupBy', 'orderBy', 'orderDirection', 'projectOrder', 'agentOrder',
