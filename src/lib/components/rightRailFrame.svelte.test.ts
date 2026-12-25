@@ -144,6 +144,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   if (mounted) void unmount(mounted);
   mounted = null;
   _resetContextMenuForTest();
@@ -245,15 +246,44 @@ describe('tab strip', () => {
     props.width = RIGHT_RAIL_MIN_WIDTH;
     flushSync();
     expect(rail()?.dataset.labels).toBe('icons');
-    expect(tab('artifacts').textContent?.trim()).toBe('');
+    expect(tab('artifacts').querySelector('span:not(.invisible)')).toBeNull();
     // The name is still there for a tooltip and for assistive technology.
     expect(tab('artifacts').title).toBe('Artifacts');
     expect(tab('artifacts').getAttribute('aria-label')).toBe('Artifacts');
   });
 
-  it('shows icons only at the default width, where six labels do not fit', () => {
+  it('shows icons only at the default width, where seven labels do not fit', () => {
     render();
     expect(rail()?.dataset.labels).toBe('icons');
+  });
+
+  it('names the open tab alone, and only while every tab still fits', () => {
+    // Seven tabs of 24 px and a name of 60 px: 204 px with the icon's own tab counted once.
+    let room = 204;
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => room);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.tagName === 'SPAN' ? 60 : 24;
+    });
+    const named = () =>
+      tabs()
+        .filter((el) => el.querySelector('span:not(.invisible)'))
+        .map((el) => el.textContent?.trim());
+
+    const { props } = render({ tab: 'environment' });
+    expect(named()).toEqual(['Environment']);
+    expect(tab('environment').title).toBe('');
+    expect(tab('files').title).toBe('Files');
+    props.tab = 'files';
+    flushSync();
+    expect(named()).toEqual(['Files']);
+
+    room = 203;
+    props.tab = 'environment';
+    flushSync();
+    expect(named()).toEqual([]);
+    expect(tab('environment').title).toBe('Environment');
   });
 });
 
@@ -381,9 +411,6 @@ describe('narrow window', () => {
     setWindowWidth(390);
     render();
     expect(rail()?.dataset.labels).toBe('icons');
-    // One name fits: the tab that is open.
-    const named = tabs().filter((tab) => tab.querySelector('span'));
-    expect(named.map((tab) => tab.getAttribute('aria-selected'))).toEqual(['true']);
   });
 
   it('docks again, at the saved width, when the window grows', () => {

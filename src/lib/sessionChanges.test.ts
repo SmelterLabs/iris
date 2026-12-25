@@ -387,7 +387,7 @@ describe('reconcileSessionChanges', () => {
     });
   });
 
-  it('distinguishes committed repo files, files outside repo root, and non-git folders', () => {
+  it('distinguishes repo files without a change, files outside repo root, and non-git folders', () => {
     const messages: PersistedMessage[] = [
       assistantToolMsg([
         { id: 'c1', name: 'write_file', args: { path: 'src/committed.ts' } },
@@ -400,10 +400,10 @@ describe('reconcileSessionChanges', () => {
     ];
     const { files } = extractSessionFilesFromMessages(messages, '/workspace/demo-app');
 
-    // Clean git repo: files inside repo are marked `committed`, outside are `file`.
+    // Clean git repo: files inside repo have no current change, outside are `file`.
     const cleanRepoRows = reconcileSessionChanges(files, gitChanges([]), '/workspace/demo-app');
     expect(cleanRepoRows.find((r) => r.path === 'src/committed.ts')).toMatchObject({
-      source: 'committed',
+      source: 'unchanged',
       gitFile: null,
       action: 'created',
       openPath: '/workspace/demo-app/src/committed.ts',
@@ -416,7 +416,7 @@ describe('reconcileSessionChanges', () => {
       openBase: null,
     });
     expect(cleanRepoRows.find((r) => r.path === 'src/removed.ts')).toMatchObject({
-      source: 'committed',
+      source: 'unchanged',
       action: 'deleted',
     });
     expect(sessionChangeTotals(cleanRepoRows)).toEqual({ added: 0, deleted: 0, hasCounts: false });

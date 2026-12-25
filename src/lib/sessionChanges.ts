@@ -7,6 +7,12 @@
  */
 import type { ChangeBadge, ChangedFile, SessionChanges } from './changes';
 import { isToolResultError } from './transcript';
+import {
+  createCommitTracker,
+  isCommitted,
+  mergeSessionCommits,
+  type SessionCommits,
+} from './sessionCommits';
 import type { ActiveRunState, PersistedMessage, RunToolCall } from './types';
 
 export type ChangesScope = 'session' | 'repo';
@@ -27,6 +33,8 @@ export interface SessionTouchedFile {
   lastOrder: number;
   /** True while the latest tool call touching this file is still running. */
   inProgress: boolean;
+  /** The chat itself is known to have committed the file after its latest touch. */
+  committed?: boolean;
 }
 
 /** One row rendered in `This session` mode of the Changes tab. */
@@ -56,17 +64,20 @@ export type SessionChangeRow =
       editCount: number;
       inProgress: boolean;
       /**
-       * `'committed'` when inside a git repo but absent from git's dirty list (e.g. already
-       * committed or reverted during the session); `'file'` for non-git folders or paths
-       * outside the repository root.
+       * Inside a git repository, for a file that git lists no change for: `'committed'` when a
+       * commit of it is confirmed (`sessionCommits.ts`), else `'unchanged'` (undone, or
+       * committed in a way the chat does not show). `'file'` for non-git folders, paths outside
+       * the repository root, and files that a shortened git list may have left out.
        */
-      source: 'committed' | 'file';
+      source: 'committed' | 'unchanged' | 'file';
     };
 
 export interface ExtractedSessionFiles {
   files: SessionTouchedFile[];
   /** Tool call ids already accounted for in persisted messages, to avoid double counting live runs. */
   callIds: ReadonlySet<string>;
+  /** Commits the messages prove, for files that were touched in earlier messages. */
+  commits?: SessionCommits;
 }
 
 // --- Tool classification ----------------------------------------------------------------
@@ -99,6 +110,16 @@ const DELETE_TOOLS = new Set(['delete_file', 'remove_file', 'unlink_file', 'rm_f
 const MOVE_TOOLS = new Set(['move_file', 'rename_file']);
 
 const PATCH_TOOLS = new Set(['patch', 'apply_patch', 'apply_diff']);
+
+const SHELL_TOOLS = new Set([
+  'terminal',
+  'bash',
+  'shell',
+  'run_command',
+  'execute_command',
+  'run_terminal_cmd',
+  'powershell',
+]);
 
 const SINGLE_PATH_KEYS = [
   'path',
@@ -683,6 +704,29 @@ function textFromMessageContent(content: unknown): string {
   return '';
 }
 
+/** The command of a shell tool call and the folder it names, or null for any other call. */
+function shellCommand(toolName: string, rawArgs: unknown): { command: string; dir: string | null } | null {
+  if (!SHELL_TOOLS.has(baseToolName(toolName))) return null;
+  const args =
+    typeof rawArgs === 'string'
+      ? parseJsonRecord(rawArgs)
+      : rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+        ? (rawArgs as Record<string, unknown>)
+        : null;
+  const command = args && firstStringValue(args, ['command', 'cmd', 'CommandLine']);
+  return command ? { command, dir: firstStringValue(args, ['workdir', 'cwd', 'Cwd']) } : null;
+}
+
+/** What a shell command printed, from a plain answer or a JSON one. */
+function shellOutput(raw: string): string {
+  const parsed = parseJsonRecord(raw);
+  if (!parsed) return raw;
+  for (const key of ['output', 'stdout', 'result', 'content']) {
+    if (typeof parsed[key] === 'string') return parsed[key] as string;
+  }
+  return '';
+}
+
 // --- Extraction from persisted messages & live runs -------------------------------------
 
 interface MutableTouched extends SessionTouchedFile {
@@ -744,6 +788,11 @@ function accumulateTargets(
       });
     }
   }
+}
+
+function baseKeyOf(baseDir: string | null, windowsMode: boolean): string | null {
+  const base = normalizeDirPath(baseDir);
+  return base && pathMatchKey(base, windowsMode);
 }
 
 /**
@@ -818,16 +867,31 @@ export function extractSessionFilesFromMessages(
   const map = new Map<string, MutableTouched>();
   const orderRef = { value: 0 };
 
+  const keyOf = (path: string, dir: string | null = null) =>
+    pathMatchKey(resolvePathAgainst(path, dir ?? baseDir), windowsMode);
+  const baseKey = baseKeyOf(baseDir, windowsMode);
+  const tracker = createCommitTracker(keyOf, baseKey);
+
   for (const call of calls) {
-    if (call.failed) continue;
     if (call.id && skipCallIds?.has(call.id)) continue;
+    const shell = shellCommand(call.toolName, call.rawArgs);
+    if (shell) {
+      // A failed call counts too: the commit may have worked and what came after it not.
+      tracker.ran(shell.command, shellOutput(call.result ?? ''), shell.dir && keyOf(shell.dir));
+      continue;
+    }
+    if (call.failed) continue;
     const targets = extractTargetsFromToolCall(call.toolName, call.rawArgs, call.result);
     if (targets.length === 0) continue;
     accumulateTargets(map, targets, baseDir, windowsMode, false, orderRef);
+    tracker.touched(targets.flatMap((t) => (t.oldPath ? [keyOf(t.path), keyOf(t.oldPath)] : [keyOf(t.path)])));
   }
 
-  const files: SessionTouchedFile[] = [...map.values()].map(({ resolvedKey: _k, ...rest }) => rest);
-  return { files, callIds };
+  const commits = tracker.result();
+  const files: SessionTouchedFile[] = [...map.values()].map(({ resolvedKey, ...rest }) =>
+    isCommitted(commits, resolvedKey, baseKey) ? { ...rest, committed: true } : rest,
+  );
+  return { files, callIds, commits };
 }
 
 /**
@@ -842,12 +906,29 @@ export function mergeExtractedSessionFiles(
   if (pagesOldestFirst.length === 1) return pagesOldestFirst[0];
 
   let files: SessionTouchedFile[] = [];
+  let commits: SessionCommits | undefined;
   const callIds = new Set<string>();
+  const windowsMode = isWindowsDrivePath(baseDir);
+  const keyOf = (path: string) => pathMatchKey(resolvePathAgainst(path, baseDir), windowsMode);
+  const baseKey = baseKeyOf(baseDir, windowsMode);
   for (const page of pagesOldestFirst) {
-    files = mergeSessionTouchedFiles(files, page.files, baseDir);
+    // A commit in this page may be of a file last edited in an earlier one.
+    const earlier = files.map((file) => ({
+      ...file,
+      committed:
+        isCommitted(page.commits, keyOf(file.rawPath), baseKey) ||
+        (Boolean(file.committed) && !page.commits?.undone),
+    }));
+    files = mergeSessionTouchedFiles(earlier, page.files, baseDir);
+    commits = mergeSessionCommits(
+      commits,
+      page.commits,
+      page.files.map((file) => keyOf(file.rawPath)),
+      baseKey,
+    );
     for (const id of page.callIds) callIds.add(id);
   }
-  return { files, callIds };
+  return { files, callIds, commits };
 }
 
 /**
@@ -914,6 +995,7 @@ export function mergeSessionTouchedFiles(
           editCount: prevOld.editCount + (existingDest?.editCount ?? 0) + item.editCount,
           lastOrder: ++maxOrder,
           inProgress: item.inProgress,
+          committed: item.committed,
           resolvedKey: key,
         });
         continue;
@@ -922,6 +1004,7 @@ export function mergeSessionTouchedFiles(
 
     const existing = map.get(key);
     if (existing) {
+      existing.committed = item.committed;
       existing.action = item.action;
       if (item.oldRawPath) existing.oldRawPath = item.oldRawPath;
       existing.editCount += item.editCount;
@@ -955,8 +1038,8 @@ export function completedMutatingToolCount(run: Pick<ActiveRunState, 'toolCalls'
  * Reconciles session-touched files against repository git `SessionChanges`.
  *
  * - Files present in `gitChanges.files` carry their exact git `ChangedFile` (badge & line counts).
- * - Files absent from `gitChanges.files` stay listed as `'committed'` (when inside the git root)
- *   or `'file'` (when outside the repo root or in a non-git folder), so they remain inspectable.
+ * - Files absent from `gitChanges.files` stay listed, so they remain inspectable: as
+ *   `'committed'` or `'unchanged'` when inside the git root, else as `'file'`.
  * - Unrelated dirty/untracked files in `gitChanges.files` are excluded.
  */
 export function reconcileSessionChanges(
@@ -1024,7 +1107,7 @@ export function reconcileSessionChanges(
       continue;
     }
 
-    // Not in git's dirty list: still show in `This session` as committed or standalone file.
+    // Not in git's dirty list: still show in `This session` without git's figures.
     const relToRepo = repoRoot ? relativeToDirectory(resolved, repoRoot, windowsMode) : null;
     const relToCwd = cwd ? relativeToDirectory(resolved, cwd, windowsMode) : null;
     const insideCleanRepo = Boolean(
@@ -1050,7 +1133,12 @@ export function reconcileSessionChanges(
         action: item.action,
         editCount: item.editCount,
         inProgress: item.inProgress,
-        source: insideCleanRepo ? 'committed' : 'file',
+        source:
+          !insideCleanRepo || gitChanges?.truncated
+            ? 'file'
+            : item.committed
+              ? 'committed'
+              : 'unchanged',
       });
     }
   }
@@ -1072,6 +1160,15 @@ const SESSION_BADGES: Record<SessionFileAction, ChangeBadge> = {
 /** Quiet badge for a session-touched file that is not in git's dirty list. */
 export function sessionFileBadge(action: SessionFileAction): ChangeBadge {
   return SESSION_BADGES[action] ?? SESSION_BADGES.edited;
+}
+
+/** The quiet word at the end of a row that has no line counts. */
+export function sessionRowTag(row: SessionChangeRow): string {
+  if (row.inProgress) return 'updating…';
+  if (row.source === 'git') return row.gitFile.binary ? 'binary' : '';
+  if (row.action === 'deleted') return 'deleted';
+  if (row.source === 'committed') return 'committed';
+  return row.source === 'unchanged' ? 'no current change' : 'file';
 }
 
 /** Line totals computed strictly from the session's matched git files. */

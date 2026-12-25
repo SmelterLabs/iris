@@ -22,10 +22,12 @@ const pending = $state<{
   filesFolder: string | null;
   terminalInput: string | null;
   contextUsage: boolean;
+  sessionChanges: boolean;
 }>({
   filesFolder: null,
   terminalInput: null,
   contextUsage: false,
+  sessionChanges: false,
 });
 
 export const railRequests = {
@@ -86,11 +88,27 @@ export const railRequests = {
     return requested;
   },
 
+  /** Whether the Changes tab is asked to show the files of this session. */
+  get sessionChanges(): boolean {
+    return pending.sessionChanges;
+  },
+
+  showSessionChanges(): void {
+    pending.sessionChanges = true;
+  },
+
+  takeSessionChanges(): boolean {
+    const requested = pending.sessionChanges;
+    pending.sessionChanges = false;
+    return requested;
+  },
+
   clear(): void {
     task = null;
     pending.filesFolder = null;
     pending.terminalInput = null;
     pending.contextUsage = false;
+    pending.sessionChanges = false;
   },
 };
 
