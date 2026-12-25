@@ -75,3 +75,26 @@ it('leaves other links to the menu of what surrounds them', async () => {
   await tick();
   expect(document.querySelector('[role=menu]')).toBeNull();
 });
+
+it('lets no link in a reply or a drawing leave the page, wherever it leads', () => {
+  const click = (html: string) => {
+    document.querySelector('.iris-md')!.innerHTML = html;
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+    document.querySelector('.iris-md [data-click]')!.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const drawing = (attributes: string) => `<svg><a ${attributes}><text data-click>x</text></a></svg>`;
+  expect(click(drawing(`href="${url}"`))).toBe(true);
+  expect(click(drawing(`xlink:href="${url}"`))).toBe(true);
+  expect(external.mock.calls).toEqual([[url], [url]]);
+
+  expect(click(drawing(`href="${url}" xlink:href="https://example.com/other"`))).toBe(true);
+  for (const href of ['tauri://localhost/x', 'file:///workspace/page.html', 'data:text/html,x', 'http://[']) {
+    expect(click(`<a href="${href}" data-click>x</a>`), href).toBe(true);
+  }
+  expect(click(`<a href="${url}"><button data-remote-media="image" data-click>x</button></a>`)).toBe(true);
+  expect(external).toHaveBeenCalledTimes(2);
+
+  expect(click('<a href="mailto:alex@example.org" data-click>x</a>')).toBe(false);
+  expect(click('<a data-reveal-path="x" data-click>x</a>')).toBe(false);
+});

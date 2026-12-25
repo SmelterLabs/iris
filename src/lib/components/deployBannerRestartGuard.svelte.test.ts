@@ -191,6 +191,18 @@ describe('restarting the gateway from the banner', () => {
     expect(ipc.restartLocalGateway).toHaveBeenCalledTimes(1);
   });
 
+  it('stops no task when the server would refuse the restart to this browser', async () => {
+    ipc.getDeployStatus.mockResolvedValue({ ...unhealthy, needsPairing: true });
+    ipc.listAllBackgroundTasks.mockResolvedValue(listOf([devServer]));
+    await render();
+    restartButton().click();
+    await settle();
+    expect(document.body.textContent).toContain('Only a paired browser can update Iris or restart the gateway.');
+    expect(document.querySelector('[data-restart-guard]')).toBeNull();
+    expect(ipc.controlBackgroundTask).not.toHaveBeenCalled();
+    expect(ipc.restartLocalGateway).not.toHaveBeenCalled();
+  });
+
   it('restarts a gateway whose tasks cannot be read', async () => {
     ipc.listAllBackgroundTasks.mockRejectedValue(new Error('gateway offline'));
     await render();

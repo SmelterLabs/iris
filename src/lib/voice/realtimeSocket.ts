@@ -14,6 +14,7 @@ import {
   chunkForCommentary,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
+  NOT_ASKED_BY_USER,
   parseAuthFallback,
   progressInstruction,
   transcriptWindow,
@@ -375,9 +376,10 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     }
   }
 
-  /** Whether everything the user said is in `contextWindow()` (xAI transcribes before it answers). */
-  userWordsSettled(): boolean {
-    return !this.userWordsPending
+  /** Whether everything the user began to say before `at` is in `contextWindow()` (xAI transcribes
+   *  before it answers). */
+  userWordsSettled(at: number): boolean {
+    return !this.userWordsPending || this.userSpeechAt > at
   }
 
   private pushTranscript(
@@ -493,6 +495,12 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
 
     if (!tool) {
       this.toolOutput(callId, { error: `Unknown tool: ${String(event.name)}` })
+
+      return
+    }
+
+    if (this.turns.ownTurn()) {
+      this.toolOutput(callId, { error: NOT_ASKED_BY_USER })
 
       return
     }

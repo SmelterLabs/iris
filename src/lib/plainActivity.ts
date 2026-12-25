@@ -5,6 +5,7 @@
  * Kept free of Svelte and DOM imports so every translation rule is straightforward to unit test.
  * Raw commands and tool arguments remain available on hover or when expanded.
  */
+import { trimEndSlashes } from './sessions';
 import type { BackgroundTask } from './types';
 
 const MAX_LABEL_CHARS = 72;
@@ -333,14 +334,13 @@ function extractControlFlowBody(text: string): { kind: 'loop' | 'branch'; body: 
   }
 
   if (bodyStart === -1) return { kind, body: '' };
-  const rawBody = (bodyEnd === -1 ? trimmed.slice(bodyStart) : trimmed.slice(bodyStart, bodyEnd))
-    .replace(/[;\s]+$/, '')
-    .trim();
-  return { kind, body: rawBody };
+  let end = bodyEnd === -1 ? trimmed.length : bodyEnd;
+  while (end > bodyStart && /[;\s]/.test(trimmed[end - 1])) end -= 1;
+  return { kind, body: trimmed.slice(bodyStart, end).trim() };
 }
 
 function baseName(pathOrExe: string): string {
-  const cleaned = pathOrExe.replace(/^["']|["']$/g, '').replace(/[\\/]+$/, '');
+  const cleaned = trimEndSlashes(pathOrExe.replace(/^["']|["']$/g, ''), '/\\');
   const parts = cleaned.split(/[\\/]/);
   return parts[parts.length - 1] || cleaned;
 }

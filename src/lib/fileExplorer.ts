@@ -9,6 +9,7 @@
  * A folder's children are asked for when the folder is expanded (`fileExplorerIpc.ts`) and
  * kept by the component as `FolderNodes`; nothing here reads ahead.
  */
+import { trimEndSlashes } from './sessions';
 
 // --- The backend's answers (`workspace_files.rs`) -------------------------------------------
 
@@ -81,7 +82,7 @@ export function failedListing(
 
 /** The last segment of a path, whichever slash it uses. */
 export function baseName(path: string): string {
-  const trimmed = path.replace(/[/\\]+$/, '');
+  const trimmed = trimEndSlashes(path, '/\\');
   const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
   return cut >= 0 ? trimmed.slice(cut + 1) || trimmed : trimmed || path;
 }
@@ -95,8 +96,8 @@ function usesBackslashes(path: string): boolean {
  * for a path that is not inside it. Slashes of either kind match each other.
  */
 export function relativePath(root: string, path: string): string | null {
-  const from = root.replace(/\\/g, '/').replace(/\/+$/, '');
-  const to = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  const from = trimEndSlashes(root.replace(/\\/g, '/'));
+  const to = trimEndSlashes(path.replace(/\\/g, '/'));
   if (to === from) return '';
   // The top of a disk (`/`, `C:/`) is left with no slash to cut at.
   const prefix = `${from}/`;
@@ -115,7 +116,7 @@ export interface Breadcrumb {
  */
 export function breadcrumbs(path: string): Breadcrumb[] {
   const separator = usesBackslashes(path) ? '\\' : '/';
-  const text = path.replace(/[/\\]+$/, '');
+  const text = trimEndSlashes(path, '/\\');
   const crumbs: Breadcrumb[] = [];
   const drive = /^[A-Za-z]:/.exec(text)?.[0];
   let rest = text;
@@ -343,7 +344,7 @@ export function buildGitIndex(outcome: GitStatusOutcome | null | undefined): Git
     if (!current || DOT_RANK[dot] > DOT_RANK[current]) folders.set(path, dot);
   };
   for (const entry of outcome.entries) {
-    const path = entry.path.replace(/\/+$/, '');
+    const path = trimEndSlashes(entry.path);
     if (!path) continue;
     const dot: GitDot = entry.status === 'deleted' ? 'modified' : entry.status;
     if (entry.dir) {

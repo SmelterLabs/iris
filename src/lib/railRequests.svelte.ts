@@ -7,6 +7,8 @@
  * it can act on it. Taking a request removes it, so it is never acted on twice, and a newer
  * request replaces one that was not taken yet. Nothing here is saved.
  */
+import { trimEndSlashes } from './sessions';
+
 // The drawer belongs to one chat. A lazy tab must never replay its selection
 // in a different chat, even when the same gateway task appears in both lists.
 interface TaskRequest {
@@ -112,10 +114,18 @@ export const railRequests = {
   },
 };
 
+/** Control characters other than tab and line ends. A terminal acts on them instead of showing them. */
+const CONTROLS = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+
+/** Text a terminal may be given: nothing in it presses a key or ends a paste early. */
+export function withoutControls(text: string): string {
+  return text.replace(CONTROLS, '');
+}
+
 /**
  * Text as it is put on a command line: line ends as the terminal expects them, and no line
  * end after the last line, so nothing runs before the user presses Enter.
  */
 export function terminalInputText(text: string): string {
-  return text.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  return trimEndSlashes(withoutControls(text.replace(/\r\n?/g, '\n')), '\n');
 }

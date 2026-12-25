@@ -48,8 +48,13 @@ export function removeHost(
   return call('settings_remove_host', { hostId, agents, reassignTo });
 }
 
-export function setHostToken(hostId: string, token: string): Promise<WorkspaceSnapshot> {
-  return call('settings_set_host_token', { hostId, token });
+/** `baseUrl` is the address the token was typed for; Rust refuses it when the host has moved. */
+export function setHostToken(
+  hostId: string,
+  token: string,
+  baseUrl: string,
+): Promise<WorkspaceSnapshot> {
+  return call('settings_set_host_token', { hostId, token, baseUrl });
 }
 
 export function clearHostToken(hostId: string): Promise<WorkspaceSnapshot> {
@@ -57,8 +62,8 @@ export function clearHostToken(hostId: string): Promise<WorkspaceSnapshot> {
 }
 
 /**
- * Check an address before saving. With no token entered, the token already stored for
- * `hostId` is used by Rust.
+ * Check an address before saving. With no token entered, Rust uses the token stored for
+ * `hostId`, but only at the address that host is saved with.
  */
 export function testHostConnection(
   baseUrl: string,

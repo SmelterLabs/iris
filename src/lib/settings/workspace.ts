@@ -4,7 +4,7 @@
  * No Svelte, DOM or IPC here. The Rust commands repeat every validation and are authoritative;
  * these checks exist so an error shows next to its field before a round trip.
  */
-import { normalizePathKey } from '../sessions';
+import { normalizePathKey, trimEndSlashes } from '../sessions';
 import type {
   AgentConfig,
   HostHealthStatus,
@@ -168,7 +168,16 @@ export function baseUrlWarning(raw: string): string | null {
 }
 
 function trimmedBaseUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, '').toLowerCase();
+  return trimEndSlashes(raw.trim()).toLowerCase();
+}
+
+/**
+ * Whether two addresses are one and the same, so that a token saved for one is good for the
+ * other. Letter case, a default port and a trailing slash make no difference.
+ */
+export function isSameAddress(a: string, b: string): boolean {
+  const canonical = (raw: string) => trimEndSlashes(parseHttpUrl(raw)?.href ?? raw.trim());
+  return canonical(a) === canonical(b);
 }
 
 // --- Hosts --------------------------------------------------------------------------------

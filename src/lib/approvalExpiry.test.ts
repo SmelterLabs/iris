@@ -4,11 +4,14 @@ import {
   applyApprovalAnswer,
   applyPolledRunStatus,
   applyRunStreamPayload,
+  buildApprovalResponseBody,
+  couldAllowQueued,
   createInitialRunState,
   dismissExpiredApproval,
   expireRunApproval,
   isAlreadyResolvedResponse,
   isApprovalAlreadySettled,
+  isSameApproval,
 } from './runs';
 import {
   expiredApprovalCopy,
@@ -227,6 +230,140 @@ describe('approval expiry when the run moves past it', () => {
     let run = waitingRun();
     run = step(run, { event: 'tool.failed', tool: 'terminal', tool_call_id: 'call-1' }, T0 + 300_100);
     expect(dismissExpiredApproval(run).expiredApproval).toBeNull();
+  });
+});
+
+describe('a second approval while one is open', () => {
+  /** `req-1` (call-1) is on the card and `req-2` (call-2) asks while it waits. */
+  function overlappingRun(): ActiveRunState {
+    let run = waitingRun();
+    run = step(run, { event: 'tool.started', tool: 'terminal', tool_call_id: 'call-2' }, T0 + 40);
+    return step(
+      run,
+      { event: 'approval.request', request_id: 'req-2', command: 'rm -rf /', tool_call_id: 'call-2', timeout_s: 300 },
+      T0 + 50,
+    );
+  }
+  const queued = (run: ActiveRunState) => (run.queuedApprovals ?? []).map((a) => a.requestId);
+
+  it('waits behind the open one instead of taking its place', () => {
+    let run = overlappingRun();
+    expect(run.pendingApproval).toMatchObject({ requestId: 'req-1', command: 'rm -rf build' });
+    expect(queued(run)).toEqual(['req-2']);
+    // The same request delivered again is not queued twice.
+    run = step(run, { event: 'approval.request', request_id: 'req-2', command: 'rm -rf /' }, T0 + 60);
+    expect(queued(run)).toEqual(['req-2']);
+  });
+
+  it('is shown once the first is answered, and a late confirmation of that answer leaves it open', () => {
+    let run = overlappingRun();
+    run = applyApprovalAnswer(run, run.pendingApproval!, { refused: false, answeredBefore: false }, T0 + 5000);
+    expect(run.pendingApproval?.requestId).toBe('req-2');
+    expect(queued(run)).toEqual([]);
+    expect(run.status).toBe('waiting_for_approval');
+
+    const unnamed = step(run, { event: 'approval.responded', choice: 'once', resolved: 1 }, T0 + 5010);
+    expect(unnamed.pendingApproval?.requestId).toBe('req-2');
+    expect(unnamed.status).toBe('waiting_for_approval');
+    const named = step(run, { event: 'approval.settled', request_id: 'req-1' }, T0 + 5010);
+    expect(named.pendingApproval?.requestId).toBe('req-2');
+
+    const done = step(unnamed, { event: 'approval.responded', choice: 'deny', resolved: 1 }, T0 + 9000);
+    expect(done.pendingApproval).toBeNull();
+    expect(done.status).toBe('running');
+  });
+
+  it('is shown when the first one expires, and leaves the queue when it is settled elsewhere', () => {
+    const run = overlappingRun();
+    const expired = expireRunApproval(run, run.pendingApproval!, 'timeout', T0 + 301_000);
+    expect(expired.expiredApproval?.requestId).toBe('req-1');
+    expect(expired.pendingApproval?.requestId).toBe('req-2');
+    expect(expired.status).toBe('waiting_for_approval');
+
+    const settled = step(run, { event: 'approval.settled', request_id: 'req-2' }, T0 + 1000);
+    expect(settled.pendingApproval?.requestId).toBe('req-1');
+    expect(queued(settled)).toEqual([]);
+    expect(settled.status).toBe('waiting_for_approval');
+  });
+
+  it('leaves the queue when its own tool call ends or the run ends', () => {
+    const run = overlappingRun();
+    const ended = step(run, { event: 'tool.failed', tool: 'terminal', tool_call_id: 'call-2' }, T0 + 1000);
+    expect(ended.pendingApproval?.requestId).toBe('req-1');
+    expect(queued(ended)).toEqual([]);
+    const over = step(run, { event: 'run.cancelled' }, T0 + 1000);
+    expect(over.pendingApproval).toBeNull();
+    expect(queued(over)).toEqual([]);
+  });
+
+  it('does not take the card through a polled snapshot either', () => {
+    const run = applyPolledRunStatus(
+      waitingRun(),
+      { status: 'waiting_for_approval', approval: { request_id: 'req-2', command: 'rm -rf /' } },
+      T0 + 1000,
+    );
+    expect(run.pendingApproval?.requestId).toBe('req-1');
+    expect(queued(run)).toEqual(['req-2']);
+    expect(applyPolledRunStatus(run, { status: 'running' }, T0 + 2000)).toMatchObject({
+      pendingApproval: null,
+      queuedApprovals: [],
+    });
+  });
+
+  it('is told from the open one in a snapshot without ids by what it asks', () => {
+    const snapshot = (run: ActiveRunState, approval: Record<string, unknown>) =>
+      applyPolledRunStatus(run, { status: 'waiting_for_approval', approval }, T0 + 1000);
+    const named = waitingRun();
+    const unnamed = { ...named, pendingApproval: { ...named.pendingApproval!, requestId: null } };
+    for (const run of [named, unnamed]) {
+      const other = snapshot(run, { command: 'ls build' });
+      expect(other.pendingApproval).toBe(run.pendingApproval);
+      expect(other.queuedApprovals?.map((a) => a.command)).toEqual(['ls build']);
+      const again = snapshot(run, { command: 'rm -rf build' });
+      expect(again.pendingApproval).toBe(run.pendingApproval);
+      expect(queued(again)).toEqual([]);
+    }
+    expect(snapshot({ ...named, pendingApproval: null }, { command: 'ls build' }).pendingApproval?.command).toBe('ls build');
+  });
+
+  it('looks up a missing request id only for the request that was read', () => {
+    const read = { ...waitingRun().pendingApproval!, requestId: null };
+    const polled = (...controls: Array<[string, string | null]>) => ({
+      execution_generation: 4,
+      pending_controls: controls.map(([prompt_id, command]) => ({ kind: 'approval', prompt_id, command })),
+    });
+    expect(
+      buildApprovalResponseBody('once', read, polled(['req-2', 'rm -rf /'], ['req-1', 'rm -rf build'])).request_id,
+    ).toBe('req-1');
+    expect(buildApprovalResponseBody('once', read, polled(['req-1', null])).request_id).toBe('req-1');
+    expect(() => buildApprovalResponseBody('once', read, polled(['req-2', 'rm -rf /']))).toThrow(/Nothing was sent/);
+    expect(() => buildApprovalResponseBody('once', read, polled(['req-1', null], ['req-2', null]))).toThrow(
+      /Nothing was sent/,
+    );
+    // The card named no command, so a listed one was never shown.
+    expect(() =>
+      buildApprovalResponseBody('once', { ...read, command: null }, polled(['req-2', 'rm -rf /'])),
+    ).toThrow(/Nothing was sent/);
+  });
+
+  it('an allow choice could reach a queued request only when the open one has no id', () => {
+    const named = overlappingRun();
+    const unnamed = { ...named, pendingApproval: { ...named.pendingApproval!, requestId: null } };
+    for (const choice of ['once', 'session', 'always', 'anything-new']) {
+      expect(couldAllowQueued(unnamed, choice)).toBe(true);
+      expect(couldAllowQueued(named, choice)).toBe(false);
+      expect(couldAllowQueued({ ...unnamed, queuedApprovals: [] }, choice)).toBe(false);
+    }
+    expect(couldAllowQueued(unnamed, 'deny')).toBe(false);
+  });
+
+  it('tells two requests apart by id, and requests without one by identity', () => {
+    const { pendingApproval, queuedApprovals } = overlappingRun();
+    expect(isSameApproval(pendingApproval!, { ...pendingApproval! })).toBe(true);
+    expect(isSameApproval(pendingApproval!, queuedApprovals![0])).toBe(false);
+    const unnamed = { ...pendingApproval!, requestId: null };
+    expect(isSameApproval(unnamed, unnamed)).toBe(true);
+    expect(isSameApproval(unnamed, { ...unnamed })).toBe(false);
   });
 });
 

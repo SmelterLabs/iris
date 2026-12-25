@@ -5,6 +5,7 @@
  */
 import type { MenuArea, MenuContext, MenuEntry, MenuSource } from '../contextMenu.svelte';
 import { registerMenuArea } from '../contextMenu.svelte';
+import { codeBlockText } from '../codeBlock';
 import { detectPlatform, formatChord } from '../shortcuts';
 import { canCopyImage, copyImage, copyText } from './clipboard';
 import type { FavoriteModel } from '../types';
@@ -247,10 +248,9 @@ export function registerChatMenus(actions: () => ChatMenuActions): () => void {
       selector: '.iris-code-block',
       label: 'Code',
       items: ({ element }) => {
-        const encoded = element.querySelector<HTMLElement>('.iris-code-copy')?.dataset.copyCode;
-        if (encoded === undefined) return null;
+        const code = codeBlockText(element);
+        if (code === null) return null;
         const act = actions();
-        const code = () => decodeURIComponent(encoded);
         const language = element.querySelector('.iris-code-lang')?.textContent?.trim() ?? '';
         const toTerminal = act.sendToTerminal;
         const save = act.saveAsFile;
@@ -259,19 +259,19 @@ export function registerChatMenus(actions: () => ChatMenuActions): () => void {
             id: 'copy-code',
             label: 'Copy code',
             icon: 'code',
-            run: guarded(act, 'Could not copy the code.', () => copyText(code())),
+            run: guarded(act, 'Could not copy the code.', () => copyText(code)),
           },
           toTerminal && {
             id: 'send-to-terminal',
             label: 'Send to terminal',
             title: 'Put this code on the command line of the Terminal tab. One line waits for Enter; Iris asks before several lines are run.',
-            run: () => toTerminal(code()),
+            run: () => toTerminal(code),
           },
           save && {
             id: 'save-as-file',
             label: 'Save as file…',
             icon: 'file',
-            run: guarded(act, 'Could not save the file.', () => save(code(), language)),
+            run: guarded(act, 'Could not save the file.', () => save(code, language)),
           },
         ];
       },

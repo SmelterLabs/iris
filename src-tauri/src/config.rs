@@ -1005,9 +1005,11 @@ pub struct WebAccessConfig {
     /// Whether the person has been told, once, that closing the window keeps Iris running.
     pub close_notice_shown: bool,
     /// A private address serves this Iris, so the server keeps to this computer and is
-    /// reached through that address alone, not on the home network. Follows what the
-    /// Settings section last found.
+    /// reached through that address alone, not on the home network. Stays on until the
+    /// address is given up (`private_address::keep`).
     pub private_only: bool,
+    /// The port of this computer that private address leads to, as far as Iris knows.
+    pub private_port: Option<u16>,
 }
 
 impl WebAccessConfig {
@@ -1024,6 +1026,7 @@ impl Default for WebAccessConfig {
             start_at_login: false,
             close_notice_shown: false,
             private_only: false,
+            private_port: None,
         }
     }
 }
@@ -1035,17 +1038,19 @@ fn lenient_web_access<'de, D: serde::Deserializer<'de>>(
 ) -> Result<WebAccessConfig, D::Error> {
     let raw = Option::<Value>::deserialize(deserializer)?.unwrap_or(Value::Null);
     let flag = |key: &str| raw.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let port = |key: &str| {
+        raw.get(key)
+            .and_then(Value::as_u64)
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| WebAccessConfig::PORTS.contains(port))
+    };
     Ok(WebAccessConfig {
         enabled: flag("enabled"),
         start_at_login: flag("startAtLogin"),
         close_notice_shown: flag("closeNoticeShown"),
         private_only: flag("privateOnly"),
-        port: raw
-            .get("port")
-            .and_then(Value::as_u64)
-            .and_then(|port| u16::try_from(port).ok())
-            .filter(|port| WebAccessConfig::PORTS.contains(port))
-            .unwrap_or(WebAccessConfig::DEFAULT_PORT),
+        private_port: port("privatePort"),
+        port: port("port").unwrap_or(WebAccessConfig::DEFAULT_PORT),
     })
 }
 
@@ -1259,6 +1264,25 @@ pub fn load_or_init_config(path: &Path) -> Result<IrisConfig, ConfigError> {
         return Ok(cfg);
     }
 
+    let (cfg, migrated) = read_config(path)?;
+    if !migrated {
+        return Ok(cfg);
+    }
+    // Best effort: an unwritable file is migrated again, the same way, on the next load. Read
+    // again under the lock, so another program's change made just now is not undone.
+    let Ok(_lock) = private_files::lock_for_change(path) else {
+        return Ok(cfg);
+    };
+    let (cfg, migrated) = read_config(path)?;
+    if migrated {
+        let _ = save_config(path, &cfg);
+    }
+    Ok(cfg)
+}
+
+/// The configuration as the file at `path` holds it now, brought up to date in memory only,
+/// and whether that changed anything.
+pub fn read_config(path: &Path) -> Result<(IrisConfig, bool), ConfigError> {
     let raw = fs::read_to_string(path).map_err(|source| ConfigError::Read {
         path: path.to_path_buf(),
         source,
@@ -1270,11 +1294,9 @@ pub fn load_or_init_config(path: &Path) -> Result<IrisConfig, ConfigError> {
             source,
         })?;
     cfg.ui.normalize_smart_folders();
-    if cfg.migrate() {
-        // Best effort: an unwritable file is migrated again, the same way, on the next load.
-        let _ = save_config(path, &cfg);
-    }
-    Ok(cfg)
+    let parted = crate::workspace_settings::part_moved_hosts_from_tokens(&mut cfg.hosts);
+    let migrated = cfg.migrate() || parted;
+    Ok((cfg, migrated))
 }
 
 #[cfg(test)]
@@ -1303,17 +1325,17 @@ mod tests {
         let mut cfg = load_or_init_config(&path).expect("load config");
         assert_eq!(
             cfg.web_access,
-            WebAccessConfig { enabled: false, port: 8760, start_at_login: false, close_notice_shown: false, private_only: false }
+            WebAccessConfig { enabled: false, port: 8760, start_at_login: false, close_notice_shown: false, private_only: false, private_port: None }
         );
         // Loading alone leaves the older file as it was.
         assert!(!fs::read_to_string(&path).unwrap().contains("webAccess"));
 
-        cfg.web_access = WebAccessConfig { enabled: true, port: 9100, start_at_login: true, close_notice_shown: true, private_only: true };
+        cfg.web_access = WebAccessConfig { enabled: true, port: 9100, start_at_login: true, close_notice_shown: true, private_only: true, private_port: Some(9101) };
         save_config(&path, &cfg).expect("save config");
         let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
             saved["webAccess"],
-            serde_json::json!({ "enabled": true, "port": 9100, "startAtLogin": true, "closeNoticeShown": true, "privateOnly": true })
+            serde_json::json!({ "enabled": true, "port": 9100, "startAtLogin": true, "closeNoticeShown": true, "privateOnly": true, "privatePort": 9101 })
         );
         assert_eq!(load_or_init_config(&path).expect("reload").web_access, cfg.web_access);
     }
@@ -1329,6 +1351,7 @@ mod tests {
             r#"{"enabled":1,"port":80}"#,
             r#"{"startAtLogin":"yes","closeNoticeShown":1}"#,
             r#"{"port":70000}"#,
+            r#"{"privateOnly":"no","privatePort":"8760"}"#,
         ] {
             let raw = format!(
                 r#"{{"version":1,"hosts":[],"agents":[],"projects":[],"webAccess":{section}}}"#

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import {
+    NEEDS_PAIRING,
     deployDismissKey,
     describeDeployBanner,
     isGatewayRestartInFlight,
@@ -148,6 +149,8 @@
     localError = null;
     pendingAction = action.kind;
     try {
+      // Refused before anything is prepared: no background task is stopped for it.
+      if (status?.needsPairing && action.kind !== 'reload_app') throw NEEDS_PAIRING;
       if (action.kind === 'reload_app') {
         const res = await reloadOrRestartApp();
         if (res.action === 'reload_webview') {

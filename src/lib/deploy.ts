@@ -21,6 +21,10 @@ export interface DeployBannerModel {
   dismissible: boolean;
 }
 
+/** Shown when a server without pairing would refuse an update or a gateway restart. */
+export const NEEDS_PAIRING =
+  'Only a paired browser can update Iris or restart the gateway. Start iris-web without --no-pairing and pair this browser, or do it on the server.';
+
 export function shortSha(sha: string | null | undefined): string | null {
   if (!sha) return null;
   const trimmed = sha.trim();

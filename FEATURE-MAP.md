@@ -232,7 +232,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#inline-media-in-replies)
 
-- **Inline images** — `MEDIA:` tags and Markdown images that point at files show inline, scaled down, with a full-resolution preview.
+- **Inline images** — `MEDIA:` tags and Markdown images that point at files show inline, scaled down, with a full-resolution preview. Pictures, audio and video from the web load on a click.
 - **Fullscreen viewing** — click a sent picture, reply image or video surface to fit it to the screen. `Space` plays or pauses a focused video. `Esc` or **×** returns to the same chat position.
 - **Inline audio and video** — stream and seek through audio and video larger than 25 MB in a reply. Select **Retry** after a playback error. Unchanged players keep their position across chat refreshes.
 - **File pills** — other delivered files show name and size and open in Artifacts or, for safe local documents, their own app.
@@ -578,7 +578,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Device pairing** — a browser pairs once with a one-time code, scanned as a QR code or typed as six digits, and stays signed in; nothing but the pairing page answers an unpaired browser. [Details](docs/transport.md#device-pairing)
 - **Paired devices** — list, rename and remove devices in Settings; removing one signs it out at once, and turning access off keeps the list.
 - **A layout per device** — sidebar, rail, text sizes, density, chat width and status bar are kept by each browser for itself; Smart Folders, grouping, ordering, favorites and the other workspace settings are shared and follow to every open device. [Details](docs/workspace.md#saved-preferences-per-device-or-shared)
-- **A private address** — with Tailscale on the computer, one button gives Iris a private https address for your own devices, at home or away, that a phone can install Iris from; it becomes the address in the pairing code, and a second button removes it. Without it, Iris offers the home-network address and says what it cannot do. [Details](docs/transport.md#a-private-address)
+- **A private address** — with Tailscale on the computer, one button gives Iris a private https address for your own devices, at home or away, that a phone can install Iris from; it becomes the address in the pairing code, and a second button removes it. While it is in use the home network stays closed. Without it, Iris offers the home-network address and says what it cannot do. [Details](docs/transport.md#a-private-address)
 - **Keeps running for your devices** — while access is on, closing the window leaves Iris in the tray (Open Iris, the access switch, Quit Iris), with a one-time note the first time; an optional setting starts Iris hidden when you sign in to the computer. With access off, closing the window quits as before. [Details](docs/transport.md#keeping-iris-running)
 - **Pairing for `iris-web`** — the same sign-in is in front of the headless server unless it is started with `--no-pairing`; `iris-web pair` prints a code.
 - **Installable web app** — The manifest and a cache-free service worker make Iris installable. An installed copy still needs the server.

@@ -37,6 +37,7 @@ import type {
   SubagentModelConfig,
   UiPreferences,
 } from '../types';
+import { isSameAddress } from '../settings/workspace';
 import { hiddenProjectKey, hiddenSessionTest } from '../hiddenProjects';
 import { parseReasoningEffort } from '../reasoningEffort';
 import { bindingFor, matchesBinding, type LocalModelEntry, type LocalModelPlan, type LocalModelSettings, type ModelBinding } from '../localModels';
@@ -2031,9 +2032,13 @@ const handlers: Record<string, Handler> = {
     return workspaceChanged();
   },
   settings_update_host: ({ hostId, input }) => {
-    state.config.hosts = state.config.hosts.map((h) =>
-      h.id === hostId ? hostFromInput(record(input), h) : h,
-    );
+    state.config.hosts = state.config.hosts.map((h) => {
+      if (h.id !== hostId) return h;
+      const next = hostFromInput(record(input), h);
+      // A token stays with the address it was entered for.
+      if (!isSameAddress(next.baseUrl, h.baseUrl)) state.tokensCleared.add(h.id);
+      return next;
+    });
     return workspaceChanged();
   },
   settings_remove_host: ({ hostId, agents, reassignTo }) => {

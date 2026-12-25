@@ -16,6 +16,8 @@
   line-height: 1.6;
   word-wrap: break-word;
   color: var(--text);
+  /* Layers inside a reply stay inside it. */
+  isolation: isolate;
 }
 
 /* Let long labels and individual path segments shrink with the transcript.
@@ -288,6 +290,9 @@
 
 /* Code blocks with header + 1-click Copy */
 .iris-md .iris-code-block {
+  /* Above the text around it, which cannot be drawn over the code that Copy takes. */
+  position: relative;
+  z-index: 1;
   margin: 0.7em 0;
   border: 1px solid var(--glass-hairline-strong);
   border-radius: var(--g-radius-row);

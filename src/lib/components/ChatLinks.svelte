@@ -16,14 +16,29 @@
     return anchor && /^https?:$/i.test(anchor.protocol) ? anchor : null;
   };
 
+  /** Where a link leads. A link in a drawing can name two places; then it leads nowhere. */
+  function destination(link: Element): URL | null {
+    const [address, other] = [link.getAttribute('href'), link.getAttribute('xlink:href')];
+    if (address !== null && other !== null && address !== other) return null;
+    try {
+      return new URL(address ?? other ?? '', document.baseURI);
+    } catch {
+      return null;
+    }
+  }
+
   function route(event: MouseEvent) {
     if (event.defaultPrevented || !(event.target instanceof Element)) return;
     if (event.type === 'auxclick' && event.button !== 1) return;
-    const anchor = webLink(event.target);
-    if (!anchor) return;
+    const link = event.target.closest('.iris-md a');
+    if (!link || !(link.hasAttribute('href') || link.hasAttribute('xlink:href'))) return;
+    const url = destination(link);
+    if (url?.protocol === 'mailto:' || url?.protocol === 'tel:') return;
     // Cancel the webview navigation synchronously, including for nested Markdown labels.
     event.preventDefault();
-    external(anchor.href);
+    // A picture in a link that still waits to be loaded: the click is for the picture.
+    if (event.target.closest('[data-remote-media]')) return;
+    if (url && /^https?:$/.test(url.protocol)) external(url.href);
   }
 
   onMount(() => {

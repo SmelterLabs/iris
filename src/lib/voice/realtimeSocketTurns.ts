@@ -44,6 +44,12 @@ export class ResponseTurns {
   /** The response being asked for reads out text Hermes handed over, and the responses that did. */
   private requestingRelayed = false
   private readonly relayedResponses = new Set<string>()
+  /** The response being asked for, and the one in progress, is a turn of ours (see `ownTurn`). */
+  private requestingOwn = false
+  private ownResponse = false
+  /** The user stopped talking and no response has started since: the next one may be their answer,
+   *  even when the server took longer than USER_TURN_SETTLE_MS and we asked for a turn meanwhile. */
+  private userUnanswered = false
   /** Turns started one at a time, in order, once the slot is free and the user is not talking. */
   private readonly deferred: DeferredTurn[] = []
   private userSpeaking = false
@@ -78,8 +84,17 @@ export class ResponseTurns {
     return this.relayedResponses.has(responseId || this.activeResponseId)
   }
 
+  /** Whether the response in progress is a turn of ours: a line to say, a progress line, a close or a
+   *  hand-off's restatement. The user asked nothing in it, and it is told Hermes' text, which can
+   *  quote anyone. A `nudge` answers the user, and so does any response the server starts itself. */
+  ownTurn(): boolean {
+    return this.ownResponse
+  }
+
   responseCreated(responseId: string): void {
     window.clearTimeout(this.ackTimer)
+    this.ownResponse = this.slot === 'requested' && this.requestingOwn && !this.userUnanswered
+    this.userUnanswered = false
 
     if (this.slot === 'requested' && this.requestingRelayed && responseId) {
       this.relayedResponses.add(responseId)
@@ -132,6 +147,7 @@ export class ResponseTurns {
 
   userSpeechStopped(): void {
     this.userSpeaking = false
+    this.userUnanswered = true
     // The server's answer to what the user just said comes first; only when none starts in time does
     // our own work run.
     this.userTurn = 'awaiting'
@@ -178,7 +194,7 @@ export class ResponseTurns {
   requestResponse(kind: TurnKind = 'progress', note: () => void = () => {}): void {
     const run = () => {
       note()
-      this.reserveSlot(kind === 'close')
+      this.reserveSlot(kind === 'close', kind !== 'nudge')
       this.io.create()
     }
 
@@ -224,8 +240,9 @@ export class ResponseTurns {
     this.deferred.splice(0, this.deferred.length, ...kept)
   }
 
-  private reserveSlot(relayed = false): void {
+  private reserveSlot(relayed: boolean, own: boolean): void {
     this.requestingRelayed = relayed
+    this.requestingOwn = own
     this.slot = 'requested'
     this.activeResponseId = ''
     // The never-acknowledged check reads this response's words, not the last reply's.
@@ -242,6 +259,7 @@ export class ResponseTurns {
     window.clearTimeout(this.ackTimer)
     this.slot = 'free'
     this.activeResponseId = ''
+    this.ownResponse = false
     this.pump()
   }
 
@@ -270,7 +288,7 @@ export class ResponseTurns {
 
   private sayLine(text: string, relayed: boolean): void {
     // Each line runs as one full response (created → done); it holds the slot from now.
-    this.reserveSlot(relayed)
+    this.reserveSlot(relayed, true)
     this.io.say(text)
   }
 }

@@ -520,8 +520,19 @@ export function organizeSessions(
     }));
 }
 
+/**
+ * A path or address without the slashes at its end. Not `/\/+$/`: that takes time that grows with
+ * the square of a run of slashes, and paths come from the gateway. `slashes` names other
+ * characters to cut as well, such as the backslash.
+ */
+export function trimEndSlashes(path: string, slashes = '/'): string {
+  let end = path.length;
+  while (end > 0 && slashes.includes(path[end - 1])) end -= 1;
+  return path.slice(0, end);
+}
+
 export function normalizePathKey(raw: string): string {
-  return raw.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return trimEndSlashes(raw.trim().replace(/\\/g, '/')).toLowerCase();
 }
 
 export function findMatchingProject(
@@ -548,7 +559,7 @@ export function findMatchingProject(
 }
 
 function folderBasename(pathStr: string): string {
-  const cleaned = pathStr.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const cleaned = trimEndSlashes(pathStr.trim().replace(/\\/g, '/'));
   const parts = cleaned.split('/').filter(Boolean);
   return parts[parts.length - 1] ?? pathStr.trim();
 }
