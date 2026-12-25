@@ -56,7 +56,7 @@ const SHORTCUT_LIST = [
   // General
   {
     id: 'app.focusSearch',
-    description: 'Focus the session search box',
+    description: 'Search chats, messages, settings and actions',
     area: 'General',
     scope: 'global',
     keys: [{ key: 'k', mod: true }],

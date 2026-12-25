@@ -35,6 +35,7 @@ import type {
   JobRecord,
   JobRuns,
   LocalSessionState,
+  MessageSearchResult,
   ModelOptionsResponse,
   NewSessionDefaults,
   PatchSessionRequest,
@@ -303,6 +304,11 @@ export async function getSessionMessages(
     offset: offset ?? null,
     beforeCursor: beforeCursor ?? null,
   });
+}
+
+/** The chats of one agent whose messages hold the words, older ones than the list included. */
+export async function searchMessages(agentId: string, query: string): Promise<MessageSearchResult> {
+  return invokeCommand<MessageSearchResult>('search_messages', { agentId, query });
 }
 
 export async function listSkills(agentId: string): Promise<SkillInfo[]> {

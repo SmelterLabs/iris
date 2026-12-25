@@ -42,7 +42,7 @@ The list loads up to 100 sessions per agent. Search filters the loaded rows, not
 
 From top to bottom:
 
-1. **Search** (`Ctrl+K`) with **+ New** beside it.
+1. **Search sessions** with **+ New** beside it.
 2. **Agent chips.** Click an agent to show only its sessions; click it again or **All** to show every agent. When an agent has unread sessions, a subtle green count badge appears on the right side of its chip so you can spot activity on other agents without switching filters (sessions held in a Smart Folder count on the folder instead). Drag a chip to [put the agents in the order you want](#arranging-the-agent-chips).
 3. If an agent's host cannot be reached, a banner such as **1 offline (Alpha)**. The sessions of the other agents stay usable. **Retry** tries again; it shows a spinner and **Retrying…** until the attempt is over.
 4. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click a session to pin or unpin it.
@@ -76,7 +76,14 @@ The order of the chips also decides which agent a host selects first when you cl
 
 ### Searching and filtering
 
-Type in **Search sessions…** to replace the list with one flat **Results** list. Search looks at session names, the first-message preview, agent and project names, the git branch, the model and the folder path. It does not search message text, and it respects the host, the agent chip and the view menu's filters. Press `Esc` in the box or click **×** to clear it.
+Type in **Search sessions…** to replace the list with one flat **Results** list. Search looks at session names, the first-message preview, agent and project names, the git branch, the model and the folder path. It does not look inside messages (click **Search messages for “…”** under the results for that), and it respects the host, the agent chip and the view menu's filters. Press `Esc` in the box or click **×** to clear it.
+
+Press `Ctrl+K` to search everything, on all your hosts. One box opens over the window and finds:
+
+- **Words inside messages**, also in chats too old for the sidebar. Each result shows the line, the chat, who wrote it and how old it is. Opening it goes to that message and marks the words for a moment. In a very long chat this can take a few seconds.
+- **Chats** by name, **actions** such as starting a session, and **settings**.
+
+`↓` and `↑` move through the results, `Enter` opens one and `Esc` closes the box. A host whose messages could not be searched is named at the bottom with the reason: it was offline, or its connection or version of Hermes has no message search.
 
 The view menu's **Filters** show **Archived** sessions and **Bot and cron sessions**, both hidden by default. Search text, the agent chip and these two filters are reset when Iris restarts.
 
@@ -1062,7 +1069,7 @@ Open **Settings → Keyboard shortcuts** for platform-specific labels. Use Comma
 | Keys | Action |
 | --- | --- |
 | `Ctrl+1` / `Ctrl+2` | Sessions / Schedules |
-| `Ctrl+K` / `Ctrl+N` / `Ctrl+R` | Search sessions / start one / refresh hosts and sessions |
+| `Ctrl+K` / `Ctrl+N` / `Ctrl+R` | Search chats, messages, settings and actions / start a session / refresh hosts and sessions |
 | `Ctrl+B` / `Ctrl+Shift+R` | Toggle the sidebar / workspace rail |
 | `Ctrl+,` / `Ctrl+Shift+W` | Settings / cycle chat widths |
 | `Ctrl+=` or `Ctrl++`, `Ctrl+-`, `Ctrl+0` | Larger, smaller, reset to 100% |

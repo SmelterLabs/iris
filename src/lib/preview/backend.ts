@@ -28,6 +28,8 @@ import type {
   IrisConfig,
   JobRecord,
   JobRuns,
+  MessageSearchHit,
+  MessageSearchResult,
   ModelSwitchEvent,
   NewSessionDefaults,
   PersistedMessage,
@@ -1521,6 +1523,42 @@ const handlers: Record<string, Handler> = {
         next_cursor: hasMore ? String(start) : null,
       },
     };
+  },
+  search_messages: ({ agentId, query }): MessageSearchResult => {
+    // One host stands for a machine without message search.
+    if (agentOf(agentId).hostId === SAMPLE_TASKS_UNSUPPORTED_HOST) return { supported: false, hits: [] };
+    const words = String(query ?? '').trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return { supported: true, hits: [] };
+    const escaped = words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const phrase = new RegExp(escaped.join('\\s+'), 'i');
+    const anyWord = new RegExp(escaped.join('|'), 'gi');
+    const hits: MessageSearchHit[] = [];
+    for (const session of state.sessions) {
+      if (session.agentId !== agentId) continue;
+      const found = session.messages.filter((m) =>
+        words.every((word) => messageText(m).toLowerCase().includes(word.toLowerCase())),
+      );
+      const exact = found.find((m) => phrase.test(messageText(m)));
+      const message = exact ?? found[0];
+      if (!message) continue;
+      const text = messageText(message);
+      const at = Math.max(0, text.search(exact ? phrase : new RegExp(escaped[0], 'i')));
+      const from = Math.max(0, at - 60);
+      const to = Math.min(text.length, at + 160);
+      hits.push({
+        sessionId: session.id,
+        title: session.title.trim() || null,
+        snippet:
+          (from > 0 ? '...' : '') +
+          text.slice(from, to).replace(anyWord, '>>>$&<<<') +
+          (to < text.length ? '...' : ''),
+        role: message.role,
+        lastActive: session.updatedAt,
+        archived: session.archived,
+        exact: Boolean(exact),
+      });
+    }
+    return { supported: true, hits };
   },
   set_session_model: ({ agentId, sessionId, body }) => {
     const session = findSession(agentId, sessionId);

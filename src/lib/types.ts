@@ -784,6 +784,27 @@ export interface JobRuns {
   runs: JobRun[];
 }
 
+/** One chat a gateway found by its messages, its name or its id. */
+export interface MessageSearchHit {
+  sessionId: string;
+  title: string | null;
+  /** The matching line, with each matching word between `>>>` and `<<<`. */
+  snippet: string;
+  /** Who wrote the matching message; null when the name or the id matched instead. */
+  role: string | null;
+  /** Last activity of the chat, in epoch seconds. */
+  lastActive: number | null;
+  archived: boolean;
+  /** The words stand next to each other, in the order they were typed. */
+  exact: boolean;
+}
+
+export interface MessageSearchResult {
+  /** False where messages cannot be searched (the older HTTP API, an older Hermes). */
+  supported: boolean;
+  hits: MessageSearchHit[];
+}
+
 export interface AllJobsResponse {
   jobs: JobRecord[];
   errors: AgentFetchError[];
