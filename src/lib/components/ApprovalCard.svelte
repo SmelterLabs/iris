@@ -242,6 +242,16 @@
     </div>
   {/if}
 
+  <!-- Why the gateway asked -->
+  {#if approval.why && !expiry}
+    <div class="mt-2 flex items-baseline gap-1.5 text-xs" data-approval-why>
+      <span class="shrink-0 font-medium iris-text">Why you are asked</span>
+      {#key approval.why}
+        <ApprovalText text={approval.why} />
+      {/key}
+    </div>
+  {/if}
+
   <!-- Actions -->
   <!-- On a phone held upright: Deny and Approve Once share the first line, the wider scopes the
        second. A phone on its side has the width for one line, and no height for two. -->

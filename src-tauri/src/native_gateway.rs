@@ -852,6 +852,10 @@ pub async fn search_messages(
 // Session history (`native-http /api/sessions/{id}/messages` + WS `session.transcript`)
 // ---------------------------------------------------------------------------------------
 
+/// `forkRevision` of a page read over the session connection. The gateway itself checks there that
+/// the chosen message is still part of the transcript, so no digest of the page is needed.
+const NATIVE_FORK_REVISION: &str = "gateway";
+
 fn build_session_messages_path(
     session_id: &str,
     profile: Option<&str>,
@@ -937,7 +941,10 @@ pub(crate) async fn get_session_messages_native_with(
         .await
     {
         Ok(resp) if (200..300).contains(&resp.status) => {
-            let parsed = parse_native_http_json(&resp, &path).map_err(|e| e.to_string())?;
+            let mut parsed = parse_native_http_json(&resp, &path).map_err(|e| e.to_string())?;
+            if let Some(page) = parsed.as_object_mut() {
+                page.insert("forkRevision".into(), json!(NATIVE_FORK_REVISION));
+            }
             return Ok(Some(parsed));
         }
         Err(err @ LinkError::Unavailable(_)) => return Err(map_native_err(err)),
@@ -1168,6 +1175,20 @@ pub async fn delete_session_native(
     }
 }
 
+/// Why the gateway would not fork at the chosen message, in words the reader can act on.
+fn message_fork_refusal(reason: &str) -> String {
+    match reason {
+        "invalid_params" => {
+            "This message is no longer part of the active transcript. Reload the transcript and choose another message.".into()
+        }
+        "session_busy" => "Wait for this turn to finish before forking from a message.".into(),
+        "runtime_coordination_required" => {
+            "This chat cannot be forked from a message over the session connection.".into()
+        }
+        other => format!("The gateway refused to fork from this message ({other})."),
+    }
+}
+
 pub async fn fork_session_native(
     state: &AppState,
     cfg: &IrisConfig,
@@ -1196,6 +1217,9 @@ pub async fn fork_session_native(
     .await
     {
         Ok(res) => res,
+        Err(LinkError::Refused { reason, .. }) if through_message_id.is_some() => {
+            return Err(message_fork_refusal(&reason));
+        }
         Err(err) => return Err(map_native_err(err)),
     };
     let child_id = result
@@ -1887,6 +1911,7 @@ pub async fn cancel_provider_login_native(
     }
 }
 
+/// The name of the variable the key was stored in, or an empty text when the gateway names none.
 pub async fn set_provider_api_key_native(
     state: &AppState,
     cfg: &IrisConfig,
@@ -1901,19 +1926,13 @@ pub async fn set_provider_api_key_native(
         .rpc_call(
             profile.as_deref(),
             "model.save_key",
-            json!({ "provider": provider_id, "api_key": api_key }),
+            json!({ "slug": provider_id, "api_key": api_key }),
             RPC_TIMEOUT,
         )
         .await
     {
-        Ok(val) => {
-            let msg = val
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("API key saved on the gateway.")
-                .to_string();
-            Ok(Some(msg))
-        }
+        // The answer is the provider's refreshed row; it does not name the variable.
+        Ok(_) => Ok(Some(String::new())),
         Err(err) => Err(map_native_err(err)),
     }
 }

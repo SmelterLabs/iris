@@ -8,6 +8,7 @@ import {
   hasBackendRuntime,
   invokeCommand,
   listenEvent,
+  readCommandError,
   type TransportUnlistenFn as UnlistenFn,
 } from '../transport';
 import type { HiddenProject, IrisConfig } from '../types';
@@ -24,7 +25,9 @@ const NEEDS_APP = 'Changing hosts, agents and projects needs the Iris desktop ap
 
 function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (!hasBackendRuntime()) return Promise.reject({ message: NEEDS_APP, fields: [] });
-  return invokeCommand<T>(command, args);
+  return invokeCommand<T>(command, args).catch((err: unknown) => {
+    throw readCommandError(err);
+  });
 }
 
 export function getWorkspace(): Promise<WorkspaceSnapshot> {

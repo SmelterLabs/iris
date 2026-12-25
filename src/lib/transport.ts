@@ -196,6 +196,20 @@ export function _setReloadPageForTest(reload: () => void): void {
   reloadPage = reload;
 }
 
+/**
+ * A command that refuses with an object (a message and the fields it is about) arrives as that
+ * object in the app, and as its JSON text over HTTP.
+ */
+export function readCommandError(err: unknown): unknown {
+  if (typeof err !== 'string') return err;
+  try {
+    const parsed: unknown = JSON.parse(err);
+    return parsed && typeof parsed === 'object' ? parsed : err;
+  } catch {
+    return err;
+  }
+}
+
 type EventHandler = (event: { payload: unknown }) => void;
 
 let sharedEventSource: EventSource | null = null;

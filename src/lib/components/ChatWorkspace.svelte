@@ -1785,7 +1785,8 @@
       return 'Fork from here is unavailable across continued transcripts. Use /fork for the entire chat.';
     }
     if (!boundary.messageId) return 'This message has no stable saved ID. Reload the transcript and try again.';
-    if (!forkRevision || !/^[0-9a-f]{64}$/.test(forkRevision)) {
+    // `gateway`: over the session connection the gateway checks the message itself.
+    if (!forkRevision || !/^(gateway|[0-9a-f]{64})$/.test(forkRevision)) {
       return 'Fork from here needs a compatible Iris gateway bridge. Use /fork for the entire chat.';
     }
     return null;
