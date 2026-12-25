@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SHORTCUTS } from '../shortcuts';
 import { VIEW_LABELS } from './options';
-import { listSettingsSections } from './sections';
+import { STATUS_SECTION, listSettingsSections } from './sections';
 import { SETTING_ENTRIES, searchSettings } from './settingsSearch';
 
 const sections = listSettingsSections(true);
@@ -33,6 +33,13 @@ describe('settings search', () => {
     const larger = results.find((r) => r.label.startsWith('Make the text larger'))!;
     expect(larger).toMatchObject({ kind: 'shortcut', sectionId: 'shortcuts' });
     expect(larger.detail).toMatch(/^Keyboard shortcuts · .*=/);
+  });
+
+  it('leads to the Status page, and not to settings of a bar that is not there, on a phone', () => {
+    const labels = (query: string) => searchSettings(query, [STATUS_SECTION, ...sections]).map((r) => r.label);
+    expect(names('status bar')).toContain('Status bar');
+    expect(labels('status bar')).not.toContain('Status bar');
+    expect(labels('gpu')[0]).toBe('Status');
   });
 
   it('finds every page and every shortcut by its own name', () => {

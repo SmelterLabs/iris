@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { viewport } from '../compactViewport.svelte';
   import { onDestroy, tick, untrack } from 'svelte';
   import {
     activeArtifact,
@@ -553,7 +554,7 @@
       <span class="iris-dim"><RightRailIcon name="artifacts" class="h-6 w-6" /></span>
       <h2 class="text-sm font-medium iris-ink">No artifacts open</h2>
       <p class="max-w-[17rem] text-xs leading-relaxed iris-muted">
-        Click a file path or a file link in the chat to read it here, beside the conversation.
+        {viewport.compact ? 'Tap' : 'Click'} a file path or a file link in the chat to read it here, beside the conversation.
       </p>
       <p class="max-w-[17rem] text-[11px] leading-relaxed iris-dim">
         Markdown, web pages, images, PDF files, code and diffs.
@@ -688,7 +689,7 @@
             {#each fileActions as action (action.label)}
               <button
                 type="button"
-                class="iris-artifact-action inline-flex items-center"
+                class="iris-artifact-action inline-flex items-center justify-center"
                 title={action.label}
                 aria-label={action.label}
                 disabled={fileActionBusy}

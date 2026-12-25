@@ -15,6 +15,8 @@ export interface FileEntryMenuInput {
   canReveal: boolean;
   /** Why the file manager cannot be opened, when it cannot. */
   revealTitle: string;
+  /** False leaves the item out: on a phone it could never work. */
+  offerReveal?: boolean;
 }
 
 export interface FileEntryMenuActions {
@@ -66,6 +68,6 @@ export function fileEntryMenuItems(input: FileEntryMenuInput, actions: FileEntry
     { id: 'copy-relative', label: 'Copy relative path', run: actions.copyRelativePath },
     { separator: true },
     folder && { id: 'browse', label: 'Show only this folder', icon: 'folder', run: actions.browse },
-    revealMenuItem(input, actions.reveal),
+    input.offerReveal !== false && revealMenuItem(input, actions.reveal),
   ];
 }

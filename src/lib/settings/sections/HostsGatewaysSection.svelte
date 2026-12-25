@@ -579,7 +579,7 @@
     {@const removingThis = mode.kind === 'remove' && mode.id === host.id}
     <div class="iris-card px-4 py-3.5">
       <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-        <div class="min-w-0 flex-1">
+        <div class="min-w-0 flex-1 max-md:basis-full">
           <div class="flex items-center gap-2">
             <span class="h-2 w-2 shrink-0 rounded-full {DOT[status.tone]}" aria-hidden="true"></span>
             <span class="truncate text-[13px] font-medium iris-ink">{host.name}</span>

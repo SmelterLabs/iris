@@ -97,3 +97,69 @@ describe('GPU status bar interaction', () => {
     expect(read).toHaveBeenCalledTimes(count);
   });
 });
+
+describe('the status bar as a page of Settings', () => {
+  const props = {
+    asPage: true,
+    density: 'comfortable' as const,
+    sessionActive: false,
+    metrics: null,
+    lastUsage: null,
+    sessionModel: null,
+    liveRate: null,
+    lastRate: null,
+    streaming: false,
+    appVersion: '0.1.0',
+    buildSha: 'unstamped',
+    buildDate: 'unstamped',
+    deployStatus: null,
+    deployCheckedAtMs: null,
+    onOpenUpdate: () => {},
+    hostStates: [
+      { hostId: 'host-local', name: 'Local', online: true, version: '1.2.0' },
+      { hostId: 'host-remote', name: 'Remote', online: false, error: 'Connection refused' },
+    ],
+  };
+  const text = (selector: string) => document.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim();
+
+  it('names every gateway with its state, and opens the page behind a card', async () => {
+    const onOpenSection = vi.fn();
+    component = mount(StatusBar, { target: document.body, props: { ...props, onOpenSection } as never });
+    flushSync();
+    expect(document.querySelector('footer')).toBeNull();
+    expect(text('[data-status-host="host-local"]')).toContain('Local Online · Hermes 1.2.0');
+    expect(text('[data-status-host="host-remote"]')).toContain('Offline Connection refused');
+    expect(text('[data-status-page]')).toContain('Open a chat to see its figures here.');
+    expect(text('[data-status-page]')).toContain('No connected gateway reports a GPU.');
+    for (const button of document.querySelectorAll<HTMLButtonElement>('section h2 + button')) button.click();
+    expect(onOpenSection.mock.calls.flat()).toEqual(['hosts', 'accounts', 'about']);
+  });
+
+  it('shows what the bar was told to hide, and reads the usage again when it opens', async () => {
+    const onRefreshAccountUsage = vi.fn();
+    read.mockResolvedValue([
+      { index: 0, name: 'Demo GPU', utilization: 13, memoryUsedBytes: 1, memoryTotalBytes: 2, temperature: 48 },
+    ]);
+    component = mount(StatusBar, {
+      target: document.body,
+      props: {
+        ...props,
+        sessionActive: true,
+        hiddenItems: ['gpu', 'cache', 'account-usage'],
+        gpuHosts: [{ hostId: 'host-remote', name: 'Remote' }],
+        onRefreshAccountUsage,
+      } as never,
+    });
+    flushSync();
+    expect(onRefreshAccountUsage).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(button()?.textContent).toContain('GPU 13%'));
+    button()!.click();
+    flushSync();
+    expect(panel()?.textContent).toContain('Demo GPU');
+    // The name of a reading is not said twice.
+    for (const row of document.querySelectorAll('.iris-status-rows > [data-segment]')) {
+      const label = row.querySelector('span')!.textContent!;
+      expect(row.querySelector('p')!.textContent!.split('\n')[0]).not.toBe(label);
+    }
+  });
+});

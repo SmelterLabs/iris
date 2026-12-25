@@ -407,10 +407,10 @@ describe('narrow window', () => {
     }
   });
 
-  it('shows icons only when the window itself is too narrow for the labels', () => {
+  it('keeps the name of every tab on a phone, where the strip scrolls', () => {
     setWindowWidth(390);
     render();
-    expect(rail()?.dataset.labels).toBe('icons');
+    expect(rail()?.dataset.labels).toBe('shown');
   });
 
   it('docks again, at the saved width, when the window grows', () => {

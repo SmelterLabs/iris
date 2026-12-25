@@ -1255,8 +1255,11 @@ In a phone-sized window Iris is one column, with controls sized for a thumb.
 - **Background tasks:** their number stands beside the chat's title. Tap it to open the list and again to close it.
 - **Approvals:** **Deny** and **Approve Once** stand side by side in large buttons, with **Always Allow** and **Allow Session** below them.
 - **Photos and files:** tap **+**, then **Upload photos or images** to take a picture or choose one, or **Upload files** for anything else.
-- **Workspace rail:** opens over the whole chat. Tap **×** to return.
-- **No status bar:** the version and updates are in **Settings → About**; the ring beside **Send** shows the context window.
+- **Workspace rail:** opens over the whole chat, with the name of every tab; swipe the row of tabs sideways for the rest. Tap **×** to return. In **Files**, the **⋮** at the end of a row opens its actions.
+- **Settings:** opens on the list of pages. Tap a page to open it and the arrow at its top left to return to the list. Pages about a mouse or the status bar leave out what a phone does not have. In **Accounts**, **↑** and **↓** change which account is used first.
+- **Status:** a phone has no status bar. **Settings → Status** shows the same and more: every gateway and whether it is online, the figures of the open chat, the GPUs (**Details** lists each one and the loaded models), account usage, and the versions. When an update is ready, **Update available** stands there and beside **Status** in the list.
+- **Schedules:** the host, agent and state filters are behind **Filters**, which shows how many are in use.
+- **Dialogs** end above the keyboard and scroll inside themselves; the main buttons of longer forms stay in view.
 - **On its side:** a phone held sideways keeps the same single column. The message box is one line there also while an agent works, with **Stop** at its end, and the approval buttons are in one row. When an approval or a waiting message leaves too little height, the area scrolls: **Stop** stays in view and you swipe down for the rest.
 
 ### What's different in the browser

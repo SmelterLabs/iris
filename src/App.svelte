@@ -278,6 +278,7 @@
     mergeSessionMetrics,
     parseHiddenStatusItems,
     parseStatusBarAccountUsage,
+    updateAvailable as appUpdateAvailable,
     summarizeAccountUsage,
     toSessionMetricsView,
     type ProviderUsageSummary,
@@ -781,6 +782,8 @@
   // The Settings view is mounted only while open; the last section is remembered.
   let settingsOpen = $state(false);
   let settingsSectionId = $state('appearance');
+  /** Counts requests for one page since Settings was opened; 0 while nobody asked for one. */
+  let settingsPageRequest = $state(0);
   const settingsShortcut = shortcutLabel('app.openSettings');
   let focusBeforeSettings: HTMLElement | null = null;
 
@@ -788,6 +791,7 @@
   function setSettingsOpen(open: boolean) {
     if (open === settingsOpen || (open && !bootstrap)) return;
     if (open) {
+      settingsPageRequest = 0;
       focusBeforeSettings =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       settingsOpen = true;
@@ -3836,6 +3840,7 @@
   function openSettingsSection(sectionId: string) {
     settingsSectionId = sectionId;
     setSettingsOpen(true);
+    settingsPageRequest += 1;
   }
 
   function toggleRightRail() {
@@ -5264,9 +5269,9 @@
   />
 
   {#if actionError}
-    <div class="iris-tint-err flex items-center justify-between px-3 py-1.5 text-xs">
-      <span>{actionError}</span>
-      <button class="iris-wash-hover rounded px-1.5" onclick={() => (actionError = null)}>×</button>
+    <div class="iris-tint-err flex items-center justify-between px-3 py-1.5 text-xs" data-phone-ui>
+      <span class="min-w-0 [overflow-wrap:anywhere]">{actionError}</span>
+      <button class="iris-wash-hover shrink-0 rounded px-1.5" aria-label="Dismiss" onclick={() => (actionError = null)}>×</button>
     </div>
   {/if}
 
@@ -5693,6 +5698,9 @@
           onClose={() => setSettingsOpen(false)}
           reveal={settingReveal}
           onRevealed={() => (settingReveal = null)}
+          pageRequest={settingsPageRequest}
+          updateAvailable={appUpdateAvailable(deployStatus, updateCheck)}
+          status={isMobileViewport ? phoneStatus : undefined}
         />
       {/await}
     {/if}
@@ -5712,13 +5720,22 @@
   {/if}
 
   <!-- Status bar: below the sidebar, the chat and any side panel, across the whole window.
-       A phone has no room for it: the version and updates are in Settings, About. -->
-  {#if statusBarVisible && bootstrap && !isMobileViewport}
-    {@const barSession =
-      !settingsOpen && activeView === 'sessions' ? selectedSession : null}
+       A phone has no room for it: what it shows is a page of Settings there. -->
+  {#if statusBarVisible && !isMobileViewport}
+    {@render statusBar(!settingsOpen && activeView === 'sessions' ? selectedSession : null, false)}
+  {/if}
+</div>
+
+{#snippet phoneStatus()}
+  {@render statusBar(selectedSession, true)}
+{/snippet}
+
+{#snippet statusBar(barSession: SessionSummary | null, asPage: boolean)}
+  {#if bootstrap}
     {@const barKey = barSession ? sessionKey(barSession) : null}
     <StatusBar
       {density}
+      {asPage}
       sessionActive={barSession !== null}
       metrics={barKey ? (metricsBySession[barKey] ?? null) : null}
       runUsage={barKey ? (activeRuns[barKey]?.usage ?? null) : null}
@@ -5753,9 +5770,11 @@
       gpuFocused={windowFocused}
       gpuAgents={bootstrap.config.agents}
       gpuAgentId={barSession?.agentId ?? null}
+      hostStates={hostHealth}
+      onOpenSection={openSettingsSection}
     />
   {/if}
-</div>
+{/snippet}
 
 <UpdateDialog
   open={updateDialogOpen}
@@ -5774,10 +5793,7 @@
   onUpdateStarted={() => {
     deployRevealRequest += 1;
   }}
-  onOpenSettingsAbout={() => {
-    settingsSectionId = 'about';
-    setSettingsOpen(true);
-  }}
+  onOpenSettingsAbout={() => openSettingsSection('about')}
 />
 
 <DownloadToast />

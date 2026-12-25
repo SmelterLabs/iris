@@ -162,8 +162,9 @@ MEASURE = r"""
       add('off-screen', el, `at ${round(full.left)},${round(full.top)}, ${round(full.width)} x ${round(full.height)} px`);
     }
 
-    // A link inside a sentence is as tall as its line.
-    const inSentence = getComputedStyle(el).display === 'inline' && el.closest('p, li, td, .iris-md');
+    // A link inside a sentence is as tall as its line, and so is the line number of a diff.
+    const inSentence =
+      (getComputedStyle(el).display === 'inline' && el.closest('p, li, td, .iris-md')) || el.matches('.iris-diff-numbers');
     if (!inSentence && (full.width < TARGET || full.height < TARGET)) {
       const x = (full.left + full.right) / 2, y = (full.top + full.bottom) / 2;
       // It may answer to touches around it.
@@ -216,6 +217,8 @@ class Files(SimpleHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    # Several browsers ask at once; the default queue of 5 refuses some of them.
+    request_queue_size = 128
 
     def handle_error(self, request, client_address) -> None:
         """A closed page drops its connections; that is no news."""
@@ -265,6 +268,8 @@ def capture(
     try:
         page.goto(f"{origin}{PAGE}?{first.query}&scene={state.scene}")
         page.locator("[data-composer], [data-no-chat]").first.wait_for(timeout=30_000)
+        if not page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent')"):
+            raise Error("the page came without its stylesheet")
         page.evaluate("document.fonts.ready")
         page.wait_for_timeout(150)
         try:

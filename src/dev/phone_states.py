@@ -522,7 +522,10 @@ def _(i):
 @state("rail-files-menu", REST)
 def _(i):
     i.rail("Files", "Add a dark mode toggle")
-    i.hold('[data-file-row="README.md"]')
+    if i.phone:
+        i.press('[data-file-row="README.md"] [data-file-action="more"]')
+    else:
+        i.hold('[data-file-row="README.md"]')
 
 
 @state("rail-changes-session", REST)
@@ -625,6 +628,12 @@ def _(i):
     i.page.get_by_placeholder("Search jobs").fill("nothing")
 
 
+@state("schedules-filters", REST, phone_only=True)
+def _(i):
+    i.crons()
+    i.press("[data-crons-filters]")
+
+
 @state("schedules-job-menu", REST)
 def _(i):
     i.crons()
@@ -668,6 +677,48 @@ for section in (
     "sandboxes",
 ):
     STATES.append(State(f"settings-{section}", REST, lambda i, section=section: i.settings(section)))
+
+
+@state("settings-list", REST, phone_only=True)
+def _(i): i.press(i.button("Settings", exact=True))
+
+
+@state("settings-list-update", REST, scene="update", phone_only=True)
+def _(i):
+    i.press(i.button("Settings", exact=True))
+    i.settle(300)
+
+
+def _status(i: Iris) -> None:
+    i.chat()
+    i.settings("status")
+    i.page.locator('[data-status-page] [data-segment="gpu"]').wait_for()
+
+
+@state("settings-status", REST, phone_only=True)
+def _(i): _status(i)
+
+
+@state("settings-status-end", REST, phone_only=True)
+def _(i):
+    _status(i)
+    i.page.locator('[data-status-page] [data-segment="version"]').scroll_into_view_if_needed()
+
+
+@state("settings-status-gpus", REST, phone_only=True)
+def _(i):
+    _status(i)
+    i.press('[data-segment="gpu"]')
+
+
+@state("settings-status-offline", REST, scene="offline", phone_only=True)
+def _(i): i.settings("status")
+
+
+@state("settings-rename-account", REST, typing=True)
+def _(i):
+    i.settings("accounts")
+    i.press(i.button("Rename"))
 
 
 @state("settings-search", REST, typing=True)

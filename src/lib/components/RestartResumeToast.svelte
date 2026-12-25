@@ -18,6 +18,7 @@
     role="status"
     aria-live="polite"
     data-testid="restart-resume-toast"
+    data-phone-ui
     class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b px-3 py-1.5 text-xs {notice.tone === 'warn'
       ? 'iris-tint-warn'
       : 'iris-tint-info'}"

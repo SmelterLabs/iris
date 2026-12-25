@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { viewport } from '../compactViewport.svelte';
   import { tick, untrack } from 'svelte';
   import { getSubagentTail, getSubagentTranscript, steerSubagent, stopSubagent } from '../ipc';
   import { modelTint, modelTintStyle } from '../modelTint';
@@ -719,7 +720,7 @@
         {#if view.steps.length > 0 || (liveWorker && supported)}
           <div class="iris-stream-section text-scaled-[10px]">
             <span>Tool calls</span>
-            <span>{view.steps.length > 0 ? 'click a step' : 'none yet'}</span>
+            <span>{view.steps.length > 0 ? viewport.compact ? 'tap a step' : 'click a step' : 'none yet'}</span>
           </div>
           <div class="iris-stream-steps" data-stream-steps>
             {#if olderCursor && messages}

@@ -236,7 +236,7 @@
           {#if dropNotice}
             <p class="text-[11px] leading-relaxed" style="color: var(--warn-ink);" role="alert">{dropNotice}</p>
           {:else if !path && canDropHere && !remote}
-            <p class="text-[11px] leading-relaxed iris-dim">
+            <p class="compact:hidden text-[11px] leading-relaxed iris-dim">
               You can also drag a folder here from your file manager.
             </p>
           {/if}
@@ -266,7 +266,8 @@
           <p class="iris-tint-err rounded-lg px-3 py-2 text-[11px]" role="alert">{formError}</p>
         {/if}
 
-        <div class="flex items-center justify-end gap-2 pt-1">
+        <!-- The form scrolls in a small window; its buttons stay in sight. -->
+        <div class="flex items-center justify-end gap-2 pt-1" data-form-actions>
           <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={onClose}>Cancel</button>
           <button type="submit" class="iris-btn-primary px-3.5 py-1.5 text-xs disabled:opacity-50" disabled={!canAdd}>
             {saving ? 'Adding…' : 'Add project'}

@@ -145,7 +145,7 @@
       aria-modal="true"
       aria-labelledby="iris-update-dialog-title"
     >
-      <div class="flex items-start justify-between gap-3">
+      <div class="flex items-start justify-between gap-3" data-dialog-head>
         <div>
           <h2 id="iris-update-dialog-title" class="text-[15px] font-semibold iris-ink">
             {plan.headline}
@@ -228,7 +228,11 @@
         {/if}
       </div>
 
-      <div class="mt-5 flex items-center justify-between gap-2">
+      <!-- On a phone the way to Settings has a line of its own, under the main buttons. -->
+      <div
+        class="mt-5 flex items-center justify-between gap-2 compact:flex-col-reverse compact:items-stretch compact:gap-1"
+        data-dialog-actions
+      >
         <button
           type="button"
           class="text-xs iris-muted underline-offset-2 hover:underline"
@@ -238,7 +242,7 @@
           Change channel in Settings
         </button>
 
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 compact:justify-end">
           <button
             type="button"
             class="iris-control px-3 py-1.5 text-xs disabled:opacity-50"

@@ -433,7 +433,7 @@
         {reach.label}
       </span>
 
-      <div class="ml-auto flex shrink-0 items-center gap-0.5">
+      <div class="ml-auto flex shrink-0 items-center gap-0.5 max-md:w-full max-md:justify-between">
         {@render toolButton('reload', 'Reload', reload, view === 'disconnected' || view === 'invalid', 'reload')}
         {#if rail}
           {@render toolButton(

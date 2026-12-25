@@ -245,6 +245,11 @@
     unknown: { mark: '–', spoken: 'Last run:', ink: 'var(--text-muted)' },
   };
 
+  // In a compact window the three filters open under the search.
+  let filtersOpen = $state(false);
+  const filtersOn = $derived([hostFilter, agentFilter, statusFilter !== 'all'].filter(Boolean).length);
+  const FILTER = $derived(`compact:order-3 compact:basis-28 compact:flex-1 ${filtersOpen ? '' : 'compact:hidden'}`);
+
   function openJobMenu(job: JobRecord, event: MouseEvent & { currentTarget: HTMLButtonElement }) {
     const rect = event.currentTarget.getBoundingClientRect();
     openContextMenu({
@@ -428,23 +433,39 @@
 
 <svelte:window onkeydown={handleModalKeydown} />
 
-<div class="flex min-h-0 flex-1 flex-col bg-transparent">
-  <!-- Header & Filter Strip -->
-  <div class="iris-chat-header flex shrink-0 flex-wrap items-center justify-between gap-2 px-5 py-3">
-    <div>
-      <h1 class="text-sm font-semibold iris-ink">Scheduled Jobs (All Hosts)</h1>
+<div class="flex min-h-0 flex-1 flex-col bg-transparent" data-phone-ui>
+  <!-- Header & Filter Strip. In a compact window it is one row of flex items: the title with the
+       main buttons, then the search with the filters folded behind a button. -->
+  <div class="iris-chat-header flex shrink-0 flex-wrap items-center justify-between gap-2 px-5 py-3 compact:px-3 compact:py-2">
+    <div class="compact:min-w-0 compact:flex-1">
+      <h1 class="text-sm font-semibold iris-ink">Scheduled Jobs <span class="compact:hidden">(All Hosts)</span></h1>
       <p class="text-[11px] iris-dim">
         {filteredJobs.length} of {jobs.length} job{jobs.length === 1 ? '' : 's'} across {hosts.length} host{hosts.length === 1 ? '' : 's'}
       </p>
     </div>
 
-    <div class="flex flex-wrap items-center gap-1.5 text-xs">
+    <div class="flex flex-wrap items-center gap-1.5 text-xs compact:contents">
       <input
         bind:value={search}
         type="text"
         placeholder="Search jobs…"
-        class="iris-input w-44 px-2.5 py-1 text-xs"
+        class="iris-input w-44 px-2.5 py-1 text-xs compact:order-1 compact:min-w-0 compact:flex-1 compact:basis-40 compact:max-md:basis-[calc(100%-8rem)]"
       />
+
+      <button
+        type="button"
+        class="{filtersOn > 0 ? 'iris-control-active' : 'iris-control'} hidden shrink-0 px-3 compact:order-2 compact:block"
+        aria-expanded={filtersOpen}
+        data-crons-filters
+        onclick={() => (filtersOpen = !filtersOpen)}
+      >
+        Filters{filtersOn > 0 ? ` (${filtersOn})` : ''}
+      </button>
+
+      {#if filtersOpen}
+        <!-- The filters start a line of their own instead of squeezing the title. -->
+        <span class="hidden compact:order-3 compact:block compact:basis-full" aria-hidden="true"></span>
+      {/if}
 
       <select
         bind:value={hostFilter}
@@ -453,7 +474,8 @@
             agentFilter = '';
           }
         }}
-        class="iris-control px-2 py-1 text-xs"
+        aria-label="Host"
+        class="iris-control px-2 py-1 text-xs {FILTER}"
       >
         <option value="">All hosts</option>
         {#each hosts as h}
@@ -463,7 +485,8 @@
 
       <select
         bind:value={agentFilter}
-        class="iris-control px-2 py-1 text-xs"
+        aria-label="Agent"
+        class="iris-control px-2 py-1 text-xs {FILTER}"
       >
         <option value="">All agents</option>
         {#each visibleAgents as a}
@@ -473,7 +496,8 @@
 
       <select
         bind:value={statusFilter}
-        class="iris-control px-2 py-1 text-xs"
+        aria-label="State"
+        class="iris-control px-2 py-1 text-xs {FILTER}"
       >
         <option value="all">All states</option>
         <option value="active">Active</option>
@@ -486,7 +510,7 @@
         onclick={() => void refreshJobs()}
         disabled={loading}
       >
-        {loading ? '…' : '↻ Refresh'}
+        {loading ? '…' : '↻'} <span class={loading ? 'sr-only' : 'compact:sr-only'}>Refresh</span>
       </button>
 
       <button
@@ -534,7 +558,7 @@
   {/if}
 
   <!-- Job Rows -->
-  <div class="flex-1 overflow-y-auto px-5 py-4">
+  <div class="flex-1 overflow-y-auto px-5 py-4 compact:px-3 compact:py-3">
     {#if loading && jobs.length === 0}
       <div class="space-y-2">
         {#each [1, 2, 3, 4] as _}
@@ -743,7 +767,7 @@
       aria-modal="true"
       aria-labelledby="cron-job-modal-title"
     >
-      <div class="mb-4 flex items-center justify-between">
+      <div class="mb-4 flex items-center justify-between" data-dialog-head>
         <h2 id="cron-job-modal-title" class="text-sm font-semibold iris-ink">
           {editingJob ? 'Edit Scheduled Job' : 'New Scheduled Job'}
         </h2>
@@ -884,7 +908,7 @@
           </div>
         {/if}
 
-        <div class="flex items-center justify-end gap-2 pt-2">
+        <div class="flex items-center justify-end gap-2 pt-2" data-dialog-actions>
           <button
             type="button"
             class="iris-control px-3 py-1.5 text-xs"

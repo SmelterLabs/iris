@@ -16,12 +16,15 @@ interface SettingEntry {
   words?: string;
   /** Where or when the page shows it, for a setting that is not simply there. */
   where?: string;
+  /** About the status bar, which a phone has as the page Status instead. */
+  bar?: true;
 }
 
 /** Other words for whole pages. */
 const PAGE_WORDS: Record<string, string> = {
   shortcuts: 'keys hotkeys',
   about: 'version build',
+  status: 'gateway offline update gpu video memory account usage quota cache tokens speed',
   voice: 'calls speech engine preview',
   'models-providers': 'sign in login api key',
   accounts: 'priority active credential pool',
@@ -42,9 +45,9 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
   { section: 'appearance', label: 'Show message usage', words: 'tokens' },
   { section: 'appearance', label: 'Session list density', words: 'compact comfortable rows' },
   { section: 'appearance', label: 'Menu transparency', words: 'glass solid contrast' },
-  { section: 'appearance', label: 'Status bar', words: 'context cache tokens' },
-  { section: 'appearance', label: 'Status bar GPU status', words: 'video memory' },
-  { section: 'appearance', label: 'Status bar account usage', words: 'quota' },
+  { section: 'appearance', label: 'Status bar', words: 'context cache tokens', bar: true },
+  { section: 'appearance', label: 'Status bar GPU status', words: 'video memory', bar: true },
+  { section: 'appearance', label: 'Status bar account usage', words: 'quota', bar: true },
   { section: 'appearance', label: 'Alerts on this device', words: 'notifications blocked permission test' },
   { section: 'appearance', label: 'Alert when an agent needs you', words: 'notifications approval question' },
   { section: 'appearance', label: 'Alert when long work finishes', words: 'notifications done completed' },
@@ -133,6 +136,7 @@ interface Candidate extends SettingsSearchResult {
 
 function candidates(sections: readonly SettingsSection[]): Candidate[] {
   const found: Candidate[] = [];
+  const statusPage = sections.some((section) => section.id === 'status');
   for (const { id, label } of sections) {
     found.push({
       key: `page:${id}`,
@@ -143,7 +147,7 @@ function candidates(sections: readonly SettingsSection[]): Candidate[] {
       haystack: `${label} ${PAGE_WORDS[id] ?? ''}`,
     });
     for (const entry of SETTING_ENTRIES) {
-      if (entry.section !== id) continue;
+      if (entry.section !== id || (entry.bar && statusPage)) continue;
       found.push({
         key: `setting:${id}:${entry.label}`,
         kind: 'setting',

@@ -900,3 +900,42 @@ describe('states with nothing to list', () => {
     expect(document.querySelector('[data-files-retry]')).not.toBeNull();
   });
 });
+
+describe('on a phone', () => {
+  function setWidth(width: number) {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+    window.dispatchEvent(new Event('resize'));
+    flushSync();
+  }
+  beforeEach(() => setWidth(390));
+  afterEach(() => setWidth(1024));
+
+  const more = (name: string) => row(name).querySelector<HTMLButtonElement>('[data-file-action="more"]')!;
+
+  it('gives every row one button, which opens its menu', async () => {
+    render(backend());
+    await settle();
+    expect(row('README.md').querySelectorAll('button')).toHaveLength(1);
+    await click(more('README.md'));
+    expect(shownMenu()!.getAttribute('aria-label')).toBe('Actions for README.md');
+    expect(menuLabels()).toContain('Copy path');
+  });
+
+  it('opens the menu of a folder without opening the folder', async () => {
+    const fake = backend();
+    render(fake);
+    await settle();
+    await click(more('src'));
+    expect(shownMenu()).not.toBeNull();
+    expect(fake.listed).toEqual([ROOT]);
+  });
+
+  it('leaves the file manager out where Iris cannot open one', async () => {
+    render(backend(PROJECT, { canOpenFolder: false }));
+    await settle();
+    expect(document.querySelector('[data-files-reveal]')).toBeNull();
+    await click(more('src'));
+    expect(menuItem('reveal')).toBeFalsy();
+    expect(menuLabels()).toContain('Show only this folder');
+  });
+});
