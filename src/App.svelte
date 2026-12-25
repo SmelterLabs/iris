@@ -273,19 +273,23 @@
   } from './lib/unread';
   import {
     SIDEBAR_DEFAULT_WIDTH,
+    clampSidebarWidth,
     parseCollapsedGroups,
     parseSidebarWidth,
   } from './lib/sidebarLayout';
   import { parseHiddenEnvironmentSections } from './lib/environmentTab';
   import {
+    RIGHT_RAIL_CHAT_WIDTH,
     RIGHT_RAIL_DEFAULT_TAB,
     RIGHT_RAIL_DEFAULT_WIDTH,
+    RIGHT_RAIL_MIN_WIDTH,
     defaultSecondaryRightRailTab,
     parseRightRailOpen,
     parseRightRailSecondaryTab,
     parseRightRailSplit,
     parseRightRailTab,
     parseRightRailWidth,
+    sidebarFitsBesideRail,
   } from './lib/rightRail';
   import {
     NO_SESSION_KEY,
@@ -3071,9 +3075,26 @@
 
   const isMobileViewport = $derived(viewport.compact);
   let mobileDrawerOpen = $state(false);
+  let windowWidth = $state(0);
+  const railBesideChat = $derived(shownRightRail.open && !rightRailMaximized && !isMobileViewport);
+  const shownSidebarWidth = $derived(clampSidebarWidth(sidebarWidth, windowWidth));
+  /**
+   * The sidebar slides over the workspace instead of standing in it: in a compact window, and
+   * while the open rail would otherwise squeeze the chat. Nothing is saved for this, so the
+   * sidebar is back in its place once the rail closes or the window is wide enough.
+   */
+  const sidebarIsDrawer = $derived(
+    isMobileViewport || (railBesideChat && !sidebarFitsBesideRail(shownSidebarWidth, windowWidth)),
+  );
+  const sidebarHidden = $derived(sidebarIsDrawer ? !mobileDrawerOpen : sidebarCollapsed);
+
+  // A drawer left out must not come back by itself the next time the sidebar is one.
+  $effect(() => {
+    if (!sidebarIsDrawer) mobileDrawerOpen = false;
+  });
 
   function toggleSidebar() {
-    if (isMobileViewport) {
+    if (sidebarIsDrawer) {
       mobileDrawerOpen = !mobileDrawerOpen;
       return;
     }
@@ -3335,7 +3356,7 @@
 
   /** Focus the session search box, showing the sidebar first when it is hidden. */
   async function focusSessionSearch() {
-    if (sidebarCollapsed) {
+    if (sidebarHidden) {
       toggleSidebar();
       await tick();
     }
@@ -4316,6 +4337,7 @@
 </script>
 
 <svelte:window
+  bind:innerWidth={windowWidth}
   onkeydown={handleKeydown}
   onfocus={() => (windowFocused = true)}
   onblur={() => (windowFocused = false)}
@@ -4348,10 +4370,10 @@
           type="button"
           class="iris-wash-hover -ml-1 flex h-7 w-7 items-center justify-center rounded-md iris-dim compact:h-10 compact:w-10"
           onclick={toggleSidebar}
-          aria-label={(isMobileViewport ? !mobileDrawerOpen : sidebarCollapsed) ? 'Show sidebar' : 'Hide sidebar'}
-          aria-expanded={isMobileViewport ? mobileDrawerOpen : !sidebarCollapsed}
+          aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
+          aria-expanded={!sidebarHidden}
           aria-keyshortcuts="Control+B"
-          title="{(isMobileViewport ? !mobileDrawerOpen : sidebarCollapsed) ? 'Show' : 'Hide'} sidebar (Ctrl+B)"
+          title="{sidebarHidden ? 'Show' : 'Hide'} sidebar (Ctrl+B)"
         >
           <svg
             viewBox="0 0 16 16"
@@ -4363,7 +4385,7 @@
           >
             <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
             <path d="M6 2.75v10.5" />
-            {#if isMobileViewport ? mobileDrawerOpen : !sidebarCollapsed}
+            {#if !sidebarHidden}
               <path d="M3.4 5.5h1M3.4 7.5h1" stroke-linecap="round" />
             {/if}
           </svg>
@@ -4530,7 +4552,11 @@
     <SidebarFrame
       width={sidebarWidth}
       collapsed={sidebarCollapsed}
+      drawer={sidebarIsDrawer}
       {mobileDrawerOpen}
+      mainWidth={railBesideChat && !sidebarIsDrawer
+        ? RIGHT_RAIL_CHAT_WIDTH + RIGHT_RAIL_MIN_WIDTH
+        : undefined}
       onCloseMobileDrawer={() => (mobileDrawerOpen = false)}
       onWidthChange={handleSidebarWidthChange}
     >
@@ -4573,11 +4599,11 @@
         onSelectSession={(s) => {
           selectedSessionKey = sessionKey(s);
           activeView = 'sessions';
-          if (isMobileViewport) mobileDrawerOpen = false;
+          mobileDrawerOpen = false;
         }}
         onNewSession={(preset) => {
           startNewSession(preset ?? null);
-          if (isMobileViewport) mobileDrawerOpen = false;
+          mobileDrawerOpen = false;
         }}
         onAddProject={() => (showAddProject = true)}
         revealProject={projectReveal}
@@ -4781,8 +4807,8 @@
         <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
           <div class="iris-card max-w-md space-y-3 p-6">
             <h1 class="text-xl font-semibold tracking-tight iris-ink">Iris Workspace</h1>
-            {#if isMobileViewport}
-              <!-- No keyboard and no session list in view: the two ways forward are buttons. -->
+            {#if sidebarIsDrawer}
+              <!-- No session list in view: the two ways forward are buttons. -->
               <p class="text-[13px] leading-relaxed iris-muted">
                 Pick up a session where you left it, or start a new one on any host and agent.
               </p>
@@ -4831,7 +4857,7 @@
       secondaryTab={rightRailSecondaryTab}
       maximized={rightRailMaximized}
       unloadedTabs={railUnloadedTabs}
-      reservedWidth={sidebarCollapsed || isMobileViewport ? 0 : sidebarWidth}
+      reservedWidth={sidebarCollapsed || sidebarIsDrawer ? 0 : shownSidebarWidth}
       context={{
         session: railSession,
         sessionIsLocal: railSessionIsLocal,

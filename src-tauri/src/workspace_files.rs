@@ -30,9 +30,10 @@
 use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
 use crate::gateway::{GatewayClient, GatewayError};
-use crate::inline_media::{is_denied_path, strip_file_scheme};
+use crate::inline_media::strip_file_scheme;
 use crate::media_stream::{content_disposition, Source};
 use crate::sealed_git::{GitFailure, GitOutput, Limits, SealedRepo};
+use crate::secret_files::{in_refused_folder, names_secret, open_checked, shows_iris_keys, OpenError, SecretRule};
 use base64::Engine;
 use directories::BaseDirs;
 use reqwest::Method;
@@ -45,6 +46,7 @@ use std::process::Command;
 use std::time::Duration;
 
 const PREVIEW_ROUTE: &str = "/api/iris/fs/read";
+const OPEN_DENIED_REASON: &str = "Iris does not open files that usually hold passwords or keys.";
 const MAX_PATH_CHARS: usize = 4096;
 /// Largest text file (Markdown, code, diffs) read for a preview: 2 MB.
 pub const MAX_TEXT_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
@@ -55,19 +57,6 @@ pub const MAX_HTML_PREVIEW_BYTES: usize = 25 * 1024 * 1024;
 pub const MAX_BINARY_PREVIEW_BYTES: usize = 25 * 1024 * 1024;
 /// How much of a text file is inspected for NUL bytes before it is treated as text.
 const BINARY_SNIFF_BYTES: usize = 8192;
-
-/// File names that hold private keys, key stores or saved sign-in details, refused whatever folder they are in.
-const SECRET_FILE_NAMES: &[&str] = &[
-    "id_rsa",
-    "id_dsa",
-    "id_ecdsa",
-    "id_ed25519",
-    ".netrc",
-    ".npmrc",
-    ".pypirc",
-    ".git-credentials",
-];
-const SECRET_FILE_EXTS: &[&str] = &["pem", "key", "pfx", "p12", "kdbx", "keystore", "jks"];
 
 /// Formats that are known not to be text and that the viewer cannot draw.
 const UNSUPPORTED_BINARY_EXTS: &[&str] = &[
@@ -220,17 +209,6 @@ fn is_plain_text_path(text: &str) -> bool {
     !text.is_empty() && text.len() <= MAX_PATH_CHARS && !text.contains('\0')
 }
 
-/// Whether a file holds a private key or a key store, judged by its name.
-fn is_secret_file(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.to_ascii_lowercase())
-        .unwrap_or_default();
-    SECRET_FILE_NAMES.contains(&name.as_str())
-        || SECRET_FILE_EXTS.contains(&extension_of(path).as_str())
-}
-
 /// Turn a requested path into an absolute one. A relative path is joined to `base`, which must
 /// itself be absolute. Network (UNC) paths are refused so a link in a chat cannot make the
 /// computer authenticate to a file server.
@@ -322,11 +300,9 @@ pub fn read_local_preview_with_limits(
         .unwrap_or_else(|| fallback_name.clone());
     let fail = |status: &str, reason: &str| FilePreview::failed(status, &name, &shown, true, reason);
 
-    if is_denied_path(&canonical) || is_secret_file(&canonical) {
-        return fail(
-            "denied",
-            "Iris does not open files that usually hold passwords or keys.",
-        );
+    let mut rule = SecretRule::new();
+    if rule.refuses(&canonical) {
+        return fail("denied", OPEN_DENIED_REASON);
     }
 
     // Checked before opening: opening a folder fails with a permission error on Windows.
@@ -339,27 +315,25 @@ pub fn read_local_preview_with_limits(
         return fail("unsupported", "Iris has no viewer for this kind of file.");
     }
 
-    let file = match File::open(&canonical) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    let file = match open_checked(&canonical, &mut rule) {
+        Ok((file, _)) => file,
+        Err(OpenError::Secret) => return fail("denied", OPEN_DENIED_REASON),
+        Err(OpenError::NotAFile) => return fail("invalid", "This path is not a regular file."),
+        Err(OpenError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             return fail(
                 "missing",
                 "This file was not found. It may have been moved, renamed or deleted.",
             );
         }
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+        Err(OpenError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             return fail("denied", "This file cannot be read with your account's permissions.");
         }
-        Err(_) => return fail("error", "This file could not be read."),
+        Err(OpenError::Io(_)) => return fail("error", "This file could not be read."),
     };
     let meta = match file.metadata() {
         Ok(m) => m,
         Err(_) => return fail("error", "This file could not be read."),
     };
-    if !meta.is_file() {
-        return fail("invalid", "This path is a folder, not a file.");
-    }
-
     let limit = limit_of(class);
     let size = meta.len();
     if size > limit as u64 {
@@ -587,6 +561,9 @@ pub fn open_page_in_browser(
     if !page.is_file() || classify_preview(&page) != PreviewClass::Html {
         return Err("Only web pages can be opened in the browser.".into());
     }
+    if SecretRule::new().refuses(&page) {
+        return Err(OPEN_DENIED_REASON.into());
+    }
     crate::provider_auth::open_in_system_browser(&display_path(&page))
 }
 
@@ -617,7 +594,7 @@ pub(crate) async fn download_file(
         if !target.is_file() {
             return Err("Only files can be downloaded.".into());
         }
-        let file = File::open(&target).map_err(|e| format!("This file could not be read: {e}"))?;
+        let file = open_for_download(&target)?;
         let size = file.metadata().map_err(|e| format!("This file could not be read: {e}"))?.len();
         (Source::Local(file.into()), size, filename_of(&display_path(&target)))
     } else {
@@ -641,6 +618,20 @@ pub(crate) async fn download_file(
     let mime = "application/octet-stream";
     let url = state.media.register(state, cfg, agent_id, web, source, size, mime, disposition).await?;
     Ok(FileDownload { url, name })
+}
+
+/// Open a file of this computer that is to be saved. It is streamed from this handle.
+fn open_for_download(target: &Path) -> Result<File, String> {
+    let mut rule = SecretRule::new();
+    if rule.refuses(target) {
+        return Err(OPEN_DENIED_REASON.into());
+    }
+    match open_checked(target, &mut rule) {
+        Ok((file, _)) => Ok(file),
+        Err(OpenError::Secret) => Err(OPEN_DENIED_REASON.into()),
+        Err(OpenError::NotAFile) => Err("Only files can be downloaded.".into()),
+        Err(OpenError::Io(e)) => Err(format!("This file could not be read: {e}")),
+    }
 }
 
 /// Most of an error answer that is read. The bridge plugin's own are a few hundred bytes.
@@ -803,7 +794,7 @@ fn resolve_local_folder(raw: &str) -> Result<PathBuf, FolderProblem> {
         ),
         _ => ("error", "This folder could not be accessed."),
     })?;
-    if is_denied_path(&canonical) {
+    if in_refused_folder(&canonical) {
         return Err(("denied", "Iris does not list folders that usually hold passwords or keys."));
     }
     if !canonical.is_dir() {
@@ -1173,8 +1164,8 @@ fn file_manager_command(folder: &Path) -> (&'static str, String) {
     (program, display_path(folder))
 }
 
-/// Resolve a file or folder that is shown outside Iris, with the same base and restrictions as
-/// local previews.
+/// Resolve a file or folder that is shown outside Iris, with the same base as local previews. Only
+/// its place is shown, so it is refused by its name; what may be read is asked separately.
 fn selection_target(raw: &str, base: Option<&str>) -> Result<PathBuf, String> {
     let path = resolve_local_target(raw, base)?;
     if !path.is_absolute() || is_network_path(&display_path(&path)) {
@@ -1182,7 +1173,7 @@ fn selection_target(raw: &str, base: Option<&str>) -> Result<PathBuf, String> {
     }
     let target = fs::canonicalize(path)
         .map_err(|_| "This file or folder was not found or cannot be accessed.")?;
-    if is_network_path(&display_path(&target)) || is_denied_path(&target) || is_secret_file(&target) {
+    if is_network_path(&display_path(&target)) || names_secret(&target) {
         return Err("Iris does not open or reveal network paths or private files and folders.".into());
     }
     if !target.is_file() && !target.is_dir() {
@@ -1586,10 +1577,69 @@ pub fn collect_local_changes(cwd: Option<&str>) -> SessionChanges {
 const CHANGED_INSIDE_SUBMODULE: &str =
     "Files inside this submodule were changed. Open a session in its folder to see them.";
 const DIFF_DENIED_REASON: &str = "Iris does not show files that usually hold passwords or keys.";
+/// Files one diff may show, and what their names may take. A folder can hold any number.
+const MAX_DIFF_FILES: usize = 500;
+const MAX_DIFF_NAMES_BYTES: usize = 1024 * 1024;
+
+/// The file names and the patch in the output of `git diff --raw -z --patch`. `None` when it does
+/// not have that form.
+fn split_named_patch(output: &[u8]) -> Option<(Vec<PathBuf>, &[u8])> {
+    fn field(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+        let end = bytes.iter().position(|b| *b == 0)?;
+        Some((&bytes[..end], &bytes[end + 1..]))
+    }
+    let mut names = Vec::new();
+    let mut rest = output;
+    while rest.first() == Some(&b':') {
+        // ":<mode> <mode> <object> <object> <state>", with two names for a renamed or copied file.
+        let (entry, after) = field(rest)?;
+        let state = entry.rsplit(|b| *b == b' ').next()?;
+        rest = after;
+        for _ in 0..if matches!(state.first(), Some(b'R' | b'C')) { 2 } else { 1 } {
+            let (name, after) = field(rest).filter(|(name, _)| !name.is_empty())?;
+            names.push(path_from_git(name));
+            rest = after;
+        }
+    }
+    match rest {
+        [] => Some((names, rest)),
+        [0, patch @ ..] if !names.is_empty() => Some((names, patch)),
+        _ => None,
+    }
+}
+
+fn path_from_git(name: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(name).into()
+    }
+    #[cfg(not(unix))]
+    PathBuf::from(String::from_utf8_lossy(name).into_owned())
+}
+
+/// Where a path leads once its links are followed. `None` when nothing is there.
+fn leads_to(path: &Path) -> Option<PathBuf> {
+    fs::canonicalize(path).ok()
+}
+
+/// Whether one of these files of a repository is never shown. Each is judged by its name in the
+/// repository and by where a link leads.
+fn any_is_secret(rule: &mut SecretRule, root: &Path, names: &[PathBuf]) -> bool {
+    let top = leads_to(root).unwrap_or_else(|| root.to_path_buf());
+    names.iter().any(|name| {
+        let named = top.join(name);
+        rule.refuses(&root.join(name))
+            || leads_to(&named).is_some_and(|target| rule.refuses(&target))
+            || rule.refuses(&named)
+    })
+}
 
 /// The unified diff of one changed file against the last commit, on this computer. `root` is the
 /// repository root a `SessionChanges` answer named; `path` (and `old_path`, for a renamed file)
-/// are paths below it.
+/// are paths below it. Git takes such a path as a folder too, and shows a renamed file together
+/// with its old name. So the names come from the same git run as the diff, and one file that is
+/// never shown refuses all of it.
 pub fn read_local_diff(root: &str, path: &str, old_path: Option<&str>, untracked: bool) -> ChangeDiff {
     let fail = |status: &str, reason: &str| ChangeDiff::failed(status, path, reason);
     let old_path = old_path.map(str::trim).filter(|p| !p.is_empty());
@@ -1600,10 +1650,10 @@ pub fn read_local_diff(root: &str, path: &str, old_path: Option<&str>, untracked
         return fail("not_repo", "The repository folder was not found.");
     };
     let target = root.join(path);
-    // Judged by the name in the repository and by where a link leads.
-    let leads_to = fs::canonicalize(&target).ok();
-    let refused = |p: &Path| is_denied_path(p) || is_secret_file(p);
-    if refused(&target) || leads_to.as_deref().is_some_and(refused) {
+    let mut rule = SecretRule::new();
+    let asked: Vec<&str> = old_path.into_iter().chain([path]).collect();
+    let mut names: Vec<PathBuf> = asked.iter().map(PathBuf::from).collect();
+    if any_is_secret(&mut rule, &root, &names) {
         return fail("denied", DIFF_DENIED_REASON);
     }
 
@@ -1623,26 +1673,42 @@ pub fn read_local_diff(root: &str, path: &str, old_path: Option<&str>, untracked
         if fs::canonicalize(&repo.top).ok() != fs::canonicalize(&root).ok() {
             return Err(GitFailure::NotRepo);
         }
-        if untracked {
-            return repo.diff_untracked(path, MAX_TEXT_PREVIEW_BYTES);
+        // Any other file is compared with the last commit, whatever the request calls it.
+        if untracked && repo.is_untracked(path)? {
+            return Ok((repo.diff_untracked(path, MAX_TEXT_PREVIEW_BYTES)?, true));
         }
-        let paths: Vec<&str> = old_path.into_iter().chain([path]).collect();
-        repo.diff(&[], &paths, MAX_TEXT_PREVIEW_BYTES)
+        let limit = MAX_DIFF_NAMES_BYTES + MAX_TEXT_PREVIEW_BYTES;
+        Ok((repo.diff(&["--raw", "-z", "--patch"], &asked, limit)?, false))
     });
-    match result {
-        Err(GitFailure::NotInstalled) => fail("no_git", "Git is not installed on this computer."),
-        Err(GitFailure::TimedOut) => fail("error", "Git took too long to answer."),
-        Err(_) => fail("error", "Git could not produce this diff."),
-        Ok(output) if output.truncated => fail("too_large", "This diff is too large to show."),
-        Ok(output) if output.bytes.is_empty() && target.join(".git").exists() => {
-            fail("empty", CHANGED_INSIDE_SUBMODULE)
-        }
-        // A comparison outside the index ends with 1 when the files differ.
-        Ok(output) if output.exit_code == Some(0) || (untracked && output.exit_code == Some(1)) => {
-            ChangeDiff::from_text(path, String::from_utf8_lossy(&output.bytes).into_owned())
-        }
-        Ok(_) => fail("error", "Git could not produce this diff."),
+    let (output, is_new) = match result {
+        Err(GitFailure::NotInstalled) => return fail("no_git", "Git is not installed on this computer."),
+        Err(GitFailure::TimedOut) => return fail("error", "Git took too long to answer."),
+        Err(_) => return fail("error", "Git could not produce this diff."),
+        Ok(result) => result,
+    };
+    if output.truncated {
+        return fail("too_large", "This diff is too large to show.");
     }
+    // A comparison outside the index ends with 1 when the files differ.
+    let finished = output.exit_code == Some(0) || (is_new && output.exit_code == Some(1));
+    let split = if is_new { Some((Vec::new(), &output.bytes[..])) } else { split_named_patch(&output.bytes) };
+    let Some((shown, patch)) = split.filter(|_| finished) else {
+        return fail("error", "Git could not produce this diff.");
+    };
+    if shown.len() > MAX_DIFF_FILES || patch.len() > MAX_TEXT_PREVIEW_BYTES {
+        return fail("too_large", "This diff is too large to show.");
+    }
+    // The asked paths once more: a link can have taken the place of a folder since the first time.
+    names.extend(shown);
+    if any_is_secret(&mut rule, &root, &names)
+        || names.iter().any(|name| shows_iris_keys(&name.to_string_lossy(), patch))
+    {
+        return fail("denied", DIFF_DENIED_REASON);
+    }
+    if patch.is_empty() && target.join(".git").exists() {
+        return fail("empty", CHANGED_INSIDE_SUBMODULE);
+    }
+    ChangeDiff::from_text(path, String::from_utf8_lossy(patch).into_owned())
 }
 
 /// What a failed call of a remote git route means, and the words for it.
@@ -2081,6 +2147,66 @@ pub(crate) mod tests {
         let preview = read_local_preview(&path_text(&link), None);
         assert_eq!(preview.status, "denied");
         assert!(preview.content.is_none());
+    }
+
+    #[test]
+    fn keys_of_hermes_iris_and_git_are_neither_read_nor_saved_but_can_be_revealed() {
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("hermes-home");
+        for name in ["SOUL.md", "state.db", "config.yaml", "auth.json", "mcp-tokens/demo.json", "attachments/a.json"] {
+            fs::create_dir_all(home.join(name).parent().unwrap()).unwrap();
+            fs::write(home.join(name), "demo").unwrap();
+        }
+        let project = dir.path().join("demo-app");
+        fs::create_dir_all(project.join(".git/objects/1a")).unwrap();
+        fs::write(project.join(".git/config"), "demo").unwrap();
+        fs::write(project.join(".git/objects/1a/2b"), "demo").unwrap();
+        let iris = dir.path().join("iris-config");
+        fs::create_dir(&iris).unwrap();
+        fs::write(iris.join("secrets.json"), r#"{"iris:host:host-local": "invented"}"#).unwrap();
+        fs::write(iris.join("web-devices.json"), "[]").unwrap();
+
+        for path in [
+            home.join("config.yaml"),
+            home.join("auth.json"),
+            home.join("mcp-tokens/demo.json"),
+            project.join(".git/config"),
+            project.join(".git/objects/1a/2b"),
+            iris.join("secrets.json"),
+            iris.join("web-devices.json"),
+        ] {
+            let preview = read_local_preview(&path_text(&path), None);
+            assert_eq!(preview.status, "denied", "{path:?}");
+            assert!(preview.content.is_none());
+            let canonical = fs::canonicalize(&path).unwrap();
+            assert_eq!(open_for_download(&canonical).unwrap_err(), OPEN_DENIED_REASON, "{path:?}");
+        }
+        // Showing where a file lies gives nothing of it away.
+        assert!(selection_target(&path_text(&home.join("config.yaml")), None).is_ok());
+
+        fs::write(project.join("secrets.json"), r#"{"stage": "demo"}"#).unwrap();
+        for path in [home.join("SOUL.md"), home.join("attachments/a.json"), project.join("secrets.json")] {
+            assert_eq!(read_local_preview(&path_text(&path), None).status, "ok", "{path:?}");
+            assert!(open_for_download(&fs::canonicalize(&path).unwrap()).is_ok(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_download_is_refused_when_a_link_took_the_place_of_its_folder() {
+        let dir = tempdir().unwrap();
+        for (folder, text) in [("docs", "public"), (".ssh", "invented")] {
+            fs::create_dir(dir.path().join(folder)).unwrap();
+            fs::write(dir.path().join(folder).join("config"), text).unwrap();
+        }
+        let checked = selection_target(&path_text(&dir.path().join("docs/config")), None).unwrap();
+        let mut file = open_for_download(&checked).unwrap();
+        let mut sent = String::new();
+        file.read_to_string(&mut sent).unwrap();
+        assert_eq!(sent, "public");
+        drop(file);
+        fs::rename(dir.path().join("docs"), dir.path().join("before")).unwrap();
+        crate::secret_files::tests::link_folder(&dir.path().join(".ssh"), &dir.path().join("docs"));
+        assert_eq!(open_for_download(&checked).unwrap_err(), OPEN_DENIED_REASON);
     }
 
     #[test]
@@ -2953,6 +3079,155 @@ UU src/conflict.ts\0!! dist/\0";
 
         assert_eq!(read_local_diff(&root, "README.md", None, false).status, "empty");
         assert_eq!(read_local_diff(&root, "gone.md", None, true).status, "missing");
+    }
+
+    /// A repository with one commit of these files.
+    fn committed(dir: &Path, files: &[(&str, &str)]) -> (PathBuf, String) {
+        let repo = dir.join("demo-app");
+        for (name, text) in files {
+            let path = repo.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+        git_in(&repo, &["add", "--force", "."]);
+        git_in(&repo, &["commit", "--quiet", "-m", "first"]);
+        let root = path_text(&repo);
+        (repo, root)
+    }
+
+    #[test]
+    fn names_and_patch_are_split() {
+        let output = b":100644 100644 1a 2b M\0a b\0:100644 100644 1a 1a R100\0old\0new\0\0diff --git";
+        let (names, patch) = split_named_patch(output).unwrap();
+        assert_eq!(names, ["a b", "old", "new"].map(PathBuf::from));
+        assert_eq!(patch, b"diff --git");
+        assert_eq!(split_named_patch(b""), Some((Vec::new(), &b""[..])));
+        assert_eq!(split_named_patch(b":1 1 1a 2b M\0a\0").unwrap().1, b"");
+        let others: [&[u8]; 4] = [b"diff --git a", b"\0diff --git a", b":1 1 1a 2b M\0a", b":1 1 a b R100\0a\0"];
+        for other in others {
+            assert_eq!(split_named_patch(other), None);
+        }
+    }
+
+    #[test]
+    fn a_folder_is_shown_unless_a_file_that_holds_keys_is_in_it() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let (repo, root) = committed(dir.path(), &[("config/app.txt", "one\n"), ("config/server.pem", "invented\n")]);
+        fs::write(repo.join("config/app.txt"), "two\n").unwrap();
+        assert!(read_local_diff(&root, "config", None, false).diff.unwrap().contains("+two"));
+        fs::write(repo.join("config/server.pem"), "other\n").unwrap();
+        let refused = read_local_diff(&root, "config", None, false);
+        assert_eq!((refused.status.as_str(), refused.diff), ("denied", None));
+        // The folder has become a file: git shows what was in the folder.
+        fs::remove_dir_all(repo.join("config")).unwrap();
+        fs::write(repo.join("config"), "three\n").unwrap();
+        assert_eq!(read_local_diff(&root, "config", None, false).status, "denied");
+        let new = read_local_diff(&root, "config", None, true).diff.unwrap();
+        assert!(new.contains("+three") && !new.contains("invented"));
+    }
+
+    #[test]
+    fn a_renamed_file_is_judged_by_both_names() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let text = "one\ntwo\nthree\nfour\nfive\n";
+        let (repo, root) = committed(dir.path(), &[("server.key", text), ("README.md", "# Demo\n")]);
+        git_in(&repo, &["mv", "server.key", "notes.txt"]);
+        git_in(&repo, &["mv", "README.md", "GUIDE.md"]);
+        assert_eq!(read_local_diff(&root, "notes.txt", Some("server.key"), false).status, "denied");
+        let renamed = read_local_diff(&root, "GUIDE.md", Some("README.md"), false).diff.unwrap();
+        assert!(renamed.contains("rename from README.md"));
+    }
+
+    #[test]
+    fn only_a_file_git_does_not_know_is_shown_as_new() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let (repo, root) = committed(dir.path(), &[("app.ts", "one\ntwo\n"), (".gitignore", "*.local\n")]);
+        fs::write(repo.join("token.local"), "invented\n").unwrap();
+        fs::write(repo.join("app.ts"), "one\n2\n").unwrap();
+        let ignored = read_local_diff(&root, "token.local", None, true);
+        assert_eq!((ignored.status.as_str(), ignored.diff), ("empty", None));
+        // A tracked file is compared with the last commit whatever it is called in the request.
+        assert!(read_local_diff(&root, "app.ts", None, true).diff.unwrap().contains("-two"));
+    }
+
+    #[test]
+    fn keys_of_hermes_and_iris_kept_in_a_repository_are_refused() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let keys = "{\"iris:host:host-local\": \"invented\"}\n";
+        let files = [("SOUL.md", "# A\n"), ("state.db", "a\n"), ("config.yaml", "a\n"), ("iris/secrets.json", keys), ("iris/web-devices.json", "[]\n")];
+        let (repo, root) = committed(dir.path(), &files);
+        fs::write(repo.join("SOUL.md"), "# B\n").unwrap();
+        for name in ["config.yaml", "iris/web-devices.json"] {
+            fs::write(repo.join(name), "changed\n").unwrap();
+        }
+        fs::remove_file(repo.join("iris/secrets.json")).unwrap();
+        for name in ["config.yaml", "iris/secrets.json", "iris/web-devices.json", "iris"] {
+            let refused = read_local_diff(&root, name, None, false);
+            assert_eq!((refused.status.as_str(), refused.diff), ("denied", None), "{name}");
+        }
+        fs::write(repo.join("auth.json"), "invented\n").unwrap();
+        assert_eq!(read_local_diff(&root, "auth.json", None, true).status, "denied");
+        assert!(read_local_diff(&root, "SOUL.md", None, false).diff.unwrap().contains("+# B"));
+    }
+
+    #[test]
+    fn a_link_in_or_to_a_repository_is_judged_by_where_it_leads() {
+        if !git_available() {
+            return;
+        }
+        use crate::secret_files::tests::link_folder;
+        let dir = tempdir().unwrap();
+        let (repo, root) = committed(dir.path(), &[("a.txt", "one\n")]);
+        fs::create_dir(repo.join(".ssh")).unwrap();
+        fs::write(repo.join(".ssh/config"), "invented\n").unwrap();
+        link_folder(&repo.join(".ssh"), &repo.join("linked"));
+        assert_eq!(read_local_diff(&root, "linked/config", None, true).status, "denied");
+
+        let hidden = dir.path().join(".aws");
+        fs::create_dir(&hidden).unwrap();
+        let (inner, _) = committed(&hidden, &[("a.txt", "one\n")]);
+        fs::write(inner.join("a.txt"), "invented\n").unwrap();
+        link_folder(&inner, &dir.path().join("project"));
+        let refused = read_local_diff(&path_text(&dir.path().join("project")), "a.txt", None, false);
+        assert_eq!(refused.status, "denied");
+    }
+
+    #[test]
+    fn the_patch_is_what_git_shows_for_unusual_names() {
+        if !git_available() {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let mut names = vec!["d\u{e9}mo n\u{f6}te.txt", "[a] b.txt"];
+        if cfg!(unix) {
+            names.extend(["tab\t\"q\".txt", ":a*b.txt"]);
+        }
+        let files: Vec<(&str, &str)> = names.iter().map(|name| (*name, "one\n")).collect();
+        let (repo, root) = committed(dir.path(), &files);
+        for name in names {
+            fs::write(repo.join(name), "two\n").unwrap();
+            let plain = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(["-c", "core.quotepath=false", "--literal-pathspecs", "diff", "HEAD", "--", name])
+                .output()
+                .unwrap();
+            let shown = read_local_diff(&root, name, None, false).diff.unwrap();
+            assert!(shown.contains("+two"));
+            assert_eq!(shown, String::from_utf8(plain.stdout).unwrap(), "{name}");
+        }
     }
 
     #[test]

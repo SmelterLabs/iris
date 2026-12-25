@@ -16,6 +16,7 @@
 //! large file is never copied. Nothing here talks to a gateway.
 
 use crate::private_files;
+use crate::secret_files::{open_attached, read_attached};
 use base64::Engine;
 use image::{DynamicImage, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
@@ -396,7 +397,7 @@ impl AttachmentStore {
         })?;
         let size = meta.len();
         let mut head = vec![0u8; SNIFF_BYTES];
-        let read = fs::File::open(path)
+        let read = open_attached(path)
             .and_then(|mut f| f.read(&mut head))
             .map_err(|e| StageError::new(&name, Some(path), "unreadable", format!("\"{name}\" could not be read: {e}")))?;
         head.truncate(read);
@@ -616,7 +617,7 @@ impl AttachmentStore {
         match meta.kind {
             AttachmentKind::Image => {
                 if meta.size <= PREVIEW_PASSTHROUGH_BYTES {
-                    let bytes = fs::read(path).map_err(|e| format!("Could not read \"{}\": {e}", meta.name))?;
+                    let bytes = read_attached(path).map_err(|e| format!("Could not read \"{}\": {e}", meta.name))?;
                     return Ok(AttachmentPreview::Image { data_url: data_url(&meta.mime_type, &bytes) });
                 }
                 let image = decode_picture(path)?;
@@ -630,7 +631,7 @@ impl AttachmentStore {
             }
             AttachmentKind::Text => {
                 let mut buf = Vec::new();
-                fs::File::open(path)
+                open_attached(path)
                     .and_then(|f| f.take(PREVIEW_TEXT_BYTES as u64 + 1).read_to_end(&mut buf))
                     .map_err(|e| format!("Could not read \"{}\": {e}", meta.name))?;
                 let truncated = buf.len() > PREVIEW_TEXT_BYTES;
@@ -845,6 +846,27 @@ mod tests {
             .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
             .unwrap();
         out
+    }
+
+    #[test]
+    fn the_files_that_let_someone_into_iris_are_not_attached() {
+        let dir = tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path().join("attachments"));
+        let stage = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, text).unwrap();
+            store.stage_path(path.to_str().unwrap(), "file")
+        };
+        assert_eq!(stage("secrets.json", r#"{"iris:host:host-local": "invented"}"#).unwrap_err().code, "unreadable");
+        assert_eq!(stage("web-devices.json", "[]").unwrap_err().code, "unreadable");
+        // Anything else is the person's own choice, and it is checked again when it is read.
+        let staged = stage(".env", "TOKEN=demo").unwrap().unwrap();
+        assert!(store.preview(&staged.id).is_ok());
+        let own = stage("secrets.json", "{}").unwrap().unwrap();
+        assert!(store.preview(&own.id).is_ok());
+        stage("secrets.json", r#"{"iris:host:host-local": "invented"}"#).unwrap_err();
+        assert!(store.preview(&own.id).is_err());
+        assert!(crate::attachment_send::load_item(&own, true, "agent-alpha").is_err());
     }
 
     #[test]

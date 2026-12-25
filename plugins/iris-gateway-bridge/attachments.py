@@ -48,6 +48,8 @@ from collections import deque
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
+from .secret_files import NotAFile, SecretFile, SecretRule, names_secret, open_checked
+
 logger = logging.getLogger(__name__)
 
 BRIDGE_API_VERSION = 1
@@ -83,7 +85,6 @@ MEDIA_MIME_BY_EXT: dict[str, str] = {
     ".m4v": "video/mp4",
     ".ogv": "video/ogg",
 }
-_DENIED_MEDIA_PATH_PARTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
 
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 65536
@@ -570,8 +571,8 @@ def _too_large() -> AttachmentError:
     )
 
 
-def _is_env_basename(name: str) -> bool:
-    return name.lower().startswith(".env")
+def _media_denied() -> AttachmentError:
+    return AttachmentError("This path is not allowed for media delivery.", 403, "path_denied")
 
 
 def _validate_media_path(raw_path: Any) -> tuple[str, str]:
@@ -589,16 +590,9 @@ def _validate_media_path(raw_path: Any) -> tuple[str, str]:
     except (OSError, ValueError):
         raise AttachmentError("The media path could not be resolved.", 400, "invalid_path") from None
 
-    parts = {part.lower() for part in real.replace("\\", "/").split("/") if part}
-    parts.update(part.lower() for part in expanded.replace("\\", "/").split("/"))
-    if (parts & _DENIED_MEDIA_PATH_PARTS or real.replace("\\", "/").startswith("//")
-            or _is_env_basename(os.path.basename(expanded))):
-        raise AttachmentError("This path is not allowed for media delivery.", 403, "path_denied")
-
-    name = os.path.basename(real)
-    if _is_env_basename(name):
-        raise AttachmentError("This path is not allowed for media delivery.", 403, "path_denied")
-    return real, name
+    if real.replace("\\", "/").startswith("//") or names_secret(expanded) or SecretRule().refuses(real):
+        raise _media_denied()
+    return real, os.path.basename(real)
 
 
 def stat_media_file(raw_path: Any) -> dict[str, Any]:
@@ -656,8 +650,9 @@ def _media_range(value: str, size: int) -> Optional[tuple[int, int]]:
 def open_media_file(raw_path: Any, max_bytes: Optional[int] = None, streaming: bool = False) -> tuple[Any, str, str, int]:
     """Validate and open a media file once, returning ``(handle, mime_type, filename, size)``.
 
-    Checks are performed against the canonicalized path and the opened file descriptor so a
-    symlink target or size change cannot bypass the extension allowlist or byte cap.
+    Checks are performed against the canonicalized path and again on the opened file descriptor, so
+    a symlink put in place meanwhile or a size change cannot bypass the refused files, the extension
+    allowlist or the byte cap.
     """
     limit = MAX_MEDIA_BYTES if max_bytes is None else max_bytes
     real, name = _validate_media_path(raw_path)
@@ -667,20 +662,22 @@ def open_media_file(raw_path: Any, max_bytes: Optional[int] = None, streaming: b
         raise AttachmentError("This file type cannot be served as inline media.", 415, "unsupported_media_type")
 
     try:
-        fh = open(real, "rb")
+        fh, opened = open_checked(real)
+    except SecretFile:
+        raise _media_denied() from None
+    except NotAFile:
+        raise AttachmentError("The media path is not a regular file.", 400, "not_a_file") from None
     except FileNotFoundError:
         raise AttachmentError("The media file was not found.", 404, "not_found") from None
     except PermissionError:
         raise AttachmentError("The gateway cannot read this media file.", 403, "permission_denied") from None
-    except IsADirectoryError:
-        raise AttachmentError("The media path is not a regular file.", 400, "not_a_file") from None
     except OSError:
         raise AttachmentError("The media file could not be read.", 500, "read_failed") from None
 
     try:
         st = os.fstat(fh.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise AttachmentError("The media path is not a regular file.", 400, "not_a_file")
+        if MEDIA_MIME_BY_EXT.get(os.path.splitext(opened)[1].lower()) != mime:
+            raise _media_denied()
         if st.st_size > limit and not (streaming and mime.startswith(("audio/", "video/"))):
             raise AttachmentError(
                 f"This media file is larger than the {limit // (1024 * 1024)} MB inline display limit.",

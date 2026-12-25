@@ -33,6 +33,7 @@ pub mod provider_auth;
 pub mod restart_resume;
 pub mod sandboxes;
 mod sealed_git;
+mod secret_files;
 pub mod secrets;
 pub mod session_link;
 pub mod session_models;
@@ -167,6 +168,7 @@ impl AppState {
     fn load() -> Result<Self, String> {
         let config_path = default_config_path().map_err(|e| e.to_string())?;
         private_files::restrict_existing(&config_path, config::platform_config_dir().as_deref());
+        secret_files::protect_config_folder(&config_path);
         let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
@@ -205,6 +207,7 @@ impl AppState {
             None => default_config_path().map_err(|e| e.to_string())?,
         };
         private_files::restrict_existing(&config_path, config::platform_config_dir().as_deref());
+        secret_files::protect_config_folder(&config_path);
         let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
