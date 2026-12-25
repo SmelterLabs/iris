@@ -164,10 +164,32 @@ export interface SampleSession {
   minutesAgo: number;
   /** Listed as unread on a fresh load. */
   unread?: boolean;
+  /** Where the session came from; a chat sent from Iris when left out. */
+  source?: string;
   steps: SampleStep[];
 }
 
 const FENCE = '```';
+
+/**
+ * Hours from now to the nearest `hour:minute` on one of `days` (0 is Sunday), after it (1)
+ * or before it (-1), so the sample jobs run when their schedule says.
+ */
+export function hoursTo(direction: 1 | -1, hour: number, minute: number, days = [0, 1, 2, 3, 4, 5, 6]): number {
+  const now = Date.now();
+  const at = new Date(now);
+  // Some seconds past, so that the time spent loading never shows as the minute before.
+  at.setHours(hour, minute, 20, 0);
+  while ((at.getTime() - now) * direction <= 0 || !days.includes(at.getDay())) {
+    at.setDate(at.getDate() + direction);
+  }
+  return Math.abs(at.getTime() - now) / 3_600_000;
+}
+
+const WORKDAYS = [1, 2, 3, 4, 5];
+const LAST_AUDIT = hoursTo(-1, 9, 0, WORKDAYS);
+const LAST_INGEST_CHECK = hoursTo(-1, 6, 30);
+const LAST_LINK_SWEEP = hoursTo(-1, 7, 0, [1]);
 
 export const SAMPLE_SESSIONS: SampleSession[] = [
   {
@@ -503,6 +525,78 @@ export const SAMPLE_SESSIONS: SampleSession[] = [
       },
     ],
   },
+  // The chats the last runs of the sample jobs left behind.
+  {
+    id: 'session-run-dependency-audit',
+    agentId: 'agent-alpha',
+    title: 'Morning dependency audit',
+    cwd: '/workspace/demo-app',
+    gitBranch: 'main',
+    provider: 'anthropic',
+    model: 'claude-fable-5-2',
+    reasoningEffort: null,
+    source: 'cron',
+    minutesAgo: Math.round(60 * LAST_AUDIT),
+    steps: [
+      { user: 'Check the Demo App dependencies for security advisories and summarise anything new.' },
+      {
+        assistant: [
+          '**No new security advisories.** Two packages have minor updates.',
+          '',
+          '- `vite` 8.4.1 to 8.4.2: a fix for file watching.',
+          '- `vitest` 5.1.2 to 5.1.3: a fix for coverage of empty files.',
+        ].join('\n'),
+      },
+    ],
+  },
+  {
+    id: 'session-run-ingest-check',
+    agentId: 'agent-gamma',
+    title: 'Nightly ingest check',
+    cwd: '/workspace/data-pipeline',
+    gitBranch: 'main',
+    provider: 'anthropic',
+    model: 'claude-fable-5-2',
+    reasoningEffort: null,
+    source: 'cron',
+    minutesAgo: Math.round(60 * LAST_INGEST_CHECK),
+    steps: [
+      { user: 'Read the ingest log of the last night and report failed batches with their cause.' },
+      {
+        assistant: 'I will read the log of the last run.',
+        tool: {
+          name: 'terminal',
+          args: { command: 'tail -n 200 /workspace/data-pipeline/logs/ingest.log' },
+          result: 'tail: cannot open "/workspace/data-pipeline/logs/ingest.log": No such file or directory',
+        },
+      },
+      { assistant: 'The log is not where the job expects it, so I could not check the batches.' },
+    ],
+  },
+  {
+    id: 'session-run-link-sweep',
+    agentId: 'agent-beta',
+    title: 'Weekly docs link sweep',
+    cwd: '/workspace/docs-site',
+    gitBranch: 'main',
+    provider: 'anthropic',
+    model: 'claude-sonnet-5-5',
+    reasoningEffort: null,
+    source: 'cron',
+    minutesAgo: Math.round(60 * LAST_LINK_SWEEP),
+    steps: [
+      { user: 'Follow every link on the Docs Site and list the ones that no longer answer.' },
+      {
+        assistant: [
+          '3 broken links found.',
+          '',
+          '1. `guide/setup` links to a removed page of the old site.',
+          '2. `guide/deploy` links to a sample that was renamed.',
+          '3. `reference/client` links to an anchor that no longer exists.',
+        ].join('\n'),
+      },
+    ],
+  },
 ];
 
 /** The stored rows of a sample transcript, dated to end `endsAt` (epoch seconds). */
@@ -761,6 +855,8 @@ export interface SampleJob {
   lastHoursAgo: number | null;
   /** The chat an agent created the job from (its session id), when it was. */
   originSessionId?: string;
+  /** The chat its last run left behind. */
+  runSessionId?: string;
   lastStatus?: string;
   lastError?: string;
   /** A run is in progress. */
@@ -775,8 +871,10 @@ export const SAMPLE_JOBS: SampleJob[] = [
     prompt: 'Check the Demo App dependencies for security advisories and summarise anything new.',
     expr: '0 9 * * 1-5',
     enabled: true,
-    nextInHours: 14,
-    lastHoursAgo: 10,
+    nextInHours: hoursTo(1, 9, 0, WORKDAYS),
+    lastHoursAgo: LAST_AUDIT,
+    lastStatus: 'ok',
+    runSessionId: 'session-run-dependency-audit',
   },
   {
     id: 'job-ingest-check',
@@ -785,11 +883,12 @@ export const SAMPLE_JOBS: SampleJob[] = [
     prompt: 'Read the ingest log of the last night and report failed batches with their cause.',
     expr: '30 6 * * *',
     enabled: true,
-    nextInHours: 11,
-    lastHoursAgo: 13,
+    nextInHours: hoursTo(1, 6, 30),
+    lastHoursAgo: LAST_INGEST_CHECK,
     originSessionId: 'session-ingest-triage',
     lastStatus: 'error',
     lastError: 'Ingest log not found at /workspace/data-pipeline/logs/ingest.log',
+    runSessionId: 'session-run-ingest-check',
   },
   {
     id: 'job-csv-bench-1',
@@ -823,7 +922,9 @@ export const SAMPLE_JOBS: SampleJob[] = [
     expr: '0 7 * * 1',
     enabled: false,
     nextInHours: null,
-    lastHoursAgo: 24 * 12,
+    lastHoursAgo: LAST_LINK_SWEEP,
+    lastStatus: 'ok',
+    runSessionId: 'session-run-link-sweep',
   },
 ];
 

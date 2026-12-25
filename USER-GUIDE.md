@@ -55,7 +55,7 @@ The sidebar lists the 100 most recent sessions of each agent. Older sessions sta
 
 ### Choosing a host and an agent
 
-The host pills in the top bar, after the **Sessions** and **Crons** tabs and under the small **Hosts** label, decide whose sessions the sidebar shows. They stand apart from **Accounts** and Settings at the right end of the bar; in a narrow window the label goes first and the pills stay. On a phone the host pills and **Accounts** are at the foot of the session drawer instead (see [On a phone](#on-a-phone)). **All**, the first pill, shows every host. Click a host to show only that host: the agent you had selected stays selected if it is on that host, otherwise the host's first agent is selected. Click the selected host again, or **All**, to return to every host. Iris remembers the selected host across restarts and starts on **All** if that host has been removed.
+The host pills in the top bar, after the **Sessions** and **Schedules** tabs and under the small **Hosts** label, decide whose sessions the sidebar shows. They stand apart from **Accounts** and Settings at the right end of the bar; in a narrow window the label goes first and the pills stay. On a phone the host pills and **Accounts** are at the foot of the session drawer instead (see [On a phone](#on-a-phone)). **All**, the first pill, shows every host. Click a host to show only that host: the agent you had selected stays selected if it is on that host, otherwise the host's first agent is selected. Click the selected host again, or **All**, to return to every host. Iris remembers the selected host across restarts and starts on **All** if that host has been removed.
 
 - With **All** selected and several hosts, the agent chips are grouped by host, with the host's name in front of each group. Hover a chip to see its host.
 - When the chips or the host pills do not fit, the row scrolls sideways: turn the mouse wheel over it, click the small arrow at an edge, or drag the slim scrollbar that appears on hover. The selected chip is always brought into view.
@@ -201,7 +201,7 @@ Sending the first message creates the session with what is shown. **After that, 
 
 Until its first message is sent, a new session exists only in Iris.
 
-- **Leaving an empty new session removes it**, without a prompt: selecting another session, starting another new one, opening Settings or Crons, or closing Iris.
+- **Leaving an empty new session removes it**, without a prompt: selecting another session, starting another new one, opening Settings or Schedules, or closing Iris.
 - Text in the message box, attachments or a pin keep it, also across restarts. Spaces and line breaks do not count, and neither do the agent, folder, model or a name.
 - Until the first message a new session shows **0 msgs** in the status bar and has no **Reload transcript**, **Fork** or **Archive**. If the first message cannot be sent, the text returns to the message box and Iris tries to clean up the empty session.
 - Empty sessions left by earlier versions (unnamed, no messages, not pinned or archived) are removed once per agent when Iris starts, only after their history was loaded and found empty. If the host cannot be reached they are checked again at the next launch. Only the 100 most recent sessions of each agent are examined.
@@ -411,9 +411,9 @@ When an agent needs your consent for a tool, an amber **Approval required** card
 - **Time left:** the agent waits only so long for an answer (five minutes unless your gateway is set otherwise). When the gateway says how long, the card shows the time left in its corner, such as `4:12 left`; it turns amber in the last minute.
 - **Expired approvals:** when nobody answers in time, the gateway refuses the action and the agent carries on with the rest of its turn. The card then turns gray and reads **Approval expired** — *Timed out after 5m. The agent continued without running this action.* — with a single **Dismiss** button; the answer buttons are gone. If the agent moves on before the time is up (for example because the request was answered in another app), the card reads **No longer waiting** instead. If you click an answer just as the request runs out and the gateway turns it down, the card says the request already expired or was answered elsewhere and that your choice was not applied. Clicking twice in a row never shows this: the second click of your own answer is ignored quietly. An expired card stays until you dismiss it or the turn ends.
 - **Expired approvals stop counting as waiting:** the top-bar pill, the window title, the session's amber diamond and a Smart Folder's "need approval" note drop them.
-- **Approvals waiting anywhere** are counted in the top bar (**1 Approval Pending**) and in the window title. Click the pill, or press `Ctrl+Shift+A`, to jump to the next session that is waiting.
+- **Approvals waiting anywhere** are counted in the top bar (**1 Approval Pending**) and in the window title. Click the pill, or press `Ctrl+Shift+A`, to jump to the session with the least time left; do it again for the next one, until you have seen them all.
 - **Approvals from other places** (another app, a scheduled job, another agent) appear the same way when the gateway has the Iris bridge plugin. Iris looks for them when it starts, when you refresh (`Ctrl+R`) and when a turn started elsewhere ends.
-- **Desktop notifications:** when a turn Iris is following starts waiting while you are in another session or another window, Iris shows a notification (**Approval needed · agent name**). Click it to go to that session. The first time, your system may ask whether Iris may show notifications.
+- **Alerts:** when a turn Iris is following starts waiting while you are in another session or another window, Iris shows an alert (**Approval needed · agent name**). Click it to go to that session. See [Alerts](#alerts).
 
 ### Questions from the agent
 
@@ -422,6 +422,20 @@ On a gateway on this computer an agent can stop in the middle of a turn to ask y
 - **Answer** by clicking one of the offered answers, or type your own in the box and press `Enter` (or click **Answer**). When several answers can be picked, click each one and then **Answer**.
 - **Skip** lets the agent go on without an answer. It also goes on by itself after the wait shown on the card.
 - While a question waits, the session's row shows the blinking amber diamond (**Waiting for your answer**), the top bar counts it (**1 Question Waiting**; click it or press `Ctrl+Shift+A` to go there), and a session you are not looking at raises a notification (**Question · agent name**).
+
+### Alerts
+
+Iris shows an alert on your computer when something happens in a session you are not looking at:
+
+- **An agent needs you:** an approval or a question is waiting.
+- **Long work finished:** the turn ran for two minutes or longer. The alert names the agent and shows the first line of its reply. A short reply raises none.
+- **Work failed:** every failure, however short the work was, with the reason. Stopping an agent yourself is not a failure.
+
+Click an alert to open its session. Turn each kind off at the bottom of **Settings → Appearance**; the choice holds for that device only. **Alerts on this device** there says whether alerts can be shown and, when they are blocked, why and what to do. **Send a test alert** shows one at once.
+
+- In the Windows app an alert is a normal Windows notification from Iris. It stays in the notification center until you open or dismiss it, and Do not disturb holds it back. A click opens the session also when the window is minimized or in the tray, and starts Iris if you had closed it. Once a waiting approval or question has been settled, its alert goes away by itself.
+- A browser asks whether Iris may show notifications, and allows them only over https or on the computer itself. Browsers on Android cannot show them.
+- Alerts are for turns Iris follows while it is open: those you sent from it, and those in sessions you have opened. When Iris began to follow a turn that was already under way, the two minutes count from then.
 
 ### Steering and stopping a turn
 
@@ -507,15 +521,19 @@ The chat header above the transcript is a single row: the session's title, then 
 
 A dash (`—`) means Iris does not have the figure, never that it is zero. The context ring and the cache item need the Iris bridge plugin on the gateway; turn tokens and speed work with any gateway.
 
-### Scheduled jobs (Crons)
+### Scheduled jobs (Schedules)
 
-Click **Crons** in the top bar (`Ctrl+2`) to see the scheduled jobs of every connected agent on one screen, **Scheduled Jobs (All Hosts)**. The gateways run the jobs; Iris lists and edits them.
+Click **Schedules** in the top bar (`Ctrl+2`) to see the scheduled jobs of every connected agent on one screen, **Scheduled Jobs (All Hosts)**. The gateways run the jobs; Iris lists and edits them.
 
 - **Find jobs:** type in **Search jobs…** (matches name, prompt, agent, schedule and id), or narrow by **All hosts**, **All agents** and **All states** (**Active** or **Paused**). Click **↻ Refresh** to read the jobs again; the list does not update by itself.
-- **Each job** shows its state (**Paused**, **Running** while a run is in progress, or the gateway's state), name, agent, host, schedule, the start of its prompt, the pause reason if any, **Next** and **Last** run times, and its model.
-- **Actions on a job:** **▶ Run Now** runs it once now; **Pause** and **Resume**; **Edit**; **Delete**. Delete asks first, naming the job and its agent; a deleted job cannot be restored.
-- **New job:** click **+ New Job** and fill in **Target Agent**, **Name**, **Schedule (cron or interval)** (for example `0 9 * * 1-5`), **Timezone (optional)** (for example `America/New_York`; the grey hint shows this computer's own time zone and is not filled in for you) and **Prompt**, then **Create Job**. Name, schedule and prompt are required.
-- **Editing:** the agent cannot be changed. The timezone field opens with the job's saved timezone (if any); leave it as is to keep it, type a new IANA timezone to change it, or clear it to fall back to the agent's default timezone. Click **Save Changes**, or **Cancel** (or press `Esc` / click outside the dialog) to leave it.
+- **Each job** shows its state (**Last run failed**, **Paused**, **Running** while a run is in progress, or the gateway's state), name, agent, host, schedule, the start of its prompt, the pause reason if any, **Next** and **Last** run times, and its model. Jobs whose last run failed come first.
+- **The schedule** is in plain words, such as **Weekdays at 9:00 AM**; hold the pointer over it for the code. A schedule Iris cannot put into words for certain is shown as written. The time is that of the job's timezone, or of its gateway when it has none.
+- **The last result** is under the times: the first line of the agent's answer, or in red the reason of a failure. **Open run** opens the chat of that run. **Run history unavailable** means that the job is on a gateway reached over the older HTTP API, which does not list past runs; how the last run ended still shows. A run that only ran a script leaves no chat. When the gateway does not say how a run ended, Iris says so.
+- **Actions on a job:** **▶ Run Now** runs it once now; **Pause** and **Resume**. The **⋯** button has **Edit** and **Delete**. Delete asks first, naming the job and its agent; a deleted job cannot be restored.
+- **New job:** click **+ New Job** and fill in **Target Agent**, **Name**, **When**, **Timezone (optional)** (for example `America/New_York`; the grey hint shows this computer's own time zone and is not filled in for you) and **Prompt**, then **Create Job**. Name, schedule and prompt are required.
+  - **When** is **Every day**, **Weekdays** or **Weekly** at a time you pick, **Every few hours** (on the hour, counted from midnight), or **Custom**. **Custom** takes cron code, such as `0 9 1 * *` for 9:00 on the first of each month, or an interval, such as `every 30m`.
+  - **Next** shows when the job would run first. It is left out when the gateway is on another computer and no timezone is given, because Iris does not know that gateway's clock.
+- **Editing:** the agent cannot be changed. The timezone field opens with the job's saved timezone (if any); leave it as is to keep it, type a new IANA timezone to change it, or clear it to fall back to the agent's default timezone. A schedule without a setting of its own opens under **Custom**. Click **Save Changes**, or **Cancel** (or press `Esc` / click outside the dialog) to leave it.
 - **Models:** a job's model is not chosen in Iris. A job without its own model runs on its agent's default model and fallback models.
 - If some agents cannot be reached, a note names them and the other agents' jobs still show.
 
@@ -525,9 +543,9 @@ When an agent in a chat schedules jobs (for example, research batches to run ove
 
 - **What it counts:** only the jobs this chat created that are still scheduled or running. **running** appears only while the gateway reports a run in progress, never just because a run time has come. **due** instead of **next** means the run time has passed and the gateway has not started it yet. The chip turns red and adds **· 1 failed** when the last run of one of the jobs failed. Once nothing is left scheduled or running, the chip turns quiet for six hours to say what happened, such as **✓ 2 ended · ran 3:10 AM** (red with **✕** if a run failed), and then goes away. Paused jobs alone do not show the chip. On a phone the chip shows only the counts.
 - **Click it** for the list: each job's state (**Running**, **Scheduled**, **Paused**, or **Ended** for a job that finished in the last six hours), name, schedule, **Next** run, **Last** run with its result (**ok**, or **error:** and the gateway's message), and the pause reason. `Esc` or a click elsewhere closes it.
-- **Open in Crons** switches to the Crons view showing only that job, where you can run, pause, edit or delete it. **Show all jobs** returns to the full list.
+- **Open in Schedules** switches to the Schedules view showing only that job, where you can run, pause, edit or delete it. **Show all jobs** returns to the full list.
 - **When it updates:** when you open the chat, when you come back to the Iris window, when a turn ends, right after the agent creates or changes a job, and (for gateways on this computer) when the gateway reports a job change. It also checks once just after the next run time, then about once a minute while a job is running or past due; otherwise it does not poll.
-- Jobs created outside a chat (in Crons, on the command line, from a messaging app) do not appear on any chat. On a gateway reached over the older HTTP API, paused jobs are not listed.
+- Jobs created outside a chat (in Schedules, on the command line, from a messaging app) do not appear on any chat. On a gateway reached over the older HTTP API, paused jobs are not listed.
 
 ## Models and accounts
 
@@ -685,7 +703,7 @@ The workspace rail is a panel on the right of the chat for the things you work o
 
 ### Opening, resizing and closing the rail
 
-- **Open or close it:** click the panel button at the top right corner of the chat, at the right end of the chat header, or press `Ctrl+Shift+R`. The button stays in that corner whether the rail is open or closed; **Crons** has it at the right end of its own header, and the view with no session open has it in the same corner. The **×** at the top right of the rail also closes it. The chat makes room for the rail and takes the space back when it closes.
+- **Open or close it:** click the panel button at the top right corner of the chat, at the right end of the chat header, or press `Ctrl+Shift+R`. The button stays in that corner whether the rail is open or closed; **Schedules** has it at the right end of its own header, and the view with no session open has it in the same corner. The **×** at the top right of the rail also closes it. The chat makes room for the rail and takes the space back when it closes.
 - **Switch tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than 568 pixels (its default width is narrower than that), only the open tab shows its name, and only while all the tabs still fit beside it. Point at an icon to see its name.
 - **Resize:** drag the rail's left edge toward the sidebar. At full width, the rail leaves 480 pixels of chat beside the sidebar, or from the window's left edge if the sidebar is hidden. The rail is never narrower than 320 pixels. Double-click the edge to return to the default 420 pixels. With the edge focused, `←` widens, `→` narrows, `Home` and `End` jump to the narrowest and widest sizes, `Enter` restores the default, and `Esc` cancels a drag in progress.
 - **Normal and Wide:** the button left of the **×** switches to **Wide**, which is half the window. Click it again for **Normal**.
@@ -694,7 +712,7 @@ The workspace rail is a panel on the right of the chat for the things you work o
 - **Remembered:** whether the rail is open, its width and its tab are restored at the next launch. The **Sandbox** tab is the exception: Iris never starts with it open. If it was the tab you used last, the rail starts closed and the panel button opens the Sandbox in the session you are in.
 - **The Sandbox tab belongs to the chat session:** the rail's open state and tab are the same for every session, except for **Sandbox**. It is open only in the sessions you opened it in (or where Iris opened it for an agent). Switch to another session and the rail is as it would be without the Sandbox: on its other tab if you had the rail open on one before you went to the Sandbox, otherwise closed. Switch back and the Sandbox is there again, on the same sandbox. See [Using the Sandbox tab](#using-the-sandbox-tab).
 - **Closed means off:** while the rail is closed, nothing in it is loaded or running. Closing it ends its shells and unloads the sandbox. A sandbox is also unloaded while you look at a session that does not have the Sandbox tab open.
-- **Session-based tabs** (Artifacts, Files, Agents, Changes, and the Terminal's start folder) follow the chat session you have open. With Scheduled jobs (Crons) on screen, they behave as if no session is open.
+- **Session-based tabs** (Artifacts, Files, Agents, Changes, and the Terminal's start folder) follow the chat session you have open. With Schedules on screen, they behave as if no session is open.
 
 ### Sub-agents and @model routing
 
@@ -1043,7 +1061,7 @@ Open **Settings → Keyboard shortcuts** for platform-specific labels. Use Comma
 
 | Keys | Action |
 | --- | --- |
-| `Ctrl+1` / `Ctrl+2` | Sessions / Crons |
+| `Ctrl+1` / `Ctrl+2` | Sessions / Schedules |
 | `Ctrl+K` / `Ctrl+N` / `Ctrl+R` | Search sessions / start one / refresh hosts and sessions |
 | `Ctrl+B` / `Ctrl+Shift+R` | Toggle the sidebar / workspace rail |
 | `Ctrl+,` / `Ctrl+Shift+W` | Settings / cycle chat widths |
@@ -1183,7 +1201,7 @@ A device is paired per browser. If you pair in one browser and install from anot
 
 In a phone-sized window Iris is one column, with controls sized for a thumb.
 
-- **Top bar:** the sidebar button, **Sessions** and **Crons**, **+** for a new session, and Settings. A session waiting for you shows as a count beside the tabs; tap it to go there.
+- **Top bar:** the sidebar button, **Sessions** and **Schedules**, **+** for a new session, and Settings. A session waiting for you shows as a count beside the tabs; tap it to go there.
 - **Sessions:** tap the sidebar button, or **Browse sessions** on the start screen, to open the session drawer. The host pills and **Accounts** are at its foot.
 - **Chat:** messages take the full width, with the time and the copy button on a line under each one. A wide table or code block scrolls sideways inside the message.
 - **Message box:** agent, folder and model are on a line of their own above **Send**; swipe that line sideways if a name is cut short.

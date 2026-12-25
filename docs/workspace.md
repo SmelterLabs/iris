@@ -32,7 +32,7 @@ The saved interface state is the `ui` section of the config file. Since one Iris
 
 | Scope | Keys |
 |---|---|
-| **Device**: this screen's arrangement | `sidebarCollapsed`, `sidebarWidth`, `rightRailOpen`, `rightRailTab`, `rightRailWidth`, `rightRailSplit`, `rightRailSecondaryTab`, `environmentHiddenSections`, `chatTextSize`, `sidebarTextSize`, `density`, `chatWidth`, `statusBarVisible`, `statusBarHiddenItems`, `statusBarAccountUsage`, `menuTransparency` |
+| **Device**: this screen's arrangement | `sidebarCollapsed`, `sidebarWidth`, `rightRailOpen`, `rightRailTab`, `rightRailWidth`, `rightRailSplit`, `rightRailSecondaryTab`, `environmentHiddenSections`, `chatTextSize`, `sidebarTextSize`, `density`, `chatWidth`, `statusBarVisible`, `statusBarHiddenItems`, `statusBarAccountUsage`, `menuTransparency`, `mutedAlerts` |
 | **Shared**: the person's workspace | `smartFolders`, `groupBy`, `orderBy`, `orderDirection`, `projectOrder`, `projectOrderMode`, `agentOrder`, `hiddenProjects`, `collapsedGroups`, `favoriteModels`, `newSessionDefaults`, `folderStartDirs`, `hostFilter`, `startupAgentId`, `activityDetail`, `showMessageTimestamps`, `showMessageUsage`, `updateChannel`, `autoResumeAfterRestart` |
 
 The rail's maximised state and the sandbox sessions are not saved at all.
@@ -99,7 +99,7 @@ Every body receives `RightRailTabProps`: `active`, `context` (`RightRailContext`
 
 | Field | Source | Used by |
 |---|---|---|
-| `session` | `railSession`: the selected session while the **sessions** view is on screen, otherwise `null` (for example, with Crons open) | all tabs |
+| `session` | `railSession`: the selected session while the **sessions** view is on screen, otherwise `null` (for example, with Schedules open) | all tabs |
 | `sessionIsLocal` | `isLocalBaseUrl` of the session's host (`127.0.0.1`, `localhost`, `::1`), the same rule as `deploy::is_local_base_url` | Terminal, Files |
 | `project` | `scratchpadProject(session, config.projects)` | Changes scratchpad |
 | `projectRoot` | `path` of the configured project whose name matches `session.projectName` (case-insensitive) | Files |
@@ -400,7 +400,7 @@ Source: [`sandboxSessions.ts`](../src/lib/sandboxSessions.ts) (plain TypeScript,
   - Closing sets the window-wide `open` to false, records the tab that was on screen as the tab used last, removes the session's entry, and removes every entry that is not `front` (a session with the sandbox behind a tab has nothing on screen once the rail is closed).
 - **Not shown means not loaded.** `App.svelte` passes `unloadedTabs={['browser']}` to the frame unless `usesSandbox(railState, railKey)`. Switching to a session without an entry therefore unmounts `SandboxBrowserTab` and its frame even when the rail stays open on another tab. There is one tab body at most, never one per session. Coming back mounts it again, and the connection test runs again before the frame is shown.
 - **Selection.** `selectSandbox(state, key, id)` records a choice made in the tab's selector, in the setup guide or by the agent trigger. The tab reads it back as `context.sandboxSelection.selectedId`.
-- **Session keys.** `moveSandboxUse` follows a draft that gets its real key on the first send or moves to another agent; `forgetSandboxUse` runs when a session is deleted or a draft is discarded. With no session on screen (for example Crons) the key is `NO_SESSION_KEY`, a slot of its own.
+- **Session keys.** `moveSandboxUse` follows a draft that gets its real key on the first send or moves to another agent; `forgetSandboxUse` runs when a session is deleted or a draft is discarded. With no session on screen (for example Schedules) the key is `NO_SESSION_KEY`, a slot of its own.
 - **Not persisted.** The entries live in memory, like the rest of the Sandbox tab's state. After a restart no session uses the Sandbox, and nothing is written to `session-state.json` or the config file.
 - **Dedicated windows** are not part of this state: `sandboxes_open_window` windows stay open across session switches.
 

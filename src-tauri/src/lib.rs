@@ -49,6 +49,8 @@ pub mod session_metrics;
 pub mod session_titles;
 #[cfg(feature = "desktop")]
 pub mod terminal;
+#[cfg(feature = "desktop")]
+pub mod toasts;
 pub mod updater;
 pub mod voice;
 #[cfg(feature = "desktop")]
@@ -1058,6 +1060,17 @@ async fn list_agent_jobs(
     native_gateway::list_agent_jobs_hybrid(&state, &cfg, &agent_id).await
 }
 
+/// The newest runs of one scheduled job, where the host serves them.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn list_job_runs(
+    state: State<'_, AppState>,
+    agent_id: String,
+    job_id: String,
+) -> Result<native_gateway::JobRuns, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::list_job_runs(&state, &cfg, &agent_id, &job_id).await
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn create_job(
     state: State<'_, AppState>,
@@ -1800,6 +1813,7 @@ pub fn run() {
             if let Ok(mut guard) = app_handle_slot.write() {
                 *guard = Some(app.handle().clone());
             }
+            toasts::register(app.handle());
             // The main window is built here rather than from the config alone so that its
             // webview reports downloads (`tauri.conf.json` marks it `create: false`).
             if let Some(window_config) = app
@@ -1929,6 +1943,7 @@ pub fn run() {
             set_session_model,
             list_all_jobs,
             list_agent_jobs,
+            list_job_runs,
             create_job,
             patch_job,
             delete_job,
@@ -1959,6 +1974,10 @@ pub fn run() {
             gpu::get_host_gpus,
             voice::voice_live,
             microphone::reset_microphone_permission,
+            toasts::toast_access,
+            toasts::show_toast,
+            toasts::withdraw_toasts,
+            keep_running::show_main_window,
             account_pool::set_account_pool_priority,
             account_pool::reset_account_pool_cooldowns,
             account_pool::rename_account_pool_credential,

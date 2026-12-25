@@ -109,6 +109,15 @@
     isRunTerminal,
     isSameApproval,
   } from './lib/runs';
+  import {
+    parseMutedAlerts,
+    raiseAlert,
+    windowInFront,
+    withdrawWaitingAlerts,
+    workAlert,
+    type AlertKind,
+  } from './lib/alerts.svelte';
+  import { approvalDeadline } from './lib/approvalExpiry';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseAgentOrder, parseHostFilter, parseStartupAgentId, resolveStartupView } from './lib/hostFilter';
   import { parseActivityDetail } from './lib/transcript';
@@ -196,6 +205,7 @@
   } from './lib/sessionSetup';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
   import { viewport } from './lib/compactViewport.svelte';
+  import { nextWaitingChat, type WaitingChat } from './lib/waitingChats';
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { hideProjects, listenConfigChanged, removeProject, updateProject } from './lib/settings/workspaceIpc';
@@ -376,7 +386,7 @@
   let error = $state<string | null>(null);
   let actionError = $state<string | null>(null);
   let activeView = $state<'sessions' | 'crons'>('sessions');
-  /** A job a chat's job chip asked the Crons view to show; the view takes it once. */
+  /** A job a chat's job chip asked the Schedules view to show; the view takes it once. */
   let cronsFocusJob = $state<{ agentId: string; jobId: string } | null>(null);
 
   function openJobInCrons(job: { agentId: string; id: string }) {
@@ -445,6 +455,8 @@
   let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
   let updateChannel = $state<UpdateChannel>(DEFAULT_UPDATE_CHANNEL);
   let autoResumeAfterRestart = $state(DEFAULT_AUTO_RESUME_AFTER_RESTART);
+  /** The kinds of computer alert the user turned off. */
+  let mutedAlerts = $state<AlertKind[]>([]);
   let restartResumeNotice = $state<RestartResumeNotice | null>(null);
   let dismissedRestartNoticeId: string | null = null;
   let appliedRestartReopenId: string | null = null;
@@ -534,6 +546,7 @@
     if ('menuTransparency' in ui) menuTransparency = parseMenuTransparency(ui.menuTransparency);
     if ('updateChannel' in ui) updateChannel = parseUpdateChannel(ui.updateChannel);
     if ('autoResumeAfterRestart' in ui) autoResumeAfterRestart = parseAutoResumeAfterRestart(ui.autoResumeAfterRestart);
+    if ('mutedAlerts' in ui) mutedAlerts = parseMutedAlerts(ui.mutedAlerts);
     if ('startupAgentId' in ui) startupAgentId = parseStartupAgentId(ui.startupAgentId);
     if ('hostFilter' in ui) hostFilter = parseHostFilter(ui.hostFilter, config.hosts);
     if ('newSessionDefaults' in ui) newSessionDefaults = parseNewSessionDefaults(ui.newSessionDefaults);
@@ -569,6 +582,7 @@
       menuTransparency,
       updateChannel,
       autoResumeAfterRestart,
+      mutedAlerts,
       rightRailOpen: railState.open,
       rightRailWidth,
       rightRailTab: railState.tab,
@@ -971,7 +985,7 @@
     if (selectedSessionKey === key) selectedSessionKey = null;
   }
 
-  // The session the user is looking at. Opening Settings or the Crons view counts as leaving.
+  // The session the user is looking at. Opening Settings or the Schedules view counts as leaving.
   const sessionInView = $derived(
     activeView === 'sessions' && !settingsOpen ? selectedSessionKey : null,
   );
@@ -1955,41 +1969,97 @@
           : `(${waitingForUserCount} waiting) Iris`;
   });
 
-  /** A desktop notification when a run in the background needs an approval or an answer. */
-  function notifyApprovalNeeded(run: ActiveRunState) {
-    if (typeof window === 'undefined' || !('Notification' in window)) return;
-    const isBackground = selectedSessionKey !== run.sessionKey || !document.hasFocus();
-    if (!isBackground) return;
-    const sess = sessions.find((s) => sessionKey(s) === run.sessionKey);
-    const asksQuestion = !run.pendingApproval && Boolean(run.pendingQuestion);
-    const title = `${asksQuestion ? 'Question' : 'Approval needed'} · ${sess?.agentName ?? run.agentId}`;
-    const body = asksQuestion
-      ? (run.pendingQuestion?.question ?? 'An agent is waiting for your answer.')
-      : (run.pendingApproval?.command ??
-        run.pendingApproval?.description ??
-        'An agent run is waiting for your approval.');
+  /** Open a chat from an alert. */
+  function openFromAlert(key: string) {
+    setSettingsOpen(false);
+    selectedSessionKey = key;
+    activeView = 'sessions';
+  }
 
-    const fire = () => {
-      try {
-        const n = new Notification(title, { body, tag: `iris-approval-${run.runId}` });
-        n.onclick = () => {
-          window.focus();
-          setSettingsOpen(false);
-          selectedSessionKey = run.sessionKey;
-          activeView = 'sessions';
-        };
-      } catch {
-        // Notification blocked by OS policy
-      }
-    };
+  /** Whether the person is looking at this chat: nothing covers it and the window is in front. */
+  async function chatInFront(key: string): Promise<boolean> {
+    return activeView === 'sessions' && !settingsOpen && selectedSessionKey === key && (await windowInFront());
+  }
 
-    if (Notification.permission === 'granted') {
-      fire();
-    } else if (Notification.permission === 'default') {
-      void Notification.requestPermission().then((perm) => {
-        if (perm === 'granted') fire();
-      });
+  function agentNameOf(run: ActiveRunState): string {
+    return (
+      sessions.find((s) => sessionKey(s) === run.sessionKey)?.agentName ??
+      bootstrap?.config.agents.find((a) => a.id === run.agentId)?.name ??
+      run.agentId
+    );
+  }
+
+  /** The request a run waits on, or null: an approval comes before a question, as on screen. */
+  function waitingRequest(run: ActiveRunState): string | null {
+    if (run.status === 'waiting_for_approval') {
+      const open = run.pendingApproval;
+      return `approval ${open?.requestId ?? open?.command ?? open?.description ?? ''}`;
     }
+    return isAwaitingAnswer(run) ? `question ${run.pendingQuestion?.requestId}` : null;
+  }
+
+  const waitingAlertTag = (runId: string) => `iris-approval-${runId}`;
+
+  /** The last request of each run an alert was raised for, until it is settled. */
+  const waitingAlerts = new Map<string, { request: string | null; shown: Promise<void> }>();
+
+  /** Take a run's alert back, once it is certain to be there. */
+  async function dropWaitingAlert(runId: string) {
+    const alert = waitingAlerts.get(runId);
+    if (!alert) return;
+    waitingAlerts.delete(runId);
+    await alert.shown;
+    await withdrawWaitingAlerts(waitingAlertTag(runId));
+  }
+
+  // However a request ends (answered here or elsewhere, expired, stopped), its alert goes.
+  $effect(() => {
+    const runs = activeRuns;
+    if (waitingAlerts.size === 0) return;
+    const waiting = new Map(Object.values(runs).map((run) => [run.runId, waitingRequest(run)]));
+    for (const [runId, { request }] of waitingAlerts) {
+      if (waiting.get(runId) !== request) void dropWaitingAlert(runId);
+    }
+  });
+
+  /** An alert when a run in the background needs an approval or an answer. */
+  function notifyApprovalNeeded(run: ActiveRunState) {
+    if (mutedAlerts.includes('waiting')) return;
+    const asksQuestion = !run.pendingApproval && Boolean(run.pendingQuestion);
+    const raise = () => raiseAlert({
+      title: `${asksQuestion ? 'Question' : 'Approval needed'} · ${agentNameOf(run)}`,
+      body: asksQuestion
+        ? (run.pendingQuestion?.question ?? 'An agent is waiting for your answer.')
+        : (run.pendingApproval?.command ??
+          run.pendingApproval?.description ??
+          'An agent run is waiting for your approval.'),
+      tag: waitingAlertTag(run.runId),
+      waiting: true,
+      inFront: () => chatInFront(run.sessionKey),
+      chat: run,
+      onOpen: () => openFromAlert(run.sessionKey),
+    });
+    const shown = dropWaitingAlert(run.runId).then(raise);
+    waitingAlerts.set(run.runId, { request: waitingRequest(run), shown });
+  }
+
+  /** Ended runs that were looked at, because the stream and a poll can both report the end. */
+  const endedRunsSeen = new Set<string>();
+
+  /** An alert when long work finished, or any work failed, in a chat that is not in front. */
+  function notifyWorkEnded(run: ActiveRunState) {
+    if (endedRunsSeen.has(run.runId)) return;
+    endedRunsSeen.add(run.runId);
+    const alert = workAlert(run, agentNameOf(run));
+    if (!alert || mutedAlerts.includes(alert.kind)) return;
+    void raiseAlert({
+      title: alert.title,
+      body: alert.body,
+      tag: `iris-ended-${run.runId}`,
+      inFront: () => chatInFront(run.sessionKey),
+      chat: run,
+      onOpen: () => openFromAlert(run.sessionKey),
+    });
   }
 
   function hostNameFor(hostId: string): string {
@@ -2359,6 +2429,7 @@
   }
 
   async function finalizeCompletedRun(key: string, run: ActiveRunState) {
+    notifyWorkEnded(run);
     if (run.usage) {
       lastUsageBySession = { ...lastUsageBySession, [key]: run.usage };
     }
@@ -2699,15 +2770,11 @@
     if (!prev || prev.runId !== payload.runId) return;
 
     const wasTerminal = isRunTerminal(prev.status);
-    const wasWaitingApproval = prev.status === 'waiting_for_approval';
     const next = applyRunStreamPayload(prev, payload);
     activeRuns = { ...activeRuns, [key]: next };
 
-    if (!wasWaitingApproval && next.status === 'waiting_for_approval') {
-      notifyApprovalNeeded(next);
-    } else if (!prev.pendingQuestion && next.pendingQuestion) {
-      notifyApprovalNeeded(next);
-    }
+    const request = waitingRequest(next);
+    if (request && request !== waitingRequest(prev)) notifyApprovalNeeded(next);
 
     // The agent on screen started a tool that works in a sandbox: show that sandbox.
     if (
@@ -2804,6 +2871,8 @@
   }
 
   onMount(async () => {
+    // Requests of an earlier run may have been settled since; those still open are raised anew.
+    void withdrawWaitingAlerts();
     window.addEventListener('iris-endpoints-changed', refreshEndpointModels);
     window.addEventListener('iris-voice-settings-changed', applyVoiceSettings);
     textZoomInput = installTextZoomInput(window, {
@@ -3016,6 +3085,7 @@
     if (patch.autoResumeAfterRestart !== undefined) {
       autoResumeAfterRestart = patch.autoResumeAfterRestart;
     }
+    if (patch.mutedAlerts !== undefined) mutedAlerts = [...patch.mutedAlerts];
     try {
       // Favorites, new-session defaults and the agent settings have their own save paths,
       // which roll back and rethrow on failure so the section that asked can show the error.
@@ -4345,22 +4415,28 @@
     revealAndSelectSession(found);
   }
 
+  /** Go to the next chat that waits for the user, soonest deadline first. */
   function jumpToNextApproval() {
-    const waiting =
-      Object.values(activeRuns).find((r) => r.status === 'waiting_for_approval') ??
-      Object.values(activeRuns).find(isAwaitingAnswer);
-    if (waiting) {
-      setSettingsOpen(false);
-      selectedSessionKey = waiting.sessionKey;
-      activeView = 'sessions';
-      return;
-    }
-    const firstExternalKey = Object.keys(externalApprovalsBySession)[0];
-    if (firstExternalKey) {
-      setSettingsOpen(false);
-      selectedSessionKey = firstExternalKey;
-      activeView = 'sessions';
-    }
+    const runs = Object.values(activeRuns);
+    const waiting: WaitingChat[] = [
+      ...runs
+        .filter((r) => r.status === 'waiting_for_approval')
+        .map((r) => ({ key: r.sessionKey, deadline: r.pendingApproval && approvalDeadline(r.pendingApproval) })),
+      ...runs.filter(isAwaitingAnswer).map((r) => ({
+        key: r.sessionKey,
+        deadline: r.pendingQuestion?.timeoutSec ? r.pendingQuestion.askedAt + r.pendingQuestion.timeoutSec * 1000 : null,
+      })),
+      ...Object.entries(externalApprovalsBySession).map(([key, item]) => ({
+        key,
+        deadline: approvalDeadline(externalRunApproval(item)),
+      })),
+    ];
+    // Behind Settings or another view the open chat is not the one being looked at.
+    const next = nextWaitingChat(waiting, activeView === 'sessions' && !settingsOpen ? selectedSessionKey : null);
+    if (!next) return;
+    setSettingsOpen(false);
+    selectedSessionKey = next;
+    activeView = 'sessions';
   }
 </script>
 
@@ -4457,7 +4533,7 @@
             activeView = 'crons';
           }}
         >
-          Crons
+          Schedules
         </button>
       </nav>
 
@@ -4694,6 +4770,8 @@
             onToggleRail={toggleRightRail}
             focusJob={cronsFocusJob}
             onFocusJobTaken={() => (cronsFocusJob = null)}
+            onOpenRun={({ agentId, sessionId }) =>
+              void openDeepLinkTarget({ agentId, sessionId, host: null, profile: null })}
           />
         {/if}
       {:else if selectedSession}
@@ -4972,6 +5050,7 @@
             menuTransparency,
             updateChannel,
             autoResumeAfterRestart,
+            mutedAlerts,
           }}
           config={{
             hosts: about.config.hosts,

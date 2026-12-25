@@ -1448,6 +1448,87 @@ pub async fn list_all_jobs_hybrid(state: &AppState, cfg: &IrisConfig) -> AllJobs
     AllJobsResponse { jobs, errors }
 }
 
+/// One run of a job. Its result is in the chat it left behind.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobRun {
+    /// None for a run without a chat: a script, or a run that failed before it began.
+    pub session_id: Option<String>,
+    /// Epoch seconds.
+    pub started_at: Option<f64>,
+    pub ended_at: Option<f64>,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobRuns {
+    /// False where no run history is served: the HTTP API, and a Hermes without the route.
+    pub supported: bool,
+    /// Newest first.
+    pub runs: Vec<JobRun>,
+}
+
+const JOB_RUNS_LIMIT: usize = 5;
+
+fn job_run(row: &Value) -> JobRun {
+    let flag = |key: &str| row.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let ended_at = row.get("ended_at").and_then(Value::as_f64);
+    JobRun {
+        // The gateway lists a run without a chat under a made-up `cron_output:` id.
+        session_id: row
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && !id.starts_with("cron_output:"))
+            .map(str::to_string),
+        started_at: row.get("started_at").and_then(Value::as_f64),
+        ended_at,
+        running: ended_at.is_none() && (flag("is_active") || flag("scheduler_owned")),
+    }
+}
+
+/// The newest runs of one job (`native-http /api/cron/jobs/{id}/runs`).
+pub async fn list_job_runs(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    job_id: &str,
+) -> Result<JobRuns, String> {
+    let job_path = job_path(Some(job_id), Some("runs"))?;
+    let unsupported = JobRuns { supported: false, runs: Vec::new() };
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(unsupported);
+    };
+    let path = format!(
+        "/api/cron/jobs{job_path}?{}&limit={JOB_RUNS_LIMIT}",
+        profile_query_required(profile.as_deref())
+    );
+    let resp = host_link
+        .native_http(
+            state.gateway.http_client(),
+            Method::GET,
+            &path,
+            profile.as_deref(),
+            None,
+            None,
+            HTTP_TIMEOUT,
+        )
+        .await
+        .map_err(map_native_err)?;
+    if matches!(resp.status, 404 | 405) {
+        return Ok(unsupported);
+    }
+    let raw = parse_native_http_json(&resp, &path).map_err(|e| e.to_string())?;
+    let rows = raw
+        .get("runs")
+        .and_then(Value::as_array)
+        .ok_or("The gateway sent no list of runs.")?;
+    Ok(JobRuns {
+        supported: true,
+        runs: rows.iter().take(JOB_RUNS_LIMIT).map(job_run).collect(),
+    })
+}
+
 /// The path below a jobs route: nothing for the list itself, else one job and the action on it.
 pub(crate) fn job_path(job_id: Option<&str>, action: Option<&str>) -> Result<String, String> {
     let Some(job_id) = job_id else {
@@ -1469,6 +1550,11 @@ pub async fn job_action_native(
     action: Option<&str>,
     body: Option<&Value>,
 ) -> Result<Option<Value>, String> {
+    // An edit is wrapped on this route; the HTTP API takes the fields themselves.
+    let wrapped = (method == Method::PATCH)
+        .then(|| body.map(|fields| json!({ "updates": fields })))
+        .flatten();
+    let body = wrapped.as_ref().or(body);
     let (native_method, native_action) = match (method, action) {
         (Method::PATCH, action) => (Method::PUT, action),
         (_, Some("run")) => (Method::POST, Some("trigger")),
@@ -3106,6 +3192,110 @@ mod tests {
         let cfg = state.snapshot_config().unwrap();
         let refused = get_session_native(&state, &cfg, "alpha", "sess-1").await.unwrap_err();
         assert!(refused.contains("over the limit"), "{refused}");
+        server.abort();
+    }
+
+    /// A gateway that answers every request with `status` and `answer`, and what it was asked.
+    async fn answering_gateway(
+        status: u16,
+        answer: Value,
+    ) -> (String, std::sync::Arc<Mutex<Vec<(String, String)>>>, tokio::task::JoinHandle<()>) {
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&seen);
+        let app = axum::Router::new().fallback(
+            move |method: axum::http::Method, uri: axum::http::Uri, body: String| {
+                log.lock().unwrap().push((format!("{method} {uri}"), body));
+                let status = axum::http::StatusCode::from_u16(status).unwrap();
+                let answer = answer.clone();
+                async move { (status, axum::Json(answer)) }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (origin, seen, server)
+    }
+
+    #[tokio::test]
+    async fn an_edited_job_is_sent_the_way_each_route_reads_it() {
+        let (origin, seen, server) = answering_gateway(200, json!({})).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let cfg = state.snapshot_config().unwrap();
+        let fields = json!({ "name": "Nightly check", "schedule": "0 9 * * 1-5" });
+
+        for (method, id) in [(Method::PATCH, Some("job-1")), (Method::POST, None)] {
+            job_action_native(&state, &cfg, "alpha", method.clone(), id, None, Some(&fields)).await.unwrap();
+            state.gateway.job_action(&cfg, "alpha", method, id, None, Some(&fields)).await.unwrap();
+        }
+        let bodies: Vec<Value> =
+            seen.lock().unwrap().iter().map(|(_, body)| serde_json::from_str(body).unwrap()).collect();
+        assert_eq!(bodies, [json!({ "updates": fields }), fields.clone(), fields.clone(), fields]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn past_runs_are_listed_with_the_chat_each_one_left() {
+        let (origin, seen, server) = answering_gateway(
+            200,
+            json!({ "runs": [
+                { "id": "local-3", "started_at": 300.5, "ended_at": null, "is_active": false, "scheduler_owned": true },
+                { "id": "local-2", "started_at": 200, "ended_at": 260.0, "is_active": false },
+                { "id": "cron_output:job-1:exec:0", "started_at": 100.0, "ended_at": 100.0 },
+                { "id": "local-0", "started_at": 50.0, "ended_at": null, "is_active": false, "scheduler_owned": false },
+            ], "limit": 5 }),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let cfg = state.snapshot_config().unwrap();
+
+        let history = list_job_runs(&state, &cfg, "alpha", "job-1").await.unwrap();
+        let run = |id: Option<&str>, started, ended_at, running| JobRun {
+            session_id: id.map(str::to_string),
+            started_at: Some(started),
+            ended_at,
+            running,
+        };
+        assert!(history.supported);
+        assert_eq!(
+            history.runs,
+            [
+                run(Some("local-3"), 300.5, None, true),
+                run(Some("local-2"), 200.0, Some(260.0), false),
+                run(None, 100.0, Some(100.0), false),
+                // Its process died: nothing holds it any more.
+                run(Some("local-0"), 50.0, None, false),
+            ]
+        );
+        assert_eq!(seen.lock().unwrap()[0].0, "GET /api/cron/jobs/job-1/runs?profile=default&limit=5");
+
+        assert_eq!(list_job_runs(&state, &cfg, "alpha", "../config").await.unwrap_err(), "Invalid job id.");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_host_without_run_history_says_so_and_a_failing_one_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        // A Hermes from before the route existed.
+        let (origin, _, server) = answering_gateway(404, json!({ "detail": "Not Found" })).await;
+        let (state, _) = native_fixture(&dir, origin);
+        let mut cfg = state.snapshot_config().unwrap();
+        assert!(!list_job_runs(&state, &cfg, "alpha", "job-1").await.unwrap().supported);
+        server.abort();
+
+        let (origin, seen, server) = answering_gateway(503, json!({ "detail": "Not ready" })).await;
+        let (state, _) = native_fixture(&dir, origin);
+        assert!(list_job_runs(&state, &cfg, "alpha", "job-1").await.is_err());
+
+        // The older HTTP API has no such route, so nothing is asked.
+        let asked = seen.lock().unwrap().len();
+        cfg.hosts[0].session_connection = crate::config::SessionConnection::Api;
+        assert!(!list_job_runs(&state, &cfg, "alpha", "job-1").await.unwrap().supported);
+        assert_eq!(seen.lock().unwrap().len(), asked);
         server.abort();
     }
 

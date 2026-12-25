@@ -69,6 +69,7 @@ const UI: SettingsUiState = {
   menuTransparency: 'glass',
   updateChannel: 'stable',
   autoResumeAfterRestart: true,
+  mutedAlerts: [],
 };
 
 const APP: SettingsAppInfo = {

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runOfLastResult } from '../chatJobs';
 import type { GpuDevice } from '../gpuStatus';
 import type { LocalModelList, LocalModelPlan } from '../localModels';
 import type {
   AllJobsResponse,
   JobRecord,
+  JobRuns,
   AllSessionsResponse,
   AppBootstrap,
   CustomEndpointReply,
@@ -382,6 +384,47 @@ describe('the Preview mode backend', () => {
     const linked = jobs.filter((j) => j.originChatId === 'session-csv-libraries');
     expect(linked.length).toBe(2);
     expect(linked.some((j) => j.running)).toBe(true);
+  });
+
+  it('dates the sample jobs as their schedules say', async () => {
+    // They are dated when the module loads, so it is loaded again under this test's clock.
+    vi.resetModules();
+    const fresh = await import('./backend');
+    const { jobs } = (await fresh.handlePreviewCommand('list_all_jobs', {})) as AllJobsResponse;
+    const clock = (iso: string | null) => iso && new Date(iso).toTimeString().slice(0, 5);
+    const audit = jobs.find((j) => j.id === 'job-dependency-audit')!;
+    const ingest = jobs.find((j) => j.id === 'job-ingest-check')!;
+    expect([audit.lastRunAt, audit.nextRunAt].map(clock)).toEqual(['09:00', '09:00']);
+    expect([ingest.lastRunAt, ingest.nextRunAt].map(clock)).toEqual(['06:30', '06:30']);
+    expect([0, 6]).not.toContain(new Date(audit.nextRunAt!).getDay());
+  });
+
+  it('dates a job that is created, changed or resumed as its schedule says', async () => {
+    const at = (day: number, hour: number, minute: number) => new Date(2026, 2, day, hour, minute, 20).toISOString();
+    const agentId = 'agent-alpha';
+    const job = await call<JobRecord>('create_job', { agentId, body: { name: 'A', schedule: '0 7 * * 3', prompt: 'B' } });
+    expect(job.nextRunAt).toBe(at(11, 7, 0));
+    const patch = (schedule: string) => call<JobRecord>('patch_job', { agentId, jobId: job.id, body: { schedule } });
+    expect((await patch('every 2h')).nextRunAt).toBe(new Date(Date.now() + 7_200_000).toISOString());
+    expect((await patch('0 9 1 * *')).nextRunAt).toBeNull();
+    await patch('0 7 * * 4');
+    await call('pause_job', { agentId, jobId: job.id });
+    expect((await call<JobRecord>('resume_job', { agentId, jobId: job.id })).nextRunAt).toBe(at(12, 7, 0));
+  });
+
+  it('has a finished run with a chat for the sample jobs that ran, one of them failed', async () => {
+    const { jobs } = await call<AllJobsResponse>('list_all_jobs');
+    const opened = [];
+    for (const job of jobs) {
+      const { supported, runs } = await call<JobRuns>('list_job_runs', { agentId: job.agentId, jobId: job.id });
+      expect(supported).toBe(true);
+      const run = runOfLastResult(job, runs);
+      if (!run) continue;
+      const session = await call<SessionSummary>('get_session', { agentId: job.agentId, sessionId: run.sessionId });
+      expect(session.source).toBe('cron');
+      opened.push(job.lastStatus);
+    }
+    expect(opened.sort()).toEqual(['error', 'ok', 'ok']);
   });
 
   it('applies workspace settings changes and announces the new configuration', async () => {

@@ -170,6 +170,8 @@ export interface UiPreferences {
   updateChannel?: UpdateChannel;
   /** Whether Iris automatically resumes active sessions after app or local gateway restarts (default `true`). */
   autoResumeAfterRestart?: boolean;
+  /** Kinds of alert turned off; missing means none (see `alerts.svelte.ts`). */
+  mutedAlerts?: string[];
   /** Whether the right rail is open; missing means closed (see `rightRail.ts`). */
   rightRailOpen?: boolean;
   /** Right rail width in pixels; clamped by the UI when read and when shown. */
@@ -763,6 +765,23 @@ export interface JobRecord {
    */
   originChatId?: string | null;
   originPlatform?: string | null;
+}
+
+/** One past or present run of a job, as the gateway's run history lists it. */
+export interface JobRun {
+  /** The chat the run left behind; null for a run without one (a script, or one that never began). */
+  sessionId: string | null;
+  /** Epoch seconds. */
+  startedAt: number | null;
+  endedAt: number | null;
+  running: boolean;
+}
+
+export interface JobRuns {
+  /** False on a connection that serves no run history (the older HTTP API). */
+  supported: boolean;
+  /** Newest first. */
+  runs: JobRun[];
 }
 
 export interface AllJobsResponse {
