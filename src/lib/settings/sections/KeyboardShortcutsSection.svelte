@@ -40,6 +40,7 @@
     <dl>
       {#each group.rows as row, i (row.id)}
         <div
+          data-shortcut-id={row.id}
           class="flex items-center justify-between gap-4 py-1.5 {i > 0 ? 'iris-hairline-t' : ''}"
         >
           <dt class="min-w-0 text-xs iris-text">

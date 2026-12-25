@@ -1,3 +1,4 @@
+import { groupsOrderedByName } from '../sessions';
 import type {
   GroupByDial,
   OrderByDial,
@@ -16,32 +17,47 @@ function optionsFrom<T extends string>(labels: Record<T, string>): SettingOption
   return (Object.keys(labels) as T[]).map((value) => ({ value, label: labels[value] }));
 }
 
+/**
+ * Names of the session list's view choices. The sidebar's view menu and Settings → Sidebar
+ * both take them, and the options below, from here, so they always use the same words.
+ */
+export const VIEW_LABELS = {
+  grouping: 'Grouping',
+  ordering: 'Ordering',
+  reverseOrder: 'Reverse order',
+  projectOrder: 'Project order',
+} as const;
+
 export const GROUP_BY_OPTIONS = optionsFrom<GroupByDial>({
+  updated: 'Updated',
   project: 'Project',
-  agent: 'Agent',
-  updated: 'Date',
   status: 'Status',
-  none: 'Flat list',
+  agent: 'Agent',
+  none: 'None',
 });
 
 export const ORDER_BY_OPTIONS = optionsFrom<OrderByDial>({
-  updated: 'Last updated',
+  updated: 'Updated',
   created: 'Created',
   status: 'Status',
-  agent: 'Agent',
+  title: 'Name',
   project: 'Project',
-  title: 'Title',
+  agent: 'Agent',
 });
 
-export const ORDER_DIRECTION_OPTIONS = optionsFrom<OrderDirection>({
-  desc: 'Descending',
-  asc: 'Ascending',
+/** The choices of "Reverse order"; the saved value is the direction. */
+export const REVERSE_ORDER_OPTIONS = optionsFrom<OrderDirection>({
+  desc: 'Off',
+  asc: 'On',
 });
 
-export const PROJECT_ORDER_MODE_OPTIONS = optionsFrom<ProjectOrderMode>({
-  manual: 'Manual',
-  recent: 'Most recent first',
-});
+/** The automatic project order lists projects by name while the ordering names the groups. */
+export function projectOrderModeOptions(orderBy: OrderByDial): SettingOption<ProjectOrderMode>[] {
+  return optionsFrom<ProjectOrderMode>({
+    manual: 'Manual',
+    recent: groupsOrderedByName('project', orderBy) ? 'By name' : 'Most recent first',
+  });
+}
 
 export const DENSITY_OPTIONS = optionsFrom<SessionDensity>({
   comfortable: 'Comfortable',

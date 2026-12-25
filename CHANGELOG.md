@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Search in Settings:** A search box at the top of Settings finds single settings and keyboard shortcuts and opens their page. The pages now sit under four headings (**Iris**, **Agents**, **Models**, **Connections**), **Agents** is called **Agent models**, and **Settings → Sidebar** uses the same words as the sidebar's view menu for grouping and ordering. The **Default model** card in **New session defaults**, which only pointed to another page, is gone. Your settings are unchanged.
+
+### Changed
+
+- **Workspace rail:** The open tab shows its name beside its icon whenever all seven tabs still fit, which they do at the default width. In **Environment**, **Changed in this chat** replaces **Modified Files** and lists the same files and figures as **This session** in the **Changes** tab; the whole project is under **Repo** there. In **Changes**, a file is marked **committed** only when the chat shows that it was. Any other file without a difference, such as one whose edit was undone, says **no current change**.
+
+### Fixed
+
+- **Sessions that need you stay in the list:** A project or agent in the sidebar still lists three sessions, and now also every other one that is unread, waiting for your approval or answer, or failed. When you close the project or agent, its heading shows the amber diamond for waiting or failed sessions and the green dot for unread ones.
+
+### Security
+
+- **Variable references in model settings:** In Hermes, `${NAME}` in a setting stands for a variable on the gateway, which can be a key. Fallback models, sub-agent defaults, computer use and custom endpoints now show such a reference as it is written, never its value, and Iris can no longer add one. Those you wrote in the Hermes configuration keep working and stay in place when you edit the setting; Iris now lists `${NAME}` there instead of the model name behind it. Changing these settings also no longer writes a neighbouring entry's key into `config.yaml`. Update the bridge plugin on each host to get this.
+
+## [0.4.5] - 2026-12-25
+
 ### Removed
 
 - **Browser tab:** The built-in browser beside the chat (Windows) is gone, with its extensions and **Import sign-ins**. It showed one page at a time without downloads, and kept copied sign-ins that needed guarding. Links in a chat open in your usual browser, as they already did with a click. Pages, PDFs and pictures an agent makes still open in **Artifacts**, and the **Sandbox** tab is unchanged. **Its data is not deleted for you:** if you used the tab, **Settings → About** shows the folder and its size and can delete it.
@@ -28,7 +46,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`iris-web` asks for device pairing by default:** The headless server now lets in paired browsers only, also on `127.0.0.1`, which every account on the computer can reach. **After updating, each browser pairs once:** type the code the server prints on the terminal at its first start, or one from `iris-web pair`. Scripts that call the server's API need a paired device's cookie. If a proxy in front of the server already checks who is asking, start it with `--no-pairing` (or `IRIS_WEB_PAIRING=0`). `--pairing` is still accepted.
 - **Websites cannot use an `iris-web` server without pairing:** With `--no-pairing`, a page open in the browser of someone who can reach the server could point its own name at it, or post to it, and run commands. Both are refused. If browsers open such a server by a name over plain `http://`, add `--allow-host <name>`; an IP address, `localhost` and `https://` need nothing.
 - **Restart command and Hermes folder:** `iris-web` no longer lets a browser change a host's **Gateway restart command** or **Hermes home**, as the desktop app already did. Set them in its config file. Everything else about a host can still be edited in the browser.
-- **Opening a project no longer runs programs that the project names:** A folder's own git settings can name programs that git starts just to compare files. The **Files** and **Changes** tabs now leave those settings unread, for projects on this computer and, once the bridge plugin is updated there, on other hosts. Your own filters, such as Git LFS, and submodules work as before. A project's `core.worktree` setting can no longer make these tabs list and show the files of another folder. A filter set up in the project itself, as git-crypt does, no longer runs for these tabs, so such a file can show as modified after it was only saved again.
+- **Opening a project no longer runs programs that the project names:** A folder's own git settings can name programs that git starts just to compare files. The **Files** and **Changes** tabs now leave those settings unread, for projects on this computer and, once the Iris bridge plugin there is updated to 0.11.1, on other hosts. Your own filters, such as Git LFS, and submodules work as before. A project's `core.worktree` setting can no longer make these tabs list and show the files of another folder. A filter set up in the project itself, as git-crypt does, no longer runs for these tabs, so such a file can show as modified after it was only saved again.
 - **`@` references in attached files:** Text such as `@url:…`, `@file:…` or `@diff` inside a file you attach, or in its name, is no longer carried out by the gateway. The agent sees it with a full-width `＠` and is told what that stands for.
 - **Links to other computers' files:** More spellings of a network address are refused when Iris opens a file link or restores a picture in an earlier message, so a message cannot make Windows sign in to a file server.
 - **PDF preview:** The Artifacts tab shows a file as a PDF only when it is one. A file that is only named like a PDF is reported as not viewable.

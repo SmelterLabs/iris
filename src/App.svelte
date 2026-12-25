@@ -2555,6 +2555,7 @@
       sessionKey: key,
       files: extracted.files,
       callIds: extracted.callIds,
+      commits: extracted.commits,
       hasMore: Boolean(hasMore && nextCursor),
       nextCursor: hasMore ? nextCursor : null,
     };

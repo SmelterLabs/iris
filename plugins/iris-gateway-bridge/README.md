@@ -20,7 +20,7 @@ Install it on every gateway host whose agents you use from Iris. HTTP routes mou
 
 For a gateway on the same computer as an Iris checkout, Iris checks the root Hermes home and every non-disabled named profile under `<HERMES_HOME>/profiles/`. When files differ or a profile is missing or hasn't enabled the bridge yet, Iris offers **Sync & Restart Gateway**, which copies the top-level files (never `tests/`), adds `iris-gateway-bridge` to `plugins.enabled` when unlisted (respecting `plugins.disabled`), and restarts the gateway. That sync does not remove files that were deleted from the checkout.
 
-Sync keeps the root plugin files current even if the root disables the bridge. It skips disabled named profiles and never creates a missing `config.yaml`. In existing configurations that allow the bridge, sync sets `delegation.backend` to `iris_models` when unset, enabling per-worker model and reasoning effort selection. It preserves explicit backends, including `default`. Use **Settings → Agents** to change routing per profile or enable it after a manual install.
+Sync keeps the root plugin files current even if the root disables the bridge. It skips disabled named profiles and never creates a missing `config.yaml`. In existing configurations that allow the bridge, sync sets `delegation.backend` to `iris_models` when unset, enabling per-worker model and reasoning effort selection. It preserves explicit backends, including `default`. Use **Settings → Agent models** to change routing per profile or enable it after a manual install.
 
 The plugin needs nothing beyond Hermes itself. It is a standard directory plugin (`plugin.yaml` plus `register(ctx)` in `__init__.py`); `plugin.yaml` carries its version.
 
@@ -303,7 +303,7 @@ Every route requires the gateway's API key, checked by the gateway's own code, a
 
 ## Fallback Model Chain Routes
 
-Hermes keeps an ordered list of fallback models per profile (`fallback_providers` in the profile's `config.yaml`) and moves along it by itself when the model in use cannot answer. The stock API server has no route for that list and does not report a switch. These routes let Iris show and set the list in **Settings → Agents**, and tell the user in the chat when a turn ran on another model:
+Hermes keeps an ordered list of fallback models per profile (`fallback_providers` in the profile's `config.yaml`) and moves along it by itself when the model in use cannot answer. The stock API server has no route for that list and does not report a switch. These routes let Iris show and set the list in **Settings → Agent models**, and tell the user in the chat when a turn ran on another model:
 
 | Route | Purpose |
 |---|---|
@@ -313,8 +313,8 @@ Hermes keeps an ordered list of fallback models per profile (`fallback_providers
 
 All three also exist under `/p/<profile>` and act on that profile.
 
-- The chain is written with Hermes's own `load_config` / `save_config`, the same way `hermes fallback` writes it. If your Hermes version lacks them, `PUT` answers `501` and reading keeps working.
-- Only `provider` and `model` are returned. An entry that carries more (a base URL, the name of a key variable) keeps it on the gateway; replacing the chain keeps those keys for entries that stay.
+- The chain is saved with Hermes's own `save_config`, in the form `hermes fallback` gives it. If your Hermes version lacks what this needs, `PUT` answers `501` and reading keeps working.
+- Only `provider` and `model` are returned. An entry that carries more (a base URL, the name of a key variable) keeps it on the gateway; replacing the chain keeps those keys for entries that stay. [Environment references](#environment-references-in-model-settings) are listed as written, and a new one is refused with HTTP `400`.
 - Hermes reads the chain when it prepares a run, so a new chain applies to the next turn without a gateway restart. It belongs to the profile, so every client of that profile uses it, and so do its cron jobs that name no model.
 - Switches are recorded by listening to the agent's own status notices; the listener Hermes already installed still runs. The record is kept in memory (the last 20 per session, for the most recently active sessions) and is empty after a gateway restart.
 - The plugin never retries a turn and never changes which model a turn runs on; Hermes does the switching.
@@ -330,7 +330,7 @@ Hermes reads `delegation.provider`, `delegation.model`, and `delegation.reasonin
 
 - Whenever a configured `delegation.provider` changes or is cleared back to inherit, stale `delegation.base_url`, `delegation.api_mode`, and `delegation.api_key` keys are removed so spawned sub-agents never 404 against the previous provider's endpoint.
 - Profiles configured with a custom endpoint (`delegation.model` or `delegation.base_url` without `delegation.provider`) report `custom_endpoint: true` so Iris treats them as configured directly on the host rather than inheriting global defaults, and writes with `provider: null` leave their `model`, `base_url`, `api_mode`, and `api_key` intact.
-- All untouched `delegation` keys (`backend`, `backends`, `fallback_providers`, `max_concurrent_children`, etc.) are preserved, and secrets or endpoint URLs are never returned.
+- All untouched `delegation` keys (`backend`, `backends`, `fallback_providers`, `max_concurrent_children`, etc.) are preserved, and secrets or endpoint URLs are never returned. [Environment references](#environment-references-in-model-settings) are listed as written, and a new one is refused with HTTP `400`.
 - Managed or read-only configurations (including `hermes_cli.config.is_managed()`) report `writable: false` and refuse writes with HTTP `409`.
 
 ## Tool Route Configuration Routes (`computer_use`)
@@ -343,9 +343,19 @@ Hermes reads `delegation.provider`, `delegation.model`, and `delegation.reasonin
 | `PUT /api/iris/model/tool-routes` | Update or remove only the `name: computer_use` entry under `tool_routes` using `{ "computer_use": {...} \| null }`. |
 
 - Hermes builds without `agent.tool_turn_route` report `supported: false`, and Iris then hides the setting.
-- Writing updates only the `name: computer_use` entry in `tool_routes` and leaves any other user-defined `tool_routes` entries untouched.
+- Writing updates only the `name: computer_use` entry in `tool_routes` and leaves any other user-defined `tool_routes` entries untouched. [Environment references](#environment-references-in-model-settings) are listed as written, and a new one is refused with HTTP `400`.
 - Scope discovery delegates to `hermes_cli.inventory.list_tool_route_scopes()` when available and degrades cleanly to safe read-only discovery with names and enabled flags only; credentials, endpoint URLs, commands, environment variables, and MCP headers are never returned.
 - Managed or read-only configurations report `writable: false` and refuse writes with HTTP `409`.
+
+## Environment references in model settings
+
+Hermes replaces `${NAME}` in its configuration by the environment variable of that name, which can be a key. The fallback chain, sub-agent default, `computer_use` and custom endpoint routes therefore share these rules, over HTTP and native RPC:
+
+- Only the host's owner adds a reference, in the Hermes configuration. A provider, model, toolset, MCP server or tool name with a new one is refused; one that the same field already holds can be sent back.
+- Answers show the reference as written, never its value. Settings that are not names (on/off, effort, counts) show their value.
+- A plain name that a stored reference stands for keeps that reference, with the endpoint and key settings beside it. The answer to that change repeats the name as it was sent.
+- Other settings, and entries that move or stay, are saved as written, so a key kept in a variable does not end up in `config.yaml`.
+- While the configuration cannot be read (for example broken YAML), these routes report an error without quoting it and change nothing.
 
 ## Native Gateway RPCs (`plugin-rpc-v1`)
 
@@ -392,7 +402,7 @@ When a local gateway has not yet synced `0.9.0`, Iris falls back to native WS `a
 
 `POST /api/iris/model/custom-endpoints` and native `plugin.iris-gateway-bridge.custom_endpoints` share the same profile-scoped operation. The action is `list`, `save` (optional existing `id`, `name`, `api_url`, `model`), `delete` (existing `id`), `discover` (`api_url`) or `status` (saved endpoint `ids`). List and mutation replies contain `writable` and the allow-listed `endpoints`; loopback entries of the profile's named `providers` mapping are included with `read_only: true` and cannot be saved or deleted. Discovery returns `models`; status returns the selected endpoints with their discovered models. Both transports require the gateway's authorization. The bridge uses Hermes's `custom_providers` configuration, makes no changes to credentials and issues no model lifecycle commands.
 
-Probes use the gateway's network perspective, access only HTTP(S) model lists without credentials, and refuse redirects and unsupported destination addresses. A missing model or failed probe can be handled by saving the exact model ID manually.
+Probes use the gateway's network perspective, access only HTTP(S) model lists without credentials, and refuse redirects and unsupported destination addresses. A missing model or failed probe can be handled by saving the exact model ID manually. A model ID cannot add an environment reference; see [Environment references](#environment-references-in-model-settings).
 
 ## Tests
 

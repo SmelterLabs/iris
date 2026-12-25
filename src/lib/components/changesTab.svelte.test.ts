@@ -22,6 +22,7 @@ import {
   type SessionChanges,
 } from '../changes';
 import type { ChangesApi, SessionMessagesPage } from '../changesIpc';
+import { railRequests } from '../railRequests.svelte';
 import type { RightRailContext, SessionHistoryFiles } from '../rightRailTabs';
 import { extractSessionFilesFromMessages } from '../sessionChanges';
 import { createRunTiming } from '../turnTiming';
@@ -322,7 +323,39 @@ describe('This session scope (default)', () => {
     expect(shelf().items).toHaveLength(1);
   });
 
-  it('opens a diff for git-matched files and a file preview for already-committed session files', async () => {
+  it('says committed of a file the chat committed, and not of one whose edit was undone', async () => {
+    const { api } = backend({
+      messages: toolMessages([
+        { id: 'c1', name: 'edit_file', args: { path: 'src/kept.ts' } },
+        { id: 'c2', name: 'edit_file', args: { path: 'src/undone.ts' } },
+        {
+          id: 'c3',
+          name: 'terminal',
+          args: { command: 'git add src/kept.ts && git commit -m "Keep it"' },
+          result: '[main 1a2b3c4] Keep it\n 1 file changed, 2 insertions(+)',
+        },
+        { id: 'c4', name: 'terminal', args: { command: 'git restore src/undone.ts' }, result: '' },
+      ]),
+    });
+    render(api);
+    await settle();
+    expect(rows().map((r) => r.querySelector('[data-change-tag]')?.textContent?.trim())).toEqual([
+      'committed',
+      'no current change',
+    ]);
+  });
+
+  it('goes back to This session when another tab asks for its files', async () => {
+    render(backend().api);
+    await settle();
+    switchTo('repo');
+    railRequests.showSessionChanges();
+    flushSync();
+    expect(activeScope()).toBe('session');
+    expect(railRequests.sessionChanges).toBe(false);
+  });
+
+  it('opens a diff for git-matched files and a file preview for session files without a change', async () => {
     const { api, state: calls } = backend({
       changes: listing([changed('src/app.ts', { added: 5, deleted: 1 })]),
       messages: toolMessages([
@@ -336,8 +369,9 @@ describe('This session scope (default)', () => {
     await settle();
 
     expect(rows().map((r) => r.dataset.changeFile)).toEqual(['src/app.ts', 'src/committed.ts']);
-    expect(rows()[1].dataset.changeSource).toBe('committed');
-    expect(rows()[1].querySelector('[data-change-tag]')?.textContent?.trim()).toBe('committed');
+    expect(rows()[1].dataset.changeSource).toBe('unchanged');
+    expect(rows()[1].querySelector('[data-change-tag]')?.textContent?.trim()).toBe('no current change');
+    expect(rows()[1].title).toContain('Git lists no change for it now.');
 
     // Git-dirty file opens its diff.
     rows()[0].click();
@@ -345,7 +379,7 @@ describe('This session scope (default)', () => {
     expect(calls.diffCalls).toEqual([{ agentId: 'agent-alpha', root: '/workspace/demo-app', path: 'src/app.ts' }]);
     expect(activeArtifact(shelf())?.name).toBe('app.ts (diff)');
 
-    // Committed file opens as a workspace file preview in Artifacts.
+    // A file without a change opens as a workspace file preview in Artifacts.
     rows()[1].click();
     await settle();
     expect(activeArtifact(shelf())?.name).toBe('committed.ts');
