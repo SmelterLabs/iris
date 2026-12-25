@@ -141,7 +141,9 @@
     const token = ++diffToken;
     opening = file.path;
     diffProblem = null;
-    const answer = await api.loadDiff(target.agentId, root, file);
+    const backend = api;
+    const { agentId } = target;
+    const answer = await backend.loadDiff(agentId, root, file);
     if (token !== diffToken) return;
     opening = null;
     if (answer.status === 'ok' && answer.diff) {
@@ -151,6 +153,13 @@
         formatHint: 'diff',
         id: diffArtifactId(root, file),
         sessionKey,
+        change: {
+          path: file.path,
+          reread: async () => {
+            const now = await backend.loadDiff(agentId, root, file);
+            return now.status === 'ok' ? now.diff : now.status === 'empty' ? '' : null;
+          },
+        },
       });
     } else {
       diffProblem = { path: file.path, message: describeDiffProblem(answer) };

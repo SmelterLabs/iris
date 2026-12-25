@@ -239,6 +239,16 @@ export interface ArtifactItem {
   base: string | null;
   /** Content handed over by the caller (a diff, say) instead of a file to read. */
   text: string | null;
+  /** The file change `text` is about. */
+  change?: ArtifactChange;
+}
+
+/** What is needed to comment on a file's change that another tab handed over as text. */
+export interface ArtifactChange {
+  /** The changed file, as its repository names it. */
+  path: string;
+  /** The change as it is now: empty when there is none any more, null when that is not known. */
+  reread: () => Promise<string | null>;
 }
 
 export interface ArtifactShelf {
@@ -273,6 +283,8 @@ export interface ArtifactTextRequest {
   /** Opening the same id again replaces the text. Defaults to the title. */
   id?: string;
   sessionKey?: string;
+  /** The file change the text is about. */
+  change?: ArtifactChange;
 }
 
 export type ArtifactRequest = ArtifactFileRequest | ArtifactTextRequest;
@@ -346,6 +358,7 @@ export function artifactItemFor(
       path: '',
       base: null,
       text: request.text,
+      ...(request.change ? { change: request.change } : {}),
     };
   }
   const path = cleanArtifactTarget(request.path);
@@ -506,6 +519,14 @@ export function closeArtifact(sessionKey: string, id: string): void {
   const shelf = shelfFor(state, sessionKey);
   const next = shelfClose(shelf, id);
   if (next !== shelf) writeShelf(sessionKey, next);
+}
+
+/** Show the newer text of an artifact made of text. Nothing is opened or selected. */
+export function replaceArtifactText(sessionKey: string, id: string, text: string): void {
+  const shelf = shelfFor(state, sessionKey);
+  if (!shelf.items.some((item) => item.id === id && item.text !== null)) return;
+  const items = shelf.items.map((item) => (item.id === id ? { ...item, text } : item));
+  writeShelf(sessionKey, { ...shelf, items });
 }
 
 /** Forget every shelf and registration. For tests. */

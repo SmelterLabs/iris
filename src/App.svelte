@@ -26,6 +26,7 @@
   import { extractSessionFilesFromMessages } from './lib/sessionChanges';
   import { resolveDeepLinkTarget } from './lib/deepLink';
   import { artifactSessionKey, registerArtifactRail, setArtifactSession } from './lib/artifacts';
+  import { moveComments } from './lib/fileCommentStore.svelte';
   import { sandboxForTool, showSandbox, type SandboxConfig } from './lib/sandboxes';
   import { listSandboxes, listenSandboxesChanged } from './lib/sandboxesIpc';
   import RailToggleButton from './lib/components/RailToggleButton.svelte';
@@ -3275,6 +3276,12 @@
     composerFocusKey = key;
   }
 
+  /** Bring the message box into view where the rail covers or replaces the chat. */
+  function showComposer() {
+    rightRailMaximized = false;
+    if (isMobileViewport) setRightRailOpen(false);
+  }
+
   /**
    * Files a rail tab attaches to the open session's message. The chat adds them through its
    * own attachment path; `seq` changes with every request.
@@ -3839,6 +3846,7 @@
     pendingSessions = pendingSessions.map((p) => (sessionKey(p) === oldKey ? next : p));
     draftsBySession = composer.drafts;
     attachmentsBySession = composer.attachments;
+    moveComments(oldKey, newKey);
     railState = moveSandboxUse(railState, oldKey, newKey);
     if (selectedSessionKey === oldKey) {
       // Not a leave: the session in view is the same one under its new key.
@@ -4055,6 +4063,7 @@
     // A voice call that sent this first message stays with the session under its new key.
     if (voiceSessionKey === oldKey) voiceSessionKey = newKey;
     voiceCall.chatRenamed(oldKey, newKey);
+    moveComments(oldKey, newKey);
     if (wasSelected) selectedSessionKey = newKey;
 
     if (pending.pinned && !created.pinned) {
@@ -5031,6 +5040,7 @@
         sessionIsLocal: railSessionIsLocal,
         project: railProject,
         insertIntoComposer: railSession ? insertIntoComposer : undefined,
+        showComposer,
         projectRoot: railProjectRoot,
         attachToChat: railSession ? attachFromRail : undefined,
         openSettings: openSettingsSection,
