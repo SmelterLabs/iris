@@ -434,7 +434,7 @@ For agents on the computer Iris runs on, several of these features read the disk
 - **Fails open, per module.** Each module is installed in its own `try`; an import error or a renamed Hermes internal logs `iris-gateway-bridge: … unavailable` and leaves the rest working. If the adapter's layout changed, the session patches are skipped with a warning.
 - **Authentication.** Routes call the adapter's own `_check_auth(request)`, so they accept exactly the gateway's API key. Most modules refuse (503) when the adapter has no `_check_auth`; `approvals.py` does not (see [Known gaps](#known-gaps)).
 - **Answer envelope.** Most routes answer `bridge: { version: 1 }` and errors as `{ error: { message, type: "iris_bridge_error", code } }`; the `type` lets Iris tell a real "not found" from a gateway without the route. `account_pool.py` uses a top-level `bridge_api_version: 1` and `approvals.py` none; both send errors without `type`.
-- **Version.** `plugin.yaml` carries the plugin version (currently 0.11.0). Iris does not read it; features detect a route by asking it.
+- **Version.** `plugin.yaml` carries the plugin version (currently 0.11.1). Iris does not read it; features detect a route by asking it.
 
 ## Installing and syncing the bridge
 

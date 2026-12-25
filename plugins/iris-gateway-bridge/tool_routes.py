@@ -21,6 +21,9 @@ Rules enforced here:
   HTTP ``409``.
 - Secrets, endpoint URLs, commands, environment variables, and MCP headers are never
   returned to clients.
+- Names are read, answered and saved as they are written in the configuration, and a client
+  cannot add an environment reference to it (see "environment references" below, which
+  ``model_chain.py``, ``delegation_defaults.py`` and ``custom_endpoints.py`` share).
 """
 
 from __future__ import annotations
@@ -31,8 +34,9 @@ import importlib
 import json
 import logging
 import os
+import threading
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +73,136 @@ class ToolRoutesError(Exception):
         self.message = message
         self.status = status
         self.code = code
+
+
+# --------------------------------------------------------------------------- environment references
+#
+# Hermes's ``load_config`` replaces ``${NAME}`` in every text of its configuration by the
+# environment variable of that name, which can be a key. So the modules that let a client read
+# and change model settings follow the same three rules:
+#
+# - They read the settings as written (``stored_config``), never through ``load_config``. What
+#   they answer and what they save therefore holds the reference, not its value.
+# - A client cannot add a reference (``stored_form``). The host's owner can, and a client may
+#   send back the one that a field already holds.
+# - The value of a reference is used only to recognise a plain name the client already knows, so
+#   that saving the model in use keeps the owner's reference and the settings beside it.
+
+
+class StoredConfigError(RuntimeError):
+    """The profile's configuration cannot be read. Says no more: a parser's message quotes the
+    file, and native RPC passes the text of an error on to the client."""
+
+    def __init__(self) -> None:
+        super().__init__("The profile's configuration could not be read.")
+
+
+#: Serializes changes when Hermes has no configuration lock. Reentrant: a write reads back.
+_fallback_config_lock = threading.RLock()
+
+
+def config_lock() -> Any:
+    from hermes_cli import config as hermes_config
+
+    return getattr(hermes_config, "_CONFIG_LOCK", _fallback_config_lock)
+
+
+def _parse_config_file(path: Any) -> Any:
+    if not path.exists():
+        return {}
+    # Current Hermes ships its own YAML module instead of PyYAML; use whichever one the
+    # running gateway reads its own configuration with.
+    try:
+        import hermes_yaml as yaml
+    except ImportError:
+        import yaml
+
+    with path.open(encoding="utf-8-sig") as stream:
+        data = yaml.safe_load(stream)
+    return {} if data is None else data
+
+
+def stored_config() -> dict[str, Any]:
+    """The profile's own settings as written: no expanded references, no merged defaults.
+
+    Hermes's reader comes first, because the settings need not be in a local file, and saving
+    what a missing file seems to say would erase them. Change the returned object in place and
+    pass it to ``save_config``, which recognises by its type a configuration that was empty."""
+    try:
+        from hermes_cli import config as hermes_config
+
+        read = getattr(hermes_config, "read_user_config_raw", None)
+        config = read() if callable(read) else _parse_config_file(hermes_config.get_config_path())
+    except (Exception, SystemExit):  # Hermes reports an unreachable settings store as SystemExit
+        raise StoredConfigError() from None
+    if not isinstance(config, dict):
+        raise StoredConfigError()
+    return config
+
+
+def config_in_use(config: dict[str, Any]) -> dict[str, Any]:
+    """``config`` as Hermes runs with it, references still unexpanded: what an administrator
+    pins wins, and a user configuration that Hermes was told to ignore does not count."""
+    from hermes_cli import config as hermes_config
+
+    ignored = getattr(hermes_config, "user_config_ignored", None)
+    if callable(ignored) and ignored():
+        config = {}
+    try:
+        from hermes_cli.managed_scope import apply_managed_overlay
+
+        return apply_managed_overlay(config, expand=False)
+    except (ImportError, TypeError):  # no pinned settings, or no way to read them unexpanded
+        return config
+
+
+def replace_setting(config: dict[str, Any], updated: dict[str, Any], key: str) -> None:
+    """Take one top-level setting over from ``updated`` and leave all others as they are."""
+    if key in updated:
+        config[key] = updated[key]
+    else:
+        config.pop(key, None)
+
+
+def has_reference(value: Any) -> bool:
+    return isinstance(value, str) and "${" in value
+
+
+def expand(value: Any) -> Any:
+    """What Hermes makes of ``value``. Never answer or store the result for a name."""
+    if not has_reference(value):
+        return value
+    try:
+        from hermes_cli.config import _expand_env_vars
+
+        return _expand_env_vars(value)
+    except Exception:
+        return value
+
+
+def stored_form(value: str, held: Iterable[Any]) -> Optional[str]:
+    """What to store for ``value`` in a field that now holds the texts in ``held``.
+
+    ``None`` when ``value`` would add a reference. A plain name that a reference in ``held``
+    stands for stays that reference."""
+    texts = [text.strip() for text in held if isinstance(text, str)]
+    if value in texts:
+        return value
+    if has_reference(value):
+        return None
+    return next((text for text in texts if has_reference(text) and expand(text).strip() == value), value)
+
+
+def answer_as_sent(stored: Any, sent: Any) -> Any:
+    """``stored`` with the client's own words where a kept reference stands for exactly them, so
+    that the client can check that its change was saved. Every other reference stays as written."""
+    if isinstance(stored, dict) and isinstance(sent, dict):
+        return {key: answer_as_sent(value, sent.get(key)) for key, value in stored.items()}
+    if isinstance(stored, list) and isinstance(sent, list) and len(stored) == len(sent):
+        return [answer_as_sent(value, other) for value, other in zip(stored, sent)]
+    if has_reference(stored) and isinstance(sent, str) and expand(stored).strip() == sent:
+        return sent
+    return stored
 
 
 # --------------------------------------------------------------------------- pure helpers
@@ -155,17 +289,18 @@ def public_computer_use(routes: Any) -> Optional[dict[str, Any]]:
 
     return {
         "name": COMPUTER_USE_ROUTE_NAME,
-        "enabled": _coerce_bool(entry.get("enabled"), default=True),
+        # On/off, effort and counts are not names: Hermes's value of a reference is the setting.
+        "enabled": _coerce_bool(expand(entry.get("enabled")), default=True),
         "provider": provider,
         "model": model,
-        "reasoning_effort": _clean_effort(entry.get("reasoning_effort")),
+        "reasoning_effort": _clean_effort(expand(entry.get("reasoning_effort"))),
         "toolsets": _clean_string_list(entry.get("toolsets")),
         "mcp_servers": _clean_string_list(entry.get("mcp_servers")),
         "tools": _clean_string_list(entry.get("tools")),
         "exit_tools": _clean_string_list(entry.get("exit_tools")),
-        "min_calls": _coerce_positive_int(entry.get("min_calls"), DEFAULT_MIN_CALLS, minimum=1),
+        "min_calls": _coerce_positive_int(expand(entry.get("min_calls")), DEFAULT_MIN_CALLS, minimum=1),
         "exit_after_non_matching_rounds": _coerce_positive_int(
-            entry.get("exit_after_non_matching_rounds"),
+            expand(entry.get("exit_after_non_matching_rounds")),
             DEFAULT_EXIT_AFTER_NON_MATCHING_ROUNDS,
             minimum=0,
         ),
@@ -388,6 +523,26 @@ def parse_requested_computer_use(body: Any) -> Optional[dict[str, Any]]:
     }
 
 
+def _names_to_store(requested: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
+    """``requested`` with the owner's references kept; refuses one that its field does not hold."""
+
+    def _keep(name: str, field: str, code: str) -> str:
+        held = existing.get(field)
+        kept = stored_form(name, held if isinstance(held, (list, tuple)) else [held])
+        if kept is None:
+            raise ToolRoutesError(f"'{field}' cannot hold a new environment reference.", 400, code)
+        return kept
+
+    settled = dict(requested)
+    for field in ("provider", "model"):
+        if settled.get(field) is not None:
+            settled[field] = _keep(settled[field], field, "invalid_model")
+    for field in ("toolsets", "mcp_servers", "tools", "exit_tools"):
+        if settled.get(field) is not None:
+            settled[field] = [_keep(name, field, f"invalid_{field}") for name in settled[field]]
+    return settled
+
+
 def apply_computer_use_route(
     config: dict[str, Any],
     requested: Optional[dict[str, Any]],
@@ -425,10 +580,15 @@ def apply_computer_use_route(
             updated.pop("tool_routes", None)
         return updated
 
+    requested = _names_to_store(requested, existing_entry or {})
     merged = dict(existing_entry) if existing_entry is not None else {}
-    old_provider = _clean_id(merged.get("provider"))
+    old_provider = _clean_id(expand(merged.get("provider")))
     new_provider = requested["provider"]
-    if old_provider is not None and new_provider is not None and old_provider.lower() != new_provider.lower():
+    if (
+        old_provider is not None
+        and new_provider is not None
+        and old_provider.lower() != expand(new_provider).strip().lower()
+    ):
         for stale_key in STALE_PROVIDER_KEYS:
             merged.pop(stale_key, None)
 
@@ -452,14 +612,14 @@ def apply_computer_use_route(
             else []
         )
         if req_include_builtin:
-            if any(ts in BUILTIN_COMPUTER_USE_TOOLSETS for ts in existing_toolsets):
+            if any(expand(ts) in BUILTIN_COMPUTER_USE_TOOLSETS for ts in existing_toolsets):
                 merged["toolsets"] = existing_toolsets
             else:
                 extras = [ts for ts in existing_toolsets if ts not in BUILTIN_COMPUTER_USE_TOOLSETS]
                 merged["toolsets"] = list(BUILTIN_COMPUTER_USE_TOOLSETS) + extras
         else:
             merged["toolsets"] = [
-                ts for ts in existing_toolsets if ts not in BUILTIN_COMPUTER_USE_TOOLSETS
+                ts for ts in existing_toolsets if expand(ts) not in BUILTIN_COMPUTER_USE_TOOLSETS
             ]
     elif existing_entry is None or "toolsets" not in existing_entry:
         merged["toolsets"] = []
@@ -634,21 +794,18 @@ class HermesConfigAccess:
     """Profile-scoped access to Hermes ``tool_routes`` configuration and scope discovery."""
 
     def read_routes(self) -> list[Any]:
-        from hermes_cli.config import load_config
-
-        config = load_config()
-        if not isinstance(config, dict):
-            return []
-        routes = config.get("tool_routes")
+        routes = config_in_use(stored_config()).get("tool_routes")
         return list(routes) if isinstance(routes, list) else []
 
     def write_computer_use(self, requested: Optional[dict[str, Any]]) -> list[Any]:
-        from hermes_cli.config import load_config, save_config
+        from hermes_cli.config import save_config
 
-        config = load_config()
-        updated = apply_computer_use_route(config if isinstance(config, dict) else {}, requested)
-        save_config(updated)
-        return self.read_routes()
+        with config_lock():
+            config = stored_config()
+            updated = apply_computer_use_route(config_in_use(config), requested)
+            replace_setting(config, updated, "tool_routes")
+            save_config(config)
+            return self.read_routes()
 
     def can_write(self) -> bool:
         try:
@@ -710,7 +867,8 @@ def write_tool_routes(payload: Any, access: Any = None) -> dict[str, Any]:
             409,
             "tool_routes_write_failed",
         ) from exc
-    return _tool_routes_payload(cfg_access, stored)
+    result = _tool_routes_payload(cfg_access, stored)
+    return {**result, "computer_use": answer_as_sent(result["computer_use"], requested)}
 
 
 # --------------------------------------------------------------------------- HTTP handlers

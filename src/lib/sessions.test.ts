@@ -23,6 +23,7 @@ import {
   moveItem,
   organizeSessions,
   parseProjectOrderMode,
+  previewSessions,
   projectOrderAfterMove,
   reorderProjectKeys,
   seedProjectOrder,
@@ -56,6 +57,27 @@ function makeSession(overrides: Partial<SessionSummary>): SessionSummary {
     ...overrides,
   };
 }
+
+describe('previewSessions', () => {
+  it('lists the first three and every later one that needs attention, in the same order', () => {
+    const list = [
+      makeSession({ id: 'a' }),
+      makeSession({ id: 'b', unread: true }),
+      makeSession({ id: 'c' }),
+      makeSession({ id: 'd' }),
+      makeSession({ id: 'e', status: 'running' }),
+      makeSession({ id: 'f', status: 'error' }),
+      makeSession({ id: 'g', unread: true }),
+      makeSession({ id: 'h', status: 'needs_approval' }),
+      makeSession({ id: 'i', status: 'needs_approval', awaiting: 'answer' }),
+      makeSession({ id: 'j' }),
+    ];
+    const ids = (rows: SessionSummary[]) => rows.map((s) => s.id).join('');
+    expect(ids(previewSessions(list))).toBe('abcfghi');
+    expect(ids(previewSessions(list, (s) => s.id === 'j'))).toBe('abcfghij');
+    expect(previewSessions([])).toEqual([]);
+  });
+});
 
 describe('organizeSessions', () => {
   const now = 1_700_500_000;

@@ -987,7 +987,7 @@ describe('new session defaults settings section', () => {
     return render(NewSessionDefaultsSection, props);
   }
 
-  it('no longer holds the default model, and says where it is set', async () => {
+  it('does not hold the default model, which has its own page', async () => {
     renderSection();
     await settle();
     expect([...document.querySelectorAll('select')].map((s) => s.id)).toEqual([
@@ -1000,7 +1000,7 @@ describe('new session defaults settings section', () => {
     expect([...document.querySelectorAll('[data-model-picker-trigger]')].map((t) => t.id)).toEqual([
       'settings-naming-model',
     ]);
-    expect(document.querySelector('[data-default-model-moved]')!.textContent).toContain('Agents');
+    expect(document.body.textContent).not.toContain('Default model');
   });
 
   it('offers the agent shown at startup and saves a choice at once', async () => {

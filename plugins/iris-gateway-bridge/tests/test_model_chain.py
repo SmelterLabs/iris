@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import importlib
 import json
+import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,12 +12,10 @@ import pytest
 
 
 def _load():
-    path = Path(__file__).resolve().parents[1] / "model_chain.py"
-    spec = importlib.util.spec_from_file_location("iris_gateway_bridge_model_chain", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    pkg = types.ModuleType("iris_model_chain_test")
+    pkg.__path__ = [str(Path(__file__).resolve().parents[1])]
+    sys.modules[pkg.__name__] = pkg
+    return importlib.import_module(f"{pkg.__name__}.model_chain")
 
 
 mc = _load()

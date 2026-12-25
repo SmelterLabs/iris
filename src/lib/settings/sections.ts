@@ -15,9 +15,15 @@ import SandboxesSection from './SandboxesSection.svelte';
 import { isTauriRuntime } from '../transport';
 import type { SettingsSectionProps } from './types';
 
+/** The headings of the section list, in display order. */
+export const SETTINGS_GROUPS = ['Iris', 'Agents', 'Models', 'Connections'] as const;
+export type SettingsGroup = (typeof SETTINGS_GROUPS)[number];
+
 export interface SettingsSection {
   /** Stable id, unique in the registry. */
   id: string;
+  /** The heading it is listed under. */
+  group: SettingsGroup;
   /** Name shown in the section list and as the page heading. */
   label: string;
   /** One line shown under the heading. */
@@ -31,6 +37,7 @@ export interface SettingsSection {
  */
 const WEB_ACCESS_SECTION: SettingsSection = {
   id: 'web-access',
+  group: 'Connections',
   label: 'Web and mobile access',
   summary: 'Use this Iris from a phone, tablet or another browser, and choose which devices may.',
   // Reads and writes through its own commands; the shared section props are unused.
@@ -38,10 +45,11 @@ const WEB_ACCESS_SECTION: SettingsSection = {
 };
 
 /**
- * Every section of the Settings view, in display order.
+ * Every section of the Settings view, in display order: the sections of a group are together.
  *
  * To add a section: create a component under `sections/` that takes
- * `SettingsSectionProps`, then add one entry here.
+ * `SettingsSectionProps`, then add one entry here and list its
+ * settings in `settingsSearch.ts`.
  */
 export function listSettingsSections(webAccess: boolean): readonly SettingsSection[] {
   return ALL_SETTINGS_SECTIONS.filter((section) => webAccess || section !== WEB_ACCESS_SECTION);
@@ -50,69 +58,28 @@ export function listSettingsSections(webAccess: boolean): readonly SettingsSecti
 const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'appearance',
+    group: 'Iris',
     label: 'Appearance',
     summary: 'Chat width, text sizes, activity detail, session list density, menu transparency and the status bar.',
     component: AppearanceSection,
   },
   {
     id: 'sidebar',
+    group: 'Iris',
     label: 'Sidebar',
-    summary: 'Grouping, sorting and Smart Folders.',
+    summary: 'Grouping, ordering and Smart Folders.',
     component: SidebarSection,
   },
   {
-    id: 'hosts',
-    label: 'Hosts & gateways',
-    summary: 'The gateways Iris connects to, their status and access tokens.',
-    component: HostsGatewaysSection,
-  },
-  {
-    id: 'agents',
-    label: 'Agents & projects',
-    summary: 'The agents Iris shows and the project folders sessions are grouped under.',
-    component: AgentsProjectsSection,
-  },
-  {
-    // `agents` is the id of "Agents & projects" (the roster); this one holds per-agent settings.
-    id: 'agent-settings',
-    label: 'Agents',
-    summary: 'The default model and the fallback models, for all agents and for each agent.',
-    component: AgentsSection,
-  },
-  {
-    id: 'sandboxes',
-    label: 'Sandboxes',
-    summary: 'Your own remote browsers, shown in the Sandbox tab of the workspace rail.',
-    // Reads and writes through its own commands; the shared section props are unused.
-    component: SandboxesSection as unknown as Component<SettingsSectionProps>,
-  },
-  WEB_ACCESS_SECTION,
-  {
     id: 'new-session',
+    group: 'Iris',
     label: 'New session defaults',
     summary: 'The host, agent and project a new session starts with, and your favorite models.',
     component: NewSessionDefaultsSection,
   },
   {
-    id: 'models-providers',
-    label: 'Models & providers',
-    summary: 'Which providers each host is signed in to, their models, and how to sign in.',
-    component: ModelsProvidersSection,
-  },
-  {
-    id: 'voice',
-    label: 'Voice',
-    summary: 'The voice engines each agent can be called on, and the engine, voice and credential a call uses.',
-    component: VoiceSection,
-  },
-  {
-    id: 'accounts',
-    label: 'Accounts',
-    summary: 'Provider accounts on each host: which one is active, and the order they are tried in.',
-    component: AccountsSection,
-  },
-  {
     id: 'shortcuts',
+    group: 'Iris',
     label: 'Keyboard shortcuts',
     summary: 'Every keyboard shortcut, by area.',
     // Takes no props; the ones every section is given are simply unused.
@@ -120,9 +87,62 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   },
   {
     id: 'about',
+    group: 'Iris',
     label: 'About',
     summary: 'Version, build and where Iris keeps its configuration.',
     component: AboutSection,
+  },
+  {
+    id: 'agents',
+    group: 'Agents',
+    label: 'Agents & projects',
+    summary: 'The agents Iris shows and the project folders sessions are grouped under.',
+    component: AgentsProjectsSection,
+  },
+  {
+    // `agents` is the id of "Agents & projects" (the roster); this one holds the model settings.
+    id: 'agent-settings',
+    group: 'Agents',
+    label: 'Agent models',
+    summary: 'The default model and the fallback models, for all agents and for each agent.',
+    component: AgentsSection,
+  },
+  {
+    id: 'voice',
+    group: 'Agents',
+    label: 'Voice',
+    summary: 'The voice engines each agent can be called on, and the engine, voice and credential a call uses.',
+    component: VoiceSection,
+  },
+  {
+    id: 'models-providers',
+    group: 'Models',
+    label: 'Models & providers',
+    summary: 'Which providers each host is signed in to, their models, and how to sign in.',
+    component: ModelsProvidersSection,
+  },
+  {
+    id: 'accounts',
+    group: 'Models',
+    label: 'Accounts',
+    summary: 'Provider accounts on each host: which one is active, and the order they are tried in.',
+    component: AccountsSection,
+  },
+  {
+    id: 'hosts',
+    group: 'Connections',
+    label: 'Hosts & gateways',
+    summary: 'The gateways Iris connects to, their status and access tokens.',
+    component: HostsGatewaysSection,
+  },
+  WEB_ACCESS_SECTION,
+  {
+    id: 'sandboxes',
+    group: 'Connections',
+    label: 'Sandboxes',
+    summary: 'Your own remote browsers, shown in the Sandbox tab of the workspace rail.',
+    // Reads and writes through its own commands; the shared section props are unused.
+    component: SandboxesSection as unknown as Component<SettingsSectionProps>,
   },
 ];
 

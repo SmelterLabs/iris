@@ -363,6 +363,58 @@
 
   // --- Tab strips -----------------------------------------------------------------------
   let tabButtons = $state<Record<string, HTMLButtonElement | undefined>>({});
+  /** By pane: whether the open tab's name fits beside its icon with every tab still in view. */
+  let nameFits = $state<Record<number, boolean>>({});
+
+  /**
+   * Measures the strip instead of comparing with a fixed width: the room depends on the tab,
+   * the font and the buttons beside the strip. The name of the open tab is always in the page
+   * for this, out of sight while it does not fit.
+   */
+  function watchTabName(strip: HTMLElement, watched: { paneKey: number; activeTab: RightRailTabId }) {
+    let { paneKey } = watched;
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+
+    function measure() {
+      const open = strip.querySelector<HTMLElement>('[aria-selected="true"]');
+      const name = open?.querySelector<HTMLElement>('[data-tab-name]');
+      if (!open || !name) return;
+      const px = (value: string) => Number.parseFloat(value) || 0;
+      const style = getComputedStyle(open);
+      let needed =
+        px(style.paddingLeft) +
+        px(style.paddingRight) +
+        px(style.columnGap) +
+        (open.firstElementChild?.getBoundingClientRect().width ?? 0) +
+        name.offsetWidth +
+        px(getComputedStyle(strip).columnGap) * (strip.children.length - 1);
+      for (const tab of strip.children) {
+        if (tab !== open) needed += (tab as HTMLElement).offsetWidth;
+      }
+      const fits = strip.clientWidth > 0 && Math.ceil(needed) <= strip.clientWidth;
+      if (nameFits[paneKey] !== fits) nameFits[paneKey] = fits;
+    }
+
+    function watch() {
+      observer?.disconnect();
+      observer?.observe(strip);
+      const name = strip.querySelector('[data-tab-name]');
+      if (name) observer?.observe(name);
+      measure();
+    }
+
+    watch();
+    return {
+      update(next: typeof watched) {
+        paneKey = next.paneKey;
+        watch();
+      },
+      destroy() {
+        observer?.disconnect();
+        delete nameFits[paneKey];
+      },
+    };
+  }
 
   function handleTabKeydown(paneKey: number, pane: 'primary' | 'secondary', e: KeyboardEvent) {
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
@@ -486,9 +538,11 @@
         role="tablist"
         aria-label={pane === 'primary' ? 'Workspace rail tabs' : 'Secondary workspace rail tabs'}
         aria-orientation="horizontal"
+        use:watchTabName={{ paneKey, activeTab }}
       >
         {#each RIGHT_RAIL_TABS as item (item.id)}
           {@const selected = item.id === activeTab}
+          {@const named = showLabels || (selected && nameFits[paneKey])}
           <button
             type="button"
             role="tab"
@@ -497,7 +551,7 @@
             aria-selected={selected}
             aria-controls="{idPrefix}-panel-{item.id}"
             aria-label={item.label}
-            title={showLabels || (overlay && selected) ? undefined : item.label}
+            title={named ? undefined : item.label}
             tabindex={selected ? 0 : -1}
             bind:this={tabButtons[`${paneKey}:${item.id}`]}
             use:menuTarget={{
@@ -514,9 +568,10 @@
             onkeydown={(e) => handleTabKeydown(paneKey, pane, e)}
           >
             <RightRailIcon name={item.id} />
-            <!-- A covering rail has room for one name: the tab that is open. -->
-            {#if showLabels || (overlay && selected)}
-              <span>{item.label}</span>
+            {#if showLabels || selected}
+              <span class={named ? '' : 'invisible absolute'} data-tab-name={selected ? '' : undefined}>
+                {item.label}
+              </span>
             {/if}
           </button>
         {/each}
