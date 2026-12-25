@@ -13,6 +13,7 @@ import {
   emptyHostForm,
   hostFormFrom,
   isLocalBaseUrl,
+  isSameAddress,
   isPaletteColor,
   normalizeHexColor,
   parseCommandError,
@@ -495,5 +496,24 @@ describe('countLabel', () => {
     expect(countLabel(1, 'agent')).toBe('1 agent');
     expect(countLabel(3, 'agent')).toBe('3 agents');
     expect(countLabel(0, 'agent')).toBe('0 agents');
+  });
+});
+
+describe('isSameAddress', () => {
+  it('sees through spelling, but not through another scheme, host, port or path', () => {
+    const saved = 'https://gw.example.test';
+    for (const same of ['https://GW.example.test/', 'https://gw.example.test:443', ' https://gw.example.test// ']) {
+      expect(isSameAddress(saved, same), same).toBe(true);
+    }
+    for (const other of [
+      'http://gw.example.test',
+      'https://gw.example.test:8443',
+      'https://gw.example.test/hermes',
+      'https://other.example.test',
+      'gw.example.test',
+      '',
+    ]) {
+      expect(isSameAddress(saved, other), other).toBe(false);
+    }
   });
 });

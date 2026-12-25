@@ -6,12 +6,16 @@ import {
   ENDED_JOB_SHOWN_MS,
   nextReadDelay,
   chatJobStatus,
+  failedFirst,
   formatJobTime,
   isJobTool,
   jobsForChat,
   lastRunResult,
+  lastRunVerdict,
   needsDuePoll,
   popoverJobs,
+  runOfLastResult,
+  runResultLine,
   summarizeChatJobs,
 } from './chatJobs';
 import type { JobRecord } from './types';
@@ -221,5 +225,60 @@ describe('lastRunResult', () => {
     });
     const long = lastRunResult(job({ lastStatus: 'error', lastError: 'x'.repeat(400) }), 20);
     expect(long?.text.length).toBeLessThanOrEqual('error: '.length + 20);
+  });
+});
+
+describe('the last run on the Schedules page', () => {
+  const ran = inMinutes(-60);
+
+  it('calls a run a success only when the gateway does', () => {
+    const verdict = (over: Partial<JobRecord>) => lastRunVerdict(job({ lastRunAt: ran, ...over }))?.verdict;
+    expect(verdict({ lastStatus: 'ok' })).toBe('ok');
+    expect(verdict({ lastStatus: 'error', lastError: 'boom' })).toBe('failed');
+    expect(verdict({ lastStatus: null })).toBe('unknown');
+    expect(verdict({ lastStatus: 'delivery_failed' })).toBe('unknown');
+    expect(verdict({ lastStatus: 'something_new' })).toBe('unknown');
+    expect(lastRunVerdict(job())).toBeNull();
+  });
+
+  it('gives the reason of a failure, or says there is none', () => {
+    expect(lastRunVerdict(job({ lastStatus: 'error', lastError: 'Log\n not found' }))?.text).toBe('Log not found');
+    expect(lastRunVerdict(job({ lastStatus: 'timeout' }))?.text).toContain('gave no reason');
+  });
+
+  it('lists failed jobs first and keeps the order otherwise', () => {
+    const list = [job({ id: 'a' }), job({ id: 'b', lastStatus: 'error' }), job({ id: 'c' }), job({ id: 'd', lastStatus: 'error' })];
+    expect(failedFirst(list).map((j) => j.id)).toEqual(['b', 'd', 'a', 'c']);
+  });
+
+  it('takes the finished run the job reports, never another one', () => {
+    const secs = (m: number) => (NOW + m * 60_000) / 1000;
+    const run = (from: number, to: number | null, over = {}) => ({
+      sessionId: `run${from}`, startedAt: secs(from), endedAt: to === null ? null : secs(to), running: false, ...over,
+    });
+    const done = job({ lastRunAt: ran });
+    expect(runOfLastResult(done, [run(-65, -61), run(-1500, -1495)])?.sessionId).toBe('run-65');
+    // One in progress is not the last result.
+    expect(runOfLastResult(done, [run(-2, null, { running: true }), run(-65, -61)])?.sessionId).toBe('run-65');
+    // The run itself is missing: yesterday's is not offered in its place.
+    expect(runOfLastResult(done, [run(-1500, -1495)])).toBeNull();
+    // A newer run than the job's record.
+    expect(runOfLastResult(done, [run(-10, -5), run(-65, -61)])).toBeNull();
+    expect(runOfLastResult(job(), [run(-65, -61)])).toBeNull();
+    expect(runOfLastResult(done, [])).toBeNull();
+  });
+
+  it('reads the first line of the final reply as plain text', () => {
+    const line = (content: unknown, over = {}) => runResultLine([{ role: 'assistant', content, ...over }]);
+    expect(line('## **All good.** See [the log](https://example.com/log)\nMore')).toBe('All good. See the log');
+    expect(line('---\n\n- `vite` is out of date')).toBe('vite is out of date');
+    expect(line([{ type: 'text', text: '3 broken links found.' }])).toBe('3 broken links found.');
+    expect(line('[SILENT]')).toBe('Nothing to report.');
+    expect(line('MEDIA:/workspace/report.png\nThe report is ready.')).toBe('The report is ready.');
+    expect(line('x'.repeat(300))).toHaveLength(200);
+    expect(line('')).toBeNull();
+    expect(line('Checking.', { tool_calls: [{ id: 'c1' }] })).toBeNull();
+    expect(runResultLine([{ role: 'user', content: 'Check the log.' }])).toBeNull();
+    expect(runResultLine([])).toBeNull();
   });
 });

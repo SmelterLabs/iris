@@ -206,8 +206,8 @@ export function diagramReachesOut(source: string): boolean {
   return (
     /(?:url|image|image-set|src)\s*\(|@import/i.test(source) ||
     /<\s*(?:img|image|picture|video|audio|source|iframe|object|embed|link|style)\b/i.test(source) ||
-    /@\{[^}]*\bimg\b/i.test(source) ||
-    /^\s*(?:classDef|style|linkStyle)\b.*[{}\\@<>]/im.test(source)
+    source.split('}').some((part) => part.includes('@{') && /\bimg\b/i.test(part.slice(part.indexOf('@{')))) ||
+    /^[^\S\r\n\u2028\u2029]*(?:classDef|style|linkStyle)\b.*[{}\\@<>]/im.test(source)
   );
 }
 

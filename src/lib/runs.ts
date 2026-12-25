@@ -95,7 +95,82 @@ export function createInitialRunState(params: {
 export const LIVE_DETAIL_LIMIT = 4000;
 
 function capDetail(text: string): string {
-  return text.length > LIVE_DETAIL_LIMIT ? `${text.slice(0, LIVE_DETAIL_LIMIT - 1)}…` : text;
+  if (text.length <= LIVE_DETAIL_LIMIT) return text;
+  // A slice keeps the whole text it was cut from in memory; one put together anew does not.
+  return `${text.slice(0, LIVE_DETAIL_LIMIT - 1).split('').join('')}…`;
+}
+
+/**
+ * Most a live run keeps of what its gateway sends, in characters. Every event that adds
+ * something and every step of the timeline count extra, for the memory they take besides text.
+ */
+export const LIVE_RUN_LIMIT = 64 * 1024 * 1024;
+const LIVE_EVENT_SIZE = 32;
+const LIVE_STEP_SIZE = 512;
+
+/** What the change from `prev` to `next` adds to the text and steps of a run. */
+function liveGrowth(prev: ActiveRunState, next: ActiveRunState): number {
+  const longer = (before: string, after: string) => Math.max(0, after.length - before.length);
+  const partText = (part: RunPart | undefined) => (part && 'text' in part ? part.text : '');
+  let size = longer(prev.content, next.content) + longer(prev.reasoning, next.reasoning);
+  if (next.interim.length > prev.interim.length) {
+    size += next.interim[next.interim.length - 1].length;
+  }
+  if (next.parts !== prev.parts && next.parts.length > 0) {
+    // An event changes the last part or adds one.
+    const last = next.parts.length - 1;
+    size += longer(partText(prev.parts[last]), partText(next.parts[last]));
+    if (next.parts.length > prev.parts.length) size += LIVE_STEP_SIZE;
+  }
+  if (next.toolCalls.length > prev.toolCalls.length) {
+    // Room for both previews: the result comes later.
+    const call = next.toolCalls[next.toolCalls.length - 1];
+    size += call.id.length + call.tool.length + 2 * LIVE_DETAIL_LIMIT;
+  }
+  const queue = next.queuedApprovals ?? [];
+  if (queue.length > (prev.queuedApprovals?.length ?? 0)) {
+    size += 2 * LIVE_DETAIL_LIMIT + JSON.stringify(queue[queue.length - 1]).length;
+  }
+  const routes = next.usedRoutes ?? [];
+  if (routes.length > (prev.usedRoutes?.length ?? 0)) {
+    size += LIVE_STEP_SIZE + JSON.stringify(routes[routes.length - 1]).length;
+  }
+  return size > 0 ? size + LIVE_EVENT_SIZE : 0;
+}
+
+/**
+ * Keeps a live run within `LIVE_RUN_LIMIT` (mutates `next`), so a gateway that never stops
+ * sending cannot fill the window's memory. The change that would pass the limit and all text
+ * and steps after it are left out, and a note in the timeline says so. The state of the run and
+ * of the steps already shown is still followed.
+ */
+function limitLiveRun(prev: ActiveRunState, next: ActiveRunState, nowMs: number): void {
+  const growth = liveGrowth(prev, next);
+  if (growth === 0) return;
+  const before = prev.liveSize ?? 0;
+  next.liveSize = before + growth;
+  if (next.liveSize <= LIVE_RUN_LIMIT) return;
+  next.liveSize = LIVE_RUN_LIMIT + 1;
+  next.content = prev.content;
+  next.reasoning = prev.reasoning;
+  next.interim = prev.interim;
+  next.usedRoutes = prev.usedRoutes;
+  // The open request always stays, and one behind it: an answer must not reach an unseen one.
+  const queued = prev.queuedApprovals ?? [];
+  if (queued.length > 0 && (next.queuedApprovals?.length ?? 0) > queued.length) next.queuedApprovals = queued;
+  if (next.toolCalls.length > prev.toolCalls.length) next.toolCalls = prev.toolCalls;
+  next.parts =
+    before > LIVE_RUN_LIMIT
+      ? prev.parts
+      : [
+          ...prev.parts,
+          {
+            kind: 'note',
+            id: `note-${prev.parts.length}`,
+            text: 'This run has sent more than Iris shows of a live run. What follows is left out here.',
+            at: nowMs,
+          },
+        ];
 }
 
 function asRecord(val: unknown): Record<string, unknown> | null {
@@ -730,6 +805,7 @@ export function applyRunStreamPayload(
   };
 
   applyRunEventBody(prev, next, eventName, data, nowMs);
+  limitLiveRun(prev, next, nowMs);
   // An approval this event left untouched may have been passed by: the gateway sends no event
   // when its wait runs out, so the run's own progress says so.
   const open = prev.pendingApproval;
@@ -1135,6 +1211,7 @@ export function applyPolledRunStatus(
     if (isRunTerminal(status)) {
       next.parts = reconcileFinalOutput(prev.parts, polled.output, nowMs);
     }
+    limitLiveRun(prev, next, nowMs);
   }
   const usage = parseUsage(polled.usage);
   if (usage) next.usage = usage;

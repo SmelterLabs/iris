@@ -15,6 +15,7 @@
 use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
 use crate::gateway::GatewayError;
+use crate::gateway_answers::{parse_json, MAX_ANSWER_BYTES};
 use crate::media_stream::{content_disposition, Source};
 use crate::secret_files::{names_secret, open_checked, OpenError, SecretRule};
 use crate::workspace_files::is_network_path;
@@ -638,7 +639,7 @@ pub(crate) async fn resolve_media(
                 "Could not reach the remote host.",
             ));
         };
-        let meta: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let meta: Value = parse_json(&bytes, MAX_ANSWER_BYTES).unwrap_or_default();
         let upgrade = "Update the Iris bridge on this host to stream audio and video.";
         if status != 200 {
             return Ok(InlineMediaResult::unavailable(
@@ -776,7 +777,7 @@ pub(crate) async fn resolve_media(
     };
 
     if !(200..300).contains(&status) {
-        let json_body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let json_body: Value = parse_json(&body, MAX_ANSWER_BYTES).unwrap_or(Value::Null);
         let reason = classify_remote_error(
             status,
             &json_body,

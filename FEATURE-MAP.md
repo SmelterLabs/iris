@@ -39,7 +39,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Resize sidebar** — drag, keyboard or double-click the edge; width remembered and clamped to the window.
 - **Hide sidebar** — top-bar button or Ctrl+B; remembered across restarts.
 - **Narrow-window drawer** — in a phone-sized window (narrower than 768 pixels, or shorter than 500) the sidebar slides over the chat and closes on selection; the host pills and Accounts sit at its foot.
-- **Phone layout** — one column with thumb-sized controls: a top bar of Sessions, Crons, New session and Settings; full-width messages with time and copy underneath; setup controls on their own line of the message box; task drawers tucked to a count. [Details](USER-GUIDE.md#on-a-phone)
+- **Phone layout** — one column with thumb-sized controls: a top bar of Sessions, Schedules, New session and Settings; full-width messages with time and copy underneath; setup controls on their own line of the message box; task drawers tucked to a count. [Details](USER-GUIDE.md#on-a-phone)
 - **Offline banner** — names agents whose sessions could not load, with Retry.
 - **Pull to refresh** — on touch screens, pull the list down from the top.
 
@@ -355,10 +355,12 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/conversation.md#scheduled-jobs)
 
 - **Jobs across hosts** — one list of every agent's scheduled jobs with search and host, agent and state filters.
-- **Create and edit jobs** — name, cron or interval schedule, optional timezone and prompt.
+- **Last result of each job** — the first line of the answer or the reason of a failure, failed jobs first, with **Open run**.
+- **Schedules in plain words** — for example Weekdays at 9:00 AM; anything Iris cannot say for certain is shown as written.
+- **Create and edit jobs** — name, a day and time picker or cron code, optional timezone and prompt.
 - **Run, pause and resume** — Run Now, Pause and Resume per job.
 - **Delete jobs** — delete after a confirmation naming the job and agent.
-- **Jobs a chat created** — a chip in the chat header counts the chat's scheduled and running jobs with the next run time, turns red after a failed run, stays quietly for a few hours after the last one ended, and opens a list with **Open in Crons**. [Details](USER-GUIDE.md#jobs-a-chat-created)
+- **Jobs a chat created** — a chip in the chat header counts the chat's scheduled and running jobs with the next run time, turns red after a failed run, stays quietly for a few hours after the last one ended, and opens a list with **Open in Schedules**. [Details](USER-GUIDE.md#jobs-a-chat-created)
 
 ## Choose a model for a session
 
@@ -452,7 +454,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/workspace.md#rail-frame)
 
-- **Open and close the rail** — panel button at the right end of the chat header (the Crons header, or the corner of the empty view), `Ctrl+Shift+R`, or the rail's × (when one pane is open); tab content loads on demand.
+- **Open and close the rail** — panel button at the right end of the chat header (the Schedules header, or the corner of the empty view), `Ctrl+Shift+R`, or the rail's × (when one pane is open); tab content loads on demand.
 - **Split panes and maximize** — Split into up to two independent side-by-side panes (`Ctrl+\` or the header Split button); each pane has its own **×** button (and **Close pane** in its tab menu) to close that pane while keeping the other open, and Maximize expands the rail over the center chat column while keeping the sidebar visible.
 - **Switch tabs** — Seven tabs (Environment, Artifacts, Files, Terminal, Sandbox, Changes, Agents) by click or arrow keys, `Home` and `End`; all named from 568 px per pane; below that only the open tab, while every tab still fits.
 - **Resize the rail** — Drag, keyboard or double-click the left edge, from 320 px wide to a minimum of 480 px of chat beside the sidebar when space allows; `Esc` cancels a drag.

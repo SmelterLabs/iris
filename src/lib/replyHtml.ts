@@ -265,10 +265,16 @@ const RAW_TEXT = /<(style|script|textarea|title|xmp|iframe|noembed|noframes|nosc
 /** One piece of HTML from the text. A tag it does not finish is shown instead of followed. */
 export function closedHtml(raw: string): string {
   const lower = raw.toLowerCase();
-  return raw
-    .replace(RAW_TEXT, (tag, name: string, at: number) =>
-      lower.includes(`</${name.toLowerCase()}`, at) ? tag : `&lt;${tag.slice(1)}`,
-    )
-    .replace(/<(?=!--(?![\s\S]*-->))/g, '&lt;')
+  // Looked up once: searching again from every tag takes time that grows with their square.
+  const lastEnds = new Map<string, number>();
+  const closed = raw.replace(RAW_TEXT, (tag, tagName: string, at: number) => {
+    const name = tagName.toLowerCase();
+    const lastEnd = lastEnds.get(name) ?? lower.lastIndexOf(`</${name}`);
+    lastEnds.set(name, lastEnd);
+    return lastEnd >= at ? tag : `&lt;${tag.slice(1)}`;
+  });
+  const lastComment = closed.lastIndexOf('-->');
+  return closed
+    .replace(/<!--/g, (start, at: number) => (lastComment >= at + start.length ? start : '&lt;!--'))
     .replace(/<([^<>]*)$/, '&lt;$1');
 }

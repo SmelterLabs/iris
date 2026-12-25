@@ -15,6 +15,7 @@
  *
  * Plain TypeScript; paths are compared as the keys the caller's `resolve` gives.
  */
+import { trimEndSlashes } from './sessions';
 
 export interface SessionCommits {
   /** Keys of files that were committed and not touched afterwards. */
@@ -198,6 +199,15 @@ interface CommitSummary {
   paths: string[];
 }
 
+/** The new path in `folder/{old => new}/file` or `old => new`, read in one pass over the text. */
+function renameTarget(text: string): string | undefined {
+  const close = text.lastIndexOf('}');
+  const arrow = close < 4 ? -1 : text.lastIndexOf(' => ', close - 4);
+  const open = arrow < 1 ? -1 : text.lastIndexOf('{', arrow - 1);
+  if (open < 0) return text.split(' => ')[1];
+  return (text.slice(0, open) + text.slice(arrow + 4, close) + text.slice(close + 1)).replace(/\/{2,}/g, '/');
+}
+
 /** The summaries `git commit` printed, in order. */
 function parseCommitSummaries(output: string): CommitSummary[] {
   const summaries: CommitSummary[] = [];
@@ -222,10 +232,7 @@ function parseCommitSummaries(output: string): CommitSummary[] {
     }
     const rename = /^ rename (.+) \(\d+%\)$/.exec(line);
     if (rename) {
-      const braces = /^(.*)\{(.*) => (.*)\}(.*)$/.exec(rename[1]);
-      const target = braces
-        ? `${braces[1]}${braces[3]}${braces[4]}`.replace(/\/{2,}/g, '/')
-        : rename[1].split(' => ')[1];
+      const target = renameTarget(rename[1]);
       if (target) current.paths.push(target);
     }
   }
@@ -328,7 +335,7 @@ export function createCommitTracker(
   }
 
   function stage(path: string, dir: string | null) {
-    const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+    const name = trimEndSlashes(path, '/\\').split(/[\\/]/).pop() ?? '';
     // A folder or a pattern stands for any number of files, so it cannot be counted.
     if (path === '.' || path === ':/') {
       everything = true;

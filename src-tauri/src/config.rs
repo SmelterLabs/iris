@@ -1295,7 +1295,8 @@ pub fn read_config(path: &Path) -> Result<(IrisConfig, bool), ConfigError> {
             source,
         })?;
     cfg.ui.normalize_smart_folders();
-    let migrated = cfg.migrate();
+    let parted = crate::workspace_settings::part_moved_hosts_from_tokens(&mut cfg.hosts);
+    let migrated = cfg.migrate() || parted;
     Ok((cfg, migrated))
 }
 

@@ -29,7 +29,8 @@ fn rule() -> SecretRule {
 
 #[test]
 fn the_bridge_plugin_has_the_same_lists() {
-    let plugin = include_str!("../../plugins/iris-gateway-bridge/secret_files.py");
+    // A checkout on Windows can have CRLF line endings.
+    let plugin = include_str!("../../plugins/iris-gateway-bridge/secret_files.py").replace("\r\n", "\n");
     let list = |name: &str| -> Vec<String> {
         let body = plugin.split_once(&format!("\n{name} = (")).unwrap_or_else(|| panic!("{name}")).1;
         let body = body.split_once("\n)").map_or(body, |(list, _)| list);
@@ -183,6 +184,11 @@ fn the_keys_of_iris_are_refused_and_a_project_keeps_its_own_file() {
         assert!(!rule().refuses(&keys), "{name}");
         assert!(SecretRule::with(&[], &[folder.clone()]).refuses(&keys), "{name}");
     }
+    // As Iris itself writes them, with the address of the host in the name.
+    use crate::secrets::{FileSecretStore, SecretStore};
+    let store = FileSecretStore::beside_config(&dir.path().join("other-config/config.json"));
+    store.set_secret("iris:host:host-local@https://gateway.example.test", "invented").unwrap();
+    assert!(rule().refuses(&dir.path().join("other-config/secrets.json")));
     assert!(!SecretRule::with(&[], &[folder.clone()]).refuses(&folder.join("config.json")));
     assert!(!SecretRule::with(&[], &[folder.clone()]).refuses(&project));
 

@@ -3,7 +3,9 @@ import {
   BACKFILL_MAX_PER_WINDOW,
   BACKFILL_MIN_GAP_MS,
   BACKFILL_WINDOW_MS,
+  MAX_ANSWER_INPUT_CHARS,
   MAX_FALLBACK_CHARS,
+  MAX_FALLBACK_INPUT_CHARS,
   MAX_TITLE_CHARS,
   NAMING_PLACEHOLDER,
   buildFirstTurnMessages,
@@ -26,6 +28,7 @@ import {
   resolveNamingModel,
   titleRecordsToPersist,
   titleVariants,
+  visibleTitle,
 } from './sessionTitles';
 import { UNTITLED_SESSION_TITLE } from './pendingSessions';
 import type {
@@ -227,6 +230,47 @@ describe('fallbackTitle', () => {
     expect(fallbackTitle('```\ncode only\n```', ['notes.txt'])).toBe('notes.txt');
     expect(fallbackTitle('   ')).toBeNull();
     expect(fallbackTitle(null)).toBeNull();
+  });
+
+  // Each repeats what one of the path, URL, secret and email patterns scans again and again.
+  const SLOW_UNITS = ['a', 'a.', 'a-', 'a+', 'a@', '/', '/a', 'a/'];
+
+  it('names a very long line without stalling', () => {
+    for (const unit of SLOW_UNITS) {
+      const text = unit.repeat(400_000 / unit.length);
+      const started = performance.now();
+      const shown = visibleTitle(session({ preview: text, titleOrigin: 'preview' }));
+      const typed = fallbackTitle(text);
+      expect(performance.now() - started, unit).toBeLessThan(500);
+      for (const title of [shown, typed]) {
+        expect(title?.length ?? 0, unit).toBeLessThanOrEqual(MAX_FALLBACK_CHARS + 1);
+      }
+    }
+  });
+
+  it('stays quick for a whole list of long previews', () => {
+    const rows = SLOW_UNITS.flatMap((unit) =>
+      Array.from({ length: 125 }, () => session({ preview: unit.repeat(1000), titleOrigin: 'preview' })),
+    );
+    const started = performance.now();
+    for (const row of rows) visibleTitle(row);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it('still reads past a long code block and drops a secret next to the input limit', () => {
+    expect(fallbackTitle(`\`\`\`\n${'code '.repeat(1000)}\n\`\`\`\nexplain this`)).toBe('Explain this');
+    // Cut inside the key, the rest of it would no longer be recognized as one.
+    const url = `https://example.com/${'a'.repeat(MAX_FALLBACK_INPUT_CHARS - 40)}`;
+    expect(fallbackTitle(`${url} use 0123456789abcdef0123456789abcdef`)).toBe('Example.com use');
+  });
+
+  it('refuses a generated title of any length without stalling', () => {
+    for (const unit of [...SLOW_UNITS, '<think>', '{"title":"']) {
+      const started = performance.now();
+      expect(cleanGeneratedTitle(unit.repeat(400_000 / unit.length)).title, unit).toBeNull();
+      cleanGeneratedTitle(unit.repeat(MAX_ANSWER_INPUT_CHARS / unit.length));
+      expect(performance.now() - started, unit).toBeLessThan(500);
+    }
   });
 });
 

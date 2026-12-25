@@ -391,6 +391,10 @@ fn a_session_is_routed_by_the_source_the_gateway_reports() {
     links.note_source("agent-alpha", "s3", None);
     // A session this connection created reports its creation policy until its first turn.
     links.note_source("agent-alpha", "s4", Some("tui"));
+    // An id no gateway makes is not kept.
+    let endless = "s".repeat(100_000);
+    links.note_source("agent-alpha", &endless, Some("tui"));
+    assert_eq!(links.route("agent-alpha", &endless), None);
     assert_eq!(links.route("agent-alpha", "s1"), Some(true));
     assert_eq!(links.route("agent-alpha", "s2"), Some(false));
     assert_eq!(links.route("agent-alpha", "s3"), Some(false));
