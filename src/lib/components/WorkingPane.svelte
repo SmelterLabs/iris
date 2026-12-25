@@ -4,6 +4,8 @@
   interface Props {
     tasks?: boolean;
     tucked: boolean;
+    /** False when another place shows the count: the tucked pane leaves nothing at the edge. */
+    handle?: boolean;
     listOpen: boolean;
     working: boolean;
     activeCount?: number;
@@ -19,6 +21,7 @@
   let {
     tasks = false,
     tucked,
+    handle = true,
     listOpen,
     working,
     activeCount,
@@ -107,7 +110,7 @@
    */
   function measure(): number {
     const stack = layerEl?.parentElement;
-    const stage = stack && stack.classList.contains('iris-working-stack') && stack.childElementCount === 2
+    const stage = stack && stack.classList.contains('iris-working-stack') && stack.childElementCount === 2 && handle
       ? stack.clientHeight / 2 - 12
       : layerEl?.clientHeight ?? 0;
     ceiling = stage > 0 ? Math.max(MIN_HEIGHT, stage - STAGE_MARGIN) : null;
@@ -130,8 +133,8 @@
     if (!drag) return;
     const delta = event.clientY - drag.startY;
     if (delta === 0 && userHeight === null) return;
-    // The pane is centred, so its bottom edge moves half as far as its height changes.
-    userHeight = clampHeight(drag.startHeight + 2 * delta);
+    // A centred pane's bottom edge moves half as far as its height changes.
+    userHeight = clampHeight(drag.startHeight + (handle ? 2 : 1) * delta);
   }
 
   function endResize() {
@@ -165,10 +168,11 @@
 
 <div
   class="iris-agent-pane-layer"
+  class:iris-agent-pane-from-top={!handle}
   data-agent-pane-layer={tasks ? undefined : true} data-task-pane-layer={tasks ? true : undefined}
   bind:this={layerEl}
 >
-  {#if tucked}
+  {#if tucked && handle}
     <button
       type="button"
       class="iris-agent-pane-handle iris-float iris-focus-ring"
@@ -353,6 +357,11 @@
       pointer-events: auto;
       transform: translate(var(--agent-pane-x), -50%);
       transition: transform 280ms var(--agent-pane-ease);
+    }
+    /* Opened from the count in the header of a phone: it stands right under it. */
+    .iris-agent-pane-from-top .iris-agent-pane {
+      top: 8px;
+      transform: translate(var(--agent-pane-x), 0);
     }
     /* Tucked: slide the drawer cleanly past the right edge. */
     .iris-agent-pane-tucked {
@@ -746,7 +755,7 @@
     .iris-working-stack {
       display: contents;
     }
-    .iris-working-stack:has([data-agent-pane-layer] + [data-task-pane-layer]) {
+    .iris-working-stack:has([data-agent-pane-layer] + [data-task-pane-layer]:not(.iris-agent-pane-from-top)) {
       position: absolute;
       inset: 0;
       container-type: size;

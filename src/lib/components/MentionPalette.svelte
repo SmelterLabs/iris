@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { viewport } from '../compactViewport.svelte';
   import { formatBytes } from '../attachments';
   import type { ProjectEntry } from '../attachmentsIpc';
   import type { ModelMentionCandidate } from '../modelMentions';
@@ -46,7 +47,7 @@
 >
   <div class="mb-1 flex items-center justify-between px-2 py-0.5 text-scaled-[10px] uppercase tracking-wider iris-dim">
     <span>{models.length > 0 && items.length === 0 ? 'Sub-agent models' : 'Mentions'}</span>
-    <span>{loading ? 'Searching…' : totalCount > 0 ? 'Tab/Enter to insert · Esc to close' : ''}</span>
+    <span>{loading ? 'Searching…' : totalCount > 0 ? (viewport.compact ? 'Tap to insert' : 'Tab/Enter to insert · Esc to close') : ''}</span>
   </div>
 
   {#if models.length > 0}

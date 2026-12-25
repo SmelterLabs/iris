@@ -66,7 +66,7 @@
     type ChatMenuActions,
   } from '../contextMenus/chat';
   import { sameModel } from '../agentModels';
-  import { isFavorite } from '../modelPicker';
+  import { isFavorite, resolvePickerEffort } from '../modelPicker';
   import { canSaveFiles, codeFileName, saveTextAsFile } from '../saveFile';
   import { fileExplorerBackend } from '../fileExplorerIpc';
   import { appendBlockToDraft, isLocalBaseUrl } from '../terminal';
@@ -95,6 +95,7 @@
     COMPOSER_DEFAULT_HEIGHT_PX,
     COMPOSER_KEY_STEP_PX,
     COMPOSER_LINES,
+    COMPOSER_ONE_LINE,
     COMPOSER_MAX_HEIGHT_PX,
     COMPOSER_NEW_CHAT_LINES,
     computeComposerHeight,
@@ -116,7 +117,7 @@
   } from '../savedRequests';
   import { continueList, continueListInTextarea } from '../composerLists';
   import { revealComposerLine } from '../composerScroll';
-  import { modelAccessibleName } from '../modelDisplay';
+  import { modelAccessibleName, modelDisplayName } from '../modelDisplay';
   import {
     getProjectBadgeInfo,
     isWritableApiSession,
@@ -206,6 +207,8 @@
   import SlashPalette from './SlashPalette.svelte';
   import QuestionCard from './QuestionCard.svelte';
   import SubagentStage from './SubagentStage.svelte';
+  import type { TaskPaneHandle } from './BackgroundTasksWorkingPane.svelte';
+  import { effortText } from '../reasoningEffort';
   import SubagentActivityGroup from './SubagentActivityGroup.svelte';
   import type { SessionSubagentRoster } from '../subagents';
   import { anchorSubagentBatchesToTurns, groupSubagentBatches } from '../subagentView';
@@ -532,6 +535,8 @@
     const edge = (transcriptEl.offsetWidth - transcriptEl.clientWidth) / 2;
     workspaceEl.style.setProperty('--iris-chat-scroll-edge', `${edge}px`);
   });
+  /** The background tasks' count, which a phone shows beside the title. */
+  let taskHandle = $state.raw<TaskPaneHandle | null>(null);
   let composerEl = $state<HTMLDivElement | null>(null);
   let transcriptEl = $state<HTMLDivElement | null>(null);
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
@@ -616,7 +621,7 @@
       contentHeight,
       minHeight,
       maxHeight,
-      manualFloorHeight: composerManualFloor,
+      manualFloorHeight: oneLine ? null : composerManualFloor,
     });
     applyResolvedComposerHeight(target, result, minHeight, maxHeight, prevScrollTop);
   }
@@ -1610,6 +1615,7 @@
     void composerError;
     void requestNotice;
     void newChat;
+    void oneLine;
     void visionNote;
     void steerChipsNotice;
     void held;
@@ -2276,7 +2282,82 @@
   const newChat = $derived(
     turns.length === 0 && !loadingHistory && historyError === null && spokenLines.length === 0,
   );
-  const composerLines = $derived(newChat ? COMPOSER_NEW_CHAT_LINES : COMPOSER_LINES);
+  /** The message box of a phone was tapped, and nothing outside it has been since. */
+  let composerOpen = $state(false);
+  /**
+   * On a phone the message box rests as one line until it is tapped. It keeps its full size
+   * while it holds something or while an agent works, when Steer and Stop belong in reach; on
+   * its side a phone has no height for that, and the one line offers Stop.
+   */
+  const oneLine = $derived(
+    viewport.compact &&
+      !newChat &&
+      (!isRunning || viewport.short) &&
+      !composerOpen &&
+      draft === '' &&
+      attachments.length === 0 &&
+      attachBusy === 0 &&
+      !modelPickerOpen &&
+      !voice?.call.active &&
+      !voice?.call.notice,
+  );
+  /** Folder and model, as the one-line message box names them. */
+  const composerSummary = $derived.by(() => {
+    if (!oneLine) return '';
+    const shown = fallbackMarker?.serving ?? { model: pickerModel, provider: pickerProvider };
+    const effort = fallbackMarker
+      ? null
+      : resolvePickerEffort(modelOptions, { model: pickerModel, provider: pickerProvider }, reasoningEffort);
+    const model = shown.model
+      ? [
+          modelDisplayName(shown.model, { provider: shown.provider }),
+          effort?.current ? effortText(effort.current, effort.levels).label : '',
+        ]
+      : [];
+    return [folderView.label, model.filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+  });
+
+  /** After sending: back to one line, unless the keyboard is still up for the next message. */
+  function restComposer() {
+    composerOpen = document.activeElement === composerField;
+  }
+
+  function handleWindowClick(event: MouseEvent) {
+    const target = event.target;
+    // Menus and dialogs stand outside the workspace: using one is not leaving the message.
+    if (!composerOpen || !(target instanceof Node) || !workspaceEl?.contains(target)) return;
+    if (composerColumnEl?.contains(target)) return;
+    if (viewport.compact) composerField?.blur();
+    composerOpen = false;
+  }
+
+  $effect(() => {
+    void viewKey;
+    untrack(restComposer);
+  });
+
+  // The box grows and shrinks at the bottom: the end of the chat stays in view above it.
+  $effect(() => {
+    void oneLine;
+    untrack(() => {
+      if (pinnedToBottom && transcriptEl) transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    });
+  });
+
+  // A phone's keyboard lies over the page, and the browser brings only the text into view.
+  // This brings up the rest of the box, so that Send stands above the keyboard too.
+  $effect(() => {
+    const visible = window.visualViewport;
+    if (!visible || !viewport.compact) return;
+    const reveal = () => {
+      if (document.activeElement === composerField) composerEl?.scrollIntoView({ block: 'nearest' });
+    };
+    visible.addEventListener('resize', reveal);
+    return () => visible.removeEventListener('resize', reveal);
+  });
+  const composerLines = $derived(
+    newChat ? COMPOSER_NEW_CHAT_LINES : oneLine ? COMPOSER_ONE_LINE : COMPOSER_LINES,
+  );
   const spokenByTurn = $derived(spokenLinesByTurn(spokenLines, turns));
   const anchoredSubagents = $derived(
     subagentRoster && subagentRoster.items.length > 0
@@ -2514,6 +2595,7 @@
         try {
           await onSteer(trimmed);
           onDraftChange('');
+          if (viewport.compact) restComposer();
         } catch (err) {
           composerError = err instanceof Error ? err.message : String(err);
         } finally {
@@ -2531,7 +2613,10 @@
       steering = true;
       try {
         await onSteer(trimmed, carried);
-        if (viewKey === steerKey) onDraftChange('');
+        if (viewKey === steerKey) {
+          onDraftChange('');
+          if (viewport.compact) restComposer();
+        }
         // Anything attached while the steer was on its way stays.
         onAttachmentsPatch(steerKey, (later) => later.filter((chip) => !carried.some((c) => c.id === chip.id)));
         saveRecents(rememberRecentFiles(recents, carried, Date.now()));
@@ -2572,6 +2657,7 @@
     try {
       onDraftChange('');
       onAttachmentsPatch(originKey, () => []);
+      restComposer();
       pinnedToBottom = true;
       void tick().then(() => scrollToBottom(true));
       await onSend(trimmed, currentAttachments);
@@ -2618,7 +2704,8 @@
     onAttachmentsPatch(viewKey, () => []);
     saveRecents(rememberRecentFiles(recents, carried, Date.now()));
     // The button is disabled now; keep the cursor in the box, but do not call up a phone's keyboard.
-    if (!viewport.compact) composerField?.focus();
+    if (viewport.compact) restComposer();
+    else composerField?.focus();
   }
 
   /**
@@ -2747,7 +2834,9 @@
   const editorSize = $derived(
     newChat
       ? 'h-[calc(3lh+2*var(--spacing))] min-h-[calc(3lh+2*var(--spacing))] text-scaled-[15px]'
-      : 'h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] text-xs',
+      : oneLine
+        ? 'h-[calc(1lh+6*var(--spacing))] min-h-[calc(1lh+6*var(--spacing))] text-xs'
+        : 'h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] text-xs',
   );
 
   // The agent and folder controls take the look of the model picker's trigger beside them.
@@ -2866,7 +2955,19 @@
   </button>
 {/snippet}
 
-<svelte:window onkeydown={handleWindowKeydown} />
+{#snippet stopButton()}
+  <button
+    type="button"
+    disabled={stopping}
+    class="iris-btn-danger px-3 py-1 text-xs font-medium disabled:opacity-50 compact:px-4 compact:py-2.5 compact:text-sm"
+    onclick={() => void handleStop()}
+    title="Stop active run (/stop)"
+  >
+    {stopping ? 'Stopping…' : 'Stop'}
+  </button>
+{/snippet}
+
+<svelte:window onkeydown={handleWindowKeydown} onclick={handleWindowClick} />
 
 <!-- Files dragged in from the file manager are followed by the app shell, which finds this
      area by its `data-folder-drop` mark and hands the dropped paths over. In a browser there
@@ -2933,6 +3034,25 @@
       {/if}
       {#if session.pinned}
         <span class="shrink-0 text-xs" style="color: var(--warn);" title="Pinned">★</span>
+      {/if}
+      {#if taskHandle}
+        <!-- On a phone the background tasks are counted here instead of at the edge of the chat. -->
+        <button
+          type="button"
+          class="{taskHandle.open ? 'iris-pill-active' : 'iris-pill'} iris-focus-ring inline-flex h-8 min-w-10 shrink-0 items-center justify-center gap-1.5 px-2.5 font-mono text-scaled-[11px] tabular-nums {taskHandle.active > 0 ? 'iris-ink' : 'iris-muted'}"
+          aria-label={`Background tasks: ${taskHandle.summary}`}
+          aria-expanded={taskHandle.open}
+          title="Background tasks"
+          data-header-tasks
+          onclick={taskHandle.toggle}
+        >
+          {#if taskHandle.active > 0}
+            <span class="iris-activity-spinner" aria-hidden="true"></span>
+          {:else}
+            <SidebarIcon name="terminal" size={12} />
+          {/if}
+          {taskHandle.active || taskHandle.total}
+        </button>
       {/if}
       {#if isRunning}
         <span
@@ -3415,6 +3535,7 @@
       turnActive={isRunning || session.status === 'running' || session.status === 'needs_approval'}
       updatedAt={session.updatedAt}
       onCompare={onCompareSubagents}
+      onTaskHandle={(handle) => (taskHandle = handle)}
     />
   {/key}
   </div>
@@ -3642,11 +3763,13 @@
         bind:this={composerEl}
         class="iris-composer relative {newChat ? 'p-3 compact:p-2' : 'p-2'}"
         class:iris-composer-resizing={composerDragging}
+        class:iris-composer-one-line={oneLine}
         data-composer
       >
         <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
         <div
           class="iris-composer-resize"
+          hidden={oneLine}
           class:iris-composer-resize-active={composerDragging}
           role="separator"
           aria-orientation="horizontal"
@@ -3677,6 +3800,7 @@
             syncComposerHeight(el);
             if (!(e instanceof InputEvent && e.isComposing)) requestReveal();
           }}
+          onfocus={() => (composerOpen = true)}
           oncompositionstart={() => { composing = true; cancelReveal(); }}
           oncompositionend={() => { composing = false; syncComposerHeight(textareaEl); requestReveal(); }}
           onblur={cancelReveal}
@@ -3689,7 +3813,9 @@
           onpaste={handlePaste}
           rows="2"
           placeholder={isRunning
-            ? 'Type course-correction and press Enter to steer this run…'
+            ? viewport.compact
+              ? 'Send a correction…'
+              : 'Type course-correction and press Enter to steer this run…'
             : viewport.compact
               ? `Message ${session.agentName}…`
               : `Message ${session.agentName}… (type / for skills & commands, @ for models & files, paste or drop files)`}
@@ -3710,6 +3836,7 @@
             syncComposerHeight(el);
             if (!composing) requestReveal();
           }}
+          onfocus={() => (composerOpen = true)}
           oncompositionstart={() => { composing = true; cancelReveal(); }}
           oncompositionend={() => { composing = false; syncComposerHeight(mentionEl); requestReveal(); }}
           onblur={cancelReveal}
@@ -3721,6 +3848,10 @@
           onpaste={handlePaste}
           class="{editorSize} max-h-[672px] w-full resize-none overflow-x-hidden overflow-y-hidden whitespace-pre-wrap break-words bg-transparent px-2 py-1 leading-relaxed iris-ink focus:outline-none compact:text-base"
         ></div>
+
+        {#if oneLine}
+          <span class="truncate px-2 pb-1 text-scaled-[11px] iris-muted" data-composer-summary>{composerSummary}</span>
+        {/if}
 
         {#if voice}
           <VoiceCallLine call={voice.call} onRetry={onVoiceStart} />
@@ -3746,6 +3877,7 @@
             {#if attachBusy > 0}
               <span class="shrink-0 text-scaled-[10px] iris-dim" role="status">Attaching…</span>
             {/if}
+            {#if !oneLine}
             <!-- Agent, folder and model read as one set. Agent and folder can be changed
                  until the first message is sent; after that they are shown as fixed. -->
             <SessionAgentControl
@@ -3821,9 +3953,26 @@
               onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
               onSelect={handleModelSelection}
             />
+            {/if}
           </div>
 
           <div class="flex shrink-0 items-center gap-1.5 compact:gap-2.5 {isRunning ? 'ml-auto' : 'max-sm:ml-auto'}" data-composer-actions>
+            {#if oneLine && isRunning}
+              {@render stopButton()}
+            {:else if oneLine}
+              <!-- Nothing is written yet, so there is nothing to send: this opens the box. -->
+              <button
+                type="button"
+                class="iris-btn-primary inline-flex h-11 w-11 items-center justify-center"
+                aria-label="Write a message"
+                data-composer-open
+                onclick={() => composerField?.focus()}
+              >
+                <svg viewBox="0 0 16 16" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 13V3M3.75 7.25 8 3l4.25 4.25" />
+                </svg>
+              </button>
+            {:else}
             <ContextRing metrics={sessionMetrics} {lastUsage} sessionModel={session.model} {onOpenUsage} />
             {#if voice}
               <VoiceControl call={voice.call} engines={voice.engines} onStart={onVoiceStart} />
@@ -3855,15 +4004,7 @@
               >
                 {steering ? 'Steering…' : 'Steer'}
               </button>
-              <button
-                type="button"
-                disabled={stopping}
-                class="iris-btn-danger px-3 py-1 text-xs font-medium disabled:opacity-50 compact:px-4 compact:py-2.5 compact:text-sm"
-                onclick={() => void handleStop()}
-                title="Stop active run (/stop)"
-              >
-                {stopping ? 'Stopping…' : 'Stop'}
-              </button>
+              {@render stopButton()}
             {:else}
               <button
                 type="button"
@@ -3873,6 +4014,7 @@
               >
                 {sending ? 'Sending…' : needsAutoFork ? 'Fork & Send' : 'Send'}
               </button>
+            {/if}
             {/if}
           </div>
         </div>

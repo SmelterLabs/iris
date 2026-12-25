@@ -152,7 +152,7 @@
           <span class="sr-only">{entry.reason}</span>
         {/if}
         {#if entry.hint}
-          <kbd class="ml-auto shrink-0 pl-3 font-sans text-[10.5px] iris-dim">{entry.hint}</kbd>
+          <kbd class="ml-auto shrink-0 compact:hidden pl-3 font-sans text-[10.5px] iris-dim">{entry.hint}</kbd>
         {/if}
       </button>
     {/each}
@@ -175,8 +175,8 @@
       {/each}
     {/if}
 
-    <div class="iris-hairline-t my-1" role="separator"></div>
-    <div class="px-2 pb-1 pt-0.5 text-[10.5px] leading-snug iris-dim">
+    <div class="iris-hairline-t my-1 compact:hidden" role="separator"></div>
+    <div class="px-2 pb-1 pt-0.5 text-[10.5px] leading-snug iris-dim compact:hidden">
       Drop files anywhere on the chat, or paste them into the message.
     </div>
   </div>

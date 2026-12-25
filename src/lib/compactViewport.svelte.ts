@@ -16,23 +16,32 @@ export function isCompactViewport(width: number, height: number): boolean {
   return (width > 0 && width < COMPACT_BELOW_WIDTH) || (height > 0 && height < COMPACT_BELOW_HEIGHT);
 }
 
-const read = () => isCompactViewport(window.innerWidth, window.innerHeight);
-let lastRead = false;
-
-// Readers are told only when the answer changes, not on every pixel of a resize.
-const subscribe = createSubscriber((update) => {
-  const onResize = () => {
-    if (read() !== lastRead) update();
+/** Readers are told only when the answer changes, not on every pixel of a resize. */
+function follow(read: () => boolean): () => boolean {
+  let last = false;
+  const subscribe = createSubscriber((update) => {
+    const onResize = () => {
+      if (read() !== last) update();
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  });
+  return () => {
+    subscribe();
+    return (last = read());
   };
-  window.addEventListener('resize', onResize);
-  return () => window.removeEventListener('resize', onResize);
-});
+}
+
+const compact = follow(() => isCompactViewport(window.innerWidth, window.innerHeight));
+const short = follow(() => window.innerHeight > 0 && window.innerHeight < COMPACT_BELOW_HEIGHT);
 
 export const viewport = {
   /** Reactive: read it in markup, `$derived` or `$effect` and it follows the window. */
   get compact(): boolean {
-    subscribe();
-    lastRead = read();
-    return lastRead;
+    return compact();
+  },
+  /** Reactive as well: no height to spare, as on a phone on its side. Always compact too. */
+  get short(): boolean {
+    return short();
   },
 };

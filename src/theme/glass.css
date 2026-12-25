@@ -1070,6 +1070,43 @@ select optgroup {
   display: block;
 }
 
+/* The message box of a phone at rest: +, the message over the folder and model, and the
+   button that opens it. The box and its bar step aside so their parts share one row. */
+.iris-composer-one-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 0.375rem;
+}
+
+.iris-composer-one-line :is([data-composer-bar], [data-composer-setup]) {
+  display: contents;
+}
+
+.iris-composer-one-line > :is(textarea, [contenteditable], [data-composer-summary]) {
+  grid-area: 1 / 2;
+}
+
+/* The room under the one line of text is where the folder and model stand. */
+.iris-composer-one-line > textarea {
+  padding-bottom: calc(1.25rem * var(--iris-text-scale, 1));
+}
+
+.iris-composer-one-line [data-composer-summary] {
+  align-self: end;
+  pointer-events: none;
+}
+
+.iris-composer-one-line [data-attach-trigger] {
+  grid-area: 1 / 1;
+  width: 2.75rem;
+  height: 2.75rem;
+}
+
+.iris-composer-one-line [data-composer-actions] {
+  grid-area: 1 / 3;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .iris-composer-resize::before,
   .iris-composer-resize-grip {
@@ -1951,13 +1988,6 @@ select optgroup {
   -webkit-backdrop-filter: var(--g-blur-pane);
   backdrop-filter: var(--g-blur-pane);
   border-top: 1px solid var(--glass-hairline);
-}
-
-/* A phone on its side has too little height to give a line of it to figures. */
-@media (max-height: 499.98px) {
-  .iris-statusbar {
-    display: none;
-  }
 }
 
 .iris-statusbar-compact {
