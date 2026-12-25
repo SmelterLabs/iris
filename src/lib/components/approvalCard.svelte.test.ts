@@ -80,6 +80,16 @@ function button(target: HTMLElement, label: string): HTMLButtonElement {
 }
 
 describe('ApprovalCard', () => {
+  it('sets Deny apart on the far left and keeps the order of the others', () => {
+    const { target } = render();
+    const row = button(target, 'Deny').parentElement!;
+    expect([...row.children].map((b) => b.textContent?.trim())).toEqual([
+      'Deny', 'Always Allow', 'Allow Session', 'Approve Once',
+    ]);
+    // The free space of the row goes between Deny and the rest.
+    expect([...row.children].map((b) => b.classList.contains('mr-auto'))).toEqual([true, false, false, false]);
+  });
+
   it('ignores a click made the moment it appears, then answers with the request it shows', () => {
     const { target, onRespond } = render();
     for (const label of ['Deny', 'Always Allow', 'Allow Session', 'Approve Once']) {

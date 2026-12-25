@@ -107,7 +107,7 @@
     return 'iris-btn-warn';
   }
 
-  /** Put Deny on the left, secondary allow scopes in the middle, and Approve Once as primary on the right. */
+  /** Put Deny on the far left, secondary allow scopes in the middle, and Approve Once as primary on the right. */
   const orderedChoices = $derived.by(() => {
     const rank = (c: string) => {
       if (c === 'deny') return 0;
@@ -254,7 +254,7 @@
           type="button"
           disabled={submitting || !canAnswer(choice)}
           title={canAnswer(choice) ? undefined : 'Read the text above to its end first'}
-          class="px-3.5 py-1.5 text-xs disabled:opacity-50 {buttonStyle(choice)}"
+          class="px-3.5 py-1.5 text-xs disabled:opacity-50 {choice === 'deny' ? 'mr-auto' : ''} {buttonStyle(choice)}"
           onclick={() => void handleClick(choice)}
         >
           {submitting && activeChoice === choice ? 'Sending…' : labelForChoice(choice)}

@@ -38,6 +38,11 @@
     "resources": {
       "../public/licenses/": "licenses/"
     },
+    "windows": {
+      "nsis": {
+        "installerHooks": "./nsis/hooks.nsh"
+      }
+    },
     "macOS": {
       "entitlements": "Entitlements.plist",
       "infoPlist": "Info.plist"
