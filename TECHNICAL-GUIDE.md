@@ -261,7 +261,25 @@ Constraints: unlayered classes in `theme/glass.css` and `app.css` outrank Tailwi
 
 The message box keeps two rules on a phone (`[data-composer-actions]` and `[data-composer-setup]` in `app.css`). Nothing passes its edge: buttons are 44 px high, their labels grow with the chat text size only up to a cap, and in the setup row the agent and folder give way before the model. **Stop** stays in view while a turn runs: the area under the transcript (`data-composer-dock`) shrinks and scrolls, starting at its end, when an approval or a held message makes it taller than the window; with a palette open it does not scroll, because the palette stands outside it. When you add a control there, measure at 320 px wide and 200% chat text.
 
-Check a change at 384 × 832, 832 × 384 and a desktop size in Preview mode (`pnpm run dev`, touch emulation on) before relying on it; jsdom does not lay anything out.
+Check a change with [the phone check](#the-phone-check) and look at its pictures before relying on it; jsdom does not lay anything out.
+
+#### The phone check
+
+[`check_phone.py`](src/dev/check_phone.py) opens the real app in Chromium with touch emulation, over invented data, puts it in each of the states listed in [`phone_states.py`](src/dev/phone_states.py) (screens, panels, menus, dialogs, notices), takes a picture and measures it. It needs Python Playwright with Chromium.
+
+```powershell
+python src/dev/check_phone.py                              # everything: one to two minutes, longer on a busy computer
+python src/dev/check_phone.py --stage conversation         # getting around and the chat; "rest" is all else
+python src/dev/check_phone.py --only 'chat-*' --desktop    # some states, with the desktop picture beside them
+```
+
+- **Sizes:** 360 × 800 (Dusk), 412 × 915 (Morning), 800 × 360 on its side, 360 × 800 with chat text at 150%, and 360 × 480 for the states with a text field in use. The last one stands in for the on-screen keyboard: emulation has none, so test focus and scrolling around a real keyboard on a phone.
+- **It fails** when a state cannot be reached in two tries, when the page throws, and on: a page wider than the screen, a control outside the screen or cut off by what holds it, a touch target under 44 px, a text field under 16 px, and a sideways scroller that `SIDEWAYS_SCROLLERS` does not name with its reason. There is no list of accepted failures. Screens not yet adapted to a phone do fail, so compare the findings of the states you changed.
+- **It cannot see** what is missing. When a feature is reached on the desktop by hovering, right-clicking, dragging or a key, check that a finger has a way to it. A long press opens the Iris menus in Chrome on Android only; Safari on iOS sends no `contextmenu` event, so a menu also needs a visible button.
+- **Output** (`--out`, else a temporary folder): the pictures, `findings.json`, and `index.html` with every size side by side.
+- **How it runs:** the script bundles [its page](dev-checks/phone.html) and serves it itself. [`phoneCheck.ts`](src/dev/phoneCheck.ts) answers `/api/*` from the sample backend, so the app runs as it does on the web, without Preview's badge. `?scene=` selects a situation (`offline`, `down`, `update` and others listed there), `?text=150` the chat text size, `?theme=morning` the theme; under `pnpm run dev` the page opens by hand the same way. A message with `[work]`, `[approve]`, `[question]` or `[fail]` in it holds the turn in that state.
+
+When you add a screen, menu or dialog, add its state.
 
 ### GPU status
 
@@ -368,6 +386,7 @@ Vitest uses [the shared setup](src/testSetup.ts) and browser resolution under te
 | [Sub-agent pills and panes](dev-checks/subagent-pills.html) | Working, mixed and returned workers in every tint, failed and stopped states, the inspected ring shared by two rows, wrapping in a narrow column and the legacy-host note. The agent pane over the same workers: opening on the latest run, staying open after completion, remembering a manual dismissal across reloads, the edge tick and its pulsing dot, the header count, collapse, Compare, a pill pulling a tucked pane out, growing to fit its rows and the resize handle on its bottom edge. **Earlier runs (agent pane)** adds two finished older runs, for the **Earlier in this chat** group and its run headings. Open a worker in Agents from a pill, drawer or roster. Verify switching, return to roster, Steer, Stop, and background task output across multiple refreshes. **Long run** gives every worker a long paged transcript and a new step every two seconds: the folded line of older steps, **Show earlier steps**, the pane following its end, and **Jump to latest** after scrolling up. |
 | [Sub-agent compare view](dev-checks/subagent-compare.html) | The compare view over a busy invented chat: the glass surface, tinted column headings, status pills in every state, figures, Copy and its disabled state, the picker, the tabs and focus from the keyboard. `?workers=2` to `?workers=6` sets the roster and `&view=transcript` opens on transcripts. |
 | [Web and mobile access](dev-checks/web-access.html) | The Settings section over an invented backend. `?connect=missing`, `available`, `ready`, `signedOut`, `notPermitted`, `unreadable` or `refused` shows each state of **How will you connect?**; `&code=1` adds a pairing code, `&devices=1` paired devices, `&off=1` starts switched off. The buttons work against the invented state. |
+| [Phone](dev-checks/phone.html) | The whole app on the web with a busy invented workspace, for [the phone check](#the-phone-check). |
 | [Glass](dev-checks/glass-surfaces.html) | Dialogs, menus, light backdrops and opaque accessibility overrides. |
 | [Status](dev-checks/status-bar.html) | Missing metrics, countdowns, update state and narrow widths. Below the bar, the composer's context ring in every state: not known, each colour threshold, above the limit, estimated, and a turn served by another model; hover, focus and click each one. |
 

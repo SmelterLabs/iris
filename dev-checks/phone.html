@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en" class="dark" data-theme="dusk">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#12101d" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Iris" />
+    <link rel="icon" type="image/png" href="/iris-icon.png" />
+    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+    <!-- Ready before the first text is drawn, so it does not change shape on start. -->
+    <link rel="preload" href="/src/assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin />
+    <!-- The theme this webview showed last, before anything is drawn (lib/theme.svelte.ts). -->
+    <script data-theme-start>
+      try {
+        const choice = localStorage.getItem('iris.theme');
+        const light = choice === 'system' && matchMedia('(prefers-color-scheme: light)').matches;
+        if (choice === 'morning' || light) {
+          document.documentElement.setAttribute('data-theme', 'morning');
+          document.documentElement.classList.remove('dark');
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f4f6fb');
+        }
+      } catch {
+        // No storage: Dusk until the preferences have been read.
+      }
+    </script>
+    <title>Iris dev check: phone</title>
+  </head>
+  <body class="antialiased">
+    <!--
+      Development check, served by `pnpm run dev` at /dev-checks/phone.html: the whole
+      interface as the web app shows it, over a busy invented backend. It is not part of the
+      production build. See TECHNICAL-GUIDE.md, "The phone check". The head above follows
+      index.html (no service worker); check_phone.py compares the two viewport lines.
+    -->
+    <div id="app"></div>
+    <script type="module" src="/src/dev/phoneCheck.ts"></script>
+  </body>
+</html>
