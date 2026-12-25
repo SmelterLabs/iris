@@ -14,6 +14,7 @@ import type { Component } from 'svelte';
 import type { ScratchpadProject } from './changes';
 import type { RightRailTabId } from './rightRail';
 import type { SessionTouchedFile } from './sessionChanges';
+import type { SessionCommits } from './sessionCommits';
 import type { SessionMetricsView } from './statusBar';
 import type { SessionSubagentRoster } from './subagents';
 import type {
@@ -31,6 +32,8 @@ export interface SessionHistoryFiles {
   sessionKey: string;
   files: readonly SessionTouchedFile[];
   callIds: ReadonlySet<string>;
+  /** Commits the loaded messages prove. */
+  commits?: SessionCommits;
   /** True when older message pages exist beyond what the chat transcript has loaded so far. */
   hasMore?: boolean;
   /** Cursor (`beforeCursor`) to read the next older page of messages when `hasMore` is true. */

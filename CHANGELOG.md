@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Workspace rail:** The open tab shows its name beside its icon whenever all seven tabs still fit, which they do at the default width. In **Environment**, **Changed in this chat** replaces **Modified Files** and lists the same files and figures as **This session** in the **Changes** tab; the whole project is under **Repo** there. In **Changes**, a file is marked **committed** only when the chat shows that it was. Any other file without a difference, such as one whose edit was undone, says **no current change**.
+
 ### Fixed
 
 - **Sessions that need you stay in the list:** A project or agent in the sidebar still lists three sessions, and now also every other one that is unread, waiting for your approval or answer, or failed. When you close the project or agent, its heading shows the amber diamond for waiting or failed sessions and the green dot for unread ones.
