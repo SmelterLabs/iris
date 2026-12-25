@@ -402,14 +402,15 @@
       color: var(--text-dim);
     }
     /* A compact window (the `compact:` variant in app.css): the handle is all there is of
-       the pane until it is asked for, so it is the size of a thumb. */
+       the pane until it is asked for, so it is tall enough for a thumb. It is no wider than
+       the chat's gutter and a message's padding together (28px), so it covers no text. */
     @media (max-width: 767.98px), (max-height: 499.98px) {
       .iris-agent-pane-handle,
       .iris-agent-pane-handle-idle {
-        height: 40px;
-        min-width: 40px;
-        padding: 0 9px 0 11px;
-        font-size: 13px;
+        flex-direction: column;
+        width: 28px;
+        height: 48px;
+        padding: 0;
       }
     }
     .iris-agent-pane-handle:hover {

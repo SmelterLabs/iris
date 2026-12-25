@@ -77,6 +77,13 @@ it('puts the host group on the left of the top bar, clear of the actions on the 
   expect(actions.querySelector('[aria-label="Settings"]')).not.toBeNull();
 });
 
+it('leaves the version to the status bar', () => {
+  const version = /v\d+\.\d+\.\d+/;
+  expect(topBar().textContent).toContain('Iris');
+  expect(topBar().textContent).not.toMatch(version);
+  expect(query('footer')!.textContent).toMatch(version);
+});
+
 it('has no rail toggle in the top bar; the empty view keeps one in its corner', () => {
   expect(topBar().querySelector('[data-rail-toggle]')).toBeNull();
   expect(topBar().querySelector('[aria-label="Toggle workspace rail"]')).toBeNull();

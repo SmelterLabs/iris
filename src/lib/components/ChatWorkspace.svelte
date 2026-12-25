@@ -172,6 +172,7 @@
   import ModelLabel from './ModelLabel.svelte';
   import ModelMentionPill from './ModelMentionPill.svelte';
   import MessageTime from './MessageTime.svelte';
+  import MessageUsage from './MessageUsage.svelte';
   import ProjectFilePicker from './ProjectFilePicker.svelte';
   import AttachUrlDialog from './AttachUrlDialog.svelte';
   import ScreenshotPicker from './ScreenshotPicker.svelte';
@@ -479,6 +480,14 @@
   let workspaceEl = $state<HTMLDivElement | null>(null);
   let stageEl = $state<HTMLDivElement | null>(null);
   let composerColumnEl = $state<HTMLDivElement | null>(null);
+
+  // The strip the transcript keeps at each side for its scrollbar differs per platform and is
+  // zero on a phone. The message box, outside the scroller, adds it to line up with replies.
+  $effect(() => {
+    if (!workspaceEl || !transcriptEl) return;
+    const edge = (transcriptEl.offsetWidth - transcriptEl.clientWidth) / 2;
+    workspaceEl.style.setProperty('--iris-chat-scroll-edge', `${edge}px`);
+  });
   let composerEl = $state<HTMLDivElement | null>(null);
   let transcriptEl = $state<HTMLDivElement | null>(null);
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
@@ -2225,14 +2234,6 @@
     return { kind: 'activity', id: `${turn.id}/tail`, items: [], state: 'running', durationSec: null };
   }
 
-  /** Whether a reply bubble is the first one of its turn (it carries the agent's name). */
-  function isFirstReply(turn: Turn, blockIndex: number): boolean {
-    for (let i = 0; i < blockIndex; i += 1) {
-      if (turn.blocks[i].kind === 'reply') return false;
-    }
-    return true;
-  }
-
   function setFoldChoice(blockId: string, open: boolean) {
     foldChoices = { ...foldChoices, [blockId]: open };
     // The click changed the height below the clicked line; see where that leaves us.
@@ -2977,8 +2978,7 @@
                 {@const hasUserCopy = block.text.trim().length > 0}
                 <div
                   class="iris-card-user {bubbleClass('user')} px-4 py-3 text-scaled-[13px] iris-ink"
-                  class:iris-bubble-timed={userTimeMs !== null}
-                  class:iris-bubble-copy={hasUserCopy}
+                  class:iris-bubble-meta={userTimeMs !== null || hasUserCopy}
                   data-block="user"
                   data-block-id={block.id}
                   use:menuTarget={messageMenu(
@@ -2990,9 +2990,12 @@
                     chatMenuActions,
                   )}
                 >
-                  <div class="mb-1 text-right text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink">
-                    {block.steer ? 'You · steer' : 'You'}
-                  </div>
+                  <span class="sr-only select-none">You</span>
+                  {#if block.steer}
+                    <div class="mb-1 select-none text-right text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink" data-steer-label>
+                      Steer
+                    </div>
+                  {/if}
                   {#if block.images.length > 0 || block.pictures.length > 0}
                     <div class="mb-2 flex flex-wrap justify-end gap-2" data-sent-pictures>
                       {#each block.images as imgUrl}
@@ -3083,7 +3086,6 @@
                   streaming: turn.live && turn.outcome === 'running',
                 })}
                 {@const replyTimeMs = showTimestamps ? block.atMs : null}
-                {@const hasReplyCopy = block.text.trim().length > 0}
                 {@const isLastReplyInTurn = !turn.blocks.slice(blockIndex + 1).some((b) => b.kind === 'reply')}
                 {@const replyTokens =
                   block.tokenCount && block.tokenCount > 0
@@ -3101,8 +3103,6 @@
                         : null}
                 <div
                   class="iris-card {bubbleClass('assistant', bubbleWidth)} px-4 py-3 text-scaled-[13px] iris-text"
-                  class:iris-bubble-timed={replyTimeMs !== null}
-                  class:iris-bubble-copy={hasReplyCopy}
                   data-block="reply"
                   data-block-id={block.id}
                   use:menuTarget={messageMenu(
@@ -3114,11 +3114,13 @@
                     chatMenuActions,
                   )}
                 >
-                  {#if isFirstReply(turn, blockIndex) || block.roleLabel}
-                    <div class="mb-1.5 flex items-center justify-between gap-3 text-scaled-[10px] font-semibold uppercase tracking-wider iris-dim">
-                      <span>{block.roleLabel ?? session.agentName}</span>
-                    </div>
-                  {/if}
+                  <MessageTime
+                    atMs={replyTimeMs}
+                    nowMs={clockMs}
+                    side="assistant"
+                    name={block.roleLabel ?? session.agentName}
+                    copyText={block.text}
+                  />
                   {#if block.text}
                     <ReplyMarkdown
                       text={block.text}
@@ -3159,15 +3161,9 @@
                       {/each}
                     </div>
                   {/if}
-                  <MessageTime
-                    atMs={replyTimeMs}
-                    nowMs={clockMs}
-                    side="assistant"
-                    copyText={block.text}
-                    usageTokens={replyTokens}
-                    {showUsage}
-                    {onOpenUsage}
-                  />
+                  {#if showUsage}
+                    <MessageUsage tokens={replyTokens} onOpen={onOpenUsage} />
+                  {/if}
                 </div>
               {:else}
                 <ActivityStream
@@ -3288,6 +3284,8 @@
 
   <!-- Composer Area -->
   <div class="iris-chat-static-gutter shrink-0 bg-transparent pb-3.5 pt-2">
+    <!-- The message box takes the same share of the same column as a long message. -->
+    <div class="iris-chat-column">
     <div
       bind:this={composerColumnEl}
       class="iris-composer-column relative"
@@ -3560,9 +3558,10 @@
           <VoiceCallLine call={voice.call} onRetry={onVoiceStart} />
         {/if}
         <!-- On a phone held upright the setup controls take a line of their own, full size
-             and scrolling sideways if they must; the send actions follow on the next line. -->
+             and scrolling sideways if they must; the send actions follow on the next line.
+             Elsewhere a control that does not fit moves to a second line, names intact. -->
         <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5 max-sm:flex-wrap" data-composer-bar>
-          <div class="flex min-w-0 items-center gap-1.5 max-sm:w-full max-sm:overflow-x-auto max-sm:[scrollbar-width:none]" data-composer-setup>
+          <div class="flex min-w-0 items-center gap-1.5 sm:flex-wrap max-sm:w-full max-sm:overflow-x-auto max-sm:[scrollbar-width:none]" data-composer-setup>
             <AttachMenu
               bind:open={attachMenuOpen}
               entries={attachMenuEntries}
@@ -3653,9 +3652,6 @@
               onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
               onSelect={handleModelSelection}
             />
-            <span class="hidden min-w-0 truncate text-scaled-[10px] iris-dim md:inline">
-              /skills · /model · /fork · /stop
-            </span>
           </div>
 
           <div class="flex shrink-0 items-center gap-1.5 compact:gap-2.5 max-sm:ml-auto" data-composer-actions>
@@ -3698,6 +3694,7 @@
           </div>
         </div>
       </div>
+    </div>
     </div>
   </div>
 </div>

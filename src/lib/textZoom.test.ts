@@ -191,7 +191,7 @@ describe('labels and CSS', () => {
     expect(css).not.toMatch(/^\s*zoom\s*:/m);
     expect(css).toContain('--iris-chat-gutter: 1.25rem;');
     expect(css).toContain('max-width: var(--iris-chat-max-width, 48rem);');
-    expect(css).toMatch(/\.iris-composer-column\s*\{\s*max-width: 60rem;/);
+    expect(/--iris-message-width:[^;]*;/.exec(css)?.[0]).not.toContain('text-scale');
   });
 });
 

@@ -4560,11 +4560,6 @@
           class="h-5 w-5 rounded-[5px] object-cover compact:hidden"
         />
         <span class="hidden text-sm font-semibold tracking-tight iris-ink sm:inline">Iris</span>
-        {#if bootstrap}
-          <span class="iris-pill hidden px-1.5 py-0.5 text-[10.5px] iris-dim md:inline-flex">
-            v{bootstrap.appVersion}
-          </span>
-        {/if}
         {#if previewMode}
           <span
             class="iris-tint-info inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10.5px] font-medium"

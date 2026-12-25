@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Cleaner chat view:** A reply starts with the agent's name and time, with **Copy** at its top right; your messages lose the **You** label and have their time and **Copy** underneath. Tables in a reply use thin lines instead of a box. The message box is now as wide as the replies at every **Chat width**. The **Background tasks** list starts as its small count when it would cover the messages; click the count to open it. The version at the top left (it stays in the status bar and in Settings) and the command hint beside the model button are gone; typing `/` still lists the commands.
 - **The same letters on every computer:** Iris now brings its two fonts, Inter for text and IBM Plex Mono for code and the terminal, instead of using whatever is installed. Code no longer draws `===` as three lines or joins other signs. The installer grows by about 1 MB; the fonts' licences are in the `licenses` folder beside the program.
 - **Workspace rail:** The open tab shows its name beside its icon whenever all seven tabs still fit, which they do at the default width. In **Environment**, **Changed in this chat** replaces **Modified Files** and lists the same files and figures as **This session** in the **Changes** tab; the whole project is under **Repo** there. In **Changes**, a file is marked **committed** only when the chat shows that it was. Any other file without a difference, such as one whose edit was undone, says **no current change**.
 
