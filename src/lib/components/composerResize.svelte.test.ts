@@ -51,7 +51,7 @@ function installLayoutMocks() {
   handle = document.querySelector<HTMLElement>('[data-composer-resize]')!;
 
   const header = workspace.querySelector<HTMLElement>('[data-chat-header]')!;
-  const composerArea = workspace.querySelector<HTMLElement>('.iris-chat-static-gutter')!;
+  const composerArea = workspace.querySelector<HTMLElement>('.iris-chat-static-gutter:not([data-task-room-probe])')!;
 
   textarea.style.lineHeight = `${LINE_HEIGHT}px`;
   textarea.style.paddingTop = '4px';
@@ -127,6 +127,8 @@ beforeEach(() => {
     agents: [],
     projects: [],
     favoriteModels: [],
+    // Something was said here: the box has the size it has in a chat, not in an empty new one.
+    spokenLines: [{ id: 1, chat: '', speaker: 'voice' as const, text: 'Hello', at: 1 }],
     loadingSkills: false,
     modelOptions: null,
     loadingModelOptions: false,

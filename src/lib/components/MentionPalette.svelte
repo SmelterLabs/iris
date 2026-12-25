@@ -39,7 +39,7 @@
 
 <div
   bind:this={listEl}
-  class="iris-float absolute bottom-full left-0 right-0 z-30 mb-1.5 max-h-[min(18rem,var(--iris-palette-max-h,18rem))] overflow-y-auto p-1.5"
+  class="iris-float absolute bottom-full left-0 right-0 z-30 mb-1.5 in-data-[palette-side=below]:bottom-auto in-data-[palette-side=below]:top-full in-data-[palette-side=below]:mb-0 in-data-[palette-side=below]:mt-1.5 max-h-[min(18rem,var(--iris-palette-max-h,18rem))] overflow-y-auto p-1.5"
   role="listbox"
   aria-label="Models and project files"
   data-mention-palette

@@ -235,37 +235,30 @@ describe('stylesheet contract', () => {
     return match ? match[1] : '';
   }
 
-  it('keeps the timestamp out of the layout and out of copied text', async () => {
-    const time = await rule('.iris-msg-time');
-    // Out of flow: the bubble and the transcript keep their size.
-    expect(time).toMatch(/position:\s*absolute/);
-    // Vertically centred on the bubble, and never wider than the lane kept beside it.
-    expect(time).toMatch(/top:\s*50%/);
-    expect(time).toMatch(/transform:\s*translateY\(-50%\)/);
-    expect(time).toMatch(/max-width:\s*calc\(var\(--iris-msg-time-lane\) - var\(--iris-msg-time-gap\)\)/);
-    // Selecting across messages and copying leaves the timestamps behind.
-    expect(time).toMatch(/[^-]user-select:\s*none/);
-    const bubble = await rule('.iris-bubble-timed');
-    expect(bubble).toMatch(/position:\s*relative/);
-    // A timed bubble leaves the lane free beside it, even at full width.
-    expect(bubble).toMatch(/max-width:\s*min\(\s*100% - var\(--iris-msg-time-lane\)/);
+  it('hangs time and Copy under your message and leaves them out of copied text', async () => {
+    const meta = await rule('.iris-msg-meta');
+    expect(meta).toMatch(/display:\s*flex/);
+    // Selecting across messages and copying leaves names and times behind.
+    expect(meta).toMatch(/[^-]user-select:\s*none/);
+    const user = await rule('.iris-msg-meta-user');
+    expect(user).toMatch(/position:\s*absolute/);
+    expect(user).toMatch(/top:\s*calc\(100% \+ \d+px\)/);
+    expect(user).toMatch(/right:\s*0/);
+    // The bubble keeps the room for the line below it.
+    expect(await rule('.iris-bubble-meta')).toMatch(/margin-bottom:/);
+    // In a reply the line is part of the bubble.
+    expect(await rule('.iris-msg-meta-assistant')).not.toMatch(/position:/);
   });
 
   it('follows the chat text size and uses theme tokens only', async () => {
     const time = await rule('.iris-msg-time');
     // Scaled with the chat text size, with a floor so it stays readable at the smallest size.
-    expect(time).toMatch(/font-size:\s*max\(8px, calc\([\d.]+px \* var\(--iris-text-scale, 1\)\)\)/);
+    expect(await rule('.iris-msg-meta')).toMatch(/font-size:\s*max\(10px, calc\([\d.]+px \* var\(--iris-text-scale, 1\)\)\)/);
     expect(time).toMatch(/color:\s*var\(--text-dim\)/);
     for (const selector of ['.iris-msg-time', '.iris-msg-time:hover', '.iris-msg-time:focus-visible', '.iris-msg-time:focus-visible::after']) {
       const body = await rule(selector);
       expect(body, selector).not.toBe('');
       expect(body, selector).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
     }
-  });
-
-  it('sits beside the bubble, on the side facing the middle of the chat', async () => {
-    // Left of your messages, right of the agent's: outside the bubble's box.
-    expect(await rule('.iris-msg-time-user')).toMatch(/right:\s*calc\(100% \+ var\(--iris-msg-time-gap\)\)/);
-    expect(await rule('.iris-msg-time-assistant')).toMatch(/left:\s*calc\(100% \+ var\(--iris-msg-time-gap\)\)/);
   });
 });

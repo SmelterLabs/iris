@@ -12,11 +12,14 @@
 use axum::Router;
 use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr};
+use std::ops::RangeInclusive;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{watch, Mutex};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+
+use crate::web_connections::listen;
 
 /// The commands of this module. None of them may ever be answered by the web dispatcher.
 pub const DESKTOP_COMMANDS: [&str; 8] = [
@@ -32,6 +35,9 @@ pub const DESKTOP_COMMANDS: [&str; 8] = [
 
 /// How many ports are tried, counting up from the chosen one, before giving up.
 const PORT_ATTEMPTS: u16 = 10;
+/// The longest turning off waits for the private address to be taken away.
+#[cfg(feature = "desktop")]
+const PROVIDER_WAIT: Duration = Duration::from_secs(10);
 /// The longest a stop is waited for.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
@@ -71,38 +77,47 @@ impl WebAccess {
         self.status.borrow().clone()
     }
 
-    /// Serve `router` on `port` of the address `ip` of this computer, or on the first free
-    /// port of the next few. Does nothing when already on.
-    pub async fn start(&self, ip: IpAddr, port: u16, router: Router) -> WebAccessStatus {
+    /// Serve on the first free one of `ports` of the address `ip` of this computer, or with
+    /// the listener `held` for it. `router` is asked for once the port is known and before
+    /// anything is answered there. Does nothing when already on.
+    pub async fn start(
+        &self,
+        ip: IpAddr,
+        ports: RangeInclusive<u16>,
+        held: Option<TcpListener>,
+        router: impl FnOnce(u16) -> Router,
+    ) -> WebAccessStatus {
         let mut server = self.server.lock().await;
         if server.is_some() {
             return self.status();
         }
         self.status.send_replace(WebAccessStatus::Starting);
 
-        let last = port.saturating_add(PORT_ATTEMPTS - 1);
-        let mut listener = None;
-        for candidate in port..=last {
-            // Some systems let "every address" be taken on a port another app already holds
-            // on this computer's own address, so that one is tried first.
-            if TcpListener::bind((Ipv4Addr::LOCALHOST, candidate)).await.is_err() {
-                continue;
-            }
-            if let Ok(bound) = TcpListener::bind((ip, candidate)).await {
-                listener = Some((bound, candidate));
-                break;
+        let mut listener = held.and_then(|held| Some((held.local_addr().ok()?.port(), held)));
+        for candidate in ports.clone() {
+            if listener.is_none() {
+                listener = hold(ip, candidate).await.map(|held| (candidate, held));
             }
         }
-        let Some((listener, port)) = listener else {
-            self.status.send_replace(WebAccessStatus::Failed {
-                reason: format!(
-                    "Iris could not use any port from {port} to {last} on this computer. \
+        let Some((port, listener)) = listener else {
+            let (first, last) = ports.into_inner();
+            let reason = if first == last {
+                format!(
+                    "Port {first} is in use by another app on this computer. Iris does not move to \
+                     another port by itself, because your paired devices look for it there. Close \
+                     that app, then turn this on again, or choose a different port number."
+                )
+            } else {
+                format!(
+                    "Iris could not use any port from {first} to {last} on this computer. \
                      Another app is probably using them. Close that app or choose a different \
                      port number, then turn this on again."
-                ),
-            });
+                )
+            };
+            self.status.send_replace(WebAccessStatus::Failed { reason });
             return self.status();
         };
+        let router = router(port);
 
         let stop = CancellationToken::new();
         let task = tokio::spawn(crate::web_connections::serve(listener, router, true, stop.clone()));
@@ -124,6 +139,23 @@ impl WebAccess {
         }
         self.status.send_replace(WebAccessStatus::Off);
     }
+}
+
+/// The ports to try, starting with the one a private address `leads_to`, else the `saved` one.
+/// When someone `stays` with that port, no other one will do: a device would look for Iris
+/// where another program answers.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+fn ports_to_try(saved: u16, leads_to: Option<u16>, stays: bool) -> RangeInclusive<u16> {
+    let first = leads_to.unwrap_or(saved);
+    first..=if stays { first } else { first.saturating_add(PORT_ATTEMPTS - 1) }
+}
+
+/// Take `port` of `ip`, when it is free.
+async fn hold(ip: IpAddr, port: u16) -> Option<TcpListener> {
+    // Some systems let "every address" be taken on a port another app already holds on this
+    // computer's own address, so that one is tried first.
+    drop(listen((Ipv4Addr::LOCALHOST, port).into()).await.ok()?);
+    listen((ip, port).into()).await.ok()
 }
 
 /// The address this computer has on its network, if it is on one: the address it would
@@ -181,6 +213,21 @@ mod desktop {
 
     fn seen(app: &AppHandle, answer: Option<PrivateAddress>) {
         *app.state::<PrivateAddressSeen>().0.lock().unwrap_or_else(|e| e.into_inner()) = answer;
+    }
+
+    fn save_port(app: &AppHandle, port: u16) -> Result<(), String> {
+        let state = app.state::<AppState>();
+        apply_and_save(&state.config_path, &state.config, |cfg| {
+            cfg.web_access.port = port;
+            Ok(())
+        })
+        .map(|_| ())
+        .map_err(|e| e.message)
+    }
+
+    /// Run `ask` with the provider's tool, off the async threads: the tool may take its time.
+    async fn ask_provider<T: Send + 'static>(ask: impl FnOnce(Run) -> T + Send + 'static) -> Result<T, String> {
+        tauri::async_runtime::spawn_blocking(move || ask(&private_address::run_tool)).await.map_err(|e| e.to_string())
     }
 
     fn save_kept(app: &AppHandle, kept: Kept) -> Result<(), String> {
@@ -353,9 +400,19 @@ mod desktop {
         })
     }
 
+    /// The address of this computer the server listens on.
+    fn listens_on(private_only: bool) -> IpAddr {
+        if local_only() || private_only { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED }.into()
+    }
+
     /// Bring the server in line with the saved setting: at launch and after each change.
     pub async fn apply_saved(app: &AppHandle) -> Result<(), String> {
-        let WebAccessConfig { enabled, port, private_only, .. } =
+        apply(app, None).await
+    }
+
+    /// `apply_saved`, with the port already taken when `held` is given.
+    async fn apply(app: &AppHandle, held: Option<TcpListener>) -> Result<(), String> {
+        let WebAccessConfig { enabled, port: saved, private_only, private_port, .. } =
             app.state::<AppState>().snapshot_config()?.web_access;
         let access = app.state::<WebAccess>();
         if enabled {
@@ -364,10 +421,25 @@ mod desktop {
                 let asset = files.asset_resolver().get(path.to_string())?;
                 Some(FrontendFile { bytes: asset.bytes, mime_type: asset.mime_type })
             }));
-            // Always behind the guard: being on means pairing is enforced.
-            let router = build_router(WebContext::from_app(app.clone()), Some(frontend), Some(devices(app)), Vec::new());
-            let ip = if local_only() || private_only { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
-            access.start(ip.into(), port, router).await;
+            let devices = devices(app);
+            let ports = ports_to_try(
+                saved,
+                private_port.filter(|_| private_only),
+                private_only || devices.a_device_needs_this_port(),
+            );
+            let status = access
+                .start(listens_on(private_only), ports, held, |port| {
+                    devices.serve_at(port, !private_only);
+                    // Always behind the guard: being on means pairing is enforced.
+                    build_router(WebContext::from_app(app.clone()), Some(frontend), Some(devices), Vec::new())
+                })
+                .await;
+            // The port stays the same from now on: the devices that pair here come back to it.
+            if let WebAccessStatus::On { port } = status {
+                if port != saved {
+                    save_port(app, port)?;
+                }
+            }
         } else {
             access.stop().await;
         }
@@ -400,60 +472,91 @@ mod desktop {
     }
 
     /// Turn access on or off, optionally on another port: from Settings, or from the tray.
-    /// The choice is saved first, so it survives a restart, and takes effect before this
-    /// returns. The paired devices are kept either way. Turning it off also stops Iris from
-    /// starting at sign-in, which exists only for access.
+    /// The choice is saved before the server follows it, so it survives a restart, and takes
+    /// effect before this returns. The paired devices are kept either way. Turning it off also
+    /// stops Iris from starting at sign-in, which exists only for access.
     ///
-    /// Answers with something to tell the person when the change itself worked but its
-    /// follow-up did not: the private address could not be moved to the new port.
+    /// A private address never leads to a port Iris has given up: it is moved, or taken away,
+    /// while Iris still has the port. If the provider refuses, a port change does not happen,
+    /// and turning off goes ahead with something to tell the person, which is the answer.
     pub async fn switch(app: &AppHandle, enabled: bool, port: Option<u16>) -> Result<Option<String>, String> {
         let state = app.state::<AppState>();
-        if !enabled && state.snapshot_config()?.web_access.start_at_login {
+        let saved = state.snapshot_config()?.web_access;
+        if !enabled && saved.start_at_login {
             crate::keep_running::start_at_login(false)?;
         }
-        let (moved, _) = apply_and_save(&state.config_path, &state.config, |cfg| {
-            let port = port.unwrap_or(cfg.web_access.port);
-            let moved = port != cfg.web_access.port;
+        let access = app.state::<WebAccess>();
+        let running = match access.status() {
+            WebAccessStatus::On { port } => Some(port),
+            _ => None,
+        };
+        let to = port.unwrap_or(saved.port);
+        let moves = to != saved.port;
+        let needed_here = devices(app).a_device_needs_this_port();
+        let mut notice = None;
+
+        // Taken before anything else changes, so a port that is in use changes nothing.
+        let mut held = None;
+        if moves && enabled && (saved.private_only || needed_here) {
+            held = hold(listens_on(saved.private_only), to).await;
+            if held.is_none() {
+                return Err(format!(
+                    "Port {to} is in use by another app on this computer, so Iris stays with port {}. \
+                     Choose a different number.",
+                    saved.port
+                ));
+            }
+        }
+        let mut private_port = saved.private_port;
+        if let Some(from) = running.or(saved.private_port).filter(|_| saved.private_only) {
+            if moves && from != to {
+                ask_provider(move |run| {
+                    if enabled {
+                        private_address::move_port(run, from, to).map(|_| ())
+                    } else {
+                        private_address::withdraw(run, from)
+                    }
+                })
+                .await?
+                .map_err(|why| private_address::not_moved(saved.port, to, &why))?;
+                private_port = Some(to);
+            } else if !enabled && running.is_some() {
+                let asked = ask_provider(move |run| private_address::withdraw(run, from));
+                // Turning off does not wait long for a tool that does not answer.
+                let withdrawn = tokio::time::timeout(PROVIDER_WAIT, asked)
+                    .await
+                    .unwrap_or_else(|_| Err(format!("{} did not answer in time.", private_address::PROVIDER)))
+                    .and_then(|withdrawn| withdrawn);
+                notice = withdrawn.err().map(|why| private_address::still_leads(from, &why));
+            }
+        }
+
+        apply_and_save(&state.config_path, &state.config, |cfg| {
             cfg.web_access.enabled = enabled;
-            cfg.web_access.port = port;
+            cfg.web_access.port = to;
+            cfg.web_access.private_port = private_port;
             cfg.web_access.start_at_login &= enabled;
-            Ok(moved)
+            Ok(())
         })
         .map_err(|e| e.message)?;
         // A new port means a new listener.
-        let access = app.state::<WebAccess>();
-        let before = access.status();
-        if moved {
+        if moves {
             access.stop().await;
         }
-        apply_saved(app).await?;
-        // A private address goes where the server went, instead of being left pointing at a
-        // port nothing answers on. Only when one was seen: otherwise there is nothing to ask
-        // the provider. If the provider refuses, the port change stands, the person is told
-        // why, and the next look shows what is really there.
-        let had_private = matches!(
-            *app.state::<PrivateAddressSeen>().0.lock().unwrap_or_else(|e| e.into_inner()),
-            Some(PrivateAddress::Ready { .. })
-        );
-        if let (true, WebAccessStatus::On { port: from }, WebAccessStatus::On { port: to }) =
-            (had_private, before, access.status())
-        {
-            if from != to {
-                let moved = tauri::async_runtime::spawn_blocking(move || {
-                    private_address::move_port(&private_address::run_tool, from, to)
-                })
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|moved| moved);
-                if let Err(why) = moved {
-                    // It is not known where the address leads now, so only the person can say
-                    // that it is gone.
-                    save_kept(app, Kept { only: true, port: None })?;
-                    return Ok(Some(private_address::not_moved(from, to, &why)));
-                }
+        apply(app, held).await?;
+
+        if matches!(access.status(), WebAccessStatus::On { .. }) {
+            if saved.private_only && running.is_none() {
+                // Turning off took the address away.
+                notice = look(app, Asked::InSettings, private_address::set_up).await.unwrap_or_else(Some);
+            } else if moves && needed_here && !saved.private_only {
+                notice = Some(format!(
+                    "The port is now {to}. Devices that open Iris on your home network open the new \
+                     address and pair once more."
+                ));
             }
         }
-        Ok(None)
+        Ok(notice)
     }
 
     #[tauri::command]
@@ -562,6 +665,11 @@ mod tests {
         }
     }
 
+    /// The ports tried for a saved `port` that no device depends on.
+    fn from(port: u16) -> RangeInclusive<u16> {
+        ports_to_try(port, None, false)
+    }
+
     async fn free_port() -> u16 {
         hold_ports(1).await[0].local_addr().unwrap().port()
     }
@@ -576,14 +684,14 @@ mod tests {
         assert_eq!(access.status(), WebAccessStatus::Off);
         let port = free_port().await;
 
-        assert_eq!(access.start(LOCAL, port, router()).await, WebAccessStatus::On { port });
+        assert_eq!(access.start(LOCAL, from(port), None, |_| router()).await, WebAccessStatus::On { port });
         assert_eq!(ping(port).await.unwrap(), "pong");
 
         access.stop().await;
         assert_eq!(access.status(), WebAccessStatus::Off);
         assert!(ping(port).await.is_err());
         // The port is free for anyone again, this app included.
-        assert_eq!(access.start(LOCAL, port, router()).await, WebAccessStatus::On { port });
+        assert_eq!(access.start(LOCAL, from(port), None, |_| router()).await, WebAccessStatus::On { port });
         access.stop().await;
     }
 
@@ -595,10 +703,10 @@ mod tests {
 
         let port = free_port().await;
         let on = WebAccessStatus::On { port };
-        assert_eq!(access.start(LOCAL, port, router()).await, on);
+        assert_eq!(access.start(LOCAL, from(port), None, |_| router()).await, on);
         // Neither the same port again nor another one moves a server that is on.
-        assert_eq!(access.start(LOCAL, port, router()).await, on);
-        assert_eq!(access.start(LOCAL, free_port().await, router()).await, on);
+        assert_eq!(access.start(LOCAL, from(port), None, |_| router()).await, on);
+        assert_eq!(access.start(LOCAL, from(free_port().await), None, |_| router()).await, on);
         assert_eq!(ping(port).await.unwrap(), "pong");
 
         access.stop().await;
@@ -614,11 +722,72 @@ mod tests {
 
         let access = WebAccess::default();
         assert_eq!(
-            access.start(LOCAL, asked, router()).await,
+            access.start(LOCAL, from(asked), None, |_| router()).await,
             WebAccessStatus::On { port: asked + 2 }
         );
         assert_eq!(ping(asked + 2).await.unwrap(), "pong");
         access.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_port_that_devices_look_for_is_never_left_for_the_next_one() {
+        assert_eq!(ports_to_try(8760, None, false), 8760..=8769);
+        assert_eq!(ports_to_try(8760, None, true), 8760..=8760);
+        // The port a private address leads to comes before the saved one.
+        assert_eq!(ports_to_try(8760, Some(8761), true), 8761..=8761);
+
+        let mut held = hold_ports(2).await;
+        let port = held[0].local_addr().unwrap().port();
+        held.pop(); // the next one is free
+        let access = WebAccess::default();
+        let asked_for_a_router = AtomicUsize::new(0);
+        let start = || {
+            access.start(LOCAL, ports_to_try(port, None, true), None, |_| {
+                asked_for_a_router.fetch_add(1, SeqCst);
+                router()
+            })
+        };
+        let WebAccessStatus::Failed { reason } = start().await else {
+            panic!("expected a failure, got {:?}", access.status());
+        };
+        assert!(reason.contains(&format!("Port {port} is in use")), "{reason}");
+        assert!(reason.contains("choose a different port number"), "{reason}");
+        assert_eq!(asked_for_a_router.load(SeqCst), 0);
+
+        drop(held);
+        assert_eq!(start().await, WebAccessStatus::On { port });
+        access.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_port_taken_beforehand_is_the_one_served_on() {
+        let port = free_port().await;
+        let held = hold(LOCAL, port).await.unwrap();
+        assert!(hold(LOCAL, port).await.is_none());
+        let access = WebAccess::default();
+        let on = access.start(LOCAL, ports_to_try(port, None, true), Some(held), |_| router()).await;
+        assert_eq!(on, WebAccessStatus::On { port });
+        assert_eq!(ping(port).await.unwrap(), "pong");
+        access.stop().await;
+    }
+
+    /// While Iris answers on every address of the computer, no other program can take its
+    /// port on one of them and be sent the connections instead.
+    /// (macOS has no such protection to ask for.)
+    #[cfg(any(windows, target_os = "linux"))]
+    #[tokio::test]
+    async fn no_other_program_can_take_the_port_on_one_address() {
+        let port = free_port().await;
+        let _everywhere = listen((Ipv4Addr::UNSPECIFIED, port).into()).await.unwrap();
+        for ip in [Some(LOCAL), network_address()].into_iter().flatten() {
+            assert!(std::net::TcpListener::bind((ip, port)).is_err(), "{ip} could be taken");
+        }
+        // And one that has it already is noticed.
+        if let Some(ip) = network_address() {
+            let port = free_port().await;
+            let _other = std::net::TcpListener::bind((ip, port)).unwrap();
+            assert!(hold(Ipv4Addr::UNSPECIFIED.into(), port).await.is_none());
+        }
     }
 
     #[tokio::test]
@@ -627,7 +796,7 @@ mod tests {
         let asked = held[0].local_addr().unwrap().port();
         let access = WebAccess::default();
 
-        let WebAccessStatus::Failed { reason } = access.start(LOCAL, asked, router()).await else {
+        let WebAccessStatus::Failed { reason } = access.start(LOCAL, from(asked), None, |_| router()).await else {
             panic!("expected a failure, got {:?}", access.status());
         };
         assert!(reason.contains(&format!("from {asked} to {}", asked + PORT_ATTEMPTS - 1)), "{reason}");
@@ -637,7 +806,7 @@ mod tests {
         }
 
         drop(held);
-        assert_eq!(access.start(LOCAL, asked, router()).await, WebAccessStatus::On { port: asked });
+        assert_eq!(access.start(LOCAL, from(asked), None, |_| router()).await, WebAccessStatus::On { port: asked });
         access.stop().await;
     }
 
@@ -654,7 +823,7 @@ mod tests {
         );
         let access = WebAccess::default();
         let port = free_port().await;
-        access.start(LOCAL, port, endless).await;
+        access.start(LOCAL, from(port), None, |_| endless).await;
 
         let mut stream = reqwest::get(format!("http://127.0.0.1:{port}/stream"))
             .await
@@ -707,7 +876,7 @@ mod tests {
                 }));
             let access = WebAccess::default();
             let port = free_port().await;
-            assert_eq!(access.start(LOCAL, port, router).await, WebAccessStatus::On { port });
+            assert_eq!(access.start(LOCAL, from(port), None, |_| router).await, WebAccessStatus::On { port });
             Self { access, port, turn, arrivals, waiting, done }
         }
 

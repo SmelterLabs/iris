@@ -245,6 +245,47 @@ describe('message footer: copy button and usage pill', () => {
   });
 });
 
+describe('who wrote it', () => {
+  const metaOf = (bubble: HTMLElement) => bubble.querySelector<HTMLElement>('[data-message-meta]');
+
+  it('starts every reply with the name, the time and Copy, in that order', async () => {
+    render();
+    await settle();
+    const replies = bubbles().filter((bubble) => bubble.dataset.block === 'reply');
+    expect(replies).toHaveLength(4);
+    for (const reply of replies) {
+      const meta = metaOf(reply)!;
+      expect(reply.firstElementChild).toBe(meta);
+      expect(meta.querySelector('[data-message-name]')!.textContent).toBe('Alpha');
+      expect(meta.lastElementChild!.matches('[data-message-copy="assistant"]')).toBe(true);
+      // An icon only; the word belongs to your own messages.
+      expect(meta.lastElementChild!.textContent!.trim()).toBe('');
+    }
+    expect([...metaOf(replies[0])!.children].map((el) => el.tagName)).toEqual(['SPAN', 'TIME', 'BUTTON']);
+  });
+
+  it('shows no YOU label on your message, and puts the time and Copy after its text', async () => {
+    render();
+    await settle();
+    const mine = bubbles()[0];
+    const label = [...mine.querySelectorAll('span')].find((el) => el.textContent === 'You')!;
+    // Still said to a screen reader, never drawn.
+    expect(label.classList.contains('sr-only')).toBe(true);
+    expect(mine.querySelector('[data-steer-label]')).toBeNull();
+    const meta = metaOf(mine)!;
+    expect(mine.lastElementChild).toBe(meta);
+    expect(meta.querySelector('[data-message-name]')).toBeNull();
+    expect(meta.querySelector('button')!.textContent!.trim()).toBe('Copy');
+    expect(mine.classList.contains('iris-bubble-meta')).toBe(true);
+  });
+
+  it('has no command hint beside the model button', async () => {
+    render();
+    await settle();
+    expect(target.querySelector('[data-composer-bar]')!.textContent).not.toContain('/skills');
+  });
+});
+
 describe('timestamps of stored messages', () => {
   it('puts one on every bubble that has a time, on the side of the bubble', async () => {
     render();
@@ -260,15 +301,6 @@ describe('timestamps of stored messages', () => {
       // No time from the gateway: no timestamp, and none borrowed from a neighbour.
       null,
       null,
-    ]);
-    expect(all.map((bubble) => bubble.classList.contains('iris-bubble-timed'))).toEqual([
-      true,
-      true,
-      true,
-      true,
-      true,
-      false,
-      false,
     ]);
   });
 
@@ -314,7 +346,6 @@ describe('the setting', () => {
     await settle();
     expect(bubbles()).toHaveLength(7);
     expect(target.querySelectorAll('time')).toHaveLength(0);
-    expect(target.querySelectorAll('.iris-bubble-timed')).toHaveLength(0);
     // Off also means no timer waiting for midnight.
     expect(vi.getTimerCount()).toBe(0);
 

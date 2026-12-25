@@ -86,6 +86,8 @@ export interface OpenMenu {
   x: number;
   y: number;
   label: string;
+  /** Show `label` above the items: the menu asks something. */
+  heading: boolean;
   items: Array<MenuItem | MenuSeparator>;
   viaKeyboard: boolean;
   /** What had the focus when the menu opened; it gets the focus back. */
@@ -269,6 +271,8 @@ export function openContextMenu(request: {
   y: number;
   items: MenuEntry[];
   label?: string;
+  /** Show the label above the items. */
+  heading?: boolean;
   viaKeyboard?: boolean;
   /** What gets the focus back; the focused element when left out. */
   opener?: HTMLElement | null;
@@ -289,6 +293,7 @@ export function openContextMenu(request: {
     x: request.x,
     y: request.y,
     label: request.label ?? 'Context menu',
+    heading: Boolean(request.heading),
     items,
     viaKeyboard: Boolean(request.viaKeyboard),
     opener,

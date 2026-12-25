@@ -7,7 +7,7 @@
     resolveChatColumnWidth,
     type ChatWidthMode,
   } from '../lib/chatWidth';
-  import { MESSAGE_TIME_LANE_REM, resolveBubbleMaxWidth } from '../lib/chatBubbles';
+  import { resolveBubbleMaxWidth } from '../lib/chatBubbles';
   import { createInitialRunState } from '../lib/runs';
   import type { ActiveRunState } from '../lib/types';
   import { CHECK_SESSION, STREAM_REPLY, STREAM_USER_TEXT } from './chatWidthFixtures';
@@ -99,7 +99,7 @@
     const center = areaBox.left + areaBox.width / 2;
     const first = column.getBoundingClientRect();
     const composerBox = composer.getBoundingClientRect();
-    const composerWidth = Math.min(60 * remPx, areaBox.width - 2 * px(scrollerStyle.paddingLeft));
+    const composerWidth = resolveBubbleMaxWidth(expectedWidth, remPx);
     if (Math.abs(first.width - expectedWidth) > TOLERANCE) {
       problems.push(`column is ${first.width.toFixed(1)}px, expected ${expectedWidth.toFixed(1)}px`);
     }
@@ -129,28 +129,21 @@
     for (const bubble of bubbles) {
       const box = bubble.getBoundingClientRect();
       const mine = bubble.classList.contains('iris-bubble-user');
-      const time = bubble.querySelector<HTMLElement>(':scope > .iris-msg-time');
-      const scale = Number(getComputedStyle(bubble).getPropertyValue('--iris-text-scale')) || 1;
-      const lanePx = time ? MESSAGE_TIME_LANE_REM * remPx * scale : 0;
-      const maxBubble = resolveBubbleMaxWidth(first.width, remPx, lanePx);
+      const time = bubble.querySelector<HTMLElement>('.iris-msg-time');
+      const maxBubble = resolveBubbleMaxWidth(first.width, remPx);
       if (time) {
         const t = time.getBoundingClientRect();
-        if (mine ? t.right > box.left + TOLERANCE : t.left < box.right - TOLERANCE) {
-          problems.push('a timestamp overlaps its bubble');
+        if (mine ? t.top < box.bottom - TOLERANCE : t.top < box.top || t.bottom > box.bottom) {
+          problems.push('a timestamp is not under your message or inside the reply');
         }
         if (t.left < first.left - TOLERANCE || t.right > first.right + TOLERANCE) {
           problems.push('a timestamp leaves the chat column');
-        }
-        const middle = (box.top + box.bottom) / 2;
-        if (Math.abs((t.top + t.bottom) / 2 - middle) > TOLERANCE) {
-          problems.push('a timestamp is not centred on its bubble');
         }
       }
       if (box.width > maxBubble + TOLERANCE) {
         problems.push(`a bubble is ${box.width.toFixed(1)}px, more than its ${maxBubble.toFixed(1)}px share`);
       }
-      const space = first.width - maxBubble;
-      const inset = Math.max(0, Math.min(space / 2, space - lanePx));
+      const inset = (first.width - maxBubble) / 2;
       const actual = mine ? first.right - box.right : box.left - first.left;
       if (Math.abs(actual - inset) > TOLERANCE) {
         problems.push('a bubble misses the centered message area');

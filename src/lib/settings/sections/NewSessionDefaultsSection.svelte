@@ -31,12 +31,14 @@
       favoriteModels: FavoriteModel[];
       newSessionDefaults: NewSessionDefaults;
       startupAgentId: string | null;
+      showNewChatIdeas: boolean;
     };
     config: { hosts: HostConfig[]; agents: AgentConfig[]; projects: ProjectConfig[] };
     onUiChange: (patch: {
       favoriteModels?: FavoriteModel[];
       newSessionDefaults?: NewSessionDefaults;
       startupAgentId?: string | null;
+      showNewChatIdeas?: boolean;
     }) => void | Promise<void>;
   }
 
@@ -305,6 +307,27 @@
     onclick={() => setDefaults({ ...defaults, autoName: !defaults.autoName })}
   >
     {defaults.autoName ? 'On' : 'Off'}
+  </button>
+</div>
+
+<!-- Ideas in a new chat -->
+<div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
+  <div class="min-w-[12rem] flex-1">
+    <div class="text-[13px] font-medium iris-ink">Ideas in a new chat</div>
+    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
+      Three ready-made requests under the message box of a new chat. A click puts one in the box;
+      it is not sent. Requests you saved yourself show there either way.
+    </p>
+  </div>
+  <button
+    type="button"
+    role="switch"
+    aria-checked={ui.showNewChatIdeas}
+    aria-label="Ideas in a new chat"
+    class="px-3 py-1.5 text-xs {ui.showNewChatIdeas ? 'iris-control-active font-medium' : 'iris-control'}"
+    onclick={() => void apply({ showNewChatIdeas: !ui.showNewChatIdeas })}
+  >
+    {ui.showNewChatIdeas ? 'On' : 'Off'}
   </button>
 </div>
 

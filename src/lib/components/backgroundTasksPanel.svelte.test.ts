@@ -1101,6 +1101,78 @@ describe('floating background tasks on the chat stage', () => {
     expect(pane()).toBeNull();
   });
 
+  describe('beside a chat with little room', () => {
+    let widths: { stage: number; column: number };
+    let resize: () => void;
+
+    beforeEach(() => {
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(run: () => void) { resize = run; }
+        observe() {}
+        disconnect() {}
+      });
+      vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+        if (this.matches('[data-task-room-probe]')) return widths.stage;
+        return this.matches('[data-task-room-probe] > .iris-chat-column') ? widths.column : 0;
+      });
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    });
+
+    const fit = async (stageWidth: number, column: number) => {
+      widths = { stage: stageWidth, column };
+      resize();
+      await settle();
+    };
+
+    it('starts as the count, opens on a click, and does not remember that as a choice', async () => {
+      widths = { stage: 1120, column: 768 };
+      const api = fakeApi();
+      await stage(api);
+      expect(pane()?.dataset.tucked).toBe('true');
+      expect(q('[data-task-pane-count]')?.textContent?.trim()).toBe('1');
+
+      // A new task only changes the count: the box still covers nothing.
+      api.list.mockResolvedValue(listOf([task({ id: 'new' }), task()]));
+      await poll();
+      expect(pane()?.dataset.tucked).toBe('true');
+      expect(q('[data-task-pane-count]')?.textContent?.trim()).toBe('2');
+
+      await click(handle);
+      expect(pane()?.dataset.tucked).toBe('false');
+      await click(tuck);
+      expect(pane()?.dataset.tucked).toBe('true');
+      expect(localStorage.getItem(storageKey)).toBeNull();
+    });
+
+    it('shows the box while it fits and tucks it when a panel takes the room', async () => {
+      widths = { stage: 1600, column: 768 };
+      await stage(fakeApi());
+      expect(pane()?.dataset.tucked).toBe('false');
+      await fit(1267, 768);
+      expect(pane()?.dataset.tucked).toBe('true');
+      await fit(1268, 768);
+      expect(pane()?.dataset.tucked).toBe('false');
+    });
+
+    it('starts as the count again when the room goes a second time', async () => {
+      widths = { stage: 1120, column: 768 };
+      await stage(fakeApi());
+      await click(handle);
+      expect(pane()?.dataset.tucked).toBe('false');
+      // Still small at another size: the box stays as the user left it.
+      await fit(1000, 768);
+      expect(pane()?.dataset.tucked).toBe('false');
+      await fit(1600, 768);
+      expect(pane()?.dataset.tucked).toBe('false');
+      await fit(1120, 768);
+      expect(pane()?.dataset.tucked).toBe('true');
+    });
+  });
+
   it('stacks below workers and stays in place when inspecting one', async () => {
     await stage(fakeApi(), { supported: true, items: [{
       subagentId: 'worker', depth: 0, goal: 'Review logs', status: 'running',
