@@ -1,4 +1,4 @@
-//! Save text the interface shows (a code block of the chat) as a file of the user's choosing.
+//! Save text the interface shows (a code block, an exported chat) as a file of the user's choosing.
 //!
 //! The system's own save dialog decides where the file goes: the interface suggests a file
 //! name and hands over the text, and never names a folder. The path the user chose is not
@@ -8,9 +8,9 @@ use std::path::Path;
 
 use tauri::{AppHandle, Manager};
 
-/// Most text one save takes. A code block is far below it; anything larger is refused
-/// instead of being held in memory twice.
-pub const MAX_SAVED_TEXT_BYTES: usize = 16 * 1024 * 1024;
+/// Most text one save takes. An exported chat holds whole tool results and pictures, so a long
+/// one can be many megabytes; anything larger is refused instead of being held in memory twice.
+pub const MAX_SAVED_TEXT_BYTES: usize = 128 * 1024 * 1024;
 
 const FALLBACK_NAME: &str = "untitled.txt";
 

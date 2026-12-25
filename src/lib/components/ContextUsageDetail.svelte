@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { errorText, parseSessionMessagesPage, SESSION_MESSAGES_PAGE_LIMIT } from '../changesIpc';
   import { describeContextUsage } from '../contextUsage';
   import {
     buildSessionExportJson,
@@ -7,6 +8,7 @@
   } from '../environmentTab';
   import { getSessionMessages } from '../ipc';
   import { saveTextAsFile } from '../saveFile';
+  import { readWholeTranscript } from '../sessionTranscript';
   import {
     DASH,
     formatCompactTokens,
@@ -22,8 +24,8 @@
     metrics: SessionMetricsView | null;
     lastUsage: RunUsage | null;
     onBack: () => void;
-    /** Optional loader override for tests. */
-    loadMessages?: (agentId: string, sessionId: string) => Promise<PersistedMessage[]>;
+    /** Reads one page of stored messages: the newest, or the one before a cursor. Override for tests. */
+    loadMessages?: (agentId: string, sessionId: string, beforeCursor: string | null) => Promise<unknown>;
   }
 
   let {
@@ -34,12 +36,8 @@
     loadMessages = defaultLoadMessages,
   }: Props = $props();
 
-  async function defaultLoadMessages(agentId: string, sessionId: string): Promise<PersistedMessage[]> {
-    const raw = (await getSessionMessages(agentId, sessionId, 200)) as {
-      data?: PersistedMessage[];
-      messages?: PersistedMessage[];
-    };
-    return Array.isArray(raw?.data) ? raw.data : Array.isArray(raw?.messages) ? raw.messages : [];
+  function defaultLoadMessages(agentId: string, sessionId: string, beforeCursor: string | null): Promise<unknown> {
+    return getSessionMessages(agentId, sessionId, SESSION_MESSAGES_PAGE_LIMIT, undefined, beforeCursor);
   }
 
   let rawExpanded = $state(false);
@@ -47,9 +45,11 @@
   let loadError = $state<string | null>(null);
   let loadedSessionKey = $state<string | null>(null);
   let messages = $state<PersistedMessage[]>([]);
-  let exportStatus = $state<string | null>(null);
+  /** The latest export and the chat it belongs to; another chat does not show it. */
+  let exportRun = $state<{ key: string; state: 'busy' | 'done' | 'failed'; text: string } | null>(null);
 
   const sessionKey = $derived(`${session.agentId}:${session.id}`);
+  const shownExport = $derived(exportRun?.key === sessionKey ? exportRun : null);
   const contextView = $derived(
     describeContextUsage({ metrics, lastUsage, sessionModel: session.model }),
   );
@@ -67,18 +67,15 @@
     }
   });
 
-  async function ensureMessagesLoaded(): Promise<PersistedMessage[]> {
-    if (loadedSessionKey === sessionKey) return messages;
+  async function ensureMessagesLoaded(): Promise<void> {
+    if (loadedSessionKey === sessionKey) return;
     loadingMessages = true;
     loadError = null;
     try {
-      const result = await loadMessages(session.agentId, session.id);
-      messages = result;
+      messages = parseSessionMessagesPage(await loadMessages(session.agentId, session.id, null)).messages;
       loadedSessionKey = sessionKey;
-      return result;
     } catch (err) {
       loadError = err instanceof Error ? err.message : 'Could not load session messages.';
-      return [];
     } finally {
       loadingMessages = false;
     }
@@ -93,21 +90,36 @@
     await ensureMessagesLoaded();
   }
 
+  /**
+   * Saves every stored message, read afresh from the newest page back to the first one. The list
+   * under Raw messages holds the newest page only, so it is never the source. A read that fails
+   * part-way saves nothing: a file that ends early would look like the whole chat.
+   */
   async function handleExport() {
-    exportStatus = null;
-    const list = await ensureMessagesLoaded();
-    const json = buildSessionExportJson({
-      session,
-      metrics,
-      lastUsage,
-      messages: list,
-    });
-    const safeId = session.id.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 48) || 'session';
+    if (exportRun?.state === 'busy') return;
+    const key = sessionKey;
+    const target = session;
+    const figures = { metrics, lastUsage };
+    exportRun = { key, state: 'busy', text: 'Reading messages…' };
     try {
-      const outcome = await saveTextAsFile(`${safeId}-session.json`, json);
-      exportStatus = outcome === 'cancelled' ? null : 'Exported';
-    } catch {
-      exportStatus = 'Export failed';
+      const list = target.localOnly
+        ? []
+        : await readWholeTranscript(
+            (cursor) => loadMessages(target.agentId, target.id, cursor),
+            (count) => {
+              exportRun = { key, state: 'busy', text: `Reading messages… ${count}` };
+            },
+          );
+      const json = buildSessionExportJson({ session: target, ...figures, messages: list });
+      const safeId = target.id.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 48) || 'session';
+      const saved = await saveTextAsFile(`${safeId}-session.json`, json);
+      exportRun =
+        saved === null
+          ? null
+          : { key, state: 'done', text: `Exported ${list.length} ${list.length === 1 ? 'message' : 'messages'}` };
+    } catch (err) {
+      const reason = errorText(err, 'The messages could not be read.');
+      exportRun = { key, state: 'failed', text: `Export failed, nothing was saved. ${reason}` };
     }
   }
 
@@ -159,22 +171,35 @@
     </div>
 
     <div class="flex shrink-0 items-center gap-1.5">
-      {#if exportStatus}
-        <span class="text-[10.5px] iris-ok-ink" role="status">{exportStatus}</span>
-      {/if}
       <button
         type="button"
         class="iris-pill iris-focus-ring inline-flex items-center gap-1 px-2 py-0.5 text-[11px] iris-text"
         data-export-session
+        aria-disabled={exportRun?.state === 'busy'}
         onclick={() => void handleExport()}
       >
         <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M8 2.5v7.5M5 7l3 3 3-3M3 12.5h10" />
         </svg>
-        <span>Export session</span>
+        <span>{shownExport?.state === 'busy' ? 'Exporting…' : 'Export session'}</span>
       </button>
     </div>
   </div>
+
+  {#if shownExport}
+    <p
+      class="iris-hairline-b shrink-0 break-words px-3 py-1.5 text-[11px] iris-muted"
+      style:color={shownExport.state === 'failed'
+        ? 'var(--err-ink)'
+        : shownExport.state === 'done'
+          ? 'var(--ok-ink)'
+          : null}
+      role={shownExport.state === 'failed' ? 'alert' : 'status'}
+      data-export-status
+    >
+      {shownExport.text}
+    </p>
+  {/if}
 
   <div class="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
     <!-- Context headline -->
