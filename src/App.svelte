@@ -214,7 +214,8 @@
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { hideProjects, listenConfigChanged, removeProject, updateProject } from './lib/settings/workspaceIpc';
-  import { parseSavedRequests } from './lib/savedRequests';
+  import { parseProjectPins, pinsForProject } from './lib/projectPins';
+  import { parseSavedRequests, requestProject } from './lib/savedRequests';
   import { connectUi } from './lib/uiPreferences';
   import { overlayRunOnSession } from './lib/sessionStatus';
   import { inlineMediaCache } from './lib/inlineMedia';
@@ -373,6 +374,7 @@
     SessionRef,
     SessionSummary,
     SkillInfo,
+    ProjectPin,
     SavedRequest,
     SmartFolderRule,
     TitleCapabilities,
@@ -438,6 +440,8 @@
   let favoriteModels = $state<FavoriteModel[]>([]);
   /** Requests saved from messages, offered under the message box of a new chat. */
   let savedRequests = $state.raw<SavedRequest[]>([]);
+  /** Documents pinned in the Artifacts tab, of all projects. */
+  let projectPins = $state.raw<ProjectPin[]>([]);
   let showNewChatIdeas = $state(true);
   let chatWidth = $state<ChatWidthMode>('comfortable');
   let activityDetail = $state<ActivityDetailMode>('compact');
@@ -538,6 +542,7 @@
     if ('agentOrder' in ui) agentOrder = parseAgentOrder(ui.agentOrder);
     if ('favoriteModels' in ui) favoriteModels = parseFavorites(ui.favoriteModels);
     if ('savedRequests' in ui) savedRequests = parseSavedRequests(ui.savedRequests);
+    if ('projectPins' in ui) projectPins = parseProjectPins(ui.projectPins);
     if ('showNewChatIdeas' in ui) showNewChatIdeas = ui.showNewChatIdeas !== false;
     if ('chatWidth' in ui) chatWidth = parseChatWidth(ui.chatWidth);
     if ('activityDetail' in ui) activityDetail = parseActivityDetail(ui.activityDetail);
@@ -586,6 +591,7 @@
       smartFolders,
       favoriteModels,
       savedRequests,
+      projectPins,
       showNewChatIdeas,
       chatWidth,
       activityDetail,
@@ -1297,6 +1303,12 @@
   /** The Sandbox is unloaded in a session that does not use it. */
   const railUnloadedTabs = $derived(usesSandbox(railState, railKey) ? NO_TABS : SANDBOX_ONLY);
   const railProject = $derived(scratchpadProject(railSession, bootstrap?.config.projects ?? []));
+  const railPins = $derived.by(() => {
+    const { projects, agents } = bootstrap?.config ?? { projects: [], agents: [] };
+    const project = railSession ? requestProject(railSession, projects, agents) : null;
+    if (!project) return null;
+    return { project, agents, pins: pinsForProject(projectPins, project, projects), onChange: handleProjectPinsChange };
+  });
   const railSessionIsLocal = $derived(
     isLocalBaseUrl(bootstrap?.config.hosts.find((h) => h.id === railSession?.hostId)?.baseUrl),
   );
@@ -3551,6 +3563,19 @@
     }
   }
 
+  /** Change the pinned documents as they stand now, and store them. */
+  async function handleProjectPinsChange(update: (all: readonly ProjectPin[]) => ProjectPin[]) {
+    const previous = projectPins;
+    const next = update(previous);
+    projectPins = next;
+    try {
+      await saveCurrentUi();
+    } catch (err) {
+      if (projectPins === next) projectPins = previous;
+      throw err;
+    }
+  }
+
   async function handleNewSessionDefaultsChange(next: NewSessionDefaults) {
     const previous = newSessionDefaults;
     newSessionDefaults = next;
@@ -5064,6 +5089,7 @@
         insertIntoComposer: railSession ? insertIntoComposer : undefined,
         showComposer,
         projectRoot: railProjectRoot,
+        projectPins: railPins,
         attachToChat: railSession ? attachFromRail : undefined,
         openSettings: openSettingsSection,
         sandboxSelection: {

@@ -350,6 +350,13 @@ select optgroup {
   color: var(--ink);
 }
 
+.iris-artifact-action-on,
+.iris-artifact-action-on:hover:not(:disabled) {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--glass-selected-edge);
+  color: var(--accent-ink);
+}
+
 .iris-artifact-action:disabled {
   color: var(--text-dim);
   cursor: default;

@@ -292,6 +292,24 @@ pub struct SavedRequest {
     pub project_path: Option<String>,
 }
 
+/// A document pinned to a project: a link to the live file, never a copy.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectPin {
+    pub id: String,
+    /// Folder of the project it is pinned in.
+    pub project_path: String,
+    /// Full path of the file on the agent's host.
+    pub path: String,
+    pub agent_id: String,
+    /// The agent's name when the file was pinned, for when it is no longer in Iris.
+    #[serde(default)]
+    pub agent_name: String,
+    /// Unix seconds.
+    #[serde(default)]
+    pub pinned_at: i64,
+}
+
 /// Skips entries that cannot be read, so one bad row never fails the whole config load.
 fn lenient_rows<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     deserializer: D,
@@ -342,6 +360,9 @@ pub struct UiPreferences {
     /// Requests saved from messages, in the order a new chat offers them.
     #[serde(default, deserialize_with = "lenient_rows")]
     pub saved_requests: Vec<SavedRequest>,
+    /// Documents pinned to a project, for all projects.
+    #[serde(default, deserialize_with = "lenient_rows")]
+    pub project_pins: Vec<ProjectPin>,
     /// Whether a new chat shows the ready-made ideas under its message box.
     #[serde(default = "default_true", deserialize_with = "lenient_bool_default_true")]
     pub show_new_chat_ideas: bool,
@@ -963,6 +984,7 @@ impl Default for UiPreferences {
             smart_folders: None,
             favorite_models: Vec::new(),
             saved_requests: Vec::new(),
+            project_pins: Vec::new(),
             show_new_chat_ideas: true,
             chat_width: default_chat_width(),
             activity_detail: default_activity_detail(),
