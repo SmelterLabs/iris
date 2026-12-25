@@ -1,6 +1,6 @@
 [package]
 name = "iris"
-version = "0.4.1"
+version = "0.4.5"
 description = "Fast native desktop client for headless Hermes Agent gateways"
 authors = ["Iris Contributors"]
 license = "MIT"
