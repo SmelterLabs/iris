@@ -358,4 +358,69 @@ describe('ContextUsageDetail', () => {
     expect(fileName).toBe('session-env-1-session.json');
     expect(JSON.parse(jsonText).session.id).toBe('session-env-1');
   });
+
+  /** A chat of `total` messages, served like the gateway: newest page first, then by cursor. */
+  function pagedChat(total: number) {
+    const all: PersistedMessage[] = Array.from({ length: total }, (_, i) => ({
+      id: i + 1,
+      role: i % 2 ? 'assistant' : 'user',
+      content: `Message ${i + 1}`,
+    }));
+    return vi.fn(async (_agentId: string, _sessionId: string, cursor: string | null): Promise<unknown> => {
+      const end = cursor ? Number(cursor) : total;
+      const start = Math.max(0, end - 200);
+      return {
+        data: all.slice(start, end),
+        pagination: { has_more: start > 0, next_cursor: start > 0 ? String(start) : null },
+      };
+    });
+  }
+
+  async function showDetail(loadMessages: (...args: [string, string, string | null]) => Promise<unknown>) {
+    mounted = mount(ContextUsageDetail, {
+      target: document.body,
+      props: { session: SESSION, metrics: METRICS, lastUsage: null, onBack: vi.fn(), loadMessages },
+    });
+    await settle();
+  }
+  const exportButton = () => document.querySelector<HTMLButtonElement>('[data-export-session]')!;
+  const exportStatus = () => document.querySelector<HTMLElement>('[data-export-status]');
+
+  it('exports all 500 messages of a 500-message chat, also after Raw messages read the latest 200', async () => {
+    const loadMessages = pagedChat(500);
+    await showDetail(loadMessages);
+    document.querySelector<HTMLButtonElement>('[data-raw-messages-toggle]')!.click();
+    await settle();
+
+    exportButton().click();
+    await vi.waitFor(() => expect(saveMock.saveTextAsFile).toHaveBeenCalledTimes(1));
+    await settle();
+    const { messages } = JSON.parse(saveMock.saveTextAsFile.mock.calls[0][1]);
+    expect(messages.map((m: PersistedMessage) => m.id)).toEqual(Array.from({ length: 500 }, (_, i) => i + 1));
+    expect(exportStatus()?.textContent?.trim()).toBe('Exported 500 messages');
+    // The list on screen stays at the newest page.
+    expect(document.querySelectorAll('[data-raw-messages-list] > div')).toHaveLength(200);
+  });
+
+  it('saves nothing and says why when an older page cannot be read', async () => {
+    const chat = pagedChat(500);
+    await showDetail((agentId, sessionId, cursor) =>
+      cursor === '100' ? Promise.reject('The gateway is not reachable.') : chat(agentId, sessionId, cursor),
+    );
+    exportButton().click();
+    await vi.waitFor(() => expect(exportStatus()?.getAttribute('role')).toBe('alert'));
+    expect(exportStatus()?.textContent).toContain('nothing was saved. The gateway is not reachable.');
+    expect(saveMock.saveTextAsFile).not.toHaveBeenCalled();
+  });
+
+  it('runs one export at a time and says nothing after a cancelled save', async () => {
+    saveMock.saveTextAsFile.mockResolvedValue(null);
+    await showDetail(pagedChat(500));
+    exportButton().click();
+    flushSync();
+    expect(exportButton().textContent).toContain('Exporting…');
+    exportButton().click();
+    await vi.waitFor(() => expect(exportStatus()).toBeNull());
+    expect(saveMock.saveTextAsFile).toHaveBeenCalledTimes(1);
+  });
 });
