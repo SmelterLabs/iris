@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import { sendTurn } from './lib/attachmentsIpc';
 import * as ipc from './lib/ipc';
-import { onEventStreamReconnected } from './lib/transport';
+import { onEventsMissed } from './lib/transport';
 import type { GatewayPendingApproval, RunStreamPayload, SessionSummary } from './lib/types';
 
 vi.mock('./lib/transport', { spy: true });
@@ -71,7 +71,9 @@ beforeEach(() => {
   vi.mocked(ipc.getModelOptions).mockResolvedValue({ model: 'demo', provider: 'test', providers: [] });
   vi.mocked(ipc.listenRunEvents).mockImplementation(async (fn) => { stream = fn; return () => {}; });
   vi.mocked(ipc.subscribeRunEvents).mockResolvedValue(undefined);
-  vi.mocked(onEventStreamReconnected).mockImplementation((fn) => { refresh = fn; return () => {}; });
+  const listeners = new Set<() => void>();
+  vi.mocked(onEventsMissed).mockImplementation((fn) => { listeners.add(fn); return () => listeners.delete(fn); });
+  refresh = () => listeners.forEach((fn) => fn());
   vi.mocked(ipc.approveRun).mockResolvedValue({});
   vi.mocked(ipc.answerRunQuestion).mockResolvedValue({} as never);
   vi.mocked(ipc.respondPendingApproval).mockResolvedValue({});

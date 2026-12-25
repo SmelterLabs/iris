@@ -7,6 +7,7 @@
 //! inside Rust.
 
 use crate::attachment_commands::{self, AttachmentState};
+use crate::missed_events::EVENTS_MISSED_EVENT;
 use crate::web_auth::{DeviceAuth, PairedDevice};
 use crate::{account_pool, agent_models, folders, provider_auth, restart_resume, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, voice, workspace_settings, AppState, IrisState};
 use axum::body::Body;
@@ -27,6 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
@@ -238,7 +240,11 @@ async fn handle_events(
             let data = serde_json::to_string(&ev.payload).unwrap_or_else(|_| "null".to_string());
             Some(Ok(Event::default().event(ev.event).data(data)))
         }
-        Err(_) => None,
+        // This client was too slow and the oldest events are gone. Told here, between what it has
+        // and what comes next, it can hold back the rest until it has asked for them.
+        Err(BroadcastStreamRecvError::Lagged(_)) => {
+            Some(Ok(Event::default().event(EVENTS_MISSED_EVENT).data("{}")))
+        }
     });
     // A named event on a timer, beside the comment keep-alive: a page cannot see comments, so
     // without this it has no way to tell a quiet stream from a dead one. A phone or tablet
@@ -880,6 +886,16 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             )
             .await,
         ),
+        "missed_run_events" => map_cmd(
+            crate::missed_events::missed_run_events(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "runId")?,
+                opt_arg(&args, "lastEventId")?,
+            )
+            .await,
+        ),
+        "list_announced_turns" => ok_json(crate::missed_events::list_announced_turns(state)),
         "unsubscribe_run_events" => map_cmd(super::unsubscribe_run_events(
             state,
             req_arg(&args, "agentId")?,
@@ -1770,6 +1786,131 @@ mod tests {
         assert_eq!(event.payload["ui"]["sidebarWidth"], 412);
 
         server.abort();
+    }
+
+    /// Reads `/api/events` until `done`, as `(name, data)`.
+    async fn read_events(
+        events: &mut (impl Stream<Item = reqwest::Result<axum::body::Bytes>> + Unpin),
+        parser: &mut crate::gateway::SseParser,
+        done: impl Fn(&str, &Value) -> bool,
+    ) -> Vec<(String, Value)> {
+        let mut seen: Vec<(String, Value)> = Vec::new();
+        // For all of it: heartbeats arrive for ever.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let chunk = tokio::time::timeout_at(deadline, events.next()).await;
+            let chunk = chunk.unwrap_or_else(|_| {
+                let last: String = seen.first().map(|e| format!("{e:?}")).unwrap_or_default().chars().take(400).collect();
+                panic!("not there in time, {} events from {last}", seen.len())
+            });
+            let chunk = chunk.expect("the stream goes on").unwrap();
+            for frame in parser.push(&String::from_utf8_lossy(&chunk)) {
+                let (name, data) = (frame.event.unwrap_or_default(), frame.json.unwrap_or_default());
+                let last = done(&name, &data);
+                seen.push((name, data));
+                if last {
+                    return seen;
+                }
+            }
+        }
+    }
+
+    /// The whole way of a client that is too slow: it is told so at the place of the gap, asks
+    /// for the missed events of a run, and then has every one of them, in order.
+    #[tokio::test]
+    async fn a_client_that_falls_behind_is_told_and_can_read_what_it_missed() {
+        // A gateway whose run sends 40 events, then 1500 large ones when told to, then waits.
+        let (burst, _) = broadcast::channel::<()>(4);
+        let go = burst.clone();
+        let gateway = Router::new().route(
+            "/v1/runs/run-1/events",
+            get(move |headers: HeaderMap| {
+                let mut go = go.subscribe();
+                async move {
+                    let after = headers.get("last-event-id").map(|v| v.to_str().unwrap().parse::<i64>().unwrap());
+                    let event = |seq: i64| {
+                        let data = json!({ "event": "message.delta", "delta": "A".repeat(8192), "seq": seq });
+                        Ok::<_, Infallible>(Event::default().id(seq.to_string()).data(data.to_string()))
+                    };
+                    let first = after.map_or(0, |after| after + 1);
+                    let at_once = if after.is_some() { 1540 } else { 40 };
+                    // Asked for what follows the first event, it says it no longer has all of it.
+                    let cut_off = (after == Some(0)).then(|| Ok(Event::default().event("replay.truncated").data("{}")));
+                    let now = futures_util::stream::iter(cut_off.into_iter().chain((first..at_once).map(event)));
+                    let later = futures_util::stream::once(async move {
+                        let _ = go.recv().await;
+                        futures_util::stream::iter((at_once..1540).map(event))
+                    });
+                    let rest = futures_util::StreamExt::flatten(later);
+                    let waits = futures_util::stream::pending();
+                    Sse::new(futures_util::StreamExt::chain(futures_util::StreamExt::chain(now, rest), waits))
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_url = format!("http://{}", listener.local_addr().unwrap());
+        let gateway = tokio::spawn(async move { axum::serve(listener, gateway).await });
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let config = json!({
+            "version": 1,
+            "hosts": [{ "id": "host-local", "name": "Local", "baseUrl": gateway_url, "secretRef": "env:CARGO_MANIFEST_DIR", "sessionConnection": "api" }],
+            "agents": [{ "id": "agent-alpha", "hostId": "host-local", "name": "Alpha", "color": "#6366f1" }],
+            "projects": []
+        });
+        std::fs::write(&cfg_path, config.to_string()).unwrap();
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(WebContext::from_headless(Arc::clone(&app_state), att_state), None, None, Vec::new());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let client = reqwest::Client::new();
+        let call = |name: &str, body: Value| client.post(format!("{base}/api/cmd/{name}")).json(&body).send();
+        let run = |after: Option<i64>| json!({ "agentId": "agent-alpha", "runId": "run-1", "lastEventId": after.map(|n| n.to_string()) });
+
+        let unfollowed: Value = call("missed_run_events", run(None)).await.unwrap().json().await.unwrap();
+        assert_eq!(unfollowed, json!({ "frames": [], "complete": true, "followed": false }));
+
+        let mut events = client.get(format!("{base}/api/events")).send().await.unwrap().bytes_stream();
+        assert_eq!(call("subscribe_run_events", run(None)).await.unwrap().status(), 200);
+        let seq = |data: &Value| data["frame"]["json"]["seq"].as_i64();
+        let mut parser = crate::gateway::SseParser::default();
+        let mut seen = read_events(&mut events, &mut parser, |_, data| seq(data) == Some(39)).await;
+        // The client stops reading while the run goes on.
+        burst.send(()).unwrap();
+        for _ in 0..500 {
+            if app_state.gateway.run_position("agent-alpha", "run-1") == Some(1539) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(app_state.gateway.run_position("agent-alpha", "run-1"), Some(1539));
+        seen.extend(read_events(&mut events, &mut parser, |_, data| seq(data) == Some(1539)).await);
+
+        let gap = seen.iter().position(|(name, _)| name == EVENTS_MISSED_EVENT).expect("the client is told");
+        let before: Vec<i64> = seen[..gap].iter().filter_map(|(_, data)| seq(data)).collect();
+        let after: Vec<i64> = seen[gap..].iter().filter_map(|(_, data)| seq(data)).collect();
+        let last = *before.last().unwrap();
+        assert_eq!(before, (0..=last).collect::<Vec<_>>());
+        assert!(after[0] > last + 1, "nothing was lost");
+
+        let missed: Value = call("missed_run_events", run(Some(last))).await.unwrap().json().await.unwrap();
+        assert_eq!((&missed["complete"], &missed["followed"]), (&json!(true), &json!(true)));
+        let read: Vec<i64> = missed["frames"].as_array().unwrap().iter().filter_map(|f| f["json"]["seq"].as_i64()).collect();
+        assert_eq!(read, (last + 1..1540).collect::<Vec<_>>());
+
+        let cut_off: Value = call("missed_run_events", run(Some(0))).await.unwrap().json().await.unwrap();
+        assert_eq!(cut_off, json!({ "frames": [], "complete": false, "followed": true }));
+
+        // With nothing missed the gateway is not asked.
+        let none: Value = call("missed_run_events", run(Some(1539))).await.unwrap().json().await.unwrap();
+        assert_eq!(none, json!({ "frames": [], "complete": true, "followed": true }));
+        let turns: Value = call("list_announced_turns", json!({})).await.unwrap().json().await.unwrap();
+        assert_eq!(turns, json!([]));
+        server.abort();
+        gateway.abort();
     }
 
     #[tokio::test]

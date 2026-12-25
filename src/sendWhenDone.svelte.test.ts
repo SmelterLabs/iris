@@ -188,6 +188,38 @@ it('puts the message back in the box on Edit, before what was typed since, and d
   expect(sent()).toEqual([]);
 });
 
+it('steers the turn at once while a message waits, and sends that message afterwards', async () => {
+  vi.mocked(ipc.steerRun).mockResolvedValue(undefined as never);
+  await begin();
+  await hold('Next step.');
+  await type('Use the short form.');
+  await click('[data-steer-button]');
+  expect(vi.mocked(ipc.steerRun).mock.calls.map(([, run, body]) => [run, body])).toEqual([['run-one', { input: 'Use the short form.' }]]);
+  expect(status()).toBe('Sends when Primary finishes');
+  expect(sent()).toEqual([]);
+  await emit({ event: 'run.completed', output: 'Done.' });
+  await settle(5000);
+  expect(sent()).toEqual(['Next step.']);
+});
+
+it('sends the attachments of the message that waited', async () => {
+  await begin();
+  await type('Read this.');
+  await click('[data-attach-trigger]');
+  await click('[data-attach-action="url"]');
+  const address = q<HTMLInputElement>('[data-attach-url-dialog] input')!;
+  address.value = 'https://example.com/guide';
+  address.dispatchEvent(new Event('input', { bubbles: true }));
+  await click('[data-attach-url-submit]');
+  await click('[data-hold-button]');
+  expect(q('[data-held-attachments]')!.textContent!.trim()).toBe('+ 1 attachment');
+  await emit({ event: 'run.completed', output: 'Done.' });
+  await settle(5000);
+  expect(vi.mocked(attachments.sendTurn).mock.calls.map(([, r]) => [r.text, r.items])).toEqual([
+    ['Read this.', [{ type: 'url', url: 'https://example.com/guide' }]],
+  ]);
+});
+
 it('keeps the message and says why when the gateway refuses it', async () => {
   vi.mocked(attachments.sendTurn).mockRejectedValueOnce(new Error('HTTP 503'));
   await begin();

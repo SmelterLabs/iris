@@ -47,7 +47,7 @@
     </span>
     <span class="flex shrink-0 items-center gap-1.5">
     {#if held.state === 'asking'}
-      <button type="button" class="iris-btn-warn iris-focus-ring shrink-0 px-2 py-0.5 disabled:opacity-40 compact:px-3 compact:py-2" disabled={busy} onclick={onSend} data-held-send>
+      <button type="button" class="iris-btn-warn-solid iris-focus-ring shrink-0 px-2 py-0.5 disabled:opacity-40 compact:px-3 compact:py-2" disabled={busy} onclick={onSend} data-held-send>
         {running ? 'Send when done' : 'Send now'}
       </button>
     {/if}

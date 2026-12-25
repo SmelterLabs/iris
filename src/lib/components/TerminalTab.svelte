@@ -23,6 +23,7 @@
     terminalSpawn,
     terminalWrite,
   } from '../terminalIpc';
+  import { THEME_ATTRIBUTE } from '../theme.svelte';
   import RightRailIcon from './RightRailIcon.svelte';
 
   /**
@@ -108,6 +109,11 @@
     return terminalThemeFrom(readTokenColor);
   }
 
+  /** Programs choose colours for a dark terminal; on Morning those too pale to read are darkened. */
+  function currentContrast(): number {
+    return document.documentElement.getAttribute(THEME_ATTRIBUTE) === 'morning' ? 4.5 : 1;
+  }
+
   function currentFont(): string {
     return getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim();
   }
@@ -126,6 +132,7 @@
     const fontFamily = currentFont();
     for (const view of views.values()) {
       view.term.options.theme = theme;
+      view.term.options.minimumContrastRatio = currentContrast();
       if (fontFamily) view.term.options.fontFamily = fontFamily;
     }
   }
@@ -136,7 +143,7 @@
       const observer = new MutationObserver(applyTheme);
       observer.observe(document.documentElement, {
         attributes: true,
-        attributeFilter: ['data-theme', 'class', 'style'],
+        attributeFilter: [THEME_ATTRIBUTE, 'class', 'style'],
       });
       unlisten.push(() => observer.disconnect());
     }
@@ -369,6 +376,7 @@
       fontSize: 13,
       scrollback: 5000,
       theme: currentTheme(),
+      minimumContrastRatio: currentContrast(),
       ...(fontFamily ? { fontFamily } : {}),
     });
     const fit = new fitAddon.FitAddon();

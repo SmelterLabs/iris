@@ -385,6 +385,10 @@ pub struct UiPreferences {
     /// Whether the optional provider account usage strip is shown on the right side of the status bar.
     #[serde(default)]
     pub status_bar_account_usage: bool,
+    /// The theme: `dusk` (dark), `morning` (light) or `system`. The UI treats any other value
+    /// as `dusk`.
+    #[serde(default = "default_theme")]
+    pub theme: String,
     /// How see-through menus, popovers and dialogs are: `glass`, `more-solid` or
     /// `solid`. The UI treats any other value as `glass`.
     #[serde(default = "default_menu_transparency")]
@@ -941,6 +945,10 @@ fn default_activity_detail() -> String {
     "compact".to_string()
 }
 
+fn default_theme() -> String {
+    "dusk".to_string()
+}
+
 fn default_menu_transparency() -> String {
     "glass".to_string()
 }
@@ -976,6 +984,7 @@ impl Default for UiPreferences {
             status_bar_visible: true,
             status_bar_hidden_items: Vec::new(),
             status_bar_account_usage: false,
+            theme: default_theme(),
             menu_transparency: default_menu_transparency(),
             update_channel: default_update_channel(),
             auto_resume_after_restart: true,
@@ -2370,6 +2379,25 @@ mod tests {
         assert_eq!(loaded.ui.chat_text_size, 130);
         assert_eq!(loaded.ui.sidebar_text_size, 80);
         assert_eq!(loaded.ui, cfg.ui);
+    }
+
+    #[test]
+    fn theme_stays_dusk_for_an_existing_install_and_round_trips() {
+        // A config file written before the setting existed keeps the dark theme.
+        let older: UiPreferences = serde_json::from_str(
+            r#"{"groupBy":"agent","orderBy":"updated","orderDirection":"desc","density":"compact"}"#,
+        )
+        .expect("parse ui section");
+        assert_eq!(older.theme, "dusk");
+        assert_eq!(UiPreferences::default().theme, "dusk");
+
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.ui.theme = "morning".to_string();
+        save_config(&path, &cfg).expect("save config");
+        let loaded = load_or_init_config(&path).expect("load config");
+        assert_eq!(loaded.ui.theme, "morning");
     }
 
     #[test]

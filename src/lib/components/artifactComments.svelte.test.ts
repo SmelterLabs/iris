@@ -6,6 +6,7 @@ import { failedPreview, openInArtifacts, resetArtifacts, setArtifactSession, typ
 import { resetComments } from '../fileCommentStore.svelte';
 import type { RightRailContext } from '../rightRailTabs';
 import type { SessionSummary } from '../types';
+import { applyTheme } from '../theme.svelte';
 import ArtifactViewerTab from './ArtifactViewerTab.svelte';
 
 const SESSION = {
@@ -264,6 +265,30 @@ describe('a document', () => {
     props.context = { ...props.context, session: SESSION };
     await settle();
     expect(q('[data-comment-body]')?.textContent).toBe('Which day?');
+  });
+
+  it('keeps comments, and words still being written, when the theme changes', async () => {
+    render();
+    await openFile('brief.md');
+    await commentOn('launch day', 'launch day', 'Which day?');
+    button('Edit')!.click();
+    await settle();
+    const editor = q<HTMLTextAreaElement>('textarea')!;
+    editor.value = 'Which day exactly?';
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    const before = q('.iris-artifact-doc');
+    const stop = applyTheme('morning');
+    try {
+      await settle();
+      // Diagrams are drawn again, which takes a new document.
+      expect(q('.iris-artifact-doc')).not.toBe(before);
+      expect(marked()).toBe('launch day');
+      expect(document.querySelectorAll('.iris-artifact-doc [data-comment-card]')).toHaveLength(1);
+      expect(q<HTMLTextAreaElement>('.iris-artifact-doc textarea')?.value).toBe('Which day exactly?');
+    } finally {
+      stop();
+      applyTheme('dusk');
+    }
   });
 
   it('is only read while no chat is there to write to', async () => {

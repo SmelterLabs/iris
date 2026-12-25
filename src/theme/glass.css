@@ -1,7 +1,7 @@
 /* Dusk to Morning Glass — Material & Surface Rules
  *
  * STRICT RULE: Zero literal color values in this file.
- * Every color MUST reference a CSS custom property from dusk.css.
+ * Every color MUST reference a CSS custom property from dusk.css and morning.css.
  */
 
 html,
@@ -13,7 +13,6 @@ body {
   overflow: hidden;
   font-family: var(--font-ui);
   -webkit-font-smoothing: antialiased;
-  font-feature-settings: "cv11", "ss03";
   background: var(--glass-ambient), var(--bg);
   background-attachment: fixed;
   color: var(--text);
@@ -34,7 +33,7 @@ body {
   color: var(--ink);
 }
 
-/* Native <select> option popups on dark glass */
+/* Native <select> option popups */
 select option,
 select optgroup {
   background-color: var(--glass-option-bg);
@@ -1888,6 +1887,24 @@ select optgroup {
 
 .iris-dot-dim {
   background-color: var(--text-dim);
+}
+
+/* An agent's own colour (agentColor.ts gives the element both properties): as it was chosen
+   in Dusk, and in Morning as dark as its name needs to be read. */
+.iris-agent-dot {
+  background-color: var(--agent-color);
+}
+
+.iris-agent-name {
+  color: var(--agent-color);
+}
+
+:root[data-theme="morning"] .iris-agent-dot {
+  background-color: var(--agent-color-on-light);
+}
+
+:root[data-theme="morning"] .iris-agent-name {
+  color: var(--agent-color-on-light);
 }
 
 .iris-brand-dot {
