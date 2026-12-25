@@ -33,6 +33,7 @@
     testSandboxConnection,
     updateSandbox,
   } from '../sandboxesIpc';
+  import { onEventsMissed } from '../transport';
   import { provideRailTabActions } from '../contextMenus/rightRail';
   import type { RightRailTabProps } from '../rightRailTabs';
   import { parseCommandError } from '../settings/workspace';
@@ -227,6 +228,17 @@
     if (savedId) select(savedId);
   }
 
+  const stopMissed = onEventsMissed(() => {
+    void listSandboxes().then(
+      (list) => {
+        if (!destroyed) sandboxes = list;
+      },
+      () => {
+        // The list on screen stays.
+      },
+    );
+  });
+
   onMount(() => {
     void (async () => {
       try {
@@ -245,6 +257,7 @@
   onDestroy(() => {
     destroyed = true;
     unlisten?.();
+    stopMissed();
     stopShowRequests();
   });
 

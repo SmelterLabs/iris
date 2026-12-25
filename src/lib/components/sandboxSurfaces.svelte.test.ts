@@ -41,6 +41,14 @@ const ipc = vi.hoisted(() => ({
   listenSandboxesChanged: vi.fn(),
 }));
 vi.mock('../sandboxesIpc', () => ipc);
+const missed = vi.hoisted(() => new Set<() => void>());
+vi.mock('../transport', async (original) => ({
+  ...(await original<typeof import('../transport')>()),
+  onEventsMissed: (fn: () => void) => {
+    missed.add(fn);
+    return () => missed.delete(fn);
+  },
+}));
 
 const MAIN: SandboxConfig = {
   id: 'sandbox-main',
@@ -696,6 +704,29 @@ describe('Sandbox tab across chat sessions', () => {
     await rail.show(A);
     expect(railEl()).toBeNull();
     expect(frame()).toBeNull();
+  });
+});
+
+describe('An open list of sandboxes after missed events', () => {
+  it.each([
+    ['the Sandbox tab', () => renderTab()],
+    ['Settings', () => renderSection()],
+  ])('is read again in %s', async (_where, render) => {
+    store = [MAIN];
+    await render();
+    expect(document.body.innerHTML).toContain(MAIN.name);
+    store = [{ ...MAIN, name: 'Renamed elsewhere' }];
+    missed.forEach((fn) => fn());
+    await settle();
+    expect(document.body.innerHTML).toContain('Renamed elsewhere');
+
+    // One that cannot be read leaves the list as it is.
+    ipc.listSandboxes.mockRejectedValueOnce(new Error('offline'));
+    missed.forEach((fn) => fn());
+    await settle();
+    expect(document.body.innerHTML).toContain('Renamed elsewhere');
+    for (const component of mounted.splice(0)) unmount(component);
+    expect(missed.size).toBe(0);
   });
 });
 

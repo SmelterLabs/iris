@@ -20,6 +20,7 @@
     testSandboxConnection,
     updateSandbox,
   } from '../sandboxesIpc';
+  import { onEventsMissed } from '../transport';
   import WorkspaceField from './WorkspaceField.svelte';
   import { parseCommandError } from './workspace';
 
@@ -70,6 +71,17 @@
     sandboxes !== null && (mode.kind === 'add' || (list.length === 0 && mode.kind === 'idle')),
   );
 
+  const stopMissed = onEventsMissed(() => {
+    void listSandboxes().then(
+      (list) => {
+        if (!destroyed) sandboxes = list;
+      },
+      () => {
+        // The list on screen stays.
+      },
+    );
+  });
+
   onMount(() => {
     void (async () => {
       try {
@@ -87,6 +99,7 @@
   onDestroy(() => {
     destroyed = true;
     unlisten?.();
+    stopMissed();
   });
 
   function closeMode() {

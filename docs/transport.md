@@ -312,7 +312,7 @@ A turn is a durable run on the gateway (`/v1/runs`), so it survives a closed cha
 Events are gone for a web page when its stream was down or when it was too slow for the channel. `handleEventsMissed` (`App.svelte`) then does two things:
 
 - **Unfinished runs.** The events of each are held from that moment on, because text shown after a gap would have a hole in it. `catchUpRun` asks `get_run` whether the run ended, and otherwise `missed_run_events(agentId, runId, lastEventId)` for the events after `lastSeq`, applies them and lets the held ones through; `lastSeq` drops what arrives twice. A failed request is repeated five times, then with the next event of the run.
-- **Everything else** is read again: sessions, hosts and approvals (`refreshAll`), configuration and shared preferences, sandboxes, the restart notice, and turns whose `iris://session-turn` was missed (`list_announced_turns`). Rounds run one after another, never side by side. The Schedules view, the job chip and the hosts in Settings listen to `onEventsMissed` themselves.
+- **Everything else** is read again: sessions, hosts and approvals (`refreshAll`), configuration and shared preferences, sandboxes, the restart notice, and turns whose `iris://session-turn` was missed (`list_announced_turns`). Rounds run one after another, never side by side. The Schedules view, the job chip, the Sandbox tab, and the hosts and sandboxes in Settings listen to `onEventsMissed` themselves.
 
 `missed_run_events` ([`missed_events.rs`](../src-tauri/src/missed_events.rs)) answers `{ frames, complete, followed }` to the page that asked and emits nothing: old events sent through the shared channel once more would put every slow client further behind.
 

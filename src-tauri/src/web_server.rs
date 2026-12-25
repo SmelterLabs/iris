@@ -1834,7 +1834,9 @@ mod tests {
                     };
                     let first = after.map_or(0, |after| after + 1);
                     let at_once = if after.is_some() { 1540 } else { 40 };
-                    let now = futures_util::stream::iter((first..at_once).map(event));
+                    // Asked for what follows the first event, it says it no longer has all of it.
+                    let cut_off = (after == Some(0)).then(|| Ok(Event::default().event("replay.truncated").data("{}")));
+                    let now = futures_util::stream::iter(cut_off.into_iter().chain((first..at_once).map(event)));
                     let later = futures_util::stream::once(async move {
                         let _ = go.recv().await;
                         futures_util::stream::iter((at_once..1540).map(event))
@@ -1898,6 +1900,9 @@ mod tests {
         assert_eq!((&missed["complete"], &missed["followed"]), (&json!(true), &json!(true)));
         let read: Vec<i64> = missed["frames"].as_array().unwrap().iter().filter_map(|f| f["json"]["seq"].as_i64()).collect();
         assert_eq!(read, (last + 1..1540).collect::<Vec<_>>());
+
+        let cut_off: Value = call("missed_run_events", run(Some(0))).await.unwrap().json().await.unwrap();
+        assert_eq!(cut_off, json!({ "frames": [], "complete": false, "followed": true }));
 
         // With nothing missed the gateway is not asked.
         let none: Value = call("missed_run_events", run(Some(1539))).await.unwrap().json().await.unwrap();

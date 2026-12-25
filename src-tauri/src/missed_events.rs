@@ -57,8 +57,9 @@ pub async fn missed_run_events(
     }
     let mut reached = false;
     let replay = state.gateway.stream_run_events(&cfg, &agent_id, &run_id, last_event_id.as_deref(), |frame| {
+        // Named in the data, or else by the stream itself, as the frontend reads it.
         let name = frame.json.as_ref().and_then(|data| data.get("event")?.as_str());
-        if name == Some("replay.truncated") {
+        if name.or(frame.event.as_deref()) == Some("replay.truncated") {
             return false;
         }
         reached = frame.seq().is_some_and(|seq| seq >= sent);
