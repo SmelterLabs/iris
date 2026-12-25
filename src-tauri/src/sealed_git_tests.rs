@@ -274,6 +274,18 @@ fn an_edit_in_a_submodule_that_is_staged_is_marked_too() {
     assert_eq!(sealed.status(&repo, &[], 1000).ok().unwrap().bytes, b"AM lib\0");
 }
 
+/// Git refuses some of these settings, but only after it looked there, so it may not be started.
+#[cfg(windows)]
+#[test]
+fn a_folder_of_references_that_a_setting_names_is_not_opened() {
+    let Some((_dir, repo, _)) = places() else { return };
+    committed_repo(&repo, &[("notes.txt", "one\n")]);
+    let limits = Limits::new(Duration::from_secs(60));
+    assert!(matches!(leads_away(&repo, &limits), Ok(false)));
+    git_in(&repo, &["config", "extensions.refStorage", "files://" /* and a place */]);
+    assert!(matches!(leads_away(&repo, &limits), Ok(true)));
+}
+
 #[test]
 fn submodules_inside_submodules_are_read_and_a_broken_one_hides_nothing() {
     let Some((_dir, repo, _)) = places() else { return };

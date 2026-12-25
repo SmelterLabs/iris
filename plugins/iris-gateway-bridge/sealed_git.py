@@ -15,7 +15,12 @@ of the ignore and attribute rules, and a configuration with the settings listed 
   every submodule is looked at here in the same way as the repository around it.
 - The working folder is the one that holds ``.git``, whatever ``core.worktree`` says.
 - One reading has one time limit and one limit for everything it copies, submodules included.
+- Requests for one folder take turns, on a few threads that only git uses. A repository in which
+  git stalls keeps neither the gateway's other routes nor other folders waiting for long.
 - Git is started from an absolute folder of ``PATH``, never from the folder the gateway runs in.
+- On Windows git is not started for a repository whose own files lead to another computer: a link,
+  the ``.git`` file of a worktree, an included configuration, a borrowed object store. It would
+  open them, and that signs in there (``_leads_away``).
 
 The desktop app does the same for its own computer (``src-tauri/src/sealed_git.rs``). Keep the two
 alike.
@@ -23,6 +28,7 @@ alike.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import shutil
@@ -32,9 +38,13 @@ import tempfile
 import threading
 import time
 import uuid
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from typing import IO, Callable, Iterator, NamedTuple, Optional
+from typing import IO, Any, Callable, Iterator, NamedTuple, Optional
+
+from .local_links import LeadsAway, check, is_link, is_link_status, look, named_by, names_elsewhere, realpath
+from .secret_files import open_without_waiting
 
 # Settings that shape what ``status`` and ``diff`` report and name no program. They are all that is
 # taken over from a repository's own configuration.
@@ -73,14 +83,36 @@ MAX_SHORT_ANSWER_BYTES = 256 * 1024
 # Largest file of ignore or attribute rules that a repository's settings may name.
 MAX_RULES_BYTES = 16 * 1024 * 1024
 MAX_SUBMODULE_LIST_BYTES = 4 * 1024 * 1024
+MAX_FOLDERS_BYTES = 16 * 1024 * 1024
 READ_CHUNK_BYTES = 65536
 # Submodules of the asked repository that are read at the same time.
 SUBMODULES_AT_ONCE = 8
 # How deep submodules inside submodules are followed. Links can make them endless.
 MAX_SUBMODULE_DEPTH = 10
+# How long to wait for a stopped git to be gone.
+STOP_SECONDS = 5
+# Requests that read a repository at the same time.
+REQUESTS_AT_ONCE = 8
+
+# What git opens in a git directory to answer the commands used here.
+GIT_DIR_NAMES = (
+    "HEAD", "commondir", "config", "config.worktree", "index", "info", "info/attributes",
+    "info/exclude", "info/grafts", "info/sparse-checkout", "objects", "packed-refs", "refs",
+    "reftable", "shallow",
+)  # fmt: skip
+# Links from one reference to the next, object stores that borrow from another, and files that
+# include one another: git follows no more than this either.
+MAX_CHAIN = 10
+# How deep git keeps files in an object store, as in ``objects/info/commit-graphs``.
+MAX_STORE_DEPTH = 3
 
 OBJECT_ID = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
 SHARED_INDEX = re.compile(r"sharedindex\.(?:[0-9a-f]{40}|[0-9a-f]{64})")
+# A prepared index or commit can hold any text as a path: one that starts at a drive or at the top
+# of one, or that goes up again.
+LEAVES_THE_FOLDER = re.compile(rb"^(?:.|[\xc2-\xff][\x80-\xbf]{1,3}):|(?:^|/)[. ]*(?:/|$)", re.DOTALL)
+# Windows opens a folder of another name for these.
+CHANGED_BY_WINDOWS = re.compile(r"[\x00-\x1f\"*:<>?|]|[. ](?:/|$)")
 
 
 class GitFailure(Exception):
@@ -132,6 +164,23 @@ class Limits:
             return fits
 
 
+# Not the threads of the event loop: those also serve uploads, previews and folder lists.
+_workers = ThreadPoolExecutor(REQUESTS_AT_ONCE, thread_name_prefix="iris-git-request")
+# Whose turn it is, for each folder that is being asked about.
+_turns: "weakref.WeakValueDictionary[tuple[int, str], asyncio.Semaphore]" = weakref.WeakValueDictionary()
+
+
+async def in_turn(folder: Any, work: "Callable[[], Any]") -> Any:
+    """Do blocking git work for a request that names ``folder``, once those before it are done."""
+    loop = asyncio.get_running_loop()
+    key = (id(loop), os.path.normcase(folder.strip()) if isinstance(folder, str) else "")
+    turn = _turns.get(key)
+    if turn is None:
+        turn = _turns[key] = asyncio.Semaphore(1)
+    async with turn:
+        return await loop.run_in_executor(_workers, work)
+
+
 def find_git() -> str:
     """The installed git, from the absolute folders of ``PATH``.
 
@@ -157,6 +206,7 @@ def _run(
     read: Read,
     variables: "Optional[dict[str, str]]" = None,
     with_errors: bool = False,
+    given: Optional[IO[bytes]] = None,
 ) -> "tuple[Output, bytes]":
     """Run git in ``folder``, set up to read only: no prompt, no index refresh written back, no
     missing object fetched, no bare repository picked up inside another one, paths taken literally.
@@ -175,14 +225,14 @@ def _run(
         GIT_LITERAL_PATHSPECS="1",
         GIT_NO_LAZY_FETCH="1",
         GIT_ALLOW_PROTOCOL="",
-        **(variables or {}),
     )
+    env.update(variables or {})
     try:
         process = subprocess.Popen(
             (find_git(), *(part for option in options for part in ("-c", option)), *args),
             cwd=folder,
             env=env,
-            stdin=subprocess.DEVNULL,
+            stdin=given if given is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE if with_errors else subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -211,7 +261,7 @@ def _run(
             raise GitFailure(FAILED)
         data, truncated = answer[0]
         if truncated:
-            process.kill()
+            _stop(process)
         try:
             code = process.wait(max(limits.time_left(), 0.01))
         except subprocess.TimeoutExpired:
@@ -220,12 +270,38 @@ def _run(
         return Output(data, None if truncated else code, truncated), errors
     finally:
         if process.poll() is None:
-            process.kill()
-            process.wait()
+            _stop(process)
         if not thread.is_alive():
             process.stdout.close()
         if process.stderr is not None:
             process.stderr.close()
+
+
+def _stop(process: "subprocess.Popen[bytes]") -> None:
+    """End git. The ``git`` on the ``PATH`` of Windows is usually a launcher, and ending only that
+    would leave the real one running."""
+    if os.name == "nt":
+        taskkill = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "taskkill.exe")
+        try:
+            subprocess.run(
+                (taskkill, "/PID", str(process.pid), "/T", "/F"),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=STOP_SECONDS,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        process.kill()
+    except OSError:
+        pass  # it is ending already
+    try:
+        process.wait(STOP_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def _up_to(limit: int) -> Read:
@@ -242,15 +318,14 @@ def _up_to(limit: int) -> Read:
 
 
 def _submodule_paths(stream: IO[bytes]) -> "tuple[bytes, bool]":
-    """The paths of the submodules in the output of ``git ls-files -v --stage -z``. The mark ``H``
-    leaves out entries that ``git status`` does not look into (``skip-worktree``,
-    ``assume-unchanged``) and unmerged ones, which it always reports."""
+    """The submodules in the output of ``git ls-files -v --stage -z``: the mark of each, and its
+    path."""
     paths, total, rest = [], 0, b""
     while chunk := stream.read(READ_CHUNK_BYTES):
         *records, rest = (rest + chunk).split(b"\x00")
         for record in records:
-            if record.startswith(b"H 160000 "):
-                paths.append(record.partition(b"\t")[2])
+            if record[1:].startswith(b" 160000 "):
+                paths.append(record[:1] + record.partition(b"\t")[2])
                 total += len(paths[-1])
         # No path is as long as the second limit: the index was made to fill the memory.
         if total > MAX_SUBMODULE_LIST_BYTES or len(rest) > MAX_SHORT_ANSWER_BYTES:
@@ -258,15 +333,70 @@ def _submodule_paths(stream: IO[bytes]) -> "tuple[bytes, bool]":
     return b"\x00".join(paths), False
 
 
-def _read_path_file(path: str) -> Optional[bytes]:
-    """A small file of a git directory that holds one path, such as ``commondir``."""
+def _folders_named(stream: IO[bytes]) -> "tuple[bytes, bool]":
+    """The folders of the paths that git lists with ``-z``. For a path that does not stay below the
+    working folder this gives one that starts with ``/``."""
+    folders: "dict[bytes, None]" = {}
+    total, rest = 0, b""
+    while chunk := stream.read(READ_CHUNK_BYTES):
+        *paths, rest = (rest + chunk).split(b"\x00")
+        for path in paths:
+            path = path.replace(b"\\", b"/")
+            folder = b"/" + path if LEAVES_THE_FOLDER.search(path) else path.rpartition(b"/")[0]
+            if folder not in folders:
+                folders[folder] = None
+                total += len(folder)
+        if total > MAX_FOLDERS_BYTES or len(rest) > MAX_SHORT_ANSWER_BYTES:
+            return b"", True
+    return b"\x00".join(folders), False
+
+
+# --- The files in which git keeps a path. Read here only, and the way git reads them: what is read
+# in another way can be judged harmless and still lead git somewhere else.
+
+
+def read_path_file(path: str) -> Optional[bytes]:
+    """A file of git that holds paths: ``.git``, ``commondir``, ``alternates``, a reference. ``None``
+    when there is none. ``OSError`` when it leads to another computer, or cannot be read to its end
+    here, as git would."""
+    check(path)
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
             return None
-        with open(path, "rb") as handle:
-            return handle.read(MAX_SHORT_ANSWER_BYTES).rstrip(b"\r\n")
-    except OSError:
+    except (OSError, ValueError):
         return None
+    with open_without_waiting(path) as handle:
+        text = handle.read(MAX_SHORT_ANSWER_BYTES + 1)
+    if len(text) > MAX_SHORT_ANSWER_BYTES:
+        raise LeadsAway
+    # To git the text ends at the first zero byte.
+    return text.rstrip(b"\r\n").partition(b"\x00")[0]
+
+
+def _named(folder: str, text: bytes) -> str:
+    try:
+        return named_by(folder, os.fsdecode(text))
+    except ValueError:  # not text
+        raise LeadsAway from None
+
+
+def git_dir_at(top: str) -> Optional[str]:
+    """The git directory that the ``.git`` in a folder is, or names. ``OSError`` when it leads to
+    another computer."""
+    marker = os.path.join(top, ".git")
+    check(marker)
+    if os.path.isdir(marker):
+        return marker
+    text = read_path_file(marker)
+    # Git takes exactly one space here, and anything after it as part of the path.
+    named = text[len(b"gitdir: ") :] if text and text.startswith(b"gitdir: ") else None
+    return _named(top, named) if named else None
+
+
+def _common_dir_of(git_dir: str) -> Optional[str]:
+    """The directory that a linked worktree shares with its repository."""
+    named = read_path_file(os.path.join(git_dir, "commondir"))
+    return None if named is None else _named(git_dir, named)
 
 
 def _same(one: str, other: str) -> bool:
@@ -290,12 +420,11 @@ def _work_tree_of(folder: str, git_dir: str) -> Optional[str]:
     starts = (real,) if os.pardir in folder.replace("\\", "/").split("/") else (folder, real)
     for top in starts:
         while True:
-            entry = os.path.join(top, ".git")
-            if not os.path.isdir(entry):
-                text = _read_path_file(entry)
-                named = text[len(b"gitdir: ") :] if text and text.startswith(b"gitdir: ") else None
-                entry = os.path.join(top, os.fsdecode(named)) if named else entry
-            if _same(entry, git_dir):
+            try:
+                named = git_dir_at(top)
+            except OSError:
+                named = None
+            if named is not None and _same(named, git_dir):
                 return top
             parent = os.path.dirname(top)
             if parent == top:
@@ -380,6 +509,7 @@ class SealedRepo:
         self._head = head
         self._settings = settings
         self._private = private
+        self._listed: "dict[str, Output]" = {}
         self._variables = {"GIT_DIR": private, "GIT_WORK_TREE": top, "GIT_OBJECT_DIRECTORY": objects}
 
     def _fill(self, git_dir: str, common_dir: str, shared_index: Optional[str]) -> None:
@@ -419,10 +549,12 @@ class SealedRepo:
         if setting.users_own or setting.key not in (b"core.attributesfile", b"core.excludesfile"):
             return True
         named = os.fsdecode(setting.value or b"")
-        if named[:2].replace("\\", "/") == "//":
+        if names_elsewhere(named):
             return False
         try:
-            info = os.stat(os.path.join(self.top, os.path.expanduser(named)))
+            file = os.path.join(self.top, os.path.expanduser(named))
+            check(file)
+            info = os.stat(file)
         except (OSError, ValueError):
             return False
         return stat.S_ISREG(info.st_mode) and info.st_size <= MAX_RULES_BYTES
@@ -463,20 +595,118 @@ class SealedRepo:
         self, folder: str, options: "tuple[str, ...]", limit: int, depth: int
     ) -> "tuple[Output, bool]":
         """The second value is ``False`` when the time ran out while submodules were looked at."""
+        listed = self._submodules(folder)
         args = ("status", "--porcelain=v1", "-z", "--ignore-submodules=dirty", *options)
         output = self._read(folder, args, _up_to(limit))
         if output.truncated:
             return output._replace(data=output.data[: output.data.rfind(b"\x00") + 1]), True
         if output.code != 0:
             raise GitFailure(FAILED)
-        data, in_time = self._with_submodules(folder, output.data, depth)
+        data, in_time = self._with_submodules(listed, output.data, depth)
         return output._replace(data=data), in_time
 
-    def _with_submodules(self, folder: str, porcelain: bytes, depth: int) -> "tuple[bytes, bool]":
+    def _submodules(self, folder: str) -> Output:
+        """The submodules in ``folder``. See ``_submodule_paths``."""
+        if folder not in self._listed:
+            args = ("ls-files", "-v", "--stage", "--full-name", "-z")
+            self._listed[folder] = self._read(folder, args, _submodule_paths)
+        return self._listed[folder]
+
+    def _check_work_tree(self) -> None:
+        """Raise ``OSError`` when git would be led to another computer in the working folder.
+
+        Git goes through every folder that the index or the last commit names, looks for a
+        repository in every other one, and reads the settings of each submodule. It does so for
+        folders behind a junction too. Symbolic links it only follows on the way to a named file.
+        """
+        named = [self._read(self.top, ("ls-files", "--full-name", "-z"), _folders_named)]
+        if self._head:
+            only_there = ("diff-index", "--cached", "--no-renames", "--ignore-submodules=all", "--name-only", "-z")
+            named.append(self._read(self.top, (*only_there, "HEAD"), _folders_named))
+        folders = {""}
+        for answer in named:
+            if answer.truncated or answer.code != 0:
+                raise GitFailure(FAILED)
+            for path in filter(None, answer.data.split(b"\x00")):
+                if path.startswith(b"/"):
+                    raise LeadsAway
+                folder = path.decode("utf-8")  # git gives other bytes a name of its own making
+                while folder and folder not in folders:
+                    folders.add(folder)
+                    folder = folder.rpartition("/")[0]
+
+        # Folders to look into, and how many junctions lead there.
+        ahead = [("", 0)]
+        not_entered = set()
+        for folder in sorted(filter(None, folders)):  # each after the one it is in
+            self._keep_time()
+            path = os.path.join(self.top, folder)
+            if CHANGED_BY_WINDOWS.search(folder):
+                check(os.path.join(path, "x"))
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            if is_link_status(info):
+                check(path)
+            if folder.rpartition("/")[0] in not_entered or stat.S_ISLNK(info.st_mode):
+                not_entered.add(folder)
+            elif stat.S_ISDIR(info.st_mode) or is_link_status(info):
+                ahead.append((folder, 0))
+
+        while ahead:
+            found: "dict[str, int]" = {}
+            for folder, junctions in ahead:
+                self._keep_time()
+                try:
+                    entries = os.scandir(os.path.join(self.top, folder))
+                except OSError:  # git cannot list it either
+                    continue
+                with entries:
+                    for entry in entries:
+                        if entry.is_symlink() or entry.name.lower() == ".git":
+                            continue
+                        behind = junctions
+                        if is_link(entry):
+                            behind += 1
+                            check(entry.path)
+                            if behind > MAX_CHAIN:
+                                raise LeadsAway
+                        elif not entry.is_dir(follow_symlinks=False):
+                            continue
+                        name = f"{folder}/{entry.name}" if folder else entry.name
+                        if name not in folders:
+                            if os.path.lexists(os.path.join(entry.path, ".git")):
+                                _check_repository(entry.path, self._limits, False)
+                                listed = self._submodules(self.top).data.split(b"\x00")
+                                if any(submodule[1:] == os.fsencode(name) for submodule in listed):
+                                    continue
+                            found[name] = behind
+            ahead = [(name, found[name]) for name in found.keys() - self._ignored(list(found))]
+
+    def _keep_time(self) -> None:
+        if self._limits.time_left() <= 0:
+            raise GitFailure(TIMED_OUT)
+
+    def _ignored(self, folders: "list[str]") -> "set[str]":
+        """Those that git leaves out. It does not look into them."""
+        if not folders:
+            return set()
+        with tempfile.TemporaryFile(dir=self._private) as asked:
+            asked.write(b"\x00".join(os.fsencode(folder) for folder in folders))
+            asked.seek(0)
+            args = ("check-ignore", "-z", "--stdin")
+            # This command takes no other paths than literal ones, and fails when told to.
+            variables = {**self._variables, "GIT_LITERAL_PATHSPECS": "0"}
+            answer, _ = _run(self.top, args, self._limits, _up_to(MAX_FOLDERS_BYTES), variables, given=asked)
+        return {os.fsdecode(folder) for folder in answer.data.split(b"\x00")} if answer.code == 0 else set()
+
+    def _with_submodules(self, listed: Output, porcelain: bytes, depth: int) -> "tuple[bytes, bool]":
         """Add what ``git status`` was told to leave out: the submodules in which files were
         changed."""
-        listed = self._read(folder, ("ls-files", "-v", "--stage", "--full-name", "-z"), _submodule_paths)
-        paths = [path for path in listed.data.split(b"\x00") if path]
+        # Without the mark "H", git does not look into it (``skip-worktree``, ``assume-unchanged``)
+        # or always reports it (unmerged).
+        paths = [entry[1:] for entry in listed.data.split(b"\x00") if entry[:1] == b"H"]
         if not paths or depth >= MAX_SUBMODULE_DEPTH:
             return porcelain, True
         choices = self._submodule_choices()
@@ -585,6 +815,144 @@ class SealedRepo:
         return self._read(self.top, (*own, "--", "/dev/null", path), _up_to(limit))
 
 
+# --------------------------------------------------------------------------- git files that lead away
+
+
+def _leads_away(folder: str, limits: Limits) -> bool:
+    """Whether git, started in ``folder``, would open something on another computer because of what
+    the repository around it says."""
+    if os.name != "nt":
+        return False
+    try:
+        # Git looks for ``.git`` in the folder and in each one above it, by its real path.
+        for start in dict.fromkeys((os.path.abspath(folder), realpath(folder))):
+            top = start
+            while True:
+                _check_repository(top, limits, True)
+                above = os.path.dirname(top)
+                if above == top:
+                    break
+                top = above
+    except GitFailure:
+        raise
+    except (OSError, ValueError):
+        return True
+    return False
+
+
+def _is_there(path: str) -> bool:
+    check(path)
+    return os.path.exists(path)
+
+
+def _check_repository(top: str, limits: Limits, with_objects: bool) -> None:
+    """Raise ``OSError`` when the repository whose working folder is ``top`` leads away. Git opens
+    no objects of a submodule to tell which commit is checked out there."""
+    store = git_dir_at(top)
+    if store is not None:
+        check(os.path.join(top, ".gitmodules"))
+        _check_git_dir(store, limits, with_objects)
+    elif _is_there(os.path.join(top, "HEAD")):  # git tries the folder itself as a git directory
+        _check_git_dir(top, limits, False)
+
+
+def _check_git_dir(store: str, limits: Limits, with_objects: bool) -> None:
+    shared = _common_dir_of(store) or store
+    for home in dict.fromkeys((store, shared)):
+        for name in GIT_DIR_NAMES:
+            check(os.path.join(home, name))
+        # The newer form of references: a list of files.
+        tables = os.path.join(home, "reftable")
+        for table in (read_path_file(os.path.join(tables, "tables.list")) or b"").split(b"\n"):
+            check(_named(tables, table))
+
+    # The reference that HEAD names, and the one that names in turn.
+    name = "HEAD"
+    for _ in range(MAX_CHAIN):
+        found = None
+        for home in dict.fromkeys((store, shared)):
+            path = os.path.join(home, name)
+            found = read_path_file(path) or found
+        if not found or not found.startswith(b"ref:"):
+            break
+        name = found[len(b"ref:") :].decode("utf-8", errors="replace").strip()
+        if names_elsewhere(name):
+            raise LeadsAway
+
+    with os.scandir(store) as entries:
+        for entry in entries:
+            if SHARED_INDEX.fullmatch(entry.name):
+                check(entry.path)
+    for home in dict.fromkeys((store, shared)):
+        for name in ("config", "config.worktree"):
+            _check_settings(os.path.join(home, name), store, limits, MAX_CHAIN)
+    if with_objects:
+        _check_objects(os.path.join(shared, "objects"), MAX_CHAIN)
+
+
+def _check_settings(file: str, store: str, limits: Limits, depth: int) -> None:
+    """A configuration file, and those it includes. Git opens the ones it includes, and the working
+    folder it names."""
+    if not _is_there(file):
+        return
+    with open(file, "rb") as handle:
+        text = handle.read(MAX_SETTINGS_BYTES + 1).lower()
+    if len(text) > MAX_SETTINGS_BYTES or not depth:
+        raise LeadsAway
+    # None of these words can be written in another way, and most files have none of them.
+    if not any(word in text for word in (b"include", b"worktree", b"refstorage")):
+        return
+    # Read by git, away from the repository, so that it opens this one file only.
+    args = ("config", "--file", os.path.abspath(file), "--no-includes", "--list", "-z")
+    nowhere = {"GIT_DIR": os.devnull}
+    listed, _ = _run(tempfile.gettempdir(), args, limits, _up_to(MAX_SETTINGS_BYTES), nowhere)
+    if listed.code != 0:  # git opens what comes before a mistake
+        raise LeadsAway
+    for entry in listed.data.split(b"\x00"):
+        key, _, value = entry.partition(b"\n")
+        if key == b"core.worktree":
+            _named(store, value)
+        elif key == b"extensions.refstorage" and b"://" in value:
+            raise LeadsAway  # references kept in a folder of their own, which is not looked into
+        elif key == b"include.path" or (key.startswith(b"includeif.") and key.endswith(b".path")):
+            if value.startswith(b"%(prefix)"):  # below the folder git is installed in
+                continue
+            named = _named(os.path.dirname(os.path.abspath(file)), _from_home(value))
+            _check_settings(named, store, limits, depth - 1)
+
+
+def _from_home(value: bytes) -> bytes:
+    """``~`` as git reads it, which asks ``HOME`` first."""
+    home = os.environ.get("HOME")
+    if home and value.startswith(b"~/"):
+        return os.fsencode(home) + value[1:]
+    return os.fsencode(os.path.expanduser(os.fsdecode(value))) if value.startswith(b"~") else value
+
+
+def _check_objects(folder: str, depth: int) -> None:
+    """An object store, and those it borrows from."""
+    if not _is_there(folder):
+        return
+    _check_links_in(folder, MAX_STORE_DEPTH)
+    borrowed = read_path_file(os.path.join(folder, "info", "alternates"))
+    for line in (borrowed or b"").split(b"\n"):
+        line = line.rstrip(b"\r")
+        if line and not line.startswith(b"#"):
+            # A quoted line is one that no path on Windows needs.
+            if line.startswith(b'"') or not depth:
+                raise LeadsAway
+            _check_objects(_named(folder, line), depth - 1)
+
+
+def _check_links_in(folder: str, depth: int) -> None:
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if is_link(entry):
+                check(entry.path)
+            if depth > 1 and look(entry).is_dir:
+                _check_links_in(entry.path, depth - 1)
+
+
 def _is_below(path: bytes) -> bool:
     """Whether a path from the index stays below the working folder. A prepared index can hold any
     text there."""
@@ -633,6 +1001,8 @@ def _shared_index_name(folder: str, git_dir: str, limits: Limits) -> Optional[st
 @contextmanager
 def open_repo(folder: str, limits: Limits) -> Iterator[SealedRepo]:
     """The repository that ``folder`` is in. Nothing that this runs compares files."""
+    if _leads_away(folder, limits):
+        raise GitFailure(NOT_REPO)
     # Prints the git directory and then the last commit, if there is one.
     args = ("rev-parse", "--absolute-git-dir", "--revs-only", "HEAD")
     answer, errors = _run(folder, args, limits, _up_to(MAX_SHORT_ANSWER_BYTES), with_errors=True)
@@ -648,8 +1018,11 @@ def open_repo(folder: str, limits: Limits) -> Iterator[SealedRepo]:
         if top is None:
             raise GitFailure(NOT_REPO)
         # A linked worktree keeps its index and commit beside, not in, the shared directory.
-        common = _read_path_file(os.path.join(git_dir, "commondir"))
-        common_dir = git_dir if common is None else os.path.join(git_dir, os.fsdecode(common))
+        try:
+            common = _common_dir_of(git_dir)
+        except OSError:
+            raise GitFailure(NOT_REPO) from None
+        common_dir = common or git_dir
 
         settings = _read_settings(folder, limits)
         bare = (_last_value(settings, b"core.bare") or b"").lower() in (b"true", b"yes", b"on", b"1")
@@ -664,6 +1037,11 @@ def open_repo(folder: str, limits: Limits) -> Iterator[SealedRepo]:
         os.mkdir(private, 0o700)
         repo = SealedRepo(limits, top, head, os.path.join(common_dir, "objects"), settings, private)
         repo._fill(git_dir, common_dir, shared_index)
+        if os.name == "nt":
+            try:
+                repo._check_work_tree()
+            except (OSError, ValueError):
+                raise GitFailure(NOT_REPO) from None
     except (OSError, ValueError):
         if private is not None:
             shutil.rmtree(private, ignore_errors=True)

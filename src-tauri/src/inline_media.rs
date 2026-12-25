@@ -16,6 +16,7 @@ use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
 use crate::gateway::GatewayError;
 use crate::gateway_answers::{parse_json, MAX_ANSWER_BYTES};
+use crate::local_links;
 use crate::media_stream::{content_disposition, Source};
 use crate::secret_files::{names_secret, open_checked, OpenError, SecretRule};
 use crate::workspace_files::is_network_path;
@@ -25,7 +26,7 @@ use image::{imageops::FilterType, ImageFormat, ImageReader};
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::Value;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{Cursor, Read};
 #[cfg(windows)]
 use std::path::Component;
@@ -386,7 +387,7 @@ fn inspect_local(
             "Access to this path is restricted.",
         );
     }
-    let canonical = match fs::canonicalize(&expanded) {
+    let canonical = match local_links::canonicalize(&expanded) {
         Ok(p) => p,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return InlineMediaResult::unavailable(
@@ -396,12 +397,13 @@ fn inspect_local(
                 "File not found.",
             );
         }
-        Err(_) => {
+        Err(e) => {
+            let away = local_links::leads_away(&e);
             return InlineMediaResult::unavailable(
                 raw_kind,
                 fallback_name,
                 true,
-                "File could not be accessed.",
+                if away { "This link leads to another computer." } else { "File could not be accessed." },
             );
         }
     };
@@ -834,7 +836,7 @@ pub fn open_local_file(cfg: &IrisConfig, agent_id: &str, raw_path: &str) -> Resu
         return Err("Only files on this computer can be opened directly.".to_string());
     }
     let expanded = expand_local_path(raw_path).ok_or_else(|| "Invalid file path.".to_string())?;
-    let canonical = fs::canonicalize(&expanded).map_err(|_| "File not found.".to_string())?;
+    let canonical = local_links::canonicalize(&expanded).map_err(|_| "File not found.".to_string())?;
     if names_secret(&canonical) {
         return Err("Access to this path is restricted.".to_string());
     }
@@ -876,6 +878,7 @@ mod tests {
     use super::*;
     use crate::config::{AgentConfig, HostConfig};
     use image::{DynamicImage, Rgba, RgbaImage};
+    use std::fs;
     use tempfile::tempdir;
 
     fn sample_png(width: u32, height: u32, alpha: u8) -> Vec<u8> {
@@ -944,6 +947,21 @@ mod tests {
         }
         let home = BaseDirs::new().unwrap().home_dir().to_path_buf();
         assert_eq!(expand_local_path("~/plot.png"), Some(home.join("plot.png")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_picture_that_is_a_link_to_another_computer_is_not_opened() {
+        use crate::local_links::tests::{link_to, REFUSED_TARGET};
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("plot.png"), sample_png(20, 10, 255)).unwrap();
+        let shown = |name: &str| resolve_local_media(dir.path().join(name).to_str().unwrap(), MediaMode::Inline);
+        if !link_to(REFUSED_TARGET, &dir.path().join("away.png"), false) {
+            return;
+        }
+        link_to("plot.png", &dir.path().join("same.png"), false);
+        assert_eq!(shown("away.png").reason.as_deref(), Some("This link leads to another computer."));
+        assert_eq!(shown("same.png").status, "ok");
     }
 
     #[test]

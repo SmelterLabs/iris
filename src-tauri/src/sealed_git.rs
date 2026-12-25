@@ -15,16 +15,21 @@
 //!   and every submodule is looked at here in the same way as the repository around it.
 //! - The working folder is the one that holds `.git`, whatever `core.worktree` says.
 //! - One reading has one time limit and one limit for everything it copies, submodules included.
+//! - On Windows git is not started for a repository whose own files lead to another computer: a
+//!   link, the `.git` file of a worktree, an included configuration, a borrowed object store. It
+//!   would open them, and that signs in there (`leads_away`).
 //!
 //! The bridge plugin does the same for other computers (`sealed_git.py`). Keep the two alike.
 
+use crate::local_links;
+use crate::secret_files::open_without_waiting;
 use crate::workspace_files::{display_path, is_network_path, is_safe_repo_path};
 use directories::BaseDirs;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -88,12 +93,25 @@ const MAX_SHORT_ANSWER_BYTES: usize = 256 * 1024;
 /// Largest file of ignore or attribute rules that a repository's settings may name.
 const MAX_RULES_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SUBMODULE_LIST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FOLDERS_BYTES: usize = 16 * 1024 * 1024;
 /// Submodules of the asked repository that are read at the same time.
 const SUBMODULES_AT_ONCE: usize = 8;
 /// How deep submodules inside submodules are followed. Links can make them endless.
 const MAX_SUBMODULE_DEPTH: usize = 10;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// What git opens in a git directory to answer the commands used here.
+const GIT_DIR_NAMES: &[&str] = &[
+    "HEAD", "commondir", "config", "config.worktree", "index", "info", "info/attributes",
+    "info/exclude", "info/grafts", "info/sparse-checkout", "objects", "packed-refs", "refs",
+    "reftable", "shallow",
+];
+/// Links from one reference to the next, object stores that borrow from another, and files that
+/// include one another: git follows no more than this either.
+const MAX_CHAIN: usize = 10;
+/// How deep git keeps files in an object store, as in `objects/info/commit-graphs`.
+const MAX_STORE_DEPTH: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GitFailure {
@@ -193,21 +211,19 @@ fn run(
     let (bytes, truncated) = match answer {
         Ok(Some(answer)) => answer,
         _ => {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop(&mut child);
             return Err(if answer.is_err() { GitFailure::TimedOut } else { GitFailure::Failed });
         }
     };
     if truncated {
-        let _ = child.kill();
+        stop(&mut child);
     }
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if !limits.time_left().is_zero() => std::thread::sleep(Duration::from_millis(2)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop(&mut child);
                 return Err(GitFailure::TimedOut);
             }
         }
@@ -218,6 +234,25 @@ fn run(
     }
     let exit_code = if truncated { None } else { status.code() };
     Ok((GitOutput { bytes, exit_code, truncated }, String::from_utf8_lossy(&errors).into_owned()))
+}
+
+/// End git. The `git` on the search path of Windows is usually a launcher, and ending only that
+/// would leave the real one running.
+fn stop(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let _ = Command::new(Path::new(&windows).join("System32").join("taskkill.exe"))
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Read at most `limit` bytes; the second value tells whether there was more.
@@ -231,9 +266,7 @@ fn up_to(limit: usize) -> impl FnOnce(ChildStdout) -> (Vec<u8>, bool) + Send + '
     }
 }
 
-/// The paths of the submodules in the output of `git ls-files -v --stage -z`. The mark `H` leaves
-/// out entries that `git status` does not look into (`skip-worktree`, `assume-unchanged`) and
-/// unmerged ones, which it always reports.
+/// The submodules in the output of `git ls-files -v --stage -z`: the mark of each, and its path.
 fn submodule_paths(stdout: ChildStdout) -> (Vec<u8>, bool) {
     let mut stdout = BufReader::new(stdout);
     let (mut paths, mut record) = (Vec::new(), Vec::new());
@@ -245,8 +278,9 @@ fn submodule_paths(stdout: ChildStdout) -> (Vec<u8>, bool) {
         if record.len() == MAX_SHORT_ANSWER_BYTES {
             return (paths, true);
         }
-        if record.starts_with(b"H 160000 ") {
+        if record.get(1..).is_some_and(|rest| rest.starts_with(b" 160000 ")) {
             if let Some(tab) = record.iter().position(|b| *b == b'\t') {
+                paths.push(record[0]);
                 paths.extend_from_slice(&record[tab + 1..]);
             }
         }
@@ -273,17 +307,96 @@ fn is_object_id(text: &[u8]) -> bool {
     matches!(text.len(), 40 | 64) && text.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Read a small file of a git directory that holds one path, such as `commondir`.
-fn read_path_file(file: &Path) -> Option<Vec<u8>> {
-    if !fs::metadata(file).ok()?.is_file() {
-        return None;
+/// The folders of the paths that git lists with `-z`. For a path that does not stay below the
+/// working folder this gives one that starts with `/`.
+fn folders_named(stdout: ChildStdout) -> (Vec<u8>, bool) {
+    let mut stdout = BufReader::new(stdout);
+    let (mut folders, mut total, mut path) = (HashSet::new(), 0, Vec::new());
+    while matches!(
+        stdout.by_ref().take(MAX_SHORT_ANSWER_BYTES as u64).read_until(0, &mut path),
+        Ok(read) if read > 0
+    ) {
+        if path.len() == MAX_SHORT_ANSWER_BYTES || total > MAX_FOLDERS_BYTES {
+            return (Vec::new(), true);
+        }
+        path.pop();
+        path.iter_mut().filter(|b| **b == b'\\').for_each(|b| *b = b'/');
+        if leaves_the_folder(&path) {
+            path.insert(0, b'/');
+        } else {
+            path.truncate(path.iter().rposition(|b| *b == b'/').unwrap_or(0));
+        }
+        if !folders.contains(&path) {
+            total += path.len();
+            folders.insert(std::mem::take(&mut path));
+        }
+        path.clear();
+    }
+    (folders.into_iter().collect::<Vec<_>>().join(&0), false)
+}
+
+/// A prepared index or commit can hold any text as a path: one that starts at a drive or at the
+/// top of one, or that goes up again.
+fn leaves_the_folder(path: &[u8]) -> bool {
+    path.split(|b| *b == b'/').any(|name| name.iter().all(|b| matches!(b, b'.' | b' ')))
+        || String::from_utf8_lossy(path).chars().nth(1) == Some(':')
+}
+
+/// Whether Windows opens a folder of another name for this one.
+fn is_changed_by_windows(folder: &str) -> bool {
+    folder.contains(|c: char| c < ' ' || "\"*:<>?|".contains(c)) || folder.split('/').any(|name| name.ends_with(['.', ' ']))
+}
+
+// --- The files in which git keeps a path. Read here only, and the way git reads them: what is
+// read in another way can be judged harmless and still lead git somewhere else.
+
+/// A file of git that holds paths: `.git`, `commondir`, `alternates`, a reference. `None` when
+/// there is none. Fails when it leads to another computer, or cannot be read to its end here, as
+/// git would.
+fn read_path_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    local_links::check(path)?;
+    if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return Ok(None);
     }
     let mut text = Vec::new();
-    File::open(file).ok()?.take(MAX_SHORT_ANSWER_BYTES as u64).read_to_end(&mut text).ok()?;
+    open_without_waiting(path)?.take(MAX_SHORT_ANSWER_BYTES as u64 + 1).read_to_end(&mut text)?;
+    if text.len() > MAX_SHORT_ANSWER_BYTES {
+        return lead_away();
+    }
     while text.last().is_some_and(|b| matches!(b, b'\n' | b'\r')) {
         text.pop();
     }
-    Some(text)
+    // To git the text ends at the first zero byte.
+    text.truncate(text.iter().position(|b| *b == 0).unwrap_or(text.len()));
+    Ok(Some(text))
+}
+
+fn named_by(folder: &Path, text: &[u8]) -> std::io::Result<PathBuf> {
+    match path_from_git(text) {
+        Some(named) => local_links::named_by(folder, &named),
+        None => lead_away(),
+    }
+}
+
+/// The git directory that the `.git` in a folder is, or names. Fails when it leads to another
+/// computer.
+pub(crate) fn git_dir_at(top: &Path) -> std::io::Result<Option<PathBuf>> {
+    let marker = top.join(".git");
+    local_links::check(&marker)?;
+    if marker.is_dir() {
+        return Ok(Some(marker));
+    }
+    let text = read_path_file(&marker)?.unwrap_or_default();
+    // Git takes exactly one space here, and anything after it as part of the path.
+    match text.strip_prefix(b"gitdir: ") {
+        Some(named) if !named.is_empty() => named_by(top, named).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// The directory that a linked worktree shares with its repository.
+fn common_dir_of(git_dir: &Path) -> std::io::Result<Option<PathBuf>> {
+    read_path_file(&git_dir.join("commondir"))?.map(|named| named_by(git_dir, &named)).transpose()
 }
 
 /// The folder around `folder` whose `.git` (a folder, or a file that names one) is `git_dir`.
@@ -293,14 +406,8 @@ fn read_path_file(file: &Path) -> Option<Vec<u8>> {
 fn work_tree_of(folder: &Path, git_dir: &Path) -> Option<PathBuf> {
     let git_dir = fs::canonicalize(git_dir).ok()?;
     let leads_there = |top: &Path| {
-        let entry = top.join(".git");
-        let target = if entry.is_dir() {
-            entry
-        } else {
-            let text = read_path_file(&entry)?;
-            top.join(path_from_git(text.strip_prefix(b"gitdir: ")?)?)
-        };
-        (fs::canonicalize(target).ok()? == git_dir).then(|| top.to_path_buf())
+        let named = git_dir_at(top).ok()??;
+        (fs::canonicalize(named).ok()? == git_dir).then(|| top.to_path_buf())
     };
     // As it was given first, so that the answer reads like the question; then without links.
     let real = PathBuf::from(display_path(&fs::canonicalize(folder).ok()?));
@@ -444,6 +551,9 @@ impl<'a> SealedRepo<'a> {
     /// For the repository that `folder` is in. Nothing that this runs compares files.
     pub fn open(folder: &Path, limits: &'a Limits) -> Result<Self, GitFailure> {
         let folder = PathBuf::from(display_path(folder));
+        if cfg!(windows) && leads_away(&folder, limits)? {
+            return Err(GitFailure::NotRepo);
+        }
         // Prints the git directory and then the last commit, if there is one.
         let mut cmd = git_command(&folder);
         cmd.args(["rev-parse", "--absolute-git-dir", "--revs-only", "HEAD"]).stderr(Stdio::piped());
@@ -461,13 +571,11 @@ impl<'a> SealedRepo<'a> {
         let git_dir = path_from_git(git_dir).ok_or(GitFailure::Failed)?;
         let top = work_tree_of(&folder, &git_dir).ok_or(GitFailure::NotRepo)?;
         // A linked worktree keeps its index and commit beside, not in, the shared directory.
-        let common_dir = match read_path_file(&git_dir.join("commondir")) {
-            Some(path) => git_dir.join(path_from_git(&path).ok_or(GitFailure::Failed)?),
-            None => git_dir.clone(),
-        };
+        let shared = common_dir_of(&git_dir).map_err(|_| GitFailure::NotRepo)?;
+        let common_dir = shared.as_ref().unwrap_or(&git_dir);
 
         let settings = read_settings(&folder, limits)?;
-        if common_dir == git_dir && is_true(last_value(&settings, "core.bare")) {
+        if shared.is_none() && is_true(last_value(&settings, "core.bare")) {
             return Err(GitFailure::NotRepo);
         }
         if let Some(named) = last_value(&settings, "core.worktree") {
@@ -480,7 +588,10 @@ impl<'a> SealedRepo<'a> {
 
         let dir = TemporaryDir::create().map_err(|_| GitFailure::Failed)?;
         let sealed = Self { limits, top, head, objects: common_dir.join("objects"), settings, dir };
-        sealed.fill(&git_dir, &common_dir, shared_index.as_deref()).map_err(|_| GitFailure::Failed)?;
+        sealed.fill(&git_dir, common_dir, shared_index.as_deref()).map_err(|_| GitFailure::Failed)?;
+        if cfg!(windows) {
+            sealed.check_work_tree()?;
+        }
         Ok(sealed)
     }
 
@@ -530,6 +641,7 @@ impl<'a> SealedRepo<'a> {
             _ => self.top.join(&named),
         };
         !is_network_path(&named.to_string_lossy())
+            && local_links::check(&file).is_ok()
             && fs::metadata(file).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_RULES_BYTES)
     }
 
@@ -599,6 +711,7 @@ impl<'a> SealedRepo<'a> {
         limit: usize,
         depth: usize,
     ) -> Result<(GitOutput, bool), GitFailure> {
+        let listed = self.submodules(dir)?;
         let args = [&["status", "--porcelain=v1", "-z", "--ignore-submodules=dirty"], options].concat();
         let mut output = self.read(dir, &args, limit)?;
         if output.truncated {
@@ -609,16 +722,151 @@ impl<'a> SealedRepo<'a> {
         if output.exit_code != Some(0) {
             return Err(GitFailure::Failed);
         }
-        let in_time = self.add_submodules(dir, &mut output.bytes, depth)?;
+        let in_time = self.add_submodules(&listed, &mut output.bytes, depth)?;
         Ok((output, in_time))
     }
 
-    /// Add what `git status` was told to leave out: the submodules in which files were changed.
-    fn add_submodules(&self, dir: &Path, records: &mut Vec<u8>, depth: usize) -> Result<bool, GitFailure> {
+    /// The submodules in `dir`. See `submodule_paths`.
+    fn submodules(&self, dir: &Path) -> Result<GitOutput, GitFailure> {
         let mut cmd = self.command(dir);
         cmd.args(["ls-files", "-v", "--stage", "--full-name", "-z"]);
-        let (listed, _) = run(cmd, self.limits, submodule_paths)?;
-        let paths: Vec<&[u8]> = listed.bytes.split(|b| *b == 0).filter(|path| !path.is_empty()).collect();
+        run(cmd, self.limits, submodule_paths).map(|(output, _)| output)
+    }
+
+    /// Fails when git would be led to another computer in the working folder.
+    ///
+    /// Git goes through every folder that the index or the last commit names, looks for a
+    /// repository in every other one, and reads the settings of each submodule. It does so for
+    /// folders behind a junction too. Symbolic links it only follows on the way to a named file.
+    fn check_work_tree(&self) -> Result<(), GitFailure> {
+        let away = |_| if self.limits.time_left().is_zero() { GitFailure::TimedOut } else { GitFailure::NotRepo };
+        let folders = self.folders()?;
+        // Folders to look into, and how many junctions lead there.
+        let mut ahead = vec![(String::new(), 0)];
+        let mut not_entered = HashSet::new();
+        let mut in_order: Vec<&String> = folders.iter().filter(|folder| !folder.is_empty()).collect();
+        in_order.sort(); // each after the one it is in
+        for folder in in_order {
+            self.keep_time()?;
+            let path = self.top.join(folder);
+            if is_changed_by_windows(folder) {
+                local_links::check(&path.join("x")).map_err(away)?;
+            }
+            let Ok(kind) = fs::symlink_metadata(&path).map(|meta| meta.file_type()) else { continue };
+            if kind.is_symlink() {
+                local_links::check(&path).map_err(away)?;
+            }
+            let around = folder.rsplit_once('/').map_or("", |(around, _)| around);
+            if not_entered.contains(around) || local_links::is_symbolic_link(&path).map_err(away)? {
+                not_entered.insert(folder.as_str());
+            } else if kind.is_dir() || kind.is_symlink() {
+                ahead.push((folder.clone(), 0));
+            }
+        }
+
+        let mut submodules = None;
+        while !ahead.is_empty() {
+            let mut found = Vec::new();
+            for (folder, junctions) in &ahead {
+                self.keep_time()?;
+                // What cannot be listed here, git cannot list either.
+                for entry in fs::read_dir(self.top.join(folder)).into_iter().flatten().flatten() {
+                    let (path, name) = (entry.path(), entry.file_name());
+                    let kind = entry.file_type().map_err(away)?;
+                    if name.eq_ignore_ascii_case(".git") || !(kind.is_dir() || kind.is_symlink()) {
+                        continue;
+                    }
+                    let mut behind = *junctions;
+                    if kind.is_symlink() {
+                        if local_links::is_symbolic_link(&path).map_err(away)? {
+                            continue;
+                        }
+                        behind += 1;
+                        local_links::check(&path).map_err(away)?;
+                        if behind > MAX_CHAIN {
+                            return Err(GitFailure::NotRepo);
+                        }
+                    }
+                    let name = name.to_string_lossy();
+                    let name = if folder.is_empty() { name.into_owned() } else { format!("{folder}/{name}") };
+                    if folders.contains(&name) {
+                        continue;
+                    }
+                    if fs::symlink_metadata(path.join(".git")).is_ok() {
+                        check_repository(&path, self.limits, false).map_err(away)?;
+                        if submodules.is_none() {
+                            submodules = Some(self.submodules(&self.top)?.bytes);
+                        }
+                        let listed = submodules.as_deref().unwrap_or_default();
+                        if listed.split(|b| *b == 0).any(|entry| entry.get(1..) == Some(name.as_bytes())) {
+                            continue;
+                        }
+                    }
+                    found.push((name, behind));
+                }
+            }
+            let ignored = self.ignored(&found)?;
+            found.retain(|(folder, _)| !ignored.contains(folder.as_bytes()));
+            ahead = found;
+        }
+        Ok(())
+    }
+
+    fn keep_time(&self) -> Result<(), GitFailure> {
+        if self.limits.time_left().is_zero() { Err(GitFailure::TimedOut) } else { Ok(()) }
+    }
+
+    /// Every folder on the way to a file that the index or the last commit names, and the working
+    /// folder itself as an empty text.
+    fn folders(&self) -> Result<HashSet<String>, GitFailure> {
+        let only_there =
+            ["diff-index", "--cached", "--no-renames", "--ignore-submodules=all", "--name-only", "-z", "HEAD"];
+        let mut lists = vec![&["ls-files", "--full-name", "-z"][..]];
+        lists.extend(self.head.as_ref().map(|_| &only_there[..]));
+        let mut folders = HashSet::from([String::new()]);
+        for args in lists {
+            let mut cmd = self.command(&self.top);
+            cmd.args(args);
+            let (listed, _) = run(cmd, self.limits, folders_named)?;
+            if listed.exit_code != Some(0) {
+                return Err(GitFailure::Failed);
+            }
+            for path in listed.bytes.split(|b| *b == 0).filter(|path| !path.is_empty()) {
+                // To bytes that are no text git gives a name of its own making.
+                let Some(mut folder) = std::str::from_utf8(path).ok().filter(|path| !path.starts_with('/')) else {
+                    return Err(GitFailure::NotRepo);
+                };
+                while folders.insert(folder.to_string()) {
+                    folder = folder.rsplit_once('/').map_or("", |(around, _)| around);
+                }
+            }
+        }
+        Ok(folders)
+    }
+
+    /// Those that git leaves out. It does not look into them.
+    fn ignored(&self, folders: &[(String, usize)]) -> Result<HashSet<Vec<u8>>, GitFailure> {
+        if folders.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let list = self.dir.0.join("asked");
+        let names: Vec<&str> = folders.iter().map(|(folder, _)| folder.as_str()).collect();
+        let asked = fs::write(&list, names.join("\0")).and_then(|()| File::open(&list));
+        let mut cmd = self.command(&self.top);
+        // This command takes no other paths than literal ones, and fails when told to.
+        cmd.env("GIT_LITERAL_PATHSPECS", "0")
+            .args(["check-ignore", "-z", "--stdin"])
+            .stdin(asked.map_err(|_| GitFailure::Failed)?);
+        let (answer, _) = run(cmd, self.limits, up_to(MAX_FOLDERS_BYTES))?;
+        let ignored = if answer.exit_code == Some(0) { answer.bytes } else { Vec::new() };
+        Ok(ignored.split(|b| *b == 0).map(<[u8]>::to_vec).collect())
+    }
+
+    /// Add what `git status` was told to leave out: the submodules in which files were changed.
+    fn add_submodules(&self, listed: &GitOutput, records: &mut Vec<u8>, depth: usize) -> Result<bool, GitFailure> {
+        // Without the mark `H`, git does not look into it (`skip-worktree`, `assume-unchanged`) or
+        // always reports it (unmerged).
+        let paths: Vec<&[u8]> = listed.bytes.split(|b| *b == 0).filter_map(|entry| entry.strip_prefix(b"H")).collect();
         if paths.is_empty() || depth >= MAX_SUBMODULE_DEPTH {
             return Ok(true);
         }
@@ -641,7 +889,7 @@ impl<'a> SealedRepo<'a> {
             let folder = self.top.join(&*text);
             // Listed already with another commit checked out: there is nothing to add.
             let open = said.is_none_or(|at| records[at.start + 1] == b' ');
-            if open && ignore != b"dirty" && is_safe_repo_path(&text) && folder.join(".git").exists() {
+            if open && ignore != b"dirty" && is_safe_repo_path(&text) && fs::symlink_metadata(folder.join(".git")).is_ok() {
                 unsaid.push((path, folder, ignore != b"untracked"));
             }
         }
@@ -733,7 +981,8 @@ impl<'a> SealedRepo<'a> {
         let log = last_value(&self.settings, "diff.submodule") == Some(b"log");
         let submodules = if log { "--submodule=log" } else { "--submodule=short" };
         let base = self.base()?;
-        let own = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", submodules];
+        let own =
+            ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", submodules];
         self.read(&self.top, &[&own, options, &[base.as_str(), "--"], paths].concat(), limit)
     }
 
@@ -756,6 +1005,181 @@ impl<'a> SealedRepo<'a> {
         let args = ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color", "--", "/dev/null", path];
         self.read(&self.top, &args, limit)
     }
+}
+
+// --- Git files that lead away -------------------------------------------------------------------
+
+/// Whether git, started in `folder`, would open something on another computer because of what the
+/// repository around it says.
+fn leads_away(folder: &Path, limits: &Limits) -> Result<bool, GitFailure> {
+    let Ok(real) = local_links::canonicalize(folder) else {
+        return Ok(true);
+    };
+    let real = PathBuf::from(display_path(&real));
+    // Git looks for `.git` in the folder and in each one above it, by its real path.
+    for top in folder.ancestors().chain(real.ancestors().filter(|top| !folder.starts_with(top))) {
+        match check_repository(top, limits, true) {
+            Ok(()) => {}
+            Err(_) if limits.time_left().is_zero() => return Err(GitFailure::TimedOut),
+            Err(_) => return Ok(true),
+        }
+    }
+    Ok(false)
+}
+
+fn lead_away<T>() -> std::io::Result<T> {
+    Err(std::io::Error::other("a file of the repository leads to another computer"))
+}
+
+fn is_there(path: &Path) -> std::io::Result<bool> {
+    local_links::check(path)?;
+    Ok(path.exists())
+}
+
+/// Fails when the repository whose working folder is `top` leads away. Git opens no objects of a
+/// submodule to tell which commit is checked out there.
+fn check_repository(top: &Path, limits: &Limits, with_objects: bool) -> std::io::Result<()> {
+    if let Some(store) = git_dir_at(top)? {
+        local_links::check(&top.join(".gitmodules"))?;
+        check_git_dir(&store, limits, with_objects)
+    } else if is_there(&top.join("HEAD"))? {
+        // Git tries the folder itself as a git directory.
+        check_git_dir(top, limits, false)
+    } else {
+        Ok(())
+    }
+}
+
+fn check_git_dir(store: &Path, limits: &Limits, with_objects: bool) -> std::io::Result<()> {
+    let mut homes = vec![store.to_path_buf()];
+    homes.extend(common_dir_of(store)?);
+    for home in &homes {
+        for name in GIT_DIR_NAMES {
+            local_links::check(&home.join(name))?;
+        }
+        // The newer form of references: a list of files.
+        let tables = home.join("reftable");
+        for table in read_path_file(&tables.join("tables.list"))?.unwrap_or_default().split(|b| *b == b'\n') {
+            named_by(&tables, table)?;
+        }
+    }
+
+    // The reference that HEAD names, and the one that names in turn.
+    let mut name = PathBuf::from("HEAD");
+    for _ in 0..MAX_CHAIN {
+        let mut found = None;
+        for home in &homes {
+            let text = read_path_file(&home.join(&name))?;
+            found = found.or(text);
+        }
+        let Some(next) = found.as_deref().and_then(|text| text.strip_prefix(b"ref:")) else { break };
+        let next = String::from_utf8_lossy(next).trim().to_string();
+        if is_network_path(&next) || next.contains('?') {
+            return lead_away();
+        }
+        name = next.into();
+    }
+
+    for entry in fs::read_dir(store).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with("sharedindex.") {
+            local_links::check(&entry.path())?;
+        }
+    }
+    for home in &homes {
+        for name in ["config", "config.worktree"] {
+            check_settings(&home.join(name), store, limits, MAX_CHAIN)?;
+        }
+    }
+    if with_objects {
+        check_objects(&homes[homes.len() - 1].join("objects"), MAX_CHAIN)?;
+    }
+    Ok(())
+}
+
+/// A configuration file, and those it includes. Git opens the ones it includes, and the working
+/// folder it names.
+fn check_settings(file: &Path, store: &Path, limits: &Limits, depth: usize) -> std::io::Result<()> {
+    if !is_there(file)? {
+        return Ok(());
+    }
+    let mut text = Vec::new();
+    File::open(file)?.take(MAX_SETTINGS_BYTES as u64 + 1).read_to_end(&mut text)?;
+    if text.len() > MAX_SETTINGS_BYTES || depth == 0 {
+        return lead_away();
+    }
+    // None of these words can be written in another way, and most files have none of them.
+    let text = String::from_utf8_lossy(&text).to_ascii_lowercase();
+    if !["include", "worktree", "refstorage"].iter().any(|word| text.contains(word)) {
+        return Ok(());
+    }
+    // Read by git, away from the repository, so that it opens this one file only.
+    let mut cmd = git_command(&std::env::temp_dir());
+    cmd.env("GIT_DIR", if cfg!(windows) { "nul" } else { "/dev/null" })
+        .args(["config", "--file"])
+        .arg(std::path::absolute(file)?)
+        .args(["--no-includes", "--list", "-z"]);
+    let listed = match run(cmd, limits, up_to(MAX_SETTINGS_BYTES)) {
+        // Git opens what comes before a mistake.
+        Ok((listed, _)) if listed.exit_code == Some(0) => listed.bytes,
+        _ => return lead_away(),
+    };
+    for entry in listed.split(|b| *b == 0) {
+        let setting = Setting { users_own: false, entry: entry.to_vec() };
+        let (key, value) = (setting.key(), setting.value().unwrap_or_default());
+        if key == b"core.worktree" {
+            named_by(store, value)?;
+        } else if key == b"extensions.refstorage" && value.windows(3).any(|part| part == b"://") {
+            return lead_away(); // references kept in a folder of their own, which is not looked into
+        } else if key == b"include.path" || (key.starts_with(b"includeif.") && key.ends_with(b".path")) {
+            // Below the folder git is installed in, or below the home folder.
+            if value.starts_with(b"%(prefix)") {
+                continue;
+            }
+            // Git asks `HOME` first.
+            let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
+            let home = home.or_else(|| BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()));
+            let (folder, value) = match (value.strip_prefix(b"~/"), home) {
+                (Some(below), Some(home)) => (home, below),
+                _ => (file.parent().unwrap_or(store).to_path_buf(), value),
+            };
+            check_settings(&named_by(&folder, value)?, store, limits, depth - 1)?;
+        }
+    }
+    Ok(())
+}
+
+/// An object store, and those it borrows from.
+fn check_objects(folder: &Path, depth: usize) -> std::io::Result<()> {
+    if !is_there(folder)? {
+        return Ok(());
+    }
+    check_links_in(folder, MAX_STORE_DEPTH)?;
+    let borrowed = read_path_file(&folder.join("info").join("alternates"))?.unwrap_or_default();
+    for line in borrowed.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() || line.starts_with(b"#") {
+            continue;
+        }
+        // A quoted line is one that no path on Windows needs.
+        if line.starts_with(b"\"") || depth == 0 {
+            return lead_away();
+        }
+        check_objects(&named_by(folder, line)?, depth - 1)?;
+    }
+    Ok(())
+}
+
+fn check_links_in(folder: &Path, depth: usize) -> std::io::Result<()> {
+    for entry in fs::read_dir(folder)?.flatten() {
+        let (path, kind) = (entry.path(), entry.file_type()?);
+        if kind.is_symlink() {
+            local_links::check(&path)?;
+        }
+        if depth > 1 && (kind.is_dir() || (kind.is_symlink() && path.is_dir())) {
+            check_links_in(&path, depth - 1)?;
+        }
+    }
+    Ok(())
 }
 
 /// Every setting git applies in `folder`, in the order in which later ones win.
