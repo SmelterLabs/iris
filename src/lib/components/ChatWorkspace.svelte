@@ -1976,6 +1976,8 @@
     const loadKey = `${aid}:${sid}`;
     forkError = null;
     forkRevision = null;
+    // A fork asked for after a reload is a new one, not a retry.
+    retryFork = null;
     // Keep the last good transcript during a reload, never across sessions.
     if (loadedSessionKey !== loadKey || historyLocalOnly) {
       messages = [];

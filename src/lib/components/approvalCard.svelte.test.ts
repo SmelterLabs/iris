@@ -340,6 +340,14 @@ describe('what the user reads on the card', () => {
     expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
   });
 
+  it('a long reason of the gateway is not required reading', () => {
+    const why = Array.from({ length: 40 }, (_, i) => `rule ${i}`).join('\n');
+    const { target } = render({ approval: approval({ command: 'pnpm run check', why }) });
+    const more = target.querySelector('[data-approval-why] [data-approval-more]')!;
+    expect(more.textContent).toMatch(/more lines below\s*$/);
+    expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
+  });
+
   it('spells out hidden characters everywhere, with a note, and copies the command as it was sent', () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal('navigator', { clipboard: { writeText } });

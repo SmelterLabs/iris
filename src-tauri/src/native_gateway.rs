@@ -1181,6 +1181,8 @@ fn message_fork_refusal(reason: &str) -> String {
         "invalid_params" => {
             "This message is no longer part of the active transcript. Reload the transcript and choose another message.".into()
         }
+        // The first try went through, but its answer was lost.
+        "admission_conflict" => "This fork may already exist. Refresh the session list, or reload the transcript to make another.".into(),
         "session_busy" => "Wait for this turn to finish before forking from a message.".into(),
         "runtime_coordination_required" => {
             "This chat cannot be forked from a message over the session connection.".into()

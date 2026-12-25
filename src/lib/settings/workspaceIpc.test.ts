@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import * as transport from '../transport';
-import { createHost } from './workspaceIpc';
+import { createHost, getWorkspace, listHostProfiles } from './workspaceIpc';
 
 vi.mock('../transport', { spy: true });
 
@@ -18,6 +18,10 @@ it('reads a refused change the same in a browser as in the app', async () => {
   for (const sent of [refusal, JSON.stringify(refusal)]) {
     invoke.mockRejectedValueOnce(sent);
     await expect(createHost(input, null)).rejects.toEqual(refusal);
+  }
+  for (const read of [getWorkspace, () => listHostProfiles('host-local')]) {
+    invoke.mockRejectedValueOnce(JSON.stringify(refusal));
+    await expect(read()).rejects.toEqual(refusal);
   }
   invoke.mockRejectedValueOnce('The gateway is offline.');
   await expect(createHost(input, null)).rejects.toBe('The gateway is offline.');

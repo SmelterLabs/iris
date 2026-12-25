@@ -3067,6 +3067,7 @@ async fn a_chat_is_forked_at_a_message_and_a_refusal_says_what_to_do() {
         (method == "session.mutate").then(|| match params["payload"]["through_message_id"].as_i64() {
             Some(7) => Reply::Ok(json!({ "operation": "branch", "branched_session_id": "local-child" })),
             Some(8) => Reply::Refuse(json!({ "reason": "session_busy" })),
+            Some(10) => Reply::Refuse(json!({ "reason": "admission_conflict" })),
             _ => Reply::Refuse(json!({ "reason": "invalid_params" })),
         })
     }))
@@ -3092,5 +3093,6 @@ async fn a_chat_is_forked_at_a_message_and_a_refusal_says_what_to_do() {
 
     assert!(fork(8).await.unwrap_err().contains("Wait for this turn to finish"));
     assert!(fork(9).await.unwrap_err().contains("Reload the transcript"));
+    assert!(fork(10).await.unwrap_err().contains("may already exist"));
     server.abort();
 }

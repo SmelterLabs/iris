@@ -247,7 +247,7 @@
     <div class="mt-2 flex items-baseline gap-1.5 text-xs" data-approval-why>
       <span class="shrink-0 font-medium iris-text">Why you are asked</span>
       {#key approval.why}
-        <ApprovalText text={approval.why} />
+        <ApprovalText text={approval.why} required={false} />
       {/key}
     </div>
   {/if}
