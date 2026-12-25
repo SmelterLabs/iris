@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
   import {
     addChips,
     applyUploadProgress,
@@ -361,6 +361,8 @@
     onToggleRail?: (() => void) | null;
     /** Show one of the chat's scheduled jobs in the Schedules view. Without it the popover has no link. */
     onOpenJobInCrons?: ((job: JobRecord) => void) | null;
+    /** What stands under the box of an empty new chat instead; it is given the usual content. */
+    underNewChat?: Snippet<[Snippet]> | null;
     /** The requests the user saved, for every project; a new chat offers those of its own. */
     savedRequests?: readonly SavedRequest[];
     /** Change and store the saved requests. Without it a message has no **Save request**. */
@@ -445,6 +447,7 @@
     railOpen = false,
     onToggleRail = null,
     onOpenJobInCrons = null,
+    underNewChat = null,
     savedRequests = [],
     onSavedRequestsChange = null,
     showIdeas = false,
@@ -3808,13 +3811,16 @@
     <!-- Takes the space left below; in a short window it scrolls and the box stays in view. -->
     <div class="iris-chat-static-gutter min-h-0 flex-[65_1_auto] overflow-y-auto pb-4 pt-1" data-new-chat-extras>
       <div class="iris-chat-column">
-        <NewChatExtras
-          requests={offeredRequests}
-          {showIdeas}
-          onFill={fillComposer}
-          onChange={async (update) => void (await changeRequests(update))}
-          {onHideIdeas}
-        />
+        {#snippet extras()}
+          <NewChatExtras
+            requests={offeredRequests}
+            {showIdeas}
+            onFill={fillComposer}
+            onChange={async (update) => void (await changeRequests(update))}
+            {onHideIdeas}
+          />
+        {/snippet}
+        {#if underNewChat}{@render underNewChat(extras)}{:else}{@render extras()}{/if}
       </div>
     </div>
   {/if}

@@ -23,6 +23,7 @@ import type {
   CustomEndpoint,
   FavoriteModel,
   GatewayToolRoutes,
+  GatewayPendingApproval,
   HiddenProject,
   HostConfig,
   IrisConfig,
@@ -52,6 +53,7 @@ import {
   SAMPLE_BACKGROUND_TASKS,
   SAMPLE_CHANGES,
   SAMPLE_FILES,
+  SAMPLE_APPROVALS,
   SAMPLE_JOBS,
   SAMPLE_REPLIES,
   SAMPLE_REPLY_TOOL,
@@ -130,6 +132,8 @@ interface PreviewState {
   sessions: StoredSession[];
   jobs: JobRecord[];
   tasks: PreviewTask[];
+  /** Approvals of turns another client started. */
+  approvals: GatewayPendingApproval[];
   runs: Map<string, PreviewRun>;
   localSessionState: unknown;
   seen: Record<string, unknown>;
@@ -302,6 +306,7 @@ function freshState(): PreviewState {
     sessions,
     jobs,
     tasks: freshTasks(now),
+    approvals: SAMPLE_APPROVALS.map((approval) => ({ ...approval })),
     runs: new Map(),
     localSessionState: null,
     seen,
@@ -1386,7 +1391,16 @@ const handlers: Record<string, Handler> = {
     [...state.runs.values()]
       .filter((run) => run.status === 'running')
       .map((run) => `${run.agentId}:${run.sessionId}`),
-  list_pending_approvals: () => [],
+  list_pending_approvals: () => clone(state.approvals),
+  respond_pending_approval: ({ agentId, body }) => {
+    const { sessionId, requestId, choice } = record(body);
+    const at = state.approvals.findIndex(
+      (a) => a.agentId === agentId && a.sessionId === sessionId && a.requestId === requestId,
+    );
+    if (at < 0) throw new Error(`HTTP 409: approval_not_pending: ${String(requestId)}`);
+    state.approvals.splice(at, 1);
+    return { choice, resolved: 1 };
+  },
   get_deploy_status: () => ({
     runningBuildSha: 'preview',
     runningBuildDate: '',
