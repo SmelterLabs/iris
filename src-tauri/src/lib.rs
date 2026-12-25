@@ -1930,6 +1930,8 @@ pub fn run() {
             gpu::get_host_gpus,
             voice::voice_live,
             microphone::reset_microphone_permission,
+            microphone::allow_notifications,
+            keep_running::show_main_window,
             account_pool::set_account_pool_priority,
             account_pool::reset_account_pool_cooldowns,
             account_pool::rename_account_pool_credential,

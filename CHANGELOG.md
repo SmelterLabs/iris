@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - **Search in Settings:** A search box at the top of Settings finds single settings and keyboard shortcuts and opens their page. The pages now sit under four headings (**Iris**, **Agents**, **Models**, **Connections**), **Agents** is called **Agent models**, and **Settings → Sidebar** uses the same words as the sidebar's view menu for grouping and ordering. The **Default model** card in **New session defaults**, which only pointed to another page, is gone. Your settings are unchanged.
+- **Alerts when work finishes or fails:** When a session you are not looking at finishes after two minutes or more, or fails, Iris shows an alert with the agent's name and the first line of its reply, or the reason it failed. Click it to open the session. **Settings → Appearance** turns each kind off and explains what to do when alerts are blocked. In the Windows app, alerts for approvals and questions, which were blocked without a word, now appear too. `Ctrl+Shift+A` goes to the next waiting session with each press, least time left first, and **Deny** now stands apart at the left of the approval card.
 
 ### Changed
 

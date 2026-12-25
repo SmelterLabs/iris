@@ -1333,13 +1333,15 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "run_restart_resume" => map_cmd(restart_resume::run_restart_resume(state).await),
 
         // Desktop-only commands return a clear message when invoked from a browser.
-        "open_config_folder"
+        "allow_notifications"
+        | "open_config_folder"
         | "open_local_media"
         | "open_workspace_folder"
         | "open_page_in_browser"
         | "open_external_url"
         | "attachments_capture"
-        | "reload_or_restart_app" => Err((
+        | "reload_or_restart_app"
+        | "show_main_window" => Err((
             StatusCode::NOT_IMPLEMENTED,
             format!("'{name}' is only available in the native Iris desktop app."),
         )),

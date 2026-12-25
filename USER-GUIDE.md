@@ -409,9 +409,9 @@ When an agent needs your consent for a tool, an amber **Approval required** card
 - **Time left:** the agent waits only so long for an answer (five minutes unless your gateway is set otherwise). When the gateway says how long, the card shows the time left in its corner, such as `4:12 left`; it turns amber in the last minute.
 - **Expired approvals:** when nobody answers in time, the gateway refuses the action and the agent carries on with the rest of its turn. The card then turns gray and reads **Approval expired** — *Timed out after 5m. The agent continued without running this action.* — with a single **Dismiss** button; the answer buttons are gone. If the agent moves on before the time is up (for example because the request was answered in another app), the card reads **No longer waiting** instead. If you click an answer just as the request runs out and the gateway turns it down, the card says the request already expired or was answered elsewhere and that your choice was not applied. Clicking twice in a row never shows this: the second click of your own answer is ignored quietly. An expired card stays until you dismiss it or the turn ends.
 - **Expired approvals stop counting as waiting:** the top-bar pill, the window title, the session's amber diamond and a Smart Folder's "need approval" note drop them.
-- **Approvals waiting anywhere** are counted in the top bar (**1 Approval Pending**) and in the window title. Click the pill, or press `Ctrl+Shift+A`, to jump to the next session that is waiting.
+- **Approvals waiting anywhere** are counted in the top bar (**1 Approval Pending**) and in the window title. Click the pill, or press `Ctrl+Shift+A`, to jump to the session with the least time left; do it again for the next one, until you have seen them all.
 - **Approvals from other places** (another app, a scheduled job, another agent) appear the same way when the gateway has the Iris bridge plugin. Iris looks for them when it starts, when you refresh (`Ctrl+R`) and when a turn started elsewhere ends.
-- **Desktop notifications:** when a turn Iris is following starts waiting while you are in another session or another window, Iris shows a notification (**Approval needed · agent name**). Click it to go to that session. The first time, your system may ask whether Iris may show notifications.
+- **Alerts:** when a turn Iris is following starts waiting while you are in another session or another window, Iris shows an alert (**Approval needed · agent name**). Click it to go to that session. See [Alerts](#alerts).
 
 ### Questions from the agent
 
@@ -420,6 +420,19 @@ On a gateway on this computer an agent can stop in the middle of a turn to ask y
 - **Answer** by clicking one of the offered answers, or type your own in the box and press `Enter` (or click **Answer**). When several answers can be picked, click each one and then **Answer**.
 - **Skip** lets the agent go on without an answer. It also goes on by itself after the wait shown on the card.
 - While a question waits, the session's row shows the blinking amber diamond (**Waiting for your answer**), the top bar counts it (**1 Question Waiting**; click it or press `Ctrl+Shift+A` to go there), and a session you are not looking at raises a notification (**Question · agent name**).
+
+### Alerts
+
+Iris shows an alert on your computer when something happens in a session you are not looking at:
+
+- **An agent needs you:** an approval or a question is waiting.
+- **Long work finished:** the turn ran for two minutes or longer. The alert names the agent and shows the first line of its reply. A short reply raises none.
+- **Work failed:** every failure, however short the work was, with the reason. Stopping an agent yourself is not a failure.
+
+Click an alert to open its session. Turn each kind off at the bottom of **Settings → Appearance**; the choice holds for that device only. **Alerts on this device** there says whether alerts can be shown and, when they are blocked, why and what to do. **Send a test alert** shows one at once.
+
+- A browser asks whether Iris may show notifications, and allows them only over https or on the computer itself. Browsers on Android cannot show them.
+- Alerts are for turns Iris follows while it is open: those you sent from it, and those in sessions you have opened. When Iris began to follow a turn that was already under way, the two minutes count from then.
 
 ### Steering and stopping a turn
 

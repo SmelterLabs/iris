@@ -104,6 +104,7 @@ describe('the split of the saved interface preferences', () => {
         'density',
         'environmentHiddenSections',
         'menuTransparency',
+        'mutedAlerts',
         'rightRailOpen',
         'rightRailSecondaryTab',
         'rightRailSplit',

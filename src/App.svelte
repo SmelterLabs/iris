@@ -109,6 +109,8 @@
     isRunTerminal,
     isSameApproval,
   } from './lib/runs';
+  import { parseMutedAlerts, raiseAlert, windowInFront, workAlert, type AlertKind } from './lib/alerts.svelte';
+  import { approvalDeadline } from './lib/approvalExpiry';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseAgentOrder, parseHostFilter, parseStartupAgentId, resolveStartupView } from './lib/hostFilter';
   import { parseActivityDetail } from './lib/transcript';
@@ -196,6 +198,7 @@
   } from './lib/sessionSetup';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
   import { viewport } from './lib/compactViewport.svelte';
+  import { nextWaitingChat, type WaitingChat } from './lib/waitingChats';
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { hideProjects, listenConfigChanged, removeProject, updateProject } from './lib/settings/workspaceIpc';
@@ -445,6 +448,8 @@
   let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
   let updateChannel = $state<UpdateChannel>(DEFAULT_UPDATE_CHANNEL);
   let autoResumeAfterRestart = $state(DEFAULT_AUTO_RESUME_AFTER_RESTART);
+  /** The kinds of computer alert the user turned off. */
+  let mutedAlerts = $state<AlertKind[]>([]);
   let restartResumeNotice = $state<RestartResumeNotice | null>(null);
   let dismissedRestartNoticeId: string | null = null;
   let appliedRestartReopenId: string | null = null;
@@ -534,6 +539,7 @@
     if ('menuTransparency' in ui) menuTransparency = parseMenuTransparency(ui.menuTransparency);
     if ('updateChannel' in ui) updateChannel = parseUpdateChannel(ui.updateChannel);
     if ('autoResumeAfterRestart' in ui) autoResumeAfterRestart = parseAutoResumeAfterRestart(ui.autoResumeAfterRestart);
+    if ('mutedAlerts' in ui) mutedAlerts = parseMutedAlerts(ui.mutedAlerts);
     if ('startupAgentId' in ui) startupAgentId = parseStartupAgentId(ui.startupAgentId);
     if ('hostFilter' in ui) hostFilter = parseHostFilter(ui.hostFilter, config.hosts);
     if ('newSessionDefaults' in ui) newSessionDefaults = parseNewSessionDefaults(ui.newSessionDefaults);
@@ -569,6 +575,7 @@
       menuTransparency,
       updateChannel,
       autoResumeAfterRestart,
+      mutedAlerts,
       rightRailOpen: railState.open,
       rightRailWidth,
       rightRailTab: railState.tab,
@@ -1955,41 +1962,55 @@
           : `(${waitingForUserCount} waiting) Iris`;
   });
 
-  /** A desktop notification when a run in the background needs an approval or an answer. */
+  /** Open a chat from an alert. */
+  function openFromAlert(key: string) {
+    setSettingsOpen(false);
+    selectedSessionKey = key;
+    activeView = 'sessions';
+  }
+
+  function agentNameOf(run: ActiveRunState): string {
+    return (
+      sessions.find((s) => sessionKey(s) === run.sessionKey)?.agentName ??
+      bootstrap?.config.agents.find((a) => a.id === run.agentId)?.name ??
+      run.agentId
+    );
+  }
+
+  /** An alert when a run in the background needs an approval or an answer. */
   function notifyApprovalNeeded(run: ActiveRunState) {
-    if (typeof window === 'undefined' || !('Notification' in window)) return;
-    const isBackground = selectedSessionKey !== run.sessionKey || !document.hasFocus();
-    if (!isBackground) return;
-    const sess = sessions.find((s) => sessionKey(s) === run.sessionKey);
+    if (mutedAlerts.includes('waiting')) return;
     const asksQuestion = !run.pendingApproval && Boolean(run.pendingQuestion);
-    const title = `${asksQuestion ? 'Question' : 'Approval needed'} · ${sess?.agentName ?? run.agentId}`;
-    const body = asksQuestion
-      ? (run.pendingQuestion?.question ?? 'An agent is waiting for your answer.')
-      : (run.pendingApproval?.command ??
-        run.pendingApproval?.description ??
-        'An agent run is waiting for your approval.');
+    void raiseAlert({
+      title: `${asksQuestion ? 'Question' : 'Approval needed'} · ${agentNameOf(run)}`,
+      body: asksQuestion
+        ? (run.pendingQuestion?.question ?? 'An agent is waiting for your answer.')
+        : (run.pendingApproval?.command ??
+          run.pendingApproval?.description ??
+          'An agent run is waiting for your approval.'),
+      tag: `iris-approval-${run.runId}`,
+      inFront: async () => selectedSessionKey === run.sessionKey && (await windowInFront()),
+      onOpen: () => openFromAlert(run.sessionKey),
+    });
+  }
 
-    const fire = () => {
-      try {
-        const n = new Notification(title, { body, tag: `iris-approval-${run.runId}` });
-        n.onclick = () => {
-          window.focus();
-          setSettingsOpen(false);
-          selectedSessionKey = run.sessionKey;
-          activeView = 'sessions';
-        };
-      } catch {
-        // Notification blocked by OS policy
-      }
-    };
+  /** Ended runs that were looked at, because the stream and a poll can both report the end. */
+  const endedRunsSeen = new Set<string>();
 
-    if (Notification.permission === 'granted') {
-      fire();
-    } else if (Notification.permission === 'default') {
-      void Notification.requestPermission().then((perm) => {
-        if (perm === 'granted') fire();
-      });
-    }
+  /** An alert when long work finished, or any work failed, in a chat that is not in front. */
+  function notifyWorkEnded(run: ActiveRunState) {
+    if (endedRunsSeen.has(run.runId)) return;
+    endedRunsSeen.add(run.runId);
+    const alert = workAlert(run, agentNameOf(run));
+    if (!alert || mutedAlerts.includes(alert.kind)) return;
+    void raiseAlert({
+      title: alert.title,
+      body: alert.body,
+      tag: `iris-ended-${run.runId}`,
+      inFront: async () =>
+        activeView === 'sessions' && !settingsOpen && selectedSessionKey === run.sessionKey && (await windowInFront()),
+      onOpen: () => openFromAlert(run.sessionKey),
+    });
   }
 
   function hostNameFor(hostId: string): string {
@@ -2359,6 +2380,7 @@
   }
 
   async function finalizeCompletedRun(key: string, run: ActiveRunState) {
+    notifyWorkEnded(run);
     if (run.usage) {
       lastUsageBySession = { ...lastUsageBySession, [key]: run.usage };
     }
@@ -3016,6 +3038,7 @@
     if (patch.autoResumeAfterRestart !== undefined) {
       autoResumeAfterRestart = patch.autoResumeAfterRestart;
     }
+    if (patch.mutedAlerts !== undefined) mutedAlerts = [...patch.mutedAlerts];
     try {
       // Favorites, new-session defaults and the agent settings have their own save paths,
       // which roll back and rethrow on failure so the section that asked can show the error.
@@ -4345,22 +4368,28 @@
     revealAndSelectSession(found);
   }
 
+  /** Go to the next chat that waits for the user, soonest deadline first. */
   function jumpToNextApproval() {
-    const waiting =
-      Object.values(activeRuns).find((r) => r.status === 'waiting_for_approval') ??
-      Object.values(activeRuns).find(isAwaitingAnswer);
-    if (waiting) {
-      setSettingsOpen(false);
-      selectedSessionKey = waiting.sessionKey;
-      activeView = 'sessions';
-      return;
-    }
-    const firstExternalKey = Object.keys(externalApprovalsBySession)[0];
-    if (firstExternalKey) {
-      setSettingsOpen(false);
-      selectedSessionKey = firstExternalKey;
-      activeView = 'sessions';
-    }
+    const runs = Object.values(activeRuns);
+    const waiting: WaitingChat[] = [
+      ...runs
+        .filter((r) => r.status === 'waiting_for_approval')
+        .map((r) => ({ key: r.sessionKey, deadline: r.pendingApproval && approvalDeadline(r.pendingApproval) })),
+      ...runs.filter(isAwaitingAnswer).map((r) => ({
+        key: r.sessionKey,
+        deadline: r.pendingQuestion?.timeoutSec ? r.pendingQuestion.askedAt + r.pendingQuestion.timeoutSec * 1000 : null,
+      })),
+      ...Object.entries(externalApprovalsBySession).map(([key, item]) => ({
+        key,
+        deadline: approvalDeadline(externalRunApproval(item)),
+      })),
+    ];
+    // Behind Settings or another view the open chat is not the one being looked at.
+    const next = nextWaitingChat(waiting, activeView === 'sessions' && !settingsOpen ? selectedSessionKey : null);
+    if (!next) return;
+    setSettingsOpen(false);
+    selectedSessionKey = next;
+    activeView = 'sessions';
   }
 </script>
 
@@ -4972,6 +5001,7 @@
             menuTransparency,
             updateChannel,
             autoResumeAfterRestart,
+            mutedAlerts,
           }}
           config={{
             hosts: about.config.hosts,

@@ -60,7 +60,7 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     id: 'appearance',
     group: 'Iris',
     label: 'Appearance',
-    summary: 'Chat width, text sizes, activity detail, session list density, menu transparency and the status bar.',
+    summary: 'Chat width, text sizes, activity detail, session list density, menu transparency, the status bar and alerts.',
     component: AppearanceSection,
   },
   {

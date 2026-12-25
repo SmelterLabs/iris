@@ -376,6 +376,10 @@ pub struct UiPreferences {
     /// or local gateway restart. Defaults to `true`.
     #[serde(default = "default_true", deserialize_with = "lenient_bool_default_true")]
     pub auto_resume_after_restart: bool,
+    /// Kinds of computer alert that are turned off: `waiting`, `finished` or `failed`. The UI
+    /// ignores any other value.
+    #[serde(default, deserialize_with = "lenient_string_vec")]
+    pub muted_alerts: Vec<String>,
     /// Whether the right rail (the workspace panel beside the chat) is open.
     #[serde(default)]
     pub right_rail_open: bool,
@@ -952,6 +956,7 @@ impl Default for UiPreferences {
             menu_transparency: default_menu_transparency(),
             update_channel: default_update_channel(),
             auto_resume_after_restart: true,
+            muted_alerts: Vec::new(),
             right_rail_open: false,
             right_rail_width: default_right_rail_width(),
             right_rail_tab: default_right_rail_tab(),
@@ -2729,5 +2734,18 @@ mod tests {
         assert!(raw.contains("\"autoResumeAfterRestart\": false"));
         let loaded = load_or_init_config(&path).expect("load config");
         assert!(!loaded.ui.auto_resume_after_restart);
+    }
+
+    #[test]
+    fn muted_alerts_default_to_none_and_survive_a_restart() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{"version":1,"hosts":[],"agents":[],"projects":[]}"#).unwrap();
+        let mut cfg = load_or_init_config(&path).expect("load a file from before the setting");
+        assert!(cfg.ui.muted_alerts.is_empty());
+
+        cfg.ui.muted_alerts = vec!["finished".to_string()];
+        save_config(&path, &cfg).expect("save config");
+        assert_eq!(load_or_init_config(&path).expect("load config").ui.muted_alerts, ["finished"]);
     }
 }
