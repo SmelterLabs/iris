@@ -285,6 +285,28 @@ describe('TerminalTab sub-tab lifecycle', () => {
     expect(backend.onExit).not.toBeNull();
   });
 
+  it('opens the terminal once its font is there, and also when the font cannot be loaded', async () => {
+    const asked: string[] = [];
+    let finish = () => {};
+    const loading = new Promise<void>((_, reject) => (finish = () => reject(new Error('no font'))));
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { load: (font: string) => (asked.push(font), loading) },
+    });
+    document.documentElement.style.setProperty('--font-mono', '"Demo Mono", monospace');
+    try {
+      await render();
+      expect(asked).toContain('13px "Demo Mono", monospace');
+      expect(terminals()).toEqual([]);
+      finish();
+      await settle();
+      expect(terminals()).toHaveLength(1);
+    } finally {
+      Reflect.deleteProperty(document, 'fonts');
+      document.documentElement.style.removeProperty('--font-mono');
+    }
+  });
+
   it('starts nothing where the terminal does not exist', async () => {
     backend.available = false;
     await render();
