@@ -801,6 +801,13 @@
       .join(' · ')}`,
   );
 
+  /** On a phone: the title in full and what the pills say, under the header. */
+  let detailsOpen = $state(false);
+  $effect(() => {
+    void viewKey;
+    detailsOpen = false;
+  });
+
   const slashQuery = $derived(extractSlashQuery(draft));
   const slashItems = $derived(
     slashQuery !== null ? filterSlashItems(slashQuery, skills) : ([] as SlashItem[]),
@@ -2449,6 +2456,8 @@
     const _turns = turns;
     const _approval = activeRun?.pendingApproval?.requestId ?? '';
     const _held = held;
+    // The workers of a chat are read after its messages, and their pills stand at its end.
+    const _workers = subagentRoster?.items.length;
     if (pinnedToBottom) {
       tick().then(() => scrollToBottom(false));
     }
@@ -3032,7 +3041,7 @@
        host, agent) and only then is the title cut short. A pill that does not fit wraps to
        a second line the pill strip clips, so no pill is ever drawn in part; the tooltip of
        the title names the full set. -->
-  <div class="iris-chat-header flex shrink-0 items-center gap-2 px-4 py-1.5 compact:px-3" data-chat-header>
+  <div class="iris-chat-header flex shrink-0 items-center gap-2 px-4 py-1.5 compact:gap-[9px] compact:px-3 compact:py-[2px]" data-chat-header>
     <div class="flex min-w-0 flex-1 items-center gap-2" data-chat-header-row>
       {#if session.titlePending}
         <!-- The name is being written: a quiet placeholder, never a truncated prompt. -->
@@ -3045,7 +3054,18 @@
           <span aria-hidden="true">{session.title}</span>
         </h1>
       {:else}
-        <h1 class="min-w-0 truncate text-sm font-semibold iris-ink" title={headerTooltip}>{session.title}</h1>
+        <h1 class="min-w-0 truncate text-sm font-semibold iris-ink" title={headerTooltip}>
+          {#if viewport.compact}
+            <!-- A phone has no tooltip and no room for the pills: a tap shows them all. -->
+            <button
+              type="button"
+              class="iris-focus-ring block min-h-[44px] w-full truncate rounded text-left"
+              aria-expanded={detailsOpen}
+              aria-controls="chat-header-details"
+              data-header-title
+              onclick={() => (detailsOpen = !detailsOpen)}>{session.title}</button>
+          {:else}{session.title}{/if}
+        </h1>
       {/if}
       {#if session.pinned}
         <span class="shrink-0 text-xs" style="color: var(--warn);" title="Pinned">★</span>
@@ -3054,7 +3074,7 @@
         <!-- On a phone the background tasks are counted here instead of at the edge of the chat. -->
         <button
           type="button"
-          class="{taskHandle.open ? 'iris-pill-active' : 'iris-pill'} iris-focus-ring inline-flex h-8 min-w-10 shrink-0 items-center justify-center gap-1.5 px-2.5 font-mono text-scaled-[11px] tabular-nums {taskHandle.active > 0 ? 'iris-ink' : 'iris-muted'}"
+          class="{taskHandle.open ? 'iris-pill-active' : 'iris-pill'} iris-focus-ring iris-tap inline-flex h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 px-2 font-mono text-[11px] tabular-nums {taskHandle.active > 0 ? 'iris-ink' : 'iris-muted'}"
           aria-label={`Background tasks: ${taskHandle.summary}`}
           aria-expanded={taskHandle.open}
           title="Background tasks"
@@ -3069,7 +3089,17 @@
           {taskHandle.active || taskHandle.total}
         </button>
       {/if}
-      {#if isRunning}
+      {#if isRunning && viewport.compact}
+        <!-- The status line of the turn says the same in words; the title needs the room. -->
+        <span
+          class="h-2 w-2 shrink-0 animate-pulse rounded-full {activeRun?.status === 'waiting_for_approval'
+            ? 'iris-dot-warn-glow'
+            : 'iris-dot-accent'}"
+          role="img"
+          aria-label={activeRun?.status === 'waiting_for_approval' ? 'Needs Approval' : 'Streaming'}
+          data-header-running
+        ></span>
+      {:else if isRunning}
         <span
           class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-scaled-[10px] font-medium {activeRun?.status === 'waiting_for_approval'
             ? 'iris-tint-warn'
@@ -3147,6 +3177,37 @@
     {/if}
   </div>
 
+  {#if detailsOpen && viewport.compact}
+    <div
+      id="chat-header-details"
+      class="iris-hairline-b max-h-[45%] shrink-0 select-text [@media(max-height:499.98px)]:max-h-[35%] overflow-y-auto px-3 pb-3 pt-1 text-xs"
+      data-header-details
+    >
+      <p class="text-sm font-semibold leading-snug iris-ink [overflow-wrap:anywhere]">{session.title}</p>
+      <dl class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 iris-text [overflow-wrap:anywhere]">
+        <dt class="iris-dim">Agent</dt>
+        <dd>{session.agentName}</dd>
+        <dt class="iris-dim">Host</dt>
+        <dd>{hostName}</dd>
+        <dt class="iris-dim">Project</dt>
+        <dd>{projectBadge.label}</dd>
+        {#if session.cwd}
+          <dt class="iris-dim">Folder</dt>
+          <dd class="font-mono">{session.cwd}</dd>
+        {/if}
+        {#if session.gitBranch}
+          <dt class="iris-dim">Branch</dt>
+          <dd class="font-mono">{session.gitBranch}</dd>
+        {/if}
+      </dl>
+      {#if olderApiChat}
+        <p class="mt-2 iris-dim">
+          Older HTTP-API chat. Still opens and accepts messages; background sub-agents wait for your next message.
+        </p>
+      {/if}
+    </div>
+  {/if}
+
   {#if historyError !== null}
     <div class="iris-tint-err mx-4 mt-2 flex items-center justify-between gap-2 rounded-xl p-3 text-xs" role="alert">
       <span class="min-w-0 break-words">Failed to load messages: {historyError}</span>
@@ -3189,7 +3250,11 @@
   <!-- In an empty new chat it is only the space above the heading. -->
   <div
     bind:this={stageEl}
-    class="relative flex min-h-0 flex-col compact:overflow-hidden {newChat ? 'flex-[35_1_0px]' : 'flex-1'}"
+    class="relative flex min-h-0 flex-col compact:overflow-hidden {newChat
+      ? 'flex-[35_1_0px]'
+      : liveApprovalCard || openQuestion || expiredApprovalCard
+        ? 'flex-1'
+        : 'flex-1 compact:min-h-14'}"
     data-chat-stage
   >
   <!-- Transcript Scroll Container -->
@@ -3349,7 +3414,7 @@
                     <!-- One line on purpose: this text keeps its white space, so the markup adds none. -->
                     <div class="whitespace-pre-wrap break-words leading-relaxed" data-sent-text>{#each splitModelMentions(block.text, sentMentionTargets) as segment, segmentIndex (segmentIndex)}{#if segment.kind === 'mention'}<ModelMentionPill token={segment.text} target={segment.target} provider={segment.provider} routeName={segment.routeName} routeModel={segment.routeName ? segment.model : null} />{:else}{segment.text}{/if}{/each}</div>
                   {/if}
-                  <MessageTime atMs={userTimeMs} nowMs={clockMs} side="user" copyText={block.text} />
+                  <MessageTime atMs={userTimeMs} nowMs={clockMs} side="user" copyText={block.text} menu />
                 </div>
               {:else if block.kind === 'reply'}
                 {@const bubbleWidth = assistantBubbleWidth({
@@ -3392,6 +3457,7 @@
                     side="assistant"
                     name={block.roleLabel ?? session.agentName}
                     copyText={block.text}
+                    menu
                   />
                   {#if block.text}
                     <ReplyMarkdown
@@ -3489,7 +3555,7 @@
                 <div class="flex justify-end">
                   <button
                     type="button"
-                    class="iris-wash-hover rounded px-1.5 py-0.5 text-scaled-[10.5px] iris-dim"
+                    class="iris-wash-hover rounded px-1.5 py-0.5 text-scaled-[10.5px] iris-dim pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px]"
                     title="Clear this notice; the turn stays in the transcript"
                     onclick={onDismissRun}
                   >
@@ -3531,7 +3597,7 @@
     {#if !pinnedToBottom}
       <button
         type="button"
-        class="iris-pill sticky bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 text-scaled-[11px]"
+        class="iris-pill iris-jump-latest sticky bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 text-scaled-[11px]"
         onclick={() => {
           pinnedToBottom = true;
           scrollToBottom(true);
@@ -3557,7 +3623,7 @@
 
   {#if newChat}
     <h2
-      class="iris-chat-static-gutter shrink-0 break-words pb-3 text-center text-scaled-[24px] font-semibold leading-tight tracking-tight iris-ink compact:text-scaled-[20px]"
+      class="iris-chat-static-gutter shrink-0 break-words pb-3 text-center text-scaled-[24px] font-semibold leading-tight tracking-tight iris-ink compact:pt-3 compact:text-scaled-[20px]"
       data-new-chat-heading
     >
       What should {session.agentName} work on?

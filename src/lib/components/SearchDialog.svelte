@@ -18,6 +18,7 @@
   import type { SettingsSection } from '../settings/sections';
   import { searchSettings, type SettingsSearchResult } from '../settings/settingsSearch';
   import { matchesShortcut } from '../shortcuts';
+  import { viewport } from '../compactViewport.svelte';
   import type { AgentConfig, HostConfig, SessionSummary } from '../types';
   import SidebarIcon from './SidebarIcon.svelte';
 
@@ -218,7 +219,7 @@
 {#snippet plainRow(key: string, icon: 'sliders' | 'chevron', label: string, detail: string, open: () => void)}
   {#snippet body()}
     <SidebarIcon name={icon} size={14} class="shrink-0 iris-dim" />
-    <span class="min-w-0 flex-1 truncate text-[13px] iris-ink">{label}</span>
+    <span class="min-w-0 flex-1 truncate text-[13px] iris-ink compact:whitespace-normal">{label}</span>
     <span class="max-w-[45%] shrink-0 truncate text-[11px] iris-dim">{detail}</span>
   {/snippet}
   {@render row(key, open, body)}
@@ -298,7 +299,7 @@
         <div role="group" aria-labelledby="search-group-actions">
           {@render heading('actions', 'Actions')}
           {#each foundActions as action (action.key)}
-            {@render plainRow(action.key, 'chevron', action.label, action.keys, action.run)}
+            {@render plainRow(action.key, 'chevron', action.label, viewport.touch ? '' : action.keys, action.run)}
           {/each}
         </div>
       {/if}

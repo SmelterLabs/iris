@@ -81,7 +81,7 @@ SIDEWAYS_SCROLLERS = {
     ".iris-md pre": "code keeps its lines",
     ".iris-md .iris-table-wrap": "a wide table keeps its columns",
     "[data-artifact-view]": "source text and diffs keep their lines",
-    ".iris-overflow-scroller": "chips in one row, with a button that shows there are more",
+    ".iris-overflow-scroller": "chips in one row, faded at an edge that has more",
     "[data-compare-grid]": "answers side by side, one column at a time",
     '[role="tablist"]': "tabs in one row",
 }
@@ -166,10 +166,22 @@ MEASURE = r"""
     const inSentence = getComputedStyle(el).display === 'inline' && el.closest('p, li, td, .iris-md');
     if (!inSentence && (full.width < TARGET || full.height < TARGET)) {
       const x = (full.left + full.right) / 2, y = (full.top + full.bottom) / 2;
-      // It may answer to touches around it.
       const answers = (px, py) => { const hit = document.elementFromPoint(px, py); return hit && box.contains(hit); };
-      const wide = full.width >= TARGET || (answers(x - 21.5, y) && answers(x + 21.5, y));
-      const tall = full.height >= TARGET || (answers(x, y - 21.5) && answers(x, y + 21.5));
+      // A panel that is open for now covers only a part of what is around the control.
+      const panel = (at) => at?.closest('.iris-float') ?? null;
+      const reaches = (px, py) => {
+        const over = panel(document.elementFromPoint(px, py));
+        return answers(px, py) || (over !== null && over !== panel(el));
+      };
+      // Behind an open dialog or drawer nothing can be touched; the state without it is measured.
+      const inView = x >= 0 && y >= 0 && x < width && y < height;
+      if (inView && !away && !answers(x, y)) continue;
+      // It may answer to touches around it. Out of view only the size of that area can be told.
+      const around = getComputedStyle(el, '::after');
+      if ((!inView || away) && around.position === 'absolute' &&
+        parseFloat(around.width) >= TARGET && parseFloat(around.height) >= TARGET) continue;
+      const wide = full.width >= TARGET || (reaches(x - 21.5, y) && reaches(x + 21.5, y));
+      const tall = full.height >= TARGET || (reaches(x, y - 21.5) && reaches(x, y + 21.5));
       if (!wide || !tall) add('small-target', el, `${round(full.width)} x ${round(full.height)} px`);
     }
     if (el.matches('input:not([type=checkbox], [type=radio], [type=range], [type=color]), textarea, select, [contenteditable]')) {

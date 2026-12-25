@@ -14,7 +14,12 @@
  * `ContextMenuHost.svelte` renders. A place with nothing to offer shows no menu at all, and
  * in the desktop app the webview's own menu never appears.
  *
- * `openContextMenu()` shows the same menu from a button (a row's "actions" button).
+ * `openContextMenu()` shows the same menu from a button (a row's "actions" button), and
+ * `openMenuOf()` shows from a button exactly what a right-click on an element offers.
+ *
+ * On a touch screen a long press is the right-click. Chrome on Android reports it as one;
+ * Safari on iOS reports nothing, so the press is timed here. Text that can be selected is
+ * left to the phone: holding it selects.
  */
 import { mount, unmount } from 'svelte';
 import ContextMenuHost from './components/ContextMenuHost.svelte';
@@ -57,6 +62,8 @@ export interface MenuContext {
   x: number;
   y: number;
   viaKeyboard: boolean;
+  /** A button of the interface asked for the menu, so `desktopOnly` does not hide it. */
+  asked: boolean;
   /** Selected page text that touches `target`; empty when there is none. */
   selection: string;
   /** True in the desktop app, false in the browser client. */
@@ -174,7 +181,8 @@ function destructiveLast(items: Array<MenuItem | MenuSeparator>): Array<MenuItem
   return normalizeMenu([...rest, { separator: true }, ...destructive]);
 }
 
-function selectionTouching(target: Element): string {
+/** Selected page text that touches `target`; empty when there is none. */
+export function selectionTouching(target: Element): string {
   const selection = typeof window === 'undefined' ? null : window.getSelection?.();
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return '';
   const text = selection.toString();
@@ -192,9 +200,15 @@ function selectionTouching(target: Element): string {
  */
 export function resolveMenu(
   target: Element,
-  at: { x: number; y: number; viaKeyboard: boolean },
+  at: { x: number; y: number; viaKeyboard: boolean; asked?: boolean; selection?: string },
 ): { label: string; items: Array<MenuItem | MenuSeparator> } | null {
-  const base = { target, ...at, selection: selectionTouching(target), desktop: environment.desktop };
+  const base = {
+    target,
+    ...at,
+    asked: Boolean(at.asked),
+    selection: at.selection ?? selectionTouching(target),
+    desktop: environment.desktop,
+  };
   const sections: Array<MenuItem | MenuSeparator>[] = [];
   let label: string | undefined;
 
@@ -207,7 +221,7 @@ export function resolveMenu(
       .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
     here.push(...matching);
     for (const source of here) {
-      if (source.desktopOnly && !environment.desktop) continue;
+      if (source.desktopOnly && !environment.desktop && !base.asked) continue;
       const items = normalizeMenu(source.items({ ...base, element: el }));
       if (items.length === 0) continue;
       sections.push(items);
@@ -302,6 +316,18 @@ export function openContextMenu(request: {
   return true;
 }
 
+/**
+ * Show, under `button`, what a right-click on `target` offers: the visible way to a menu on
+ * a touch screen. `selection` is the text that was selected when the button was pressed; the
+ * press itself may already have cleared it.
+ */
+export function openMenuOf(target: Element, button: HTMLElement, selection?: string): boolean {
+  const box = button.getBoundingClientRect();
+  const at = { x: Math.round(box.left), y: Math.round(box.bottom + 4), viaKeyboard: false };
+  const menu = resolveMenu(target, { ...at, asked: true, selection });
+  return menu ? openContextMenu({ ...at, ...menu, opener: button }) : false;
+}
+
 /** Close the menu. With `restoreFocus`, the opener has the focus afterwards. */
 export function closeContextMenu(options: { restoreFocus?: boolean } = {}): void {
   const open = contextMenuState.open;
@@ -337,14 +363,66 @@ function insideMenu(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('[data-context-menu]') !== null;
 }
 
+/** A little longer than Chrome takes, so that its own event comes first where there is one. */
+export const LONG_PRESS_MS = 600;
+/** A finger that moves further than this scrolls or swipes. */
+const LONG_PRESS_SLOP_PX = 10;
+let press: { timer: ReturnType<typeof setTimeout>; x: number; y: number } | null = null;
+/** When the last long press opened a menu: a late event of the browser's own is dropped. */
+let pressedAt = -Infinity;
+let dropClick = false;
+
+function cancelPress(): void {
+  if (press) clearTimeout(press.timer);
+  press = null;
+}
+
+/** Holding selectable text selects it, and holding a picture or a link asks the phone. */
+function pressable(target: Element): boolean {
+  if (insideMenu(target) || isEditableElement(target) || target.closest('img, a[href]')) return false;
+  if (target.closest('button, [role="button"]')) return true;
+  const style = getComputedStyle(target);
+  return (style.userSelect || style.getPropertyValue('-webkit-user-select')) === 'none';
+}
+
+function handlePressStart(event: PointerEvent): void {
+  cancelPress();
+  dropClick = false;
+  const target = event.target;
+  if (event.pointerType !== 'touch' || !event.isPrimary || !(target instanceof Element) || !pressable(target)) return;
+  const { clientX: x, clientY: y } = event;
+  const timer = setTimeout(() => {
+    press = null;
+    const menu = target.isConnected ? resolveMenu(target, { x, y, viaKeyboard: false }) : null;
+    if (!menu) return;
+    pressedAt = performance.now();
+    // Lifting the finger is not a tap on what was held.
+    dropClick = true;
+    openContextMenu({ x, y, ...menu });
+  }, LONG_PRESS_MS);
+  press = { timer, x, y };
+}
+
+function handlePressMove(event: PointerEvent): void {
+  if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > LONG_PRESS_SLOP_PX) cancelPress();
+}
+
+function handleClickAfterPress(event: MouseEvent): void {
+  if (!dropClick) return;
+  dropClick = false;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 function handleContextMenu(event: MouseEvent): void {
+  cancelPress();
   // Something closer to the element already answered (a pane with a menu of its own).
   if (event.defaultPrevented) return;
   if (insideMenu(event.target)) {
     event.preventDefault();
     return;
   }
-  if (performance.now() - keyboardOpenedAt < 500) {
+  if (performance.now() - keyboardOpenedAt < 500 || performance.now() - pressedAt < 1000) {
     event.preventDefault();
     return;
   }
@@ -386,10 +464,21 @@ export function installContextMenu(): () => void {
   if (installed || typeof document === 'undefined') return installed ?? (() => {});
   document.addEventListener('contextmenu', handleContextMenu);
   document.addEventListener('keydown', handleKeydown);
+  const presses = new AbortController();
+  const options = { capture: true, passive: true, signal: presses.signal };
+  document.addEventListener('pointerdown', handlePressStart, options);
+  document.addEventListener('pointermove', handlePressMove, options);
+  document.addEventListener('pointerup', cancelPress, options);
+  document.addEventListener('pointercancel', cancelPress, options);
+  document.addEventListener('scroll', cancelPress, options);
+  document.addEventListener('click', handleClickAfterPress, { capture: true, signal: presses.signal });
   ensureHost();
   installed = () => {
     document.removeEventListener('contextmenu', handleContextMenu);
     document.removeEventListener('keydown', handleKeydown);
+    presses.abort();
+    cancelPress();
+    dropClick = false;
     contextMenuState.open = null;
     dismissMenuProblem();
     if (host) {
@@ -407,5 +496,6 @@ export function _resetContextMenuForTest(next: { desktop?: boolean; dev?: boolea
   installed?.();
   areas.length = 0;
   keyboardOpenedAt = -Infinity;
+  pressedAt = -Infinity;
   environment = { desktop: next.desktop ?? true, dev: next.dev ?? false };
 }

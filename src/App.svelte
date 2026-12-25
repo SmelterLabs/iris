@@ -5088,14 +5088,14 @@
 
 <div class="flex h-full w-full flex-col overflow-clip bg-transparent pb-[env(safe-area-inset-bottom)] iris-text">
   <!-- Top Header Bar -->
-  <header class="iris-topbar flex h-11 shrink-0 items-center justify-between gap-2 px-2.5 compact:h-12 compact:pl-[max(0.625rem,env(safe-area-inset-left))] compact:pr-[max(0.625rem,env(safe-area-inset-right))] sm:px-3">
+  <header class="iris-topbar flex h-11 shrink-0 items-center justify-between gap-2 px-2.5 compact:gap-1 compact:h-12 compact:pl-[max(0.625rem,env(safe-area-inset-left))] compact:pr-[max(0.625rem,env(safe-area-inset-right))] sm:px-3">
     <!-- In a compact window this side gives way (and clips) before the actions on the right
          do, so New session and Settings are always in reach. -->
-    <div class="flex min-w-0 shrink-0 items-center gap-2 compact:shrink compact:overflow-hidden sm:gap-3">
+    <div class="flex min-w-0 shrink-0 items-center gap-2 compact:shrink compact:gap-[5px] sm:gap-3">
       <div class="flex shrink-0 items-center gap-2">
         <button
           type="button"
-          class="iris-wash-hover -ml-1 flex h-7 w-7 items-center justify-center rounded-md iris-dim compact:h-10 compact:w-10"
+          class="iris-wash-hover iris-tap -ml-1 flex h-7 w-7 items-center justify-center rounded-md iris-dim compact:ml-0 compact:h-9 compact:w-9"
           onclick={toggleSidebar}
           aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
           aria-expanded={!sidebarHidden}
@@ -5134,9 +5134,9 @@
         {/if}
       </div>
 
-      <nav class="flex shrink-0 items-center gap-1 text-xs sm:ml-2">
+      <nav class="flex shrink-0 items-center gap-1 compact:min-w-0 compact:shrink text-xs sm:ml-2">
         <button
-          class="iris-tab rounded-md px-2.5 py-1 compact:py-2.5 compact:text-[13px] {activeView === 'sessions' ? 'iris-tab-active' : ''}"
+          class="iris-tab rounded-md px-2.5 py-1 compact:min-h-11 compact:min-w-11 compact:truncate compact:px-2 compact:text-[13px] {activeView === 'sessions' ? 'iris-tab-active' : ''}"
           onclick={() => {
             setSettingsOpen(false);
             activeView = 'sessions';
@@ -5145,7 +5145,7 @@
           Sessions
         </button>
         <button
-          class="iris-tab rounded-md px-2.5 py-1 compact:py-2.5 compact:text-[13px] {activeView === 'crons' ? 'iris-tab-active' : ''}"
+          class="iris-tab rounded-md px-2.5 py-1 compact:min-h-11 compact:min-w-11 compact:truncate compact:px-2 compact:text-[13px] {activeView === 'crons' ? 'iris-tab-active' : ''}"
           onclick={() => {
             setSettingsOpen(false);
             activeView = 'crons';
@@ -5159,7 +5159,7 @@
         <button
           type="button"
           bind:this={waitingCountEl}
-          class="iris-tint-warn inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90 compact:px-3 compact:py-2 compact:text-xs"
+          class="iris-tint-warn inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90 iris-tap compact:h-9 compact:min-w-9 compact:justify-center compact:px-2.5 compact:text-xs"
           aria-label={waitingForUserLabel}
           aria-haspopup={waitingForUserCount > 1 ? 'dialog' : undefined}
           aria-expanded={waitingForUserCount > 1 ? waitingListOpen : undefined}
@@ -5174,18 +5174,18 @@
     <!-- Live Host Health Strip, on the left after the view tabs. The host pills scroll inside
          their own slot when the window is narrow; All, Accounts and Settings keep their place,
          and the actions on the right always stand clear of the hosts. -->
-    <div class="flex min-w-0 flex-1 items-center pl-1 text-[11px] sm:pl-3" data-topbar-hosts>
+    <div class="flex min-w-0 flex-1 items-center pl-1 text-[11px] compact:pl-0 sm:pl-3" data-topbar-hosts>
       {#if !isMobileViewport}
         {@render hostStrip()}
       {/if}
     </div>
 
-    <div class="ml-2 flex shrink-0 items-center gap-1.5 text-[11px] sm:ml-5" data-topbar-actions>
+    <div class="ml-2 flex shrink-0 items-center gap-1.5 text-[11px] compact:ml-1 compact:gap-[9px] sm:ml-5" data-topbar-actions>
       {#if isMobileViewport}
         <!-- A phone has no room for the hosts and accounts here; they are in the drawer. -->
         <button
           type="button"
-          class="iris-pill inline-flex h-10 w-10 shrink-0 items-center justify-center"
+          class="iris-pill iris-tap inline-flex h-9 w-9 shrink-0 items-center justify-center"
           disabled={!bootstrap}
           aria-label="New session"
           data-topbar-new-session
@@ -5204,7 +5204,7 @@
 
       <button
         type="button"
-        class="inline-flex h-6 w-6 shrink-0 items-center justify-center compact:h-10 compact:w-10 {settingsOpen
+        class="iris-tap inline-flex h-6 w-6 shrink-0 items-center justify-center compact:h-9 compact:w-9 {settingsOpen
           ? 'iris-pill-active'
           : 'iris-pill'}"
         disabled={!bootstrap}
@@ -5286,8 +5286,9 @@
       onWidthChange={handleSidebarWidthChange}
     >
     {#snippet drawerFooter()}
-      <div class="iris-hairline-t flex min-w-0 items-center gap-2 px-2.5 py-2 text-[11px]" data-drawer-footer>
-        <div class="flex min-w-0 flex-1 items-center">
+      <div class="iris-hairline-t flex min-w-0 flex-wrap items-center gap-x-2 gap-y-[5px] px-2.5 py-2 text-[11px]" data-drawer-footer>
+        <!-- A line of their own: beside the accounts there is room for one host. -->
+        <div class="flex min-w-0 basis-full items-center">
           {@render hostStrip()}
         </div>
         {@render accountSwitcher()}

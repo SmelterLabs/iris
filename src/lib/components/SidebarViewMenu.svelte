@@ -203,7 +203,7 @@
 <button
   bind:this={triggerEl}
   type="button"
-  class="iris-focus-ring grid size-6 shrink-0 place-items-center rounded-md {open || filtersActive
+  class="iris-focus-ring grid size-6 shrink-0 place-items-center rounded-md pointer-coarse:size-[44px] {open || filtersActive
     ? 'iris-control-active'
     : 'iris-wash-hover iris-dim'}"
   aria-label="Grouping, ordering and filters"

@@ -57,7 +57,7 @@
   }
 </script>
 
-<div class="iris-approval-card mb-2.5 overflow-hidden px-4 py-3" role="region" aria-label="The agent asks a question">
+<div class="iris-approval-card mb-2.5 overflow-hidden px-4 py-3" data-question-card role="region" aria-label="The agent asks a question">
   <div class="flex items-center gap-2">
     <span
       class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md"

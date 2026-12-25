@@ -170,6 +170,7 @@
       aria-modal="true"
       aria-labelledby="{ID}-title"
       tabindex="-1"
+      data-add-project
       data-folder-drop={canDropHere ? 'dialog' : undefined}
       onclick={(e) => e.stopPropagation()}
     >
@@ -236,7 +237,7 @@
           {#if dropNotice}
             <p class="text-[11px] leading-relaxed" style="color: var(--warn-ink);" role="alert">{dropNotice}</p>
           {:else if !path && canDropHere && !remote}
-            <p class="text-[11px] leading-relaxed iris-dim">
+            <p class="compact:hidden text-[11px] leading-relaxed iris-dim">
               You can also drag a folder here from your file manager.
             </p>
           {/if}

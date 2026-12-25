@@ -55,7 +55,7 @@
 
 <button
   type="button"
-  class="shrink-0 px-2.5 py-0.5 {hostFilter === null ? 'iris-pill-active' : 'iris-pill'}"
+  class="iris-tap shrink-0 px-2.5 py-0.5 {hostFilter === null ? 'iris-pill-active' : 'iris-pill'}"
   aria-pressed={hostFilter === null}
   title="Show agents and sessions from every host"
   onclick={() => onHostFilterChange(null)}
@@ -68,7 +68,7 @@
     {#each hosts as h (h.hostId)}
       <button
         type="button"
-        class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2 py-0.5 sm:px-2.5 {hostFilter ===
+        class="iris-tap inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2 py-0.5 sm:px-2.5 {hostFilter ===
         h.hostId
           ? 'iris-pill-active'
           : 'iris-pill'}"

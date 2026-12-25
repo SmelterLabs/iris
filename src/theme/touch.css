@@ -1,0 +1,375 @@
+/*
+ * Controls under a finger: the top bar, the session drawer, the conversation, the message box
+ * and the menus and small dialogs that open from them.
+ *
+ * A finger needs 44 px. A row, a field or a button that stands alone is made that large. A
+ * round button or a pill in a tight bar keeps its size and answers around itself instead
+ * (`iris-tap`), so it must not stand in a box that cuts it off.
+ *
+ * Everything asks for a coarse pointer, so a mouse never sees any of it. The rules are nested
+ * in `:root`, which lets them win over the plain class rules of the other style sheets
+ * whatever the order of the imports.
+ */
+@media (pointer: coarse) {
+  :root {
+    .iris-tap:not(.absolute) {
+      position: relative;
+    }
+
+    .iris-tap::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
+      translate: -50% -50%;
+      border-radius: inherit;
+    }
+
+    /* --- Menus and the panels that open from a button --- */
+
+    .iris-menu-item,
+    .iris-context-item {
+      min-height: 44px;
+      font-size: 13px;
+    }
+
+    .iris-context-item {
+      white-space: normal;
+    }
+
+    /* A tooltip says why a row is dimmed; a finger has none, so the row says it. */
+    .iris-context-item .iris-context-why:not(.iris-context-why-said) {
+      position: static;
+      width: auto;
+      height: auto;
+      margin: 0;
+      overflow: visible;
+      clip-path: none;
+      flex-basis: 100%;
+      white-space: normal;
+      font-size: 11px;
+    }
+
+    .iris-context-item:has(> .iris-context-why:not(.iris-context-why-said)) {
+      flex-wrap: wrap;
+      row-gap: 0;
+      padding-block: 6px;
+    }
+
+    .iris-context-icon ~ .iris-context-why {
+      padding-left: 22px;
+    }
+
+    :is(.iris-menu-item, .iris-context-item) > .truncate {
+      overflow: visible;
+      white-space: normal;
+    }
+
+    .iris-context-shortcut {
+      display: none;
+    }
+
+    :is(
+        [data-setup-popover],
+        [data-folder-chooser],
+        [data-attach-url-dialog],
+        [data-project-file-picker],
+        [data-attachment-preview],
+        [data-add-project],
+        [data-chat-jobs-popover],
+        [data-context-popover],
+        [data-accounts-menu],
+        [data-mention-palette],
+        [data-slash-palette],
+        .iris-approval-card,
+        [data-held-message],
+        [data-attachment-chips],
+        [data-ideas],
+        [data-search-dialog],
+        [data-local-model-confirm]
+      ) {
+      button:not(.iris-tap),
+      select,
+      [role='option'],
+      label:has(> input[type='checkbox']) {
+        min-width: 44px;
+        min-height: 44px;
+      }
+
+      :is(input:not([type='checkbox'], [type='radio']), select, textarea) {
+        min-height: 44px;
+        font-size: 16px;
+      }
+
+      label.iris-input {
+        padding-block: 0;
+      }
+    }
+
+    /* --- Top bar and session drawer --- */
+
+    /* The faded edge says that there is more, and a finger swipes the row. */
+    .iris-overflow-arrow {
+      display: none;
+    }
+
+    [data-sidebar-drawer] {
+      /* A row that scrolls cuts off what stands out of it, the reach of its pills too. */
+      .iris-overflow-scroller {
+        padding-block: 4px;
+      }
+
+      :is(.iris-pill, .iris-pill-active) {
+        min-width: 44px;
+      }
+
+      :is(.iris-row, .iris-row-selected, [data-reorder-toggle], [data-section-toggle]) {
+        min-height: 44px;
+      }
+
+      .iris-input {
+        min-height: 44px;
+        font-size: 16px;
+      }
+
+      .iris-btn-primary {
+        min-height: 44px;
+      }
+
+      .iris-search-clear {
+        right: 0;
+        width: 44px;
+        height: 44px;
+      }
+    }
+
+    [data-retrying] {
+      min-width: 44px;
+      min-height: 44px;
+      justify-content: center;
+    }
+
+    /* --- Conversation --- */
+
+    .iris-msg-meta {
+      --iris-msg-meta-height: 44px;
+    }
+
+    .iris-msg-copy {
+      min-width: 44px;
+      height: 44px;
+      justify-content: center;
+    }
+
+    .iris-msg-meta-assistant .iris-msg-copy + .iris-msg-more {
+      margin-left: 0;
+    }
+
+    .iris-bubble-meta {
+      margin-bottom: 48px;
+    }
+
+    /* A tap on the time shows the full date, which is a tooltip under a mouse. */
+    .iris-msg-time {
+      padding-block: 14px;
+    }
+
+    .iris-msg-time:focus::after {
+      content: attr(data-full);
+      position: absolute;
+      bottom: calc(100% + 2px);
+      right: 0;
+      z-index: 5;
+      width: max-content;
+      max-width: min(16rem, var(--iris-hint-space, 16rem));
+      pointer-events: none;
+      padding: 0.3rem 0.5rem;
+      border-radius: 6px;
+      border: 1px solid var(--float-border);
+      background: var(--float-surface);
+      color: var(--text);
+      box-shadow: var(--float-shadow);
+      font-size: calc(11px * var(--iris-text-scale, 1));
+      line-height: 1.35;
+      white-space: normal;
+    }
+
+    .iris-time-below:focus::after {
+      top: calc(100% + 2px);
+      bottom: auto;
+    }
+
+    .iris-time-right:focus::after {
+      left: 0;
+      right: auto;
+    }
+
+    .iris-bubble:has(.iris-msg-time:focus) {
+      z-index: 1;
+    }
+
+    [data-zoom-region='chat'] button:is(.iris-control, .iris-pill):not(.iris-tap) {
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    :is(.iris-msg-usage, .iris-subagent-pill, .iris-subagent-compare) {
+      min-height: 44px;
+    }
+
+    .iris-activity-button {
+      min-height: 44px;
+      align-items: center;
+    }
+
+    /* Six rows of 44 px, and never more than half of the chat. */
+    .iris-activity-window {
+      max-height: min(264px, 50cqh);
+    }
+
+    .iris-activity-jump {
+      min-height: 44px;
+      padding-inline: 12px;
+    }
+
+    .iris-md .iris-code-header {
+      min-height: 44px;
+      padding-block: 0;
+      padding-right: 0;
+      /* A long press here opens the menu of the block; on the code itself it selects. */
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+
+    .iris-md .iris-code-copy {
+      min-width: 60px;
+      min-height: 44px;
+    }
+
+    .iris-jump-latest {
+      min-height: 44px;
+      padding-inline: 16px;
+    }
+
+    /* --- Message box --- */
+
+    [data-composer-setup] > button {
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    /* The ring is a sign first and has no room for 44 px of its own: it takes the gaps too. */
+    [data-composer-actions] [data-context-ring] {
+      position: relative;
+      width: 34px;
+    }
+
+    [data-composer-actions] [data-context-ring]::after {
+      content: '';
+      position: absolute;
+      inset: 0 -6px;
+    }
+  }
+}
+
+/* A narrow or short window has no room to spare, whatever points at it. */
+@media (max-width: 767.98px), (max-height: 499.98px) {
+  :root {
+    /* A long tool name gives way, so that what the tool did and how long it took stay. */
+    .iris-activity-name {
+      flex: 0 1 auto;
+      min-width: 0;
+      max-width: 55%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* The handle of the background work: it answers 16 px beyond the part that is drawn. */
+    @media (pointer: coarse) {
+      .iris-agent-pane-handle.iris-float {
+        width: 44px;
+        padding: 0 0 0 16px;
+        border: 0;
+        background: none;
+        box-shadow: none;
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+      }
+
+      .iris-agent-pane-handle::before {
+        content: '';
+        position: absolute;
+        inset: 0 0 0 16px;
+        z-index: -1;
+        border: 1px solid var(--float-border);
+        border-right: 0;
+        border-radius: 999px 0 0 999px;
+        background: var(--float-surface);
+        box-shadow: var(--float-shadow);
+      }
+    }
+
+    .iris-activity-summary {
+      flex-basis: 0;
+    }
+
+    /* Clear of that handle. */
+    .iris-activity {
+      padding-right: 16px;
+    }
+
+    /* The reason a turn failed is not cut to one line: there is no tooltip to read it in. */
+    .iris-activity-item[data-error='true'] > .iris-activity-line:not(button) > .iris-activity-summary {
+      overflow: visible;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    [data-transcript-scroll] [data-block='reply'] .iris-code-block {
+      max-height: max(50cqh, 9rem);
+    }
+
+    [data-project-file-picker] > [role='dialog'] {
+      max-height: 100%;
+    }
+
+    /* An approval or a question goes before the chat behind it. Less than a line of that chat
+       is no use, so none is shown. */
+    @container (max-height: 40px) {
+      [data-transcript-scroll] {
+        visibility: hidden;
+      }
+    }
+  }
+}
+
+/* A phone on its side: one scroll for a whole panel, and one line for the foot of the drawer. */
+@media (max-height: 499.98px) {
+  :root {
+    [data-setup-popover] {
+      overflow-y: auto;
+    }
+
+    [data-setup-popover] > :is([data-setup-rows], [data-setup-footer]) {
+      flex: none;
+      max-height: none;
+      overflow: visible;
+    }
+
+    [data-project-file-picker] [role='listbox'] {
+      min-height: 0;
+    }
+
+    [data-drawer-footer] {
+      flex-wrap: nowrap;
+    }
+
+    [data-drawer-footer] > :first-child {
+      flex: 1 1 0;
+    }
+  }
+}

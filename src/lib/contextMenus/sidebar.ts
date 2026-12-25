@@ -182,6 +182,8 @@ export interface ProjectMenuActions {
   /** Show the project's folder in the Files tab of the right rail. */
   openInFiles?: (() => void) | null;
   collapseOthers: () => void;
+  /** The group's place among the groups it can be moved between. Absent: no order items. */
+  order?: { index: number; count: number; moveUp: () => void; moveDown: () => void } | null;
   /** Asks for confirmation itself. */
   remove?: (() => void) | null;
   /**
@@ -195,6 +197,7 @@ export interface ProjectMenuActions {
 export function projectMenuItems(input: ProjectMenuInput, actions: ProjectMenuActions): MenuEntry[] {
   const project = input.project;
   const blocked = input.filesBlocked ?? null;
+  const order = actions.order;
   return [
     { id: 'new-session', label: 'New session here', icon: 'plus', run: actions.newSession },
     { separator: true },
@@ -217,6 +220,8 @@ export function projectMenuItems(input: ProjectMenuInput, actions: ProjectMenuAc
         run: actions.openInFiles,
       },
     { separator: true },
+    order && { id: 'move-up', label: 'Move up', disabled: order.index <= 0, run: order.moveUp },
+    order && { id: 'move-down', label: 'Move down', disabled: order.index >= order.count - 1, run: order.moveDown },
     input.canCollapseOthers && { id: 'collapse-others', label: 'Collapse others', run: actions.collapseOthers },
     { separator: true },
     project &&

@@ -233,7 +233,7 @@
       {/key}
       <button
         type="button"
-        class="iris-wash-hover shrink-0 rounded px-1.5 py-0.5 text-[10px] iris-dim"
+        class="iris-tap iris-wash-hover shrink-0 rounded px-1.5 py-0.5 text-[10px] iris-dim compact:text-xs"
         onclick={copyCommand}
         title="Copy command"
       >
