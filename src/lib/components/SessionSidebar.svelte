@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { agentColorStyle } from '../agentColor';
   import { onDestroy, tick, untrack } from 'svelte';
   import { flip } from 'svelte/animate';
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
@@ -1452,8 +1453,8 @@
         >
           {#if groupBy === 'agent'}
             <span
-              class="size-1.5 rounded-full"
-              style="background-color: {agentColorForGroup(group.sessions[0]) ?? 'currentColor'};"
+              class="iris-agent-dot size-1.5 rounded-full"
+              style={agentColorStyle(agentColorForGroup(group.sessions[0]) ?? 'currentColor')}
             ></span>
           {:else}
             <SidebarIcon name={group.key === UNASSIGNED_GROUP_KEY ? 'home' : 'folder'} />
@@ -1666,7 +1667,7 @@
             {#if dropHere && chipDrag?.slot === chipIndex}
               <span class="iris-drop-line iris-chip-drop-line" data-side="before" aria-hidden="true"></span>
             {/if}
-            <span class="h-1.5 w-1.5 shrink-0 rounded-full" style="background-color: {a.color};"></span>
+            <span class="iris-agent-dot h-1.5 w-1.5 shrink-0 rounded-full" style={agentColorStyle(a.color)}></span>
             <span>{a.name}</span>
             {#if unreadCount > 0}
               <span

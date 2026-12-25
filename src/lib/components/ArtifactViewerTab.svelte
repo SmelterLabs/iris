@@ -33,6 +33,7 @@
   import { renderMarkdown } from '../markdown';
   import { loadClickedMedia, showAllowedMedia } from '../remoteMedia.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
+  import { activeTheme } from '../theme.svelte';
   import RightRailIcon, { type RightRailIconName } from './RightRailIcon.svelte';
 
   /**
@@ -277,6 +278,7 @@
   $effect(() => {
     const root = documentEl;
     const html = documentHtml;
+    void activeTheme.name;
     const current = item;
     if (!root || !html || !current) return;
     const token = loadToken;
@@ -603,7 +605,10 @@
             class="iris-md iris-artifact-doc text-[13px] iris-text"
             onclick={handleDocumentClick}
           >
-            {@html documentHtml}
+            <!-- Diagrams are drawn in the theme's colours, so another theme draws them again. -->
+            {#key activeTheme.name}
+              {@html documentHtml}
+            {/key}
           </div>
         </div>
       {:else if kind === 'html'}

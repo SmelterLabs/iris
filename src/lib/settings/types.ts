@@ -16,6 +16,7 @@ import type {
   ProjectOrderMode,
   SessionDensity,
   SmartFolderRule,
+  ThemeChoice,
   UpdateChannel,
   UpdateCheckResult,
 } from '../types';
@@ -25,6 +26,8 @@ import type {
  * section of the Iris config file; nothing here is a secret.
  */
 export interface SettingsUiState {
+  /** Dark or light theme, or the system's. */
+  theme: ThemeChoice;
   chatWidth: ChatWidthMode;
   /** Text size of the chat area in percent. */
   chatTextSize: number;

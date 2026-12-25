@@ -12,6 +12,8 @@ export type ChatWidthMode = 'narrow' | 'comfortable' | 'wide' | 'full';
 export type ActivityDetailMode = 'compact' | 'expanded' | 'hidden';
 /** How see-through menus, popovers and dialogs are (see `menuGlass.ts`). */
 export type MenuTransparency = 'glass' | 'more-solid' | 'solid';
+/** Dark, light, or whichever matches the system (see `theme.svelte.ts`). */
+export type ThemeChoice = 'system' | 'dusk' | 'morning';
 /** A tab of the right rail beside the chat (see `rightRail.ts`). */
 export type RightRailTabId =
   | 'environment'
@@ -164,6 +166,8 @@ export interface UiPreferences {
   statusBarHiddenItems?: string[];
   /** Whether the optional right-side provider account usage strip is shown in the status bar. */
   statusBarAccountUsage?: boolean;
+  /** Dark or light theme; missing means `dusk` (see `theme.svelte.ts`). */
+  theme?: ThemeChoice;
   /** How see-through menus and dialogs are; missing means `glass` (see `menuGlass.ts`). */
   menuTransparency?: MenuTransparency;
   /** Update channel (`stable` default, or `main`). */

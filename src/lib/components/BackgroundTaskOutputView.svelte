@@ -265,8 +265,8 @@
     padding: 7px 9px;
     overflow: auto;
     border-radius: 9px;
-    background: rgb(0 0 0 / 0.28);
-    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
+    background: var(--task-output-well);
+    box-shadow: inset 0 0 0 1px var(--task-output-well-edge);
     color: var(--text);
     font-family: var(--font-mono);
     line-height: 1.45;

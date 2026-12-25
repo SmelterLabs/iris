@@ -2,6 +2,9 @@
  *
  * Unmodified files; sources and how to update them are in assets/fonts/README.md. A name
  * declared here wins over a font of the same name installed on the computer.
+ *
+ * `ss03` is the slashed zero of IBM Plex Mono. It is set on that font alone: in Inter the same
+ * name means other quotes and commas. Inter is drawn with its ordinary letters.
  */
 
 @font-face {
@@ -22,6 +25,7 @@
 
 @font-face {
   font-family: "IBM Plex Mono";
+  font-feature-settings: "ss03";
   font-style: normal;
   font-weight: 400;
   font-display: swap;
@@ -30,6 +34,7 @@
 
 @font-face {
   font-family: "IBM Plex Mono";
+  font-feature-settings: "ss03";
   font-style: italic;
   font-weight: 400;
   font-display: swap;
@@ -38,6 +43,7 @@
 
 @font-face {
   font-family: "IBM Plex Mono";
+  font-feature-settings: "ss03";
   font-style: normal;
   font-weight: 500;
   font-display: swap;
@@ -47,6 +53,7 @@
 /* Also used for bold (700). */
 @font-face {
   font-family: "IBM Plex Mono";
+  font-feature-settings: "ss03";
   font-style: normal;
   font-weight: 600;
   font-display: swap;

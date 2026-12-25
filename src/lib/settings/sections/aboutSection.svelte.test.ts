@@ -67,6 +67,7 @@ const UI: SettingsUiState = {
   statusBarVisible: true,
   statusBarAccountUsage: false,
   menuTransparency: 'glass',
+  theme: 'dusk',
   updateChannel: 'stable',
   autoResumeAfterRestart: true,
   mutedAlerts: [],

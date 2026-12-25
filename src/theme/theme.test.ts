@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { agentColorOnLight, DARKEST_LIGHT_SURFACE, NAME_CONTRAST } from '../lib/agentColor';
+import { AGENT_COLOR_PALETTE } from '../lib/settings/workspace';
 
 interface NodeFsLike {
   readFileSync: (path: URL, encoding: 'utf8') => string;
@@ -74,6 +76,18 @@ function luminance({ r, g, b }: Rgb): number {
 function contrast(a: Rgb, b: Rgb): number {
   const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (light + 0.05) / (dark + 0.05);
+}
+
+/** Both themes, each with every token it ends up with: Morning takes from Dusk what it leaves out. */
+async function readThemes(): Promise<{ dusk: Record<string, string>; morning: Record<string, string> }> {
+  const dusk = parseTokens(await readThemeFile('./dusk.css'));
+  return { dusk, morning: { ...dusk, ...parseTokens(await readThemeFile('./morning.css')) } };
+}
+
+/** The page colour where the first glow of the canvas is strongest. */
+function underGlow(tokens: Record<string, string>, glow: number): Rgb {
+  const glows = [...tokens['--glass-ambient'].matchAll(/rgb\([^)]*\)/g)].map(([color]) => parseColor(color));
+  return over(glows[glow], parseColor(tokens['--bg']));
 }
 
 describe('Dusk to Morning Glass theme', () => {
@@ -159,49 +173,163 @@ describe('Dusk to Morning Glass theme', () => {
     }
   });
 
-  it('keeps text on a floating surface at WCAG AA over a white page behind it', async () => {
-    const tokens = parseTokens(await readThemeFile('./dusk.css'));
-    const surface = parseColor(tokens['--float-surface']);
-    const sheen = parseColor(tokens['--float-sheen-top']);
-    const brightness = Number(tokens['--float-backdrop-brightness']);
-    const scrim = parseColor(tokens['--float-scrim']);
-    expect(tokens['--float-backdrop-glass']).toContain('brightness(var(--float-backdrop-brightness))');
-    expect(tokens['--float-backdrop-glass']).toMatch(/blur\((\d+)px\)/);
-    // A blur this wide turns body text behind the surface into soft colour.
-    expect(Number(tokens['--float-backdrop-glass'].match(/blur\((\d+)px\)/)?.[1])).toBeGreaterThanOrEqual(20);
+  it('gives Morning a colour of its own for every colour of Dusk', async () => {
+    const dusk = parseTokens(await readThemeFile('./dusk.css'));
+    const morning = parseTokens(await readThemeFile('./morning.css'));
+    const colours = Object.keys(dusk).filter((name) => /#[0-9a-f]{3,8}\b|rgb\(/i.test(dusk[name]));
+    expect(colours.length).toBeGreaterThan(100);
+    expect(colours.filter((name) => !morning[name])).toEqual([]);
+    // Nothing but colours: the rest comes from dusk.css, for both themes.
+    const added = Object.keys(morning).filter((name) => !dusk[name] && !name.startsWith('--color-'));
+    expect(added).toEqual([]);
+  });
 
-    const white: Rgb = { r: 255, g: 255, b: 255, a: 1 };
-    // What a popup sees: the page, darkened by its own backdrop filter.
-    const behindPopup: Rgb = { r: 255 * brightness, g: 255 * brightness, b: 255 * brightness, a: 1 };
-    // What a dialog sees: the page under the modal backdrop (the dialog adds no filter).
-    const behindDialog = over(scrim, white);
+  it('turns every Tailwind colour a component uses into its Morning counterpart', async () => {
+    const morning = parseTokens(await readThemeFile('./morning.css'));
+    const utility =
+      /\b(?:text|bg|border|ring|from|to|via|fill|stroke|divide|outline|decoration)-(white|black|(?:slate|zinc|neutral|gray|stone|red|amber|yellow|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|pink|rose|orange|lime|fuchsia)-\d+)\b/g;
+    // Text on a filled button, dark in both themes.
+    const same = new Set(['zinc-950']);
+    const missing: string[] = [];
+    const sources = [...(await readComponentSources()), ['App.svelte', await readThemeFile('../App.svelte')]];
+    for (const [file, source] of sources) {
+      for (const [, colour] of source.matchAll(utility)) {
+        if (!same.has(colour) && !morning[`--color-${colour}`]) missing.push(`${file}: ${colour}`);
+      }
+      // White text on a fill would turn dark; that role is --accent-on-fill.
+      expect(source, file).not.toMatch(/\btext-(?:white|black)\b/);
+    }
+    expect(missing).toEqual([]);
+  });
 
-    const fills: Record<string, Rgb | null> = {
-      plain: null,
-      hovered: parseColor(tokens['--glass-wash-hover']),
-      selected: parseColor(tokens['--glass-selected']),
-    };
-    const inks: Record<string, string[]> = {
-      plain: ['--text', '--ink', '--text-muted', '--float-text-dim', '--accent-ink', '--ok-ink', '--warn-ink', '--err-ink', '--info-ink'],
-      // On these rows glass.css raises the quietest text to --text-muted.
-      hovered: ['--text', '--ink', '--text-muted'],
-      selected: ['--text', '--ink', '--text-muted'],
-    };
+  it('keeps every Tailwind colour used for text readable on Morning', async () => {
+    const css = stripCssComments(await readThemeFile('./morning.css'));
+    const morning = parseTokens(css);
+    const used = new Set<string>();
+    for (const [, source] of await readComponentSources()) {
+      for (const [, colour] of source.matchAll(/\btext-([a-z]+-\d+)\b/g)) used.add(colour);
+    }
+    // Text on a filled button.
+    used.delete('zinc-950');
+    expect(used.size).toBeGreaterThan(0);
+    for (const colour of used) {
+      const rule = css.match(new RegExp(`\\.text-${colour} \\{\\s*color: var\\((--[\\w-]+)\\)`))?.[1];
+      const ink = parseColor(morning[rule ?? `--color-${colour}`]);
+      expect(contrast(ink, parseColor(DARKEST_LIGHT_SURFACE)), `text-${colour}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 
-    for (const level of ['--float-alpha-glass', '--float-alpha-more-solid']) {
-      const alpha = Number(tokens[level].replace('%', '')) / 100;
-      expect(alpha, level).toBeGreaterThanOrEqual(0.8);
-      for (const [where, backdrop] of Object.entries({ popup: behindPopup, dialog: behindDialog })) {
-        // The lightest point of the surface: its top edge, under the sheen.
-        const top = over(sheen, over({ ...surface, a: alpha }, backdrop));
-        for (const [state, fill] of Object.entries(fills)) {
-          const background = fill ? over(fill, top) : top;
-          for (const ink of inks[state]) {
-            const ratio = contrast(parseColor(tokens[ink]), background);
-            expect(ratio, `${ink} on a ${state} ${where} at ${level}`).toBeGreaterThanOrEqual(4.5);
+  it('keeps text on a floating surface at WCAG AA over the hardest page behind it', async () => {
+    for (const [theme, tokens] of Object.entries(await readThemes())) {
+      const surface = parseColor(tokens['--float-surface']);
+      const brightness = Number(tokens['--float-backdrop-brightness']);
+      const scrim = parseColor(tokens['--float-scrim']);
+      expect(tokens['--float-backdrop-glass']).toContain('brightness(var(--float-backdrop-brightness))');
+      // A blur this wide turns body text behind the surface into soft colour.
+      expect(Number(tokens['--float-backdrop-glass'].match(/blur\((\d+)px\)/)?.[1])).toBeGreaterThanOrEqual(20);
+
+      // Light text is hardest to read over a white page, dark text over a black one.
+      const channel = theme === 'dusk' ? 255 : 0;
+      const page: Rgb = { r: channel, g: channel, b: channel, a: 1 };
+      // What a popup sees: the page, darkened by its own backdrop filter.
+      const behindPopup: Rgb = { r: channel * brightness, g: channel * brightness, b: channel * brightness, a: 1 };
+      // What a dialog sees: the page under the modal backdrop (the dialog adds no filter).
+      const behindDialog = over(scrim, page);
+
+      const fills: Record<string, Rgb | null> = {
+        plain: null,
+        hovered: parseColor(tokens['--glass-wash-hover']),
+        selected: parseColor(tokens['--glass-selected']),
+      };
+      const inks: Record<string, string[]> = {
+        plain: ['--text', '--ink', '--text-muted', '--float-text-dim', '--accent-ink', '--ok-ink', '--warn-ink', '--err-ink', '--info-ink'],
+        // On these rows glass.css raises the quietest text to --text-muted.
+        hovered: ['--text', '--ink', '--text-muted'],
+        selected: ['--text', '--ink', '--text-muted'],
+      };
+
+      for (const level of ['--float-alpha-glass', '--float-alpha-more-solid']) {
+        const alpha = Number(tokens[level].replace('%', '')) / 100;
+        expect(alpha, level).toBeGreaterThanOrEqual(0.8);
+        for (const [where, backdrop] of Object.entries({ popup: behindPopup, dialog: behindDialog })) {
+          const plain = over({ ...surface, a: alpha }, backdrop);
+          // The hardest point: in Dusk the top edge under the sheen, in Morning the part without it.
+          const top = theme === 'dusk' ? over(parseColor(tokens['--float-sheen-top']), plain) : plain;
+          for (const [state, fill] of Object.entries(fills)) {
+            const background = fill ? over(fill, top) : top;
+            for (const ink of inks[state]) {
+              const ratio = contrast(parseColor(tokens[ink]), background);
+              expect(ratio, `${theme}: ${ink} on a ${state} ${where} at ${level}`).toBeGreaterThanOrEqual(4.5);
+            }
           }
         }
       }
+    }
+  });
+
+  it('keeps every text colour of Morning at WCAG AA on the glass, selected rows and tints included', async () => {
+    const { morning: tokens } = await readThemes();
+    const at = (...layers: string[]) => (page: Rgb) =>
+      layers.reduce((below, layer) => over(parseColor(tokens[layer]), below), page);
+    const plain = ['--text', '--ink', '--text-muted', '--text-dim', '--accent-ink', '--ok-ink', '--warn-ink', '--err-ink', '--info-ink', '--ok', '--warn', '--err', '--info'];
+    const code = ['--text', '--hljs-comment', '--hljs-keyword', '--hljs-string', '--hljs-number', '--hljs-title', '--hljs-attr', '--hljs-deletion'];
+    const surfaces: Array<[string, (page: Rgb) => Rgb, string[]]> = [
+      ['the page', at(), plain],
+      ['a pane', at('--glass-panel'), plain],
+      ['a hovered row', at('--glass-panel', '--glass-wash-hover'), plain],
+      ['a pressed row', at('--glass-panel', '--glass-wash-active'), plain],
+      ['a selected row', at('--glass-panel', '--glass-selected'), plain],
+      ['your message', at('--glass-card-user'), ['--text', '--ink', '--text-muted', '--accent-ink']],
+      ['a reply', at('--glass-card'), plain],
+      ['a code block', at('--glass-card', '--glass-code-bg'), code],
+      ['the ok tint', at('--glass-panel', '--ok-soft'), ['--ok-ink', '--ink']],
+      ['the warning tint', at('--glass-panel', '--warn-soft'), ['--warn-ink', '--ink']],
+      ['the error tint', at('--glass-panel', '--err-soft'), ['--err-ink', '--ink']],
+      ['the info tint', at('--glass-panel', '--info-soft'), ['--info-ink', '--ink']],
+      ['the accent tint', at('--glass-panel', '--accent-soft'), ['--accent-ink', '--ink']],
+      ...['gemini', 'claude', 'openai', 'grok', 'accent'].map(
+        (id): [string, (page: Rgb) => Rgb, string[]] => [`the ${id} tint`, at(`--model-tint-${id}-bg`), [`--model-tint-${id}-ink`]],
+      ),
+      ['a filled button', at('--accent'), ['--accent-on-fill']],
+      ['a hovered filled button', at('--accent-hover'), ['--accent-on-fill']],
+      ['a filled warning button', at('--warn'), ['--accent-on-fill']],
+    ];
+    // Where the violet glow and the blue glow of the canvas are strongest.
+    for (const page of [underGlow(tokens, 0), underGlow(tokens, 1)]) {
+      for (const [name, surface, inks] of surfaces) {
+        for (const ink of inks) {
+          expect(contrast(parseColor(tokens[ink]), surface(page)), `${ink} on ${name}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
+  it('keeps agent names readable in Morning, whatever colour an agent has', async () => {
+    const { morning: tokens } = await readThemes();
+    const row = [underGlow(tokens, 0), underGlow(tokens, 1)].map((page) =>
+      over(parseColor(tokens['--glass-selected']), over(parseColor(tokens['--glass-panel']), page)),
+    );
+    // The surface names are darkened for is no lighter than the darkest row they sit on.
+    const darkest = Math.min(...row.map(luminance));
+    expect(luminance(parseColor(DARKEST_LIGHT_SURFACE))).toBeLessThanOrEqual(darkest);
+    const picked = AGENT_COLOR_PALETTE.map((color) => color.value);
+    for (const color of [...picked, '#ffffff', '#ffff00', '#00ff00', '#7c8cff', '#34d399', '#f59e0b']) {
+      const name = parseColor(agentColorOnLight(color));
+      for (const surface of row) expect(contrast(name, surface), color).toBeGreaterThanOrEqual(NAME_CONTRAST);
+      // The chat header writes the name on a wash of the agent's own colour (24 is 14%).
+      const chip = over({ ...parseColor(color), a: 0x24 / 255 }, over(parseColor(tokens['--glass-panel']), underGlow(tokens, 0)));
+      expect(contrast(name, chip), `${color} on its chip`).toBeGreaterThanOrEqual(NAME_CONTRAST);
+    }
+  });
+
+  it('draws Inter with its ordinary letters and the slashed zero in IBM Plex Mono alone', async () => {
+    const faces = [...stripCssComments(await readThemeFile('./fonts.css')).matchAll(/@font-face\s*{([^}]*)}/g)];
+    for (const [, body] of faces) {
+      if (body.includes('"IBM Plex Mono"')) expect(body).toContain('font-feature-settings: "ss03";');
+      else expect(body).not.toContain('font-feature-settings');
+    }
+    for (const file of ['./glass.css', '../app.css', './dusk.css', './morning.css']) {
+      expect(stripCssComments(await readThemeFile(file)), file).not.toContain('font-feature-settings');
     }
   });
 
@@ -253,9 +381,10 @@ describe('Dusk to Morning Glass theme', () => {
     expect(mono).not.toMatch(/Cascadia Code|JetBrains|Fira Code/);
   });
 
-  it('imports dusk.css and glass.css from app.css', async () => {
+  it('imports both themes and glass.css from app.css', async () => {
     const appCss = await readThemeFile('../app.css');
     expect(appCss).toContain('@import "./theme/dusk.css";');
+    expect(appCss).toContain('@import "./theme/morning.css";');
     expect(appCss).toContain('@import "./theme/glass.css";');
   });
 });
