@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import { SETTLED_SHOWN_MS } from './lib/components/WaitingList.svelte';
 import * as ipc from './lib/ipc';
-import { onEventStreamReconnected } from './lib/transport';
+import { onEventsMissed } from './lib/transport';
 import type { AppBootstrap, GatewayPendingApproval, HostHealthStatus, JobRecord, RunStreamPayload, SessionSummary, SessionTurnEvent } from './lib/types';
 
 vi.mock('./lib/transport', { spy: true });
@@ -31,7 +31,7 @@ const listed = (sessionId: string, command: string): GatewayPendingApproval => (
 let app: ReturnType<typeof mount>;
 let stream: (event: RunStreamPayload) => void;
 let startTurn: (event: SessionTurnEvent) => void;
-let reconnect: () => void;
+let missEvents: () => void;
 let seq = 0;
 const query = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector);
 const popover = () => query('[data-waiting-popover]');
@@ -90,7 +90,7 @@ beforeEach(() => {
   vi.mocked(ipc.respondPendingApproval).mockResolvedValue({});
   vi.mocked(ipc.listPendingApprovals).mockResolvedValue([]);
   vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [], errors: [] });
-  vi.mocked(onEventStreamReconnected).mockImplementation((fn) => { reconnect = fn; return () => {}; });
+  vi.mocked(onEventsMissed).mockImplementation((fn) => { missEvents = fn; return () => {}; });
 });
 
 afterEach(async () => {
@@ -161,6 +161,78 @@ it('answers the request that was pressed, and never two with a double click', as
   expect(vi.mocked(ipc.approveRun).mock.calls[1][2]).toMatchObject({ request_id: 'ask-two', choice: 'deny' });
   await settle(SETTLED_SHOWN_MS);
   expect(popover()).toBeNull();
+});
+
+it('closes when the last failed job goes by itself', async () => {
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('one', 'ls'), listed('two', 'pwd')]);
+  vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [failedJob], errors: [] });
+  await start();
+  await openList();
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([]);
+  missEvents();
+  await settle();
+  await settle(SETTLED_SHOWN_MS);
+  expect(items(popover()!)).toHaveLength(0);
+  expect(popover()!.querySelector('[data-failed-item]')).not.toBeNull();
+  vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [{ ...failedJob, lastStatus: 'ok', lastError: null }], errors: [] });
+  window.dispatchEvent(new Event('focus'));
+  await settle(10_000);
+  expect(popover()).toBeNull();
+});
+
+it('reads approvals and jobs again after missed updates', async () => {
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('one', 'ls'), listed('two', 'pwd')]);
+  await start();
+  await openList();
+  expect(query('[data-failed-item]')).toBeNull();
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('two', 'pwd'), listed('three', 'whoami')]);
+  vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [failedJob], errors: [] });
+  missEvents();
+  await settle(10_000);
+  expect(items(popover()!).map((el) => el.querySelector('.font-semibold')!.textContent)).toEqual(['Two', 'Three']);
+  expect(popover()!.querySelector('[data-failed-item]')!.textContent).toContain('Log not found');
+});
+
+it('allows a long command only once its end was in view, and denies it from the start', async () => {
+  // jsdom has no layout: a command's box shows 100 of its 500 pixels.
+  const isLong = (el: Element) => el.matches('[data-approval-text="command"]') && el.textContent!.includes('long');
+  const heights = [
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(() => 100),
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return isLong(this) ? 500 : 100;
+    }),
+  ];
+  try {
+    vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('one', 'long one'), listed('two', 'long two')]);
+    await start();
+    await openList();
+    const button = (row: number, label: string) =>
+      [...items(popover()!)[row].querySelectorAll('button')].find((b) => b.textContent!.trim() === label)!;
+    const scrollTo = async (top: number) => {
+      const box = items(popover()!)[0].querySelector<HTMLElement>('[data-approval-text="command"]')!;
+      box.scrollTop = top;
+      box.dispatchEvent(new Event('scroll'));
+      await settle();
+    };
+    const states = () => [0, 1].map((row) => [button(row, 'Deny').disabled, button(row, 'Approve Once').disabled]);
+    expect(states()).toEqual([[false, true], [false, true]]);
+    await scrollTo(200);
+    button(0, 'Approve Once').click();
+    await settle();
+    expect(ipc.respondPendingApproval).not.toHaveBeenCalled();
+    await scrollTo(400);
+    // Only the command that was read.
+    expect(states()).toEqual([[false, false], [false, true]]);
+    button(1, 'Deny').click();
+    await settle();
+    button(0, 'Approve Once').click();
+    await settle();
+    expect(vi.mocked(ipc.respondPendingApproval).mock.calls.map((c) => c[1])).toMatchObject([
+      { requestId: 'req-two', choice: 'deny' }, { requestId: 'req-one', choice: 'once' },
+    ]);
+  } finally {
+    heights.forEach((spy) => spy.mockRestore());
+  }
 });
 
 it('switches the buttons off when another device answered or the time ran out', async () => {
@@ -255,7 +327,7 @@ it('names a host it cannot see and never lets its requests pass as answered', as
   expect(query('[data-waiting-note]')).toBeNull();
   vi.mocked(ipc.getHostsHealth).mockResolvedValue(health(false));
   vi.mocked(ipc.listPendingApprovals).mockResolvedValue([]);
-  reconnect();
+  missEvents();
   await settle();
   expect(query('[data-waiting-note]')!.textContent).toContain(`${host.name} is offline`);
   expect(query('[data-settled-note]')!.textContent).toContain('stopped answering');

@@ -40,7 +40,7 @@
     surface?: string;
     /** Shown while there is nothing to list. */
     empty?: Snippet;
-    /** The last row went. */
+    /** Nothing is left to list, whichever way the last entry went. */
     onEmpty?: () => void;
   }
 
@@ -80,7 +80,6 @@
     const timer = setTimeout(() => {
       timers.delete(timer);
       show(rows.filter((r) => r.item.key !== key || !r.settled));
-      if (rows.length === 0 && failed.length === 0) onEmpty?.();
     }, SETTLED_SHOWN_MS);
     timers.add(timer);
   }
@@ -96,6 +95,10 @@
       }
       show(next);
     });
+  });
+
+  $effect(() => {
+    if (rows.length === 0 && failed.length === 0) untrack(() => onEmpty?.());
   });
 
   const clocked = $derived(waiting.some((item) => item.deadline !== null));

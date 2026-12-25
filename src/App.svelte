@@ -4897,7 +4897,7 @@
     onOpen={openFromWaitingList}
     {surface}
     {empty}
-    onEmpty={() => (waitingListOpen = false)}
+    onEmpty={empty ? undefined : () => (waitingListOpen = false)}
   />
 {/snippet}
 

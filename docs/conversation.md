@@ -422,7 +422,7 @@ Hermes waits a fixed time for an answer (`approvals.timeout`, 300 seconds by def
 - **Answering:** a row offers only `deny` and `once`, and `once` only after `ApprovalText` reports the text read to its end; wider choices stay in the chat. All answer buttons are held for `CARD_GUARD_MS` whenever the rows change order, so a click cannot land on another request. There is no bulk answer and no key for one.
 - **Settled elsewhere:** a request that disappears keeps its place for six seconds with its buttons off and a line saying what happened. The record is shared by both places, so they never disagree.
 - **Not all clear:** `unseenNotes` names hosts that are offline or still connecting and lists that could not be read in full. A failed approvals listing keeps the previous one.
-- **Reads:** scheduled jobs are read when a list appears, and while it is shown again after a job changes or the window regains focus, at most every ten seconds. There is no timer.
+- **Reads:** scheduled jobs are read when a list appears, and while it is shown again after a job changes, the window regains focus or this page missed updates, at most every ten seconds. Missed updates also read the approvals again. There is no timer.
 
 ### Alerts
 
