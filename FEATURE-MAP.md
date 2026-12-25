@@ -26,8 +26,8 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Compact rows** — one line per session instead of two.
 - **Pinned section** — pinned sessions listed apart; Shift-click a row to pin or unpin.
 - **Collapsing** — collapse sections and groups, remembered per grouping across restarts; Collapse all / Expand all.
-- **Group previews** — project and agent groups show three sessions with Show all / Show fewer.
-- **Hidden unread marker** — a dot on a group header when an unread session in it is not listed.
+- **Group previews** — project and agent groups show three sessions, plus every unread, waiting or failed one, with Show all / Show fewer.
+- **Hidden session markers** — a green dot on a collapsed group with an unread session, and an amber diamond on a collapsed project or agent with a waiting or failed one.
 - **Other projects drawer** — with an agent chip selected, configured projects without its sessions in a collapsed list.
 - **Reset to defaults** — restores the default view, density and filters.
 - **Sidebar settings** — Settings → Sidebar mirrors grouping, ordering, direction and project order.

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Sessions that need you stay in the list:** A project or agent in the sidebar still lists three sessions, and now also every other one that is unread, waiting for your approval or answer, or failed. When you close the project or agent, its heading shows the amber diamond for waiting or failed sessions and the green dot for unread ones.
+
 ### Security
 
 - **Variable references in model settings:** In Hermes, `${NAME}` in a setting stands for a variable on the gateway, which can be a key. Fallback models, sub-agent defaults, computer use and custom endpoints now show such a reference as it is written, never its value, and Iris can no longer add one. Those you wrote in the Hermes configuration keep working and stay in place when you edit the setting; Iris now lists `${NAME}` there instead of the model name behind it. Changing these settings also no longer writes a neighbouring entry's key into `config.yaml`. Update the bridge plugin on each host to get this.
