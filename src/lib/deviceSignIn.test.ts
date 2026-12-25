@@ -8,6 +8,7 @@ import {
   signIn,
   signedFetch,
 } from './deviceSignIn';
+import { uploadDeviceFiles } from './attachmentsIpc';
 import { _resetWebEventSourceForTest, _setReloadPageForTest, invokeCommand, listenEvent } from './transport';
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
@@ -250,5 +251,24 @@ describe('requests of a signed-in page', () => {
     iris.restart();
     expect(await invokeCommand('two')).toEqual({ ran: '/api/cmd/two' });
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('sends a file again after signing in when an upload is the first request refused', async () => {
+    vi.stubGlobal('EventSource', FakeEventSource);
+    const sent: unknown[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const path = String(input);
+      if (!path.startsWith('/api/attachments/upload')) return iris.fetch(input, init);
+      sent.push(init.body);
+      const answer = await iris.fetch(input, init);
+      return answer.ok ? json({ id: 'staged' }) : answer;
+    });
+    const photo = new File(['a photo'], 'photo.png');
+    const outcome = await uploadDeviceFiles([photo], 'picker');
+    expect(outcome.errors).toEqual([]);
+    expect(outcome.attachments).toEqual([{ id: 'staged' }]);
+    expect(sent).toEqual([photo, photo]);
+    expect(iris.given).toBe(1);
+    expect(openPairingPage).not.toHaveBeenCalled();
   });
 });

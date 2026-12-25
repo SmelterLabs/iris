@@ -483,3 +483,136 @@ async fn a_browser_signs_in_over_http() {
         assert_eq!(post(SIGN_IN_ROUTE, &device, body).await.unwrap().status(), 400);
     }
 }
+
+/// A phone paired by version 0.4.5 or earlier: the server has its record as that version wrote
+/// it and runs behind a private address, and the phone has the one cookie and no key.
+struct EarlierPhone {
+    dir: tempfile::TempDir,
+    auth: Arc<DeviceAuth>,
+    port: u16,
+    cookie: String,
+    /// Requests that got past the sign-in.
+    reached: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl EarlierPhone {
+    async fn after_the_update() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let cookie = token::<32>();
+        let devices = json!({ "devices": [{
+            "id": "old", "name": "Phone", "keyHash": key_hash(&cookie),
+            "pairedAtSecs": now_secs() - 90 * DAY, "lastSeenSecs": now_secs() - 30 * DAY,
+        }] });
+        std::fs::write(dir.path().join("web-devices.json"), devices.to_string()).unwrap();
+        let auth = DeviceAuth::beside_config(&dir.path().join("config.json"), || {});
+        let reached = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&reached);
+        let router = axum::Router::new()
+            .fallback(move |request: Request| async move {
+                seen.lock().unwrap().push(request.uri().path().to_string());
+                "reached"
+            })
+            .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), guard));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        auth.serve_at(port, false);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await;
+        });
+        Self { dir, auth, port, cookie: format!("{COOKIE_NAME}={cookie}"), reached }
+    }
+
+    /// A request as the private address passes it on. Without a `body` it is a `GET`.
+    async fn send(&self, path: &str, session: Option<&str>, body: Option<(&str, String)>) -> reqwest::Response {
+        let url = format!("http://127.0.0.1:{}{path}", self.port);
+        let host = PRIVATE.trim_start_matches("https://");
+        let client = reqwest::Client::new();
+        let mut request = match body {
+            Some((kind, body)) => client.post(url).header("content-type", kind).header("origin", PRIVATE).body(body),
+            None => client.get(url),
+        };
+        if let Some(session) = session {
+            request = request.header(SESSION_HEADER, session);
+        }
+        request
+            .header("host", host)
+            .header("x-forwarded-host", host)
+            .header("x-forwarded-proto", "https")
+            .header("x-forwarded-for", "192.0.2.77")
+            .header("cookie", &self.cookie)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// The page still open from before the update is told to load itself again (it knows
+    /// `pairing`), and a new one to sign in. Nothing was carried out and nobody was removed.
+    async fn is_only_asked_to_sign_in(&self, refused: reqwest::Response) {
+        assert_eq!(refused.status(), 401);
+        let answer: serde_json::Value = refused.json().await.unwrap();
+        assert_eq!((&answer["pairing"], &answer["session"]), (&json!("required"), &json!("required")));
+        assert!(self.reached.lock().unwrap().is_empty());
+        assert_eq!(self.auth.devices().len(), 1);
+    }
+
+    /// The session and the stream address of a page that signs in, with no code asked for.
+    async fn sign_in(&self) -> (String, String) {
+        let post = |path: String, body: serde_json::Value| async move {
+            let answer = self.send(&path, None, Some(("application/json", body.to_string()))).await;
+            assert_eq!(answer.status(), 200, "{path}");
+            let cookies: Vec<String> =
+                answer.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap().to_string()).collect();
+            (cookies, answer.json::<serde_json::Value>().await.unwrap())
+        };
+        let (_, asked) = post(CHALLENGE_ROUTE.into(), json!({})).await;
+        let signed = sign(&new_key(), PRIVATE, asked["challenge"].as_str().unwrap());
+        let body = json!({
+            "challenge": signed.challenge, "publicKey": signed.public_key, "signature": signed.signature,
+        });
+        let (_, next) = post(SIGN_IN_ROUTE.into(), body).await;
+        let path = format!("{RETURN_ROUTE}{}", next["returnPath"].as_str().unwrap());
+        let (cookies, done) = post(path, json!({ "ticket": next["ticket"] })).await;
+        assert!(cookies[0].starts_with(&self.cookie), "the device keeps its cookie");
+        assert!(cookies.len() == 2 && cookies.iter().all(|c| c.contains("; Secure")), "{cookies:?}");
+
+        let kept = DeviceAuth::beside_config(&self.dir.path().join("config.json"), || {}).devices();
+        assert_eq!((kept.len(), kept[0].id.as_str(), kept[0].name.as_str()), (1, "old", "Phone"));
+        let text = |name: &str| done[name].as_str().unwrap().to_string();
+        (text("session"), format!("{EVENTS_ROUTE}?session={}", text("stream")))
+    }
+}
+
+#[tokio::test]
+async fn an_app_installed_by_an_earlier_version_opens_at_its_private_address_without_pairing_again() {
+    let phone = EarlierPhone::after_the_update().await;
+    // What the phone asks for by itself when the app is opened, before any script runs.
+    for path in ["/", "/sw.js", "/manifest.webmanifest", "/assets/app.js"] {
+        assert_eq!(phone.send(path, None, None).await.text().await.unwrap(), "reached", "{path}");
+    }
+    let (session, events) = phone.sign_in().await;
+    let command = Some(("application/json", "{}".to_string()));
+    assert_eq!(phone.send("/api/cmd/x", Some(&session), command).await.status(), 200);
+    assert_eq!(phone.send(&events, None, None).await.status(), 200);
+}
+
+#[tokio::test]
+async fn a_device_of_an_earlier_version_goes_on_when_its_event_stream_comes_back_first() {
+    let phone = EarlierPhone::after_the_update().await;
+    // The stream says nothing about why it was refused, so that page asks at the second route.
+    for path in [EVENTS_ROUTE, DEVICE_ROUTE] {
+        phone.is_only_asked_to_sign_in(phone.send(path, None, None).await).await;
+    }
+    let (_, events) = phone.sign_in().await;
+    assert_eq!(phone.send(&events, None, None).await.status(), 200);
+}
+
+#[tokio::test]
+async fn a_device_of_an_earlier_version_goes_on_when_an_upload_comes_first() {
+    let phone = EarlierPhone::after_the_update().await;
+    let upload = crate::web_server::UPLOAD_ROUTE;
+    let file = || Some(("application/octet-stream", "a photo".to_string()));
+    phone.is_only_asked_to_sign_in(phone.send(upload, None, file()).await).await;
+    let (session, _) = phone.sign_in().await;
+    assert_eq!(phone.send(upload, Some(&session), file()).await.status(), 200);
+    assert_eq!(*phone.reached.lock().unwrap(), [upload]);
+}
