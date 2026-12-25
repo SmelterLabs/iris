@@ -320,7 +320,7 @@ export function evaluateFolder(input: FolderVerdictInput): FolderVerdict {
     case 'denied':
       return problem(`This folder cannot be opened${where}: access is denied.`);
     case 'invalid':
-      return problem(`This path cannot be used${where}. ${FULL_PATH_HINT}`);
+      return problem(check.message?.trim() || `This path cannot be used${where}. ${FULL_PATH_HINT}`);
     case 'no_bridge':
       // The chooser explains the missing plugin next to the typed field; this line stays short.
       return verdict(
@@ -375,7 +375,7 @@ export function describeListingFailure(
     case 'denied':
       return `That folder cannot be opened on ${hostName}: access is denied.`;
     case 'invalid':
-      return FULL_PATH_HINT;
+      return outcome.message?.trim() || FULL_PATH_HINT;
     case 'no_bridge':
       return `The gateway on ${hostName} does not have the iris-gateway-bridge plugin, so its folders cannot be browsed.`;
     default:

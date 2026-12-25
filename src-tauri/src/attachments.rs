@@ -15,6 +15,7 @@
 //! A file the user picked stays where it is and is read from there when the message is sent, so a
 //! large file is never copied. Nothing here talks to a gateway.
 
+use crate::local_links;
 use crate::private_files;
 use crate::secret_files::{open_attached, read_attached};
 use base64::Engine;
@@ -437,6 +438,11 @@ impl AttachmentStore {
         let name = clean_file_name(raw.trim(), "file");
         if raw.trim().is_empty() || !path.is_absolute() {
             return Err(StageError::new(&name, None, "invalid_path", format!("\"{name}\" is not a full path.")));
+        }
+        // The file can be on another computer, but only when the person chose it there.
+        if local_links::check(path).is_err_and(|e| local_links::leads_away(&e)) {
+            let message = format!("\"{name}\" is a link to a file on another computer. Attach that file itself.");
+            return Err(StageError::new(&name, Some(path), "unreadable", message));
         }
         match fs::metadata(path) {
             Ok(meta) if meta.is_dir() => return Ok(Err(path.display().to_string())),

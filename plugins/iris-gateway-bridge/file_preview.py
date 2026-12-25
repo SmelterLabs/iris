@@ -18,6 +18,8 @@ Design rules:
 - ``path`` is absolute, or relative to an absolute ``base`` (the session's project folder). A
   relative path without a base is refused instead of being resolved against whatever folder
   the gateway happens to run in.
+- Paths on a network share are refused however they are written, and so are links that lead to
+  one, before anything there is opened (``local_links.py``).
 - Every check is made on the resolved path, so a link cannot lead to a refused file. Files that
   usually hold credentials or keys are refused (``secret_files.py``), as are formats Iris has no
   viewer for.
@@ -37,6 +39,7 @@ import os
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Callable, Optional
 
+from .local_links import LeadsAway, names_elsewhere, realpath
 from .secret_files import NotAFile, SecretFile, SecretRule, open_checked
 
 logger = logging.getLogger(__name__)
@@ -102,14 +105,10 @@ def _plain_path(raw: Any) -> Optional[str]:
     return text
 
 
-def _is_network_path(text: str) -> bool:
-    return text.startswith("\\\\") or text.startswith("//")
-
-
 def resolve_target(raw_path: Any, raw_base: Any = None) -> tuple[str, str]:
     """Validate a requested path and return ``(resolved path, file name)``."""
     text = _plain_path(raw_path)
-    if text is None or _is_network_path(text):
+    if text is None or names_elsewhere(text):
         raise PreviewError("This is not a valid file path.", 400, "invalid_path")
     expanded = os.path.expanduser(text)
     if not os.path.isabs(expanded):
@@ -121,11 +120,13 @@ def resolve_target(raw_path: Any, raw_base: Any = None) -> tuple[str, str]:
                 "path_not_absolute",
             )
         base = os.path.expanduser(base)
-        if _is_network_path(base) or not os.path.isabs(base):
+        if names_elsewhere(base) or not os.path.isabs(base):
             raise PreviewError("The session's project folder is not a valid path.", 400, "invalid_base")
         expanded = os.path.join(base, expanded)
     try:
-        real = os.path.realpath(expanded)
+        real = realpath(expanded)
+    except LeadsAway:
+        raise PreviewError("This link leads to another computer, so Iris does not open it.", 403, "leads_away") from None
     except (OSError, ValueError):
         raise PreviewError("This is not a valid file path.", 400, "invalid_path") from None
     if SecretRule().refuses(real):

@@ -174,8 +174,8 @@ def test_an_opened_file_is_judged_by_where_it_really_is(tmp_path, link_in_place_
 def test_a_refused_or_nameless_file_is_closed(tmp_path, monkeypatch):
     path = str(write(tmp_path / "notes.md"))
     opened = []
-    plain = sf._open_without_waiting
-    monkeypatch.setattr(sf, "_open_without_waiting", lambda name: opened.append(plain(name)) or opened[-1])
+    plain = sf.open_without_waiting
+    monkeypatch.setattr(sf, "open_without_waiting", lambda name: opened.append(plain(name)) or opened[-1])
 
     def unknown(_handle):
         raise OSError("no name")

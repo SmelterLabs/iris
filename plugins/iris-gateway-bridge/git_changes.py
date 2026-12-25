@@ -29,7 +29,6 @@ Design rules:
 
 from __future__ import annotations
 
-import asyncio
 import functools
 import json
 import logging
@@ -38,6 +37,7 @@ import stat
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
+from .local_links import LeadsAway, check, names_elsewhere, realpath
 from .sealed_git import (
     NOT_INSTALLED,
     NOT_REPO,
@@ -46,6 +46,8 @@ from .sealed_git import (
     TIMED_OUT,
     GitFailure,
     Limits,
+    Output,
+    in_turn,
     open_repo,
 )
 from .secret_files import IRIS_KEYS_NAME, SecretRule, holds_iris_keys
@@ -91,9 +93,13 @@ def _plain_path(raw: Any) -> Optional[str]:
 def usable_folder(raw: Any) -> Optional[str]:
     """An absolute folder on this computer that is not on a network share, or ``None``."""
     text = _plain_path(raw)
-    if text is None or text.startswith("\\\\") or text.startswith("//"):
+    if text is None or names_elsewhere(text) or not os.path.isabs(text):
         return None
-    if not os.path.isabs(text) or not os.path.isdir(text):
+    try:
+        check(text)
+    except OSError:
+        return None
+    if not os.path.isdir(text):
         return None
     return text
 
@@ -132,8 +138,12 @@ def _path_denied() -> GitError:
 
 
 def leads_to(path: str) -> str:
-    """Where a path leads once its links are followed."""
-    return os.path.realpath(path)
+    """Where a path leads once its links are followed. A link to another computer is not followed,
+    and git shows only its own text."""
+    try:
+        return realpath(path)
+    except LeadsAway:
+        return path
 
 
 def refuse_secrets(rule: SecretRule, root: str, names: "list[str]") -> None:
@@ -144,6 +154,15 @@ def refuse_secrets(rule: SecretRule, root: str, names: "list[str]") -> None:
         named = os.path.join(top, name)
         if any(rule.refuses(path) for path in (os.path.join(root, name), named, leads_to(named))):
             raise _path_denied()
+
+
+def link_patch(name: str, leads: str) -> bytes:
+    """The diff of a new link. It shows where the link leads as text, as git does for a link it
+    knows. Asked about a new one, git can open what the link leads to."""
+    lines = leads.replace("\\", "/").split("\n") if os.name == "nt" else leads.split("\n")
+    count = f",{len(lines)}" if len(lines) > 1 else ""
+    head = f"diff --git a/{name} b/{name}\nnew file mode 120000\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1{count} @@\n"
+    return os.fsencode(head + "".join(f"+{line}\n" for line in lines) + "\\ No newline at end of file\n")
 
 
 def refusal(failure: GitFailure) -> GitError:
@@ -185,6 +204,7 @@ def count_untracked_lines(root: str, rel: str) -> Optional[int]:
         return None
     path = os.path.join(root, rel)
     try:
+        check(os.path.dirname(path))
         info = os.lstat(path)
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_UNTRACKED_COUNT_BYTES:
             return None
@@ -195,6 +215,15 @@ def count_untracked_lines(root: str, rel: str) -> Optional[int]:
     if b"\x00" in data[:BINARY_SNIFF_BYTES]:
         return None
     return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+
+
+def _is_submodule(folder: str) -> bool:
+    marker = os.path.join(folder, ".git")
+    try:
+        check(folder)
+    except OSError:
+        return False
+    return os.path.lexists(marker)
 
 
 def _untracked_paths(porcelain: str) -> list[str]:
@@ -247,6 +276,7 @@ def read_diff(raw_root: Any, raw_path: Any, raw_old_path: Any = None, untracked:
     refuse_secrets(rule, root, asked)
     if untracked:
         try:
+            check(os.path.dirname(target))
             info = os.lstat(target)
         except OSError:
             return {"status": "missing", "message": "This file was not found. It may have been moved or deleted."}
@@ -261,7 +291,9 @@ def read_diff(raw_root: Any, raw_path: Any, raw_old_path: Any = None, untracked:
                 raise GitFailure(NOT_REPO)
             # Any other file is compared with the last commit, whatever the request calls it.
             untracked = untracked and repo.is_untracked(raw_path)
-            if untracked:
+            if untracked and stat.S_ISLNK(info.st_mode):
+                output = Output(link_patch(raw_path, os.readlink(target)), 0, False)
+            elif untracked:
                 output = repo.diff_untracked(raw_path, MAX_DIFF_BYTES)
             else:
                 output = repo.diff(("--raw", "-z", "--patch"), tuple(asked), MAX_DIFF_NAMES_BYTES + MAX_DIFF_BYTES)
@@ -286,7 +318,7 @@ def read_diff(raw_root: Any, raw_path: Any, raw_old_path: Any = None, untracked:
     refuse_secrets(rule, root, names)
     if holds_iris_keys(patch) and any(os.path.basename(name).lower().startswith(IRIS_KEYS_NAME) for name in names):
         raise _path_denied()
-    if not patch and os.path.lexists(os.path.join(target, ".git")):
+    if not patch and _is_submodule(target):
         return {
             "status": "empty",
             "message": "Files inside this submodule were changed. Open a session in its folder to see them.",
@@ -318,9 +350,9 @@ def _denied(adapter: Any, request: Any) -> Any:
     return check(request)
 
 
-async def _answer(work: Callable[[], dict[str, Any]]) -> Any:
+async def _answer(folder: Any, work: Callable[[], dict[str, Any]]) -> Any:
     try:
-        return _json(await asyncio.to_thread(work))
+        return _json(await in_turn(folder, work))
     except GitError as exc:
         return _error(exc.message, exc.status, exc.code)
     except Exception as exc:
@@ -333,7 +365,7 @@ async def handle_changes(adapter: Any, request: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
     query = getattr(request, "query", None) or {}
-    return await _answer(lambda: collect_changes(query.get("cwd")))
+    return await _answer(query.get("cwd"), lambda: collect_changes(query.get("cwd")))
 
 
 async def handle_diff(adapter: Any, request: Any) -> Any:
@@ -342,7 +374,8 @@ async def handle_diff(adapter: Any, request: Any) -> Any:
     query = getattr(request, "query", None) or {}
     untracked = str(query.get("untracked") or "").strip().lower() in ("1", "true", "yes")
     return await _answer(
-        lambda: read_diff(query.get("root"), query.get("path"), query.get("old_path"), untracked)
+        query.get("root"),
+        lambda: read_diff(query.get("root"), query.get("path"), query.get("old_path"), untracked),
     )
 
 

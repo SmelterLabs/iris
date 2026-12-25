@@ -224,6 +224,7 @@ Under the folder Iris says **Folder found** (with the git branch, **Inside a git
 
 - **Drag a folder** from your file manager onto the **Projects** list or onto the open dialog. This works for hosts on this computer only.
 - **Enter path manually** is always available under the folder: type the full path and press `Enter` or **Use path**.
+- **Folders on a network share (Windows):** choose the share itself or a mapped drive. Iris does not follow a link that leads to another computer, and says so.
 - A host on another computer can be browsed only when the `iris-gateway-bridge` plugin is installed there; otherwise Iris says so and shows a path field, and **Check again** retries after you install it.
 
 Iris remembers where you last chose a folder on each host. To change a project, open **Settings → Agents & projects**, choose **Edit** beside the project, change the name, folder or **Default agent**, then choose **Save project**. Changing the folder also updates agents that use it as their default; it does not move files. **Remove** lets you clear or reassign those agents’ default project. Confirm with **Remove project**. Your folder stays on disk.
@@ -793,7 +794,7 @@ The file opens in the Artifacts tab, opening the rail if it was closed. A path t
 - **This path cannot be opened:** for example, the path is relative and the session has no working folder to look in.
 - **File too large to preview:** text files are read up to 2 MB; web pages, images and PDFs up to 25 MB. Open or download the file instead.
 - **No preview for this kind of file:** archives, programs, office documents, audio, video and other binary files.
-- **This file is not opened here:** Iris does not open files that usually hold passwords or keys. That covers `.env` files, anything inside `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` or `.git`, saved sign-in files such as `.netrc` and `.npmrc`, private key files such as `id_rsa` or `*.pem`, the settings and sign-ins in a Hermes folder such as `config.yaml` and `auth.json`, and the files in which Iris keeps its own keys. Open such a file in another program. Files on a network share (`\\server\share\…`) are not opened either.
+- **This file is not opened here:** Iris does not open files that usually hold passwords or keys. That covers `.env` files, anything inside `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` or `.git`, saved sign-in files such as `.netrc` and `.npmrc`, private key files such as `id_rsa` or `*.pem`, the settings and sign-ins in a Hermes folder such as `config.yaml` and `auth.json`, and the files in which Iris keeps its own keys. Open such a file in another program. Files on a network share (`\\server\share\…`) are not opened either, nor are links that lead to one. Files on a mapped network drive open as usual.
 
 **Agents on another computer.** The file is read on the computer the agent runs on. That needs the optional `iris-gateway-bridge` plugin, version 0.6.0 or later, on that host's gateway. Without it the tab shows **This host cannot show files yet**. Web pages over 2 MB and **Download** need version 0.11.0 or later; with an older one the tab says to update it. After installing or updating the plugin and restarting that gateway, click **Try again**.
 
@@ -810,7 +811,7 @@ The file tree of the folder your session works in. It starts at the session's wo
 
 **Hidden items.** `.git`, `node_modules`, `target` and `__pycache__` are hidden, as are files your system marks as hidden. Click the eye button to show them, greyed. Other dot files, such as `.gitignore`, are always listed.
 
-**Finding a file.** Type part of a name in **Filter files by name**. Iris searches the whole folder, including folders you have not opened, and lists up to 200 matches with the folder each is in. Several words narrow the search (`models test` finds `src/lib/agentModels.test.ts`). Dependency and build folders are not searched. Press `Esc` or click the **×** to return to the tree as you left it. Clicking a folder in the results shows only that folder.
+**Finding a file.** Type part of a name in **Filter files by name**. Iris searches the whole folder, including folders you have not opened, and lists up to 200 matches with the folder each is in. Several words narrow the search (`models test` finds `src/lib/agentModels.test.ts`). Dependency and build folders are not searched, nor are folders that usually hold keys, such as `.ssh`. Press `Esc` or click the **×** to return to the tree as you left it. Clicking a folder in the results shows only that folder.
 
 **Git status.** In a git repository, a dot at the end of a row marks a change: amber for modified, green for added (new and staged), violet for untracked (new, not yet added). A folder carries the dot of what is inside it. Point at a dot to read its meaning. Use **Refresh** after an agent has worked. Outside a repository, or without git, there are no dots.
 
@@ -821,11 +822,11 @@ The file tree of the folder your session works in. It starts at the session's wo
 - **Copy relative path** (row button) copies the path below the tree's top folder. **Copy path**, the full path, is in the menu.
 - **Reveal in file manager** (menu) opens the folder, or the folder a file is in. For a folder, the menu also offers **Show only this folder**.
 
-**Open in the file manager** (the arrow button at the top) opens the folder in Explorer, Finder or your Linux file manager. It works in the desktop app for folders on this computer. Otherwise the button is greyed and says why.
+**Open in the file manager** (the arrow button at the top) opens the folder in Explorer, Finder or your Linux file manager. It works in the desktop app for folders on this computer. Otherwise the button is greyed and says why. On a Mac, a folder that macOS could take for a program is selected in Finder instead of opened.
 
 **Agents on another computer.** The files are listed on that computer, which needs the `iris-gateway-bridge` plugin, version 0.8.0 or later. Without it the tab shows **This host cannot list files yet**. Install or update the plugin, restart that gateway, and click **Try again**.
 
-**Not listed.** Folders that usually hold passwords or keys (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`) and folders on a network share. A folder with more than 2,000 items shows the first 2,000 and says so.
+**Not listed.** Folders that usually hold passwords or keys (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`) and folders on a network share. On Windows, a link to a share is listed by name and does not open. A folder with more than 2,000 items shows the first 2,000 and says so.
 
 ### Changes
 
@@ -852,11 +853,12 @@ Each git-tracked row shows a letter for the kind of change, the path with its fo
 
 **When the list is updated:** when you open the tab, as file-mutating tools finish during a run, when a turn of the session finishes, and when you click **Refresh**. Iris does not poll in the background, so click **Refresh** after you change files or commit yourself.
 
-**The tab only looks.** It never stages, commits, discards or changes anything in the repository. The Files and Changes tabs also run no program that a project's own git settings name, so opening a project you do not know is safe in this respect. That has three effects:
+**The tab only looks.** It never stages, commits, discards or changes anything in the repository. The Files and Changes tabs also run no program that a project's own git settings name, so opening a project you do not know is safe in this respect. That has four effects:
 
 - **Filters** set up in the project itself (git-crypt does this, for example) are left out: such a file can show as modified after it was only saved again, and its diff compares the stored form with the file on disk. Filters from your own git settings, such as Git LFS, work as usual.
 - **Submodules** are listed when anything inside them changed. To see which files, open a session in the submodule's folder.
 - **Partial clones:** contents that were never downloaded are not fetched, so line counts or a diff can be missing.
+- **Repositories that lead to another computer (Windows):** if the git files, a submodule or a junction of a project lead to a network share, the tab shows **Not a git repository**. Links that git only lists, and ignored folders further down, do not matter.
 
 **When there is no list, the tab says why:** **This session** shows **No files changed in this session** (and still lists session edits in non-git folders). **Repo** reports **No changes**, **Not a git repository**, **No project folder**, **Git is not installed** (install git, then click **Refresh**), **Changes are not available for this host**, **Host not reachable**, or **Could not read the changes**. That last one includes the reason, for example a repository folder owned by another user, or a project whose settings name another folder as its working folder.
 
