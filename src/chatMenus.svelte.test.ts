@@ -129,7 +129,7 @@ it('an agent reply offers both copies, a quote and the fork, with the reason whe
 it('a message of your own has no Markdown copy', async () => {
   await start();
   rightClick(user().querySelector('.whitespace-pre-wrap')!);
-  expect(labels()).toEqual(['Copy message', 'Quote in reply', 'Fork from here']);
+  expect(labels()).toEqual(['Copy message', 'Quote in reply', 'Save request', 'Fork from here']);
   await choose('Copy message');
   expect(writeText).toHaveBeenLastCalledWith('How do I release?');
 });
@@ -144,6 +144,62 @@ it('forks from the message through the existing fork when the gateway supports i
   expect(ipc.forkThroughMessage).toHaveBeenCalledExactlyOnceWith(
     'agent-alpha', 'first', 2, revision, expect.stringMatching(/^[0-9a-f]{32}$/),
   );
+});
+
+it('saves a message of your own as a request, asking every time for which project', async () => {
+  const saved = () => vi.mocked(ipc.saveUiPreferences).mock.calls.at(-1)?.[0].savedRequests;
+  const open = async () => {
+    rightClick(user().querySelector('.whitespace-pre-wrap')!);
+    await choose('Save request');
+    expect(document.querySelector('[data-menu-heading]')!.textContent).toBe('Save this request for');
+  };
+  await start();
+  const before = vi.mocked(ipc.saveUiPreferences).mock.calls.length;
+  await open();
+  // Only asked so far: nothing is stored until a project is chosen.
+  expect(vi.mocked(ipc.saveUiPreferences).mock.calls).toHaveLength(before);
+  // This chat has no folder, so there is no project to save it for.
+  expect(item('This project only').getAttribute('aria-disabled')).toBe('true');
+  await choose('Every project');
+  expect(saved()!.at(-1)).toEqual({ id: expect.any(String), text: 'How do I release?' });
+  expect(document.querySelector('[data-request-notice]')!.textContent).toContain('Saved for every project');
+
+  // The second time it asks again; the same request for the same projects is not stored twice.
+  const count = saved()!.length;
+  await open();
+  await choose('Every project');
+  expect(saved()).toHaveLength(count);
+  expect(document.querySelector('[data-request-notice]')!.textContent).toContain('Already saved');
+
+  // An agent's reply is not a request.
+  rightClick(reply().querySelector('p')!);
+  expect(labels()).not.toContain('Save request');
+});
+
+it('names the project of the chat and saves the request for its folder', async () => {
+  vi.mocked(ipc.listAllSessions).mockResolvedValue({
+    sessions: [{ ...sessions[0], cwd: '/work/notes', projectName: 'notes' }],
+    errors: [],
+  });
+  await start();
+  rightClick(user().querySelector('.whitespace-pre-wrap')!);
+  await choose('Save request');
+  await choose('notes only');
+  expect(vi.mocked(ipc.saveUiPreferences).mock.calls.at(-1)![0].savedRequests!.at(-1)).toEqual({
+    id: expect.any(String),
+    text: 'How do I release?',
+    projectPath: '/work/notes',
+  });
+});
+
+it('a request that cannot be stored says so and is not kept', async () => {
+  await start();
+  vi.mocked(ipc.saveUiPreferences).mockRejectedValueOnce('Disk full');
+  rightClick(user().querySelector('.whitespace-pre-wrap')!);
+  await choose('Save request');
+  await choose('Every project');
+  expect(document.querySelector('[data-composer]')!.parentElement!.textContent).toContain('Disk full');
+  expect(document.querySelector('[data-request-notice]')).toBeNull();
 });
 
 it('quotes a message into the composer after what is already written', async () => {
@@ -182,7 +238,7 @@ it('selected text gets Copy, Quote in reply and a new session that starts with t
   select(paragraph);
   rightClick(paragraph);
   await choose('Ask about this in a new session');
-  expect(document.querySelector('[data-transcript-scroll]')!.textContent).toContain('Fresh session with');
+  expect(document.querySelector('[data-new-chat-heading]')!.textContent).toContain('What should Primary work on?');
   expect(composer().value).toBe('> Then tag the release.\n\n');
 });
 

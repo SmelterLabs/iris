@@ -32,6 +32,7 @@
       ? CHECK_AGENT_SETTINGS
       : EMPTY_AGENT_SETTINGS,
   );
+  let showNewChatIdeas = $state(true);
   let lastRequest = $state('');
 
   const prefill = $derived(
@@ -42,9 +43,11 @@
     favoriteModels?: FavoriteModel[];
     newSessionDefaults?: NewSessionDefaults;
     startupAgentId?: string | null;
+    showNewChatIdeas?: boolean;
     agentSettings?: AgentSettings;
   }) {
     if (patch.startupAgentId !== undefined) startupAgentId = patch.startupAgentId;
+    if (patch.showNewChatIdeas !== undefined) showNewChatIdeas = patch.showNewChatIdeas;
     if (patch.favoriteModels) favoriteModels = patch.favoriteModels;
     if (patch.agentSettings) agentSettings = patch.agentSettings;
     if (patch.newSessionDefaults) {
@@ -71,7 +74,7 @@
     <div class="mx-auto w-full max-w-2xl space-y-3">
       <h1 class="text-sm font-semibold iris-ink">New session defaults</h1>
       <NewSessionDefaultsSection
-        ui={{ favoriteModels, newSessionDefaults, startupAgentId }}
+        ui={{ favoriteModels, newSessionDefaults, startupAgentId, showNewChatIdeas }}
         {config}
         onUiChange={handleUiChange}
       />

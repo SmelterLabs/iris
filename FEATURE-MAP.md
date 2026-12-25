@@ -109,7 +109,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **One Iris menu** — right-click shows the actions of what was clicked in a glass menu; the webview's own menu never appears in the desktop app.
 - **Keyboard** — Shift+F10 or the context-menu key opens it; arrows, Home, End, Enter and Esc operate it.
-- **Messages and selections** — copy a message as text or Markdown, quote into the reply, fork from a message, ask about a selection in a new session.
+- **Messages and selections** — copy a message as text or Markdown, quote into the reply, save a sent message as a request, fork from a message, ask about a selection in a new session.
 - **Code, links, pictures and attachments** — Copy code; open a link in your browser, or copy it; preview or copy a picture.
 - **Text fields** — Cut, Copy, Paste and Select all; the message box adds plain-text paste and the attach shortcuts.
 - **Sessions and agent chips** — the session actions; a new session with an agent, the agent filter and its settings.
@@ -125,6 +125,9 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/sessions.md#starting-a-new-session)
 
 - **Instant new session** — + New, Ctrl+N, group +, or /new opens a blank chat with the cursor in the message box.
+- **New chat layout** — a larger message box in the middle, which moves to the bottom with the first message.
+- **Saved requests** — keep a sent message for one project or every project; a click fills the box, never sends.
+- **Ideas** — three ready-made requests under the box, which can be hidden.
 - **New session defaults** — preset host, agent and project, with automatic choices if a saved entry is missing.
 - **Project and agent choice** — the project acted on or in view, and that project's agent, by fixed rules.
 - **Reuse untouched session** — asking again in an empty new session for the same project returns to it.

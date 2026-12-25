@@ -127,6 +127,8 @@ beforeEach(() => {
     agents: [],
     projects: [],
     favoriteModels: [],
+    // Something was said here: the box has the size it has in a chat, not in an empty new one.
+    spokenLines: [{ id: 1, chat: '', speaker: 'voice' as const, text: 'Hello', at: 1 }],
     loadingSkills: false,
     modelOptions: null,
     loadingModelOptions: false,

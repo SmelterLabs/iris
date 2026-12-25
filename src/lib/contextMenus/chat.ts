@@ -4,7 +4,8 @@
  * nothing here keeps state of its own.
  */
 import type { MenuArea, MenuContext, MenuEntry, MenuSource } from '../contextMenu.svelte';
-import { registerMenuArea } from '../contextMenu.svelte';
+import { openContextMenu, registerMenuArea } from '../contextMenu.svelte';
+import { SAVED_REQUEST_MAX_CHARS } from '../savedRequests';
 import { codeBlockText } from '../codeBlock';
 import { detectPlatform, formatChord } from '../shortcuts';
 import { canCopyImage, copyImage, copyText } from './clipboard';
@@ -36,6 +37,14 @@ export interface ChatMenuActions {
   sendToTerminal?: ((code: string) => void) | null;
   /** Save code as a file the user names; `language` is the block's label. Absent: no item. */
   saveAsFile?: ((code: string, language: string) => void | Promise<void>) | null;
+  /**
+   * Save a message of the user as a request: for the chat's project (null: the chat has no
+   * folder) or for every project. Absent: no item.
+   */
+  saveRequest?: {
+    projectName: string | null;
+    save: (text: string, scope: 'project' | 'every') => void | Promise<void>;
+  } | null;
   /** What a right-click on the composer's model button offers. Absent: no menu there. */
   model?: (() => MenuEntry[]) | null;
 }
@@ -158,6 +167,30 @@ export interface MessageMenuInput {
   fork?: { reason: string | null; busy: boolean; run: () => void } | null;
 }
 
+/** Ask, every time, which chats a request is saved for. */
+function askRequestScope(
+  text: string,
+  { projectName, save }: NonNullable<ChatMenuActions['saveRequest']>,
+  at: { x: number; y: number; viaKeyboard: boolean },
+): void {
+  openContextMenu({
+    ...at,
+    label: 'Save this request for',
+    heading: true,
+    items: [
+      {
+        id: 'save-project',
+        label: projectName === null ? 'This project only' : `${projectName} only`,
+        icon: 'folder',
+        disabled: projectName === null,
+        title: projectName === null ? 'This chat has no project folder' : undefined,
+        run: () => save(text, 'project'),
+      },
+      { id: 'save-every', label: 'Every project', icon: 'layers', run: () => save(text, 'every') },
+    ],
+  });
+}
+
 function linkedPathItems(target: Element, { files, report }: ChatMenuActions): MenuEntry[] {
   const link = target.closest<HTMLElement>('.iris-md :is([data-artifact-path], [data-reveal-path])');
   const encoded = link?.dataset.artifactPath ?? link?.dataset.revealPath;
@@ -196,13 +229,15 @@ export function messageMenu(input: () => MessageMenuInput, actions: () => ChatMe
     label: 'Message',
     exclusive: true,
     desktopOnly: true,
-    items: ({ element, target, selection }: MenuContext) => {
+    items: ({ element, target, selection, x, y, viaKeyboard }: MenuContext) => {
       const message = input();
       const act = actions();
       const body = element.querySelector('.iris-md');
       const plain = () => (message.kind === 'reply' && body ? visibleText(body) : message.text);
       const hasText = message.text.trim().length > 0;
       const fork = message.fork;
+      const request = message.kind === 'user' ? act.saveRequest : null;
+      const tooLong = message.text.length > SAVED_REQUEST_MAX_CHARS;
       return [
         ...linkedPathItems(target, act),
         ...selectionItems(selection, act),
@@ -226,6 +261,15 @@ export function messageMenu(input: () => MessageMenuInput, actions: () => ChatMe
             label: 'Quote in reply',
             icon: 'quote',
             run: () => act.quote(plain()),
+          },
+        hasText &&
+          request && {
+            id: 'save-request',
+            label: 'Save request',
+            icon: 'bookmark',
+            disabled: tooLong,
+            title: tooLong ? 'This message is too long to save as a request' : undefined,
+            run: () => askRequestScope(message.text, request, { x, y, viaKeyboard }),
           },
         fork && {
           id: 'fork-here',

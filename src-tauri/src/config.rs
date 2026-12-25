@@ -277,10 +277,25 @@ pub struct HiddenProject {
     pub hidden_at: i64,
 }
 
+/// A request the user saved from a message, offered under the message box of a new chat.
+/// Plain text: no attachment, permission or agent goes with it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedRequest {
+    pub id: String,
+    pub text: String,
+    /// The name the user gave it; `None` shows its first line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Folder of the one project it is offered in; `None` offers it in every project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<String>,
+}
+
 /// Skips entries that cannot be read, so one bad row never fails the whole config load.
-fn lenient_hidden_projects<'de, D: serde::Deserializer<'de>>(
+fn lenient_rows<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     deserializer: D,
-) -> Result<Vec<HiddenProject>, D::Error> {
+) -> Result<Vec<T>, D::Error> {
     let raw = Option::<Value>::deserialize(deserializer)?;
     let Some(Value::Array(items)) = raw else {
         return Ok(Vec::new());
@@ -315,7 +330,7 @@ pub struct UiPreferences {
     /// Folders taken out of the project-grouped sidebar list. Changed only through the
     /// commands in `workspace_settings.rs`; a `save_ui_preferences` payload leaves it out,
     /// which keeps the saved list.
-    #[serde(default, deserialize_with = "lenient_hidden_projects")]
+    #[serde(default, deserialize_with = "lenient_rows")]
     pub hidden_projects: Vec<HiddenProject>,
     /// Omission preserves saved rules. An explicit empty array removes the last folder
     /// and must still be serialized when merging with the previous file.
@@ -324,6 +339,12 @@ pub struct UiPreferences {
     /// Models starred in the model picker (non-secret UI state).
     #[serde(default)]
     pub favorite_models: Vec<FavoriteModel>,
+    /// Requests saved from messages, in the order a new chat offers them.
+    #[serde(default, deserialize_with = "lenient_rows")]
+    pub saved_requests: Vec<SavedRequest>,
+    /// Whether a new chat shows the ready-made ideas under its message box.
+    #[serde(default = "default_true", deserialize_with = "lenient_bool_default_true")]
+    pub show_new_chat_ideas: bool,
     /// Width of the chat column inside the chat area: `narrow`, `comfortable`, `wide` or
     /// `full`. The UI treats any other value as `comfortable`.
     #[serde(default = "default_chat_width")]
@@ -941,6 +962,8 @@ impl Default for UiPreferences {
             hidden_projects: Vec::new(),
             smart_folders: None,
             favorite_models: Vec::new(),
+            saved_requests: Vec::new(),
+            show_new_chat_ideas: true,
             chat_width: default_chat_width(),
             activity_detail: default_activity_detail(),
             show_message_timestamps: true,
