@@ -18,9 +18,11 @@ Design rules:
 - ``path`` is absolute, or relative to an absolute ``base`` (the session's project folder). A
   relative path without a base is refused instead of being resolved against whatever folder
   the gateway happens to run in.
-- Every check is made on the resolved path, so a link cannot lead to a refused file: folders
-  and file names that usually hold credentials or keys are refused, as are formats Iris has no
+- Every check is made on the resolved path, so a link cannot lead to a refused file. Files that
+  usually hold credentials or keys are refused (``secret_files.py``), as are formats Iris has no
   viewer for.
+- A file is opened once. The path of the opened file is checked again and its bytes are sent
+  from that handle, so a link put in place during the request cannot lead to a refused file.
 - The size is checked on the opened file and enforced again while reading. ``max`` can lower
   the limit of a file's class, never raise it.
 """
@@ -32,9 +34,10 @@ import functools
 import json
 import logging
 import os
-import stat
 from types import SimpleNamespace
-from typing import Any, Callable, Optional
+from typing import Any, AsyncIterator, Callable, Optional
+
+from .secret_files import NotAFile, SecretFile, SecretRule, open_checked
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +48,7 @@ MAX_TEXT_BYTES = 2 * 1024 * 1024
 MAX_HTML_BYTES = 25 * 1024 * 1024
 MAX_BINARY_BYTES = 25 * 1024 * 1024
 READ_CHUNK_BYTES = 65536
+DOWNLOAD_CHUNK_BYTES = 256 * 1024
 
 BINARY_MIME_BY_EXT: dict[str, str] = {
     ".png": "image/png",
@@ -73,12 +77,6 @@ UNSUPPORTED_EXTS = frozenset(
         ".sqlite", ".db", ".tif", ".tiff", ".heic",
     }
 )  # fmt: skip
-
-DENIED_PATH_PARTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
-SECRET_FILE_NAMES = frozenset(
-    {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc", ".git-credentials"}
-)
-SECRET_FILE_EXTS = frozenset({".pem", ".key", ".pfx", ".p12", ".kdbx", ".keystore", ".jks"})
 
 
 class PreviewError(Exception):
@@ -130,22 +128,13 @@ def resolve_target(raw_path: Any, raw_base: Any = None) -> tuple[str, str]:
         real = os.path.realpath(expanded)
     except (OSError, ValueError):
         raise PreviewError("This is not a valid file path.", 400, "invalid_path") from None
+    if SecretRule().refuses(real):
+        raise _path_denied()
+    return real, os.path.basename(real)
 
-    name = os.path.basename(real)
-    lower = name.lower()
-    parts = {part.lower() for part in real.replace("\\", "/").split("/") if part}
-    _, ext = os.path.splitext(lower)
-    if (
-        parts & DENIED_PATH_PARTS
-        or lower == ".env"
-        or lower.startswith(".env.")
-        or lower in SECRET_FILE_NAMES
-        or ext in SECRET_FILE_EXTS
-    ):
-        raise PreviewError(
-            "Iris does not open files that usually hold passwords or keys.", 403, "path_denied"
-        )
-    return real, name
+
+def _path_denied() -> PreviewError:
+    return PreviewError("Iris does not open files that usually hold passwords or keys.", 403, "path_denied")
 
 
 def limit_for(name: str, requested: Any = None) -> tuple[int, str]:
@@ -172,11 +161,16 @@ def _too_large(limit: int) -> PreviewError:
 
 
 def _open_regular(real: str) -> Any:
-    """Open a resolved path for reading; anything but a readable regular file is refused."""
+    """Open a resolved path for reading; anything but a readable regular file is refused, and so is
+    a file that usually holds keys when a link leads there by now."""
     if os.path.isdir(real):
         raise PreviewError("This path is a folder, not a file.", 400, "not_a_file")
     try:
-        handle = open(real, "rb")
+        return open_checked(real)[0]
+    except SecretFile:
+        raise _path_denied() from None
+    except NotAFile:
+        raise PreviewError("This path is not a regular file.", 400, "not_a_file") from None
     except FileNotFoundError:
         raise PreviewError("This file was not found.", 404, "not_found") from None
     except PermissionError:
@@ -185,17 +179,12 @@ def _open_regular(real: str) -> Any:
         raise PreviewError("This path is a folder, not a file.", 400, "not_a_file") from None
     except OSError:
         raise PreviewError("This file could not be read.", 500, "read_failed") from None
-    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-        handle.close()
-        raise PreviewError("This path is not a regular file.", 400, "not_a_file")
-    return handle
 
 
-def download_target(raw_path: Any, raw_base: Any = None) -> tuple[str, str]:
-    """Validate a file that is to be saved. Returns ``(resolved path, file name)``."""
+def download_target(raw_path: Any, raw_base: Any = None) -> tuple[Any, str]:
+    """Validate and open a file that is to be saved. Returns ``(open file, file name)``."""
     real, name = resolve_target(raw_path, raw_base)
-    _open_regular(real).close()
-    return real, name
+    return _open_regular(real), name
 
 
 def read_preview(raw_path: Any, raw_base: Any = None, requested_max: Any = None) -> tuple[bytes, str, str]:
@@ -254,7 +243,7 @@ async def handle_read_file(adapter: Any, request: Any) -> Any:
         return denied
     query = getattr(request, "query", None) or {}
     if query.get("download") == "1":
-        return await _download(query)
+        return await _download(request, query)
     try:
         data, mime, name = await asyncio.to_thread(
             read_preview, query.get("path"), query.get("base"), query.get("max")
@@ -284,18 +273,84 @@ def _file_headers(name: str) -> dict[str, str]:
     }
 
 
-async def _download(query: Any) -> Any:
+def _requested_part(request: Any, info: os.stat_result, etag: str) -> tuple[int, int, int]:
+    """What the headers of a download ask for: ``(status, first byte, number of bytes)``."""
+
+    def named(tags: Any, weak: bool) -> bool:
+        return any(tag.value in (etag, "*") and (weak or not tag.is_weak) for tag in tags)
+
+    # A date in a header has no fractions of a second.
+    changed = int(info.st_mtime)
+    if request.if_match is not None:
+        if not named(request.if_match, weak=False):
+            return 412, 0, 0
+    elif request.if_unmodified_since is not None and changed > request.if_unmodified_since.timestamp():
+        return 412, 0, 0
+    if request.if_none_match is not None:
+        if named(request.if_none_match, weak=True):
+            return 304, 0, 0
+    elif request.if_modified_since is not None and changed <= request.if_modified_since.timestamp():
+        return 304, 0, 0
+    if request.if_range is not None and changed > request.if_range.timestamp():
+        return 200, 0, info.st_size
+    try:
+        part = request.http_range
+    except ValueError:
+        return 416, 0, 0
+    if part.start is None:
+        return 200, 0, info.st_size
+    first, stop, _ = part.indices(info.st_size)
+    return (206, first, stop - first) if first < stop else (416, 0, 0)
+
+
+async def _file_part(handle: Any, first: int, count: int) -> AsyncIterator[bytes]:
+    """Read part of an open file in chunks, and close it."""
+    try:
+        await asyncio.to_thread(handle.seek, first)
+        while count:
+            chunk = await asyncio.to_thread(handle.read, min(DOWNLOAD_CHUNK_BYTES, count))
+            if not chunk:
+                raise ConnectionError("The file became shorter while it was sent")
+            count -= len(chunk)
+            yield chunk
+    finally:
+        handle.close()
+
+
+async def _download(request: Any, query: Any) -> Any:
     try:
         from aiohttp import web
 
-        real, name = await asyncio.to_thread(download_target, query.get("path"), query.get("base"))
+        handle, name = await asyncio.to_thread(download_target, query.get("path"), query.get("base"))
     except PreviewError as exc:
         return _error(exc.message, exc.status, exc.code)
     except Exception as exc:
         logger.warning("iris-gateway-bridge: file download failed: %s", type(exc).__name__)
         return _error("This file could not be read.", 500, "read_failed")
-    # Streams from disk and answers byte ranges. The type is never the file's own.
-    return web.FileResponse(real, headers={**_file_headers(name), "Content-Type": DOWNLOAD_MIME})
+    # Sent from the handle that was checked. ``web.FileResponse`` would open the path again, which
+    # can lead to another file by then. The type is never the file's own.
+    body = None
+    try:
+        info = os.fstat(handle.fileno())
+        etag = f"{info.st_mtime_ns:x}-{info.st_size:x}"
+        status, first, count = _requested_part(request, info, etag)
+        headers = {**_file_headers(name), "Content-Type": DOWNLOAD_MIME}
+        if status in (200, 206):
+            headers.update({"Accept-Ranges": "bytes", "Content-Length": str(count)})
+        if status == 206:
+            headers["Content-Range"] = f"bytes {first}-{first + count - 1}/{info.st_size}"
+        elif status == 416:
+            headers["Content-Range"] = f"bytes */{info.st_size}"
+        if count and request.method != "HEAD":
+            body = _file_part(handle, first, count)
+        response = web.Response(status=status, headers=headers, body=body)
+        if status < 400:
+            response.etag = etag
+            response.last_modified = int(info.st_mtime)
+        return response
+    finally:
+        if body is None:
+            handle.close()
 
 
 ROUTES: tuple[tuple[str, str, Callable[..., Any]], ...] = (("GET", ROUTE_PATH, handle_read_file),)

@@ -19,6 +19,7 @@
 
 use crate::attachments::{decode_picture, encode_picture, sniff_image, AttachmentKind, StagedAttachment};
 use crate::private_files;
+use crate::secret_files::{open_attached, read_attached};
 use base64::Engine;
 use image::DynamicImage;
 use serde::Serialize;
@@ -556,9 +557,9 @@ pub fn load_item(staged: &StagedAttachment, on_this_computer: bool, agent_id: &s
     let path = Path::new(&staged.path);
     let unreadable = |e: std::io::Error| format!("\"{}\" could not be read: {e}. Remove it and attach it again.", staged.name);
     let payload = match staged.kind {
-        AttachmentKind::Image => Payload::Image { bytes: fs::read(path).map_err(unreadable)? },
+        AttachmentKind::Image => Payload::Image { bytes: read_attached(path).map_err(unreadable)? },
         AttachmentKind::Text => {
-            let bytes = fs::read(path).map_err(unreadable)?;
+            let bytes = read_attached(path).map_err(unreadable)?;
             Payload::Text { content: String::from_utf8_lossy(&bytes).into_owned() }
         }
         AttachmentKind::File => {
@@ -566,6 +567,7 @@ pub fn load_item(staged: &StagedAttachment, on_this_computer: bool, agent_id: &s
                 if !path.is_file() {
                     return Err(format!("\"{}\" is no longer where it was. Remove it and attach it again.", staged.name));
                 }
+                open_attached(path).map_err(unreadable)?;
                 staged.path.clone()
             } else {
                 staged

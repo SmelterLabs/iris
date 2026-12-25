@@ -19,8 +19,11 @@ Design rules:
   monitor, or the command that fetches a missing object. See ``sealed_git.py``.
 - The changes route returns git's own output (``status --porcelain=v1 -z`` and
   ``diff --numstat -z``) and Iris parses it, so local and remote repositories share one parser.
-- A diff is asked for by a path below the repository root: no ``..``, no absolute path. Files
-  that usually hold credentials or keys are refused, as in the file preview route.
+- A diff is asked for by a path below the repository root: no ``..``, no absolute path. Git takes
+  such a path as a folder too, and shows a renamed file together with its old name. So the names
+  come from the same git run as the diff, and one file that usually holds credentials or keys
+  (``secret_files.py``) refuses all of it.
+- A file is shown as new only when git lists it as one.
 - Every output is read up to a limit.
 """
 
@@ -45,6 +48,7 @@ from .sealed_git import (
     Limits,
     open_repo,
 )
+from .secret_files import IRIS_KEYS_NAME, SecretRule, holds_iris_keys
 
 logger = logging.getLogger(__name__)
 
@@ -53,16 +57,13 @@ DIFF_PATH = "/api/iris/git/diff"
 MAX_PATH_LENGTH = 4096
 MAX_LIST_BYTES = 4 * 1024 * 1024
 MAX_DIFF_BYTES = 2 * 1024 * 1024
+# Files one diff may show, and what their names may take. A folder can hold any number.
+MAX_DIFF_FILES = 500
+MAX_DIFF_NAMES_BYTES = 1024 * 1024
 MAX_UNTRACKED_COUNTED = 300
 MAX_UNTRACKED_COUNT_BYTES = 1024 * 1024
 BINARY_SNIFF_BYTES = 8192
 GIT_TIMEOUT_SECONDS = 30
-
-DENIED_PATH_PARTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
-SECRET_FILE_NAMES = frozenset(
-    {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc", ".git-credentials"}
-)
-SECRET_FILE_EXTS = frozenset({".pem", ".key", ".pfx", ".p12", ".kdbx", ".keystore", ".jks"})
 
 
 class GitError(Exception):
@@ -108,18 +109,41 @@ def is_safe_repo_path(raw: Any) -> bool:
     return all(part not in ("", ".", "..") for part in parts)
 
 
-def is_secret_path(path: str) -> bool:
-    """Whether a path is one that usually holds passwords or keys."""
-    name = os.path.basename(path).lower()
-    parts = {part.lower() for part in path.replace("\\", "/").split("/") if part}
-    _, ext = os.path.splitext(name)
-    return bool(
-        parts & DENIED_PATH_PARTS
-        or name == ".env"
-        or name.startswith(".env.")
-        or name in SECRET_FILE_NAMES
-        or ext in SECRET_FILE_EXTS
-    )
+def split_named_patch(output: bytes) -> Optional[tuple[list[str], bytes]]:
+    """The file names and the patch in the output of ``git diff --raw -z --patch``. ``None`` when it
+    does not have that form."""
+    names: list[str] = []
+    rest = output
+    while rest.startswith(b":"):
+        # ":<mode> <mode> <object> <object> <state>", with two names for a renamed or copied file.
+        state, _, rest = rest.partition(b"\x00")
+        for _ in range(2 if state.rpartition(b" ")[2][:1] in (b"R", b"C") else 1):
+            name, end, rest = rest.partition(b"\x00")
+            if not name or not end:
+                return None
+            names.append(os.fsdecode(name))
+    if not rest:
+        return names, b""
+    return (names, rest[1:]) if names and rest.startswith(b"\x00") else None
+
+
+def _path_denied() -> GitError:
+    return GitError("Iris does not show files that usually hold passwords or keys.", 403, "path_denied")
+
+
+def leads_to(path: str) -> str:
+    """Where a path leads once its links are followed."""
+    return os.path.realpath(path)
+
+
+def refuse_secrets(rule: SecretRule, root: str, names: "list[str]") -> None:
+    """Refuse when one of these files of a repository is never shown. Each is judged by its name in
+    the repository and by where a link leads."""
+    top = leads_to(root)
+    for name in names:
+        named = os.path.join(top, name)
+        if any(rule.refuses(path) for path in (os.path.join(root, name), named, leads_to(named))):
+            raise _path_denied()
 
 
 def refusal(failure: GitFailure) -> GitError:
@@ -218,9 +242,9 @@ def read_diff(raw_root: Any, raw_path: Any, raw_old_path: Any = None, untracked:
     if root is None:
         return {"status": "not_repo", "message": "The repository folder was not found."}
     target = os.path.join(root, raw_path)
-    # Judged by the name in the repository and by where a link leads.
-    if is_secret_path(target) or is_secret_path(os.path.realpath(target)):
-        raise GitError("Iris does not show files that usually hold passwords or keys.", 403, "path_denied")
+    rule = SecretRule()
+    asked = [*((old_path,) if old_path else ()), raw_path]
+    refuse_secrets(rule, root, asked)
     if untracked:
         try:
             info = os.lstat(target)
@@ -235,27 +259,39 @@ def read_diff(raw_root: Any, raw_path: Any, raw_old_path: Any = None, untracked:
             # Paths are below the working folder, and only that one was listed.
             if not os.path.samefile(repo.top, root):
                 raise GitFailure(NOT_REPO)
+            # Any other file is compared with the last commit, whatever the request calls it.
+            untracked = untracked and repo.is_untracked(raw_path)
             if untracked:
                 output = repo.diff_untracked(raw_path, MAX_DIFF_BYTES)
             else:
-                output = repo.diff((), (*((old_path,) if old_path else ()), raw_path), MAX_DIFF_BYTES)
+                output = repo.diff(("--raw", "-z", "--patch"), tuple(asked), MAX_DIFF_NAMES_BYTES + MAX_DIFF_BYTES)
     except GitFailure as failure:
         if failure.kind == NOT_INSTALLED:
             return {"status": "no_git", "message": "Git is not installed on the host."}
         if failure.kind == NOT_REPO:
             return {"status": "not_repo", "message": "The repository folder was not found."}
         raise refusal(failure) from None
+    too_large = {"status": "too_large", "message": "This diff is too large to show."}
     if output.truncated:
-        return {"status": "too_large", "message": "This diff is too large to show."}
+        return too_large
     # A comparison outside the index ends with 1 when the files differ.
-    if output.code not in ((0, 1) if untracked else (0,)):
+    split = ([], output.data) if untracked else split_named_patch(output.data)
+    if output.code not in ((0, 1) if untracked else (0,)) or split is None:
         raise GitError("Git could not produce this diff.", 500, "git_failed")
-    if not output.data and os.path.lexists(os.path.join(target, ".git")):
+    names, patch = split
+    if len(names) > MAX_DIFF_FILES or len(patch) > MAX_DIFF_BYTES:
+        return too_large
+    # The asked paths once more: a link can have taken the place of a folder since the first time.
+    names += asked
+    refuse_secrets(rule, root, names)
+    if holds_iris_keys(patch) and any(os.path.basename(name).lower().startswith(IRIS_KEYS_NAME) for name in names):
+        raise _path_denied()
+    if not patch and os.path.lexists(os.path.join(target, ".git")):
         return {
             "status": "empty",
             "message": "Files inside this submodule were changed. Open a session in its folder to see them.",
         }
-    return {"status": "ok", "diff": _text(output.data)}
+    return {"status": "ok", "diff": _text(patch)}
 
 
 # --------------------------------------------------------------------------- HTTP handlers

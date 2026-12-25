@@ -207,8 +207,19 @@ The answer is the file's raw bytes with its media type (`text/plain` for anythin
 - Read-only, one file per request: nothing is listed, created, changed, deleted or run.
 - Limits: 2 MB for text, 25 MB for web pages (`.html`, `.htm`; 2 MB before 0.11.0), images and PDF files, checked on the opened file and again while reading. A larger file answers 413 with the limit in `error.limit`.
 - With `download=1` there is no size limit and no format is refused. The file is streamed from disk as `application/octet-stream` and answers byte ranges. The path rules below apply unchanged, except that archives, office documents and the like are not refused.
-- Every check is made on the resolved path, so a link cannot lead to a refused file. Refused with 403: anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, `.env` files, saved sign-in files (`.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`), and private key and key store files (`id_rsa`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.kdbx` and similar). Network (UNC) paths and a relative path without an absolute `base` answer 400. Archives, executables, office documents, audio, video and fonts answer 415.
+- Every check is made on the resolved path, so a link cannot lead to a refused file. The [files that are never shown](#files-that-are-never-shown) answer 403. The file is sent from the handle that was checked. Network (UNC) paths and a relative path without an absolute `base` answer 400. Archives, executables, office documents, audio, video and fonts answer 415.
 - A missing file answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without this route.
+
+
+### Files that are never shown
+
+The preview, download, media and diff routes refuse the same files ([`secret_files.py`](secret_files.py)). The rule is applied to the resolved path and again to the file that was opened:
+
+- anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, and names that start with `.env`;
+- private keys and key stores (`id_rsa`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.kdbx` and similar) and saved sign-ins (`.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, and those of common command line programs);
+- anything inside a `.git` folder, and the system's process and secret folders;
+- in a Hermes home and its profiles: credential folders, and settings, databases and other files that lie directly in the home. Documents, scripts, logs, pictures and recordings there are shown, and so are attachments, skills, memories and workspaces;
+- the files in which Iris keeps gateway keys, paired devices and pairing codes.
 
 
 ## Git Changes Routes
@@ -222,8 +233,9 @@ The answer is the file's raw bytes with its media type (`text/plain` for anythin
 
 - Both routes require the gateway's API key, checked by the gateway's own code.
 - Read-only: only `git rev-parse`, `symbolic-ref`, `config --list`, `hash-object`, `ls-files`, `status` and `diff` are run. Nothing is staged, committed, checked out or written to the repository.
-- `path` and `old_path` must be relative paths below the root, without `..`; anything else answers 400. The files the file preview route refuses (`.env`, key files, `.ssh` and similar) answer 403 here too, so their content is never part of a diff.
-- Limits: 4 MB of status output, 2 MB per diff, 30 seconds. A longer diff answers `too_large`.
+- `path` and `old_path` must be relative paths below the root, without `..`; anything else answers 400. Git takes a path as a folder too and shows a renamed file with its old name, so every file in the diff is checked: one of the [files that are never shown](#files-that-are-never-shown) answers 403 for all of it.
+- `untracked=1` shows a file as new only when git lists it as one. Any other file is compared with the last commit.
+- Limits: 4 MB of status output, 2 MB and 500 files per diff, 30 seconds. A longer diff answers `too_large`.
 
 ### How git is run
 
@@ -293,10 +305,10 @@ Vision lookup:
 
 Inline media:
 
-- Only absolute paths are accepted (`~` is expanded), and every check is made on the resolved path. Anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker`, and `.env` files, answer 403 (`path_denied`).
+- Only absolute paths are accepted (`~` is expanded), and every check is made on the resolved path. The [files that are never shown](#files-that-are-never-shown) answer 403 (`path_denied`).
 - Only image (`png`, `jpg`, `gif`, `webp`, `bmp`, `avif`, `ico`, `svg`), audio (`mp3`, `wav`, `ogg`, `opus`, `m4a`, `aac`, `flac`) and video (`mp4`, `mov`, `webm`, `mkv`, `m4v`, `ogv`) files are served; anything else answers 415. Whole-file requests and images are limited to 25 MB (413 above it).
 - Audio and video support one authenticated byte range without that cap. Read `rangeVersion` from `meta=1`, pass it as `version` on each seek and send `Range: bytes=start-end`, `bytes=start-` or `bytes=-length`. A changed file returns 412. Success returns 206 with `Accept-Ranges: bytes`, `Content-Length` and `Content-Range: bytes start-end/size`. Invalid or multiple ranges return 416 with `Content-Range: bytes */size`.
-- The path is not limited to a project folder: any readable file of those types outside the refused folders can be fetched by a caller holding the gateway's API key.
+- The path is not limited to a project folder: any readable file of those types that is not refused can be fetched by a caller holding the gateway's API key.
 - Answers are marked `Cache-Control: private, max-age=300`.
 
 Every route requires the gateway's API key, checked by the gateway's own code, and refuses to answer if that check is missing. Error answers never quote host paths the caller did not send.

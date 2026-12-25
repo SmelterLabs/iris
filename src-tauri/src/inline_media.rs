@@ -16,6 +16,7 @@ use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
 use crate::gateway::GatewayError;
 use crate::media_stream::{content_disposition, Source};
+use crate::secret_files::{names_secret, open_checked, OpenError, SecretRule};
 use crate::workspace_files::is_network_path;
 use base64::Engine;
 use directories::BaseDirs;
@@ -25,7 +26,9 @@ use serde::Serialize;
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{Cursor, Read};
-use std::path::{Component, Path, PathBuf};
+#[cfg(windows)]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const MEDIA_ROUTE: &str = "/api/iris/media";
@@ -37,8 +40,6 @@ const INLINE_MAX_EDGE: u32 = 1280;
 /// Inline raster images larger than this byte threshold are re-encoded to stay lean.
 const INLINE_REENCODE_BYTES: usize = 600 * 1024;
 const JPEG_QUALITY: u8 = 86;
-
-const DENIED_DIR_COMPONENTS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".docker"];
 
 /// Explicit allowlist of non-executable document and media extensions that `open_local_file` may
 /// hand to the OS default viewer. Executables, scripts, shortcuts, and HTML are intentionally excluded.
@@ -262,31 +263,6 @@ fn expand_local_path(raw: &str) -> Option<PathBuf> {
     }
 }
 
-pub(crate) fn is_denied_path(path: &Path) -> bool {
-    for comp in path.components() {
-        if let Component::Normal(os) = comp {
-            let lowered = os.to_string_lossy().to_ascii_lowercase();
-            if DENIED_DIR_COMPONENTS.contains(&lowered.as_str()) {
-                return true;
-            }
-        }
-    }
-    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        let lower = name.to_ascii_lowercase();
-        if lower == ".env" || lower.starts_with(".env.") {
-            return true;
-        }
-    }
-    false
-}
-
-fn denied_media_path(path: &Path) -> bool {
-    is_denied_path(path)
-        || path
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with(".env"))
-}
-
 /// Encode raster image bytes.
 ///
 /// - `MediaMode::Full`: validates the raster image and returns the original bytes untouched so the
@@ -396,7 +372,7 @@ fn inspect_local(
     let Some(expanded) = expand_local_path(&cleaned) else {
         return InlineMediaResult::unavailable(raw_kind, fallback_name, true, "Invalid file path.");
     };
-    if denied_media_path(&expanded)
+    if names_secret(&expanded)
         || expanded
             .to_string_lossy()
             .replace('\\', "/")
@@ -442,21 +418,30 @@ fn inspect_local(
         .map(ToString::to_string)
         .unwrap_or(fallback_name);
 
-    if denied_media_path(&canonical) {
-        return InlineMediaResult::unavailable(
-            kind,
-            file_name,
-            true,
-            "Access to this path is restricted.",
-        );
-    }
-
-    let file = match File::open(&canonical) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    let mut rule = SecretRule::new();
+    let opened = if rule.refuses(&canonical) {
+        Err(OpenError::Secret)
+    } else {
+        open_checked(&canonical, &mut rule)
+    };
+    let file = match opened {
+        // Of the same kind too: a link can lead to another file by now.
+        Ok((file, opened)) if classify_extension(&opened) == (kind, mime_opt) => file,
+        Ok(_) | Err(OpenError::Secret) => {
+            return InlineMediaResult::unavailable(
+                kind,
+                file_name,
+                true,
+                "Access to this path is restricted.",
+            );
+        }
+        Err(OpenError::NotAFile) => {
+            return InlineMediaResult::unavailable(kind, file_name, true, "Path is not a file.");
+        }
+        Err(OpenError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             return InlineMediaResult::unavailable(kind, file_name, true, "File not found.");
         }
-        Err(_) => {
+        Err(OpenError::Io(_)) => {
             return InlineMediaResult::unavailable(
                 kind,
                 file_name,
@@ -476,9 +461,6 @@ fn inspect_local(
             );
         }
     };
-    if !meta.is_file() {
-        return InlineMediaResult::unavailable(kind, file_name, true, "Path is not a file.");
-    }
     let size = meta.len();
     let openable = is_safe_openable_path(&canonical);
 
@@ -631,7 +613,7 @@ pub(crate) async fn resolve_media(
 
     if matches!(kind, MediaKind::Audio | MediaKind::Video) {
         let normalized = cleaned.replace('\\', "/");
-        if normalized.starts_with("//") || denied_media_path(Path::new(&normalized)) {
+        if normalized.starts_with("//") || names_secret(Path::new(&normalized)) {
             return Ok(InlineMediaResult::unavailable(
                 kind,
                 name,
@@ -852,7 +834,7 @@ pub fn open_local_file(cfg: &IrisConfig, agent_id: &str, raw_path: &str) -> Resu
     }
     let expanded = expand_local_path(raw_path).ok_or_else(|| "Invalid file path.".to_string())?;
     let canonical = fs::canonicalize(&expanded).map_err(|_| "File not found.".to_string())?;
-    if denied_media_path(&canonical) {
+    if names_secret(&canonical) {
         return Err("Access to this path is restricted.".to_string());
     }
     if !canonical.is_file() {
@@ -1068,5 +1050,30 @@ mod tests {
             denied.reason.as_deref(),
             Some("Access to this path is restricted.")
         );
+    }
+
+    #[test]
+    fn media_is_refused_where_a_file_preview_is_refused() {
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("hermes-home");
+        let picture = sample_png(10, 10, 255);
+        for name in ["SOUL.md", "state.db"] {
+            fs::create_dir_all(&home).unwrap();
+            fs::write(home.join(name), "demo").unwrap();
+        }
+        let status = |path: PathBuf| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &picture).unwrap();
+            let result = resolve_local_media(path.to_str().unwrap(), MediaMode::Inline);
+            assert_eq!(result.status == "ok", result.data_url.is_some());
+            (result.status, result.reason)
+        };
+        let restricted = ("unavailable".to_string(), Some("Access to this path is restricted.".to_string()));
+        for place in ["hermes-home/backups/a.png", ".git/objects/a.png", ".config/gcloud/a.png", ".envrc.png"] {
+            assert_eq!(status(dir.path().join(place)), restricted, "{place}");
+        }
+        for place in ["hermes-home/cache/images/a.png", "demo-app/a.png"] {
+            assert_eq!(status(dir.path().join(place)).0, "ok", "{place}");
+        }
     }
 }
