@@ -134,6 +134,20 @@ it('stays quiet about the chat in front, unless the window is not', async () => 
   expect(alerts()).toEqual([['Failed · Primary', 'Not seen.']]);
 });
 
+it.each([['Settings', ','], ['Schedules', '2']])('alerts about the selected chat while %s covers it', async (_name, key) => {
+  const ask = (id: string) => emit('four', { event: 'approval.request', request_id: id, command: id,
+    choices: ['once', 'deny'], execution_generation: 1, timeout_s: 300 });
+  await begin('four');
+  await ask('seen');
+  expect(alerts()).toEqual([]);
+  await emit('four', { event: 'approval.settled', request_id: 'seen', choice: 'once' });
+  window.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, cancelable: true }));
+  await settle();
+  await ask('covered');
+  await emit('four', { event: 'run.failed', error: 'No credits left.' });
+  expect(alerts()).toEqual([['Approval needed · Primary', 'covered'], ['Failed · Primary', 'No credits left.']]);
+});
+
 it('raises nothing while alerts are blocked', async () => {
   FakeNotification.permission = 'denied';
   await begin('one');

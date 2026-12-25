@@ -65,6 +65,8 @@ mod system {
     use windows::UI::Notifications::{NotificationSetting, ToastNotification, ToastNotificationManager};
 
     const ICON: &[u8] = include_bytes!("../icons/128x128.png");
+    /// Whether this very program registered itself. The app id alone proves nothing: a renamed
+    /// copy has the same one, and would post as the real Iris and clear its alerts.
     static REGISTERED: AtomicBool = AtomicBool::new(false);
 
     /// Make Iris known to Windows. The icon is a file because Windows reads it from disk.
@@ -109,22 +111,32 @@ mod system {
         }
     }
 
-    pub fn show(app_id: &str, xml: &str, group: &str, tag: &str) -> Result<()> {
+    /// False when nothing was done because this program is not registered.
+    pub fn show(app_id: &str, xml: &str, group: &str, tag: &str) -> Result<bool> {
+        if !REGISTERED.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
         let content = XmlDocument::new()?;
         content.LoadXml(&HSTRING::from(xml))?;
         let toast = ToastNotification::CreateToastNotification(&content)?;
         toast.SetGroup(&HSTRING::from(group))?;
         toast.SetTag(&HSTRING::from(tag))?;
-        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))?.Show(&toast)
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))?.Show(&toast)?;
+        Ok(true)
     }
 
-    pub fn withdraw(app_id: &str, group: &str, tag: Option<&str>) -> Result<()> {
+    /// False when nothing was done because this program is not registered.
+    pub fn withdraw(app_id: &str, group: &str, tag: Option<&str>) -> Result<bool> {
+        if !REGISTERED.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
         let (app_id, group) = (HSTRING::from(app_id), HSTRING::from(group));
         let history = ToastNotificationManager::History()?;
         match tag {
-            Some(tag) => history.RemoveGroupedTagWithId(&HSTRING::from(tag), &group, &app_id),
-            None => history.RemoveGroupWithId(&group, &app_id),
+            Some(tag) => history.RemoveGroupedTagWithId(&HSTRING::from(tag), &group, &app_id)?,
+            None => history.RemoveGroupWithId(&group, &app_id)?,
         }
+        Ok(true)
     }
 }
 
@@ -173,7 +185,11 @@ pub async fn show_toast(
     #[cfg(windows)]
     {
         let xml = toast_xml(&title, &body, &link)?;
-        system::show(&app.config().identifier, &xml, &group, &short_tag(&tag)).map_err(|e| e.to_string())
+        match system::show(&app.config().identifier, &xml, &group, &short_tag(&tag)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("This copy of Iris is not registered for Windows notifications.".to_string()),
+            Err(err) => Err(err.to_string()),
+        }
     }
     #[cfg(not(windows))]
     {
@@ -228,6 +244,17 @@ mod tests {
     fn a_program_with_another_name_is_not_the_real_one() {
         // This test program is one, so running the tests never registers anything.
         assert_eq!(crate::deep_link::iris_program(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_did_not_register_itself_touches_no_notifications() {
+        // An invented app id, so that nothing real is touched even if this ever fails.
+        let app_id = "dev.iris.unregistered-test";
+        let xml = toast_xml("Title", "Text", "iris://open").unwrap();
+        assert_eq!(system::show(app_id, &xml, "waiting", "tag"), Ok(false));
+        assert_eq!(system::withdraw(app_id, "waiting", Some("tag")), Ok(false));
+        assert_eq!(system::withdraw(app_id, "waiting", None), Ok(false));
     }
 
     #[cfg(windows)]

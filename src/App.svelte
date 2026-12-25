@@ -1976,6 +1976,11 @@
     activeView = 'sessions';
   }
 
+  /** Whether the person is looking at this chat: nothing covers it and the window is in front. */
+  async function chatInFront(key: string): Promise<boolean> {
+    return activeView === 'sessions' && !settingsOpen && selectedSessionKey === key && (await windowInFront());
+  }
+
   function agentNameOf(run: ActiveRunState): string {
     return (
       sessions.find((s) => sessionKey(s) === run.sessionKey)?.agentName ??
@@ -2030,7 +2035,7 @@
           'An agent run is waiting for your approval.'),
       tag: waitingAlertTag(run.runId),
       waiting: true,
-      inFront: async () => selectedSessionKey === run.sessionKey && (await windowInFront()),
+      inFront: () => chatInFront(run.sessionKey),
       chat: run,
       onOpen: () => openFromAlert(run.sessionKey),
     });
@@ -2051,8 +2056,7 @@
       title: alert.title,
       body: alert.body,
       tag: `iris-ended-${run.runId}`,
-      inFront: async () =>
-        activeView === 'sessions' && !settingsOpen && selectedSessionKey === run.sessionKey && (await windowInFront()),
+      inFront: () => chatInFront(run.sessionKey),
       chat: run,
       onOpen: () => openFromAlert(run.sessionKey),
     });
