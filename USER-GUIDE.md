@@ -185,7 +185,7 @@ A new session that has not sent its first message offers only **Pin**, **Rename*
 
 ### Starting a new session
 
-**+ New**, `Ctrl+N`, the **+** on a project or agent row, and `/new` in a chat open a blank chat at once with the cursor in the message box. There is no dialog.
+**+ New**, `Ctrl+N`, the **+** on a project or agent row, and `/new` in a chat open a blank chat at once with the cursor in the message box. There is no dialog. The box is larger and sits in the middle of the chat, as wide as your **Chat width**; with your first message it moves to its normal place at the bottom.
 
 - **Project:** the project whose **+** you clicked. With **+ New** or `Ctrl+N`, the project of the session you have open (a subfolder counts as its project), unless the agent chip selected in the sidebar is a different agent than that session's. Otherwise the **Default project** from **Settings → New session defaults**, or the agent's default folder, or **No folder**.
 - **Agent, for a project:** the project's **Default agent** (**Settings → Agents & projects**); else the one agent whose default project it is; else the agent of the most recent session in the project; else the **Default agent** from **Settings → New session defaults**. A selected agent chip never decides a project's agent.
@@ -203,6 +203,14 @@ Under the message box, next to the **+** (Attach) button, three buttons show the
 - **Model:** see the model picker. A model you pick is never replaced.
 
 Sending the first message creates the session with what is shown. **After that, the agent and folder are fixed**, shown as plain labels with a small lock on the folder; rest the pointer on one to read why. Start a new session to work elsewhere or with another agent. The model can still be changed.
+
+### Saved requests and ideas
+
+Under the message box of a new chat you find your saved requests and three ideas. **A click only puts the text in the box; nothing is sent until you send it.** Text you typed yourself stays, and the request is added below it; another click swaps the request.
+
+- **Save a request:** in the desktop app, right-click a message you sent, select **Save request**, then **this project only** or **Every project**. Iris asks each time. Only the text is saved, up to 20,000 characters, without attachments. The **Saved** row appears once there is something in it. In a browser the message keeps the browser's own menu, so save requests in the desktop app; they show up in both.
+- **Rename, reorder or remove:** open the **⋮** menu on a saved request. A new name changes only the label, not the text. Removing asks first.
+- **Ideas:** **Hide** turns them off. To see them again, turn on **Settings → New session defaults → Ideas in a new chat**.
 
 ### Empty new sessions
 
@@ -284,12 +292,12 @@ In a phone-sized window (narrower than 768 pixels, or shorter than 500, which is
 
 ### Sending a message
 
-Type in the message box at the bottom of the chat and press `Enter` (or click **Send**). `Shift+Enter` starts a new line without sending.
+Type in the message box at the bottom of the chat (in the middle of a new one) and press `Enter` (or click **Send**). `Shift+Enter` starts a new line without sending.
 
 - **While it is on its way** your message appears at once with the status **Sending**. If the gateway refuses it, your text and attachments come back into the box with the reason above it.
 - **A brand-new session** is created on the gateway with its first message. Until then you can still change its agent and folder beside the message box.
 - **Sessions started somewhere else** (for example in a messaging app) cannot be written to directly, except Hermes's own chats on a gateway on this computer. Iris shows a note above the box, the button reads **Fork & Send**, and sending makes a copy of the session with its full history and continues there.
-- **The message box** starts at two lines and grows upward automatically as you add lines or paste multi-line text, up to a taller ceiling that still leaves room for the header and transcript, then scrolls smoothly inside the box to keep the line you are editing in view. Drag its top edge up or down to set a taller minimum height (content taller than your dragged height still grows automatically, and deleting or sending shrinks back to that height); double-click the top edge or drag it back down to the default height to return to automatic sizing.
+- **The message box** starts at two lines (three in a new chat) and grows upward automatically as you add lines or paste multi-line text, up to a taller ceiling that still leaves room for the header and transcript, then scrolls smoothly inside the box to keep the line you are editing in view. Drag its top edge up or down to set a taller minimum height (content taller than your dragged height still grows automatically, and deleting or sending shrinks back to that height); double-click the top edge or drag it back down to the default height to return to automatic sizing.
 - **Drafts stay with their session.** Switch to another session and back, and what you typed and attached is still there.
 - **The header** above the chat shows the session's name (in italics while it is being named), a star if pinned, a **Streaming** or **Needs Approval** badge while the agent works, the agent, the host, the project folder (marked *inferred* when Iris guessed it), the git branch, a **Fork** button, the number of messages and how long ago the session changed.
 
@@ -787,6 +795,14 @@ The file opens in the Artifacts tab, opening the rail if it was closed. A path t
 
 **The shelf.** Every file you open in a session gets a pill at the top of the tab. Click a pill to switch to it, or its **×** to close it. Each session has its own shelf, which holds up to 12 files (the oldest makes room) and is kept until you quit Iris.
 
+**Comments.** Tell the agent what to change by pointing at it.
+
+1. Select words in a Markdown, text or code file and click **Add comment**. In a change opened from the [Changes](#changes) tab, click a line instead, or move between the line numbers with the arrow keys and press `Enter`.
+2. Write your comment and click **Save** (`Ctrl+Enter`). It stays under the words or the line, with **Edit** and **Remove**.
+3. **Add to message**, at the bottom right, moves all comments on that file into the message box, as a numbered list with the words you marked. You can still change the text there. Nothing is sent until you send it.
+
+Iris reads the file again before it adds your comments. If the file has changed, it shows the new version and says so; a comment whose words are gone moves to the top. Check them and click **Add to message** again. Comments wait with their file, also when you close it or the rail, until you quit Iris. Web pages, pictures and PDFs take no comments.
+
 **Reload** reads the file again, so you see what an agent changed since you opened it. Clicking the file in the chat again does the same. **Copy** copies the file's text.
 
 **Opening or saving a file outside Iris.** The buttons at the end of the tab's header take the file out of Iris. They are also offered when a file is too large to preview or has no viewer.
@@ -856,7 +872,7 @@ Each git-tracked row shows a letter for the kind of change, the path with its fo
 | **?** | New and not yet added to git |
 | **!** | In conflict |
 
-**Seeing a diff or file.** Click a git-changed row to open its diff in the Artifacts tab as "*name* (diff)", with removed and added lines in different colours; click it again later to see the current diff. In **This session**, clicking a file without a git change opens its workspace preview in the Artifacts tab (deleted files show a brief notice instead).
+**Seeing a diff or file.** Click a git-changed row to open its diff in the Artifacts tab as "*name* (diff)", with the line numbers of the old and the new version and removed and added lines in different colours. Click a line to [comment on it](#artifacts). Click the file again later to see the current diff. In **This session**, clicking a file without a git change opens its workspace preview in the Artifacts tab (deleted files show a brief notice instead).
 
 **When the list is updated:** when you open the tab, as file-mutating tools finish during a run, when a turn of the session finishes, and when you click **Refresh**. Iris does not poll in the background, so click **Refresh** after you change files or commit yourself.
 
@@ -1021,7 +1037,7 @@ Settings lists its pages under four headings: **Iris**, **Agents**, **Models** a
 Open **Settings → Appearance**. Appearance choices take effect as you make them; forms with **Save** or **Add** buttons require that action. Use Up and Down in the Settings navigation to move between sections. **Esc** closes the current popup or Settings.
 
 - **Theme** offers **System**, **Dusk** (dark) and **Morning** (light). **System** follows the light or dark setting of your computer or phone and switches with it. Iris uses Dusk until you choose. Each device keeps its own theme.
-- **Chat width** changes the transcript and the message box together: the box is always as wide as a long reply, and their edges line up. Try **Narrow** for short lines, **Wide** for tables and code or **Full** for the widest view. Both shrink to fit when you narrow the window or open a panel.
+- **Chat width** changes the transcript and the message box together: the box is as wide as a long reply, and their edges line up. In a new chat the box takes the full width. Try **Narrow** for short lines, **Wide** for tables and code or **Full** for the widest view. Both shrink to fit when you narrow the window or open a panel.
 - **Chat text size** and **Sidebar text size** are independent. Use the smaller, larger or reset buttons, or hold `Ctrl` and turn the wheel over the region. Sizes run from 70% to 200% in ten-point steps. Keyboard zoom targets the region you last pointed at or focused.
 - **Activity detail** controls tool calls, reasoning and progress. **Compact** folds activity when work ends; use **Expanded** for detail or **Hidden** for less noise. Manually opened or closed summaries retain your choice.
 - **Show message timestamps** puts the send time under your message and the finish time at the top of a reply. Hover or focus a time for the full date. **Session list density** offers two-line **Comfortable** or one-line **Compact** rows.
@@ -1033,7 +1049,7 @@ Right-click shows the actions of what is under the pointer, in an Iris menu. `Sh
 
 | Right-click on | Menu |
 |---|---|
-| A message | **Copy message**, **Copy as Markdown** (agent replies), **Quote in reply**, **Fork from here** ([when available](#fork-from-here)) |
+| A message | **Copy message**, **Copy as Markdown** (agent replies), **Quote in reply**, **Save request** ([messages you sent](#saved-requests-and-ideas)), **Fork from here** ([when available](#fork-from-here)) |
 | Selected text in the conversation | **Copy**, **Quote in reply**, **Ask about this in a new session** (a new session with the same agent, its message starting with the quote) |
 | A code block | **Copy code**, **Send to terminal** (puts the code on the command line of the Terminal tab), **Save as file…**, then the message's items |
 | A file or folder path in a reply | **Reveal in file manager**, followed by the message actions |
@@ -1239,4 +1255,4 @@ Chats, approvals, jobs and project views use the server's resources. File paths 
 
 **Everyone shares one Iris.** All browsers connected to the same Iris share its settings, unread markers and live replies. Refresh if a change from another device is missing.
 
-**Each device keeps its own layout.** How a screen is arranged belongs to that device: whether the sidebar and the workspace rail are open and how wide they are, the rail's tab, the text sizes, compact rows, the chat width, the status bar and what it shows, the theme, and menu transparency. Opening the rail or enlarging the text on your phone changes nothing on your computer. A browser remembers its layout itself, so clearing that browser's site data puts it back to the computer's layout. Everything about your work stays the same everywhere and follows you while the devices are open: Smart Folders, grouping and sorting, the order of projects and agents, collapsed groups, favorite models, new-session defaults, the host filter, message times and usage, and the update channel.
+**Each device keeps its own layout.** How a screen is arranged belongs to that device: whether the sidebar and the workspace rail are open and how wide they are, the rail's tab, the text sizes, compact rows, the chat width, the status bar and what it shows, the theme, and menu transparency. Opening the rail or enlarging the text on your phone changes nothing on your computer. A browser remembers its layout itself, so clearing that browser's site data puts it back to the computer's layout. Everything about your work stays the same everywhere and follows you while the devices are open: Smart Folders, grouping and sorting, the order of projects and agents, collapsed groups, favorite models, new-session defaults, saved requests, the host filter, message times and usage, and the update channel.

@@ -426,6 +426,12 @@
   margin-inline: auto;
 }
 
+/* In an empty new chat the message box takes the whole column of the Chat width setting:
+   there are no replies to line up with yet. */
+.iris-composer-new-chat {
+  --iris-message-width: 100%;
+}
+
 /* Balance the actual scrollbar on both sides, including on overlay-scrollbar systems. */
 .iris-chat-scroll-gutter {
   scrollbar-gutter: stable both-edges;

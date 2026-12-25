@@ -28,7 +28,7 @@
   --accent-ink: #4636b4;
   --accent-on-fill: #ffffff;
   --accent-soft: rgb(123 104 238 / 0.14);
-  --accent-selection: rgb(123 104 238 / 0.30);
+  --accent-selection: rgb(123 104 238 / 0.24);
   --brand-gradient: linear-gradient(135deg, #8b7cf8, #5b48d6);
 
   /* Semantic Tints. The plain colours are text as well (counts and marks of the Changes tab). */

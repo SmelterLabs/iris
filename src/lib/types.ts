@@ -123,6 +123,16 @@ export interface HiddenProject {
   hiddenAt?: number;
 }
 
+/** A request the user saved from a message they sent (see `savedRequests.ts`). Plain text only. */
+export interface SavedRequest {
+  id: string;
+  text: string;
+  /** The name the user gave it; absent, its first line stands for it. */
+  name?: string | null;
+  /** Folder of the one project it is offered in; absent, it is offered in every project. */
+  projectPath?: string | null;
+}
+
 export interface UiPreferences {
   groupBy: GroupByDial;
   orderBy: OrderByDial;
@@ -142,6 +152,10 @@ export interface UiPreferences {
   /** Omit to keep the saved rules. Send [] to remove the last folder. */
   smartFolders?: SmartFolderRule[];
   favoriteModels?: FavoriteModel[];
+  /** Requests offered under the message box of a new chat, in the user's order. */
+  savedRequests?: SavedRequest[];
+  /** Whether a new chat shows the ready-made ideas; missing means shown. */
+  showNewChatIdeas?: boolean;
   /** Chat column width; missing in config files written before the setting existed. */
   chatWidth?: ChatWidthMode;
   /** Activity detail in the transcript; missing in config files written before the setting existed. */

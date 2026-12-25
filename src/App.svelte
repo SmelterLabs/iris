@@ -26,6 +26,7 @@
   import { extractSessionFilesFromMessages } from './lib/sessionChanges';
   import { resolveDeepLinkTarget } from './lib/deepLink';
   import { artifactSessionKey, registerArtifactRail, setArtifactSession } from './lib/artifacts';
+  import { moveComments } from './lib/fileCommentStore.svelte';
   import { sandboxForTool, showSandbox, type SandboxConfig } from './lib/sandboxes';
   import { listSandboxes, listenSandboxesChanged } from './lib/sandboxesIpc';
   import RailToggleButton from './lib/components/RailToggleButton.svelte';
@@ -214,6 +215,7 @@
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { hideProjects, listenConfigChanged, removeProject, updateProject } from './lib/settings/workspaceIpc';
+  import { parseSavedRequests } from './lib/savedRequests';
   import { connectUi } from './lib/uiPreferences';
   import { overlayRunOnSession } from './lib/sessionStatus';
   import { inlineMediaCache } from './lib/inlineMedia';
@@ -372,6 +374,7 @@
     SessionRef,
     SessionSummary,
     SkillInfo,
+    SavedRequest,
     SmartFolderRule,
     TitleCapabilities,
     TitleMessage,
@@ -434,6 +437,9 @@
   let agentOrder = $state<string[]>([]);
   let smartFolders = $state<SmartFolderRule[]>([]);
   let favoriteModels = $state<FavoriteModel[]>([]);
+  /** Requests saved from messages, offered under the message box of a new chat. */
+  let savedRequests = $state.raw<SavedRequest[]>([]);
+  let showNewChatIdeas = $state(true);
   let chatWidth = $state<ChatWidthMode>('comfortable');
   let activityDetail = $state<ActivityDetailMode>('compact');
   let showMessageTimestamps = $state(DEFAULT_SHOW_MESSAGE_TIMESTAMPS);
@@ -535,6 +541,8 @@
     if ('projectOrderMode' in ui) projectOrderMode = parseProjectOrderMode(ui.projectOrderMode, projectOrder);
     if ('agentOrder' in ui) agentOrder = parseAgentOrder(ui.agentOrder);
     if ('favoriteModels' in ui) favoriteModels = parseFavorites(ui.favoriteModels);
+    if ('savedRequests' in ui) savedRequests = parseSavedRequests(ui.savedRequests);
+    if ('showNewChatIdeas' in ui) showNewChatIdeas = ui.showNewChatIdeas !== false;
     if ('chatWidth' in ui) chatWidth = parseChatWidth(ui.chatWidth);
     if ('activityDetail' in ui) activityDetail = parseActivityDetail(ui.activityDetail);
     if ('showMessageTimestamps' in ui) showMessageTimestamps = parseShowMessageTimestamps(ui.showMessageTimestamps);
@@ -582,6 +590,8 @@
       agentOrder,
       smartFolders,
       favoriteModels,
+      savedRequests,
+      showNewChatIdeas,
       chatWidth,
       activityDetail,
       showMessageTimestamps,
@@ -3078,6 +3088,7 @@
     if (patch.activityDetail !== undefined) activityDetail = patch.activityDetail;
     if (patch.showMessageTimestamps !== undefined) showMessageTimestamps = patch.showMessageTimestamps;
     if (patch.showMessageUsage !== undefined) showMessageUsage = patch.showMessageUsage;
+    if (patch.showNewChatIdeas !== undefined) showNewChatIdeas = patch.showNewChatIdeas;
     if (patch.density !== undefined) density = patch.density;
     if (patch.groupBy !== undefined) groupBy = patch.groupBy;
     if (patch.orderBy !== undefined) orderBy = patch.orderBy;
@@ -3280,6 +3291,12 @@
       [key]: appendBlockToDraft(draftsBySession[key] ?? '', text),
     };
     composerFocusKey = key;
+  }
+
+  /** Bring the message box into view where the rail covers or replaces the chat. */
+  function showComposer() {
+    rightRailMaximized = false;
+    if (isMobileViewport) setRightRailOpen(false);
   }
 
   /**
@@ -3524,6 +3541,19 @@
       await saveCurrentUi();
     } catch (err) {
       favoriteModels = previous;
+      throw err;
+    }
+  }
+
+  /** Change the saved requests as they stand now, and store them. */
+  async function handleSavedRequestsChange(update: (all: readonly SavedRequest[]) => SavedRequest[]) {
+    const previous = savedRequests;
+    const next = update(previous);
+    savedRequests = next;
+    try {
+      await saveCurrentUi();
+    } catch (err) {
+      if (savedRequests === next) savedRequests = previous;
       throw err;
     }
   }
@@ -3846,6 +3876,7 @@
     pendingSessions = pendingSessions.map((p) => (sessionKey(p) === oldKey ? next : p));
     draftsBySession = composer.drafts;
     attachmentsBySession = composer.attachments;
+    moveComments(oldKey, newKey);
     railState = moveSandboxUse(railState, oldKey, newKey);
     if (selectedSessionKey === oldKey) {
       // Not a leave: the session in view is the same one under its new key.
@@ -4062,6 +4093,7 @@
     // A voice call that sent this first message stays with the session under its new key.
     if (voiceSessionKey === oldKey) voiceSessionKey = newKey;
     voiceCall.chatRenamed(oldKey, newKey);
+    moveComments(oldKey, newKey);
     if (wasSelected) selectedSessionKey = newKey;
 
     if (pending.pinned && !created.pinned) {
@@ -4964,6 +4996,10 @@
           railOpen={shownRightRail.open}
           onToggleRail={toggleRightRail}
           onOpenJobInCrons={openJobInCrons}
+          {savedRequests}
+          onSavedRequestsChange={handleSavedRequestsChange}
+          showIdeas={showNewChatIdeas}
+          onHideIdeas={() => void handleSettingsChange({ showNewChatIdeas: false })}
         />
         </ChatArea>
       {:else}
@@ -5033,6 +5069,7 @@
         sessionIsLocal: railSessionIsLocal,
         project: railProject,
         insertIntoComposer: railSession ? insertIntoComposer : undefined,
+        showComposer,
         projectRoot: railProjectRoot,
         attachToChat: railSession ? attachFromRail : undefined,
         openSettings: openSettingsSection,
@@ -5106,6 +5143,7 @@
             smartFolders,
             favoriteModels,
             newSessionDefaults,
+            showNewChatIdeas,
             startupAgentId,
             agentSettings,
             statusBarVisible,

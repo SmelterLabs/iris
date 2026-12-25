@@ -109,7 +109,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **One Iris menu** — right-click shows the actions of what was clicked in a glass menu; the webview's own menu never appears in the desktop app.
 - **Keyboard** — Shift+F10 or the context-menu key opens it; arrows, Home, End, Enter and Esc operate it.
-- **Messages and selections** — copy a message as text or Markdown, quote into the reply, fork from a message, ask about a selection in a new session.
+- **Messages and selections** — copy a message as text or Markdown, quote into the reply, save a sent message as a request, fork from a message, ask about a selection in a new session.
 - **Code, links, pictures and attachments** — Copy code; open a link in your browser, or copy it; preview or copy a picture.
 - **Text fields** — Cut, Copy, Paste and Select all; the message box adds plain-text paste and the attach shortcuts.
 - **Sessions and agent chips** — the session actions; a new session with an agent, the agent filter and its settings.
@@ -125,6 +125,9 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/sessions.md#starting-a-new-session)
 
 - **Instant new session** — + New, Ctrl+N, group +, or /new opens a blank chat with the cursor in the message box.
+- **New chat layout** — a larger message box in the middle, which moves to the bottom with the first message.
+- **Saved requests** — keep a sent message for one project or every project; a click fills the box, never sends.
+- **Ideas** — three ready-made requests under the box, which can be hidden.
 - **New session defaults** — preset host, agent and project, with automatic choices if a saved entry is missing.
 - **Project and agent choice** — the project acted on or in view, and that project's agent, by fixed rules.
 - **Reuse untouched session** — asking again in an empty new session for the same project returns to it.
@@ -475,6 +478,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Isolated HTML viewer** — Script-only sandboxed `srcdoc` frame with a Preview/Source switch and no access to Iris; self-contained pages up to 25 MB, with embedded data left out of a large page's source.
 - **Image and PDF viewer** — Images with Fit/100% on a checkered backdrop; PDFs in the WebView's viewer.
 - **Code and diff viewer** — Highlighted read-only source with sticky line numbers, language badge and Copy.
+- **Comments** — [Comment on selected words or a changed line](docs/workspace.md#comments) and add the comments to the message box as a numbered list; a file that changed meanwhile is named first.
 - **Per-session shelf** — Up to 12 pills per session, deduplicated by resolved path, kept in memory until quit.
 - **Open or save outside Iris** — [Open in browser, Reveal in folder or Download](docs/workspace.md#opening-or-saving-a-file-outside-iris), for files on screen and for those too large or without a viewer.
 - **Reload and error states** — Reload re-reads a file; missing, too large, unsupported, refused, invalid, no plugin and unreachable each get their own message.
@@ -501,7 +505,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Session-specific scope (`This session` default)** — Lists only files created, edited, patched, moved or deleted during the open session (from persisted tool calls and live runs), cross-referenced with git badges/line counts and working in non-git folders; a file without a difference reads **committed** only when the chat proves the commit, else **no current change**; empty state links to **Repo** when unrelated uncommitted files exist.
 - **Repository scope (`Repo`)** — Full list of files differing from the last commit across the repository, labelled **Repository**, with branch, kind letter and line counts; read-only.
-- **Diff and file preview in Artifacts** — Clicking a git-changed row opens or replaces its unified diff in the Artifacts tab; clicking a session file without a git change opens its workspace file preview in Artifacts (deleted files show a clear notice).
+- **Diff and file preview in Artifacts** — Clicking a git-changed row opens or replaces its diff, with the file's line numbers, in the Artifacts tab; clicking a session file without a git change opens its workspace file preview in Artifacts (deleted files show a clear notice).
 - **Refresh on tool and turn end** — List reloads on open, on Refresh, when a live file-mutating tool finishes, and when a session turn finishes, with no timer.
 - **Secret diff refusal** — Secret files are listed but their diffs are never shown.
 - **Remote repository changes** — Changes on another computer listed through the bridge plugin.

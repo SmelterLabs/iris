@@ -7,6 +7,10 @@ export const COMPOSER_DEFAULT_HEIGHT_PX = 47;
 /** Minimum vertical space reserved for the transcript above the composer on shorter windows. */
 export const COMPOSER_MIN_TRANSCRIPT_PX = 160;
 
+/** Lines the message box rests at: in a chat, and in an empty new chat. */
+export const COMPOSER_LINES = 2;
+export const COMPOSER_NEW_CHAT_LINES = 3;
+
 /** Height delta applied per ArrowUp / ArrowDown press on the top-edge resize handle. */
 export const COMPOSER_KEY_STEP_PX = 24;
 
@@ -15,16 +19,16 @@ export const COMPOSER_PALETTE_MAX_PX = 288;
 export const COMPOSER_PALETTE_MIN_PX = 96;
 
 /**
- * Compute the natural 2-line resting height for a composer editor element from its
+ * Compute the natural resting height (`lines` lines) for a composer editor element from its
  * computed typography and vertical padding, so regional text zoom scales it automatically.
  */
-export function measureComposerRestingHeight(el: HTMLElement): number {
+export function measureComposerRestingHeight(el: HTMLElement, lines = COMPOSER_LINES): number {
   const style = getComputedStyle(el);
   const lineHeight = Number.parseFloat(style.lineHeight);
   const paddingTop = Number.parseFloat(style.paddingTop) || 0;
   const paddingBottom = Number.parseFloat(style.paddingBottom) || 0;
   if (Number.isFinite(lineHeight) && lineHeight > 0) {
-    return Math.ceil(2 * lineHeight + paddingTop + paddingBottom);
+    return Math.ceil(lines * lineHeight + paddingTop + paddingBottom);
   }
   return COMPOSER_DEFAULT_HEIGHT_PX;
 }
@@ -123,7 +127,7 @@ export function measureWorkspaceOverhead(
   let fixedSiblings = 0;
   for (const child of Array.from(workspaceEl.children)) {
     if (!(child instanceof HTMLElement)) continue;
-    if (child.hasAttribute('data-chat-stage') || child.hasAttribute('data-chat-drop-overlay')) {
+    if (child.hasAttribute('data-chat-stage') || child.hasAttribute('data-new-chat-extras') || child.hasAttribute('data-chat-drop-overlay')) {
       continue;
     }
     fixedSiblings += child.offsetHeight;
@@ -146,6 +150,19 @@ export function computePaletteMaxHeight(
   const stageTop = stageEl.getBoundingClientRect().top;
   const columnTop = composerColumnEl.getBoundingClientRect().top;
   const available = Math.floor(columnTop - stageTop - 12);
+  if (!Number.isFinite(available) || available <= 0) return null;
+  return Math.max(COMPOSER_PALETTE_MIN_PX, Math.min(COMPOSER_PALETTE_MAX_PX, available));
+}
+
+/** The same below the message box, where the palettes open in a new chat. */
+export function computePaletteMaxHeightBelow(
+  workspaceEl: HTMLElement | null,
+  composerColumnEl: HTMLElement | null,
+): number | null {
+  if (!workspaceEl || !composerColumnEl) return null;
+  const available = Math.floor(
+    workspaceEl.getBoundingClientRect().bottom - composerColumnEl.getBoundingClientRect().bottom - 12,
+  );
   if (!Number.isFinite(available) || available <= 0) return null;
   return Math.max(COMPOSER_PALETTE_MIN_PX, Math.min(COMPOSER_PALETTE_MAX_PX, available));
 }

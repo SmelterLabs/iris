@@ -36,6 +36,8 @@ export const UI_KEY_SCOPE = {
   smartFolders: 'shared',
   collapsedGroups: 'shared',
   favoriteModels: 'shared',
+  savedRequests: 'shared',
+  showNewChatIdeas: 'shared',
   newSessionDefaults: 'shared',
   folderStartDirs: 'shared',
   hostFilter: 'shared',

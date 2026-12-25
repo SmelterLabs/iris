@@ -46,7 +46,8 @@ export function parseTheme(value: unknown): ThemeChoice {
 }
 
 export function themeOption(choice: ThemeChoice): ThemeOption {
-  return THEME_OPTIONS.find((option) => option.id === choice) ?? THEME_OPTIONS[0];
+  const byId = (id: unknown) => THEME_OPTIONS.find((option) => option.id === id);
+  return byId(choice) ?? (byId(DEFAULT_THEME) as ThemeOption);
 }
 
 /** The choice this webview was last given, until the saved preferences have been read. */

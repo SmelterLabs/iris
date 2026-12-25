@@ -8,6 +8,7 @@ import {
   applyTheme,
   parseTheme,
   rememberedTheme,
+  themeOption,
 } from './theme.svelte';
 
 const root = document.documentElement;
@@ -42,6 +43,7 @@ describe('theme', () => {
     expect(THEME_OPTIONS.map((option) => option.label)).toEqual(['System', 'Dusk', 'Morning']);
     for (const missing of [undefined, null, '', 'light', 3]) expect(parseTheme(missing)).toBe('dusk');
     expect(rememberedTheme()).toBe('dusk');
+    expect(themeOption('light' as never).id).toBe('dusk');
   });
 
   it('shows Morning and remembers it for the next start', () => {

@@ -62,6 +62,7 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
   { section: 'new-session', label: 'Agent shown at startup', words: 'filter' },
   { section: 'new-session', label: 'Auto-name sessions', words: 'automatic title' },
   { section: 'new-session', label: 'Naming model', words: 'title' },
+  { section: 'new-session', label: 'Ideas in a new chat', words: 'starters suggestions hide show' },
   { section: 'new-session', label: 'Favorite models', words: 'favourite star' },
 
   { section: 'about', label: 'Iris app', words: 'version build commit date' },

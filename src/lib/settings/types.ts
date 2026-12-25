@@ -49,6 +49,8 @@ export interface SettingsUiState {
   smartFolders: SmartFolderRule[];
   favoriteModels: FavoriteModel[];
   newSessionDefaults: NewSessionDefaults;
+  /** Whether a new chat shows the ready-made ideas under its message box. */
+  showNewChatIdeas: boolean;
   /** The agent whose chip the sidebar opens on; null is All agents. */
   startupAgentId: string | null;
   /** Default and fallback models for all agents and per agent; saved outside `ui`. */

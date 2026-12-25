@@ -431,16 +431,22 @@ select optgroup {
 
 /* Source view: a column of line numbers that stays put beside code that scrolls sideways. */
 .iris-artifact-code {
-  display: flex;
+  position: relative;
   flex: 1;
   min-height: 0;
-  align-items: flex-start;
   overflow: auto;
   background: var(--glass-code-bg);
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.55;
   scrollbar-color: var(--glass-scrollbar) transparent;
+}
+
+.iris-artifact-lines {
+  display: flex;
+  align-items: flex-start;
+  width: max-content;
+  min-width: 100%;
 }
 
 .iris-artifact-gutter,
@@ -477,6 +483,268 @@ select optgroup {
 
 .iris-artifact-source > code {
   font: inherit;
+}
+
+/* A change of one file: old and new line number, sign, text. Comments sit between the lines. */
+.iris-diff {
+  width: max-content;
+  min-width: 100%;
+  padding: 10px 0;
+  color: var(--text);
+}
+
+.iris-diff-row {
+  display: flex;
+  min-height: 1.55em;
+}
+
+.iris-diff-added {
+  background: var(--ok-soft);
+}
+
+.iris-diff-removed {
+  background: var(--err-soft);
+}
+
+.iris-diff-numbers {
+  display: flex;
+  flex: none;
+  gap: 1.25ch;
+  padding: 0 1.25ch 0 10px;
+  font: inherit;
+  color: var(--text-muted);
+  text-align: right;
+  outline: none;
+  user-select: none;
+}
+
+.iris-diff-numbers > span {
+  min-width: calc(var(--iris-diff-digits, 2) * 1ch);
+}
+
+.iris-diff-sign {
+  flex: none;
+  width: 2ch;
+  user-select: none;
+}
+
+.iris-diff-added > .iris-diff-sign {
+  color: var(--ok-ink);
+}
+
+.iris-diff-removed > .iris-diff-sign {
+  color: var(--err-ink);
+}
+
+.iris-diff-text {
+  flex: 1;
+  padding-right: 16px;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.iris-diff-open .iris-diff-row {
+  cursor: pointer;
+}
+
+.iris-diff-open .iris-diff-row:hover {
+  box-shadow: inset 0 0 0 1px var(--glass-selected-edge);
+}
+
+.iris-diff-numbers:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--glass-input-focus);
+}
+
+.iris-diff-gap,
+.iris-diff-more {
+  position: sticky;
+  left: 0;
+  width: max-content;
+  padding: 6px 10px;
+  color: var(--text-dim);
+  white-space: pre;
+}
+
+.iris-diff-more:hover,
+.iris-diff-more:focus-visible {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+/* Comments on a document or a change. The pane is what a comment's width is measured by, so
+   it stays in view beside code that scrolls sideways. */
+.iris-comment-pane {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  container-type: inline-size;
+}
+
+/* Room to scroll the last lines out from under the bar. */
+.iris-comment-pane-bar .iris-artifact-doc,
+.iris-comment-pane-bar .iris-artifact-lines,
+.iris-comment-pane-bar .iris-diff {
+  padding-bottom: 5rem;
+}
+
+.iris-comment-mark {
+  border-radius: 3px;
+  background: var(--accent-selection);
+  color: inherit;
+}
+
+.iris-comment-card {
+  padding: 8px 0;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-style: normal;
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: normal;
+  color: var(--text);
+  cursor: auto;
+}
+
+.iris-artifact-code .iris-comment-card {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: 100cqw;
+  padding: 6px 14px 8px clamp(14px, 12cqw, 5.5rem);
+}
+
+/* In a source view the line numbers keep their column. */
+.iris-artifact-source .iris-comment-card {
+  left: 3.25rem;
+  width: calc(100cqw - 4rem);
+  padding: 6px 14px 8px 0;
+}
+
+.iris-comment {
+  padding: 9px 12px;
+  border: 1px solid var(--glass-selected-edge);
+  border-radius: var(--g-radius-row);
+  background: var(--glass-option-bg);
+}
+
+/* The room for the focus ring takes none from the row. */
+.iris-comment-link {
+  margin: 0 -4px;
+  padding: 0 4px;
+  color: var(--text-dim);
+  border-radius: 3px;
+  outline: none;
+}
+
+.iris-comment-link:hover {
+  color: var(--ink);
+}
+
+.iris-comment-link:focus-visible {
+  box-shadow: 0 0 0 2px var(--glass-input-focus);
+}
+
+.iris-comment-editor {
+  display: block;
+  width: 100%;
+  min-height: 3.5rem;
+  max-height: 16rem;
+  margin-top: 6px;
+  padding: 6px 8px;
+  resize: vertical;
+  field-sizing: content;
+  border-radius: calc(var(--g-radius-row) - 2px);
+  background: var(--glass-input);
+  box-shadow: inset 0 0 0 1px var(--glass-hairline-strong);
+  color: var(--ink);
+  outline: none;
+}
+
+.iris-comment-editor::placeholder {
+  color: var(--text-dim);
+}
+
+.iris-comment-editor:focus {
+  box-shadow: inset 0 0 0 2px var(--glass-input-focus);
+}
+
+.iris-comment-button {
+  padding: 3px 10px;
+  border-radius: var(--g-radius-row);
+  font-size: 11.5px;
+}
+
+.iris-comment-button:not(.iris-btn-primary):hover {
+  background: var(--glass-wash-hover);
+}
+
+.iris-comment-button:disabled {
+  opacity: 0.5;
+}
+
+.iris-comment-add {
+  position: absolute;
+  z-index: 5;
+  padding: 5px 11px;
+  border-radius: var(--g-radius-row);
+  background: var(--glass-option-bg);
+  box-shadow: inset 0 0 0 1px var(--glass-selected-edge), 0 6px 16px -6px var(--glass-shadow);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+  color: var(--accent-ink);
+}
+
+.iris-comment-add:hover {
+  color: var(--ink);
+}
+
+.iris-comment-bar {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 6;
+  display: flex;
+  max-width: calc(100% - 28px);
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--glass-hairline-strong);
+  border-radius: var(--g-radius-card);
+  background: var(--glass-option-bg);
+  box-shadow: 0 10px 24px -12px var(--glass-shadow);
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.iris-comment-warning {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+@media (pointer: coarse) {
+  .iris-comment-link,
+  .iris-comment-button,
+  .iris-comment-add,
+  .iris-comment-bar > button {
+    min-height: 2.5rem;
+    padding: 0 12px;
+  }
+
+  /* Below 16px a phone zooms the page when the field is tapped. */
+  .iris-comment-editor {
+    font-size: 16px;
+  }
+
+  .iris-diff-row {
+    min-height: 1.9em;
+    align-items: center;
+  }
 }
 
 /* A web page or a PDF. A page that sets no background of its own gets the system's light
@@ -819,6 +1087,15 @@ select optgroup {
 .iris-pill:hover {
   background: var(--glass-pill-hover);
   color: var(--ink);
+}
+
+/* A saved request under the message box of a new chat: the user's own, so in the accent. */
+.iris-request-pill {
+  background: var(--accent-soft);
+}
+
+.iris-request-pill:hover {
+  background: color-mix(in srgb, var(--accent) 22%, var(--accent-soft));
 }
 
 .iris-pill-active {

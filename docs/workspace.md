@@ -33,7 +33,7 @@ The saved interface state is the `ui` section of the config file. Since one Iris
 | Scope | Keys |
 |---|---|
 | **Device**: this screen's arrangement | `sidebarCollapsed`, `sidebarWidth`, `rightRailOpen`, `rightRailTab`, `rightRailWidth`, `rightRailSplit`, `rightRailSecondaryTab`, `environmentHiddenSections`, `chatTextSize`, `sidebarTextSize`, `density`, `chatWidth`, `statusBarVisible`, `statusBarHiddenItems`, `statusBarAccountUsage`, `theme`, `menuTransparency`, `mutedAlerts` |
-| **Shared**: the person's workspace | `smartFolders`, `groupBy`, `orderBy`, `orderDirection`, `projectOrder`, `projectOrderMode`, `agentOrder`, `hiddenProjects`, `collapsedGroups`, `favoriteModels`, `newSessionDefaults`, `folderStartDirs`, `hostFilter`, `startupAgentId`, `activityDetail`, `showMessageTimestamps`, `showMessageUsage`, `updateChannel`, `autoResumeAfterRestart` |
+| **Shared**: the person's workspace | `smartFolders`, `groupBy`, `orderBy`, `orderDirection`, `projectOrder`, `projectOrderMode`, `agentOrder`, `hiddenProjects`, `collapsedGroups`, `favoriteModels`, `newSessionDefaults`, `savedRequests`, `showNewChatIdeas`, `folderStartDirs`, `hostFilter`, `startupAgentId`, `activityDetail`, `showMessageTimestamps`, `showMessageUsage`, `updateChannel`, `autoResumeAfterRestart` |
 
 The rail's maximised state and the sandbox sessions are not saved at all.
 
@@ -163,6 +163,22 @@ The function returns `false` when the request names nothing that can be shown: a
 - **Images and PDF** arrive base64-encoded and are shown through a `Blob` object URL. Images use `<img>`, so an SVG's scripts never run, on a checkered backdrop. PDFs use an `<iframe>` that the WebView's own PDF viewer takes over. That frame has no sandbox and its object URL has Iris's own origin, so **it is only ever given a file the backend read as `application/pdf`**. A file that is named like a PDF but was read as another type (`report.pdf#x.svg`, a symlink to an SVG) gets the `unsupported` state. An image that fails to decode becomes the error state "This picture could not be displayed."
 - **Code** is highlighted as one block, with line numbers in a separate sticky column. Above `MAX_HIGHLIGHT_CHARS` (400 000 characters), or for an unknown language, it is shown without colours, and the details line says "shown without colours" when a language was expected.
 - **Styling** is in `glass.css` (`iris-artifact-*`) and uses theme tokens only. The HTML frame uses the system colour `Canvas` under `color-scheme: light`, so a page without its own background is not drawn on the dark pane.
+
+### Comments
+
+A person can comment on selected words of a Markdown, text or code file and on lines of a change, and add the comments to the message being written. HTML, images, PDFs and a shortened source take none, and neither does a tab without a chat (`insertIntoComposer` missing).
+
+| Piece | Role |
+|---|---|
+| [`fileComments.ts`](../src/lib/fileComments.ts) | Anchors, `contentVersion`, finding commented words again (`locateText`) and the message (`commentsMessage`) |
+| [`fileCommentStore.svelte.ts`](../src/lib/fileCommentStore.svelte.ts) | Open comments by session and artifact id, unfinished text included. In memory only, and separate from the shelf, so closing a pill or the rail loses nothing. `moveComments` follows a session to a new key |
+| [`TextComments.svelte`](../src/lib/components/TextComments.svelte), [`commentAnchors.ts`](../src/lib/commentAnchors.ts) | Selection, highlights and placement in documents and sources |
+| [`DiffView.svelte`](../src/lib/components/DiffView.svelte), [`diffLines.ts`](../src/lib/diffLines.ts) | A change with the file's line numbers, 2000 lines at a time |
+
+- **Rendered text is HTML that Svelte does not own.** `TextComments` renders the comments itself and moves them into the document, and wraps the words in `<mark>`. Every layout first takes both out again (`clearCommentMarks`), and the document element is keyed on its content, so changed content always starts clean. Copy buttons, media and diagrams are left out of the text that offsets count, because they change after rendering.
+- **Line numbers of a source** are one block beside the code. They get gaps as high as the comments, reported by `onGaps`.
+- **Before adding, the file is read again**, a change through the `reread` that the Changes tab hands over with it (`change` in `openInArtifacts`). A newer text is shown and nothing is added; a file that is gone or cannot be read is named once. The next click adds the comments, and the message says that the file changed. A comment is outdated when its `version` is not that of the text on screen; saving it again renews it, unless its words are gone.
+- **Only a diff handed over as text gets the line view**, and only when it is the change of one file. A `.diff` file, several files, a combined diff or one without changed lines keeps the source view. What the hidden header says beyond the name (new, deleted, renamed) is in the details line.
 
 ### Opening or saving a file outside Iris
 
@@ -309,7 +325,7 @@ Two parts: the files changed during the open session (**This session**, default)
   - *Turns* (plugin). Requests that name the same folder run one after another, on threads that only git uses (`in_turn`), so a repository in which git stalls does not keep the gateway's other routes waiting. Stopping git on Windows ends its whole process tree, because `git.exe` on the `PATH` is a launcher.
   - *Also set:* no console window, `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, `GIT_LITERAL_PATHSPECS=1`, `GIT_NO_LAZY_FETCH=1`, an empty `GIT_ALLOW_PROTOCOL`, and `-c core.quotepath=false -c core.fsmonitor=false -c color.ui=false -c safe.bareRepository=explicit`, plus `--no-ext-diff --no-textconv` on diffs.
 - **A diff** (`read_local_diff`). `path` and `oldPath` must be relative, below the root, with no `..`, drive or root part (`is_safe_repo_path`). A tracked file runs `git diff --raw -z --patch <base> -- [oldPath] path`. Git takes a path as a folder too and shows a renamed file with its old name, so every file name in the raw list is judged (`split_named_patch`, `any_is_secret`), by its name in the repository and by where a link leads: one file the Artifacts tab would refuse makes the whole diff `denied`, so its content never reaches the webview. It is still listed. More than 500 files are `too_large`. An untracked file is first checked as a file under 2 MB. When `git ls-files --others` lists it as new, `git diff --no-index -- /dev/null path` runs, which exits 1 when the files differ (for a new link the patch is made from the link's own text instead, `link_patch`); any other file is compared with the last commit. Whitespace-only output is `empty`.
-- **Showing a diff.** A click calls `openInArtifacts({ title: '<name> (diff)', text, formatHint: 'diff', id: 'diff\n<root>\n<path>', sessionKey })`. Opening it again replaces the pill's text. While a diff loads, the row says **Opening…** and every row is disabled. A refused or failed diff appears as an inline alert above the list.
+- **Showing a diff.** A click calls `openInArtifacts({ title: '<name> (diff)', text, formatHint: 'diff', id: 'diff\n<root>\n<path>', sessionKey, change })`, where `change` lets [comments](#comments) read the diff again. Opening it again replaces the pill's text. While a diff loads, the row says **Opening…** and every row is disabled. A refused or failed diff appears as an inline alert above the list.
 - **States** (`describeChanges`): No session open; No changes (with branch); No project folder; Not a git repository; Git is not installed (says "on this computer" or "on the session's host"); Changes are not available for this host (no plugin); Host not reachable; Could not read the changes (with git's reason when known). The header shows the branch badge, `N changed files` (`N+` when truncated), and `+added −deleted` totals over the counted files.
 
 ### Scratchpad
@@ -460,7 +476,7 @@ Run the project gates listed under [Verification](../TECHNICAL-GUIDE.md#verifica
 | Area | Frontend (Vitest) | Rust (`cargo test`) | Plugin (pytest) |
 |---|---|---|---|
 | Frame | `rightRail.test.ts`, `rightRailFrame.svelte.test.ts` | `config::tests` (ui round trip of `rightRail*`) | — |
-| Artifacts | `artifacts.test.ts`, `artifactRender.test.ts`, `artifactViewerTab.svelte.test.ts`, `saveFile.test.ts`, `markdown.test.ts`, `replyMarkdown.svelte.test.ts` | `workspace_files::tests` (classification, relative paths, network and malformed paths, secrets directly, via `..` and via links, missing, the limit of each class, binary, remote classification, remote display paths, large pages and downloads through a current and an older plugin, what opens in the browser), `web_server::tests` (a 25 MB page and a larger download over HTTP) | `test_file_preview.py` |
+| Artifacts | `fileComments.test.ts`, `artifactComments.svelte.test.ts`, `artifacts.test.ts`, `artifactRender.test.ts`, `artifactViewerTab.svelte.test.ts`, `saveFile.test.ts`, `markdown.test.ts`, `replyMarkdown.svelte.test.ts` | `workspace_files::tests` (classification, relative paths, network and malformed paths, secrets directly, via `..` and via links, missing, the limit of each class, binary, remote classification, remote display paths, large pages and downloads through a current and an older plugin, what opens in the browser), `web_server::tests` (a 25 MB page and a larger download over HTTP) | `test_file_preview.py` |
 | Files | `fileExplorer.test.ts`, `fileExplorerTab.svelte.test.ts` | `workspace_files::tests` (listing order, hidden names, limit, unsafe paths, links to refused folders, porcelain parsing, real repository status, remote answers, file-manager argument) | `test_file_tree.py` |
 | Files that are never shown | — | `secret_files::tests` (the lists of both languages, names, git storage, Hermes homes, Iris's own files, links put in place meanwhile, pipes, attachments) | `test_secret_files.py` |
 | Links that lead to another computer | `projectFolder.test.ts` (the message) | `local_links::tests` (spellings, local links compared with what Windows says, every route above, git files; Windows only) | `test_local_links.py` (the same, turns and stopping git) |
@@ -481,7 +497,7 @@ The agent-triggered opening in `App.svelte` (`handleRunStreamEvent`, once per re
 ## Known limits
 
 - **Rail:** the sidebar width limit ignores the rail; see [Rail frame](#rail-frame).
-- **Artifacts:** shelves are in memory only. Relative links in an HTML artifact do not resolve (`srcdoc`). Relative chat paths resolve only against the session's `cwd`.
+- **Artifacts:** shelves and open comments are in memory only. Relative links in an HTML artifact do not resolve (`srcdoc`). Relative chat paths resolve only against the session's `cwd`.
 - **Files:** the filter skips dependency and build folders and lists at most 200 matches. A folder lists at most 2000 entries.
 - **Changes:** read-only. The local git commands have no time limit. At most 2000 files are listed, and diffs are capped at 2 MB.
 - **Terminal:** local shells only, no SSH, and remote sessions start in the home folder. Shells are not restored after a restart. At most 16 shells.

@@ -339,6 +339,10 @@
       if (subOf < 0) active = -1;
     }}
   >
+    {#if open.heading}
+      <!-- Already the menu's accessible name. -->
+      <div class="px-2 pb-1 pt-0.5 iris-muted" aria-hidden="true" data-menu-heading>{open.label}</div>
+    {/if}
     {@render rows(open.items, 'main', active)}
   </div>
   {#if subOf >= 0}
