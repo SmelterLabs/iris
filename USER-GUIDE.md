@@ -85,9 +85,9 @@ Open the view menu with the filter button in the **Sessions** header. Choices ap
 
 - **Grouping**
   - **Updated** (default): the most recent run of sessions first without a caption, then **Earlier today**, **Yesterday**, **Earlier this week**, **Last week**, **Earlier this month** and one caption per earlier month.
-  - **Project:** one row per project with its three most recent sessions; **Show all N sessions** lists the rest and **Show fewer** folds them again. Configured projects appear even before they have a session. With an agent chip selected, projects without a session of that agent go into a collapsed **N other projects** list at the bottom, where you can still start a session. Sessions without a project are under **Unassigned**, always last.
+  - **Project:** one row per project with its three most recent sessions, plus every other one that is unread, waiting for your approval or answer, or failed. The session you have open stays listed too. **Show all N sessions** lists the rest and **Show fewer** folds them again. Configured projects appear even before they have a session. With an agent chip selected, projects without a session of that agent go into a collapsed **N other projects** list at the bottom, where you can still start a session. Sessions without a project are under **Unassigned**, always last.
   - **Status:** **Working** (running or waiting for approval), **Failed**, **Unread**, **Done**. Empty groups are left out.
-  - **Agent:** one row per agent with the same three-session preview.
+  - **Agent:** one row per agent with the same preview.
   - **None:** one plain list.
 - **Ordering:** **Updated**, **Created**, **Status** (waiting for approval, working, failed, unread, read, archived), **Name**, **Project** or **Agent**, plus **Reverse order**. Ordering applies inside each group. Agent and project groups are listed with the most recently active first, or by name when ordering by name or by the grouping itself.
 - **Compact rows** shows one line per session. Smart Folder rows keep their second line.
@@ -96,7 +96,7 @@ Open the view menu with the filter button in the **Sessions** header. Choices ap
 
 **Settings → Sidebar** has the same grouping, ordering, direction and project order choices.
 
-Click the **Pinned** or **Sessions** header, a project or agent row, or a date or status caption to collapse it. Collapsed groups are remembered separately for each grouping and survive a restart. When a collapsed group, or the part behind **Show all**, holds an unread session, its header shows a small green dot.
+Click the **Pinned** or **Sessions** header, a project or agent row, or a date or status caption to collapse it. Collapsed groups are remembered separately for each grouping and survive a restart. When a collapsed group holds an unread session, its header shows a small green dot. A collapsed project or agent also shows the amber diamond when a session inside is waiting for you or has failed.
 
 ### Arranging projects
 
@@ -145,7 +145,7 @@ The symbol in front of a session's name says what it is doing. Its colour belong
 
 When more than one applies, the one higher in the table is shown. While a session is thinking, using a tool or writing, a soft band of light moves across its name. With reduced motion switched on in your system, symbols hold still and the band is off; shapes and colours still tell the states apart.
 
-The thinking, tool and writing symbols follow replies this Iris window is receiving. A session busy elsewhere shows **Thinking** until it is done (see [Sessions started in other apps](#sessions-started-in-other-apps)). Approvals for replies Iris is not receiving itself are counted in the top bar and in Smart Folders, but a regular sidebar row shows the amber diamond only for replies this window is receiving.
+The thinking, tool and writing symbols follow replies this Iris window is receiving. A session busy elsewhere shows **Thinking** until it is done (see [Sessions started in other apps](#sessions-started-in-other-apps)). Approvals for replies Iris is not receiving itself are counted in the top bar and in Smart Folders, but a regular sidebar row shows the amber diamond only for replies this window is receiving. Such a session still stays listed, and its closed project or agent heading shows the diamond.
 
 **Session rows.** The first line has the status symbol, the name and the time since the last activity. The second line (in comfortable density) shows a folder icon with the project, **(inferred)** when the folder was not recorded, the git branch, the agent in its colour, and the model on the right. Under a project or agent header that part is left out. Hover or focus a row to reveal **Session actions** in place of the time.
 
@@ -680,7 +680,7 @@ The workspace rail is a panel on the right of the chat for the things you work o
 ### Opening, resizing and closing the rail
 
 - **Open or close it:** click the panel button at the top right corner of the chat, at the right end of the chat header, or press `Ctrl+Shift+R`. The button stays in that corner whether the rail is open or closed; **Crons** has it at the right end of its own header, and the view with no session open has it in the same corner. The **×** at the top right of the rail also closes it. The chat makes room for the rail and takes the space back when it closes.
-- **Switch tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than 568 pixels (its default width is narrower than that), the tabs show icons only; point at one to see its name.
+- **Switch tabs:** click a tab, or focus the tab strip and use `←` / `→`, `Home` and `End`. When the rail is narrower than 568 pixels (its default width is narrower than that), only the open tab shows its name, and only while all the tabs still fit beside it. Point at an icon to see its name.
 - **Resize:** drag the rail's left edge toward the sidebar. At full width, the rail leaves 288 pixels of chat beside the sidebar, or from the window's left edge if the sidebar is hidden. In a tight window, the rail keeps its minimum width of 320 pixels and the chat can be narrower. Double-click the edge to return to the default 420 pixels. With the edge focused, `←` widens, `→` narrows, `Home` and `End` jump to the narrowest and widest sizes, `Enter` restores the default, and `Esc` cancels a drag in progress.
 - **Normal and Wide:** the button left of the **×** switches to **Wide**, which is half the window. Click it again for **Normal**.
 - **Phone-sized windows:** narrower than 768 pixels, or shorter than 500, the rail covers the chat instead of sitting beside it, and it cannot be resized. The open tab shows its name beside its icon. Close it to get back to the chat.
@@ -731,7 +731,7 @@ Follow delegated work from the pills under a reply, the floating agent pane, or 
 The workspace rail's first tab is **Environment**, summarizing the active session in one view:
 
 - **Environment:** gateway connection status, active project folder, and one-click **Instructions** (`AGENTS.md`, `CLAUDE.md`) and **Memory** (`MEMORY.md`, `USER.md`) buttons that open directly in **Artifacts**.
-- **Connectors & MCP, Skills Used, Modified Files, Outputs and Background Tasks:** live counts, diff stats (`+added / -deleted`), and one-click links into Artifacts, Changes or Agents. Use **Customize sections (`⋮`)** at the top right of the tab to show or hide individual sections.
+- **Connectors & MCP, Skills Used, Changed in this chat, Outputs and Background Tasks:** live counts, diff stats (`+added / -deleted`), and one-click links into Artifacts, Changes or Agents. **Changed in this chat** lists the same files and figures as **This session** in the [Changes tab](#changes); the whole project is there under **Repo**. Use **Customize sections (`⋮`)** at the top right of the tab to show or hide individual sections.
 - **Context & Usage drill-down:** click the **Context & Usage** row (or **Context & Usage details** in the composer's context ring popover, or a reply's **Usage** pill) to inspect the full stats grid, export the session as JSON (**Export session**), or expand **Raw messages** (collapsed by default so it costs nothing until opened).
 - **Split panes (`Ctrl+\`) & Maximize:** click **Split right pane** (`Ctrl+\`) in the rail header to show up to two independent panes side by side (for example **Environment** alongside **Artifacts**; opening files from Environment targets pane 2 automatically). While split, each pane has its own **×** button (**Close left pane** / **Close right pane**) — and **Close pane** in its active tab's right-click menu — to close that pane and keep the other open; `Ctrl+\` or the Split button also closes the split. To close the entire workspace rail while split, use the rail toggle button beside the chat header, `Ctrl+Shift+R`, or **Close workspace rail** in a tab's right-click menu. Click **Maximize** to expand the right rail over the center chat column while keeping the left session sidebar visible, and click **Restore** to return to your saved width.
 
@@ -807,7 +807,7 @@ The file tree of the folder your session works in. It starts at the session's wo
 
 **Changed files.** The upper part uses a **This session** / **Repo** toggle in the header so unrelated files in a busy repository do not crowd out the conversation's own edits:
 
-- **This session** (default) lists only the files created, edited, patched, moved or deleted during the currently open conversation (including live edits as a turn runs). When a file is also modified in the session's git repository, it shows its git letter and **+N −M** line counts; clicking it opens its unified diff in the Artifacts tab. Files touched in a non-git folder, outside the repository root, or already committed during the session stay listed with a quiet badge (**W** created, **E** edited, **R** moved, **D** deleted) and a **file**, **committed** or **deleted** tag; clicking a readable file opens it directly in the Artifacts tab. When the current session has not changed any files yet, the empty state notes whether the repository has uncommitted files from outside this session and offers a one-click **switch to Repo** link.
+- **This session** (default) lists only the files created, edited, patched, moved or deleted during the currently open conversation (including live edits as a turn runs). When a file is also modified in the session's git repository, it shows its git letter and **+N −M** line counts; clicking it opens its unified diff in the Artifacts tab. Files touched in a non-git folder, outside the repository root, or without a difference from the last commit stay listed with a quiet badge (**W** created, **E** edited, **R** moved, **D** deleted) and a **file**, **committed**, **no current change** or **deleted** tag. **committed** means the commit is confirmed by git's own output in this conversation; an undone edit, and a commit Iris cannot confirm (made elsewhere, or without saying which files it took), read **no current change**; clicking a readable file opens it directly in the Artifacts tab. When the current session has not changed any files yet, the empty state notes whether the repository has uncommitted files from outside this session and offers a one-click **switch to Repo** link.
 - **Repo** shows every uncommitted and untracked file that differs from the last commit in the session's git repository, staged or not (clearly labelled **Repository**). A session working in a sub-folder still lists the whole repository.
 
 The summary strip shows the branch, the file count for the active scope, and the **+added −deleted** totals for the files shown in that scope.
@@ -824,7 +824,7 @@ Each git-tracked row shows a letter for the kind of change, the path with its fo
 | **?** | New and not yet added to git |
 | **!** | In conflict |
 
-**Seeing a diff or file.** Click a git-changed row to open its diff in the Artifacts tab as "*name* (diff)", with removed and added lines in different colours; click it again later to see the current diff. In **This session**, clicking a committed or non-git file opens its workspace preview in the Artifacts tab (deleted files show a brief notice instead).
+**Seeing a diff or file.** Click a git-changed row to open its diff in the Artifacts tab as "*name* (diff)", with removed and added lines in different colours; click it again later to see the current diff. In **This session**, clicking a file without a git change opens its workspace preview in the Artifacts tab (deleted files show a brief notice instead).
 
 **When the list is updated:** when you open the tab, as file-mutating tools finish during a run, when a turn of the session finishes, and when you click **Refresh**. Iris does not poll in the background, so click **Refresh** after you change files or commit yourself.
 

@@ -26,8 +26,8 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Compact rows** — one line per session instead of two.
 - **Pinned section** — pinned sessions listed apart; Shift-click a row to pin or unpin.
 - **Collapsing** — collapse sections and groups, remembered per grouping across restarts; Collapse all / Expand all.
-- **Group previews** — project and agent groups show three sessions with Show all / Show fewer.
-- **Hidden unread marker** — a dot on a group header when an unread session in it is not listed.
+- **Group previews** — project and agent groups show three sessions, plus every unread, waiting or failed one, with Show all / Show fewer.
+- **Hidden session markers** — a green dot on a collapsed group with an unread session, and an amber diamond on a collapsed project or agent with a waiting or failed one.
 - **Other projects drawer** — with an agent chip selected, configured projects without its sessions in a collapsed list.
 - **Reset to defaults** — restores the default view, density and filters.
 - **Sidebar settings** — Settings → Sidebar mirrors grouping, ordering, direction and project order.
@@ -454,7 +454,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Open and close the rail** — panel button at the right end of the chat header (the Crons header, or the corner of the empty view), `Ctrl+Shift+R`, or the rail's × (when one pane is open); tab content loads on demand.
 - **Split panes and maximize** — Split into up to two independent side-by-side panes (`Ctrl+\` or the header Split button); each pane has its own **×** button (and **Close pane** in its tab menu) to close that pane while keeping the other open, and Maximize expands the rail over the center chat column while keeping the sidebar visible.
-- **Switch tabs** — Seven tabs (Environment, Artifacts, Files, Terminal, Sandbox, Changes, Agents) by click or arrow keys, `Home` and `End`; icon-only below 568 px per pane.
+- **Switch tabs** — Seven tabs (Environment, Artifacts, Files, Terminal, Sandbox, Changes, Agents) by click or arrow keys, `Home` and `End`; all named from 568 px per pane; below that only the open tab, while every tab still fits.
 - **Resize the rail** — Drag, keyboard or double-click the left edge, from 320 px wide to a minimum of 288 px of chat beside the sidebar when space allows; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
 - **Overlay in narrow windows** — In a phone-sized window the rail covers the workspace, cannot be resized, and names the open tab.
@@ -493,9 +493,9 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/workspace.md#changes-tab)
 
-- **Session-specific scope (`This session` default)** — Lists only files created, edited, patched, moved or deleted during the open session (from persisted tool calls and live runs), cross-referenced with git badges/line counts and working in non-git or already-committed folders; empty state links to **Repo** when unrelated uncommitted files exist.
+- **Session-specific scope (`This session` default)** — Lists only files created, edited, patched, moved or deleted during the open session (from persisted tool calls and live runs), cross-referenced with git badges/line counts and working in non-git folders; a file without a difference reads **committed** only when the chat proves the commit, else **no current change**; empty state links to **Repo** when unrelated uncommitted files exist.
 - **Repository scope (`Repo`)** — Full list of files differing from the last commit across the repository, labelled **Repository**, with branch, kind letter and line counts; read-only.
-- **Diff and file preview in Artifacts** — Clicking a git-changed row opens or replaces its unified diff in the Artifacts tab; clicking a non-git or already-committed session file opens its workspace file preview in Artifacts (deleted files show a clear notice).
+- **Diff and file preview in Artifacts** — Clicking a git-changed row opens or replaces its unified diff in the Artifacts tab; clicking a session file without a git change opens its workspace file preview in Artifacts (deleted files show a clear notice).
 - **Refresh on tool and turn end** — List reloads on open, on Refresh, when a live file-mutating tool finishes, and when a session turn finishes, with no timer.
 - **Secret diff refusal** — Secret files are listed but their diffs are never shown.
 - **Remote repository changes** — Changes on another computer listed through the bridge plugin.

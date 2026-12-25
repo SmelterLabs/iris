@@ -79,8 +79,8 @@ export const RIGHT_RAIL_KEYBOARD_STEP = 16;
 export const RIGHT_RAIL_WIDE_FRACTION = 0.5;
 /**
  * Below this rail width the tab strip shows icons only. The seven labels need ~556 pixels
- * beside the rail's own buttons; this leaves a little room to spare. At the default width
- * the strip therefore shows icons.
+ * beside the rail's own buttons; this leaves a little room to spare. Narrower than this, only
+ * the open tab may have a name, which the frame decides by measuring.
  */
 export const RIGHT_RAIL_LABELS_MIN_WIDTH = 568;
 

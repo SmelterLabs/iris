@@ -9,7 +9,6 @@
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
   import {
     DEFAULT_SESSION_VIEW,
-    GROUP_PREVIEW_COUNT,
     UNASSIGNED_GROUP_KEY,
     applyProjectOrder,
     arrangeGroups,
@@ -20,9 +19,11 @@
     isSessionViewCustomized,
     organizeSessions,
     parseProjectOrderMode,
+    previewSessions,
     projectOrderAfterMove,
     resolveProjectPathForGroup,
     seedProjectOrder,
+    sessionNeedsUser,
   } from '../sessions';
   import {
     agentFilterForHost,
@@ -48,6 +49,7 @@
   import OfflineBanner from './OfflineBanner.svelte';
   import OverflowRow from './OverflowRow.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
+  import SessionStatusSymbol from './SessionStatusSymbol.svelte';
   import SidebarSessionRow from './SidebarSessionRow.svelte';
   import SidebarViewMenu from './SidebarViewMenu.svelte';
   import type {
@@ -1232,20 +1234,32 @@
     });
   });
 
-  function visibleSlice(groupKey: string, list: SessionSummary[]): SessionSummary[] {
-    if (!nestedGroups || expandedGroups[groupKey]) return list;
-    return list.slice(0, GROUP_PREVIEW_COUNT);
+  /** Waiting for the user or failed, also when the approval belongs to a reply Iris does not receive. */
+  function needsUser(s: SessionSummary): boolean {
+    return sessionNeedsUser(s) || hasExternalApproval(s);
   }
 
   /**
-   * Whether a group has unread sessions that are not listed right now: all of them while
-   * the group is collapsed, otherwise the ones behind "Show all N sessions".
+   * What a group lists before "Show all". The open session stays listed, so an unread or
+   * waiting row does not vanish from under the click that opened or answered it.
    */
+  function groupPreview(list: SessionSummary[]): SessionSummary[] {
+    return previewSessions(list, (s) => needsUser(s) || sessionKey(s) === selectedSessionKey);
+  }
+
+  function visibleSlice(groupKey: string, list: SessionSummary[]): SessionSummary[] {
+    if (!nestedGroups || expandedGroups[groupKey]) return list;
+    return groupPreview(list);
+  }
+
+  /** Whether a group hides unread sessions. An open group always lists them. */
   function hasHiddenUnread(group: { key: string; sessions: SessionSummary[] }): boolean {
-    const hidden = isCollapsed(group.key)
-      ? group.sessions
-      : group.sessions.slice(visibleSlice(group.key, group.sessions).length);
-    return hidden.some((s) => s.unread);
+    return isCollapsed(group.key) && group.sessions.some((s) => s.unread);
+  }
+
+  /** Whether a group hides sessions that wait for the user or failed; an open one lists them. */
+  function hasHiddenNeedsUser(group: { key: string; sessions: SessionSummary[] }): boolean {
+    return isCollapsed(group.key) && group.sessions.some(needsUser);
   }
 
   function agentColorForGroup(sample: SessionSummary | undefined): string | undefined {
@@ -1292,6 +1306,14 @@
     title="Unread sessions inside"
     aria-hidden="true"
   ></span>
+{/snippet}
+
+<!-- Marker on a project or agent header: a session inside waits for the user or failed. It is
+     the rows' own diamond. The header's label says it in words. -->
+{#snippet hiddenNeedsUserMark()}
+  <span class="shrink-0" data-needs-user-marker title="Waiting or failed sessions inside" aria-hidden="true">
+    <SessionStatusSymbol symbol="approval" label={null} />
+  </span>
 {/snippet}
 
 {#snippet caret(open: boolean, revealClass: string)}
@@ -1370,7 +1392,8 @@
   {@const collapsed = isCollapsed(group.key)}
   {@const hasSessions = group.sessions.length > 0}
   {@const hiddenUnread = hasHiddenUnread(group)}
-  {@const unreadNote = hiddenUnread ? ', unread sessions inside' : ''}
+  {@const hiddenNeedsUser = hasHiddenNeedsUser(group)}
+  {@const insideNote = `${hiddenNeedsUser ? ', waiting or failed sessions inside' : ''}${hiddenUnread ? ', unread sessions inside' : ''}`}
   {@const renamed = renamingProject === group.key ? projectOfGroup(group.key) : null}
   <div
     class="iris-row group/hdr grid min-h-6.5 grid-cols-[minmax(0,1fr)_auto] items-stretch pr-1 {movable
@@ -1416,8 +1439,8 @@
       aria-expanded={hasSessions ? !collapsed : undefined}
       aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
       aria-label={movable
-        ? `${group.label}, ${hasSessions ? (collapsed ? 'collapsed' : 'expanded') : 'empty'}, ${group.sessions.length} sessions${unreadNote}. Alt plus arrow up or arrow down moves this project group.`
-        : `${group.label}, ${group.sessions.length} sessions${unreadNote}`}
+        ? `${group.label}, ${hasSessions ? (collapsed ? 'collapsed' : 'expanded') : 'empty'}, ${group.sessions.length} sessions${insideNote}. Alt plus arrow up or arrow down moves this project group.`
+        : `${group.label}, ${group.sessions.length} sessions${insideNote}`}
     >
       <!-- Lead cell: the group's glyph, swapped for a grip while a movable header is hovered. -->
       <span class="relative grid size-3.5 shrink-0 place-items-center iris-dim">
@@ -1444,6 +1467,9 @@
         {/if}
       </span>
       <span class="min-w-0 truncate text-scaled-[13px] leading-[1.35]" title={group.label}>{group.label}</span>
+      {#if hiddenNeedsUser}
+        {@render hiddenNeedsUserMark()}
+      {/if}
       {#if hiddenUnread}
         {@render hiddenUnreadMark()}
       {/if}
@@ -1478,7 +1504,7 @@
       type="button"
       class="iris-focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left"
       aria-expanded={!collapsed}
-      aria-label="{collapsed ? 'Show' : 'Hide'} {group.label} sessions{collapsed && hasHiddenUnread(group)
+      aria-label="{collapsed ? 'Show' : 'Hide'} {group.label} sessions{hasHiddenUnread(group)
         ? ', unread sessions inside'
         : ''}"
       onclick={() => toggleGroup(group.key)}
@@ -1486,7 +1512,7 @@
       <span class="shrink-0 truncate text-scaled-[10px] font-semibold uppercase tracking-[0.12em] iris-dim">
         {group.label}
       </span>
-      {#if collapsed && hasHiddenUnread(group)}
+      {#if hasHiddenUnread(group)}
         {@render hiddenUnreadMark()}
       {/if}
       {@render caret(
@@ -1788,7 +1814,7 @@
                       >
                         Show all {group.sessions.length} sessions
                       </button>
-                    {:else if nestedGroups && expandedGroups[group.key] && group.sessions.length > GROUP_PREVIEW_COUNT}
+                    {:else if nestedGroups && expandedGroups[group.key] && groupPreview(group.sessions).length < group.sessions.length}
                       <button
                         type="button"
                         class="iris-row iris-focus-ring min-h-6.5 truncate px-2 py-0.5 pl-7.5 text-left text-xs iris-dim"
