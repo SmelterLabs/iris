@@ -93,15 +93,26 @@
   import {
     COMPOSER_DEFAULT_HEIGHT_PX,
     COMPOSER_KEY_STEP_PX,
+    COMPOSER_LINES,
     COMPOSER_MAX_HEIGHT_PX,
+    COMPOSER_NEW_CHAT_LINES,
     computeComposerHeight,
     computeDragFloorHeight,
     computeMaxComposerHeight,
     computePaletteMaxHeight,
+    computePaletteMaxHeightBelow,
     measureComposerRestingHeight,
     measureWorkspaceOverhead,
     type ComposerHeightResult,
   } from '../composerHeight';
+  import {
+    addRequest,
+    filledDraft,
+    type Fill,
+    hasRequest,
+    requestProject,
+    requestsForProject,
+  } from '../savedRequests';
   import { continueList, continueListInTextarea } from '../composerLists';
   import { revealComposerLine } from '../composerScroll';
   import { modelAccessibleName } from '../modelDisplay';
@@ -153,6 +164,7 @@
     RunApprovalRequest,
     RunQuestion,
     RunUsage,
+    SavedRequest,
     SessionSummary,
     SkillInfo,
   } from '../types';
@@ -173,6 +185,7 @@
   import ModelMentionPill from './ModelMentionPill.svelte';
   import MessageTime from './MessageTime.svelte';
   import MessageUsage from './MessageUsage.svelte';
+  import NewChatExtras from './NewChatExtras.svelte';
   import ProjectFilePicker from './ProjectFilePicker.svelte';
   import AttachUrlDialog from './AttachUrlDialog.svelte';
   import ScreenshotPicker from './ScreenshotPicker.svelte';
@@ -348,6 +361,13 @@
     onToggleRail?: (() => void) | null;
     /** Show one of the chat's scheduled jobs in the Schedules view. Without it the popover has no link. */
     onOpenJobInCrons?: ((job: JobRecord) => void) | null;
+    /** The requests the user saved, for every project; a new chat offers those of its own. */
+    savedRequests?: readonly SavedRequest[];
+    /** Change and store the saved requests. Without it a message has no **Save request**. */
+    onSavedRequestsChange?: ((update: (all: readonly SavedRequest[]) => SavedRequest[]) => Promise<void>) | null;
+    /** Whether a new chat shows the ready-made ideas. */
+    showIdeas?: boolean;
+    onHideIdeas?: () => void;
   }
 
   let {
@@ -425,6 +445,10 @@
     railOpen = false,
     onToggleRail = null,
     onOpenJobInCrons = null,
+    savedRequests = [],
+    onSavedRequestsChange = null,
+    showIdeas = false,
+    onHideIdeas = () => {},
   }: Props = $props();
 
   /** Finished job tool calls of the live turn: each one may have created or changed a job. */
@@ -525,7 +549,7 @@
     maxHeight: number,
     prevScrollTop: number,
   ) {
-    // Leave inline height unset when resting at the default 2-line CSS height so
+    // Leave inline height unset when resting at the default CSS height so
     // regional text zoom scales the empty composer immediately.
     const nextHeight = result.resting ? '' : `${result.height}px`;
     const nextOverflowY = result.overflow ? 'auto' : 'hidden';
@@ -545,7 +569,9 @@
     composerMaxHeight = maxHeight;
     const grew = result.height > composerCurrentHeight;
     composerCurrentHeight = result.height;
-    paletteMaxHeight = computePaletteMaxHeight(stageEl, composerColumnEl);
+    paletteMaxHeight = newChat
+      ? computePaletteMaxHeightBelow(workspaceEl, composerColumnEl)
+      : computePaletteMaxHeight(stageEl, composerColumnEl);
     if (grew && pinnedToBottom && transcriptEl) {
       transcriptEl.scrollTop = transcriptEl.scrollHeight;
     }
@@ -554,7 +580,7 @@
   function syncComposerHeight(target: HTMLElement | null = activeComposerEditor()) {
     // Never measure a hidden editor (its scrollHeight is 0 and would clobber the active editor).
     if (!target || target.hidden) return;
-    const minHeight = measureComposerRestingHeight(target);
+    const minHeight = measureComposerRestingHeight(target, composerLines);
     const containerHeight = workspaceEl?.clientHeight ?? 0;
     const overheadHeight = measureWorkspaceOverhead(workspaceEl, target);
     const maxHeight = computeMaxComposerHeight({
@@ -598,7 +624,7 @@
     if (!composerDrag) return;
     const editor = activeComposerEditor();
     if (!editor) return;
-    const minHeight = measureComposerRestingHeight(editor);
+    const minHeight = measureComposerRestingHeight(editor, composerLines);
     const containerHeight = workspaceEl?.clientHeight ?? 0;
     const overheadHeight = measureWorkspaceOverhead(workspaceEl, editor);
     const maxHeight = computeMaxComposerHeight({
@@ -654,7 +680,7 @@
   function handleComposerResizeKeydown(e: KeyboardEvent) {
     const editor = activeComposerEditor();
     if (!editor) return;
-    const minHeight = measureComposerRestingHeight(editor);
+    const minHeight = measureComposerRestingHeight(editor, composerLines);
     const containerHeight = workspaceEl?.clientHeight ?? 0;
     const overheadHeight = measureWorkspaceOverhead(workspaceEl, editor);
     const maxHeight = computeMaxComposerHeight({
@@ -1229,6 +1255,9 @@
           run: () => handleAttachAction(entry.id),
         })),
     sendToTerminal: onSendToTerminal,
+    saveRequest: onSavedRequestsChange
+      ? { projectName: chatProject?.name ?? null, save: saveRequest }
+      : null,
     saveAsFile: canSaveFiles()
       ? async (code, language) => {
           composerError = null;
@@ -1237,6 +1266,52 @@
       : null,
     model: modelButtonMenu,
   });
+
+  // --- Saved requests and ideas ----------------------------------------------------------------
+
+  /** The project a request of this chat is saved for, and whose requests a new chat offers. */
+  const chatProject = $derived(requestProject(session, projects, agents));
+  const offeredRequests = $derived(requestsForProject(savedRequests, chatProject, projects));
+  /** Says where a request went: nothing in the chat it was saved from shows it. */
+  let requestNotice = $state<string | null>(null);
+  let requestNoticeTimer: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => clearTimeout(requestNoticeTimer));
+  /** The last text a click put in the box; still there unedited, the next one replaces it. */
+  let lastFill: Fill | null = null;
+
+  async function changeRequests(update: (all: readonly SavedRequest[]) => SavedRequest[]): Promise<boolean> {
+    const key = viewKey;
+    try {
+      await onSavedRequestsChange?.(update);
+      return true;
+    } catch (err) {
+      reportFor(key, `Could not save the request: ${errorText(err)}`);
+      return false;
+    }
+  }
+
+  async function saveRequest(text: string, scope: 'project' | 'every') {
+    composerError = null;
+    const key = viewKey;
+    const target = scope === 'project' ? chatProject : null;
+    const where = target ? target.name : 'every project';
+    const known = hasRequest(savedRequests, text, target?.path ?? null);
+    if (!known && !(await changeRequests((all) => addRequest(all, text, target?.path ?? null)))) return;
+    if (key !== viewKey) return;
+    requestNotice = `${known ? 'Already saved' : 'Saved'} for ${where}. A new chat ${target ? 'there ' : ''}shows it under the message box.`;
+    clearTimeout(requestNoticeTimer);
+    requestNoticeTimer = setTimeout(() => (requestNotice = null), 6000);
+  }
+
+  /** Put a saved request or an idea in the message box. It is never sent from here. */
+  function fillComposer(text: string) {
+    composerError = null;
+    lastFill = filledDraft(draft, lastFill, text);
+    const next = lastFill.draft;
+    onDraftChange(next);
+    caret = next.length;
+    void restoreCaret(next.length);
+  }
 
   /** What a right-click on the model button offers; the same handlers as the picker's rows. */
   function modelButtonMenu() {
@@ -1513,6 +1588,8 @@
     void expiredApprovalCard;
     void openQuestion;
     void composerError;
+    void requestNotice;
+    void newChat;
     void visionNote;
     void steerChipsNotice;
     void needsAutoFork;
@@ -1646,6 +1723,7 @@
     const key = `${session.agentId}:${session.id}`;
     if (lastSessionKey !== null && lastSessionKey !== key) {
       composerError = null;
+      requestNotice = null;
       modelError = null;
       modelPickerOpen = false;
       attachMenuOpen = false;
@@ -2170,6 +2248,14 @@
     return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId)?.id ?? null, messages);
   });
   const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext, ephemeralTurns));
+  /**
+   * Nothing has been said in this chat: the message box is larger and stands in the middle,
+   * with the saved requests and ideas under it. The first message, shown at once, ends that.
+   */
+  const newChat = $derived(
+    turns.length === 0 && !loadingHistory && historyError === null && spokenLines.length === 0,
+  );
+  const composerLines = $derived(newChat ? COMPOSER_NEW_CHAT_LINES : COMPOSER_LINES);
   const spokenByTurn = $derived(spokenLinesByTurn(spokenLines, turns));
   const anchoredSubagents = $derived(
     subagentRoster && subagentRoster.items.length > 0
@@ -2607,6 +2693,13 @@
     }
   }
 
+  /** Height and text size of the message box, larger in an empty new chat. */
+  const editorSize = $derived(
+    newChat
+      ? 'h-[calc(3lh+2*var(--spacing))] min-h-[calc(3lh+2*var(--spacing))] text-scaled-[15px]'
+      : 'h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] text-xs',
+  );
+
   // The agent and folder controls take the look of the model picker's trigger beside them.
   const SETUP_TRIGGER_CLASS =
     'iris-control inline-flex min-w-0 max-w-40 shrink items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]';
@@ -2908,7 +3001,12 @@
   {/snippet}
 
   <!-- The floating worker and task lists share the transcript stage. -->
-  <div bind:this={stageEl} class="relative flex min-h-0 flex-1 flex-col" data-chat-stage>
+  <!-- In an empty new chat it is only the space above the heading. -->
+  <div
+    bind:this={stageEl}
+    class="relative flex min-h-0 flex-col {newChat ? 'flex-[35_1_0px]' : 'flex-1'}"
+    data-chat-stage
+  >
   <!-- Transcript Scroll Container -->
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -2926,18 +3024,7 @@
           <div class="iris-skeleton h-16 animate-pulse rounded-xl"></div>
         {/each}
       </div>
-    {:else if turns.length === 0 && historyError === null && spokenLines.length === 0}
-      <div class="iris-card mx-auto mt-12 max-w-md p-6 text-center text-xs iris-muted">
-        <p class="font-medium iris-ink">Fresh session with {session.agentName}</p>
-        <p class="mt-1.5 leading-relaxed iris-dim">
-          {#if viewport.compact}
-            Send a message below, type <code class="iris-accent-ink">/</code> for this agent's skills and commands, or tap <strong class="iris-ink">+</strong> to attach a photo or file.
-          {:else}
-            Send a message below, type <code class="iris-accent-ink">/</code> for this agent's skills and commands, or attach files with the plus button, by pasting, or by dropping them on the chat.
-          {/if}
-        </p>
-      </div>
-    {:else}
+    {:else if !newChat}
       <!-- A turn is: the user's bubble, an unboxed activity stream, the reply bubble. Stored
            turns and the turn in progress are the same structure and render the same way. -->
       <div class="iris-chat-column space-y-4" data-zoom-anchors>
@@ -3282,13 +3369,25 @@
   {/key}
   </div>
 
-  <!-- Composer Area -->
+  {#if newChat}
+    <h2
+      class="iris-chat-static-gutter shrink-0 break-words pb-3 text-center text-scaled-[24px] font-semibold leading-tight tracking-tight iris-ink compact:text-scaled-[20px]"
+      data-new-chat-heading
+    >
+      What should {session.agentName} work on?
+    </h2>
+  {/if}
+
+  <!-- Composer Area: at the bottom, or in the middle of an empty new chat. The elements stay
+       the same when the first message moves it, so the box keeps its cursor. -->
   <div class="iris-chat-static-gutter shrink-0 bg-transparent pb-3.5 pt-2">
     <!-- The message box takes the same share of the same column as a long message. -->
     <div class="iris-chat-column">
     <div
       bind:this={composerColumnEl}
       class="iris-composer-column relative"
+      class:iris-composer-new-chat={newChat}
+      data-palette-side={newChat ? 'below' : 'above'}
       style={paletteMaxHeight !== null ? `--iris-palette-max-h: ${paletteMaxHeight}px;` : undefined}
     >
       {#if liveApprovalCard}
@@ -3356,6 +3455,13 @@
           >
             ×
           </button>
+        </div>
+      {/if}
+
+      {#if requestNotice}
+        <div class="iris-tint-info mb-2 flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs" role="status" data-request-notice>
+          <SidebarIcon name="bookmark" size={13} />
+          <span>{requestNotice}</span>
         </div>
       {/if}
 
@@ -3472,7 +3578,7 @@
 
       <div
         bind:this={composerEl}
-        class="iris-composer relative p-2"
+        class="iris-composer relative {newChat ? 'p-3 compact:p-2' : 'p-2'}"
         class:iris-composer-resizing={composerDragging}
         data-composer
       >
@@ -3525,7 +3631,7 @@
             : viewport.compact
               ? `Message ${session.agentName}…`
               : `Message ${session.agentName}… (type / for skills & commands, @ for models & files, paste or drop files)`}
-          class="h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] max-h-[672px] w-full resize-none overflow-y-hidden bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none compact:text-base"
+          class="{editorSize} max-h-[672px] w-full resize-none overflow-y-hidden bg-transparent px-2 py-1 leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none compact:text-base"
         ></textarea>
         <div
           bind:this={mentionEl}
@@ -3551,7 +3657,7 @@
           onkeyup={trackCaret}
           onclick={trackCaret}
           onpaste={handlePaste}
-          class="h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] max-h-[672px] w-full resize-none overflow-x-hidden overflow-y-hidden whitespace-pre-wrap break-words bg-transparent px-2 py-1 text-xs leading-relaxed iris-ink focus:outline-none compact:text-base"
+          class="{editorSize} max-h-[672px] w-full resize-none overflow-x-hidden overflow-y-hidden whitespace-pre-wrap break-words bg-transparent px-2 py-1 leading-relaxed iris-ink focus:outline-none compact:text-base"
         ></div>
 
         {#if voice}
@@ -3697,6 +3803,21 @@
     </div>
     </div>
   </div>
+
+  {#if newChat}
+    <!-- Takes the space left below; in a short window it scrolls and the box stays in view. -->
+    <div class="iris-chat-static-gutter min-h-0 flex-[65_1_auto] overflow-y-auto pb-4 pt-1" data-new-chat-extras>
+      <div class="iris-chat-column">
+        <NewChatExtras
+          requests={offeredRequests}
+          {showIdeas}
+          onFill={fillComposer}
+          onChange={async (update) => void (await changeRequests(update))}
+          {onHideIdeas}
+        />
+      </div>
+    </div>
+  {/if}
 </div>
 
 <ProjectFilePicker
