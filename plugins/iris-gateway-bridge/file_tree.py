@@ -16,7 +16,9 @@ Design rules:
 - The same bearer token as every other gateway route. A request without a usable bearer-token
   check is refused (fail closed).
 - Only absolute paths. A relative path is refused instead of being resolved against whatever
-  folder the gateway happens to run in. Network (UNC) paths are refused.
+  folder the gateway happens to run in. Network (UNC) paths are refused, and so are links that
+  lead to one. A listed link to a share shows by its name, without a size, and is not opened to
+  find out more (``local_links.py``).
 - Every check is made on the resolved path, so a link cannot lead into a refused folder: folders
   that usually hold credentials or keys are not listed.
 - Git status runs ``git status`` in the folder with a time limit. It writes nothing to the
@@ -33,7 +35,8 @@ import os
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
-from .sealed_git import FAILED, NOT_INSTALLED, TIMED_OUT, GitFailure, Limits, open_repo
+from .local_links import LeadsAway, exact, look, names_elsewhere, realpath
+from .sealed_git import FAILED, NOT_INSTALLED, TIMED_OUT, GitFailure, Limits, in_turn, open_repo
 from .secret_files import in_refused_folder
 
 logger = logging.getLogger(__name__)
@@ -74,13 +77,15 @@ def resolve_folder(raw: Any) -> str:
     text = raw.strip()
     if not text or len(text) > MAX_PATH_LENGTH or "\x00" in text:
         raise TreeError("This is not a valid folder path.", 400, "invalid_path")
-    if text.startswith("\\\\") or text.startswith("//"):
+    if names_elsewhere(text):
         raise TreeError("Folders on a network share are not listed.", 400, "invalid_path")
     expanded = os.path.expanduser(text)
     if not os.path.isabs(expanded):
         raise TreeError("The folder path must be a full path.", 400, "path_not_absolute")
     try:
-        real = os.path.realpath(expanded)
+        real = realpath(expanded)
+    except LeadsAway:
+        raise TreeError("Folders on a network share are not listed.", 400, "invalid_path") from None
     except (OSError, ValueError):
         raise TreeError("This is not a valid folder path.", 400, "invalid_path") from None
     if in_refused_folder(real):
@@ -109,20 +114,13 @@ def list_entries(path: str, limit: int = MAX_ENTRIES) -> tuple[list[dict[str, An
     examined is listed as a file without a size.
     """
     found: list[dict[str, Any]] = []
-    with os.scandir(path) as entries:
+    with os.scandir(exact(path)) as entries:
         for entry in entries:
             name = entry.name
             try:
-                is_dir = entry.is_dir()
+                is_dir, _, size = look(entry)
             except OSError:
-                is_dir = False
-            size: Optional[int] = None
-            if not is_dir:
-                try:
-                    if entry.is_file():
-                        size = entry.stat().st_size
-                except OSError:
-                    size = None
+                is_dir, size = False, None
             found.append(
                 {
                     "name": name,
@@ -263,12 +261,18 @@ def _denied(adapter: Any, request: Any) -> Any:
     return check(request)
 
 
-async def _serve(adapter: Any, request: Any, describe: Callable[[Any], dict[str, Any]], failure: str) -> Any:
+async def _serve(
+    adapter: Any, request: Any, describe: Callable[[Any], dict[str, Any]], failure: str, with_git: bool = False
+) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
     query = getattr(request, "query", None) or {}
+    path = query.get("path", "")
     try:
-        payload = await asyncio.to_thread(describe, query.get("path", ""))
+        if with_git:
+            payload = await in_turn(path, lambda: describe(path))
+        else:
+            payload = await asyncio.to_thread(describe, path)
     except TreeError as exc:
         return _error(exc.message, exc.status, exc.code)
     except Exception as exc:
@@ -283,7 +287,7 @@ async def handle_tree(adapter: Any, request: Any) -> Any:
 
 
 async def handle_git_status(adapter: Any, request: Any) -> Any:
-    return await _serve(adapter, request, lambda raw: describe_git_status(raw), "git status failed")
+    return await _serve(adapter, request, lambda raw: describe_git_status(raw), "git status failed", True)
 
 
 ROUTES: tuple[tuple[str, str, Callable[..., Any]], ...] = (

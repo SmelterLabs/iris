@@ -423,25 +423,42 @@ def test_a_repository_can_only_name_plain_files_of_rules(tmp_path, repo):
         assert b"excludesfile" not in config and b"attributesfile" not in config, named
 
 
-def test_a_program_that_never_ends_is_given_up(repo, user_config):
-    user_config.write_text('[filter "slow"]\n\tclean = sleep 15\n', encoding="utf-8")
+def git_readers() -> "set[threading.Thread]":
+    """The threads that read from git. Each lives as long as git or a program it started does."""
+    return {thread for thread in threading.enumerate() if thread.name == "iris-git-read"}
+
+
+def test_a_program_that_never_ends_is_given_up(tmp_path, repo, user_config):
+    release = tmp_path / "release"
+    # Ends by itself after a while, should the test not get to release it.
+    slow = f"n=0; while [ ! -e '{release.as_posix()}' ] && [ $n -lt 150 ]; do n=$((n+1)); sleep 0.1; done"
+    user_config.write_text(f'[filter "slow"]\n\tclean = "{slow}"\n', encoding="utf-8")
     (repo / ".gitattributes").write_text("*.txt filter=slow\n", encoding="utf-8")
     (repo / "notes.txt").write_text("two\n", encoding="utf-8", newline="")
+    before = git_readers()
     started = time.monotonic()
-    with pytest.raises(sealed.GitFailure) as given_up:
-        with sealed.open_repo(str(repo), sealed.Limits(3)) as opened:
-            opened.diff((), (), 1000)
-    assert given_up.value.kind == sealed.TIMED_OUT
-    assert time.monotonic() - started < 10
+    try:
+        with pytest.raises(sealed.GitFailure) as given_up:
+            with sealed.open_repo(str(repo), sealed.Limits(3)) as opened:
+                opened.diff((), (), 1000)
+        assert given_up.value.kind == sealed.TIMED_OUT
+        assert time.monotonic() - started < 10
+    finally:
+        # The program can outlive git. It is gone before the next test starts.
+        release.touch()
+        for thread in git_readers() - before:
+            thread.join(10)
+    assert not git_readers() - before
 
 
 def test_a_long_answer_is_cut_and_git_is_stopped(repo):
     for n in range(200):
         (repo / f"new-{n:03}.txt").write_text("new\n", encoding="utf-8")
+    before = git_readers()
     with sealed.open_repo(str(repo), sealed.Limits(60)) as opened:
         output = opened.status(str(repo), (), 100)
     assert output.truncated and output.data.endswith(b"\x00") and len(output.data) <= 100
-    assert not [thread for thread in threading.enumerate() if thread.name == "iris-git-read" and thread.is_alive()]
+    assert not git_readers() - before
 
 
 def test_a_change_right_after_staging_is_not_missed(repo):

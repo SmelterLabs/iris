@@ -26,7 +26,8 @@ Design rules:
 - Only files this module wrote can be deleted: directly inside the upload folder, with the
   ``iris_`` prefix. Uploads older than 14 days are removed when the next upload arrives.
 - The file search names files and folders and reports sizes. File contents are never opened or
-  read, symlinked folders are never followed, and only absolute roots are accepted.
+  read, linked folders are never entered, and only absolute roots on this computer are accepted.
+  Folders that usually hold keys are named but not searched, and refused as a root.
 - The vision answer comes from Hermes's own lookup. When that helper is missing or fails the
   answer is ``null`` (unknown), never a guess.
 """
@@ -48,7 +49,8 @@ from collections import deque
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
-from .secret_files import NotAFile, SecretFile, SecretRule, names_secret, open_checked
+from .local_links import LeadsAway, exact, is_link, look, names_elsewhere, realpath
+from .secret_files import NotAFile, SecretFile, SecretRule, in_refused_folder, names_secret, open_checked
 
 logger = logging.getLogger(__name__)
 
@@ -276,8 +278,10 @@ def delete_upload(raw_path: Any, folder: Optional[str]) -> bool:
     text = raw_path.strip()
     if not text or len(text) > MAX_PATH_LENGTH or "\x00" in text or not os.path.isabs(text):
         raise refusal
+    if names_elsewhere(text) and not _same_path(os.path.dirname(text), folder):
+        raise refusal
     try:
-        real = os.path.realpath(text)
+        real = realpath(text)
         real_folder = os.path.realpath(folder)
     except (OSError, ValueError):
         raise refusal from None
@@ -319,16 +323,6 @@ def _is_hidden(entry: Any) -> bool:
     return bool(attributes & _WINDOWS_HIDDEN_OR_SYSTEM)
 
 
-def _is_link(entry: Any) -> bool:
-    try:
-        if entry.is_symlink():
-            return True
-        is_junction = getattr(entry, "is_junction", None)
-        return bool(is_junction()) if callable(is_junction) else False
-    except OSError:
-        return True
-
-
 def clean_root(raw: Any) -> str:
     """The absolute, normalized folder a search starts from."""
     if not isinstance(raw, str):
@@ -342,7 +336,13 @@ def clean_root(raw: Any) -> str:
             400,
             "path_not_absolute",
         )
+    if names_elsewhere(text):
+        raise _root_elsewhere()
     return os.path.normpath(text)
+
+
+def _root_elsewhere() -> AttachmentError:
+    return AttachmentError("Folders on a network share are not searched.", 400, "network_path")
 
 
 def clamp_limit(raw: Any, default: int = DEFAULT_SEARCH_LIMIT) -> int:
@@ -379,7 +379,14 @@ def search_files(
     """
     top = clean_root(root)
     try:
+        # Where the folder really is decides, not the way there.
+        if in_refused_folder(realpath(top)):
+            raise AttachmentError(
+                "Iris does not search folders that usually hold passwords or keys.", 403, "path_denied"
+            )
         mode = os.stat(top).st_mode
+    except LeadsAway:
+        raise _root_elsewhere() from None
     except FileNotFoundError:
         raise AttachmentError("This folder does not exist on the host.", 404, "folder_not_found") from None
     except PermissionError:
@@ -395,7 +402,7 @@ def search_files(
     scanned = 0
     truncated = False
     # (absolute folder, its path relative to the root, its name, its depth below the root)
-    pending: deque[tuple[str, str, str, int]] = deque([(top, "", "", 0)])
+    pending: deque[tuple[str, str, str, int]] = deque([(exact(top), "", "", 0)])
 
     out_of_budget = False
     while pending and not out_of_budget:
@@ -421,22 +428,18 @@ def search_files(
                     break
                 scanned += 1
                 try:
-                    is_link = _is_link(entry)
-                    is_dir = entry.is_dir()
-                    if is_dir and _is_skipped_directory(entry.name, folder_name):
-                        continue
                     if not show_hidden and _is_hidden(entry):
+                        continue
+                    is_dir, is_file, size = look(entry)
+                    if is_dir and _is_skipped_directory(entry.name, folder_name):
                         continue
                     path = f"{relative}/{entry.name}" if relative else entry.name
                     if is_dir:
                         item = {"path": path, "name": entry.name, "kind": "folder", "size": None}
-                        # A linked folder is named but never entered.
-                        folders.append((entry.name, item, "" if is_link else entry.path))
-                    elif entry.is_file():
-                        try:
-                            size: Optional[int] = entry.stat().st_size
-                        except OSError:
-                            size = None
+                        # A linked folder, or one that usually holds keys, is named but not entered.
+                        closed = is_link(entry) or in_refused_folder(entry.name)
+                        folders.append((entry.name, item, "" if closed else entry.path))
+                    elif is_file:
                         files.append((entry.name, {"path": path, "name": entry.name, "kind": "file", "size": size}))
                 except OSError:
                     continue
@@ -583,10 +586,12 @@ def _validate_media_path(raw_path: Any) -> tuple[str, str]:
     if not text or len(text) > MAX_PATH_LENGTH or "\x00" in text:
         raise AttachmentError("The media path is not valid.", 400, "invalid_path")
     expanded = os.path.expanduser(text)
-    if expanded.replace("\\", "/").startswith("//") or not os.path.isabs(expanded):
+    if names_elsewhere(expanded) or not os.path.isabs(expanded):
         raise AttachmentError("The media path must be absolute.", 400, "path_not_absolute")
     try:
-        real = os.path.realpath(expanded)
+        real = realpath(expanded)
+    except LeadsAway:
+        raise _media_denied() from None
     except (OSError, ValueError):
         raise AttachmentError("The media path could not be resolved.", 400, "invalid_path") from None
 

@@ -19,6 +19,8 @@ import stat
 import sys
 from typing import Any, Iterator, Optional
 
+from .local_links import check, is_file, realpath
+
 # Every list is in lowercase, without the dot of an extension and with ``/`` between folders.
 
 REFUSED_FOLDERS = (".ssh", ".aws", ".gnupg", ".kube", ".docker")
@@ -208,7 +210,10 @@ def _both_keys(path: str) -> set[str]:
     """A path as it is written and with its links resolved."""
     if _is_network_path(path):
         return {_key(path)}
-    return {_key(path), _key(os.path.realpath(path))}
+    try:
+        return {_key(path), _key(realpath(path))}
+    except OSError:  # a link to another computer
+        return {_key(path)}
 
 
 def _is_hermes_secret(below: str) -> bool:
@@ -234,7 +239,8 @@ def holds_iris_keys(data: bytes) -> bool:
 
 def _file_holds_iris_keys(path: str) -> bool:
     try:
-        handle = _open_without_waiting(path)
+        check(path)
+        handle = open_without_waiting(path)
     except (OSError, ValueError):
         return False
     with handle:
@@ -266,8 +272,8 @@ class SecretRule:
         if known is None:
             known = key.rpartition("/")[2] == ".hermes" or (
                 not _is_network_path(folder)
-                and os.path.isfile(os.path.join(folder, HERMES_HOME_FILE))
-                and any(os.path.isfile(os.path.join(folder, name)) for name in HERMES_HOME_COMPANIONS)
+                and is_file(os.path.join(folder, HERMES_HOME_FILE))
+                and any(is_file(os.path.join(folder, name)) for name in HERMES_HOME_COMPANIONS)
             )
             self._homes[key] = known
         return known
@@ -303,7 +309,7 @@ class SecretRule:
 # --------------------------------------------------------------------------- opening a file
 
 
-def _open_without_waiting(path: str) -> Any:
+def open_without_waiting(path: str) -> Any:
     """Open for reading. A pipe that was put in the place of a file would keep a plain ``open``
     waiting for someone to write to it."""
 
@@ -351,7 +357,7 @@ def open_checked(path: str, rule: Optional[SecretRule] = None) -> "tuple[Any, st
     # Before opening: a device can act on being opened.
     if not stat.S_ISREG(os.stat(path).st_mode):
         raise NotAFile
-    handle = _open_without_waiting(path)
+    handle = open_without_waiting(path)
     try:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise NotAFile
