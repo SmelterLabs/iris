@@ -42,7 +42,7 @@ The list loads up to 100 sessions per agent. Search filters the loaded rows, not
 
 From top to bottom:
 
-1. **Search** (`Ctrl+K`) with **+ New** beside it.
+1. **Search sessions** with **+ New** beside it.
 2. **Agent chips.** Click an agent to show only its sessions; click it again or **All** to show every agent. When an agent has unread sessions, a subtle green count badge appears on the right side of its chip so you can spot activity on other agents without switching filters (sessions held in a Smart Folder count on the folder instead). Drag a chip to [put the agents in the order you want](#arranging-the-agent-chips).
 3. If an agent's host cannot be reached, a banner such as **1 offline (Alpha)**. The sessions of the other agents stay usable. **Retry** tries again; it shows a spinner and **Retrying…** until the attempt is over.
 4. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click a session to pin or unpin it.
@@ -76,7 +76,14 @@ The order of the chips also decides which agent a host selects first when you cl
 
 ### Searching and filtering
 
-Type in **Search sessions…** to replace the list with one flat **Results** list. Search looks at session names, the first-message preview, agent and project names, the git branch, the model and the folder path. It does not search message text, and it respects the host, the agent chip and the view menu's filters. Press `Esc` in the box or click **×** to clear it.
+Type in **Search sessions…** to replace the list with one flat **Results** list. Search looks at session names, the first-message preview, agent and project names, the git branch, the model and the folder path. It does not look inside messages (click **Search messages for “…”** under the results for that), and it respects the host, the agent chip and the view menu's filters. Press `Esc` in the box or click **×** to clear it.
+
+Press `Ctrl+K` to search everything, on all your hosts. One box opens over the window and finds:
+
+- **Words inside messages**, also in chats too old for the sidebar. Each result shows the line, the chat, who wrote it and how old it is. Opening it goes to that message and marks the words for a moment. In a very long chat this can take a few seconds.
+- **Chats** by name, **actions** such as starting a session, and **settings**.
+
+`↓` and `↑` move through the results, `Enter` opens one and `Esc` closes the box. A host whose messages could not be searched is named at the bottom with the reason: it was offline, or its connection or version of Hermes has no message search.
 
 The view menu's **Filters** show **Archived** sessions and **Bot and cron sessions**, both hidden by default. Search text, the agent chip and these two filters are reset when Iris restarts.
 
@@ -224,6 +231,7 @@ Under the folder Iris says **Folder found** (with the git branch, **Inside a git
 
 - **Drag a folder** from your file manager onto the **Projects** list or onto the open dialog. This works for hosts on this computer only.
 - **Enter path manually** is always available under the folder: type the full path and press `Enter` or **Use path**.
+- **Folders on a network share (Windows):** choose the share itself or a mapped drive. Iris does not follow a link that leads to another computer, and says so.
 - A host on another computer can be browsed only when the `iris-gateway-bridge` plugin is installed there; otherwise Iris says so and shows a path field, and **Check again** retries after you install it.
 
 Iris remembers where you last chose a folder on each host. To change a project, open **Settings → Agents & projects**, choose **Edit** beside the project, change the name, folder or **Default agent**, then choose **Save project**. Changing the folder also updates agents that use it as their default; it does not move files. **Remove** lets you clear or reassign those agents’ default project. Confirm with **Remove project**. Your folder stays on disk.
@@ -793,7 +801,7 @@ The file opens in the Artifacts tab, opening the rail if it was closed. A path t
 - **This path cannot be opened:** for example, the path is relative and the session has no working folder to look in.
 - **File too large to preview:** text files are read up to 2 MB; web pages, images and PDFs up to 25 MB. Open or download the file instead.
 - **No preview for this kind of file:** archives, programs, office documents, audio, video and other binary files.
-- **This file is not opened here:** Iris does not open files that usually hold passwords or keys. That covers `.env` files, anything inside `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` or `.git`, saved sign-in files such as `.netrc` and `.npmrc`, private key files such as `id_rsa` or `*.pem`, the settings and sign-ins in a Hermes folder such as `config.yaml` and `auth.json`, and the files in which Iris keeps its own keys. Open such a file in another program. Files on a network share (`\\server\share\…`) are not opened either.
+- **This file is not opened here:** Iris does not open files that usually hold passwords or keys. That covers `.env` files, anything inside `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` or `.git`, saved sign-in files such as `.netrc` and `.npmrc`, private key files such as `id_rsa` or `*.pem`, the settings and sign-ins in a Hermes folder such as `config.yaml` and `auth.json`, and the files in which Iris keeps its own keys. Open such a file in another program. Files on a network share (`\\server\share\…`) are not opened either, nor are links that lead to one. Files on a mapped network drive open as usual.
 
 **Agents on another computer.** The file is read on the computer the agent runs on. That needs the optional `iris-gateway-bridge` plugin, version 0.6.0 or later, on that host's gateway. Without it the tab shows **This host cannot show files yet**. Web pages over 2 MB and **Download** need version 0.11.0 or later; with an older one the tab says to update it. After installing or updating the plugin and restarting that gateway, click **Try again**.
 
@@ -810,7 +818,7 @@ The file tree of the folder your session works in. It starts at the session's wo
 
 **Hidden items.** `.git`, `node_modules`, `target` and `__pycache__` are hidden, as are files your system marks as hidden. Click the eye button to show them, greyed. Other dot files, such as `.gitignore`, are always listed.
 
-**Finding a file.** Type part of a name in **Filter files by name**. Iris searches the whole folder, including folders you have not opened, and lists up to 200 matches with the folder each is in. Several words narrow the search (`models test` finds `src/lib/agentModels.test.ts`). Dependency and build folders are not searched. Press `Esc` or click the **×** to return to the tree as you left it. Clicking a folder in the results shows only that folder.
+**Finding a file.** Type part of a name in **Filter files by name**. Iris searches the whole folder, including folders you have not opened, and lists up to 200 matches with the folder each is in. Several words narrow the search (`models test` finds `src/lib/agentModels.test.ts`). Dependency and build folders are not searched, nor are folders that usually hold keys, such as `.ssh`. Press `Esc` or click the **×** to return to the tree as you left it. Clicking a folder in the results shows only that folder.
 
 **Git status.** In a git repository, a dot at the end of a row marks a change: amber for modified, green for added (new and staged), violet for untracked (new, not yet added). A folder carries the dot of what is inside it. Point at a dot to read its meaning. Use **Refresh** after an agent has worked. Outside a repository, or without git, there are no dots.
 
@@ -821,11 +829,11 @@ The file tree of the folder your session works in. It starts at the session's wo
 - **Copy relative path** (row button) copies the path below the tree's top folder. **Copy path**, the full path, is in the menu.
 - **Reveal in file manager** (menu) opens the folder, or the folder a file is in. For a folder, the menu also offers **Show only this folder**.
 
-**Open in the file manager** (the arrow button at the top) opens the folder in Explorer, Finder or your Linux file manager. It works in the desktop app for folders on this computer. Otherwise the button is greyed and says why.
+**Open in the file manager** (the arrow button at the top) opens the folder in Explorer, Finder or your Linux file manager. It works in the desktop app for folders on this computer. Otherwise the button is greyed and says why. On a Mac, a folder that macOS could take for a program is selected in Finder instead of opened.
 
 **Agents on another computer.** The files are listed on that computer, which needs the `iris-gateway-bridge` plugin, version 0.8.0 or later. Without it the tab shows **This host cannot list files yet**. Install or update the plugin, restart that gateway, and click **Try again**.
 
-**Not listed.** Folders that usually hold passwords or keys (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`) and folders on a network share. A folder with more than 2,000 items shows the first 2,000 and says so.
+**Not listed.** Folders that usually hold passwords or keys (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`) and folders on a network share. On Windows, a link to a share is listed by name and does not open. A folder with more than 2,000 items shows the first 2,000 and says so.
 
 ### Changes
 
@@ -852,11 +860,12 @@ Each git-tracked row shows a letter for the kind of change, the path with its fo
 
 **When the list is updated:** when you open the tab, as file-mutating tools finish during a run, when a turn of the session finishes, and when you click **Refresh**. Iris does not poll in the background, so click **Refresh** after you change files or commit yourself.
 
-**The tab only looks.** It never stages, commits, discards or changes anything in the repository. The Files and Changes tabs also run no program that a project's own git settings name, so opening a project you do not know is safe in this respect. That has three effects:
+**The tab only looks.** It never stages, commits, discards or changes anything in the repository. The Files and Changes tabs also run no program that a project's own git settings name, so opening a project you do not know is safe in this respect. That has four effects:
 
 - **Filters** set up in the project itself (git-crypt does this, for example) are left out: such a file can show as modified after it was only saved again, and its diff compares the stored form with the file on disk. Filters from your own git settings, such as Git LFS, work as usual.
 - **Submodules** are listed when anything inside them changed. To see which files, open a session in the submodule's folder.
 - **Partial clones:** contents that were never downloaded are not fetched, so line counts or a diff can be missing.
+- **Repositories that lead to another computer (Windows):** if the git files, a submodule or a junction of a project lead to a network share, the tab shows **Not a git repository**. Links that git only lists, and ignored folders further down, do not matter.
 
 **When there is no list, the tab says why:** **This session** shows **No files changed in this session** (and still lists session edits in non-git folders). **Repo** reports **No changes**, **Not a git repository**, **No project folder**, **Git is not installed** (install git, then click **Refresh**), **Changes are not available for this host**, **Host not reachable**, or **Could not read the changes**. That last one includes the reason, for example a repository folder owned by another user, or a project whose settings name another folder as its working folder.
 
@@ -1060,7 +1069,7 @@ Open **Settings → Keyboard shortcuts** for platform-specific labels. Use Comma
 | Keys | Action |
 | --- | --- |
 | `Ctrl+1` / `Ctrl+2` | Sessions / Schedules |
-| `Ctrl+K` / `Ctrl+N` / `Ctrl+R` | Search sessions / start one / refresh hosts and sessions |
+| `Ctrl+K` / `Ctrl+N` / `Ctrl+R` | Search chats, messages, settings and actions / start a session / refresh hosts and sessions |
 | `Ctrl+B` / `Ctrl+Shift+R` | Toggle the sidebar / workspace rail |
 | `Ctrl+,` / `Ctrl+Shift+W` | Settings / cycle chat widths |
 | `Ctrl+=` or `Ctrl++`, `Ctrl+-`, `Ctrl+0` | Larger, smaller, reset to 100% |
@@ -1131,7 +1140,7 @@ If Iris runs on your computer, you can open it from the browser of a phone, a ta
 
 A code works once and for five minutes. **Show a new code** replaces it. After five wrong tries a code stops working; after several wrong codes the device is asked to wait before trying again.
 
-**That's it.** The device stays signed in, and it keeps its own layout (see [What's different in the browser](#whats-different-in-the-browser)). You do not pair it again unless you remove it, it stays away for more than about a year, or, on the home network, your computer's address there changes. Add Iris to the device's home screen to open it like an app (see below).
+**That's it.** The device stays signed in, and it keeps its own layout (see [What's different in the browser](#whats-different-in-the-browser)). You do not pair it again unless you remove it, it stays away for more than about a year, or, on the home network, your computer's address or Iris's port changes. If you clear the browser's data, pair it again. Add Iris to the device's home screen to open it like an app (see below).
 
 **Iris keeps running for your devices.** A phone can reach Iris only while this computer is on, you are signed in to it, and Iris is running. So while Web and mobile access is on:
 
@@ -1149,7 +1158,8 @@ When Web and mobile access is off, none of this applies: closing the window quit
 - The home-network address is not encrypted, so use it only on a network you trust, such as your home Wi-Fi. A private address is encrypted.
 - Never forward a port on your router to Iris or give it a public address.
 - A paired device can do what you can do in Iris: run agents, change settings and read your project files. Pair only devices that are yours, and remove one you lose.
-- If the page says the device is not paired, it was removed or the code ran out: pair it again from the computer.
+- If the page says the device is not paired, it was removed, the browser's data was cleared, or, on the home network, Iris has a new port: pair it again from the computer.
+- Pairing belongs to one browser at one address. What a device sends to sign in is of no use to another program or person that gets hold of it.
 
 ### Set up a private address
 
@@ -1163,7 +1173,7 @@ Iris gets it from [Tailscale](https://tailscale.com), a free app that links your
 4. **In Iris:** open **Settings → Web and mobile access**, choose **Check again**, then **Set up private address**. Iris shows the address and puts it in the pairing code.
 5. Pair the phone as usual. Then add Iris to its home screen.
 
-**Remove private address** takes it away again. Turning Web and mobile access off stops Iris answering there without removing it.
+**Remove private address** takes it away again. Turning Web and mobile access off takes it away too, and turning it on brings the same address back; your devices stay paired. If Tailscale does not allow that, Iris tells you that the address still leads to its port.
 
 **While a private address is in use, Iris answers only through it.** It stops answering on your home network, where the connection is not encrypted. A device that paired at the home-network address pairs once more at the private one.
 

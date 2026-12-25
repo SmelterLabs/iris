@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import {
     SETTINGS_GROUPS,
     SETTINGS_SECTIONS,
@@ -25,9 +25,12 @@
     onUiChange: (patch: Partial<SettingsUiState>) => void | Promise<void>;
     onOpenUpdate?: (check?: UpdateCheckResult | null) => void;
     onClose: () => void;
+    /** A setting the search over the window found: shown and marked on its page, once. */
+    reveal?: SettingsSearchResult | null;
+    onRevealed?: () => void;
   }
 
-  let { sectionId, ui, app, config, shortcutLabel, onSectionChange, onUiChange, onOpenUpdate, onClose }: Props = $props();
+  let { sectionId, ui, app, config, shortcutLabel, onSectionChange, onUiChange, onOpenUpdate, onClose, reveal = null, onRevealed }: Props = $props();
 
   const active = $derived(findSettingsSection(sectionId));
   const ActiveSection = $derived(active.component);
@@ -56,6 +59,19 @@
   $effect(() => {
     void active.id;
     return () => stopLooking();
+  });
+
+  $effect(() => {
+    const target = reveal;
+    if (!target || target.sectionId !== active.id) return;
+    untrack(() => {
+      onRevealed?.();
+      void tick().then(() => {
+        if (!pageEl || target.kind === 'page') return;
+        stopLooking();
+        showSetting(pageEl, target);
+      });
+    });
   });
 
   function handleSearchKeydown(e: KeyboardEvent) {

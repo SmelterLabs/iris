@@ -23,6 +23,7 @@ mod gateway_answers;
 pub mod gpu;
 pub mod gateway_contract;
 pub mod inline_media;
+mod local_links;
 mod media_stream;
 #[cfg(feature = "desktop")]
 pub mod microphone;
@@ -815,6 +816,17 @@ async fn get_session_messages(
         )
         .await
         .map_err(|e| e.to_string())
+}
+
+/// The chats of one agent whose messages hold the words of `query`, where the host can search.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn search_messages(
+    state: State<'_, AppState>,
+    agent_id: String,
+    query: String,
+) -> Result<native_gateway::MessageSearchResult, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::search_messages(&state, &cfg, &agent_id, &query).await
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1937,6 +1949,7 @@ pub fn run() {
             rewind_session,
             compress_session,
             get_session_messages,
+            search_messages,
             list_skills,
             get_model_options,
             set_session_model,

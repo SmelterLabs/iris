@@ -171,6 +171,7 @@ The answer names the folder, its parent, the path separator, the home folder, th
 
 - The route requires the gateway's API key, checked by the gateway's own code.
 - Folders only: files are never listed, opened or read, and a path that is a file is refused (`not_a_directory`). The one exception is `.git/HEAD`, read to report the branch; git itself is never run.
+- A folder on a network share is opened only when `path` names the share itself. A link to one is listed by name, and asking for it answers 400 (`leads_away`).
 - Read-only: nothing is created, changed or deleted.
 - Only absolute paths are accepted. A missing folder answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without this route.
 
@@ -185,7 +186,7 @@ The answer names the folder, its parent, the path separator, the home folder, th
 
 - Both routes require the gateway's API key, checked by the gateway's own code.
 - Read-only: names, kinds and sizes are listed, and no file is opened, created, changed or deleted.
-- Only absolute paths are accepted (`~` is expanded); network (UNC) paths answer 400. A missing folder answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without these routes.
+- Only absolute paths are accepted (`~` is expanded); network (UNC) paths, and [links that lead to one](#links-that-lead-to-another-computer), answer 400. A missing folder answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without these routes.
 - Every check is made on the resolved path, so a link cannot lead into a refused folder. Anything inside `.ssh`, `.aws`, `.gnupg`, `.kube` or `.docker` answers 403.
 - `hidden` is true for `.git`, `node_modules`, `target` and `__pycache__` and for entries with the Windows hidden or system attribute. They are still listed; Iris decides whether to show them.
 - Git status runs `git status --porcelain=v1 -z --untracked-files=normal` in the folder, with a 10 second limit. It writes nothing to the repository and runs no program that the repository names ([how](#how-git-is-run)). When git is not installed or does not answer in time, `status` is `unavailable`.
@@ -207,7 +208,7 @@ The answer is the file's raw bytes with its media type (`text/plain` for anythin
 - Read-only, one file per request: nothing is listed, created, changed, deleted or run.
 - Limits: 2 MB for text, 25 MB for web pages (`.html`, `.htm`; 2 MB before 0.11.0), images and PDF files, checked on the opened file and again while reading. A larger file answers 413 with the limit in `error.limit`.
 - With `download=1` there is no size limit and no format is refused. The file is streamed from disk as `application/octet-stream` and answers byte ranges. The path rules below apply unchanged, except that archives, office documents and the like are not refused.
-- Every check is made on the resolved path, so a link cannot lead to a refused file. The [files that are never shown](#files-that-are-never-shown) answer 403. The file is sent from the handle that was checked. Network (UNC) paths and a relative path without an absolute `base` answer 400. Archives, executables, office documents, audio, video and fonts answer 415.
+- Every check is made on the resolved path, so a link cannot lead to a refused file. The [files that are never shown](#files-that-are-never-shown) answer 403. The file is sent from the handle that was checked. A [link that leads to another computer](#links-that-lead-to-another-computer) answers 403. Network (UNC) paths and a relative path without an absolute `base` answer 400. Archives, executables, office documents, audio, video and fonts answer 415.
 - A missing file answers 404 with `error.type` `iris_bridge_error`, which is how Iris tells it apart from a gateway without this route.
 
 
@@ -220,6 +221,10 @@ The preview, download, media and diff routes refuse the same files ([`secret_fil
 - anything inside a `.git` folder, and the system's process and secret folders;
 - in a Hermes home and its profiles: credential folders, and settings, databases and other files that lie directly in the home. Documents, scripts, logs, pictures and recordings there are shown, and so are attachments, skills, memories and workspaces;
 - the files in which Iris keeps gateway keys, paired devices and pairing codes.
+
+### Links that lead to another computer
+
+Windows signs in to a computer as soon as a path on it is opened. On a Windows host every route that looks into folders therefore reads the links on a path by their text first, and does not follow one that leads to a network share ([`local_links.py`](local_links.py)). Such a link is still listed, by its name and without a size. The same goes for the files of a git repository: if one of them leads away, git is not started and the folder counts as no repository. A mapped network drive keeps working.
 
 
 ## Git Changes Routes
@@ -247,6 +252,7 @@ A repository's own configuration can name programs that git starts while it only
 - Objects missing from a partial clone are not fetched.
 - At most 512 MB is copied for one answer.
 - git is started from an absolute folder of `PATH`, never from the folder the gateway runs in.
+- Requests for the same folder are answered one after another, on threads of their own, so a repository in which git stalls does not hold up other routes.
 
 ## Session Titles Route
 

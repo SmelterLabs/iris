@@ -18,6 +18,7 @@
 //! text comes back from the gateway's history, so a message looks the same live and reloaded.
 
 use crate::attachments::{decode_picture, encode_picture, sniff_image, AttachmentKind, StagedAttachment};
+use crate::local_links;
 use crate::private_files;
 use crate::secret_files::{open_attached, read_attached};
 use base64::Engine;
@@ -703,7 +704,7 @@ impl SentImageCache {
             return None;
         }
         let path = Path::new(stored_path);
-        if !path.is_absolute() || !starts_at_a_drive(path) || !path.is_file() {
+        if !path.is_absolute() || !starts_at_a_drive(path) || local_links::check(path).is_err() || !path.is_file() {
             return None;
         }
         // A file that is not named by its content must be the content its folder names.

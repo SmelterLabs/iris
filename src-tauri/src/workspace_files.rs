@@ -32,6 +32,7 @@ use crate::deploy::is_local_base_url;
 use crate::gateway::{GatewayClient, GatewayError};
 use crate::gateway_answers::{parse_json, MAX_ANSWER_BYTES};
 use crate::inline_media::strip_file_scheme;
+use crate::local_links;
 use crate::media_stream::{content_disposition, Source};
 use crate::sealed_git::{GitFailure, GitOutput, Limits, SealedRepo};
 use crate::secret_files::{in_refused_folder, names_secret, open_checked, shows_iris_keys, OpenError, SecretRule};
@@ -278,7 +279,7 @@ pub fn read_local_preview_with_limits(
         Ok(path) => path,
         Err(reason) => return fail("invalid", reason),
     };
-    let canonical = match fs::canonicalize(&target) {
+    let canonical = match local_links::canonicalize(&target) {
         Ok(path) => path,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return FilePreview::failed(
@@ -288,6 +289,9 @@ pub fn read_local_preview_with_limits(
                 true,
                 "This file was not found. It may have been moved, renamed or deleted.",
             );
+        }
+        Err(e) if local_links::leads_away(&e) => {
+            return fail("denied", "This link leads to another computer, so Iris does not open it.");
         }
         Err(_) => return fail("error", "This file could not be accessed."),
     };
@@ -784,7 +788,8 @@ fn resolve_local_folder(raw: &str) -> Result<PathBuf, FolderProblem> {
             ("invalid", "This is not a valid folder path.")
         }
     })?;
-    let canonical = fs::canonicalize(&target).map_err(|e| match e.kind() {
+    let canonical = local_links::canonicalize(&target).map_err(|e| match e.kind() {
+        _ if local_links::leads_away(&e) => ("invalid", "Folders on a network share are not listed."),
         std::io::ErrorKind::NotFound => (
             "missing",
             "This folder was not found. It may have been moved, renamed or deleted.",
@@ -844,12 +849,12 @@ pub fn list_local_dir_with_limit(raw_path: &str, limit: usize) -> DirListing {
         let path = entry.path();
         // What a link points at decides whether it is a folder; the link itself whether it is hidden.
         let own = entry.metadata().ok();
-        let target = fs::metadata(&path).ok();
-        let is_dir = target.as_ref().is_some_and(fs::Metadata::is_dir);
+        let target = local_links::look(&entry).ok();
+        let is_dir = target.as_ref().is_some_and(|target| target.is_dir);
         entries.push(DirEntry {
             hidden: is_hidden_name(&name) || own.as_ref().is_some_and(has_hidden_attribute),
             kind: if is_dir { "folder" } else { "file" }.to_string(),
-            size: target.filter(|m| m.is_file()).map(|m| m.len()),
+            size: target.and_then(|target| target.size),
             path: display_path(&path),
             name,
         });
@@ -1153,16 +1158,32 @@ pub async fn git_status(
 
 // --- Files tab: the platform file manager --------------------------------------------------
 
-/// Program and argument that show a folder in the platform file manager.
-fn file_manager_command(folder: &Path) -> (&'static str, String) {
-    let program = if cfg!(target_os = "windows") {
-        "explorer.exe"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    (program, display_path(folder))
+/// Whether macOS could take a folder for an application or another package, which `open` starts or
+/// hands to a program instead of showing it. Any extension counts, because installed programs add
+/// package extensions of their own, and so does the `Contents` entry of a bundle. A folder that
+/// cannot be examined counts as well.
+fn may_be_macos_package(folder: &Path) -> bool {
+    // `Path::extension` does not see one in a bare `.app`.
+    folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case(".app"))
+        || folder.extension().is_some()
+        || !matches!(fs::symlink_metadata(folder.join("Contents")), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Program and arguments that show a folder in the platform file manager.
+fn file_manager_command(folder: &Path) -> (&'static str, Vec<String>) {
+    file_manager_command_on(std::env::consts::OS, folder)
+}
+
+/// `file_manager_command` for a platform, so that each can be tested on every other.
+fn file_manager_command_on(platform: &str, folder: &Path) -> (&'static str, Vec<String>) {
+    let path = display_path(folder);
+    match platform {
+        "windows" => ("explorer.exe", vec![path]),
+        // Selected in the folder it is in, and never opened: that could start a program.
+        "macos" if may_be_macos_package(folder) => ("open", vec!["-R".into(), path]),
+        "macos" => ("open", vec![path]),
+        _ => ("xdg-open", vec![path]),
+    }
 }
 
 /// Resolve a file or folder that is shown outside Iris, with the same base as local previews. Only
@@ -1172,8 +1193,13 @@ fn selection_target(raw: &str, base: Option<&str>) -> Result<PathBuf, String> {
     if !path.is_absolute() || is_network_path(&display_path(&path)) {
         return Err("Select a path on this computer.".into());
     }
-    let target = fs::canonicalize(path)
-        .map_err(|_| "This file or folder was not found or cannot be accessed.")?;
+    let target = local_links::canonicalize(&path).map_err(|e| {
+        if local_links::leads_away(&e) {
+            "This link leads to another computer, so Iris does not open or reveal it."
+        } else {
+            "This file or folder was not found or cannot be accessed."
+        }
+    })?;
     if is_network_path(&display_path(&target)) || names_secret(&target) {
         return Err("Iris does not open or reveal network paths or private files and folders.".into());
     }
@@ -1191,11 +1217,9 @@ pub(crate) fn selection_command(target: &Path) -> (&'static str, Vec<String>) {
         if cfg!(target_os = "macos") {
             return ("open", vec!["-R".into(), display_path(target)]);
         }
-        let (program, folder) = file_manager_command(parent);
-        return (program, vec![folder]);
+        return file_manager_command(parent);
     }
-    let (program, root) = file_manager_command(target);
-    (program, vec![root])
+    file_manager_command(target)
 }
 
 /// Files opens a folder. Chat selects an entry on the host captured at menu time.
@@ -1216,8 +1240,7 @@ pub fn open_folder_in_file_manager(
         selection_command(&selection_target(raw_path, base)?)
     } else {
         let folder = resolve_local_folder(raw_path).map_err(|(_, reason)| reason.to_string())?;
-        let (program, arg) = file_manager_command(&folder);
-        (program, vec![arg])
+        file_manager_command(&folder)
     };
     Command::new(program)
         .args(args)
@@ -1487,7 +1510,7 @@ fn usable_folder(raw: Option<&str>) -> Option<PathBuf> {
         return None;
     }
     let path = PathBuf::from(text);
-    (path.is_absolute() && path.is_dir()).then_some(path)
+    (path.is_absolute() && local_links::check(&path).is_ok() && path.is_dir()).then_some(path)
 }
 
 /// A list of NUL-ended entries as text, without a last one that was cut off.
@@ -1507,6 +1530,7 @@ fn count_untracked_lines(root: &Path, rel: &str) -> Option<u32> {
         return None;
     }
     let path = root.join(rel);
+    local_links::check(path.parent()?).ok()?;
     let meta = fs::symlink_metadata(&path).ok()?;
     if !meta.is_file() || meta.len() > MAX_UNTRACKED_COUNT_BYTES {
         return None;
@@ -1619,9 +1643,26 @@ fn path_from_git(name: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(name).into_owned())
 }
 
-/// Where a path leads once its links are followed. `None` when nothing is there.
+/// Where a path leads once its links are followed. `None` when nothing is there, and for a link to
+/// another computer: it is not followed, and git shows only its own text.
 fn leads_to(path: &Path) -> Option<PathBuf> {
-    fs::canonicalize(path).ok()
+    local_links::canonicalize(path).ok()
+}
+
+/// The diff of a new link. It shows where the link leads as text, as git does for a link it knows.
+/// Asked about a new one, git can open what the link leads to.
+fn link_patch(name: &str, leads: &Path) -> String {
+    let mut leads = leads.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        leads = leads.replace('\\', "/");
+    }
+    let lines: Vec<String> = leads.split('\n').map(|line| format!("+{line}\n")).collect();
+    let count = if lines.len() > 1 { format!(",{}", lines.len()) } else { String::new() };
+    format!(
+        "diff --git a/{name} b/{name}\nnew file mode 120000\n--- /dev/null\n+++ b/{name}\n\
+         @@ -0,0 +1{count} @@\n{}\\ No newline at end of file\n",
+        lines.concat()
+    )
 }
 
 /// Whether one of these files of a repository is never shown. Each is judged by its name in the
@@ -1658,8 +1699,11 @@ pub fn read_local_diff(root: &str, path: &str, old_path: Option<&str>, untracked
         return fail("denied", DIFF_DENIED_REASON);
     }
 
+    let mut link = None;
     if untracked {
-        match fs::symlink_metadata(&target) {
+        let above = local_links::check(target.parent().unwrap_or(&root));
+        match above.and_then(|()| fs::symlink_metadata(&target)) {
+            Ok(meta) if meta.is_symlink() => link = fs::read_link(&target).ok(),
             Ok(meta) if meta.is_dir() => return fail("invalid", "This path is a folder, not a file."),
             Ok(meta) if meta.len() > MAX_TEXT_PREVIEW_BYTES as u64 => {
                 return fail("too_large", "This file is too large to show as a diff.");
@@ -1676,6 +1720,10 @@ pub fn read_local_diff(root: &str, path: &str, old_path: Option<&str>, untracked
         }
         // Any other file is compared with the last commit, whatever the request calls it.
         if untracked && repo.is_untracked(path)? {
+            if let Some(link) = &link {
+                let bytes = link_patch(path, link).into_bytes();
+                return Ok((GitOutput { bytes, exit_code: Some(0), truncated: false }, true));
+            }
             return Ok((repo.diff_untracked(path, MAX_TEXT_PREVIEW_BYTES)?, true));
         }
         let limit = MAX_DIFF_NAMES_BYTES + MAX_TEXT_PREVIEW_BYTES;
@@ -1706,7 +1754,8 @@ pub fn read_local_diff(root: &str, path: &str, old_path: Option<&str>, untracked
     {
         return fail("denied", DIFF_DENIED_REASON);
     }
-    if patch.is_empty() && target.join(".git").exists() {
+    let marker = target.join(".git");
+    if patch.is_empty() && local_links::check(&marker).is_ok() && marker.exists() {
         return fail("empty", CHANGED_INSIDE_SUBMODULE);
     }
     ChangeDiff::from_text(path, String::from_utf8_lossy(patch).into_owned())
@@ -2866,10 +2915,10 @@ UU src/conflict.ts\0!! dist/\0";
     fn the_file_manager_is_handed_a_plain_folder_path() {
         let dir = tempdir().unwrap();
         let folder = resolve_local_folder(&path_text(dir.path())).unwrap();
-        let (program, arg) = file_manager_command(&folder);
+        let (program, args) = file_manager_command(&folder);
         assert!(!program.is_empty());
-        assert!(!arg.starts_with(r"\\?\"));
-        assert!(Path::new(&arg).is_dir());
+        assert!(!args[0].starts_with(r"\\?\"));
+        assert!(Path::new(args.last().unwrap()).is_dir());
 
         let file = dir.path().join("notes.md");
         fs::write(&file, "# Notes").unwrap();
@@ -2993,6 +3042,31 @@ UU src/conflict.ts\0!! dist/\0";
         assert_eq!(collect_local_changes(Some(r"\\fileserver\share")).status, "no_folder");
         let gone = dir.path().join("gone");
         assert_eq!(collect_local_changes(Some(&path_text(&gone))).status, "no_folder");
+    }
+
+    /// Runs on every platform: the command is only put together, nothing is opened.
+    #[test]
+    fn macos_selects_a_possible_program_and_opens_other_folders() {
+        let dir = tempdir().unwrap();
+        let args_for = |name: &str, inside: &str| {
+            let folder = dir.path().join(name);
+            fs::create_dir_all(folder.join(inside)).unwrap();
+            let folder = resolve_local_folder(&path_text(&folder)).unwrap();
+            let (program, args) = file_manager_command_on("macos", &folder);
+            assert_eq!(program, "open");
+            assert_eq!(args.last(), Some(&display_path(&folder)));
+            args.len()
+        };
+        for (name, inside) in
+            [("docs.app", "src"), ("Tools.APP", "Contents"), (".app", "src"), ("notes.workflow", "src"), ("plain", "Contents")]
+        {
+            assert_eq!(args_for(name, inside), 2, "{name} is selected");
+        }
+        for (name, inside) in [("demo-app", "src"), ("demo app", "docs"), (".github", "workflows")] {
+            assert_eq!(args_for(name, inside), 1, "{name} is opened");
+        }
+        assert_eq!(file_manager_command_on("macos", &dir.path().join("docs.app")).1[0], "-R");
+        assert_eq!(file_manager_command_on("linux", &dir.path().join("docs.app")).1.len(), 1);
     }
 
     pub(crate) fn git_available() -> bool {

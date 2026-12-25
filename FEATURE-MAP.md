@@ -57,7 +57,9 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/sessions.md#search-and-filters)
 
-- **Session search** — Ctrl+K; flat results over names, previews, agent, project, branch, model and folder of loaded sessions.
+- **Search everything** — Ctrl+K; words inside messages, chats by name, settings and actions on every host, naming hosts that could not be searched.
+- **Open a found message** — reads back to it in a long chat, scrolls to the words and marks them.
+- **Sidebar search** — flat results over names, previews, agent, project, branch, model and folder of loaded sessions.
 - **Archived filter** — show archived sessions.
 - **Bot and cron filter** — show automated sessions, hidden by default.
 - **Internal worker filtering** — hide recognized tool, subagent and delegate sessions from the sidebar.
@@ -579,7 +581,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Web server** — `iris-web` serves the Iris interface and supported commands over HTTP, with live events over SSE.
 - **Web and mobile access** — a switch in the desktop app's Settings serves this Iris to your phones, tablets and other browsers, over a private address or the home network. [Details](docs/transport.md#web-and-mobile-access-desktop-app)
-- **Device pairing** — a browser pairs once with a one-time code, scanned as a QR code or typed as six digits, and stays signed in; nothing but the pairing page answers an unpaired browser. [Details](docs/transport.md#device-pairing)
+- **Device pairing** — a browser pairs once with a one-time code, scanned as a QR code or typed as six digits, and stays signed in with a key of its own that never leaves it; nothing but the pairing page answers an unpaired browser. [Details](docs/transport.md#device-pairing)
 - **Paired devices** — list, rename and remove devices in Settings; removing one signs it out at once, and turning access off keeps the list.
 - **A layout per device** — sidebar, rail, text sizes, density, chat width and status bar are kept by each browser for itself; Smart Folders, grouping, ordering, favorites and the other workspace settings are shared and follow to every open device. [Details](docs/workspace.md#saved-preferences-per-device-or-shared)
 - **A private address** — with Tailscale on the computer, one button gives Iris a private https address for your own devices, at home or away, that a phone can install Iris from; it becomes the address in the pairing code, and a second button removes it. While it is in use the home network stays closed. Without it, Iris offers the home-network address and says what it cannot do. [Details](docs/transport.md#a-private-address)

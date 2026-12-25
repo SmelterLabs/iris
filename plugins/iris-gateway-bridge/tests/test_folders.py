@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import importlib
 import json
 import os
+import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,12 +13,11 @@ import pytest
 
 
 def _load():
-    path = Path(__file__).resolve().parents[1] / "folders.py"
-    spec = importlib.util.spec_from_file_location("iris_gateway_bridge_folders", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """The module inside a package of its own, as the gateway loads it."""
+    package = types.ModuleType("iris_folders_test")
+    package.__path__ = [str(Path(__file__).resolve().parents[1])]
+    sys.modules[package.__name__] = package
+    return importlib.import_module(f"{package.__name__}.folders")
 
 
 fd = _load()

@@ -1110,6 +1110,24 @@ select optgroup {
   }
 }
 
+/* The searched words in a result, and in the message a result opened. */
+.iris-search-mark {
+  border-radius: 3px;
+  background: var(--accent-selection);
+  color: var(--ink);
+}
+
+::highlight(iris-search-hit) {
+  background-color: var(--accent-selection);
+  color: var(--ink);
+}
+
+[data-message-found] {
+  border-radius: 0.5rem;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* Keyboard focus ring for sidebar rows, headers and menu items. */
 .iris-focus-ring:focus {
   outline: none;

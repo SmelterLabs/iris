@@ -6,13 +6,17 @@
 //! gateway without the plugin is reported as `no_bridge` so the UI can leave the feature out for
 //! that host.
 //!
-//! Only names and sizes are read. No file is opened.
+//! Only names and sizes are read. No file is opened. Folders that usually hold keys are named but
+//! not searched, and a link to another computer is listed without being followed.
 
 use crate::attachment_send::resolve_host_path;
 use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
 use crate::folders::{classify_response, FolderStatus};
 use crate::gateway::{GatewayClient, GatewayError};
+use crate::local_links;
+use crate::secret_files::in_refused_folder;
+use crate::workspace_files::is_network_path;
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::Value;
@@ -26,6 +30,8 @@ pub const MAX_LIMIT: usize = 500;
 const MAX_SCAN: usize = 20_000;
 const MAX_DEPTH: usize = 12;
 const MAX_PATH_CHARS: usize = 4096;
+const NETWORK_REASON: &str = "Folders on a network share are not searched.";
+const REFUSED_REASON: &str = "Iris does not search folders that usually hold passwords or keys.";
 
 /// Folders that hold build output, dependencies or tool state: never worth listing.
 const SKIPPED_FOLDERS: &[&str] = &[
@@ -99,7 +105,7 @@ fn walk(root: &Path, show_hidden: bool, max_scan: usize, max_depth: usize) -> (V
     let mut found = Vec::new();
     let mut truncated = false;
     let mut queue: VecDeque<(std::path::PathBuf, String, usize)> = VecDeque::new();
-    queue.push_back((root.to_path_buf(), String::new(), 0));
+    queue.push_back((local_links::exact(root), String::new(), 0));
     let mut scanned = 0usize;
 
     'folders: while let Some((dir, prefix, depth)) = queue.pop_front() {
@@ -116,14 +122,15 @@ fn walk(root: &Path, show_hidden: bool, max_scan: usize, max_depth: usize) -> (V
             let Ok(file_type) = entry.file_type() else { continue };
             // `metadata` of a directory entry does not follow a link.
             let Ok(meta) = entry.metadata() else { continue };
-            if file_type.is_symlink() && fs::metadata(entry.path()).is_ok_and(|m| m.is_dir()) {
+            if !show_hidden && is_hidden(&name, &meta) {
+                continue;
+            }
+            let look = local_links::look(&entry);
+            if file_type.is_symlink() && look.as_ref().is_ok_and(|look| look.is_dir) {
                 continue;
             }
             let is_dir = file_type.is_dir();
             if is_dir && skipped(&name) {
-                continue;
-            }
-            if !show_hidden && is_hidden(&name, &meta) {
                 continue;
             }
             let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
@@ -131,12 +138,13 @@ fn walk(root: &Path, show_hidden: bool, max_scan: usize, max_depth: usize) -> (V
                 path,
                 name,
                 is_dir,
-                size: (!is_dir).then(|| fs::metadata(entry.path()).map(|m| m.len()).unwrap_or(meta.len())),
+                size: look.map_or((!is_dir).then_some(meta.len()), |look| look.size),
             });
         }
         let here = sort_folder(here);
         for item in &here {
-            if item.is_dir {
+            // The folders above it were judged before they were entered.
+            if item.is_dir && !in_refused_folder(Path::new(&item.name)) {
                 if depth + 1 < max_depth {
                     queue.push_back((dir.join(&item.name), item.path.clone(), depth + 1));
                 } else {
@@ -157,6 +165,17 @@ fn sort_folder(mut items: Vec<Found>) -> Vec<Found> {
             .then_with(|| a.name.cmp(&b.name))
     });
     items
+}
+
+/// Whether a folder is, or lies in, one that usually holds keys. Where it really is decides, not the
+/// way there. Fails when a link leads to another computer.
+fn is_refused_root(root: &Path) -> std::io::Result<bool> {
+    match local_links::canonicalize(root) {
+        Ok(real) => Ok(in_refused_folder(&real)),
+        Err(e) if local_links::leads_away(&e) => Err(e),
+        // Windows has no canonical path for a folder on some virtual drives.
+        Err(_) => Ok(in_refused_folder(root) || local_links::places(root).iter().any(|real| in_refused_folder(real))),
+    }
 }
 
 /// Search the files and folders under a folder on this computer.
@@ -182,6 +201,15 @@ pub fn search_local_with(
     let root_path = Path::new(&root);
     if !root_path.is_absolute() {
         return failed(FolderStatus::Invalid, None, &root);
+    }
+    let on_network = || failed(FolderStatus::Invalid, Some(NETWORK_REASON.to_string()), &root);
+    if cfg!(windows) && is_network_path(&root) {
+        return on_network();
+    }
+    match is_refused_root(root_path) {
+        Ok(false) => {}
+        Ok(true) => return failed(FolderStatus::Denied, Some(REFUSED_REASON.to_string()), &root),
+        Err(_) => return on_network(),
     }
     match fs::metadata(root_path) {
         Ok(meta) if meta.is_dir() => {}
@@ -381,6 +409,30 @@ mod tests {
 
     fn paths(outcome: &ProjectFilesOutcome) -> Vec<&str> {
         outcome.entries.iter().map(|e| e.path.as_str()).collect()
+    }
+
+    #[test]
+    fn folders_that_hold_keys_are_named_and_never_searched() {
+        use crate::secret_files::tests::link_folder;
+        let dir = project();
+        let root = dir.path();
+        for name in [".ssh", ".aws", ".gnupg", ".kube", ".docker", "docs/.SSH", "docs/ssh"] {
+            fs::create_dir_all(root.join(name).join("nested")).unwrap();
+            fs::write(root.join(name).join("nested/demo-key"), "invented").unwrap();
+        }
+        let search = |folder: &Path, query: &str| search_local(&folder.display().to_string(), query, 200, true);
+        assert_eq!(paths(&search(root, ".ssh")), vec![".ssh", "docs/.SSH"]);
+        assert_eq!(paths(&search(root, "demo-key")), vec!["docs/ssh/nested/demo-key"]);
+
+        link_folder(&root.join(".ssh"), &root.join("plain-name"));
+        for name in [".ssh", ".aws/nested", "docs/.SSH", "src/../.kube", "plain-name", "plain-name/nested"] {
+            let refused = search(&root.join(name), "");
+            assert_eq!(refused.status, FolderStatus::Denied, "{name}");
+            assert!(refused.entries.is_empty() && refused.message.is_some(), "{name}");
+        }
+        // Where the folder really is decides, not the way there.
+        link_folder(&root.join("src"), &root.join(".ssh").join("work"));
+        assert_eq!(paths(&search(&root.join(".ssh/work"), "notes")), vec!["lib/notes.txt"]);
     }
 
     #[test]

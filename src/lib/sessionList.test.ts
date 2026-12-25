@@ -57,6 +57,15 @@ describe('mergeSessionList', () => {
     expect(merged[0]).toBe(created);
   });
 
+  it('keeps the open session that is older than the list reaches', () => {
+    const merged = mergeSessionList(
+      [session('old'), session('other-old')],
+      [session('a')],
+      ctx({ openedKey: 'agent-alpha:old' }),
+    );
+    expect(merged.map((s) => s.id)).toEqual(['old', 'a']);
+  });
+
   it('drops a session created before the list was requested that the list does not hold', () => {
     const merged = mergeSessionList(
       [session('old'), session('a')],

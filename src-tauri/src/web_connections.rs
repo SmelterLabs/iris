@@ -20,13 +20,45 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
 use std::collections::VecDeque;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+/// Listen on `addr`, and be the only one there. Windows would otherwise let a program of
+/// another account take the same port on one address of the computer while this server has it
+/// on all of them, and send that program the connections. Other systems refuse that anyway.
+pub async fn listen(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    let socket = if addr.is_ipv4() { TcpSocket::new_v4() } else { TcpSocket::new_v6() }?;
+    #[cfg(windows)]
+    take_for_this_socket_only(&socket)?;
+    // So a restart gets its port back while connections from before are still winding down.
+    #[cfg(not(windows))]
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    socket.listen(1024)
+}
+
+#[cfg(windows)]
+fn take_for_this_socket_only(socket: &TcpSocket) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(socket: usize, level: i32, name: i32, value: *const i32, len: i32) -> i32;
+    }
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_EXCLUSIVEADDRUSE: i32 = !4;
+    let on = 1i32;
+    // SAFETY: the socket is open for as long as `socket` is borrowed, and `on` is the four
+    // bytes this option takes.
+    let failed = unsafe {
+        setsockopt(socket.as_raw_socket() as usize, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &on, size_of::<i32>() as i32)
+    };
+    if failed == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
 
 #[derive(Clone, Copy)]
 struct Limits {
@@ -254,7 +286,7 @@ mod tests {
     use axum::body::Body;
     use axum::routing::get;
     use futures_util::StreamExt;
-    use std::net::{Ipv4Addr, SocketAddr};
+    use std::net::Ipv4Addr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use tokio::time::timeout;
@@ -423,7 +455,8 @@ mod tests {
                 }),
             )
             .fallback(|| async { "app" })
-            .layer(axum::middleware::from_fn_with_state(devices, guard));
+            .layer(axum::middleware::from_fn_with_state(Arc::clone(&devices), guard));
+        let events_of = |devices: &DeviceAuth| devices.session_of(&key).1;
         let limits = Limits { head: LONG * 3, body: LONG * 3, strangers: 8, strangers_per_address: 4, ..WIDE };
         let addr = start(limits, router, true).await;
         let ask = |path: &str| {
@@ -433,7 +466,7 @@ mod tests {
                 .send()
         };
 
-        let events = ask("/api/events").await.unwrap();
+        let events = ask(&events_of(&devices)).await.unwrap();
         assert_eq!(events.status(), 200);
         let mut events = events.bytes_stream();
 

@@ -718,6 +718,137 @@ pub async fn get_session_native(
 }
 
 // ---------------------------------------------------------------------------------------
+// Words inside messages (`native-http /api/sessions/search`)
+// ---------------------------------------------------------------------------------------
+
+/// Chats asked for per request; Hermes answers with one row per chat.
+const MESSAGE_SEARCH_LIMIT: usize = 30;
+const MESSAGE_SEARCH_MAX_CHARS: usize = 300;
+/// The records of internal workers, which are never listed as chats.
+const MESSAGE_SEARCH_EXCLUDED: &str = "tool,subagent,delegate";
+
+/// One chat found by its messages, its name or its id.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSearchHit {
+    pub session_id: String,
+    /// The chat's name, or None when it has none.
+    pub title: Option<String>,
+    /// The matching line, with each matching word between `>>>` and `<<<`.
+    pub snippet: String,
+    /// Who wrote the matching message; None when the name or the id matched instead.
+    pub role: Option<String>,
+    /// Last activity of the chat, in epoch seconds.
+    pub last_active: Option<f64>,
+    pub archived: bool,
+    /// The words stand next to each other in the message, in the order they were typed.
+    pub exact: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSearchResult {
+    /// False where messages cannot be searched: the HTTP API, and a Hermes without the route.
+    pub supported: bool,
+    pub hits: Vec<MessageSearchHit>,
+}
+
+/// What to ask Hermes for, and whether an answer to it holds the words as typed. Hermes ranks
+/// all chats that hold each word somewhere, so a phrase of common words could fall outside the
+/// answer: several words are asked for as a phrase first, then as single words.
+fn message_search_queries(query: &str) -> Vec<(String, bool)> {
+    let query: String = query.trim().chars().take(MESSAGE_SEARCH_MAX_CHARS).collect();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    match words.len() {
+        0 => Vec::new(),
+        1 => vec![(query, true)],
+        // The user's own quotes already say what belongs together.
+        _ if query.contains('"') => vec![(query, true)],
+        _ => {
+            let words = words.join(" ");
+            vec![(format!("\"{words}\""), true), (words, false)]
+        }
+    }
+}
+
+fn message_search_hit(row: &Value, exact: bool) -> Option<MessageSearchHit> {
+    let text = |key: &str| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    Some(MessageSearchHit {
+        session_id: text("session_id").or_else(|| text("id"))?,
+        title: text("title"),
+        snippet: text("snippet").unwrap_or_default(),
+        role: text("role"),
+        last_active: ["last_active", "session_started", "started_at"]
+            .iter()
+            .find_map(|key| row.get(key).and_then(Value::as_f64)),
+        archived: match row.get("archived") {
+            Some(Value::Bool(flag)) => *flag,
+            Some(value) => value.as_i64().is_some_and(|n| n != 0),
+            None => false,
+        },
+        exact,
+    })
+}
+
+/// The chats of one agent whose messages hold the words of `query`, exact phrases first.
+/// Includes chats older than the ones the session list shows.
+pub async fn search_messages(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    query: &str,
+) -> Result<MessageSearchResult, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(MessageSearchResult { supported: false, hits: Vec::new() });
+    };
+    let pq = profile_query(profile.as_deref());
+    let (host_link, profile, pq) = (&host_link, profile.as_deref(), pq.as_str());
+    let answers = join_all(message_search_queries(query).into_iter().map(|(q, exact)| async move {
+        let mut path = format!(
+            "/api/sessions/search?q={}&limit={MESSAGE_SEARCH_LIMIT}&exclude_sources={MESSAGE_SEARCH_EXCLUDED}",
+            urlencoding_simple(&q)
+        );
+        if !pq.is_empty() {
+            path.push('&');
+            path.push_str(pq);
+        }
+        let resp = host_link
+            .native_http(state.gateway.http_client(), Method::GET, &path, profile, None, None, HTTP_TIMEOUT)
+            .await
+            .map_err(map_native_err)?;
+        // A Hermes without the route reads `search` as the id of a session it does not have.
+        if matches!(resp.status, 404 | 405) {
+            return Ok(None);
+        }
+        let raw = parse_native_http_json(&resp, &path).map_err(|e| e.to_string())?;
+        let rows = raw
+            .get("results")
+            .and_then(Value::as_array)
+            .ok_or("The gateway sent no search results.")?;
+        Ok::<_, String>(Some(
+            rows.iter().filter_map(|row| message_search_hit(row, exact)).collect::<Vec<_>>(),
+        ))
+    }))
+    .await;
+
+    let mut hits: Vec<MessageSearchHit> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for answer in answers {
+        let Some(found) = answer? else {
+            return Ok(MessageSearchResult { supported: false, hits: Vec::new() });
+        };
+        hits.extend(found.into_iter().filter(|hit| seen.insert(hit.session_id.clone())));
+    }
+    Ok(MessageSearchResult { supported: true, hits })
+}
+
+// ---------------------------------------------------------------------------------------
 // Session history (`native-http /api/sessions/{id}/messages` + WS `session.transcript`)
 // ---------------------------------------------------------------------------------------
 
@@ -3295,6 +3426,91 @@ mod tests {
         let asked = seen.lock().unwrap().len();
         cfg.hosts[0].session_connection = crate::config::SessionConnection::Api;
         assert!(!list_job_runs(&state, &cfg, "alpha", "job-1").await.unwrap().supported);
+        assert_eq!(seen.lock().unwrap().len(), asked);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn words_are_looked_up_in_messages_as_a_phrase_and_one_by_one() {
+        let (origin, seen, server) = answering_gateway(
+            200,
+            json!({ "results": [
+                { "session_id": "local-9", "title": "Dark mode", "role": "assistant",
+                  "snippet": "...a >>>white<<< >>>flash<<< on load...", "last_active": 300.5, "archived": 1 },
+                { "session_id": "local-4", "title": null, "role": null, "snippet": "Hello",
+                  "last_active": null, "session_started": 200 },
+                { "title": "a row without an id" },
+            ] }),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let cfg = state.snapshot_config().unwrap();
+
+        let found = search_messages(&state, &cfg, "alpha", "  white   flash ").await.unwrap();
+        assert!(found.supported);
+        // Both requests found the same two chats: each is listed once, as the phrase match.
+        assert_eq!(
+            found.hits,
+            [
+                MessageSearchHit {
+                    session_id: "local-9".into(),
+                    title: Some("Dark mode".into()),
+                    snippet: "...a >>>white<<< >>>flash<<< on load...".into(),
+                    role: Some("assistant".into()),
+                    last_active: Some(300.5),
+                    archived: true,
+                    exact: true,
+                },
+                MessageSearchHit {
+                    session_id: "local-4".into(),
+                    title: None,
+                    snippet: "Hello".into(),
+                    role: None,
+                    last_active: Some(200.0),
+                    archived: false,
+                    exact: true,
+                },
+            ]
+        );
+        let mut asked: Vec<String> = seen.lock().unwrap().iter().map(|(line, _)| line.clone()).collect();
+        asked.sort();
+        assert_eq!(
+            asked,
+            [
+                "GET /api/sessions/search?q=%22white%20flash%22&limit=30&exclude_sources=tool,subagent,delegate",
+                "GET /api/sessions/search?q=white%20flash&limit=30&exclude_sources=tool,subagent,delegate",
+            ]
+        );
+        server.abort();
+    }
+
+    #[test]
+    fn a_search_never_adds_to_the_request() {
+        assert_eq!(message_search_queries("  "), []);
+        assert_eq!(message_search_queries("flash"), [("flash".to_string(), true)]);
+        assert_eq!(message_search_queries("\"a b\" c"), [("\"a b\" c".to_string(), true)]);
+        assert_eq!(message_search_queries(&"x".repeat(900))[0].0.len(), MESSAGE_SEARCH_MAX_CHARS);
+        assert_eq!(urlencoding_simple("a&profile=b#c"), "a%26profile%3Db%23c");
+    }
+
+    #[tokio::test]
+    async fn a_host_that_cannot_search_messages_says_so_and_a_failing_one_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (origin, _, server) = answering_gateway(404, json!({ "detail": "Session not found" })).await;
+        let (state, _) = native_fixture(&dir, origin);
+        let mut cfg = state.snapshot_config().unwrap();
+        assert!(!search_messages(&state, &cfg, "alpha", "white flash").await.unwrap().supported);
+        server.abort();
+
+        let (origin, seen, server) = answering_gateway(500, json!({ "detail": "Search failed" })).await;
+        let (state, _) = native_fixture(&dir, origin);
+        assert!(search_messages(&state, &cfg, "alpha", "white flash").await.is_err());
+
+        // The older HTTP API has no such route, so nothing is asked.
+        let asked = seen.lock().unwrap().len();
+        cfg.hosts[0].session_connection = crate::config::SessionConnection::Api;
+        assert!(!search_messages(&state, &cfg, "alpha", "white flash").await.unwrap().supported);
         assert_eq!(seen.lock().unwrap().len(), asked);
         server.abort();
     }

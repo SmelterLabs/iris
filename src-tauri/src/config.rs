@@ -1002,7 +1002,8 @@ pub struct IrisConfig {
 #[serde(rename_all = "camelCase")]
 pub struct WebAccessConfig {
     pub enabled: bool,
-    /// The port to listen on. When it is taken, the next few ports are tried.
+    /// The port to listen on. When it is taken, the next few ports are tried,
+    /// unless a paired device or a private address depends on it.
     pub port: u16,
     /// Whether Iris starts, hidden in the tray, when the person signs in to the computer.
     /// Only ever on while `enabled` is.
