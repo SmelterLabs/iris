@@ -48,6 +48,8 @@ pub mod session_metrics;
 pub mod session_titles;
 #[cfg(feature = "desktop")]
 pub mod terminal;
+#[cfg(feature = "desktop")]
+pub mod toasts;
 pub mod updater;
 pub mod voice;
 #[cfg(feature = "desktop")]
@@ -1821,6 +1823,7 @@ pub fn run() {
             if let Ok(mut guard) = app_handle_slot.write() {
                 *guard = Some(app.handle().clone());
             }
+            toasts::register(app.handle());
             // The main window is built here rather than from the config alone so that its
             // webview reports downloads (`tauri.conf.json` marks it `create: false`).
             if let Some(window_config) = app
@@ -1982,6 +1985,10 @@ pub fn run() {
             gpu::get_host_gpus,
             voice::voice_live,
             microphone::reset_microphone_permission,
+            toasts::toast_access,
+            toasts::show_toast,
+            toasts::withdraw_toasts,
+            keep_running::show_main_window,
             account_pool::set_account_pool_priority,
             account_pool::reset_account_pool_cooldowns,
             account_pool::rename_account_pool_credential,

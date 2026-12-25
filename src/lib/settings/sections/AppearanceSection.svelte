@@ -4,6 +4,7 @@
   import { detectPlatform, formatChord, shortcutKeys, type ShortcutId } from '../../shortcuts';
   import { TEXT_ZOOM_MAX, TEXT_ZOOM_MIN, formatTextZoom } from '../../textZoom';
   import { ACTIVITY_DETAIL_OPTIONS, activityDetailOption } from '../../transcript';
+  import AlertSettings from '../AlertSettings.svelte';
   import ChoiceGroup from '../ChoiceGroup.svelte';
   import { DENSITY_OPTIONS } from '../options';
   import SettingRow from '../SettingRow.svelte';
@@ -170,3 +171,5 @@
     onChange={(choice) => onUiChange({ statusBarAccountUsage: choice === 'show' })}
   />
 </SettingRow>
+
+<AlertSettings muted={ui.mutedAlerts} onChange={(mutedAlerts) => onUiChange({ mutedAlerts })} />

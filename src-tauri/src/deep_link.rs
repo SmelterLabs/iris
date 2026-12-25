@@ -137,6 +137,15 @@ where
     None
 }
 
+/// The path of this program when it is the real one. Only that one may register anything for the
+/// computer: tests and renamed copies would take over the links of the person's own Iris.
+#[cfg(windows)]
+pub fn iris_program() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let real = exe.file_name()?.to_str()?.eq_ignore_ascii_case("iris.exe");
+    real.then_some(exe)
+}
+
 /// Best-effort current-user protocol registration on Windows (`HKCU\Software\Classes\iris`)
 /// so `iris://` links work even when running a standalone release binary without an installer.
 #[cfg(windows)]
@@ -146,15 +155,9 @@ pub fn register_windows_protocol_best_effort() {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let Ok(exe) = std::env::current_exe() else {
+    let Some(exe) = iris_program() else {
         return;
     };
-    let Some(name) = exe.file_name().and_then(|n| n.to_str()) else {
-        return;
-    };
-    if !name.eq_ignore_ascii_case("iris.exe") {
-        return;
-    }
     let exe_str = exe.display().to_string();
     let cmd_value = format!("\"{exe_str}\" \"%1\"");
 

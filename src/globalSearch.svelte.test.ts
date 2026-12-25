@@ -170,6 +170,53 @@ it('names a machine that could not be searched instead of showing nothing', asyn
   expect(query('[data-search-note]')!.textContent).toContain('The gateway is offline.');
 });
 
+/** A mouse press as a browser handles it: the focus leaves unless the press is cancelled. */
+function mouseDown(el: HTMLElement): boolean {
+  const kept = !el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  if (!kept && el !== document.activeElement) (document.activeElement as HTMLElement).blur();
+  return kept;
+}
+
+it('keeps the keyboard when a heading, a notice or the empty text is clicked', async () => {
+  answer({ supported: false });
+  press(',', { ctrlKey: true });
+  await vi.dynamicImportSettled();
+  await settle();
+  press('k', { ctrlKey: true });
+  await settle();
+  mouseDown(query('[id^="search-group-"]')!);
+  const selected = () => query('[data-search-dialog] [aria-selected="true"]')!.dataset.searchResult;
+  const first = selected();
+  press('ArrowDown');
+  expect(selected()).not.toBe(first);
+
+  await type('zzqqxx');
+  const nothing = all('[data-search-dialog] p').find((el) => el.textContent!.includes('Nothing found'))!;
+  for (const el of [nothing, query('[data-search-note]')!]) {
+    mouseDown(el);
+    expect(document.activeElement).toBe(box());
+  }
+  // Placing the cursor and selecting text in the input stay with the browser.
+  expect(mouseDown(box())).toBe(false);
+
+  press('Escape');
+  await settle();
+  expect(query('[data-search-dialog]')).toBeNull();
+  expect(query('.iris-settings-surface')).not.toBeNull();
+});
+
+it('keeps the keyboard when a page underneath asks for it', async () => {
+  press('k', { ctrlKey: true });
+  await settle();
+  const underneath = query<HTMLInputElement>('input[aria-label="Search sessions"]')!;
+  underneath.focus();
+  expect(document.activeElement).toBe(box());
+  press('Escape');
+  await settle();
+  underneath.focus();
+  expect(document.activeElement).toBe(underneath);
+});
+
 it('drops an answer to words that were changed since', async () => {
   let late!: (value: MessageSearchResult) => void;
   vi.mocked(ipc.searchMessages).mockImplementationOnce(() => new Promise((resolve) => (late = resolve)));

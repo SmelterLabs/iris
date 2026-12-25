@@ -87,7 +87,13 @@
     inputEl?.focus();
     inputEl?.select();
     void import('../settings/sections').then((m) => (sections = m.SETTINGS_SECTIONS));
+    // A page that finishes loading underneath, such as Settings, may ask for the focus.
+    const takeBack = (e: FocusEvent) => {
+      if (e.target !== inputEl) inputEl?.focus();
+    };
+    document.addEventListener('focusin', takeBack);
     return () => {
+      document.removeEventListener('focusin', takeBack);
       // Whatever was chosen may have taken the focus already.
       if (document.activeElement === document.body && returnTo?.isConnected) returnTo.focus();
     };
@@ -139,6 +145,11 @@
     if (setting) choose(() => onOpenSetting(setting));
   }
 
+  /** A press anywhere but in the input leaves the focus there, so the keys keep working. */
+  function keepFocus(e: MouseEvent) {
+    if (e.target !== inputEl) e.preventDefault();
+  }
+
   function handleKeydown(e: KeyboardEvent) {
     if (e.isComposing) return;
     if (e.key === 'Escape' || matchesShortcut(e, 'app.focusSearch')) {
@@ -182,7 +193,6 @@
     data-search-result={key}
     class="iris-row flex cursor-pointer items-center gap-3 px-3 py-2 {key === activeKey ? 'iris-row-selected' : ''}"
     onpointermove={() => (activeKey = key)}
-    onpointerdown={(e) => e.preventDefault()}
     onclick={() => choose(open)}
   >
     {@render body()}
@@ -222,6 +232,7 @@
   onclick={(e) => {
     if (e.target === e.currentTarget) onClose();
   }}
+  onmousedown={keepFocus}
   onkeydown={handleKeydown}
 >
   <div
