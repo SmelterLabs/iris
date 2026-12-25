@@ -12,6 +12,8 @@
 use crate::config::{save_config, HostConfig, IrisConfig};
 use crate::deploy::is_local_base_url;
 use crate::gateway::{GatewayClient, GatewayError};
+use crate::local_links;
+use crate::secret_files::open_without_waiting;
 use crate::AppState;
 use serde::Serialize;
 use serde_json::Value;
@@ -31,6 +33,9 @@ const MAX_HEAD_BYTES: u64 = 512;
 const MAX_START_DIRS: usize = 64;
 /// Key under which the start folder is remembered when no host is named.
 pub const THIS_COMPUTER_KEY: &str = "this-computer";
+
+const LEADS_AWAY_REASON: &str =
+    "This is a link to a folder on another computer. Enter the path of that folder itself.";
 
 /// What a folder check or listing found.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -88,7 +93,8 @@ pub struct FolderListing {
 #[serde(rename_all = "camelCase")]
 pub struct FolderCheck {
     pub status: FolderStatus,
-    /// Extra detail for `unreachable`; the UI words every other status itself.
+    /// Extra detail for `unreachable`, and why a path is `invalid` when it is a full path. The UI
+    /// words everything else itself.
     pub message: Option<String>,
     /// The path as the host normalized it, or the cleaned input when it could not be checked.
     pub path: String,
@@ -119,19 +125,21 @@ pub fn clean_path(raw: &str) -> String {
     cut.to_string()
 }
 
-fn read_head(git_dir: &Path) -> Option<String> {
+/// The start of a regular file. A pipe or a link to another computer is not opened.
+fn read_start(path: &Path, limit: u64) -> Option<String> {
+    local_links::check(path).ok()?;
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut text = String::new();
-    fs::File::open(git_dir.join("HEAD"))
-        .ok()?
-        .take(MAX_HEAD_BYTES)
-        .read_to_string(&mut text)
-        .ok()?;
+    open_without_waiting(path).ok()?.take(limit).read_to_string(&mut text).ok()?;
     Some(text.trim().to_string())
 }
 
 /// The git metadata folder of a work tree rooted at `folder`, if it is one.
 fn git_dir_of(folder: &Path) -> Option<PathBuf> {
     let marker = folder.join(".git");
+    local_links::check(&marker).ok()?;
     let meta = fs::metadata(&marker).ok()?;
     if meta.is_dir() {
         return Some(marker);
@@ -140,17 +148,12 @@ fn git_dir_of(folder: &Path) -> Option<PathBuf> {
         return None;
     }
     // A linked work tree or submodule: `.git` is a one-line file pointing at the metadata.
-    let text = fs::read_to_string(&marker).ok()?;
-    let target = text.trim().strip_prefix("gitdir:")?.trim();
+    let text = read_start(&marker, MAX_PATH_CHARS as u64)?;
+    let target = text.strip_prefix("gitdir:")?.trim();
     if target.is_empty() {
         return None;
     }
-    let target = Path::new(target);
-    Some(if target.is_absolute() {
-        target.to_path_buf()
-    } else {
-        folder.join(target)
-    })
+    local_links::named_by(folder, Path::new(target)).ok()
 }
 
 /// Whether `path` is a git work tree (or lies inside one) and its current branch. Only `.git`
@@ -160,7 +163,7 @@ pub fn git_info(path: &Path) -> GitInfo {
     for depth in 0..MAX_GIT_PARENTS {
         let Some(current) = folder else { break };
         if let Some(git_dir) = git_dir_of(current) {
-            let Some(head) = read_head(&git_dir) else { break };
+            let Some(head) = read_start(&git_dir.join("HEAD"), MAX_HEAD_BYTES) else { break };
             return GitInfo {
                 is_repo: true,
                 is_root: depth == 0,
@@ -195,7 +198,7 @@ pub fn inspect_local_folder(raw: &str) -> FolderCheck {
     if !as_path.is_absolute() {
         return check(FolderStatus::Invalid, path);
     }
-    match fs::metadata(as_path) {
+    match local_links::check(as_path).and_then(|()| fs::metadata(as_path)) {
         Ok(meta) if meta.is_dir() => FolderCheck {
             status: FolderStatus::Ok,
             message: None,
@@ -203,6 +206,10 @@ pub fn inspect_local_folder(raw: &str) -> FolderCheck {
             path,
         },
         Ok(_) => check(FolderStatus::NotADirectory, path),
+        Err(err) if local_links::leads_away(&err) => FolderCheck {
+            message: Some(LEADS_AWAY_REASON.to_string()),
+            ..check(FolderStatus::Invalid, path)
+        },
         Err(err) if err.kind() == ErrorKind::NotFound => check(FolderStatus::Missing, path),
         Err(err) if err.kind() == ErrorKind::PermissionDenied => check(FolderStatus::Denied, path),
         Err(_) => check(FolderStatus::Invalid, path),
@@ -299,6 +306,8 @@ pub fn classify_response(status: u16, body: &Value) -> (FolderStatus, Option<Str
         Some("folder_not_found") => (FolderStatus::Missing, None),
         Some("not_a_directory") => (FolderStatus::NotADirectory, None),
         Some("permission_denied") => (FolderStatus::Denied, None),
+        Some("path_denied") => (FolderStatus::Denied, error_message(body)),
+        Some("leads_away" | "network_path") => (FolderStatus::Invalid, error_message(body)),
         Some("path_not_absolute" | "invalid_path") => (FolderStatus::Invalid, None),
         _ => (FolderStatus::Unreachable, error_message(body)),
     }
@@ -634,6 +643,15 @@ mod tests {
         assert_eq!(
             classify_response(500, &bridge("folder_listing_failed")),
             (FolderStatus::Unreachable, Some("detail".to_string()))
+        );
+
+        for code in ["leads_away", "network_path"] {
+            let shown = (FolderStatus::Invalid, Some("detail".to_string()));
+            assert_eq!(classify_response(400, &bridge(code)), shown, "{code}");
+        }
+        assert_eq!(
+            classify_response(403, &bridge("path_denied")),
+            (FolderStatus::Denied, Some("detail".to_string()))
         );
 
         // The same status codes without the plugin's marker mean the route is not there.

@@ -226,6 +226,10 @@ describe('judging a chosen folder', () => {
     const unusable = evaluateFolder({ path: '/workspace/x', check: check('invalid') });
     expect(unusable).toMatchObject({ state: 'error', canUse: false });
     expect(unusable.message).toContain('This path cannot be used.');
+    const message = 'This is a link to a folder on another computer.';
+    expect(evaluateFolder({ path: '/workspace/x', check: check('invalid', '/workspace/x', { message }) }).message).toBe(
+      message,
+    );
   });
 
   it('reports a folder that already is a project instead of adding it twice', () => {
@@ -368,6 +372,7 @@ describe('remote folder browser', () => {
     );
     expect(describeListingFailure(failed('not_a_directory'), 'Host Remote')).toBe('That is a file, not a folder.');
     expect(describeListingFailure(failed('invalid'), 'Host Remote')).toBe(FULL_PATH_HINT);
+    expect(describeListingFailure(failed('invalid', 'This is a link.'), 'Host Remote')).toBe('This is a link.');
     expect(describeListingFailure(failed('unreachable'), 'Host Remote')).toBe('Host Remote did not answer.');
   });
 

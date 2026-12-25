@@ -12,6 +12,7 @@
 //! - `open_checked` opens a file once and judges the file that was really opened, because a link
 //!   can take the place of a file, or of a folder above it, after its path was checked.
 
+use crate::local_links;
 use crate::workspace_files::{display_path, is_network_path};
 use directories::BaseDirs;
 use std::collections::{HashMap, HashSet};
@@ -147,7 +148,7 @@ fn is_on_network(path: &Path) -> bool {
 
 /// A path as it is written and with its links resolved.
 fn both_keys(path: &Path) -> Vec<String> {
-    let resolved = if is_on_network(path) { None } else { fs::canonicalize(path).ok() };
+    let resolved = if is_on_network(path) { None } else { local_links::canonicalize(path).ok() };
     [Some(key(path)), resolved.map(|path| key(&path))].into_iter().flatten().collect()
 }
 
@@ -212,7 +213,8 @@ fn holds_iris_keys(bytes: &[u8]) -> bool {
 
 fn file_holds_iris_keys(path: &Path) -> bool {
     let mut bytes = Vec::new();
-    open_without_waiting(path)
+    local_links::check(path)
+        .and_then(|()| open_without_waiting(path))
         .is_ok_and(|file| {
             file.metadata().is_ok_and(|meta| meta.is_file())
                 && file.take(IRIS_KEYS_READ_BYTES).read_to_end(&mut bytes).is_ok()
@@ -260,8 +262,8 @@ impl SecretRule {
         *self.homes.entry(parts.join("/")).or_insert_with(|| {
             parts.last().is_some_and(|name| name == ".hermes")
                 || (!is_on_network(folder)
-                    && folder.join(HERMES_HOME_FILE).is_file()
-                    && HERMES_HOME_COMPANIONS.iter().any(|name| folder.join(name).is_file()))
+                    && local_links::is_file(&folder.join(HERMES_HOME_FILE))
+                    && HERMES_HOME_COMPANIONS.iter().any(|name| local_links::is_file(&folder.join(name))))
         })
     }
 
@@ -326,7 +328,7 @@ impl From<std::io::Error> for OpenError {
 
 /// Open for reading. A pipe that was put in the place of a file would keep a plain `open` waiting
 /// for someone to write to it.
-fn open_without_waiting(path: &Path) -> std::io::Result<File> {
+pub(crate) fn open_without_waiting(path: &Path) -> std::io::Result<File> {
     let mut options = File::options();
     options.read(true);
     #[cfg(unix)]

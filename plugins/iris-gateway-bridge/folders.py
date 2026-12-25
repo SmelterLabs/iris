@@ -17,6 +17,8 @@ Design rules:
   check is refused (fail closed).
 - Only absolute paths. A relative path is refused instead of being resolved against whatever
   folder the gateway happens to run in.
+- A folder on a network share is opened only when the request names the share itself. A link to
+  one, or a ``.git`` that leads to one, is not followed (``local_links.py``).
 """
 
 from __future__ import annotations
@@ -30,6 +32,9 @@ import stat
 import string
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
+
+from .local_links import LeadsAway, check, exact, look, named_by
+from .secret_files import open_without_waiting
 
 logger = logging.getLogger(__name__)
 
@@ -105,12 +110,12 @@ def list_subfolders(path: str, show_hidden: bool = False, limit: int = MAX_ENTRI
     Files are skipped, as is anything that cannot be examined.
     """
     found: list[dict[str, str]] = []
-    with os.scandir(path) as entries:
+    with os.scandir(exact(path)) as entries:
         for entry in entries:
             try:
-                if not entry.is_dir():
-                    continue
                 if not show_hidden and _is_hidden(entry):
+                    continue
+                if not look(entry).is_dir:
                     continue
             except OSError:
                 continue
@@ -119,18 +124,28 @@ def list_subfolders(path: str, show_hidden: bool = False, limit: int = MAX_ENTRI
     return found[:limit], len(found) > limit
 
 
-def _read_head(git_dir: str) -> Optional[str]:
+def _read_start(path: str, limit: int) -> Optional[str]:
+    """The start of a regular file. A pipe or a link to another computer is not opened."""
     try:
-        with open(os.path.join(git_dir, "HEAD"), "r", encoding="utf-8", errors="replace") as handle:
-            return handle.read(MAX_HEAD_BYTES).strip()
+        check(path)
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        with open_without_waiting(path) as handle:
+            return handle.read(limit).decode("utf-8", errors="replace")
     except OSError:
         return None
+
+
+def _read_head(git_dir: str) -> Optional[str]:
+    head = _read_start(os.path.join(git_dir, "HEAD"), MAX_HEAD_BYTES)
+    return None if head is None else head.strip()
 
 
 def _git_dir_of(folder: str) -> Optional[str]:
     """The git metadata folder of a work tree rooted at ``folder``, if it is one."""
     marker = os.path.join(folder, ".git")
     try:
+        check(marker)
         mode = os.stat(marker).st_mode
     except OSError:
         return None
@@ -139,17 +154,16 @@ def _git_dir_of(folder: str) -> Optional[str]:
     if not stat.S_ISREG(mode):
         return None
     # A linked work tree or submodule: `.git` is a one-line file pointing at the metadata.
-    try:
-        with open(marker, "r", encoding="utf-8", errors="replace") as handle:
-            line = handle.read(MAX_PATH_LENGTH).strip()
-    except OSError:
-        return None
+    line = (_read_start(marker, MAX_PATH_LENGTH) or "").strip()
     if not line.startswith("gitdir:"):
         return None
     target = line[len("gitdir:"):].strip()
     if not target:
         return None
-    return target if os.path.isabs(target) else os.path.normpath(os.path.join(folder, target))
+    try:
+        return named_by(folder, target)
+    except (OSError, ValueError):
+        return None
 
 
 def git_info(path: str) -> dict[str, Any]:
@@ -197,7 +211,14 @@ def describe_folder(
     home_dir = home if home is not None else os.path.expanduser("~")
     path = clean_path(raw_path, home_dir)
     try:
+        check(path)
         mode = os.stat(path).st_mode
+    except LeadsAway:
+        raise FolderError(
+            "This is a link to a folder on another computer. Enter the path of that folder itself.",
+            400,
+            "leads_away",
+        ) from None
     except FileNotFoundError:
         raise FolderError("This folder does not exist on the host.", 404, "folder_not_found") from None
     except PermissionError:

@@ -22,6 +22,7 @@ pub mod gateway;
 pub mod gpu;
 pub mod gateway_contract;
 pub mod inline_media;
+mod local_links;
 mod media_stream;
 #[cfg(feature = "desktop")]
 pub mod microphone;
