@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- **Variable references in model settings:** In Hermes, `${NAME}` in a setting stands for a variable on the gateway, which can be a key. Fallback models, sub-agent defaults, computer use and custom endpoints now show such a reference as it is written, never its value, and Iris can no longer add one. Those you wrote in the Hermes configuration keep working and stay in place when you edit the setting; Iris now lists `${NAME}` there instead of the model name behind it. Changing these settings also no longer writes a neighbouring entry's key into `config.yaml`. Update the bridge plugin on each host to get this.
+
 ## [0.4.5] - 2026-12-25
 
 ### Removed
@@ -35,7 +39,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **PDF preview:** The Artifacts tab shows a file as a PDF only when it is one. A file that is only named like a PDF is reported as not viewable.
 - **Files private to your account on Linux and macOS:** Settings, sessions, notes, attachments, pairing codes and the gateway restart log are now readable by your account only. Files from an earlier version are closed to others when Iris starts.
 - **Scheduled jobs:** A job id can no longer lead a request to another part of the gateway.
-- **Variable references in model settings:** In Hermes, `${NAME}` in a setting stands for a variable on the gateway, which can be a key. Fallback models, sub-agent defaults, computer use and custom endpoints now show such a reference as it is written, never its value, and Iris can no longer add one. Those you wrote in the Hermes configuration keep working and stay in place when you edit the setting; Iris now lists `${NAME}` there instead of the model name behind it. Changing these settings also no longer writes a neighbouring entry's key into `config.yaml`. Update the bridge plugin on each host to get this.
 - **Slow or endless answers:** Error answers from a gateway and the model check of a custom endpoint are now limited in size and time.
 
 ## [0.4.1] - 2026-12-22
