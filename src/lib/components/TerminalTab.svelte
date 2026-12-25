@@ -112,6 +112,15 @@
     return getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim();
   }
 
+  /** The terminal measures its cells once, when it opens, so its font must be there by then. */
+  async function loadFont() {
+    const family = currentFont();
+    if (!family || !document.fonts) return;
+    const faces = ['', 'bold ', 'italic '].map((style) => document.fonts.load(`${style}13px ${family}`));
+    // Without the font the terminal still works, in the next one of the list.
+    await Promise.allSettled(faces);
+  }
+
   function applyTheme() {
     const theme = currentTheme();
     const fontFamily = currentFont();
@@ -162,6 +171,8 @@
         return;
       }
       unlisten.push(...stops);
+      await loadFont();
+      if (destroyed) return;
       watchTheme();
     } catch {
       if (!destroyed) phase = 'failed';
