@@ -106,6 +106,19 @@ fn key_hash(key: &str) -> String {
         .collect()
 }
 
+/// Which of the `stored` hashes is that of `secret`. For every secret a browser presents:
+/// each hash is compared in constant time, and all of them whether or not one matched.
+fn position_of_secret<'a>(stored: impl IntoIterator<Item = &'a str>, secret: &str) -> Option<usize> {
+    let hash = key_hash(secret);
+    let mut found = None;
+    for (index, stored) in stored.into_iter().enumerate() {
+        if bool::from(stored.as_bytes().ct_eq(hash.as_bytes())) {
+            found = Some(index);
+        }
+    }
+    found
+}
+
 /// A name as it is stored: one line, single spaces, no control characters, at most
 /// `NAME_MAX_CHARS`.
 fn clean_name(name: &str) -> String {
@@ -457,19 +470,11 @@ impl DeviceAuth {
         if key.len() != KEY_LEN {
             return None;
         }
-        let hash = key_hash(key);
         let mut state = self.state();
         // Another process may have removed the device. A list that cannot be read lets
         // nobody in.
         self.refresh(&mut state).ok()?;
-        // Every stored hash is compared, in constant time, whether or not one matched.
-        let mut found = None;
-        for (index, device) in state.devices.iter().enumerate() {
-            if bool::from(device.key_hash.as_bytes().ct_eq(hash.as_bytes())) {
-                found = Some(index);
-            }
-        }
-        let index = found?;
+        let index = position_of_secret(state.devices.iter().map(|d| d.key_hash.as_str()), key)?;
         let renew = now.saturating_sub(state.devices[index].last_seen_secs) >= SEEN_INTERVAL_SECS;
         let id = state.devices[index].id.clone();
         if renew {

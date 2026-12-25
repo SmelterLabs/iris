@@ -253,6 +253,38 @@ describe('requests of a signed-in page', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it('opens the event stream again at once when a command signed in first after a restart', async () => {
+    vi.stubGlobal('EventSource', FakeEventSource);
+    await listenEvent('iris://x', () => {});
+    const [first] = FakeEventSource.all;
+    const urls = () => FakeEventSource.all.map((es) => es.url.split('=')[1]);
+
+    // The stream was given up while nobody answered; then a command is the first to sign in.
+    vi.stubGlobal('fetch', async () => json({ error: 'bad gateway' }, 502));
+    first.handlers.get('error')?.();
+    await new Promise((done) => setTimeout(done, 0));
+    vi.stubGlobal('fetch', iris.fetch);
+    iris.restart();
+    await invokeCommand('one');
+    expect(urls()).toEqual(['stream-1', 'stream-2']);
+
+    // Or the command signs in before the page hears that the stream ended.
+    const second = FakeEventSource.all[1];
+    second.handlers.get('open')?.();
+    iris.restart();
+    await invokeCommand('two');
+    expect(urls()).toEqual(['stream-1', 'stream-2']);
+    second.handlers.get('error')?.();
+    expect(urls()).toEqual(['stream-1', 'stream-2', 'stream-3']);
+    expect(iris.given).toBe(3);
+
+    // A stream that ends in the same session is left to the browser.
+    FakeEventSource.all[2].handlers.get('open')?.();
+    FakeEventSource.all[2].handlers.get('error')?.();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(urls()).toHaveLength(3);
+  });
+
   it('sends a file again after signing in when an upload is the first request refused', async () => {
     vi.stubGlobal('EventSource', FakeEventSource);
     const sent: unknown[] = [];

@@ -22,6 +22,11 @@ interface Session {
 }
 
 let current: Session | null = null;
+/** Told each time this page has a new session. */
+let signedIn = (): void => {};
+export function whenSignedIn(tell: () => void): void {
+  signedIn = tell;
+}
 let signingIn: Promise<void> | null = null;
 
 interface DeviceKey {
@@ -174,6 +179,7 @@ async function signInOnce(): Promise<void> {
   // Only ever to the path just given: a program in Iris's place does not know it.
   const { session, stream, confirm } = await step<Session & { confirm: boolean }>(`return/${returnPath}`, { ticket });
   current = { session, stream };
+  signedIn();
   // The second cookie is new, and Iris relies on it only once this browser has shown it. A
   // browser may take half a minute to write a cookie down, so not at once.
   if (confirm) setTimeout(() => void signIn().catch(() => {}), CONFIRM_AFTER_MS);

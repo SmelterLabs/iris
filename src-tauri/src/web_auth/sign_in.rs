@@ -213,8 +213,7 @@ impl SignIns {
 
     /// The step `token` stands for, once, and only for the device and address it was given to.
     fn take(&mut self, token: &str, device: &str, address: &Address, now: u64) -> Option<Step> {
-        let hash = key_hash(token);
-        let index = self.pending.iter().position(|p| p.token_hash == hash)?;
+        let index = position_of_secret(self.pending.iter().map(|p| p.token_hash.as_str()), token)?;
         let pending = self.pending.remove(index);
         (now < pending.until_secs && pending.device == device && pending.address == *address)
             .then_some(pending.step)
@@ -253,13 +252,11 @@ impl DeviceAuth {
         let state = self.state();
         let sessions = || state.sign_ins.sessions.iter().filter(|s| s.device == device);
         if let Some(token) = headers.get(SESSION_HEADER).and_then(|v| v.to_str().ok()) {
-            let hash = key_hash(token);
-            return sessions().any(|s| s.token_hash == hash);
+            return position_of_secret(sessions().map(|s| s.token_hash.as_str()), token).is_some();
         }
         let stream = request.uri().query().and_then(|query| query.strip_prefix("session="));
         if let (true, Some(token)) = (path == EVENTS_ROUTE, stream) {
-            let hash = key_hash(token);
-            return sessions().any(|s| s.stream_hash == hash);
+            return position_of_secret(sessions().map(|s| s.stream_hash.as_str()), token).is_some();
         }
         false
     }
@@ -365,7 +362,7 @@ impl DeviceAuth {
                 return;
             }
             let shown = cookies(headers, RETURN_COOKIE)
-                .find(|value| door.return_hash.as_ref().is_some_and(|hash| *hash == key_hash(value)))
+                .find(|value| position_of_secret(door.return_hash.as_deref(), value).is_some())
                 .map(str::to_string);
             // The first cookie may not have arrived, so until it is shown once a new one is given.
             if shown.is_none() && (door.return_shown || replaces_lost_key) {

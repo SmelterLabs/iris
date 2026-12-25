@@ -616,3 +616,30 @@ async fn a_device_of_an_earlier_version_goes_on_when_an_upload_comes_first() {
     assert_eq!(phone.send(upload, Some(&session), file()).await.status(), 200);
     assert_eq!(*phone.reached.lock().unwrap(), [upload]);
 }
+
+#[test]
+fn secrets_are_compared_with_every_stored_one_and_only_in_constant_time() {
+    let secrets = [token::<32>(), token::<32>(), token::<32>()];
+    let hashes = secrets.each_ref().map(|secret| key_hash(secret));
+    for (index, secret) in secrets.iter().enumerate() {
+        let looked_at = std::cell::Cell::new(0);
+        let stored = hashes.iter().map(|hash| {
+            looked_at.set(looked_at.get() + 1);
+            hash.as_str()
+        });
+        assert_eq!(position_of_secret(stored, secret), Some(index));
+        assert_eq!(looked_at.get(), 3, "a match must not end the search");
+    }
+    for wrong in ["", &token::<32>(), &hashes[0]] {
+        assert_eq!(position_of_secret(hashes.iter().map(String::as_str), wrong), None);
+    }
+
+    // How long a comparison takes cannot be tested reliably, so the plain ones are looked for.
+    for source in [include_str!("../web_auth.rs"), include_str!("sign_in.rs")] {
+        let code = source.split("\nmod tests {").next().unwrap();
+        for (number, line) in code.lines().enumerate() {
+            let compares = line.contains("==") || line.contains("!=");
+            assert!(!(compares && line.contains("hash")), "line {}: {line}", number + 1);
+        }
+    }
+}

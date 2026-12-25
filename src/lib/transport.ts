@@ -16,7 +16,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { SIGN_IN_HEADER, _resetSignInForTest, eventStreamUrl, needsSignIn, sessionHeaders, signIn, signedFetch } from './deviceSignIn';
+import { SIGN_IN_HEADER, _resetSignInForTest, eventStreamUrl, needsSignIn, sessionHeaders, signIn, signedFetch, whenSignedIn } from './deviceSignIn';
 
 export type TransportUnlistenFn = UnlistenFn;
 
@@ -199,6 +199,10 @@ export function _setReloadPageForTest(reload: () => void): void {
 type EventHandler = (event: { payload: unknown }) => void;
 
 let sharedEventSource: EventSource | null = null;
+/** The address the stream was opened with. It belongs to one session of this page. */
+let streamUrl = '';
+/** Whether the stream has ended, or was opened to replace one that did, and is not back yet. */
+let streamIsDown = false;
 const eventListeners = new Map<string, Set<EventHandler>>();
 const attachedTypes = new Set<string>();
 
@@ -228,21 +232,37 @@ function notifyReconnected(): void {
 async function askWhyEnded(es: EventSource): Promise<void> {
   const resp = await fetch('/api/device', { headers: sessionHeaders() });
   const answer: unknown = await resp.json();
+  // A request may have signed in meanwhile, which has replaced this stream.
+  if (sharedEventSource !== es) return;
   if (!needsSignIn(resp.status, answer)) return leaveIfUnpaired(resp.status, answer);
   await signIn();
-  if (sharedEventSource === es) replaceEventSource();
 }
 
+/**
+ * Open a stream that ended again when this page has signed in since it was opened: the
+ * browser would only go back to the old address, which is refused. A stream that still runs is
+ * left alone.
+ */
+function followNewSession(): boolean {
+  if (!sharedEventSource || !streamIsDown || streamUrl === eventStreamUrl()) return false;
+  replaceEventSource();
+  return true;
+}
+whenSignedIn(followNewSession);
+
 function openEventSource(replacement: boolean): EventSource {
-  const es = new EventSource(eventStreamUrl());
+  streamUrl = eventStreamUrl();
+  const es = new EventSource(streamUrl);
   sharedEventSource = es;
   lastEventAt = Date.now();
   // The browser reconnects an event stream by itself, but events sent while it was down are
   // gone (the server keeps no replay). Tell the app, so it can ask for what it missed. A
   // stream opened to replace a dead one counts as a reconnect from its first `open`.
-  let dropped = replacement;
+  streamIsDown = replacement;
   es.addEventListener('error', () => {
-    dropped = true;
+    if (sharedEventSource !== es) return;
+    streamIsDown = true;
+    if (followNewSession()) return;
     // The stream also ends when this device is removed on the computer, and is refused after
     // Iris was started again, which ends every session. A stream cannot say why it ended, so
     // ask; a server that is merely away does not answer at all.
@@ -250,8 +270,8 @@ function openEventSource(replacement: boolean): EventSource {
   });
   es.addEventListener('open', () => {
     lastEventAt = Date.now();
-    if (!dropped) return;
-    dropped = false;
+    if (!streamIsDown) return;
+    streamIsDown = false;
     notifyReconnected();
   });
   es.addEventListener(HEARTBEAT_EVENT, () => {
