@@ -7,9 +7,11 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHECK_SESSION } from '../../dev/chatWidthFixtures';
+import { chipFromHostPath } from '../attachments';
+import { getHostCapabilities } from '../attachmentsIpc';
 import { backgroundTaskApi } from '../backgroundTasks';
 import { createInitialRunState } from '../runs';
-import type { ActiveRunState, BackgroundTask, RunApprovalRequest } from '../types';
+import type { ActiveRunState, BackgroundTask, ChatAttachment, RunApprovalRequest } from '../types';
 import ApprovalCard from './ApprovalCard.svelte';
 import ChatWorkspace from './ChatWorkspace.svelte';
 
@@ -55,7 +57,7 @@ function runningTurn(): ActiveRunState {
   return { ...run, status: 'running' };
 }
 
-async function renderChat(activeRun: ActiveRunState | null = null) {
+async function renderChat(activeRun: ActiveRunState | null = null, attachments: ChatAttachment[] = []) {
   const noop = vi.fn();
   const onStop = vi.fn(async () => {});
   const props = $state({
@@ -65,7 +67,7 @@ async function renderChat(activeRun: ActiveRunState | null = null) {
     activeRun,
     draft: '',
     skills: [],
-    attachments: [],
+    attachments,
     hosts: [],
     agents: [],
     projects: [],
@@ -78,10 +80,12 @@ async function renderChat(activeRun: ActiveRunState | null = null) {
     },
     onSend: vi.fn(async () => {}),
     onStop,
-    onAttachmentsPatch: noop,
+    onAttachmentsPatch: (_key: string, patch: (chips: ChatAttachment[]) => ChatAttachment[]) => {
+      props.attachments = patch(props.attachments);
+    },
     onSelectAgent: noop,
     onSelectFolder: noop,
-    onSteer: noop,
+    onSteer: vi.fn(async () => {}),
     onApprove: noop,
     onDismissRun: noop,
     onSelectModel: noop,
@@ -99,7 +103,7 @@ async function renderChat(activeRun: ActiveRunState | null = null) {
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
-  vi.spyOn(backgroundTaskApi, 'list').mockResolvedValue({ supported: true, tasks: [], sources: [] });
+  vi.spyOn(backgroundTaskApi, 'list').mockResolvedValue({ supported: true, tasks: [], sources: [], truncated: false });
   setWindow(384, 832);
 });
 
@@ -176,6 +180,27 @@ describe('the message box of a phone', () => {
     expect(onStop).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['text', false],
+    ['an attachment', true],
+  ])('is one line again after Steer with %s, on its side', async (_what, attached) => {
+    vi.mocked(getHostCapabilities).mockResolvedValue({ uploads: false, steerAttachments: true } as never);
+    setWindow(832, 384);
+    const { props } = await renderChat(runningTurn(), attached ? [chipFromHostPath('/workspace/demo-app/notes.txt', false, 'project')] : []);
+    field().focus();
+    props.draft = 'Use the other folder';
+    flushSync();
+    const steer = q<HTMLButtonElement>('[data-steer-button]')!;
+    // A tap on the button takes the focus from the text.
+    steer.focus();
+    steer.click();
+    await settle();
+    expect(props.onSteer).toHaveBeenCalledOnce();
+    expect(props.draft).toBe('');
+    expect(props.attachments).toEqual([]);
+    expect(resting()).toBe(true);
+  });
+
   it('never rests as one line in a larger window', async () => {
     setWindow(1280, 800);
     await renderChat();
@@ -194,7 +219,7 @@ describe('the background tasks of a phone', () => {
   });
 
   it('are counted beside the title, which opens and closes their list', async () => {
-    vi.mocked(backgroundTaskApi.list).mockResolvedValue({ supported: true, tasks: [task(), task({ id: 'proc-2' })], sources: [] });
+    vi.mocked(backgroundTaskApi.list).mockResolvedValue({ supported: true, tasks: [task(), task({ id: 'proc-2' })], sources: [], truncated: false });
     await renderChat();
     const count = q('[data-chat-header-row] [data-header-tasks]')!;
     expect(count.textContent?.trim()).toBe('2');
@@ -212,7 +237,7 @@ describe('the background tasks of a phone', () => {
 
   it('keep their place at the edge of the chat in a larger window', async () => {
     setWindow(1280, 800);
-    vi.mocked(backgroundTaskApi.list).mockResolvedValue({ supported: true, tasks: [task()], sources: [] });
+    vi.mocked(backgroundTaskApi.list).mockResolvedValue({ supported: true, tasks: [task()], sources: [], truncated: false });
     await renderChat();
     expect(q('[data-task-pane]')).not.toBeNull();
     expect(q('[data-header-tasks]')).toBeNull();

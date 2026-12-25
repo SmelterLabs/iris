@@ -2595,6 +2595,7 @@
         try {
           await onSteer(trimmed);
           onDraftChange('');
+          if (viewport.compact) restComposer();
         } catch (err) {
           composerError = err instanceof Error ? err.message : String(err);
         } finally {
@@ -2612,7 +2613,10 @@
       steering = true;
       try {
         await onSteer(trimmed, carried);
-        if (viewKey === steerKey) onDraftChange('');
+        if (viewKey === steerKey) {
+          onDraftChange('');
+          if (viewport.compact) restComposer();
+        }
         // Anything attached while the steer was on its way stays.
         onAttachmentsPatch(steerKey, (later) => later.filter((chip) => !carried.some((c) => c.id === chip.id)));
         saveRecents(rememberRecentFiles(recents, carried, Date.now()));
