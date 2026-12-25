@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 
 - **Variable references in model settings:** In Hermes, `${NAME}` in a setting stands for a variable on the gateway, which can be a key. Fallback models, sub-agent defaults, computer use and custom endpoints now show such a reference as it is written, never its value, and Iris can no longer add one. Those you wrote in the Hermes configuration keep working and stay in place when you edit the setting; Iris now lists `${NAME}` there instead of the model name behind it. Changing these settings also no longer writes a neighbouring entry's key into `config.yaml`. Update the bridge plugin on each host to get this.
+- **Files with passwords and keys stay closed everywhere:** File previews, downloads, pictures and recordings in a chat, and the diffs in the **Changes** tab now follow one rule, on this computer and, once the bridge plugin is updated there, on other hosts. New on the list are the settings and sign-ins in a Hermes folder (such as `config.yaml` and `auth.json`), the files in which Iris keeps its own keys, the contents of `.git`, `.envrc`, and the saved sign-ins of common command line programs. A file renamed from a refused one, and a folder that contains one with changes, show no diff. Documents, attachments, skills and workspaces in a Hermes folder still open, and **Reveal** still shows where a settings file lies.
 
 ## [0.4.5] - 2026-12-25
 

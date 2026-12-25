@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
 from .sealed_git import FAILED, NOT_INSTALLED, TIMED_OUT, GitFailure, Limits, open_repo
+from .secret_files import in_refused_folder
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,6 @@ GIT_TIMEOUT_SECONDS = 10
 # Hidden until the tree is asked to show hidden entries: version-control data, dependencies and
 # build output.
 HIDDEN_NAMES = frozenset({".git", "node_modules", "target", "__pycache__"})
-DENIED_PATH_PARTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
 
 _WINDOWS_HIDDEN_OR_SYSTEM = 0x2 | 0x4
 
@@ -83,8 +83,7 @@ def resolve_folder(raw: Any) -> str:
         real = os.path.realpath(expanded)
     except (OSError, ValueError):
         raise TreeError("This is not a valid folder path.", 400, "invalid_path") from None
-    parts = {part.lower() for part in real.replace("\\", "/").split("/") if part}
-    if parts & DENIED_PATH_PARTS:
+    if in_refused_folder(real):
         raise TreeError(
             "Iris does not list folders that usually hold passwords or keys.", 403, "path_denied"
         )

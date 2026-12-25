@@ -737,7 +737,20 @@ impl<'a> SealedRepo<'a> {
         self.read(&self.top, &[&own, options, &[base.as_str(), "--"], paths].concat(), limit)
     }
 
-    /// The diff of a file that git does not know yet: everything in it is new.
+    /// Whether git lists this very file as new: not in the index, not ignored, and not behind a
+    /// symbolic link.
+    pub fn is_untracked(&self, path: &str) -> Result<bool, GitFailure> {
+        let args = ["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", path];
+        let answer = self.read(&self.top, &args, MAX_SHORT_ANSWER_BYTES)?;
+        if !answer.truncated && answer.exit_code != Some(0) {
+            return Err(GitFailure::Failed);
+        }
+        let named = if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() };
+        Ok(answer.bytes.split(|b| *b == 0).any(|listed| listed == named.as_bytes()))
+    }
+
+    /// The diff of a file that git does not know yet: everything in it is new. Ask `is_untracked`
+    /// first, because this shows any file.
     pub fn diff_untracked(&self, path: &str, limit: usize) -> Result<GitOutput, GitFailure> {
         // Git reads `/dev/null` as "no file" on every platform.
         let args = ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color", "--", "/dev/null", path];

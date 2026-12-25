@@ -472,7 +472,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Per-session shelf** — Up to 12 pills per session, deduplicated by resolved path, kept in memory until quit.
 - **Open or save outside Iris** — [Open in browser, Reveal in folder or Download](docs/workspace.md#opening-or-saving-a-file-outside-iris), for files on screen and for those too large or without a viewer.
 - **Reload and error states** — Reload re-reads a file; missing, too large, unsupported, refused, invalid, no plugin and unreachable each get their own message.
-- **Secret-file refusal** — `.env`, key files, credential folders and network paths are never opened.
+- **Secret-file refusal** — `.env`, key files, credential folders, Hermes and Iris keys, `.git` contents and network paths are never opened.
 - **Remote host files** — Files on another computer are read through the optional bridge plugin.
 
 ## Files
