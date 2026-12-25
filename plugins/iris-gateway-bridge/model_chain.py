@@ -18,7 +18,9 @@ first runs the gateway's own bearer check.
 
 Only provider and model ids are ever returned. An entry of the chain can carry an endpoint or
 the name of a key variable; those stay in the file, are kept when the same model is written
-again, and are never sent to a client.
+again, and are never sent to a client. The ids are read, answered and saved as written in the
+configuration, and a client cannot add an environment reference to it (see "environment
+references" in ``tool_routes.py``).
 """
 
 from __future__ import annotations
@@ -35,6 +37,9 @@ import weakref
 from collections import OrderedDict
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
+
+from .tool_routes import (
+    answer_as_sent, config_in_use, config_lock, expand, has_reference, stored_config)
 
 logger = logging.getLogger(__name__)
 
@@ -125,14 +130,28 @@ def parse_requested_chain(body: Any) -> list[dict[str, str]]:
 
 def merge_chain(requested: list[dict[str, str]], existing: Any) -> list[dict[str, Any]]:
     """The entries to store. An entry already in the file for the same provider and model is
-    kept as it is, with whatever else it carries (an endpoint, the name of a key variable)."""
+    kept as it is, with whatever else it carries (an endpoint, the name of a key variable). So
+    is one whose environment references stand for that provider and model. A new entry cannot
+    hold a reference."""
     current: dict[tuple[str, str], dict[str, Any]] = {}
+    references: list[tuple[str, str, dict[str, Any]]] = []
     for entry in existing if isinstance(existing, list) else []:
         if isinstance(entry, dict):
             provider, model = _clean_id(entry.get("provider")), _clean_id(entry.get("model"))
             if provider and model:
                 current.setdefault(_identity(provider, model), dict(entry))
-    return [current.get(_identity(e["provider"], e["model"]), dict(e)) for e in requested]
+                if has_reference(provider) or has_reference(model):
+                    references.append((provider, model, entry))
+    for provider, model, entry in references:
+        current.setdefault(_identity(expand(provider), expand(model)), dict(entry))
+    merged: list[dict[str, Any]] = []
+    for wanted in requested:
+        kept = current.get(_identity(wanted["provider"], wanted["model"]))
+        if kept is None and (has_reference(wanted["provider"]) or has_reference(wanted["model"])):
+            raise ChainError(
+                "A new entry cannot hold an environment reference.", 400, "invalid_chain_entry")
+        merged.append(dict(wanted) if kept is None else kept)
+    return merged
 
 
 def fallback_reason(message: Any) -> Optional[str]:
@@ -194,22 +213,22 @@ class HermesConfigAccess:
     profile the current request is scoped to: Hermes resolves the config path from that scope."""
 
     def read_chain(self) -> list[dict[str, Any]]:
-        from hermes_cli.config import load_config
         from hermes_cli.fallback_config import get_fallback_chain
 
-        return get_fallback_chain(load_config())
+        return get_fallback_chain(config_in_use(stored_config()))
 
     def write_chain(self, requested: list[dict[str, str]]) -> list[dict[str, Any]]:
-        from hermes_cli.config import load_config, save_config
+        from hermes_cli.config import save_config
         from hermes_cli.fallback_config import get_fallback_chain
 
-        config = load_config()
-        chain = merge_chain(requested, get_fallback_chain(config))
-        # The same two steps as `hermes fallback`: one list, and the older single-entry key gone.
-        config["fallback_providers"] = chain
-        config.pop("fallback_model", None)
-        save_config(config)
-        return get_fallback_chain(load_config())
+        with config_lock():
+            config = stored_config()
+            chain = merge_chain(requested, get_fallback_chain(config_in_use(config)))
+            # The same two steps as `hermes fallback`: one list, and the older single-entry key gone.
+            config["fallback_providers"] = chain
+            config.pop("fallback_model", None)
+            save_config(config)
+            return answer_as_sent(self.read_chain(), requested)
 
     def can_write(self) -> bool:
         try:
@@ -412,6 +431,8 @@ async def handle_put_chain(adapter: Any, request: Any, access: Any) -> Any:
                       501, "chain_write_unavailable")
     try:
         stored = await asyncio.to_thread(access.write_chain, requested)
+    except ChainError as exc:
+        return _error(exc.message, exc.status, exc.code)
     except Exception as exc:
         logger.warning("iris-gateway-bridge: fallback chain could not be saved: %s", type(exc).__name__)
         return _error("The fallback chain could not be saved. The host's configuration may be "

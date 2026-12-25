@@ -17,7 +17,8 @@ import types
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit, urlunsplit
 
-from .tool_routes import HermesConfigAccess, _denied, _error, _json
+from .tool_routes import (
+    HermesConfigAccess, _denied, _error, _json, config_lock, stored_config, stored_form)
 
 ROUTE = "/api/iris/model/custom-endpoints"
 # One probe in total. A name lookup counts too, but only the system resolver can end it.
@@ -79,6 +80,21 @@ def public_entry(entry):
     except ValueError:
         return None
     return {"id": slug(identity), "name": name, "api_url": url, "model": model}
+
+
+def model_to_store(model, entry):
+    """The model ID to save in ``entry``. An environment reference passes only when the owner wrote
+    it there: as the entry's model, or first in a list of models when it has none. Not when it is a
+    key of a ``models`` mapping, because Hermes fills those with what the endpoint's server reports.
+    """
+    held = entry.get("model")
+    models = entry.get("models")
+    if not held and isinstance(models, list) and models:
+        held = models[0]
+    kept = stored_form(model, [held])
+    if kept is None:
+        raise ValueError("Enter the model ID itself, not an environment reference.")
+    return kept
 
 
 def named_local_rows(cfg):
@@ -224,30 +240,13 @@ def execute(body, load=None, save=None, writable=None, probe=discover):
     lock = _write_lock
     if load is None:
         from hermes_cli import config as hermes_config
-        # Current Hermes ships its own YAML module instead of PyYAML; use whichever
-        # one the running gateway reads its own configuration with.
-        try:
-            import hermes_yaml as yaml
-        except ImportError:
-            import yaml
 
         # Runtime load_config expands environment references and merges defaults. Round-trip
         # only the raw user mapping, refusing malformed YAML so an edit cannot erase it.
-        def load():
-            path = hermes_config.get_config_path()
-            if not path.exists():
-                return {}
-            with path.open(encoding="utf-8") as stream:
-                data = yaml.safe_load(stream)
-            if data is None:
-                return {}
-            if not isinstance(data, dict):
-                raise ValueError("Gateway configuration must be a mapping.")
-            return data
-
+        load = stored_config
         save = hermes_config.save_config
         writable = HermesConfigAccess().can_write
-        lock = getattr(hermes_config, "_CONFIG_LOCK", _write_lock)
+        lock = config_lock()
     with lock:
         cfg = load()
         entries = cfg.get("custom_providers")
@@ -289,6 +288,7 @@ def execute(body, load=None, save=None, writable=None, probe=discover):
                     raise ValueError("Use a supported provider name.")
                 index = matches[0] if matches else len(entries)
                 entry = dict(entries[index]) if matches else {"api_mode": "chat_completions"}
+                model = model_to_store(model, entry)
                 new_id = slug(entry.get("provider_key") or name)
                 if new_id == "custom:":
                     raise ValueError("Enter a provider name.")
