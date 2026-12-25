@@ -280,6 +280,32 @@ describe('the last result of a job', () => {
     expect(root.textContent).not.toContain('Open run');
   });
 
+  it('asks for nothing more once the page is closed', async () => {
+    const jobs = Array.from({ length: 9 }, (_, i) => ({ ...DONE, id: `job-${i}` }));
+    ipc.listAllJobs.mockResolvedValue({ jobs, errors: [] });
+    const answers: Array<(value: unknown) => void> = [];
+    ipc.listJobRuns.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    renderCrons();
+    await settle();
+    expect(ipc.listJobRuns).toHaveBeenCalledTimes(4);
+    unmount(mounted.pop()!);
+    answers.forEach((answer) => answer(runs('run-1')));
+    await settle();
+    expect(ipc.listJobRuns).toHaveBeenCalledTimes(4);
+    expect(ipc.getSessionMessages).not.toHaveBeenCalled();
+  });
+
+  it('asks for no history when the list arrives after the page is closed', async () => {
+    let answer!: (value: unknown) => void;
+    ipc.listAllJobs.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    renderCrons();
+    await settle();
+    unmount(mounted.pop()!);
+    answer({ jobs: [DONE], errors: [] });
+    await settle();
+    expect(ipc.listJobRuns).not.toHaveBeenCalled();
+  });
+
   it('reads the history again only after another run', async () => {
     ipc.listAllJobs.mockResolvedValue({ jobs: [DONE], errors: [] });
     ipc.listJobRuns.mockResolvedValue(runs('run-1'));
@@ -406,6 +432,21 @@ describe('the day and time picker', () => {
     buttonByText(root, 'Save Changes').click();
     await settle();
     expect(ipc.patchJob.mock.calls[1][2].schedule).toBe('0 */3 * * *');
+  });
+
+  it('sends what is typed under Custom, even when it matches the interval of the job', async () => {
+    const interval = { ...JOB_WITH_TZ, timezone: null, scheduleDisplay: 'every 2h', schedule: { kind: 'interval', minutes: 120 } };
+    ipc.listAllJobs.mockResolvedValue({ jobs: [interval], errors: [] });
+    const root = renderCrons();
+    await settle();
+    await openEdit(root);
+    buttonByText(root, 'Custom').click();
+    flushSync();
+    expect(field<HTMLInputElement>(root, 'Schedule (cron or interval)').value).toBe('every 2h');
+    typeInto(field(root, 'Schedule (cron or interval)'), '0 */2 * * *');
+    buttonByText(root, 'Save Changes').click();
+    await settle();
+    expect(ipc.patchJob.mock.calls[0][2].schedule).toBe('0 */2 * * *');
   });
 
   it('leaves the moment of a one-time job out of an edit that does not change it', async () => {

@@ -188,10 +188,11 @@
   let lastRuns = $state<Record<string, LastRun>>({});
   /** How many histories are read at once. */
   const RUN_READERS = 4;
-  /** Bumped by every read of the list, which ends the reads of the one before. */
+  /** Bumped by every read of the list and by leaving the page, which ends the reads of the one before. */
   let runsGeneration = 0;
+  let closed = false;
 
-  async function readLastRun(job: JobRecord, lastRunAt: string): Promise<LastRun> {
+  async function readLastRun(job: JobRecord, lastRunAt: string, ended: () => boolean): Promise<LastRun> {
     const found: LastRun = { lastRunAt, history: 'read', run: null, line: null };
     try {
       const history = await listJobRuns(job.agentId, job.id);
@@ -200,7 +201,7 @@
     } catch {
       return { ...found, history: 'failed' };
     }
-    if (found.run?.sessionId && lastRunVerdict(job)?.verdict === 'ok') {
+    if (!ended() && found.run?.sessionId && lastRunVerdict(job)?.verdict === 'ok') {
       try {
         const raw = await getSessionMessages(job.agentId, found.run.sessionId, 1);
         found.line = runResultLine(messagesFromResponse(raw));
@@ -213,15 +214,17 @@
 
   /** Read the last run of every job that has a new one. */
   async function readLastRuns() {
+    if (closed) return;
     const generation = ++runsGeneration;
+    const ended = () => generation !== runsGeneration;
     const waiting = jobs.filter((job) => {
       const known = lastRuns[jobKey(job)];
       return job.lastRunAt && (known?.lastRunAt !== job.lastRunAt || known.history === 'failed');
     });
     const reader = async () => {
       for (let job = waiting.shift(); job; job = waiting.shift()) {
-        const found = await readLastRun(job, job.lastRunAt!);
-        if (generation !== runsGeneration) return;
+        const found = await readLastRun(job, job.lastRunAt!, ended);
+        if (ended()) return;
         lastRuns[jobKey(job)] = found;
       }
     };
@@ -295,10 +298,11 @@
   /**
    * The schedule to send. A setting that still means what the job has keeps the job's own
    * wording: `every 2h` counts from the job's start, which no setting of the picker says.
+   * What Custom holds is sent as typed.
    */
   const formSchedule = $derived.by(() => {
     const picked = scheduleFromPick(formPick);
-    if (!editingJob) return picked;
+    if (!editingJob || formPick.mode === 'custom') return picked;
     const source = scheduleSource(editingJob);
     return picked !== null && picked === scheduleFromPick(pickFromSchedule(source)) ? source : picked;
   });
@@ -411,6 +415,8 @@
   });
 
   onDestroy(() => {
+    closed = true;
+    runsGeneration += 1;
     unlistenCronChanged?.();
     if (cronPushTimer) clearTimeout(cronPushTimer);
   });

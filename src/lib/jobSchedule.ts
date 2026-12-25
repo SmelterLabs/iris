@@ -50,6 +50,8 @@ function parseDays(field: string): number[] | null {
     // Sunday is 0 or 7; as the end of a range it is 7 (`6-0`, `mon-sun`).
     const to = ends.length === 1 ? from : ends[1] === 0 ? 7 : ends[1]!;
     if (to < from) return null;
+    // From a day to itself: one day to most cron programs, the whole week to Hermes.
+    if (ends.length === 2 && part !== '0-7' && from % 7 === to % 7) return null;
     for (let day = from; day <= to; day += 1) days.add(day % 7);
   }
   return [...days].sort((a, b) => a - b);

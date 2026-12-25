@@ -27,6 +27,9 @@ describe('a schedule in words', () => {
     ['0 8 * * 6,0', `Weekends at ${at(8, 0)}`],
     ['0 8 * * 1,3,0', `Mondays, Wednesdays and Sundays at ${at(8, 0)}`],
     ['0 8 * * 5-7', `Fridays, Saturdays and Sundays at ${at(8, 0)}`],
+    ['0 8 * * sat-sun', `Weekends at ${at(8, 0)}`],
+    ['0 8 * * mon-sun', `Every day at ${at(8, 0)}`],
+    ['0 8 * * 0-7', `Every day at ${at(8, 0)}`],
     ['0 * * * *', 'Every hour'],
     ['0 */4 * * *', 'Every 4 hours'],
     ['15 */4 * * *', 'Every 4 hours, at 15 past'],
@@ -44,6 +47,13 @@ describe('a schedule in words', () => {
     '0 */4 * * 1-5',
     '0 9 * * 1#2',
     '0 9 * * 5-1',
+    // From a day to itself: one day to most cron programs, the whole week to Hermes.
+    '0 9 * * 0-0',
+    '0 9 * * sun-sun',
+    '0 9 * * 7-7',
+    '0 9 * * 7-0',
+    '0 9 * * 3-3',
+    '0 9 * * 1,6-6',
     '0 99 * * *',
     '0 0 9 * * *', // six fields
   ])('shows %s as written', (expr) => {
