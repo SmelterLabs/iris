@@ -840,7 +840,7 @@ Each git-tracked row shows a letter for the kind of change, the path with its fo
 - **Filters** set up in the project itself (git-crypt does this, for example) are left out: such a file can show as modified after it was only saved again, and its diff compares the stored form with the file on disk. Filters from your own git settings, such as Git LFS, work as usual.
 - **Submodules** are listed when anything inside them changed. To see which files, open a session in the submodule's folder.
 - **Partial clones:** contents that were never downloaded are not fetched, so line counts or a diff can be missing.
-- **Repositories that lead to another computer (Windows):** if the git files of a project name a place on a network share, the tab shows **Not a git repository**. If only a submodule does, submodules are left out of the list.
+- **Repositories that lead to another computer (Windows):** if the git files, a submodule or a junction of a project lead to a network share, the tab shows **Not a git repository**. Links that git only lists, and ignored folders further down, do not matter.
 
 **When there is no list, the tab says why:** **This session** shows **No files changed in this session** (and still lists session edits in non-git folders). **Repo** reports **No changes**, **Not a git repository**, **No project folder**, **Git is not installed** (install git, then click **Refresh**), **Changes are not available for this host**, **Host not reachable**, or **Could not read the changes**. That last one includes the reason, for example a repository folder owned by another user, or a project whose settings name another folder as its working folder.
 

@@ -33,7 +33,8 @@ import string
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
-from .local_links import LeadsAway, check, exact, look, named_by
+from .local_links import LeadsAway, check, exact, look
+from .sealed_git import git_dir_at
 from .secret_files import open_without_waiting
 
 logger = logging.getLogger(__name__)
@@ -143,26 +144,9 @@ def _read_head(git_dir: str) -> Optional[str]:
 
 def _git_dir_of(folder: str) -> Optional[str]:
     """The git metadata folder of a work tree rooted at ``folder``, if it is one."""
-    marker = os.path.join(folder, ".git")
     try:
-        check(marker)
-        mode = os.stat(marker).st_mode
+        return git_dir_at(folder)
     except OSError:
-        return None
-    if stat.S_ISDIR(mode):
-        return marker
-    if not stat.S_ISREG(mode):
-        return None
-    # A linked work tree or submodule: `.git` is a one-line file pointing at the metadata.
-    line = (_read_start(marker, MAX_PATH_LENGTH) or "").strip()
-    if not line.startswith("gitdir:"):
-        return None
-    target = line[len("gitdir:"):].strip()
-    if not target:
-        return None
-    try:
-        return named_by(folder, target)
-    except (OSError, ValueError):
         return None
 
 

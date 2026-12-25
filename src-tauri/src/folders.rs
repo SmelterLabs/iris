@@ -13,6 +13,7 @@ use crate::config::{HostConfig, IrisConfig};
 use crate::deploy::is_local_base_url;
 use crate::gateway::{GatewayClient, GatewayError};
 use crate::local_links;
+use crate::sealed_git::git_dir_at;
 use crate::secret_files::open_without_waiting;
 use crate::workspace_settings::apply_and_save;
 use crate::AppState;
@@ -21,7 +22,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{ErrorKind, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use crate::IrisState as State;
 
 const ROUTE: &str = "/api/iris/fs/dirs";
@@ -137,33 +138,13 @@ fn read_start(path: &Path, limit: u64) -> Option<String> {
     Some(text.trim().to_string())
 }
 
-/// The git metadata folder of a work tree rooted at `folder`, if it is one.
-fn git_dir_of(folder: &Path) -> Option<PathBuf> {
-    let marker = folder.join(".git");
-    local_links::check(&marker).ok()?;
-    let meta = fs::metadata(&marker).ok()?;
-    if meta.is_dir() {
-        return Some(marker);
-    }
-    if !meta.is_file() || meta.len() > MAX_PATH_CHARS as u64 {
-        return None;
-    }
-    // A linked work tree or submodule: `.git` is a one-line file pointing at the metadata.
-    let text = read_start(&marker, MAX_PATH_CHARS as u64)?;
-    let target = text.strip_prefix("gitdir:")?.trim();
-    if target.is_empty() {
-        return None;
-    }
-    local_links::named_by(folder, Path::new(target)).ok()
-}
-
 /// Whether `path` is a git work tree (or lies inside one) and its current branch. Only `.git`
 /// markers and `HEAD` are looked at.
 pub fn git_info(path: &Path) -> GitInfo {
     let mut folder = Some(path);
     for depth in 0..MAX_GIT_PARENTS {
         let Some(current) = folder else { break };
-        if let Some(git_dir) = git_dir_of(current) {
+        if let Ok(Some(git_dir)) = git_dir_at(current) {
             let Some(head) = read_start(&git_dir.join("HEAD"), MAX_HEAD_BYTES) else { break };
             return GitInfo {
                 is_repo: true,

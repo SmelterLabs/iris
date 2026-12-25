@@ -299,6 +299,21 @@ fn the_file_search_names_a_link_that_leads_away_and_does_not_open_it() {
 }
 
 #[test]
+fn a_junction_to_a_link_that_leads_away_is_not_opened() {
+    let Some(dir) = project_with_links() else { return };
+    let junction = dir.path().join("junction");
+    junction_to(&dir.path().join("away-docs"), &junction);
+    let listed = list_local_dir(&text(dir.path())).entries;
+    let shown = listed.iter().find(|entry| entry.name == "junction").unwrap();
+    assert_eq!((shown.kind.as_str(), shown.size), ("folder", None));
+    assert_eq!(list_local_dir(&text(&junction)).reason.as_deref(), Some("Folders on a network share are not listed."));
+    assert_eq!(inspect_local_folder(&text(&junction)).status, FolderStatus::Invalid);
+    // Linked folders are left out of a search.
+    assert!(search_local(&text(dir.path()), "junction", 200, true).entries.is_empty());
+    assert_eq!(search_local(&text(&junction), "", 200, true).status, FolderStatus::Invalid);
+}
+
+#[test]
 fn a_folder_that_is_a_link_to_another_computer_is_not_opened() {
     let Some(dir) = project_with_links() else { return };
     let refused = inspect_local_folder(&text(&dir.path().join("away-docs")));
@@ -341,6 +356,42 @@ fn the_branch_is_read_through_local_git_files_only() {
     junction_to(&metadata, &repo.join(".git"));
     assert_eq!(branch(&repo).as_deref(), Some("main"));
     assert_eq!(branch(&fs::canonicalize(&repo).unwrap()).as_deref(), Some("main"));
+}
+
+/// Git takes a path after exactly one space, and names no repository for any other form.
+#[test]
+fn the_git_file_is_read_as_git_reads_it() {
+    if !git_available() {
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let outer = dir.path().join("metadata");
+    fs::create_dir(&outer).unwrap();
+    let metadata = text(&repository(&outer).join(".git")).replace('\\', "/");
+    let folder = dir.path().join("demo-app");
+    fs::create_dir(&folder).unwrap();
+    for (start, end, accepted) in [
+        ("gitdir: ", "", true),
+        ("gitdir: ", "\n", true),
+        ("gitdir: ", "\r\n\n", true),
+        ("gitdir: ", "\0\nmore", true),
+        ("gitdir:", "\n", false),
+        ("gitdir:\t", "\n", false),
+        ("gitdir:  ", "\n", false),
+        ("gitdir:    ", "\n", false),
+        ("gitdir: \t", "\n", false),
+        ("GITDIR: ", "\n", false),
+        (" gitdir: ", "\n", false),
+    ] {
+        fs::write(folder.join(".git"), format!("{start}{metadata}{end}")).unwrap();
+        let git = std::process::Command::new("git").args(["rev-parse", "--git-dir"]).current_dir(&folder).output();
+        assert_eq!(git.unwrap().status.success(), accepted, "{start:?} {end:?}");
+        assert_eq!(is_read(&folder), accepted, "{start:?} {end:?}");
+        let branch = inspect_local_folder(&text(&folder)).git.branch;
+        assert_eq!(branch.as_deref(), accepted.then_some("main"), "{start:?} {end:?}");
+        fs::write(folder.join(".git"), format!("{start}{REFUSED_TARGET}{end}")).unwrap();
+        assert!(!is_read(&folder), "{start:?} {end:?}");
+    }
 }
 
 fn repository(root: &Path) -> PathBuf {
@@ -409,6 +460,183 @@ fn git_is_not_started_where_a_file_of_the_repository_leads_away() {
     }
 }
 
+fn put(file: PathBuf, content: impl AsRef<[u8]>) {
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, content).unwrap();
+}
+
+/// A link that leads away in the place of a file.
+fn away(link: PathBuf) {
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    let _ = fs::remove_file(&link);
+    link_to(REFUSED_TARGET, &link, false);
+}
+
+fn add_setting(store: PathBuf, added: &str) {
+    let config = store.join("config");
+    let before = fs::read_to_string(&config).unwrap();
+    fs::write(config, before + added).unwrap();
+}
+
+/// Add a submodule at `part`.
+fn submodule(repo: &Path) -> PathBuf {
+    let inner = fs::canonicalize(repo.parent().unwrap()).unwrap().join("inner");
+    fs::create_dir(&inner).unwrap();
+    let source = crate::workspace_files::display_path(&repository(&inner));
+    git_in(repo, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &source, "part"]);
+    git_in(repo, &["commit", "--quiet", "-m", "second", "--", "part", ".gitmodules"]);
+    repo.join(".git/modules/part")
+}
+
+/// Make a link or a junction that leads away.
+fn folder_away(link: &Path, junction: bool, dir: &Path) {
+    if junction {
+        link_to(REFUSED_TARGET, &dir.join("far"), true);
+        junction_to(&dir.join("far"), link);
+    } else {
+        link_to(REFUSED_TARGET, link, true);
+    }
+}
+
+/// The same where a tracked file or folder was.
+fn in_the_place_of(repo: &Path, name: &str, junction: bool) {
+    put(repo.join("docs/plan.md"), "plan\n");
+    git_in(repo, &["add", "docs"]);
+    git_in(repo, &["commit", "--quiet", "-m", "second"]);
+    let path = repo.join(name.replace('/', "\\"));
+    fs::remove_file(&path).or_else(|_| fs::remove_dir_all(&path)).unwrap();
+    folder_away(&path, junction, repo.parent().unwrap());
+}
+
+fn git_says(repo: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(["-c", "user.name=Alex", "-c", "user.email=alex@example.com"])
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+/// Git itself does not add such a name, but reads one that is there. Without the check of the
+/// whole file, which git leaves out when it is zero.
+fn name_in_the_index(repo: &Path, name: &str) {
+    let stand_in = "x".repeat(name.len());
+    let blob = git_says(repo, &["rev-parse", "HEAD:notes.md"]);
+    git_in(repo, &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{stand_in}")]);
+    let index = repo.join(".git/index");
+    let mut bytes = fs::read(&index).unwrap();
+    let at = bytes.windows(name.len()).position(|part| part == stand_in.as_bytes()).unwrap();
+    bytes[at..at + name.len()].copy_from_slice(name.as_bytes());
+    let end = bytes.len() - 20;
+    bytes[end..].fill(0);
+    fs::write(index, bytes).unwrap();
+}
+
+fn name_in_the_commit(repo: &Path, name: &str) {
+    let blob = git_says(repo, &["rev-parse", "HEAD:notes.md"]);
+    let id: Vec<u8> = (0..40).step_by(2).map(|at| u8::from_str_radix(&blob[at..at + 2], 16).unwrap()).collect();
+    let entry = |name: &str| [b"100644 ", name.as_bytes(), b"\0", &id].concat();
+    let file = repo.parent().unwrap().join("tree");
+    fs::write(&file, [entry(name), entry("notes.md")].concat()).unwrap();
+    let tree = git_says(repo, &["hash-object", "-t", "tree", "--literally", "-w", file.to_str().unwrap()]);
+    let commit = git_says(repo, &["commit-tree", "-m", "second", &tree]);
+    git_in(repo, &["update-ref", "HEAD", &commit]);
+}
+
+#[test]
+fn git_is_not_started_where_something_deeper_leads_away() {
+    let probe = tempdir().unwrap();
+    if !git_available() || !link_to("missing", &probe.path().join("link"), false) {
+        return;
+    }
+    let slashed = REFUSED_TARGET.replace('\\', "/");
+    let slashed = slashed.as_str();
+    const LONG: usize = 300_000; // more than is read of such a file
+    let include = format!("[include]\n\tpath = {slashed}\n");
+    let elsewhere = format!("[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = files://{slashed}\n");
+    type Way<'a> = (&'a str, Box<dyn Fn(&Path) + Sync + 'a>);
+    let ways: Vec<Way> = vec![
+        ("a borrowed store far down in the file", Box::new(|repo| {
+            put(repo.join(".git/objects/info/alternates"), format!("{}\n{slashed}\n", "#".repeat(LONG)));
+        })),
+        ("a reference behind many blanks", Box::new(|repo| {
+            put(repo.join(".git/refs/heads/main"), format!("ref:{}refs/heads/other\n", " ".repeat(LONG)));
+            away(repo.join(".git/refs/heads/other"));
+        })),
+        ("a commit graph", Box::new(|repo| away(repo.join(".git/objects/info/commit-graphs/commit-graph-chain")))),
+        ("a pack index", Box::new(|repo| {
+            away(repo.join(".git/objects/pack/multi-pack-index.d/multi-pack-index-chain"));
+        })),
+        ("a table of references", Box::new(|repo| {
+            put(repo.join(".git/reftable/tables.list"), "one.ref\n");
+            away(repo.join(".git/reftable/one.ref"));
+        })),
+        ("settings of a submodule", Box::new(|repo| add_setting(submodule(repo), &include))),
+        ("references of a submodule kept elsewhere", Box::new(|repo| add_setting(submodule(repo), &elsewhere))),
+        ("a reference of a submodule", Box::new(|repo| away(submodule(repo).join("refs/heads/main")))),
+        ("the git file of a submodule", Box::new(|repo| {
+            submodule(repo);
+            away(repo.join("part/.git"));
+        })),
+        ("a link for a tracked folder", Box::new(|repo| in_the_place_of(repo, "docs", false))),
+        ("a junction for a tracked folder", Box::new(|repo| in_the_place_of(repo, "docs", true))),
+        ("a junction for a tracked file", Box::new(|repo| in_the_place_of(repo, "docs/plan.md", true))),
+        ("a junction in a new folder", Box::new(|repo| {
+            fs::create_dir(repo.join("new")).unwrap();
+            folder_away(&repo.join("new").join("docs"), true, repo.parent().unwrap());
+        })),
+        ("the git file of a new folder", Box::new(|repo| {
+            put(repo.join("new/docs/.git"), format!("gitdir: {slashed}\n"));
+        })),
+        ("a name in the index", Box::new(|repo| name_in_the_index(repo, slashed))),
+        ("a name in the index that goes up", Box::new(|repo| name_in_the_index(repo, "docs/../../far/x"))),
+        ("a name in the commit", Box::new(|repo| name_in_the_commit(repo, slashed))),
+    ];
+    let read: Vec<&str> = std::thread::scope(|scope| {
+        let looks: Vec<_> = ways
+            .iter()
+            .map(|(name, lead_away)| {
+                scope.spawn(move || {
+                    let dir = tempdir().unwrap();
+                    let repo = repository(dir.path());
+                    lead_away(&repo);
+                    is_read(&repo).then_some(*name)
+                })
+            })
+            .collect();
+        looks.into_iter().filter_map(|look| look.join().unwrap()).collect()
+    });
+    assert!(read.is_empty(), "still read: {read:?}");
+}
+
+#[test]
+fn folders_of_a_repository_that_stay_here_are_still_read() {
+    let dir = tempdir().unwrap();
+    if !git_available() || !link_to("missing", &dir.path().join("link"), false) {
+        return;
+    }
+    let repo = repository(dir.path());
+    fs::create_dir(repo.join("new")).unwrap();
+    fs::rename(repository(&repo.join("new")), repo.join("new").join("nested")).unwrap();
+    put(dir.path().join("local/x.md"), "x\n");
+    junction_to(&dir.path().join("local"), &repo.join("new").join("junction"));
+    // Git does not look into an ignored folder, so neither is it looked into here.
+    put(repo.join(".gitignore"), "/[ab]uild/\n");
+    fs::create_dir_all(repo.join("build/deep")).unwrap();
+    folder_away(&repo.join("build").join("deep").join("docs"), true, dir.path());
+    let listed = collect_local_changes(Some(&text(&repo))).files;
+    let mut listed: Vec<_> = listed.into_iter().map(|file| file.path).collect();
+    listed.sort();
+    assert_eq!(listed, [".gitignore", "new/junction/x.md", "new/nested/", "notes.md"]);
+    // The repository can itself be opened through a link.
+    link_to("demo-app", &dir.path().join("same-app"), true);
+    assert!(is_read(&dir.path().join("same-app")));
+    junction_to(&dir.path().join("far"), &repo.join("new").join("docs"));
+    assert!(!is_read(&repo) && !is_read(&dir.path().join("same-app")));
+}
+
 #[test]
 fn a_linked_worktree_and_a_submodule_are_still_read() {
     if !git_available() {
@@ -421,22 +649,16 @@ fn a_linked_worktree_and_a_submodule_are_still_read() {
     fs::write(worktree.join("notes.md"), "three\n").unwrap();
     assert!(is_read(&worktree));
 
-    let inner = fs::canonicalize(dir.path()).unwrap().join("inner");
-    fs::create_dir(&inner).unwrap();
-    let inner = repository(&inner);
-    let source = crate::workspace_files::display_path(&inner);
-    git_in(&repo, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &source, "part"]);
-    git_in(&repo, &["commit", "--quiet", "-m", "second", "--", "part", ".gitmodules"]);
+    submodule(&repo);
     fs::write(repo.join("part").join("notes.md"), "four\n").unwrap();
     let changed = |repo: &Path| -> Vec<String> {
         collect_local_changes(Some(&text(repo))).files.into_iter().map(|file| file.path).collect()
     };
     assert_eq!(changed(&repo), ["notes.md", "part"]);
 
-    // A submodule that leads away is left out, and the repository around it is still read.
+    // Git opens what a submodule names, whatever it is told about submodules.
     fs::write(repo.join("part").join(".git"), format!("gitdir: {REFUSED_TARGET}\n")).unwrap();
-    assert!(is_read(&repo));
-    assert_eq!(changed(&repo), ["notes.md"]);
+    assert!(!is_read(&repo));
 }
 
 #[test]

@@ -90,6 +90,10 @@ mod system {
         Ok(folder.join(text))
     }
 
+    pub fn is_symbolic_link(path: &Path) -> io::Result<bool> {
+        Ok(fs::symlink_metadata(path)?.is_symlink())
+    }
+
     pub(super) fn is_folder_link(_entry: &DirEntry) -> bool {
         false
     }
@@ -180,6 +184,39 @@ mod system {
         }
         check(&path)?;
         Ok(path)
+    }
+
+    /// Whether this is a symbolic link and not a junction, which the standard library takes for one
+    /// too. Git goes into a folder behind a junction as into any other.
+    pub fn is_symbolic_link(path: &Path) -> io::Result<bool> {
+        #[repr(C)]
+        struct FindData {
+            attributes: u32,
+            times: [u32; 6],
+            size: [u32; 2],
+            tag: u32,
+            reserved: u32,
+            name: [u16; 260],
+            short_name: [u16; 14],
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn FindFirstFileW(path: *const u16, found: *mut FindData) -> *mut std::ffi::c_void;
+            fn FindClose(search: *mut std::ffi::c_void) -> i32;
+        }
+        const LINK_TAG: u32 = 0xA000_000C;
+        if !fs::symlink_metadata(path)?.is_symlink() {
+            return Ok(false);
+        }
+        let text: Vec<u16> = exact(path).as_os_str().encode_wide().chain([0]).collect();
+        let mut found = std::mem::MaybeUninit::<FindData>::zeroed();
+        // Reads the entry in the folder around it. The link is not followed.
+        let search = unsafe { FindFirstFileW(text.as_ptr(), found.as_mut_ptr()) };
+        if search as isize == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        unsafe { FindClose(search) };
+        Ok(unsafe { found.assume_init() }.tag == LINK_TAG)
     }
 
     pub(super) fn is_folder_link(entry: &DirEntry) -> bool {
@@ -468,7 +505,7 @@ mod system {
 }
 
 use system::is_folder_link;
-pub use system::{check, exact, named_by, places};
+pub use system::{check, exact, is_symbolic_link, named_by, places};
 
 #[cfg(test)]
 #[path = "local_links_tests.rs"]

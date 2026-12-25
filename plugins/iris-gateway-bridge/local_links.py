@@ -101,7 +101,7 @@ def named_by(folder: str, text: str) -> str:
     """The path that a file in ``folder`` names, such as the ``.git`` file of a linked worktree.
     Raises ``LeadsAway`` before anything there is opened."""
     if not _WINDOWS:
-        return text if os.path.isabs(text) else os.path.normpath(os.path.join(folder, text))
+        return os.path.join(folder, text)
     folder = folder[len(_VERBATIM) :] if _LETTER.match(folder) and folder.startswith(_VERBATIM) else folder
     path = os.path.abspath(os.path.join(folder, text))
     if names_elsewhere(text) or names_elsewhere(path):
@@ -126,18 +126,19 @@ class Look(NamedTuple):
 
 def is_link(entry: Any) -> bool:
     """Whether an ``os.DirEntry`` is a link or a junction, on every version of Python."""
-    if entry.is_symlink():
-        return True
-    if not _WINDOWS:
-        return False
-    return bool(getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0) & _STANDS_FOR_ANOTHER_PATH)
+    return entry.is_symlink() or (_WINDOWS and is_link_status(entry.stat(follow_symlinks=False)))
+
+
+def is_link_status(info: os.stat_result) -> bool:
+    """The same from the answer of ``os.lstat``."""
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & _STANDS_FOR_ANOTHER_PATH)
 
 
 def look(entry: Any) -> Look:
     """What an entry is, from a folder that was listed by its ``exact`` path. A link that leads away
     is a folder or a file by what the link itself records, and has no size. ``OSError`` for an
     entry that cannot be examined, such as a broken link."""
-    if _WINDOWS and entry.is_symlink():
+    if _WINDOWS and is_link(entry):
         try:
             check(entry.path)
         except LeadsAway:

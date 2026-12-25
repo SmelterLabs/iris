@@ -1754,7 +1754,8 @@ pub fn read_local_diff(root: &str, path: &str, old_path: Option<&str>, untracked
     {
         return fail("denied", DIFF_DENIED_REASON);
     }
-    if patch.is_empty() && local_links::check(&target).is_ok() && target.join(".git").exists() {
+    let marker = target.join(".git");
+    if patch.is_empty() && local_links::check(&marker).is_ok() && marker.exists() {
         return fail("empty", CHANGED_INSIDE_SUBMODULE);
     }
     ChangeDiff::from_text(path, String::from_utf8_lossy(patch).into_owned())

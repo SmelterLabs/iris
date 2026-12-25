@@ -7,6 +7,7 @@ contacts a server. The spellings of a share are only judged as text."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import json
 import os
@@ -17,6 +18,8 @@ import sys
 import threading
 import time
 import types
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -290,6 +293,31 @@ def test_the_folder_browser_does_not_open_a_link_that_leads_away(project):
     assert (status, body["error"]["code"]) == (400, "leads_away")
 
 
+@windows
+def test_a_junction_to_a_link_that_leads_away_is_not_opened(project, monkeypatch):
+    _junction(project / "away-docs", project / "junction")
+    asked, check = [], ll.check
+    monkeypatch.setattr(ll, "check", lambda path: (asked.append(os.path.basename(path)), check(path))[1])
+
+    _, body = _ask(ft.handle_tree, path=str(project))
+    assert ("junction", "folder", None) in [(e["name"], e["kind"], e["size"]) for e in body["entries"]]
+    assert "junction" in asked
+    asked.clear()
+    _, body = _ask(fd.handle_list_dirs, path=str(project))
+    assert "junction" in [entry["name"] for entry in body["entries"]]
+    assert "junction" in asked
+    asked.clear()
+    found, _, _ = at.search_files(str(project))
+    assert ("junction", None) in [(entry["path"], entry["size"]) for entry in found]
+    assert "junction" in asked
+
+    inside = str(project / "junction")
+    assert _ask(ft.handle_tree, path=inside)[0] == 400
+    assert _ask(fd.handle_list_dirs, path=inside)[1]["error"]["code"] == "leads_away"
+    with pytest.raises(at.AttachmentError):
+        at.search_files(inside)
+
+
 # --------------------------------------------------------------------------- single files
 
 
@@ -422,6 +450,210 @@ def test_git_is_not_started_where_a_file_of_the_repository_leads_away(tmp_path):
     assert _is_read(repo)
 
 
+@contextmanager
+def _pipe(below=""):
+    """A path that is answered on this computer, and a function that tells whether it was opened, or
+    what is ``below`` it."""
+    import _winapi
+
+    path = rf"\\.\pipe\iris-test-{uuid.uuid4().hex}"
+    flags = 3 | _winapi.FILE_FLAG_OVERLAPPED | _winapi.FILE_FLAG_FIRST_PIPE_INSTANCE
+    handle = _winapi.CreateNamedPipe(path + below, flags, 0, 1, 0, 0, 0, 0)
+    waiting = _winapi.ConnectNamedPipe(handle, overlapped=True)
+    try:
+        yield path, lambda: _winapi.WaitForSingleObject(waiting.event, 0) == 0
+    finally:
+        waiting.cancel()
+        try:
+            waiting.GetOverlappedResult(True)
+        except OSError:
+            pass
+        _winapi.CloseHandle(handle)
+
+
+@windows
+@needs_git
+def test_the_git_file_is_read_as_git_reads_it(tmp_path):
+    """Git takes a path after exactly one space. It opens nothing for any other form."""
+    metadata = _repository(tmp_path / "metadata") / ".git"
+    folder = tmp_path / "demo-app"
+    folder.mkdir()
+    marker = folder / ".git"
+
+    def git_reads() -> bool:
+        asked = subprocess.run(("git", "rev-parse", "--git-dir"), cwd=folder, capture_output=True, timeout=60)
+        return asked.returncode == 0
+
+    for start, end, accepted in (
+        ("gitdir: ", "", True),
+        ("gitdir: ", "\n", True),
+        ("gitdir: ", "\r\n\n", True),
+        ("gitdir: ", "\0\nmore", True),
+        ("gitdir:", "\n", False),
+        ("gitdir:\t", "\n", False),
+        ("gitdir:  ", "\n", False),
+        ("gitdir:    ", "\n", False),
+        ("gitdir: \t", "\n", False),
+        ("GITDIR: ", "\n", False),
+        (" gitdir: ", "\n", False),
+    ):
+        marker.write_bytes((start + metadata.as_posix() + end).encode())
+        assert git_reads() is accepted, (start, end)
+        assert (sg.git_dir_at(str(folder)) is not None and _is_read(folder)) is accepted, (start, end)
+        assert (fd.git_info(str(folder))["branch"] == "main") is accepted, (start, end)
+
+        marker.write_bytes((start + REFUSED_TARGET + end).encode())
+        assert not _is_read(folder)
+        with _pipe() as (path, opened):
+            marker.write_bytes((start + path.replace("\\", "/") + end).encode())
+            assert not _is_read(folder)
+            fd.git_info(str(folder))
+            assert not opened(), (start, end)
+            if not accepted:
+                git_reads()
+                assert not opened(), (start, end)
+
+
+def _put(file, text):
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+
+
+def _away(link):
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.unlink(missing_ok=True)
+    _link(REFUSED_TARGET, link)
+
+
+def _add_setting(store, text):
+    with open(store / "config", "a", encoding="utf-8") as config:
+        config.write(text)
+
+
+def _submodule(repo):
+    """The git directory of a new submodule."""
+    inner = _repository(repo.parent / "inner")
+    _run_git(repo, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(inner), "part")
+    _run_git(repo, "commit", "--quiet", "-m", "second", "--", "part", ".gitmodules")
+    return repo / ".git" / "modules" / "part"
+
+
+def _in_the_place_of(repo, name, junction):
+    """Puts a link or a junction that leads away where a tracked file or folder was."""
+    _put(repo / "docs" / "plan.md", "plan\n")
+    _run_git(repo, "add", "docs")
+    _run_git(repo, "commit", "--quiet", "-m", "second")
+    shutil.rmtree(repo / name) if (repo / name).is_dir() else (repo / name).unlink()
+    if junction:
+        _link(REFUSED_TARGET, repo.parent / "far", True)
+        _junction(repo.parent / "far", repo / name)
+    else:
+        _link(REFUSED_TARGET, repo / name, True)
+
+
+def _new_junction(repo):
+    _link(REFUSED_TARGET, repo.parent / "far", True)
+    (repo / "new").mkdir()
+    _junction(repo.parent / "far", repo / "new" / "docs")
+
+
+def _git_says(repo, *args, given=None):
+    who = {f"GIT_{role}_{field}": "a@example.com" for role in ("AUTHOR", "COMMITTER") for field in ("NAME", "EMAIL")}
+    asked = subprocess.run(
+        ("git", *args), cwd=repo, env={**os.environ, **who}, input=given, check=True, capture_output=True, timeout=60
+    )
+    return asked.stdout.decode().strip()
+
+
+def _name_in_the_index(repo, name):
+    """Git itself does not add such a name, but reads one that is there."""
+    blob, stand_in = _git_says(repo, "rev-parse", "HEAD:notes.md"), b"x" * len(name)
+    _run_git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{stand_in.decode()}")
+    text = (repo / ".git" / "index").read_bytes()[:-20].replace(stand_in, name.encode())
+    (repo / ".git" / "index").write_bytes(text + hashlib.sha1(text).digest())
+
+
+def _name_in_the_commit(repo, name):
+    entry = b"\0" + bytes.fromhex(_git_says(repo, "rev-parse", "HEAD:notes.md"))
+    files = b"100644 " + name.encode() + entry + b"100644 notes.md" + entry
+    tree = _git_says(repo, "hash-object", "-t", "tree", "--literally", "-w", "--stdin", given=files)
+    _run_git(repo, "update-ref", "HEAD", _git_says(repo, "commit-tree", "-m", "second", tree))
+
+
+SLASHED = REFUSED_TARGET.replace("\\", "/")
+LONG = 300_000  # more than is read of such a file
+ELSEWHERE = f"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = files://{SLASHED}\n"
+LEADS_AWAY = {
+    "a borrowed store far down in the file": lambda repo: _put(
+        repo / ".git/objects/info/alternates", "#" * LONG + f"\n{SLASHED}\n"
+    ),
+    "a reference behind many blanks": lambda repo: (
+        _put(repo / ".git/refs/heads/main", "ref:" + " " * LONG + "refs/heads/other\n"),
+        _away(repo / ".git/refs/heads/other"),
+    ),
+    "a commit graph": lambda repo: _away(repo / ".git/objects/info/commit-graphs/commit-graph-chain"),
+    "a pack index": lambda repo: _away(repo / ".git/objects/pack/multi-pack-index.d/multi-pack-index-chain"),
+    "a table of references": lambda repo: (
+        _put(repo / ".git/reftable/tables.list", "one.ref\n"),
+        _away(repo / ".git/reftable/one.ref"),
+    ),
+    "settings of a submodule": lambda repo: _add_setting(_submodule(repo), f"[include]\n\tpath = {SLASHED}\n"),
+    "references of a submodule kept elsewhere": lambda repo: _add_setting(_submodule(repo), ELSEWHERE),
+    "a reference of a submodule": lambda repo: _away(_submodule(repo) / "refs/heads/main"),
+    "the git file of a submodule": lambda repo: (_submodule(repo), _away(repo / "part/.git")),
+    "a link for a tracked folder": lambda repo: _in_the_place_of(repo, "docs", False),
+    "a junction for a tracked folder": lambda repo: _in_the_place_of(repo, "docs", True),
+    "a junction for a tracked file": lambda repo: _in_the_place_of(repo, "docs/plan.md", True),
+    "a junction in a new folder": _new_junction,
+    "the git file of a new folder": lambda repo: _put(repo / "new/docs/.git", f"gitdir: {SLASHED}\n"),
+    "a name in the index": lambda repo: _name_in_the_index(repo, SLASHED),
+    "a name in the index that goes up": lambda repo: _name_in_the_index(repo, "docs/../../far/x"),
+    "a name in the commit": lambda repo: _name_in_the_commit(repo, SLASHED),
+}
+
+
+@windows
+@needs_git
+@pytest.mark.parametrize("way", LEADS_AWAY)
+def test_git_is_not_started_where_something_deeper_leads_away(way, tmp_path):
+    repo = _repository(tmp_path / "demo-app")
+    LEADS_AWAY[way](repo)
+    assert not _is_read(repo)
+
+
+@windows
+@needs_git
+def test_a_folder_of_references_that_a_setting_names_is_not_opened(tmp_path):
+    """Git refuses some of these settings, but only after it looked there."""
+    repo = _repository(tmp_path / "demo-app")
+    with _pipe("\\HEAD") as (path, opened):
+        place = path.replace("\\", "/")
+        _add_setting(repo / ".git", ELSEWHERE.replace(SLASHED, place))
+        assert not _is_read(repo)
+        assert not opened()
+
+
+@windows
+@needs_git
+def test_folders_of_a_repository_that_stay_here_are_still_read(tmp_path):
+    repo = _repository(tmp_path / "demo-app")
+    _repository(repo / "new" / "nested")
+    _put(tmp_path / "local" / "x.md", "x\n")
+    _junction(tmp_path / "local", repo / "new" / "junction")
+    # Git does not look into an ignored folder, so neither is it looked into here.
+    _put(repo / ".gitignore", "/[ab]uild/\n")
+    (repo / "build" / "deep").mkdir(parents=True)
+    _link(REFUSED_TARGET, tmp_path / "far", True)
+    _junction(tmp_path / "far", repo / "build" / "deep" / "docs")
+    listed = [entry[3:] for entry in gc.collect_changes(str(repo))["porcelain"].split("\x00") if entry]
+    assert sorted(listed) == [".gitignore", "new/junction/x.md", "new/nested/", "notes.md"]
+    # The repository can itself be opened through a link.
+    _link("demo-app", tmp_path / "same-app", True)
+    assert _is_read(tmp_path / "same-app")
+    _junction(tmp_path / "far", repo / "new" / "docs")
+    assert not _is_read(repo) and not _is_read(tmp_path / "same-app")
+
+
 @needs_git
 def test_a_linked_worktree_and_a_submodule_are_still_read(tmp_path):
     repo, worktree = _repository(tmp_path / "demo-app"), tmp_path / "docs-site"
@@ -438,11 +670,10 @@ def test_a_linked_worktree_and_a_submodule_are_still_read(tmp_path):
         return [entry[3:] for entry in gc.collect_changes(str(repo))["porcelain"].split("\x00") if entry]
 
     assert changed() == ["notes.md", "part"]
-    if os.name == "nt":  # one that leads away is left out, and the repository around it is still read
+    if os.name == "nt":  # git opens what a submodule names, whatever it is told about submodules
         (repo / "part" / ".git").unlink()
         (repo / "part" / ".git").write_text(f"gitdir: {REFUSED_TARGET}\n", encoding="utf-8")
-        assert _is_read(repo)
-        assert changed() == ["notes.md"]
+        assert not _is_read(repo)
 
 
 @needs_git
