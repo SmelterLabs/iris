@@ -786,6 +786,15 @@ pub fn update_project(
                 agent.default_project = Some(clean.path.clone());
             }
         }
+        for request in cfg.ui.saved_requests.iter_mut() {
+            if request
+                .project_path
+                .as_deref()
+                .is_some_and(|p| normalize_path_key(p) == old_path)
+            {
+                request.project_path = Some(clean.path.clone());
+            }
+        }
         unhide_folder(cfg, &clean.path);
     }
 
@@ -2332,6 +2341,55 @@ mod tests {
         raw["ui"].as_object_mut().unwrap().remove("hiddenProjects");
         let old: IrisConfig = serde_json::from_value(raw).expect("older file");
         assert!(old.ui.hidden_projects.is_empty());
+    }
+
+    #[test]
+    fn saved_requests_survive_a_restart_other_saves_and_a_moved_project() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut cfg = project_config();
+        cfg.ui = cfg
+            .ui
+            .patched(serde_json::json!({
+                "savedRequests": [
+                    { "id": "a", "text": "Check the build\nand say why", "name": "Build", "projectPath": "/workspace/demo-app" },
+                    { "id": "b", "text": "Draft the notes" },
+                ],
+                "showNewChatIdeas": false,
+            }))
+            .expect("patch");
+        crate::config::save_config(&path, &cfg).expect("save");
+        let mut loaded = crate::config::load_or_init_config(&path).expect("load");
+        assert_eq!(loaded.ui.saved_requests, cfg.ui.saved_requests);
+        assert_eq!(loaded.ui.saved_requests.len(), 2);
+        assert!(!loaded.ui.show_new_chat_ideas);
+
+        let other = loaded.ui.patched(serde_json::json!({ "groupBy": "agent" })).expect("patch");
+        assert_eq!(other.saved_requests, cfg.ui.saved_requests);
+
+        // A project that moves to another folder takes its requests along.
+        update_project(
+            &mut loaded,
+            "demo-app",
+            &ProjectInput {
+                name: "Demo App".to_string(),
+                path: "/workspace/moved-app".to_string(),
+                ..ProjectInput::default()
+            },
+        )
+        .expect("update");
+        assert_eq!(loaded.ui.saved_requests[0].project_path.as_deref(), Some("/workspace/moved-app"));
+        assert_eq!(loaded.ui.saved_requests[1].project_path, None);
+
+        // One unreadable row is left out; a file from before the setting has none and shows the ideas.
+        let mut raw = serde_json::to_value(&cfg).unwrap();
+        raw["ui"]["savedRequests"].as_array_mut().unwrap().push(serde_json::json!({ "id": 3 }));
+        let read: IrisConfig = serde_json::from_value(raw.clone()).expect("one bad row is skipped");
+        assert_eq!(read.ui.saved_requests, cfg.ui.saved_requests);
+        raw["ui"].as_object_mut().unwrap().remove("savedRequests");
+        raw["ui"].as_object_mut().unwrap().remove("showNewChatIdeas");
+        let old: IrisConfig = serde_json::from_value(raw).expect("older file");
+        assert!(old.ui.saved_requests.is_empty() && old.ui.show_new_chat_ideas);
     }
 
     #[test]

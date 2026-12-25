@@ -33,7 +33,7 @@ The saved interface state is the `ui` section of the config file. Since one Iris
 | Scope | Keys |
 |---|---|
 | **Device**: this screen's arrangement | `sidebarCollapsed`, `sidebarWidth`, `rightRailOpen`, `rightRailTab`, `rightRailWidth`, `rightRailSplit`, `rightRailSecondaryTab`, `environmentHiddenSections`, `chatTextSize`, `sidebarTextSize`, `density`, `chatWidth`, `statusBarVisible`, `statusBarHiddenItems`, `statusBarAccountUsage`, `menuTransparency`, `mutedAlerts` |
-| **Shared**: the person's workspace | `smartFolders`, `groupBy`, `orderBy`, `orderDirection`, `projectOrder`, `projectOrderMode`, `agentOrder`, `hiddenProjects`, `collapsedGroups`, `favoriteModels`, `newSessionDefaults`, `folderStartDirs`, `hostFilter`, `startupAgentId`, `activityDetail`, `showMessageTimestamps`, `showMessageUsage`, `updateChannel`, `autoResumeAfterRestart` |
+| **Shared**: the person's workspace | `smartFolders`, `groupBy`, `orderBy`, `orderDirection`, `projectOrder`, `projectOrderMode`, `agentOrder`, `hiddenProjects`, `collapsedGroups`, `favoriteModels`, `newSessionDefaults`, `savedRequests`, `showNewChatIdeas`, `folderStartDirs`, `hostFilter`, `startupAgentId`, `activityDetail`, `showMessageTimestamps`, `showMessageUsage`, `updateChannel`, `autoResumeAfterRestart` |
 
 The rail's maximised state and the sandbox sessions are not saved at all.
 

@@ -90,6 +90,16 @@ export function previewConfig(): IrisConfig {
       menuTransparency: 'glass',
       autoResumeAfterRestart: true,
       favoriteModels: [{ provider: 'anthropic', model: 'claude-fable-5-2' }],
+      savedRequests: [
+        { id: 'request-week', text: 'Summarize what changed this week' },
+        {
+          id: 'request-tests',
+          text: 'Check for failing tests and explain them.\nDo not change any code yet.',
+          name: 'Check for failing tests',
+          projectPath: '/workspace/demo-app',
+        },
+        { id: 'request-notes', text: 'Draft the release notes', projectPath: '/workspace/demo-app' },
+      ],
     },
     agentSettings: {
       global: {

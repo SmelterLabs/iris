@@ -822,6 +822,15 @@ select optgroup {
   color: var(--ink);
 }
 
+/* A saved request under the message box of a new chat: the user's own, so in the accent. */
+.iris-request-pill {
+  background: var(--accent-soft);
+}
+
+.iris-request-pill:hover {
+  background: color-mix(in srgb, var(--accent) 22%, var(--accent-soft));
+}
+
 .iris-pill-active {
   background: var(--glass-selected);
   -webkit-backdrop-filter: var(--g-blur-pill);

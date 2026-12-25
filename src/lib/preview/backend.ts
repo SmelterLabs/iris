@@ -2191,6 +2191,9 @@ const handlers: Record<string, Handler> = {
       state.config.agents = state.config.agents.map((a) =>
         a.defaultProject === before.path ? { ...a, defaultProject: after.path } : a,
       );
+      state.config.ui.savedRequests = (state.config.ui.savedRequests ?? []).map((r) =>
+        r.projectPath === before.path ? { ...r, projectPath: after.path } : r,
+      );
       unhideFolder(after.path);
     }
     return workspaceChanged();

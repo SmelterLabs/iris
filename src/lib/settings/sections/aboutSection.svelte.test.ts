@@ -63,6 +63,7 @@ const UI: SettingsUiState = {
     namingModel: null,
   },
   startupAgentId: null,
+  showNewChatIdeas: true,
   agentSettings: { global: { defaultModel: null, fallbackModels: [] }, agents: [] },
   statusBarVisible: true,
   statusBarAccountUsage: false,
