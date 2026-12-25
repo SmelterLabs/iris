@@ -568,8 +568,18 @@ class SealedRepo:
         submodules = "--submodule=log" if log else "--submodule=short"
         return self._read(self.top, (*own, submodules, *options, self._base(), "--", *paths), _up_to(limit))
 
+    def is_untracked(self, path: str) -> bool:
+        """Whether git lists this very file as new: not in the index, not ignored, and not behind a
+        symbolic link."""
+        args = ("ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", path)
+        answer = self._read(self.top, args, _up_to(MAX_SHORT_ANSWER_BYTES))
+        if answer.code not in (0, None):
+            raise GitFailure(FAILED)
+        return os.fsencode(path.replace(os.sep, "/")) in answer.data.split(b"\x00")
+
     def diff_untracked(self, path: str, limit: int) -> Output:
-        """The diff of a file that git does not know yet: everything in it is new."""
+        """The diff of a file that git does not know yet: everything in it is new. Ask
+        ``is_untracked`` first, because this shows any file."""
         # Git reads /dev/null as "no file" on every platform.
         own = ("diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color")
         return self._read(self.top, (*own, "--", "/dev/null", path), _up_to(limit))

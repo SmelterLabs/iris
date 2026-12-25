@@ -16,12 +16,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Room for the chat beside the workspace rail:** On a tablet or in a small window, opening the rail no longer squeezes the chat until an approval cannot be read. The chat now keeps 480 pixels where the window has them (it was 288). If the sidebar does not fit as well, it closes while the rail is open and comes back afterwards; the sidebar button or `Ctrl+B` slides it over the chat in the meantime.
 - **Sessions that need you stay in the list:** A project or agent in the sidebar still lists three sessions, and now also every other one that is unread, waiting for your approval or answer, or failed. When you close the project or agent, its heading shows the amber diamond for waiting or failed sessions and the green dot for unread ones.
 
 ### Security
 
 - **Variable references in model settings:** In Hermes, `${NAME}` in a setting stands for a variable on the gateway, which can be a key. Fallback models, sub-agent defaults, computer use and custom endpoints now show such a reference as it is written, never its value, and Iris can no longer add one. Those you wrote in the Hermes configuration keep working and stay in place when you edit the setting; Iris now lists `${NAME}` there instead of the model name behind it. Changing these settings also no longer writes a neighbouring entry's key into `config.yaml`. Update the bridge plugin on each host to get this.
 - **What a reply can show or do:** Text and HTML in a reply can no longer imitate or cover Iris's own controls, change what **Copy** or **Send to terminal** uses, ask for input, or lead the Iris window to another page. **Pictures, audio and video from the web now wait for a click** on a button that names the server; files from your agents and projects show as before. An approval counts only for the request on the card you clicked: further requests wait their turn, hidden characters are spelled out, and a long request has to be read to its end before it can be allowed. On a voice call, only something you said starts, corrects or cancels work, always in your own words.
+- **Files with passwords and keys stay closed everywhere:** File previews, downloads, pictures and recordings in a chat, and the diffs in the **Changes** tab now follow one rule, on this computer and, once the bridge plugin is updated there, on other hosts. New on the list are the settings and sign-ins in a Hermes folder (such as `config.yaml` and `auth.json`), the files in which Iris keeps its own keys, the contents of `.git`, `.envrc`, and the saved sign-ins of common command line programs. A file renamed from a refused one, and a folder that contains one with changes, show no diff. Documents, attachments, skills and workspaces in a Hermes folder still open, and **Reveal** still shows where a settings file lies.
 
 ## [0.4.5] - 2026-12-25
 

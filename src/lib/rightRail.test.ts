@@ -21,6 +21,7 @@ import {
   rightRailPresetWidth,
   rightRailShowsLabels,
   rightRailTab,
+  sidebarFitsBesideRail,
 } from './rightRail';
 import { RIGHT_RAIL_TAB_BODIES } from './rightRailTabs';
 
@@ -89,7 +90,7 @@ describe('right rail width', () => {
   it('has the documented limits', () => {
     expect(RIGHT_RAIL_DEFAULT_WIDTH).toBe(420);
     expect(RIGHT_RAIL_MIN_WIDTH).toBe(320);
-    expect(RIGHT_RAIL_CHAT_WIDTH).toBe(288);
+    expect(RIGHT_RAIL_CHAT_WIDTH).toBe(480);
   });
 
   it('keeps a width that is inside the limits', () => {
@@ -100,7 +101,7 @@ describe('right rail width', () => {
   it('clamps to the minimum and maximum', () => {
     expect(clampRightRailWidth(10)).toBe(RIGHT_RAIL_MIN_WIDTH);
     expect(clampRightRailWidth(-500)).toBe(RIGHT_RAIL_MIN_WIDTH);
-    expect(clampRightRailWidth(5000, 2560)).toBe(2272);
+    expect(clampRightRailWidth(5000, 2560)).toBe(2080);
   });
 
   it('rounds to whole pixels', () => {
@@ -124,13 +125,22 @@ describe('right rail width', () => {
     }
   });
 
-  it('leaves 288 pixels of chat beyond the visible sidebar', () => {
-    expect(rightRailMaxWidthFor(2560, 320)).toBe(1952);
-    expect(rightRailMaxWidthFor(2560, 560)).toBe(1712);
-    expect(rightRailMaxWidthFor(2560, 0)).toBe(2272);
-    expect(clampRightRailWidth(2272, 1100, 320)).toBe(492);
+  it('leaves 480 pixels of chat beyond the visible sidebar', () => {
+    expect(rightRailMaxWidthFor(2560, 320)).toBe(1760);
+    expect(rightRailMaxWidthFor(2560, 560)).toBe(1520);
+    expect(rightRailMaxWidthFor(2560, 0)).toBe(2080);
+    expect(clampRightRailWidth(2272, 1280, 320)).toBe(480);
     expect(rightRailMaxWidthFor(768, 320)).toBe(RIGHT_RAIL_MIN_WIDTH);
-    expect(rightRailMaxWidthFor(1200, Number.NaN)).toBe(912);
+    expect(rightRailMaxWidthFor(1200, Number.NaN)).toBe(720);
+  });
+
+  it('says when the sidebar, 480 pixels of chat and the narrowest rail fit side by side', () => {
+    expect(sidebarFitsBesideRail(320, 1280)).toBe(true);
+    expect(sidebarFitsBesideRail(320, 1120)).toBe(true);
+    expect(sidebarFitsBesideRail(320, 1119)).toBe(false);
+    expect(sidebarFitsBesideRail(240, 1024)).toBe(false);
+    expect(sidebarFitsBesideRail(560, 1280)).toBe(false);
+    expect(sidebarFitsBesideRail(320, 0)).toBe(true);
   });
 });
 
@@ -156,7 +166,7 @@ describe('right rail width presets', () => {
   it('offers half the window even above 900 pixels', () => {
     expect(nextRightRailPreset(900, 2400)).toBe('wide');
     expect(nextRightRailPreset(1200, 2400)).toBe('normal');
-    expect(nextRightRailPreset(492, 1100, 320)).toBe('normal');
+    expect(nextRightRailPreset(480, 1280, 320)).toBe('normal');
   });
 });
 

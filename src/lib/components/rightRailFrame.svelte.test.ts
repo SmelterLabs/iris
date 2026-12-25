@@ -295,26 +295,26 @@ describe('width', () => {
   });
 
   it('clamps the width shown to the window without rewriting the saved one', () => {
-    const { calls } = render({ width: 900, reservedWidth: 320 });
-    expect(rail()?.style.width).toBe('900px');
-    setWindowWidth(1000);
-    expect(rail()?.style.width).toBe('392px');
-    expect(handle().getAttribute('aria-valuemax')).toBe('392');
+    const { calls } = render({ width: 780, reservedWidth: 320 });
+    expect(rail()?.style.width).toBe('780px');
+    setWindowWidth(1200);
+    expect(rail()?.style.width).toBe('400px');
+    expect(handle().getAttribute('aria-valuemax')).toBe('400');
     expect(calls.widths).toEqual([]);
     setWindowWidth(WINDOW_WIDTH);
-    expect(rail()?.style.width).toBe('900px');
+    expect(rail()?.style.width).toBe('780px');
   });
 
   it('fits a saved width around sidebar changes without rewriting it', () => {
     setWindowWidth(2560);
     const { calls, props } = render({ width: 2272, reservedWidth: 320 });
-    expect(rail()?.style.width).toBe('1952px');
+    expect(rail()?.style.width).toBe('1760px');
     props.reservedWidth = 460;
     flushSync();
-    expect(rail()?.style.width).toBe('1812px');
+    expect(rail()?.style.width).toBe('1620px');
     props.reservedWidth = 0;
     flushSync();
-    expect(rail()?.style.width).toBe('2272px');
+    expect(rail()?.style.width).toBe('2080px');
     expect(calls.widths).toEqual([]);
   });
 
@@ -330,7 +330,7 @@ describe('width', () => {
       RIGHT_RAIL_DEFAULT_WIDTH + RIGHT_RAIL_KEYBOARD_STEP,
       RIGHT_RAIL_DEFAULT_WIDTH,
       RIGHT_RAIL_MIN_WIDTH,
-      WINDOW_WIDTH - 288,
+      WINDOW_WIDTH - 480,
       RIGHT_RAIL_DEFAULT_WIDTH,
     ]);
   });
@@ -369,11 +369,11 @@ describe('width', () => {
     expect(frames.length).toBe(1);
     frames[0](0);
     flushSync();
-    expect(rail()?.style.width).toBe('1952px');
+    expect(rail()?.style.width).toBe('1760px');
     expect(handle().classList.contains('iris-resize-handle-active')).toBe(true);
     expect(calls.widths).toEqual([]);
     pointer('pointerup', 220);
-    expect(calls.widths).toEqual([1952]);
+    expect(calls.widths).toEqual([1760]);
     expect(handle().classList.contains('iris-resize-handle-active')).toBe(false);
     press(handle(), 'Enter');
     expect(rail()?.style.width).toBe('420px');
@@ -440,11 +440,11 @@ describe('width presets', () => {
   });
 
   it('keeps Wide within the space beside the sidebar and chat', () => {
-    setWindowWidth(1200);
+    setWindowWidth(1400);
     const { calls } = render({ reservedWidth: 320 });
     presetButton().click();
     flushSync();
-    expect(calls.widths).toEqual([592]);
+    expect(calls.widths).toEqual([600]);
     expect(presetButton().dataset.preset).toBe('normal');
   });
 });

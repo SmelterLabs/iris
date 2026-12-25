@@ -1,21 +1,22 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import importlib
 import json
+import os
+import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
 
 def _load():
-    path = Path(__file__).resolve().parents[1] / "file_preview.py"
-    spec = importlib.util.spec_from_file_location("iris_gateway_bridge_file_preview", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """The module inside a package of its own, as the gateway loads it."""
+    package = ModuleType("iris_file_preview_test")
+    package.__path__ = [str(Path(__file__).resolve().parents[1])]
+    sys.modules[package.__name__] = package
+    return importlib.import_module(f"{package.__name__}.file_preview")
 
 
 fp = _load()
@@ -253,6 +254,139 @@ def test_download_streams_any_file_over_http_but_the_refused_ones(project, monke
             assert (await get("bundle.zip", download=""))[0] == 415
 
     asyncio.run(run())
+
+
+def _download(path, method="GET", **headers):
+    """One download over HTTP on this computer: ``(status, headers, body)``."""
+    pytest.importorskip("aiohttp")
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    async def run():
+        async def route(request):
+            return await fp.handle_read_file(OpenAdapter(), request)
+
+        app = web.Application()
+        app.router.add_get(fp.ROUTE_PATH, route)
+        async with TestClient(TestServer(app)) as client:
+            params = {"path": str(path), "download": "1"}
+            named = {name.replace("_", "-"): value for name, value in headers.items()}
+            async with client.request(method, fp.ROUTE_PATH, params=params, headers=named) as resp:
+                return resp.status, resp.headers.copy(), await resp.read()
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("query", [{}, {"download": "1"}])
+def test_keys_of_hermes_iris_and_git_are_neither_read_nor_saved(tmp_path, monkeypatch, no_known_homes, query):
+    pytest.importorskip("aiohttp")
+    home, project = tmp_path / "home", tmp_path / "demo-app"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    refused = [
+        home / "config.yaml", home / "auth.json", home / "profiles" / "agent-alpha" / "config.yaml",
+        project / ".git" / "config", project / ".git" / "objects" / "1a" / "2b", project / ".envrc",
+        project / "iris" / "web-devices.json", project / "iris" / "web-pairing-code.json",
+        project / "iris" / "secrets.json", project / ".codex" / "auth.json",
+    ]  # fmt: skip
+    for path in refused:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'{"iris:host:host-local": "invented"}')
+        response = _read(path=str(path), **query)
+        assert response.status == 403, path
+        assert _body(response)["error"]["code"] == "path_denied"
+    for path in (home / "SOUL.md", project / "secrets.json", project / "config.yaml"):
+        path.write_bytes(b'{"stage": "demo"}')
+        assert _read(path=str(path)).status == 200, path
+
+
+@pytest.fixture
+def swap(project, link_in_place_of):
+    """Puts a link to the refused ``.ssh`` folder in the place of ``docs``, which has a file of the
+    same name."""
+    docs = project / "docs"
+    (docs / "config").write_bytes(b"public")
+    return SimpleNamespace(path=docs / "config", replace=lambda: link_in_place_of(docs, project / ".ssh"))
+
+
+@pytest.mark.parametrize("query", [{}, {"download": "1"}])
+def test_a_link_put_in_place_after_the_path_was_checked_is_refused(swap, monkeypatch, query):
+    pytest.importorskip("aiohttp")
+    check = fp.resolve_target
+
+    def check_then_replace(*args):
+        resolved = check(*args)
+        swap.replace()
+        return resolved
+
+    monkeypatch.setattr(fp, "resolve_target", check_then_replace)
+    response = _read(path=str(swap.path), **query)
+    assert response.status == 403
+    assert _body(response)["error"]["code"] == "path_denied"
+
+
+def test_a_download_is_sent_from_the_file_that_was_checked(swap, monkeypatch):
+    check = fp.download_target
+    handles = []
+
+    def check_then_replace(*args):
+        handle, name = check(*args)
+        handles.append(handle)
+        try:
+            swap.replace()
+        except PermissionError:
+            assert os.name == "nt"  # which keeps a folder in place while a file in it is open
+        return handle, name
+
+    monkeypatch.setattr(fp, "download_target", check_then_replace)
+    status, _, body = _download(swap.path)
+    assert (status, body) == (200, b"public")
+    assert [handle.closed for handle in handles] == [True]
+
+
+def test_download_answers_ranges_and_conditions(project):
+    path = project / "film.bin"
+    content = bytes(range(256)) * 2048  # more than one chunk
+    path.write_bytes(content)
+    size = len(content)
+
+    status, headers, body = _download(path)
+    assert (status, body) == (200, content)
+    assert headers["Content-Length"] == str(size)
+    assert headers["Accept-Ranges"] == "bytes"
+    etag, modified = headers["ETag"], headers["Last-Modified"]
+
+    for spec, first, last in (
+        ("bytes=5-", 5, size - 1),
+        ("bytes=-7", size - 7, size - 1),
+        (f"bytes=-{size + 1}", 0, size - 1),
+        (f"bytes=70000-{size + 100}", 70000, size - 1),
+    ):
+        status, headers, body = _download(path, Range=spec)
+        assert (status, body) == (206, content[first : last + 1]), spec
+        assert headers["Content-Range"] == f"bytes {first}-{last}/{size}"
+        assert headers["Content-Length"] == str(last - first + 1)
+    for spec in (f"bytes={size}-", "bytes=9-3", "lines=1-2"):
+        status, headers, body = _download(path, Range=spec)
+        assert (status, headers["Content-Range"], body) == (416, f"bytes */{size}", b""), spec
+
+    earlier = "Thu, 01 Jan 2015 00:00:00 GMT"
+    for condition, expected in (
+        ({"If_None_Match": etag}, 304),
+        ({"If_None_Match": '"other"'}, 200),
+        ({"If_Modified_Since": modified}, 304),
+        ({"If_Modified_Since": earlier}, 200),
+        ({"If_Match": etag}, 200),
+        ({"If_Match": '"other"'}, 412),
+        ({"If_Unmodified_Since": modified}, 200),
+        ({"If_Unmodified_Since": earlier}, 412),
+        ({"If_Range": modified, "Range": "bytes=0-9"}, 206),
+        ({"If_Range": earlier, "Range": "bytes=0-9"}, 200),
+    ):
+        status, _, body = _download(path, **condition)
+        assert (status, len(body)) == (expected, {200: size, 206: 10}.get(expected, 0)), condition
+
+    status, headers, body = _download(path, method="HEAD")
+    assert (status, headers["Content-Length"], body) == (200, str(size), b"")
 
 
 def test_refuses_unauthenticated_calls(project):

@@ -45,6 +45,12 @@ describe('sidebar width', () => {
     expect(clampSidebarWidth(300, viewport)).toBe(300);
   });
 
+  it('leaves more room when the panes beside it need it', () => {
+    expect(clampSidebarWidth(560, 1280, 800)).toBe(480);
+    expect(clampSidebarWidth(320, 1280, 800)).toBe(320);
+    expect(sidebarMaxWidthFor(2560, 800)).toBe(SIDEBAR_MAX_WIDTH);
+  });
+
   it('never goes below the minimum, even in a very narrow window', () => {
     expect(sidebarMaxWidthFor(400)).toBe(SIDEBAR_MIN_WIDTH);
     expect(clampSidebarWidth(500, 400)).toBe(SIDEBAR_MIN_WIDTH);
