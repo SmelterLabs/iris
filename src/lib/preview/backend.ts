@@ -27,6 +27,7 @@ import type {
   HostConfig,
   IrisConfig,
   JobRecord,
+  JobRuns,
   ModelSwitchEvent,
   NewSessionDefaults,
   PersistedMessage,
@@ -37,7 +38,9 @@ import type {
   SubagentModelConfig,
   UiPreferences,
 } from '../types';
+import { isSameAddress } from '../settings/workspace';
 import { hiddenProjectKey, hiddenSessionTest } from '../hiddenProjects';
+import { parseCron } from '../jobSchedule';
 import { parseReasoningEffort } from '../reasoningEffort';
 import { bindingFor, matchesBinding, type LocalModelEntry, type LocalModelPlan, type LocalModelSettings, type ModelBinding } from '../localModels';
 import {
@@ -54,6 +57,7 @@ import {
   SAMPLE_TASKS_UNSUPPORTED_HOST,
   SAMPLE_TASK_TICK_SECS,
   type SampleBackgroundTask,
+  hoursTo,
   previewAccountPool,
   previewConfig,
   previewModelOptions,
@@ -149,6 +153,14 @@ function nowSecs(): number {
   return Math.floor(Date.now() / 1000);
 }
 
+/** A typed schedule as a gateway stores it: an interval, one moment or cron code. */
+function parsedSchedule(text: string): Record<string, unknown> {
+  const interval = /^(?:every\s+)?(\d+)\s*(m|h)$/.exec(text.trim());
+  if (interval) return { kind: 'interval', minutes: Number(interval[1]) * (interval[2] === 'h' ? 60 : 1) };
+  if (/^(?:once|in)\s|^\d{4}-\d{2}-\d{2}/.test(text.trim())) return { kind: 'once' };
+  return { kind: 'cron', expr: text };
+}
+
 function freshState(): PreviewState {
   const now = nowSecs();
   const config = previewConfig();
@@ -177,7 +189,7 @@ function freshState(): PreviewState {
       archived: sample.archived === true,
       createdAt: updatedAt - messages.length * 40 - 120,
       updatedAt,
-      source: 'api_server',
+      source: sample.source ?? 'api_server',
       messages,
       nextMessageId: messages.length + 1,
     };
@@ -193,7 +205,7 @@ function freshState(): PreviewState {
       name: job.name,
       prompt: job.prompt,
       scheduleDisplay: job.expr,
-      schedule: { kind: 'cron', expr: job.expr },
+      schedule: parsedSchedule(job.expr),
       timezone: null,
       enabled: job.enabled,
       state: job.enabled ? 'scheduled' : 'paused',
@@ -974,13 +986,28 @@ function findJob(agentId: unknown, jobId: unknown): JobRecord {
   return job;
 }
 
+/** When a job made or changed in Preview would run; null for a schedule Preview does not work out. */
+function nextRunOf(text: string): string | null {
+  const schedule = parsedSchedule(text);
+  const times = parseCron(text);
+  let hours: number | null = null;
+  if (typeof schedule.minutes === 'number') hours = schedule.minutes / 60;
+  else if (times?.kind === 'daily') hours = hoursTo(1, times.hour, times.minute, times.days);
+  else if (times?.kind === 'hours') {
+    const { minute, hours: step } = times;
+    hours = Math.min(...Array.from({ length: 24 / step }, (_, i) => hoursTo(1, i * step, minute)));
+  }
+  return hours === null ? null : new Date(Date.now() + hours * 3_600_000).toISOString();
+}
+
 function applyJobBody(job: JobRecord, body: Args): JobRecord {
   const next = { ...job };
   if (typeof body.name === 'string') next.name = body.name;
   if (typeof body.prompt === 'string') next.prompt = body.prompt;
   if (typeof body.schedule === 'string') {
-    next.schedule = { kind: 'cron', expr: body.schedule };
+    next.schedule = parsedSchedule(body.schedule);
     next.scheduleDisplay = body.schedule;
+    if (next.enabled) next.nextRunAt = nextRunOf(body.schedule);
   }
   if (typeof body.timezone === 'string') next.timezone = body.timezone || null;
   return next;
@@ -1966,6 +1993,17 @@ const handlers: Record<string, Handler> = {
     clone(state.jobs)
       .filter((job) => job.agentId === agentId)
       .map((job) => ({ ...job, agentName: agentOf(job.agentId).name })),
+  list_job_runs: ({ agentId, jobId }): JobRuns => {
+    findJob(agentId, jobId);
+    const sessionId = SAMPLE_JOBS.find((j) => j.id === jobId)?.runSessionId;
+    const session = state.sessions.find((s) => s.agentId === agentId && s.id === sessionId);
+    return {
+      supported: true,
+      runs: session
+        ? [{ sessionId: session.id, startedAt: session.createdAt, endedAt: session.updatedAt, running: false }]
+        : [],
+    };
+  },
   create_job: ({ agentId, body }) => {
     const agent = agentOf(agentId);
     const job = applyJobBody(
@@ -1983,7 +2021,7 @@ const handlers: Record<string, Handler> = {
         state: 'scheduled',
         model: null,
         provider: null,
-        nextRunAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
+        nextRunAt: null,
         lastRunAt: null,
         pausedReason: null,
       },
@@ -2009,16 +2047,18 @@ const handlers: Record<string, Handler> = {
         pausedReason: 'Paused by the user.',
       }),
     ),
-  resume_job: ({ agentId, jobId }) =>
-    clone(
+  resume_job: ({ agentId, jobId }) => {
+    const job = findJob(agentId, jobId);
+    return clone(
       replaceJob({
-        ...findJob(agentId, jobId),
+        ...job,
         enabled: true,
         state: 'scheduled',
-        nextRunAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
+        nextRunAt: nextRunOf(job.scheduleDisplay ?? ''),
         pausedReason: null,
       }),
-    ),
+    );
+  },
   run_job_now: ({ agentId, jobId }) =>
     clone(replaceJob({ ...findJob(agentId, jobId), lastRunAt: new Date().toISOString() })),
 
@@ -2031,9 +2071,13 @@ const handlers: Record<string, Handler> = {
     return workspaceChanged();
   },
   settings_update_host: ({ hostId, input }) => {
-    state.config.hosts = state.config.hosts.map((h) =>
-      h.id === hostId ? hostFromInput(record(input), h) : h,
-    );
+    state.config.hosts = state.config.hosts.map((h) => {
+      if (h.id !== hostId) return h;
+      const next = hostFromInput(record(input), h);
+      // A token stays with the address it was entered for.
+      if (!isSameAddress(next.baseUrl, h.baseUrl)) state.tokensCleared.add(h.id);
+      return next;
+    });
     return workspaceChanged();
   },
   settings_remove_host: ({ hostId, agents, reassignTo }) => {

@@ -386,7 +386,7 @@
   let error = $state<string | null>(null);
   let actionError = $state<string | null>(null);
   let activeView = $state<'sessions' | 'crons'>('sessions');
-  /** A job a chat's job chip asked the Crons view to show; the view takes it once. */
+  /** A job a chat's job chip asked the Schedules view to show; the view takes it once. */
   let cronsFocusJob = $state<{ agentId: string; jobId: string } | null>(null);
 
   function openJobInCrons(job: { agentId: string; id: string }) {
@@ -985,7 +985,7 @@
     if (selectedSessionKey === key) selectedSessionKey = null;
   }
 
-  // The session the user is looking at. Opening Settings or the Crons view counts as leaving.
+  // The session the user is looking at. Opening Settings or the Schedules view counts as leaving.
   const sessionInView = $derived(
     activeView === 'sessions' && !settingsOpen ? selectedSessionKey : null,
   );
@@ -4529,7 +4529,7 @@
             activeView = 'crons';
           }}
         >
-          Crons
+          Schedules
         </button>
       </nav>
 
@@ -4766,6 +4766,8 @@
             onToggleRail={toggleRightRail}
             focusJob={cronsFocusJob}
             onFocusJobTaken={() => (cronsFocusJob = null)}
+            onOpenRun={({ agentId, sessionId }) =>
+              void openDeepLinkTarget({ agentId, sessionId, host: null, profile: null })}
           />
         {/if}
       {:else if selectedSession}

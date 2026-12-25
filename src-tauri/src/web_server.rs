@@ -231,6 +231,8 @@ async fn handle_events(
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = ctx.subscribe_events();
     let stream = BroadcastStream::new(rx).filter_map(|item| match item {
+        // Only takes up room in the channel (see `WebEvent`).
+        Ok(ev) if ev.event.is_empty() => None,
         Ok(ev) => {
             let data = serde_json::to_string(&ev.payload).unwrap_or_else(|_| "null".to_string());
             Some(Ok(Event::default().event(ev.event).data(data)))
@@ -909,6 +911,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         "list_agent_jobs" => {
             map_cmd(super::list_agent_jobs(state, req_arg(&args, "agentId")?).await)
         }
+        "list_job_runs" => map_cmd(
+            super::list_job_runs(state, req_arg(&args, "agentId")?, req_arg(&args, "jobId")?).await,
+        ),
         "create_job" => map_cmd(
             super::create_job(state, req_arg(&args, "agentId")?, req_arg(&args, "body")?).await,
         ),
@@ -1053,6 +1058,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             state,
             req_arg(&args, "hostId")?,
             req_arg(&args, "token")?,
+            opt_arg(&args, "baseUrl")?,
         )),
         "settings_clear_host_token" => {
             map_settings(workspace_settings::settings_clear_host_token(

@@ -235,7 +235,7 @@
       {
         id: 'no-session',
         label: 'No session in view',
-        note: 'Settings, Crons, or nothing selected: only the version items remain.',
+        note: 'Settings, Schedules, or nothing selected: only the version items remain.',
         sessionActive: false,
         metrics: null,
         lastUsage: null,

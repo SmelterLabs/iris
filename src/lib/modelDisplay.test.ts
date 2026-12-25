@@ -629,3 +629,13 @@ describe('describeProvider', () => {
     expect(describeProvider('provider-alpha').icon).toBe('generic');
   });
 });
+
+describe('a model id of any length', () => {
+  it('is named without stalling', () => {
+    for (const unit of ['[', '-', 'a:', '1', 'a1']) {
+      const started = performance.now();
+      describeModel(unit.repeat(200_000 / unit.length));
+      expect(performance.now() - started, unit).toBeLessThan(500);
+    }
+  });
+});

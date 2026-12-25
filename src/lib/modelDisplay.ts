@@ -359,6 +359,9 @@ function takeStamps(tokens: string[]): { tokens: string[]; stamp: string | null 
   return { tokens: kept, stamp };
 }
 
+/** Longest model id that is taken apart; the patterns below are slow on longer ones. */
+const MAX_MODEL_ID_CHARS = 512;
+
 function parseModelId(id: string): ParsedId {
   const extras: string[] = [];
   let stamp: string | null = null;
@@ -370,7 +373,7 @@ function parseModelId(id: string): ParsedId {
     else extras.push(value);
   };
 
-  let rest = id.trim().replace(/\[([^\]]*)\]/g, (_match, inner: string) => {
+  let rest = id.slice(0, MAX_MODEL_ID_CHARS).trim().replace(/\[([^\]]*)\]/g, (_match, inner: string) => {
     if (inner.trim()) extras.push(inner.trim());
     return '';
   });

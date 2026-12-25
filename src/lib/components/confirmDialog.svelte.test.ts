@@ -14,6 +14,7 @@ import {
 import type { AgentConfig, HostConfig, JobRecord, SessionSummary } from '../types';
 import ConfirmDialogHost from './ConfirmDialogHost.svelte';
 import CronsWorkspace from './CronsWorkspace.svelte';
+import { chooseMenuItem } from '../contextMenus/menuTestKit';
 import SessionSidebar from './SessionSidebar.svelte';
 
 const ipc = vi.hoisted(() => ({
@@ -390,10 +391,18 @@ describe('deleting a scheduled job', () => {
     return root;
   }
 
+  async function chooseDelete(root: HTMLElement) {
+    const actions = root.querySelector<HTMLButtonElement>('button[aria-label^="More actions"]')!;
+    actions.focus();
+    actions.click();
+    await settle();
+    chooseMenuItem('delete');
+    await settle();
+  }
+
   it('names the job and deletes only after Delete', async () => {
     const root = await renderCrons();
-    buttonByText(root, 'Delete').click();
-    await settle();
+    await chooseDelete(root);
 
     expect(dialog()!.textContent).toContain('Delete scheduled job?');
     expect(dialog()!.textContent).toContain('“Nightly report” will be deleted from Alpha and will no longer run.');
@@ -408,13 +417,11 @@ describe('deleting a scheduled job', () => {
 
   it('deletes nothing when cancelled', async () => {
     const root = await renderCrons();
-    buttonByText(root, 'Delete').click();
-    await settle();
+    await chooseDelete(root);
     cancelButton().click();
     await settle();
 
-    buttonByText(root, 'Delete').click();
-    await settle();
+    await chooseDelete(root);
     press('Escape');
     await settle();
 

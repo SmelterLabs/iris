@@ -33,6 +33,7 @@ import type {
   GatewayToolRoutes,
   HostHealthStatus,
   JobRecord,
+  JobRuns,
   LocalSessionState,
   ModelOptionsResponse,
   NewSessionDefaults,
@@ -341,6 +342,11 @@ export async function listAllJobs(): Promise<AllJobsResponse> {
 export async function listAgentJobs(agentId: string): Promise<JobRecord[]> {
   if (!isTauriRuntime()) return [];
   return invokeCommand<JobRecord[]>('list_agent_jobs', { agentId });
+}
+
+/** The newest runs of one job, where the gateway serves them. */
+export async function listJobRuns(agentId: string, jobId: string): Promise<JobRuns> {
+  return invokeCommand<JobRuns>('list_job_runs', { agentId, jobId });
 }
 
 export async function createJob(

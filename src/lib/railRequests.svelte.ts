@@ -7,6 +7,8 @@
  * it can act on it. Taking a request removes it, so it is never acted on twice, and a newer
  * request replaces one that was not taken yet. Nothing here is saved.
  */
+import { trimEndSlashes } from './sessions';
+
 // The drawer belongs to one chat. A lazy tab must never replay its selection
 // in a different chat, even when the same gateway task appears in both lists.
 interface TaskRequest {
@@ -125,5 +127,5 @@ export function withoutControls(text: string): string {
  * end after the last line, so nothing runs before the user presses Enter.
  */
 export function terminalInputText(text: string): string {
-  return withoutControls(text.replace(/\r\n?/g, '\n')).replace(/\n+$/, '');
+  return trimEndSlashes(withoutControls(text.replace(/\r\n?/g, '\n')), '\n');
 }

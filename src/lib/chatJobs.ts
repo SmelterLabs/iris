@@ -1,4 +1,5 @@
-import type { JobRecord } from './types';
+import { extractMessageParts } from './transcript';
+import type { JobRecord, JobRun, PersistedMessage } from './types';
 
 /**
  * The scheduled jobs a chat created, and the chip in its header that says so.
@@ -213,14 +214,91 @@ export function nextReadDelay(jobs: readonly JobRecord[], nowMs: number): number
   return Math.min(Math.min(...moments) - nowMs, CHAT_JOBS_MAX_WAIT_MS);
 }
 
+function shorten(text: string, maxLength: number): string {
+  const line = text.replace(/\s+/g, ' ').trim();
+  return line.length > maxLength ? `${line.slice(0, maxLength - 1)}…` : line;
+}
+
 /** The last run's outcome in a few words: `ok`, `error: <message>`, or null before any run. */
 export function lastRunResult(job: JobRecord, maxLength = 140): { ok: boolean; text: string } | null {
   const status = lower(job.lastStatus);
   if (jobLastRunFailed(job)) {
-    const message = (job.lastError ?? '').replace(/\s+/g, ' ').trim();
-    const cut = message.length > maxLength ? `${message.slice(0, maxLength - 1)}…` : message;
+    const cut = shorten(job.lastError ?? '', maxLength);
     return { ok: false, text: cut ? `error: ${cut}` : 'error' };
   }
   if (!status) return null;
   return { ok: status === 'ok' || status === 'success' || status === 'completed', text: status };
+}
+
+// --- The last run on the Schedules page ------------------------------------------------------
+
+/** `unknown` is every end the gateway does not call a success or a failure. */
+export type JobVerdict = 'ok' | 'failed' | 'unknown';
+
+const OTHER_ENDS: Record<string, string> = {
+  delivery_failed: 'Finished, but the result could not be delivered.',
+  delivery_queued: 'Finished. The result is waiting to be delivered.',
+  cancelled: 'Cancelled.',
+};
+
+/**
+ * How the last run ended, in a sentence; null for a job that has not run. Only a status the
+ * gateway reports as a success counts as one.
+ */
+export function lastRunVerdict(job: JobRecord): { verdict: JobVerdict; text: string } | null {
+  if (jobLastRunFailed(job)) {
+    return {
+      verdict: 'failed',
+      text: shorten(job.lastError ?? '', 300) || 'The last run failed. The gateway gave no reason.',
+    };
+  }
+  const result = lastRunResult(job);
+  if (result?.ok) return { verdict: 'ok', text: 'Finished.' };
+  if (result) return { verdict: 'unknown', text: OTHER_ENDS[result.text] ?? `Ended as “${result.text}”.` };
+  return job.lastRunAt
+    ? { verdict: 'unknown', text: 'The gateway did not say how the last run ended.' }
+    : null;
+}
+
+/** Failed jobs first; otherwise in the order given. */
+export function failedFirst(jobs: readonly JobRecord[]): JobRecord[] {
+  return [...jobs].sort((a, b) => Number(jobLastRunFailed(b)) - Number(jobLastRunFailed(a)));
+}
+
+/** The gateway's clocks for a run's end and for the job's last run are read moments apart. */
+const SAME_RUN_AFTER_MS = 60_000;
+/** Between the end of a run and the job's record of it lies the delivery of its result. */
+const SAME_RUN_BEFORE_MS = 15 * 60_000;
+
+/**
+ * The run the job's `lastRunAt` and `lastStatus` describe, out of `runs` (newest first). Null
+ * when the newest finished run is another one, so a result is never shown beside the wrong run.
+ */
+export function runOfLastResult(job: JobRecord, runs: readonly JobRun[]): JobRun | null {
+  const last = timeOf(job.lastRunAt);
+  const run = runs.find((r) => !r.running);
+  if (last === null || !run) return null;
+  const at = run.endedAt ?? run.startedAt;
+  if (at === null || at * 1000 > last + SAME_RUN_AFTER_MS) return null;
+  if (run.endedAt !== null && run.endedAt * 1000 < last - SAME_RUN_BEFORE_MS) return null;
+  return run;
+}
+
+/** The first line of a run's final reply without its Markdown, or null when it ended without one. */
+export function runResultLine(messages: readonly PersistedMessage[], maxLength = 200): string | null {
+  const reply = messages.at(-1);
+  if (!reply || reply.role !== 'assistant' || reply.tool_calls?.length) return null;
+  const { text } = extractMessageParts(reply.display_content ?? reply.content);
+  // What an agent answers when a scheduled run has nothing to tell.
+  if (/^\s*\[SILENT\]\s*$/i.test(text)) return 'Nothing to report.';
+  for (const raw of text.split('\n')) {
+    const line = raw
+      .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/, '')
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\*\*|__|`/g, '')
+      .trim();
+    if (!/[\p{L}\p{N}]/u.test(line) || /^(?:~~~|MEDIA:)/.test(line)) continue;
+    return shorten(line, maxLength);
+  }
+  return null;
 }
