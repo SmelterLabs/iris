@@ -1,6 +1,12 @@
 @import "tailwindcss";
+@import "./theme/fonts.css";
 @import "./theme/dusk.css";
 @import "./theme/glass.css";
+
+/* The slashed zero of IBM Plex Mono, which other text in this font gets from the body's `ss03`. */
+@theme {
+  --font-mono--font-feature-settings: "ss03";
+}
 
 /* A phone-sized window: narrower than a tablet in portrait, or too short for three panes
    (a phone on its side). The same rule as `isCompactViewport` in lib/compactViewport.svelte.ts;

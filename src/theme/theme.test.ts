@@ -217,6 +217,42 @@ describe('Dusk to Morning Glass theme', () => {
     expect(glassCss.match(reversed) ?? []).toEqual([]);
   });
 
+  it('brings the first font of each stack along, with files that exist', async () => {
+    const appCss = await readThemeFile('../app.css');
+    expect(appCss).toContain('@import "./theme/fonts.css";');
+    const faces = [...stripCssComments(await readThemeFile('./fonts.css')).matchAll(/@font-face\s*{([^}]*)}/g)].map(
+      ([, body]) => ({
+        family: body.match(/font-family:\s*("[^"]+")/)?.[1],
+        style: body.match(/font-style:\s*(\w+)/)?.[1],
+        file: body.match(/url\("([^"]+)"\)/)?.[1] ?? '',
+      }),
+    );
+    const tokens = parseTokens(await readThemeFile('./dusk.css'));
+    for (const token of ['--font-ui', '--font-mono']) {
+      const first = tokens[token].split(',')[0];
+      const own = faces.filter((face) => face.family === first);
+      expect(new Set(own.map((face) => face.style)), `${token}: ${first}`).toEqual(new Set(['normal', 'italic']));
+    }
+    for (const { file } of faces) expect((await readThemeFile(file)).slice(0, 4), file).toBe('wOF2');
+    const page = await readThemeFile('../../index.html');
+    expect(page).toMatch(/rel="preload" href="\/src\/assets\/fonts\/InterVariable\.woff2"[^>]*crossorigin/);
+  });
+
+  it('ships the font licences in the web files and the installer', async () => {
+    for (const name of ['Inter', 'IBM-Plex-Mono']) {
+      const licence = await readThemeFile(`../../public/licenses/${name}-LICENSE.txt`);
+      expect(licence).toMatch(/^Copyright/);
+      expect(licence).toContain('SIL OPEN FONT LICENSE');
+    }
+    const config = JSON.parse(await readThemeFile('../../src-tauri/tauri.conf.json'));
+    expect(config.bundle.resources).toEqual({ '../public/licenses/': 'licenses/' });
+  });
+
+  it('uses no code font with ligatures, which draw === as three lines', async () => {
+    const { '--font-mono': mono } = parseTokens(await readThemeFile('./dusk.css'));
+    expect(mono).not.toMatch(/Cascadia Code|JetBrains|Fira Code/);
+  });
+
   it('imports dusk.css and glass.css from app.css', async () => {
     const appCss = await readThemeFile('../app.css');
     expect(appCss).toContain('@import "./theme/dusk.css";');
