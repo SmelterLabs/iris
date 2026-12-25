@@ -16,6 +16,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { SIGN_IN_HEADER, _resetSignInForTest, eventStreamUrl, needsSignIn, sessionHeaders, signIn, signedFetch } from './deviceSignIn';
 
 export type TransportUnlistenFn = UnlistenFn;
 
@@ -63,6 +64,9 @@ export function classifyHealthProbe(status: number, body: string): BrowserBacken
   return 'unknown';
 }
 
+/** Whether the server said that its pages sign in (device pairing is on). */
+let signsIn = false;
+
 async function probeBrowserBackend(): Promise<BrowserBackend | 'unknown'> {
   const controller = typeof AbortController === 'undefined' ? null : new AbortController();
   const timer = controller ? setTimeout(() => controller.abort(), HEALTH_PROBE_TIMEOUT_MS) : null;
@@ -76,6 +80,7 @@ async function probeBrowserBackend(): Promise<BrowserBackend | 'unknown'> {
       signal: controller?.signal,
     });
     if (resp.type === 'opaqueredirect' || resp.redirected) return 'unknown';
+    signsIn = resp.headers.has(SIGN_IN_HEADER);
     return classifyHealthProbe(resp.status, await resp.text());
   } catch {
     // No answer at all says nothing about what is mounted here.
@@ -94,7 +99,10 @@ async function probeBrowserBackend(): Promise<BrowserBackend | 'unknown'> {
  */
 function resolveBrowserBackend(): Promise<BrowserBackend> {
   if (browserBackend) return Promise.resolve(browserBackend);
-  browserBackendProbe ??= probeBrowserBackend().then((outcome) => {
+  browserBackendProbe ??= probeBrowserBackend().then(async (outcome) => {
+    // Before the first command, so none is refused first. When this fails, the first command
+    // tries again and shows why.
+    if (signsIn) await signIn().catch(() => {});
     browserBackendProbe = null;
     browserBackend ??= outcome === 'unknown' ? 'web' : outcome;
     return browserBackend;
@@ -141,7 +149,7 @@ export async function invokeCommand<T>(
     const backend = await loadPreviewBackend();
     return backend.handlePreviewCommand(cmd, args ?? {}) as Promise<T>;
   }
-  const resp = await fetch(`/api/cmd/${encodeURIComponent(cmd)}`, {
+  const resp = await signedFetch(`/api/cmd/${encodeURIComponent(cmd)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(args ?? {}),
@@ -217,8 +225,16 @@ function notifyReconnected(): void {
   }
 }
 
+async function askWhyEnded(es: EventSource): Promise<void> {
+  const resp = await fetch('/api/device', { headers: sessionHeaders() });
+  const answer: unknown = await resp.json();
+  if (!needsSignIn(resp.status, answer)) return leaveIfUnpaired(resp.status, answer);
+  await signIn();
+  if (sharedEventSource === es) replaceEventSource();
+}
+
 function openEventSource(replacement: boolean): EventSource {
-  const es = new EventSource('/api/events');
+  const es = new EventSource(eventStreamUrl());
   sharedEventSource = es;
   lastEventAt = Date.now();
   // The browser reconnects an event stream by itself, but events sent while it was down are
@@ -227,11 +243,10 @@ function openEventSource(replacement: boolean): EventSource {
   let dropped = replacement;
   es.addEventListener('error', () => {
     dropped = true;
-    // The stream also ends when this device is removed on the computer. A stream cannot say
-    // why it ended, so ask; a server that is merely away does not answer at all.
-    void fetch('/api/device')
-      .then(async (resp) => leaveIfUnpaired(resp.status, await resp.json()))
-      .catch(() => {});
+    // The stream also ends when this device is removed on the computer, and is refused after
+    // Iris was started again, which ends every session. A stream cannot say why it ended, so
+    // ask; a server that is merely away does not answer at all.
+    void askWhyEnded(es).catch(() => {});
   });
   es.addEventListener('open', () => {
     lastEventAt = Date.now();
@@ -430,4 +445,6 @@ export function _resetWebEventSourceForTest(): void {
   browserBackend = null;
   browserBackendProbe = null;
   previewBackend = null;
+  signsIn = false;
+  _resetSignInForTest();
 }

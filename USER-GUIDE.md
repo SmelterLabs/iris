@@ -1112,7 +1112,7 @@ If Iris runs on your computer, you can open it from the browser of a phone, a ta
 
 A code works once and for five minutes. **Show a new code** replaces it. After five wrong tries a code stops working; after several wrong codes the device is asked to wait before trying again.
 
-**That's it.** The device stays signed in, and it keeps its own layout (see [What's different in the browser](#whats-different-in-the-browser)). You do not pair it again unless you remove it, it stays away for more than about a year, or, on the home network, your computer's address there changes. Add Iris to the device's home screen to open it like an app (see below).
+**That's it.** The device stays signed in, and it keeps its own layout (see [What's different in the browser](#whats-different-in-the-browser)). You do not pair it again unless you remove it, it stays away for more than about a year, or, on the home network, your computer's address or Iris's port changes. If you clear the browser's data, pair it again. Add Iris to the device's home screen to open it like an app (see below).
 
 **Iris keeps running for your devices.** A phone can reach Iris only while this computer is on, you are signed in to it, and Iris is running. So while Web and mobile access is on:
 
@@ -1130,7 +1130,8 @@ When Web and mobile access is off, none of this applies: closing the window quit
 - The home-network address is not encrypted, so use it only on a network you trust, such as your home Wi-Fi. A private address is encrypted.
 - Never forward a port on your router to Iris or give it a public address.
 - A paired device can do what you can do in Iris: run agents, change settings and read your project files. Pair only devices that are yours, and remove one you lose.
-- If the page says the device is not paired, it was removed or the code ran out: pair it again from the computer.
+- If the page says the device is not paired, it was removed, the browser's data was cleared, or, on the home network, Iris has a new port: pair it again from the computer.
+- Pairing belongs to one browser at one address. What a device sends to sign in is of no use to another program or person that gets hold of it.
 
 ### Set up a private address
 
@@ -1144,7 +1145,7 @@ Iris gets it from [Tailscale](https://tailscale.com), a free app that links your
 4. **In Iris:** open **Settings → Web and mobile access**, choose **Check again**, then **Set up private address**. Iris shows the address and puts it in the pairing code.
 5. Pair the phone as usual. Then add Iris to its home screen.
 
-**Remove private address** takes it away again. Turning Web and mobile access off stops Iris answering there without removing it.
+**Remove private address** takes it away again. Turning Web and mobile access off takes it away too, and turning it on brings the same address back; your devices stay paired. If Tailscale does not allow that, Iris tells you that the address still leads to its port.
 
 **While a private address is in use, Iris answers only through it.** It stops answering on your home network, where the connection is not encrypted. A device that paired at the home-network address pairs once more at the private one.
 

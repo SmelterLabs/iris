@@ -26,7 +26,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
@@ -209,9 +208,11 @@ pub async fn serve(
     devices: Option<Arc<DeviceAuth>>,
     own_names: Vec<String>,
 ) -> Result<(), String> {
-    let listener = TcpListener::bind(addr)
-        .await
-        .map_err(|e| format!("Could not bind Iris web server on {addr}: {e}"))?;
+    let failed = |e| format!("Could not bind Iris web server on {addr}: {e}");
+    let listener = crate::web_connections::listen(addr).await.map_err(failed)?;
+    if let Some(devices) = &devices {
+        devices.serve_at(listener.local_addr().map_err(failed)?.port(), true);
+    }
     let pairing = devices.is_some();
     let router = build_router(ctx, frontend, devices, own_names);
     crate::web_connections::serve(listener, router, pairing, CancellationToken::new()).await;
@@ -1446,6 +1447,7 @@ pub fn resolve_dist_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
 #[cfg(all(test, not(feature = "desktop")))]
 mod tests {
     use super::*;
+    use tokio::net::TcpListener;
 
     #[tokio::test]
     async fn health_and_bootstrap_work_over_http() {
@@ -1827,14 +1829,14 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(crate::web_connections::serve(listener, router, true, CancellationToken::new()));
         let client = reqwest::Client::new();
-        let ask = |method: &str, path: &str, cookie: Option<&str>| {
+        let ask = |method: &str, path: &str, signed_in: Option<(&str, &str)>| {
             let mut request = client.request(method.parse().unwrap(), format!("{base}{path}"));
             if method == "POST" {
                 let kind = if path.starts_with(UPLOAD_ROUTE) { "application/octet-stream" } else { "application/json" };
                 request = request.header("content-type", kind).header("origin", &base).body("{}");
             }
-            if let Some(cookie) = cookie {
-                request = request.header("cookie", cookie);
+            if let Some((cookie, session)) = signed_in {
+                request = request.header("cookie", cookie).header(crate::web_auth::SESSION_HEADER, session);
             }
             request.send()
         };
@@ -1877,13 +1879,20 @@ mod tests {
         assert_eq!(paired.status(), 200);
         let cookie = paired.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
 
+        let (session, events) = devices.session_of(cookie.split_once('=').unwrap().1);
+        let signed_in = Some((&cookie[..], &session[..]));
+
         for (method, path, status) in routes {
-            let answered = ask(method, path, Some(&cookie)).await.unwrap();
+            let answered = if path == "/api/events" {
+                client.get(format!("{base}{events}")).header("cookie", &cookie).send().await.unwrap()
+            } else {
+                ask(method, path, signed_in).await.unwrap()
+            };
             assert_eq!(answered.status().as_u16(), status, "{method} {path}");
         }
         // A paired browser still cannot reach the commands that switch access or manage devices.
         for command in crate::web_access::DESKTOP_COMMANDS {
-            let refused = ask("POST", &format!("/api/cmd/{command}"), Some(&cookie)).await.unwrap();
+            let refused = ask("POST", &format!("/api/cmd/{command}"), signed_in).await.unwrap();
             assert_eq!(refused.status(), 404, "{command}");
         }
         assert_eq!(devices.devices().len(), 1);
@@ -1988,9 +1997,15 @@ mod tests {
         let (open, _, _, _open) = start(&cfg_path, false).await;
         let (guarded, devices, _, _guarded) = start(&cfg_path, true).await;
         let cookie = pair(&devices);
+        let (session, _) = devices.session_of(cookie.split_once('=').unwrap().1);
         let client = reqwest::Client::new();
         let ask = |addr: SocketAddr, command: &str, args: &Value, cookie: &str| {
-            client.post(format!("http://{addr}/api/cmd/{command}")).header("cookie", cookie).json(args).send()
+            client
+                .post(format!("http://{addr}/api/cmd/{command}"))
+                .header("cookie", cookie)
+                .header(crate::web_auth::SESSION_HEADER, &session)
+                .json(args)
+                .send()
         };
 
         for (command, args, reason) in &commands {
@@ -2037,11 +2052,12 @@ mod tests {
         let folder = att_state.store.dir().to_path_buf();
         let files = || std::fs::read_dir(&folder).map_or(0, |entries| entries.count());
         let cookie = pair(&devices);
+        let (session, _) = devices.session_of(cookie.split_once('=').unwrap().1);
 
         let before = files();
         let mut connection = tokio::net::TcpStream::connect(addr).await.unwrap();
         let head = format!(
-            "POST {UPLOAD_ROUTE}?name=note.txt HTTP/1.1\r\nhost: {addr}\r\ncookie: {cookie}\r\n\
+            "POST {UPLOAD_ROUTE}?name=note.txt HTTP/1.1\r\nhost: {addr}\r\ncookie: {cookie}\r\nx-iris-session: {session}\r\n\
              content-type: {UPLOAD_CONTENT_TYPE}\r\ncontent-length: 100\r\n\r\nhalf"
         );
         connection.write_all(head.as_bytes()).await.unwrap();
@@ -2232,6 +2248,7 @@ mod tests {
 mod frontend_tests {
     use super::*;
     use std::sync::Mutex;
+    use tokio::net::TcpListener;
 
     /// The dispatcher is one `match` on the command name, so a name that is not written in
     /// it cannot be reached from a browser. Holds in the desktop build too, where no test

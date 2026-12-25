@@ -2,10 +2,12 @@
 //!
 //! A browser becomes a paired device by sending a one-time six-digit code, shown on the
 //! computer, to `POST /api/pair`. It gets back a random 256-bit device key in a cookie. Only
-//! the SHA-256 of the key is kept, in `web-devices.json` beside the config file. `guard` is
-//! the one middleware in front of every route: without a valid key only the pairing page,
-//! the pairing exchange and `/api/health` answer. A server without pairing has `open_guard`
-//! there instead: it signs nobody in, but keeps websites out.
+//! the SHA-256 of the key is kept, in `web-devices.json` beside the config file. The cookie
+//! says which device this is and opens the interface's own files, nothing more; for everything
+//! else the page signs in (`sign_in`). `guard` is the one middleware in front of every route:
+//! without a valid key only the pairing page, the pairing exchange and `/api/health` answer. A
+//! server without pairing has `open_guard` there instead: it signs nobody in, but keeps
+//! websites out.
 //!
 //! The pending code lives in `web-pairing-code.json` beside the config file, so a code can
 //! be issued by another process (`iris-web pair`) for a server that is already running.
@@ -37,11 +39,18 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 
+mod sign_in;
+pub use sign_in::{SESSION_HEADER, SIGN_IN_HEADER};
+
 /// Where a browser exchanges a pairing code for a device key.
 pub const PAIR_ROUTE: &str = "/api/pair";
-/// Answers 200 to a paired device and 401 to anyone else; a page asks it whether it is
-/// still paired.
+/// The pairing page, whoever asks: where a page goes whose browser is known but has no key
+/// that is good here.
+const PAIR_PAGE_ROUTE: &str = "/pair";
+/// Answers 200 to a page that is signed in and 401 to any other; a page asks it whether it
+/// still is.
 pub const DEVICE_ROUTE: &str = "/api/device";
+const EVENTS_ROUTE: &str = "/api/events";
 pub const COOKIE_NAME: &str = "iris_device";
 
 /// A code is good for this long, and for one use.
@@ -118,6 +127,10 @@ struct StoredDevice {
     key_hash: String,
     paired_at_secs: u64,
     last_seen_secs: u64,
+    /// The addresses it signs in at. Empty for a device that paired before there were keys and
+    /// has not come back since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    doors: Vec<sign_in::Door>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -194,6 +207,7 @@ struct Inner {
     revoked: HashMap<String, CancellationToken>,
     by_address: HashMap<IpAddr, Strikes>,
     overall: Strikes,
+    sign_ins: sign_in::SignIns,
 }
 
 impl Inner {
@@ -210,13 +224,14 @@ impl Inner {
     }
 }
 
-/// Carried by every request `guard` let through with a paired device's key. A request without
-/// it comes from a server without pairing.
+/// Carried by every command `guard` let through for a paired device that is signed in. One
+/// without it comes from a server without pairing.
 #[derive(Clone, Copy)]
 pub struct PairedDevice;
 
-/// What a valid device key is allowed.
+/// The device a valid key belongs to.
 pub struct Access {
+    id: String,
     revoked: CancellationToken,
     /// True about once an hour: the moment to send the cookie again with a fresh lifetime.
     renew: bool,
@@ -353,9 +368,24 @@ impl DeviceAuth {
         Ok(code)
     }
 
-    /// Exchange a pairing code for a new device's key. The key is returned once and never
-    /// stored. Every failure counts against `peer` and against everyone together.
+    /// Exchange a pairing code for a device's key. The key is returned once and never stored.
+    /// Every failure counts against `peer` and against everyone together.
+    #[cfg(test)]
     pub fn pair(&self, peer: IpAddr, code: &str, name: &str, now: u64) -> Result<String, PairError> {
+        self.pair_page(peer, code, name, &HeaderMap::new(), now)
+    }
+
+    /// `pair` for the page that sent `headers`. A browser that shows the key of a device Iris
+    /// still knows stays that device: it gets a new key, and signs in anew at this address.
+    fn pair_page(
+        &self,
+        peer: IpAddr,
+        code: &str,
+        name: &str,
+        headers: &HeaderMap,
+        now: u64,
+    ) -> Result<String, PairError> {
+        let known = cookies(headers, COOKIE_NAME).find_map(|key| self.verify(key, now)).map(|access| access.id);
         let mut state = self.state();
         let locked = state
             .overall
@@ -391,17 +421,30 @@ impl DeviceAuth {
         state.by_address.remove(&peer);
         let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes::<32>());
         let name = clean_name(name);
-        let device = StoredDevice {
+        let mut device = StoredDevice {
             id: uuid::Uuid::new_v4().to_string(),
             name: if name.is_empty() { "Browser".to_string() } else { name },
             key_hash: key_hash(&key),
             paired_at_secs: now,
             last_seen_secs: now,
+            doors: Vec::new(),
         };
+        let address = state.sign_ins.address(headers);
+        let before = state.devices.clone();
+        let saved = self.update(&mut state, |devices| {
+            if let Some(index) = devices.iter().position(|d| Some(&d.id) == known.as_ref()) {
+                let known = devices.remove(index);
+                device = StoredDevice { key_hash: device.key_hash, paired_at_secs: now, last_seen_secs: now, ..known };
+            }
+            if let Some(address) = address {
+                device.pair_again_at(address, now);
+            }
+            devices.push(device);
+        });
         // A device that could not be written down would be forgotten at the next start, so
         // it is not let in now either.
-        if self.update(&mut state, |devices| devices.push(device)).is_err() {
-            state.devices.pop();
+        if saved.is_err() {
+            state.devices = before;
             return Err(PairError::NoCode);
         }
         drop(state);
@@ -409,7 +452,7 @@ impl DeviceAuth {
         Ok(key)
     }
 
-    /// The access a device key grants, or `None` when it belongs to no paired device.
+    /// The device a key belongs to, or `None` when that is no paired device.
     pub fn verify(&self, key: &str, now: u64) -> Option<Access> {
         if key.len() != KEY_LEN {
             return None;
@@ -442,8 +485,8 @@ impl DeviceAuth {
                 return None;
             }
         }
-        let revoked = state.revoked.entry(id).or_default().clone();
-        Some(Access { revoked, renew })
+        let revoked = state.revoked.entry(id.clone()).or_default().clone();
+        Some(Access { id, revoked, renew })
     }
 
     /// Whether the device `revoked` belongs to is out by now, in this process or another.
@@ -657,16 +700,70 @@ pub async fn open_guard(State(own_names): State<Arc<[String]>>, request: Request
     next.run(request).await
 }
 
-fn device_cookie(key: &str, headers: &HeaderMap) -> HeaderValue {
+/// Whether the page that sent a request is at an https address.
+fn is_https(headers: &HeaderMap) -> bool {
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let https = text("origin").starts_with("https://")
+    text("origin").starts_with("https://")
         || text("referer").starts_with("https://")
-        || text("x-forwarded-proto").eq_ignore_ascii_case("https");
-    let secure = if https { "; Secure" } else { "" };
+        || text("x-forwarded-proto").eq_ignore_ascii_case("https")
+}
+
+fn set_cookie(name: &str, value: &str, path: &str, headers: &HeaderMap) -> HeaderValue {
+    let secure = if is_https(headers) { "; Secure" } else { "" };
     HeaderValue::from_str(&format!(
-        "{COOKIE_NAME}={key}; Path=/; Max-Age={COOKIE_MAX_AGE_SECS}; HttpOnly; SameSite=Strict{secure}"
+        "{name}={value}; Path={path}; Max-Age={COOKIE_MAX_AGE_SECS}; HttpOnly; SameSite=Strict{secure}"
     ))
-    .expect("a device key is plain ASCII")
+    .expect("keys and paths are plain ASCII")
+}
+
+/// The values a request gives for the cookie `name`.
+fn cookies<'a>(headers: &'a HeaderMap, name: &'a str) -> impl Iterator<Item = &'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(move |pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
+}
+
+/// The other end of the connection a request came on.
+fn connected_from(request: &Request) -> IpAddr {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |info| info.0.ip())
+}
+
+/// The address a request comes from. Behind a forwarder on this computer (a private address)
+/// every browser arrives from this computer's own address, and the forwarder names the real
+/// one. Only a connection from this computer is believed about that.
+fn peer_of(request: &Request) -> IpAddr {
+    let peer = connected_from(request);
+    let forwarded = || {
+        let named = request.headers().get("x-forwarded-for")?.to_str().ok()?;
+        named.rsplit(',').next()?.trim().parse().ok()
+    };
+    Some(peer).filter(IpAddr::is_loopback).and_then(|_| forwarded()).unwrap_or(peer)
+}
+
+/// The body of a request of the exchange or the sign-in: one short line that arrives at once.
+async fn small_body(body: Body) -> Option<axum::body::Bytes> {
+    tokio::time::timeout(PAIR_BODY_TIMEOUT, axum::body::to_bytes(body, 4096)).await.ok()?.ok()
+}
+
+fn pairing_page(status: StatusCode) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_SECURITY_POLICY, PAIR_PAGE_POLICY),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        PAIR_PAGE,
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -699,39 +796,33 @@ pub async fn guard(State(auth): State<Arc<DeviceAuth>>, mut request: Request, ne
     }
 
     if reads && path == "/api/health" {
-        return next.run(request).await;
+        let mut response = next.run(request).await;
+        // So a page signs in before its first command instead of after a refused one.
+        response.headers_mut().insert(SIGN_IN_HEADER, HeaderValue::from_static("required"));
+        return response;
+    }
+    if reads && path == PAIR_PAGE_ROUTE {
+        return pairing_page(StatusCode::OK);
     }
 
     if path == PAIR_ROUTE && request.method() == Method::POST {
-        let peer = request
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |info| info.0.ip());
-        // Behind a forwarder on this computer (a private address) every browser arrives
-        // from this computer's own address. The forwarder names the real one; counting
-        // wrong codes against it keeps one device's mistakes from locking out the others.
-        // Only a connection from this computer is believed about that.
-        let peer = Some(peer)
-            .filter(IpAddr::is_loopback)
-            .and_then(|_| headers.get("x-forwarded-for")?.to_str().ok()?.rsplit(',').next()?.trim().parse().ok())
-            .unwrap_or(peer);
-        let body = axum::body::to_bytes(request.into_body(), 4096);
-        let Some(asked) = tokio::time::timeout(PAIR_BODY_TIMEOUT, body)
+        // Counting wrong codes against the real device behind a forwarder keeps one device's
+        // mistakes from locking out the others.
+        let peer = peer_of(&request);
+        let Some(asked) = small_body(request.into_body())
             .await
-            .ok()
-            .and_then(Result::ok)
             .and_then(|body| serde_json::from_slice::<PairRequest>(&body).ok())
         else {
             return refuse(StatusCode::BAD_REQUEST, "Type the six digits shown on your computer.");
         };
         // The time is taken only now: the code has to be good when it is checked, not when
         // the request began.
-        return match auth.pair(peer, &asked.code, &asked.name, now_secs()) {
+        return match auth.pair_page(peer, &asked.code, &asked.name, &headers, now_secs()) {
             Ok(key) => {
                 let mut response = answer(StatusCode::OK, json!({}));
                 response
                     .headers_mut()
-                    .insert(header::SET_COOKIE, device_cookie(&key, &headers));
+                    .insert(header::SET_COOKIE, set_cookie(COOKIE_NAME, &key, "/", &headers));
                 response
             }
             Err(PairError::Locked { retry_after_secs }) => {
@@ -761,35 +852,32 @@ pub async fn guard(State(auth): State<Arc<DeviceAuth>>, mut request: Request, ne
         };
     }
 
-    let key = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .find_map(|pair| pair.trim().strip_prefix(COOKIE_NAME)?.strip_prefix('='));
-    let Some(access) = key.and_then(|key| auth.verify(key, now_secs())) else {
+    let key = cookies(&headers, COOKIE_NAME).next();
+    let Some((key, access)) = key.and_then(|key| Some((key, auth.verify(key, now_secs())?))) else {
         // A person opening the address gets the pairing page; anything else gets an answer
         // a program can read.
         if reads && !path.starts_with("/api/") {
-            return (
-                StatusCode::UNAUTHORIZED,
-                [
-                    (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                    (header::CACHE_CONTROL, "no-store"),
-                    (header::CONTENT_SECURITY_POLICY, PAIR_PAGE_POLICY),
-                    (header::X_FRAME_OPTIONS, "DENY"),
-                    (header::REFERRER_POLICY, "no-referrer"),
-                ],
-                PAIR_PAGE,
-            )
-                .into_response();
+            return pairing_page(StatusCode::UNAUTHORIZED);
         }
         return not_paired();
     };
     if let Some(visitor) = request.extensions().get::<Visitor>() {
         visitor.mark_paired();
     }
-    request.extensions_mut().insert(PairedDevice);
+    if !reads && sign_in::is_step(&path) {
+        let peer = connected_from(&request);
+        return sign_in::answer_step(&auth, &access.id, key, peer, request).await;
+    }
+    // The cookie alone opens the interface's own files, which are the same for everyone, and
+    // media, whose address holds a random token that only a command gives out. Neither can
+    // carry the session: the browser asks for them by itself.
+    let cookie_is_enough = reads && (!path.starts_with("/api/") || path.starts_with("/api/media/"));
+    if !cookie_is_enough {
+        if !auth.has_session(&access.id, &request) {
+            return sign_in::not_signed_in();
+        }
+        request.extensions_mut().insert(PairedDevice);
+    }
 
     let response = if path == DEVICE_ROUTE {
         answer(StatusCode::OK, json!({}))
@@ -807,8 +895,8 @@ pub async fn guard(State(auth): State<Arc<DeviceAuth>>, mut request: Request, ne
         }
     };
     let (mut parts, body) = response.into_parts();
-    if let (true, Some(key)) = (access.renew, key) {
-        parts.headers.append(header::SET_COOKIE, device_cookie(key, &headers));
+    if access.renew {
+        parts.headers.append(header::SET_COOKIE, set_cookie(COOKIE_NAME, key, "/", &headers));
     }
     let body = body.into_data_stream().take_until(auth.until_removed(access.revoked));
     Response::from_parts(parts, Body::from_stream(body))
@@ -1311,6 +1399,12 @@ mod tests {
         cookie.split(';').next().unwrap().to_string()
     }
 
+    /// The session of a page of the device whose cookie this is, as after a sign-in, and the
+    /// address of its event stream.
+    fn signed_in(auth: &DeviceAuth, cookie: &str) -> (String, String) {
+        auth.session_of(cookie.strip_prefix("iris_device=").unwrap())
+    }
+
     #[tokio::test]
     async fn every_route_refuses_without_a_key_and_answers_with_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -1329,7 +1423,7 @@ mod tests {
             ("GET", "/assets/app.js", "page"),
             ("GET", "/sw.js", "page"),
         ];
-        let ask = |method: &str, path: &str, cookie: Option<&str>| {
+        let ask = |method: &str, path: &str, cookie: Option<&str>, session: Option<&str>| {
             let mut request = client.request(method.parse().unwrap(), format!("{base}{path}"));
             if method == "POST" {
                 let kind = if path == upload { "application/octet-stream" } else { "application/json" };
@@ -1338,12 +1432,15 @@ mod tests {
             if let Some(cookie) = cookie {
                 request = request.header("cookie", cookie);
             }
+            if let Some(session) = session {
+                request = request.header(SESSION_HEADER, session);
+            }
             request.send()
         };
 
         for (method, path, _) in routes {
             for cookie in [None, Some("iris_device=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"), Some("other=1")] {
-                let refused = ask(method, path, cookie).await.unwrap();
+                let refused = ask(method, path, cookie, None).await.unwrap();
                 assert_eq!(refused.status(), 401, "{method} {path} {cookie:?}");
                 assert_eq!(refused.headers()["cache-control"], "no-store");
                 let body = refused.text().await.unwrap();
@@ -1356,9 +1453,23 @@ mod tests {
         }
 
         let cookie = pair_over_http(&auth, &base).await;
+        // The cookie alone opens the interface's files and media, and nothing that acts or tells.
+        let alone = format!("theme=dark; {cookie}; x=y");
+        for (method, path, _) in routes {
+            let answered = ask(method, path, Some(&alone), None).await.unwrap();
+            let harmless = method == "GET" && (!path.starts_with("/api/") || path.starts_with("/api/media/"));
+            assert_eq!(answered.status(), if harmless { 200 } else { 401 }, "{method} {path}");
+            if !harmless {
+                let answer: serde_json::Value = answered.json().await.unwrap();
+                assert_eq!((&answer["pairing"], &answer["session"]), (&json!("required"), &json!("required")));
+            }
+        }
+
+        let (session, events) = signed_in(&auth, &cookie);
         for (method, path, answer) in routes {
             // Among other cookies too, as a browser sends them.
-            let mut accepted = ask(method, path, Some(&format!("theme=dark; {cookie}; x=y"))).await.unwrap();
+            let (path, session) = if path == EVENTS_ROUTE { (&events[..], None) } else { (path, Some(&session[..])) };
+            let mut accepted = ask(method, path, Some(&alone), session).await.unwrap();
             assert_eq!(accepted.status(), 200, "{method} {path}");
             let first = accepted.chunk().await.unwrap().unwrap();
             assert_eq!(&first[..], answer.as_bytes(), "{method} {path}");
@@ -1374,7 +1485,11 @@ mod tests {
 
         let health = client.get(format!("{base}/api/health")).send().await.unwrap();
         assert_eq!(health.status(), 200);
+        assert_eq!(health.headers()[SIGN_IN_HEADER], "required");
         assert_eq!(health.text().await.unwrap(), "health");
+        let asked_for = client.get(format!("{base}{PAIR_PAGE_ROUTE}")).send().await.unwrap();
+        assert_eq!(asked_for.status(), 200);
+        assert!(asked_for.text().await.unwrap().contains("Pair this device with Iris"));
 
         let page = client.get(format!("{base}/")).send().await.unwrap();
         assert!(page.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
@@ -1516,10 +1631,15 @@ mod tests {
         let auth = auth_in(dir.path());
         let base = serve(guarded(&auth)).await;
         let cookie = pair_over_http(&auth, &base).await;
+        let (session, _) = signed_in(&auth, &cookie);
         let client = reqwest::Client::new();
         let host = base.strip_prefix("http://").unwrap().to_string();
         let post = |path: &str, headers: Vec<(&'static str, String)>| {
-            let mut request = client.post(format!("{base}{path}")).header("cookie", &cookie).body("{}");
+            let mut request = client
+                .post(format!("{base}{path}"))
+                .header("cookie", &cookie)
+                .header(SESSION_HEADER, &session)
+                .body("{}");
             for (name, value) in headers {
                 request = request.header(name, value);
             }
@@ -1581,10 +1701,11 @@ mod tests {
         let phone = pair_over_http(&auth, &base).await;
         let tablet = pair_over_http(&auth, &base).await;
         let client = reqwest::Client::new();
+        let (phone_events, tablet_session) = (signed_in(&auth, &phone).1, signed_in(&auth, &tablet).0);
         let mut streams = Vec::new();
         for cookie in [&phone, &tablet] {
             let mut stream = client
-                .get(format!("{base}/api/events"))
+                .get(format!("{base}{}", signed_in(&auth, cookie).1))
                 .header("cookie", cookie)
                 .send()
                 .await
@@ -1604,11 +1725,11 @@ mod tests {
         })
         .await;
         assert!(ended.is_ok(), "the removed device's stream stayed open");
-        let again = client.get(format!("{base}/api/events")).header("cookie", &phone).send().await.unwrap();
+        let again = client.get(format!("{base}{phone_events}")).header("cookie", &phone).send().await.unwrap();
         assert_eq!(again.status(), 401);
         // The other device is untouched.
         assert_eq!(&tablet_stream.next().await.unwrap().unwrap()[..], b"tick\n");
-        let still = client.get(format!("{base}{DEVICE_ROUTE}")).header("cookie", &tablet).send().await.unwrap();
+        let still = client.get(format!("{base}{DEVICE_ROUTE}")).header("cookie", &tablet).header(SESSION_HEADER, tablet_session).send().await.unwrap();
         assert_eq!(still.status(), 200);
     }
 
@@ -1644,9 +1765,10 @@ mod tests {
         let earlier = turn.lock().await;
         let (mut held, mut waiting) = (Vec::new(), Vec::new());
         for cookie in [&phone, &tablet] {
+            let (session, _) = signed_in(&auth, cookie);
             let mut connection = tokio::net::TcpStream::connect(address).await.unwrap();
             let head = format!(
-                "POST /api/cmd/x HTTP/1.1\r\nhost: {address}\r\ncookie: {cookie}\r\n\
+                "POST /api/cmd/x HTTP/1.1\r\nhost: {address}\r\ncookie: {cookie}\r\nx-iris-session: {session}\r\n\
                  content-type: application/json\r\ncontent-length: 3\r\n\
                  expect: 100-continue\r\nconnection: close\r\n\r\n"
             );
@@ -1661,6 +1783,7 @@ mod tests {
             let request = reqwest::Client::new()
                 .post(format!("{base}/api/cmd/x"))
                 .header("cookie", cookie)
+                .header(SESSION_HEADER, session)
                 .json(&json!({}));
             waiting.push(tokio::spawn(request.send()));
         }
@@ -1705,7 +1828,8 @@ mod tests {
         let base = serve(guarded(&auth)).await;
         let cookie = pair_over_http(&auth, &base).await;
         let client = reqwest::Client::new();
-        let events = client.get(format!("{base}/api/events")).header("cookie", &cookie).send().await.unwrap();
+        let (session, events) = signed_in(&auth, &cookie);
+        let events = client.get(format!("{base}{events}")).header("cookie", &cookie).send().await.unwrap();
         let mut stream = events.bytes_stream();
         assert_eq!(&stream.next().await.unwrap().unwrap()[..], b"tick\n");
 
@@ -1716,7 +1840,13 @@ mod tests {
         })
         .await;
         assert!(ended.is_ok(), "the removed device's stream stayed open");
-        let again = client.get(format!("{base}{DEVICE_ROUTE}")).header("cookie", &cookie).send().await.unwrap();
+        let again = client
+            .get(format!("{base}{DEVICE_ROUTE}"))
+            .header("cookie", &cookie)
+            .header(SESSION_HEADER, session)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(again.status(), 401);
     }
 
@@ -1744,10 +1874,11 @@ mod tests {
         let (base, ran) = serve_counting(&auth).await;
         let address = base.strip_prefix("http://").unwrap();
         let cookie = pair_over_http(&auth, &base).await;
+        let (session, _) = signed_in(&auth, &cookie);
         for removed in [false, true] {
             let mut connection = tokio::net::TcpStream::connect(address).await.unwrap();
             let head = format!(
-                "POST /api/cmd/x HTTP/1.1\r\nhost: {address}\r\ncookie: {cookie}\r\n\
+                "POST /api/cmd/x HTTP/1.1\r\nhost: {address}\r\ncookie: {cookie}\r\nx-iris-session: {session}\r\n\
                  content-type: application/json\r\ncontent-length: 2\r\n\
                  expect: 100-continue\r\nconnection: close\r\n\r\n"
             );
@@ -1825,10 +1956,12 @@ mod tests {
         let cookie = paired.headers()["set-cookie"].to_str().unwrap().to_string();
         assert!(cookie.ends_with("; Secure"), "{cookie}");
         let key = cookie.split(';').next().unwrap().to_string();
+        let (session, _) = signed_in(&auth, &key);
 
         let command = through(client.post(format!("{base}/api/cmd/x")))
             .header("origin", format!("https://{name}"))
             .header("cookie", &key)
+            .header(SESSION_HEADER, &session)
             .header("content-type", "application/json")
             .body("{}")
             .send()
@@ -1839,6 +1972,7 @@ mod tests {
         let other = through(client.post(format!("{base}/api/cmd/x")))
             .header("origin", "https://other.example")
             .header("cookie", &key)
+            .header(SESSION_HEADER, &session)
             .header("content-type", "application/json")
             .body("{}")
             .send()
@@ -1847,7 +1981,7 @@ mod tests {
         assert_eq!(other.status(), 403);
         // A renewed cookie stays Secure although the request itself names no page.
         auth.state().devices[0].last_seen_secs -= SEEN_INTERVAL_SECS;
-        let renewed = through(client.get(format!("{base}{DEVICE_ROUTE}"))).header("cookie", &key).send().await.unwrap();
+        let renewed = through(client.get(format!("{base}/"))).header("cookie", &key).send().await.unwrap();
         assert!(renewed.headers()["set-cookie"].to_str().unwrap().ends_with("; Secure"));
     }
 
@@ -1871,11 +2005,11 @@ mod tests {
         assert_eq!(auth.devices()[0].name, "Browser");
 
         let key = cookie.split(';').next().unwrap().to_string();
-        let fresh = client.get(format!("{base}{DEVICE_ROUTE}")).header("cookie", &key).send().await.unwrap();
+        let fresh = client.get(format!("{base}/")).header("cookie", &key).send().await.unwrap();
         assert!(fresh.headers().get("set-cookie").is_none());
         // An hour or more since it was last seen: the same key again, with a new lifetime.
         auth.state().devices[0].last_seen_secs -= SEEN_INTERVAL_SECS;
-        let renewed = client.get(format!("{base}{DEVICE_ROUTE}")).header("cookie", &key).send().await.unwrap();
+        let renewed = client.get(format!("{base}/")).header("cookie", &key).send().await.unwrap();
         let again = renewed.headers()["set-cookie"].to_str().unwrap();
         assert!(again.starts_with(&key) && again.contains("Max-Age=34560000"), "{again}");
     }

@@ -5,6 +5,7 @@
  * File content and gateway access tokens never pass through here. The webview names files by
  * path or id, and Rust reads, uploads and sends them.
  */
+import { signedFetch } from './deviceSignIn';
 import {
   hasBackendRuntime,
   invokeCommand,
@@ -71,7 +72,7 @@ export async function uploadDeviceFiles(files: readonly File[], source: string):
     }
     try {
       const query = new URLSearchParams({ name: file.name || 'attachment', source });
-      const resp = await fetch(`/api/attachments/upload?${query}`, {
+      const resp = await signedFetch(`/api/attachments/upload?${query}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: file,

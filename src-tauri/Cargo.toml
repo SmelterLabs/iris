@@ -78,6 +78,8 @@ sha2 = "0.10"
 # source, compared in constant time; the pairing address as a QR code.
 getrandom = "0.3"
 subtle = "2"
+# The signature a paired browser signs in with. The same version rustls already builds with.
+ring = "0.17"
 qrcode = { version = "0.14", default-features = false }
 # Workspace rail terminal: ConPTY on Windows, POSIX PTY elsewhere
 portable-pty = { version = "0.9", optional = true }

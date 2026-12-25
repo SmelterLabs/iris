@@ -37,6 +37,8 @@
   /** What a change in flight is doing, shown in place of the status until it returns. */
   let pending = $state<'on' | 'off' | 'port' | null>(null);
   let problem = $state('');
+  /** Something to know about a change that worked. */
+  let notice = $state('');
   let portText = $state('');
   let copied = $state(false);
   let commandCopied = $state(false);
@@ -62,14 +64,14 @@
    */
   async function run(command: () => Promise<WebAccessInfo>): Promise<boolean> {
     problem = '';
+    notice = '';
     const mine = ++asked;
     try {
       const answer = await command();
       if (mine === asked) {
         info = answer;
         portText = String(answer.port);
-        // The change worked, but something about it needs the person's attention.
-        problem = answer.notice ?? '';
+        notice = answer.notice ?? '';
       }
       return true;
     } catch (e) {
@@ -216,6 +218,9 @@
 
 {#if problem}
   <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert" data-web-access-problem>{problem}</p>
+{/if}
+{#if notice}
+  <p class="iris-tint-warn rounded-lg px-3 py-2 text-xs" role="status" data-web-access-notice>{notice}</p>
 {/if}
 
 {#snippet addressLine(address: string)}
@@ -563,7 +568,7 @@
 {#if info?.enabled}
   <SettingRow
     label="Port"
-    description="The number that ends the address. Change it only if Iris says the port is in use; paired devices then open the new address."
+    description="The number at the end of the home-network address. Change it only if Iris says the port is in use. Devices on your home network then open the new address and pair once more; a private address stays the same."
     controlId="settings-web-access-port"
   >
     <input
