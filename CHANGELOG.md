@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Remove any project from the sidebar:** Right-clicking a heading that is only a folder name now offers **Remove from sidebar**. Its folder and sessions are kept, and search, **Pinned** and the other groupings still show them. **Settings → Agents & projects → Hidden projects** brings it back.
 
+### Changed
+
+- **Workspace rail:** The open tab shows its name beside its icon whenever all seven tabs still fit, which they do at the default width. In **Environment**, **Changed in this chat** replaces **Modified Files** and lists the same files and figures as **This session** in the **Changes** tab; the whole project is under **Repo** there. In **Changes**, a file is marked **committed** only when the chat shows that it was. Any other file without a difference, such as one whose edit was undone, says **no current change**.
+
 ### Fixed
 
 - **Files tab marks changed submodules:** A submodule in which something changed now has a dot in the file tree, as it already had an entry in the **Changes** tab.
