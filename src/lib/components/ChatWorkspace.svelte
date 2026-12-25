@@ -168,9 +168,11 @@
     SessionSummary,
     SkillInfo,
   } from '../types';
+  import type { HeldMessage } from '../heldMessages';
   import type { SessionMetricsView } from '../statusBar';
   import ActivityStream from './ActivityStream.svelte';
   import ContextRing from './ContextRing.svelte';
+  import HeldMessageRow from './HeldMessageRow.svelte';
   import VoiceCallLine from './VoiceCallLine.svelte';
   import VoiceControl from './VoiceControl.svelte';
   import { spokenLinesByTurn, type VoiceCall, type VoiceSpokenLine } from '../voice/call.svelte';
@@ -291,6 +293,15 @@
     /** Steer the running turn; chips are passed only when the host takes them with a steer. */
     onSteer: (text: string, attachments?: ChatAttachment[]) => Promise<void>;
     onStop: () => Promise<void>;
+    /** The message this chat holds until the agent has finished. */
+    held?: HeldMessage | null;
+    /** Hold a message until the running turn has finished; throws when it cannot be held. */
+    onHold?: ((text: string, attachments: ChatAttachment[]) => void) | null;
+    /** Send the held message, or let it wait for the turn that is running. */
+    onSendHeld?: () => void;
+    /** Put the held message back in the message box. */
+    onEditHeld?: () => void;
+    onRemoveHeld?: () => void;
     /**
      * The live voice call of this chat and the engines its host reports; null when the host
      * offers no live voice. `onVoiceStart` starts a call on an engine.
@@ -416,6 +427,11 @@
     onSend,
     onSteer,
     onStop,
+    held = null,
+    onHold = null,
+    onSendHeld = () => {},
+    onEditHeld = () => {},
+    onRemoveHeld = () => {},
     voice = null,
     onVoiceStart = () => {},
     spokenLines = [],
@@ -1592,6 +1608,7 @@
     void newChat;
     void visionNote;
     void steerChipsNotice;
+    void held;
     void needsAutoFork;
     untrack(() => {
       syncComposerHeight();
@@ -2339,6 +2356,7 @@
   $effect(() => {
     const _turns = turns;
     const _approval = activeRun?.pendingApproval?.requestId ?? '';
+    const _held = held;
     if (pinnedToBottom) {
       tick().then(() => scrollToBottom(false));
     }
@@ -2524,6 +2542,9 @@
       return;
     }
 
+    // The held message goes first; what was typed since stays in the box until it is out.
+    if (held?.state === 'sending') return;
+
     const blocker = sendBlocker(attachments);
     if (blocker) {
       composerError = blocker;
@@ -2569,6 +2590,31 @@
       }
       sending = false;
     }
+  }
+
+  /** "Send when done": hand the message over to be held until the running turn has finished. */
+  function handleHold() {
+    const trimmed = draft.trim();
+    if (!onHold || !isRunning || stopSend || (!trimmed && attachments.length === 0)) return;
+    // Iris's own commands act at once, as they do with Steer.
+    if (attachments.length === 0 && parseBuiltinCommand(trimmed)) {
+      void handleSubmit();
+      return;
+    }
+    composerError = sendBlocker(attachments);
+    if (composerError) return;
+    const carried = [...attachments];
+    try {
+      onHold(trimmed, carried);
+    } catch (err) {
+      composerError = err instanceof Error ? err.message : String(err);
+      return;
+    }
+    onDraftChange('');
+    onAttachmentsPatch(viewKey, () => []);
+    saveRecents(rememberRecentFiles(recents, carried, Date.now()));
+    // The button is disabled now; keep the cursor in the box, but do not call up a phone's keyboard.
+    if (!viewport.compact) composerField?.focus();
   }
 
   /**
@@ -3472,6 +3518,18 @@
         </div>
       {/if}
 
+      {#if held}
+        <HeldMessageRow
+          {held}
+          agentName={session.agentName}
+          running={isRunning}
+          busy={sending}
+          onSend={onSendHeld}
+          onEdit={onEditHeld}
+          onRemove={onRemoveHeld}
+        />
+      {/if}
+
       {#if draftModelMentions.length > 0}
         <div
           class="mb-2 flex flex-wrap items-center gap-1.5 text-scaled-[11px]"
@@ -3665,8 +3723,9 @@
         {/if}
         <!-- On a phone held upright the setup controls take a line of their own, full size
              and scrolling sideways if they must; the send actions follow on the next line.
-             Elsewhere a control that does not fit moves to a second line, names intact. -->
-        <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5 max-sm:flex-wrap" data-composer-bar>
+             Elsewhere a control that does not fit moves to a second line, names intact. While
+             a turn runs there are three buttons, which take that line in a narrow chat. -->
+        <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5 {isRunning ? 'flex-wrap' : 'max-sm:flex-wrap'}" data-composer-bar>
           <div class="flex min-w-0 items-center gap-1.5 sm:flex-wrap max-sm:w-full max-sm:overflow-x-auto max-sm:[scrollbar-width:none]" data-composer-setup>
             <AttachMenu
               bind:open={attachMenuOpen}
@@ -3760,12 +3819,26 @@
             />
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5 compact:gap-2.5 max-sm:ml-auto" data-composer-actions>
+          <div class="flex shrink-0 items-center gap-1.5 compact:gap-2.5 {isRunning ? 'ml-auto' : 'max-sm:ml-auto'}" data-composer-actions>
             <ContextRing metrics={sessionMetrics} {lastUsage} sessionModel={session.model} {onOpenUsage} />
             {#if voice}
               <VoiceControl call={voice.call} engines={voice.engines} onStart={onVoiceStart} />
             {/if}
             {#if isRunning}
+              {#if onHold}
+                <button
+                  type="button"
+                  disabled={steering || stopSend !== null || attachBusy > 0 || held?.state === 'sending' || (!draft.trim() && attachments.length === 0)}
+                  class="iris-btn-info whitespace-nowrap px-3 py-1 text-xs font-medium disabled:opacity-40 compact:px-4 compact:py-2.5 compact:text-sm"
+                  onclick={handleHold}
+                  title={held
+                    ? 'Add this to the message that waits until the agent has finished'
+                    : 'Hold this message and send it when the agent has finished'}
+                  data-hold-button
+                >
+                  Send when done
+                </button>
+              {/if}
               <button
                 type="button"
                 disabled={steering || stopSend !== null || (!draft.trim() && !(canSteerAttachments && attachments.length > 0))}
@@ -3790,7 +3863,7 @@
             {:else}
               <button
                 type="button"
-                disabled={sending || attachBusy > 0 || (!draft.trim() && attachments.length === 0)}
+                disabled={sending || held?.state === 'sending' || attachBusy > 0 || (!draft.trim() && attachments.length === 0)}
                 class="iris-btn-primary whitespace-nowrap px-3.5 py-1 text-xs disabled:opacity-40 compact:px-6 compact:py-2.5 compact:text-sm"
                 onclick={() => void handleSubmit()}
               >
