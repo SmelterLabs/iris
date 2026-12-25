@@ -5,7 +5,7 @@ and service_tier stripping in delegation_models.py.
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import importlib
 import json
 import sys
 import types
@@ -14,20 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-_PLUGIN_DIR = Path(__file__).resolve().parents[1]
-
-
-def _load(name: str, filename: str):
-    path = _PLUGIN_DIR / filename
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-dd = _load("iris_gateway_bridge_delegation_defaults", "delegation_defaults.py")
-dm = _load("iris_gateway_bridge_delegation_models_st", "delegation_models.py")
+_pkg = types.ModuleType("iris_delegation_defaults_test")
+_pkg.__path__ = [str(Path(__file__).resolve().parents[1])]
+sys.modules[_pkg.__name__] = _pkg
+dd = importlib.import_module(f"{_pkg.__name__}.delegation_defaults")
+dm = importlib.import_module(f"{_pkg.__name__}.delegation_models")
 
 
 def _body(response) -> dict:
@@ -395,6 +386,7 @@ def test_write_exception_returns_409_without_leaking_host_paths():
 def test_hermes_config_access_respects_managed_install_guards(monkeypatch):
     fake_cfg = types.ModuleType("hermes_cli.config")
     setattr(fake_cfg, "load_config", lambda: {})
+    setattr(fake_cfg, "read_user_config_raw", lambda: {})
     setattr(fake_cfg, "save_config", lambda cfg: None)
     setattr(fake_cfg, "is_managed", lambda: True)
     fake_pkg = types.ModuleType("hermes_cli")
