@@ -86,7 +86,7 @@
   ];
 
   /**
-   * Settings → Agents: the default model and the fallback chain for all agents, and the
+   * Settings → Agent models: the default model and the fallback chain for all agents, and the
    * same two settings per agent. Every change is applied and saved at once.
    */
   interface Props {

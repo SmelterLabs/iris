@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * Settings → Agents, mounted for real over an invented roster: the global block, the
+ * Settings → Agent models, mounted for real over an invented roster: the global block, the
  * per-agent cards (inherited and overridden values), the fallback list (add, remove,
  * reorder, duplicates) and the chain kept on each agent's gateway.
  */

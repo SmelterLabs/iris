@@ -4,8 +4,9 @@
   import {
     GROUP_BY_OPTIONS,
     ORDER_BY_OPTIONS,
-    ORDER_DIRECTION_OPTIONS,
-    PROJECT_ORDER_MODE_OPTIONS,
+    REVERSE_ORDER_OPTIONS,
+    VIEW_LABELS,
+    projectOrderModeOptions,
   } from '../options';
   import SettingRow from '../SettingRow.svelte';
   import SmartFoldersEditor from '../SmartFoldersEditor.svelte';
@@ -15,7 +16,7 @@
 </script>
 
 <SettingRow
-  label="Group sessions by"
+  label={VIEW_LABELS.grouping}
   description="How the session list is divided into groups."
   controlId="settings-group-by"
 >
@@ -32,7 +33,7 @@
 </SettingRow>
 
 <SettingRow
-  label="Sort sessions by"
+  label={VIEW_LABELS.ordering}
   description="The order of sessions inside each group."
   controlId="settings-order-by"
 >
@@ -49,25 +50,25 @@
 </SettingRow>
 
 <SettingRow
-  label="Sort direction"
-  description="Descending puts the newest (or last in the alphabet) first."
+  label={VIEW_LABELS.reverseOrder}
+  description="Off puts the newest first, or Z before A. On puts the oldest first, or A before Z."
 >
   <ChoiceGroup
-    label="Sort direction"
+    label={VIEW_LABELS.reverseOrder}
     value={ui.orderDirection}
-    choices={ORDER_DIRECTION_OPTIONS}
+    choices={REVERSE_ORDER_OPTIONS}
     onChange={(orderDirection) => onUiChange({ orderDirection })}
   />
 </SettingRow>
 
 <SettingRow
-  label="Project order"
-  description="With sessions grouped by project: Manual keeps the order you arranged by dragging project rows in the sidebar. Most recent first puts the project with the most recently updated session on top, and keeps your manual order for when you switch back."
+  label={VIEW_LABELS.projectOrder}
+  description="With sessions grouped by project: Manual keeps the order you arranged by dragging project rows in the sidebar. Most recent first puts the project with the most recently updated session on top; it reads By name, and lists projects by name, while Ordering is Name or Project. Your manual order is kept for when you switch back."
 >
   <ChoiceGroup
-    label="Project order"
+    label={VIEW_LABELS.projectOrder}
     value={ui.projectOrderMode}
-    choices={PROJECT_ORDER_MODE_OPTIONS}
+    choices={projectOrderModeOptions(ui.orderBy)}
     onChange={(projectOrderMode) => onUiChange({ projectOrderMode })}
   />
 </SettingRow>

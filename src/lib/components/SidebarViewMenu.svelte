@@ -1,7 +1,12 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { clampPopupPosition, moveMenuFocus, portal } from '../menuKeys';
-  import { groupsOrderedByName } from '../sessions';
+  import {
+    GROUP_BY_OPTIONS,
+    ORDER_BY_OPTIONS,
+    VIEW_LABELS,
+    projectOrderModeOptions,
+  } from '../settings/options';
   import type {
     GroupByDial,
     OrderByDial,
@@ -60,23 +65,6 @@
     onRefresh,
   }: Props = $props();
 
-  const GROUPINGS: { id: GroupByDial; label: string }[] = [
-    { id: 'updated', label: 'Updated' },
-    { id: 'project', label: 'Project' },
-    { id: 'status', label: 'Status' },
-    { id: 'agent', label: 'Agent' },
-    { id: 'none', label: 'None' },
-  ];
-
-  const ORDERINGS: { id: OrderByDial; label: string }[] = [
-    { id: 'updated', label: 'Updated' },
-    { id: 'created', label: 'Created' },
-    { id: 'status', label: 'Status' },
-    { id: 'title', label: 'Name' },
-    { id: 'project', label: 'Project' },
-    { id: 'agent', label: 'Agent' },
-  ];
-
   type Section = 'grouping' | 'ordering' | 'projectOrder';
 
   const MENU_WIDTH = 224;
@@ -92,11 +80,10 @@
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let menuEl = $state<HTMLDivElement | null>(null);
 
-  const groupingLabel = $derived(GROUPINGS.find((g) => g.id === groupBy)?.label ?? '');
-  const orderingLabel = $derived(ORDERINGS.find((o) => o.id === orderBy)?.label ?? '');
-  // The automatic project order lists projects by name while the ordering names the groups.
+  const groupingLabel = $derived(GROUP_BY_OPTIONS.find((g) => g.value === groupBy)?.label ?? '');
+  const orderingLabel = $derived(ORDER_BY_OPTIONS.find((o) => o.value === orderBy)?.label ?? '');
   const automaticOrderLabel = $derived(
-    groupsOrderedByName('project', orderBy) ? 'By name' : 'Most recent first',
+    projectOrderModeOptions(orderBy).find((o) => o.value === 'recent')?.label ?? '',
   );
   // Short form for the section header, which has to fit on one line beside its name.
   const projectOrderLabel = $derived(
@@ -252,7 +239,7 @@
       aria-expanded={section === 'grouping'}
       onclick={() => toggleSection('grouping')}
     >
-      <span>Grouping</span>
+      <span>{VIEW_LABELS.grouping}</span>
       <span class="ml-auto flex items-center gap-1 pl-4 iris-dim">
         {groupingLabel}
         <SidebarIcon
@@ -263,16 +250,16 @@
       </span>
     </button>
     {#if section === 'grouping'}
-      <div role="group" aria-label="Grouping" data-section="grouping" class="pb-1 pl-2">
-        {#each GROUPINGS as option (option.id)}
+      <div role="group" aria-label={VIEW_LABELS.grouping} data-section="grouping" class="pb-1 pl-2">
+        {#each GROUP_BY_OPTIONS as option (option.value)}
           <button
             type="button"
             role="menuitemradio"
-            aria-checked={groupBy === option.id}
+            aria-checked={groupBy === option.value}
             class="iris-menu-item"
-            onclick={() => onViewChange({ groupBy: option.id })}
+            onclick={() => onViewChange({ groupBy: option.value })}
           >
-            {@render check(groupBy === option.id)}
+            {@render check(groupBy === option.value)}
             {option.label}
           </button>
         {/each}
@@ -287,7 +274,7 @@
       aria-expanded={section === 'ordering'}
       onclick={() => toggleSection('ordering')}
     >
-      <span>Ordering</span>
+      <span>{VIEW_LABELS.ordering}</span>
       <span class="ml-auto flex items-center gap-1 pl-4 iris-dim">
         {orderingLabel}{orderDirection === 'asc' ? ' ↑' : ''}
         <SidebarIcon
@@ -298,16 +285,16 @@
       </span>
     </button>
     {#if section === 'ordering'}
-      <div role="group" aria-label="Ordering" data-section="ordering" class="pb-1 pl-2">
-        {#each ORDERINGS as option (option.id)}
+      <div role="group" aria-label={VIEW_LABELS.ordering} data-section="ordering" class="pb-1 pl-2">
+        {#each ORDER_BY_OPTIONS as option (option.value)}
           <button
             type="button"
             role="menuitemradio"
-            aria-checked={orderBy === option.id}
+            aria-checked={orderBy === option.value}
             class="iris-menu-item"
-            onclick={() => onViewChange({ orderBy: option.id })}
+            onclick={() => onViewChange({ orderBy: option.value })}
           >
-            {@render check(orderBy === option.id)}
+            {@render check(orderBy === option.value)}
             {option.label}
           </button>
         {/each}
@@ -316,11 +303,11 @@
           role="menuitemcheckbox"
           aria-checked={orderDirection === 'asc'}
           class="iris-menu-item"
-          title="Oldest first, or A to Z reversed"
+          title="Oldest first, or A before Z"
           onclick={() => onViewChange({ orderDirection: orderDirection === 'asc' ? 'desc' : 'asc' })}
         >
           {@render check(orderDirection === 'asc')}
-          Reverse order
+          {VIEW_LABELS.reverseOrder}
         </button>
       </div>
     {/if}
@@ -334,7 +321,7 @@
         aria-expanded={section === 'projectOrder'}
         onclick={() => toggleSection('projectOrder')}
       >
-        <span class="whitespace-nowrap">Project order</span>
+        <span class="whitespace-nowrap">{VIEW_LABELS.projectOrder}</span>
         <span class="ml-auto flex items-center gap-1 whitespace-nowrap pl-4 iris-dim">
           {projectOrderLabel}
           <SidebarIcon
@@ -345,7 +332,7 @@
         </span>
       </button>
       {#if section === 'projectOrder'}
-        <div role="group" aria-label="Project order" data-section="projectOrder" class="pb-1 pl-2">
+        <div role="group" aria-label={VIEW_LABELS.projectOrder} data-section="projectOrder" class="pb-1 pl-2">
           <button
             type="button"
             role="menuitemradio"
