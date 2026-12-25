@@ -70,7 +70,9 @@
   import { fileExplorerBackend } from '../fileExplorerIpc';
   import { appendBlockToDraft, isLocalBaseUrl } from '../terminal';
   import { getDelegationRouting, setDelegationBackend } from '../delegationIpc';
+  import { highlightRanges, rangesOf } from '../findInPage';
   import { getSessionMessages } from '../ipc';
+  import { findSearchHit, markedPhrase, placeOfMessage, type MessageTarget } from '../messageSearch';
   import {
     extractModelMentions,
     filterModelMentionCandidates,
@@ -207,6 +209,9 @@
     historyVersion: number;
     loadingHistory?: boolean;
     onReloadTranscript?: (session: SessionSummary) => void;
+    /** The message a search result stands for: found, shown and marked once. */
+    revealMessage?: MessageTarget | null;
+    onMessageRevealed?: () => void;
     /** Turns of this session that ran on another model than they started on. */
     modelNotices?: readonly ModelNotice[];
     /**
@@ -356,6 +361,8 @@
     historyVersion,
     loadingHistory = $bindable(false),
     onReloadTranscript,
+    revealMessage = null,
+    onMessageRevealed,
     modelNotices = [],
     fallbackMarker = null,
     onNoticeAnchored,
@@ -1693,6 +1700,8 @@
   }
 
   const HISTORY_PAGE_SIZE = 200;
+  /** The largest page a gateway serves, for reading back to a found message. */
+  const SEEK_PAGE_SIZE = 500;
   const TOP_LOAD_THRESHOLD_PX = 160;
   const MAX_INITIAL_AUTO_FILL_PAGES = 2;
 
@@ -1744,7 +1753,10 @@
     return null;
   }
 
-  async function loadOlderHistory(options: { keepBottom?: boolean } = {}): Promise<boolean> {
+  /** `until`: read on, page after page, to the one it accepts, and show them all at once. */
+  async function loadOlderHistory(
+    options: { keepBottom?: boolean; until?: (page: PersistedMessage[]) => boolean } = {},
+  ): Promise<boolean> {
     const cursor = nextHistoryCursor;
     const aid = historyAgentId;
     const sid = historySessionId;
@@ -1756,9 +1768,26 @@
     loadingOlderHistory = true;
     olderHistoryError = null;
     try {
-      const res = await getSessionMessages(aid, sid, HISTORY_PAGE_SIZE, undefined, cursor);
+      const size = options.until ? SEEK_PAGE_SIZE : HISTORY_PAGE_SIZE;
+      const read = async (from: string) =>
+        parseHistoryPage(await getSessionMessages(aid, sid, size, undefined, from));
+      let page = await read(cursor);
       if (seq !== olderLoadSeq || loadedSessionKey !== loadKey) return false;
-      const page = parseHistoryPage(res);
+      const passed = new Set([cursor]);
+      let latest = page.items;
+      while (
+        options.until &&
+        !options.until(latest) &&
+        page.hasMore &&
+        page.nextCursor &&
+        !passed.has(page.nextCursor)
+      ) {
+        passed.add(page.nextCursor);
+        const older = await read(page.nextCursor);
+        if (seq !== olderLoadSeq || loadedSessionKey !== loadKey) return false;
+        latest = older.items;
+        page = { ...older, items: [...latest, ...page.items] };
+      }
       const existingIds = new Set(
         messages.map((m) => m.id).filter((id): id is number => typeof id === 'number'),
       );
@@ -1772,7 +1801,7 @@
         messages = [...older, ...messages];
         olderPagesLoaded = true;
       }
-      const nextCursor = page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null;
+      const nextCursor = page.nextCursor && !passed.has(page.nextCursor) ? page.nextCursor : null;
       nextHistoryCursor = nextCursor;
       hasMoreHistory = nextCursor !== null && page.hasMore && older.length > 0;
       if (older.length > 0) {
@@ -1819,7 +1848,7 @@
       ) {
         break;
       }
-      const loaded = await loadOlderHistory({ keepBottom: true });
+      const loaded = await loadOlderHistory({ keepBottom: pinnedToBottom });
       if (!loaded) break;
     }
   }
@@ -1922,7 +1951,8 @@
         });
         tick().then(() => {
           if (cancelled) return;
-          scrollToBottom(firstLoad);
+          // `pinnedToBottom` says so on a first load, unless a found message is shown instead.
+          scrollToBottom(false);
           if (firstLoad && hasMoreHistory) {
             void fillViewportWithOlderHistory(loadKey, MAX_INITIAL_AUTO_FILL_PAGES);
           }
@@ -1940,6 +1970,83 @@
       cancelled = true;
     };
   });
+
+  // --- A message found by the search ---
+
+  /** Why the message of a search result is not shown. */
+  let revealProblem = $state<string | null>(null);
+  let unmarkFound = () => {};
+  const FOUND_MARK_MS = 4000;
+
+  $effect(() => {
+    void viewKey;
+    return () => {
+      revealProblem = null;
+      unmarkFound();
+    };
+  });
+
+  // Runs again after each read of the history until the message is there or cannot be.
+  $effect(() => {
+    const target = revealMessage;
+    if (!target || loadingHistory || loadingOlderHistory) return;
+    untrack(() => void seekMessage(target));
+  });
+
+  async function seekMessage(target: MessageTarget) {
+    if (loadedSessionKey !== `${historyAgentId}:${historySessionId}`) {
+      // The notice above the chat already says that its messages could not be read.
+      if (historyError !== null) onMessageRevealed?.();
+      return;
+    }
+    revealProblem = null;
+    let index = findSearchHit(messages, target);
+    if (index === -1 && hasMoreHistory && !olderHistoryError) {
+      await loadOlderHistory({ until: (page) => findSearchHit(page, target) !== -1 });
+      return;
+    }
+    if (index === -1) index = findSearchHit(messages, target, true);
+    const place = index === -1 ? null : placeOfMessage(messages, index, target);
+    onMessageRevealed?.();
+    if (!place) {
+      revealProblem = olderHistoryError
+        ? 'The message you searched for is further back, and the earlier messages could not be read.'
+        : 'The message you searched for could not be found in this chat. It may have been edited or removed.';
+      return;
+    }
+    pinnedToBottom = false;
+    if (place.itemId !== null) {
+      foldChoices = { ...foldChoices, [place.blockId]: true };
+      expandedItems = { ...expandedItems, [place.itemId]: true };
+    }
+    await tick();
+    showFoundMessage(place.blockId, markedPhrase(target.snippet));
+  }
+
+  /** Bring the words into view, a third down the chat, and mark them and their message. */
+  function showFoundMessage(blockId: string, phrase: string) {
+    const scroller = transcriptEl;
+    const block = Array.from(
+      scroller?.querySelectorAll<HTMLElement>('[data-block-id], [data-activity-block]') ?? [],
+    ).find((el) => (el.dataset.blockId ?? el.dataset.activityBlock) === blockId);
+    if (!scroller || !block) return;
+    const ranges = rangesOf(block, phrase);
+    const words = ranges[0];
+    // First inside a box with a scroll of its own (code, activity), then in the chat.
+    words?.startContainer.parentElement?.scrollIntoView({ block: 'nearest' });
+    const top = (words?.getBoundingClientRect?.() ?? block.getBoundingClientRect()).top;
+    scroller.scrollTop += top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3;
+    unmarkFound();
+    const removeHighlight = highlightRanges(ranges);
+    block.dataset.messageFound = '';
+    const timer = setTimeout(() => unmarkFound(), FOUND_MARK_MS);
+    unmarkFound = () => {
+      clearTimeout(timer);
+      removeHighlight();
+      delete block.dataset.messageFound;
+      unmarkFound = () => {};
+    };
+  }
 
   // --- Transcript model: stored turns plus the turn in progress, in one structure ---
 
@@ -2779,6 +2886,13 @@
     </div>
   {/if}
 
+  {#if revealProblem}
+    <div class="iris-tint-info mx-4 mt-2 flex items-center justify-between gap-2 rounded-xl p-3 text-xs" role="status">
+      <span class="min-w-0 break-words">{revealProblem}</span>
+      <button type="button" class="iris-control px-2 py-1" onclick={() => (revealProblem = null)}>Dismiss</button>
+    </div>
+  {/if}
+
   {#snippet spokenRows(rows: VoiceSpokenLine[] | undefined)}
     {#if rows}
       <div class="space-y-0.5 px-1" data-spoken-lines>
@@ -2866,6 +2980,7 @@
                   class:iris-bubble-timed={userTimeMs !== null}
                   class:iris-bubble-copy={hasUserCopy}
                   data-block="user"
+                  data-block-id={block.id}
                   use:menuTarget={messageMenu(
                     () => ({
                       kind: 'user',
@@ -2989,6 +3104,7 @@
                   class:iris-bubble-timed={replyTimeMs !== null}
                   class:iris-bubble-copy={hasReplyCopy}
                   data-block="reply"
+                  data-block-id={block.id}
                   use:menuTarget={messageMenu(
                     () => ({
                       kind: 'reply',

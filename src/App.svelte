@@ -29,6 +29,7 @@
   import { sandboxForTool, showSandbox, type SandboxConfig } from './lib/sandboxes';
   import { listSandboxes, listenSandboxesChanged } from './lib/sandboxesIpc';
   import RailToggleButton from './lib/components/RailToggleButton.svelte';
+  import SearchDialog from './lib/components/SearchDialog.svelte';
   import SessionSidebar from './lib/components/SessionSidebar.svelte';
   import SidebarFrame from './lib/components/SidebarFrame.svelte';
   import TextZoomIndicator from './lib/components/TextZoomIndicator.svelte';
@@ -204,6 +205,9 @@
     withPendingFolder,
   } from './lib/sessionSetup';
   import { matchesShortcut, shortcutLabel } from './lib/shortcuts';
+  import type { ChatResult, SearchAction } from './lib/globalSearch';
+  import type { MessageTarget } from './lib/messageSearch';
+  import type { SettingsSearchResult } from './lib/settings/settingsSearch';
   import { viewport } from './lib/compactViewport.svelte';
   import { nextWaitingChat, type WaitingChat } from './lib/waitingChats';
   import { pickDroppedFolder } from './lib/projectFolder';
@@ -409,7 +413,13 @@
   let startupAgentId = $state<string | null>(null);
   /** The new session that was just opened; the chat puts the cursor in its composer once. */
   let composerFocusKey = $state<string | null>(null);
-  let searchInput = $state<HTMLInputElement | null>(null);
+  /** The search over the window, while it is open, and what it starts with. */
+  let search = $state<{ query: string } | null>(null);
+  /** The message a search result opened: the chat view shows it once and lets go of it. */
+  let messageReveal = $state<{ sessionKey: string; target: MessageTarget } | null>(null);
+  let settingReveal = $state<SettingsSearchResult | null>(null);
+  /** Sessions read on their own, because the session list does not reach that far back. */
+  const readAloneKeys = new Set<string>();
 
   let groupBy = $state<GroupByDial>('updated');
   let orderBy = $state<OrderByDial>('updated');
@@ -2379,6 +2389,7 @@
         requestedAtMs,
         isLive: hasLiveRun,
         createdAtMs: createdHereAtMs,
+        openedKey: prevKey && readAloneKeys.has(prevKey) ? prevKey : null,
         reviewTitle: (previous, fresh) => reviewGatewayTitle(previous, fresh, revision),
       });
       for (const [key, atMs] of createdHereAtMs) {
@@ -3008,10 +3019,8 @@
       nudgeTextZoom(textZoomInput?.activeRegion() ?? 'chat', { kind: 'reset' });
     } else if (matchesShortcut(e, 'app.focusSearch')) {
       e.preventDefault();
-      setSettingsOpen(false);
-      activeView = 'sessions';
-      // Wait one update: while Settings is closing, the workspace cannot take focus yet.
-      void tick().then(focusSessionSearch);
+      // Not over another dialog, which has to be answered first. Settings may stay underneath.
+      if (!document.querySelector('[aria-modal="true"]:not(.iris-settings-surface)')) openSearch();
     } else if (matchesShortcut(e, 'app.toggleSidebar')) {
       e.preventDefault();
       toggleSidebar();
@@ -3429,14 +3438,63 @@
     return agent ? (findAgentOverride(agentSettings, agent)?.defaultModel ?? null) : null;
   }
 
-  /** Focus the session search box, showing the sidebar first when it is hidden. */
-  async function focusSessionSearch() {
-    if (sidebarHidden) {
-      toggleSidebar();
-      await tick();
+  function openSearch(query = '') {
+    if (bootstrap) search = { query };
+  }
+
+  /** What the search over the window can do besides opening things: the global shortcuts. */
+  const searchActions: SearchAction[] = [
+    {
+      id: 'app.newSession',
+      run: () => {
+        setSettingsOpen(false);
+        startNewSession(null);
+      },
+    },
+    { id: 'app.openSettings', run: () => setSettingsOpen(true) },
+    { id: 'app.showSessions', run: () => showView('sessions') },
+    { id: 'app.showCrons', run: () => showView('crons') },
+    { id: 'app.nextApproval', run: jumpToNextApproval },
+    { id: 'app.toggleSidebar', run: toggleSidebar },
+    { id: 'app.toggleRightRail', run: toggleRightRail },
+    {
+      id: 'app.cycleChatWidth',
+      run: () => void handleSettingsChange({ chatWidth: nextChatWidth(chatWidth) }),
+    },
+    { id: 'app.refresh', run: () => void refreshAll() },
+  ];
+
+  function showView(view: typeof activeView) {
+    setSettingsOpen(false);
+    activeView = view;
+  }
+
+  let searchOpenSeq = 0;
+  /** Open a found chat, at the found message when it was found by one. */
+  async function openSearchedChat(chat: ChatResult) {
+    const seq = ++searchOpenSeq;
+    let found = sessions.find((s) => s.agentId === chat.agentId && s.id === chat.sessionId);
+    if (!found) {
+      try {
+        found = await getSession(chat.agentId, chat.sessionId);
+      } catch (err) {
+        actionError = `Could not open “${chat.title}”: ${err instanceof Error ? err.message : String(err)}`;
+        return;
+      }
+      if (seq !== searchOpenSeq) return;
+      readAloneKeys.add(sessionKey(found));
+      replaceSession(found);
     }
-    searchInput?.focus();
-    searchInput?.select();
+    mobileDrawerOpen = false;
+    revealAndSelectSession(found);
+    // In a compact window an open rail covers the chat.
+    if (isMobileViewport && shownRightRail.open) setRightRailOpen(false);
+    messageReveal = chat.message ? { sessionKey: sessionKey(found), target: chat.message } : null;
+  }
+
+  function openSearchedSetting(result: SettingsSearchResult) {
+    settingReveal = result;
+    openSettingsSection(result.sectionId);
   }
 
   /** Star or unstar a model; favorites persist with the other UI preferences. */
@@ -4337,6 +4395,7 @@
         const fetched = await getSession(state.activeSession.agentId, state.activeSession.sessionId);
         // Re-check after awaiting in case a deep link or user click arrived meanwhile.
         if (!startupHasDeepLink && !selectedSessionKey && appliedRestartReopenId !== state.restartId) {
+          readAloneKeys.add(sessionKey(fetched));
           replaceSession(fetched);
           reopen = fetched;
         }
@@ -4410,6 +4469,7 @@
       return;
     }
     if (fetchedDirectly) {
+      readAloneKeys.add(sessionKey(found));
       replaceSession(found);
     }
     revealAndSelectSession(found);
@@ -4699,7 +4759,7 @@
         }}
         {collapsedGroups}
         onCollapsedGroupsChange={handleCollapsedGroupsChange}
-        bind:searchInput
+        onSearchMessages={openSearch}
         onSelectSession={(s) => {
           selectedSessionKey = sessionKey(s);
           activeView = 'sessions';
@@ -4793,6 +4853,8 @@
           historyVersion={historyVersions[selKey] ?? 0}
           bind:loadingHistory
           onReloadTranscript={reloadTranscript}
+          revealMessage={messageReveal?.sessionKey === selKey ? messageReveal.target : null}
+          onMessageRevealed={() => (messageReveal = null)}
           modelNotices={modelNoticesBySession[selKey] ?? []}
           fallbackMarker={fallbackMarkerFor(
             modelNoticesBySession[selKey] ?? [],
@@ -5070,10 +5132,25 @@
           onUiChange={handleSettingsChange}
           onOpenUpdate={openUpdateDialog}
           onClose={() => setSettingsOpen(false)}
+          reveal={settingReveal}
+          onRevealed={() => (settingReveal = null)}
         />
       {/await}
     {/if}
   </div>
+
+  {#if search && bootstrap}
+    <SearchDialog
+      initialQuery={search.query}
+      hosts={bootstrap.config.hosts}
+      agents={bootstrap.config.agents}
+      sessions={sessionsWithLiveStatus}
+      actions={searchActions}
+      onOpenChat={(chat) => void openSearchedChat(chat)}
+      onOpenSetting={openSearchedSetting}
+      onClose={() => (search = null)}
+    />
+  {/if}
 
   <!-- Status bar: below the sidebar, the chat and any side panel, across the whole window. -->
   {#if statusBarVisible && bootstrap}

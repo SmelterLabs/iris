@@ -646,6 +646,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             )
             .await,
         ),
+        "search_messages" => map_cmd(
+            super::search_messages(state, req_arg(&args, "agentId")?, req_arg(&args, "query")?).await,
+        ),
         "list_skills" => map_cmd(super::list_skills(state, req_arg(&args, "agentId")?).await),
         "get_model_options" => {
             map_cmd(super::get_model_options(state, req_arg(&args, "agentId")?).await)
