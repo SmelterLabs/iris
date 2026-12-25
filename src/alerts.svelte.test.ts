@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import { LONG_WORK_MS, alertHealth } from './lib/alerts.svelte';
 import * as ipc from './lib/ipc';
+import * as transport from './lib/transport';
 import type { RunStreamPayload, SessionSummary, SessionTurnEvent } from './lib/types';
 
 vi.mock('./lib/transport', { spy: true });
@@ -139,6 +140,38 @@ it('raises nothing while alerts are blocked', async () => {
   await emit('one', { event: 'run.failed', error: 'No credits left.' });
   expect(alerts()).toEqual([]);
   expect(FakeNotification.requestPermission).not.toHaveBeenCalled();
+});
+
+it('keeps one Windows notification per open request, and takes it back once it is settled', async () => {
+  const calls: string[] = [];
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+  vi.mocked(transport.isTauriRuntime).mockReturnValue(true);
+  vi.mocked(transport.invokeCommand).mockImplementation(async (cmd, args) => {
+    if (cmd === 'show_toast') calls.push(`show ${args!.body} ${args!.tag}`);
+    if (cmd === 'withdraw_toasts') calls.push(`withdraw ${args!.tag}`);
+    return undefined as never;
+  });
+  const ask = (id: string, command: string) => emit('one', { event: 'approval.request', request_id: id, command,
+    choices: ['once', 'deny'], execution_generation: 1, timeout_s: 300 });
+  await begin('one');
+  await ask('ask-1', 'ls');
+  await ask('ask-1', 'ls');
+  // Waits behind the first one.
+  await ask('ask-2', 'pwd');
+  expect(calls).toEqual(['show ls iris-approval-run-one']);
+
+  // Answered on another device: the next request takes its place.
+  await emit('one', { event: 'approval.settled', request_id: 'ask-1', choice: 'once' });
+  expect(calls.splice(0)).toEqual([
+    'show ls iris-approval-run-one', 'withdraw iris-approval-run-one', 'show pwd iris-approval-run-one',
+  ]);
+  await emit('one', { event: 'approval.settled', request_id: 'ask-2', choice: 'deny' });
+  expect(calls.splice(0)).toEqual(['withdraw iris-approval-run-one']);
+
+  // One nobody answered is taken back when the turn ends.
+  await ask('ask-3', 'whoami');
+  await emit('one', { event: 'run.cancelled' });
+  expect(calls).toEqual(['show whoami iris-approval-run-one', 'withdraw iris-approval-run-one']);
 });
 
 it('visits three waiting chats with three presses of Ctrl+Shift+A, soonest deadline first', async () => {

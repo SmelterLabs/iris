@@ -66,10 +66,26 @@ export function workAlert(run: ActiveRunState, agentName: string): WorkAlert | n
 /**
  * Whether this window can show alerts: `ready`, `ask` (nobody was asked yet), `blocked` (the
  * answer was no), `insecure` (browsers allow them on https and localhost only) or `unsupported`.
+ * Windows turns its notifications off for Iris (`off-app`), for every app (`off-all`) or by an
+ * administrator's rule (`off-policy`).
  */
-export type AlertAccess = 'ready' | 'ask' | 'blocked' | 'insecure' | 'unsupported';
+export type AlertAccess =
+  | 'ready' | 'ask' | 'blocked' | 'insecure' | 'unsupported'
+  | 'off-app' | 'off-all' | 'off-policy';
 
+/** The Windows app shows the system's own notifications (`toasts.rs`), not those of the page. */
+function usesToasts(): boolean {
+  return isTauriRuntime() && /Windows/.test(navigator.userAgent);
+}
+
+/** What the system says now. */
+export async function checkAlertAccess(): Promise<AlertAccess> {
+  return usesToasts() ? await invokeCommand<AlertAccess>('toast_access') : alertAccess();
+}
+
+/** What the page knows by itself. In the Windows app only `checkAlertAccess` knows of a block. */
 export function alertAccess(): AlertAccess {
+  if (usesToasts()) return 'ready';
   if (typeof window === 'undefined') return 'unsupported';
   if (window.isSecureContext === false) return 'insecure';
   // Browsers on Android have the interface but refuse to show an alert through it.
@@ -81,14 +97,10 @@ export function alertAccess(): AlertAccess {
 /** Why the last alert was not shown, for Settings; null when it was or none was tried. */
 export const alertHealth = $state<{ problem: string | null }>({ problem: null });
 
-/**
- * Get permission. A browser asks the person. The desktop app allows its own page (on Windows the
- * webview would refuse without asking).
- */
+/** Get permission: the browser, or the system's webview, asks the person. */
 export async function allowAlerts(): Promise<AlertAccess> {
   try {
     alertHealth.problem = null;
-    if (isTauriRuntime()) await invokeCommand('allow_notifications');
     if (alertAccess() !== 'ready') await Notification.requestPermission();
   } catch (err) {
     alertHealth.problem = err instanceof Error ? err.message : String(err);
@@ -117,11 +129,36 @@ export interface AlertRequest {
   /** The chat it is about is in front of the user: no alert. Asked again after a permission prompt. */
   inFront?: () => Promise<boolean>;
   onOpen?: () => void;
+  /** The same chat for a Windows notification, which can outlive this page. */
+  chat?: { agentId: string; sessionId: string };
+  /** It is about a request that `withdrawWaitingAlerts` takes back once it is settled. */
+  waiting?: boolean;
+}
+
+function chatLink(chat: AlertRequest['chat']): string {
+  if (!chat) return 'iris://open';
+  return `iris://session/${encodeURIComponent(chat.sessionId)}?agent=${encodeURIComponent(chat.agentId)}`;
+}
+
+/** Take back the Windows notification of a settled request, or without a tag those of all. */
+export async function withdrawWaitingAlerts(tag?: string): Promise<void> {
+  if (usesToasts()) await invokeCommand('withdraw_toasts', { group: 'waiting', tag }).catch(() => {});
 }
 
 /** Show an alert, asking for permission the first time. What goes wrong is kept for Settings. */
-export async function raiseAlert({ title, body, tag, inFront, onOpen }: AlertRequest): Promise<void> {
+export async function raiseAlert(request: AlertRequest): Promise<void> {
+  const { title, body, tag, inFront, onOpen } = request;
   if (await inFront?.()) return;
+  if (usesToasts()) {
+    try {
+      const group = request.waiting ? 'waiting' : 'other';
+      await invokeCommand('show_toast', { title, body, tag, group, link: chatLink(request.chat) });
+      alertHealth.problem = null;
+    } catch (err) {
+      alertHealth.problem = err instanceof Error ? err.message : String(err);
+    }
+    return;
+  }
   const access = alertAccess();
   // In the desktop app a block is the webview's own doing, never the person's answer.
   if (access === 'ask' || (access === 'blocked' && isTauriRuntime())) {

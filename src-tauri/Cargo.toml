@@ -35,11 +35,13 @@ desktop = [
     "dep:portable-pty",
     "dep:webview2-com",
     "dep:windows-core",
+    "dep:windows",
     "dep:webkit2gtk",
 ]
 web = [
     "dep:tower-http",
     "dep:tokio-stream",
+    "dep:hyper-util",
 ]
 
 [build-dependencies]
@@ -53,6 +55,9 @@ axum = { version = "0.8", features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
 tower-http = { version = "0.6", features = ["fs", "cors"], optional = true }
 tokio-stream = { version = "0.1", features = ["sync"], optional = true }
+# The connections of the web server: `axum::serve` has no time limit for a request head. The
+# same version and features axum already builds with.
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net"] }
@@ -85,6 +90,8 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 [target.'cfg(windows)'.dependencies]
 webview2-com = { version = "0.39", optional = true }
 windows-core = { version = "0.62", optional = true }
+# Alerts as Windows notifications, and the registry key that gives them Iris's name and icon.
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Registry"], optional = true }
 
 # Voice calls: the webview setting and permission request for microphone capture. The same
 # version and feature level Tauri's runtime already builds with.

@@ -109,7 +109,14 @@
     isRunTerminal,
     isSameApproval,
   } from './lib/runs';
-  import { parseMutedAlerts, raiseAlert, windowInFront, workAlert, type AlertKind } from './lib/alerts.svelte';
+  import {
+    parseMutedAlerts,
+    raiseAlert,
+    windowInFront,
+    withdrawWaitingAlerts,
+    workAlert,
+    type AlertKind,
+  } from './lib/alerts.svelte';
   import { approvalDeadline } from './lib/approvalExpiry';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseAgentOrder, parseHostFilter, parseStartupAgentId, resolveStartupView } from './lib/hostFilter';
@@ -1977,21 +1984,58 @@
     );
   }
 
+  /** The request a run waits on, or null: an approval comes before a question, as on screen. */
+  function waitingRequest(run: ActiveRunState): string | null {
+    if (run.status === 'waiting_for_approval') {
+      const open = run.pendingApproval;
+      return `approval ${open?.requestId ?? open?.command ?? open?.description ?? ''}`;
+    }
+    return isAwaitingAnswer(run) ? `question ${run.pendingQuestion?.requestId}` : null;
+  }
+
+  const waitingAlertTag = (runId: string) => `iris-approval-${runId}`;
+
+  /** The last request of each run an alert was raised for, until it is settled. */
+  const waitingAlerts = new Map<string, { request: string | null; shown: Promise<void> }>();
+
+  /** Take a run's alert back, once it is certain to be there. */
+  async function dropWaitingAlert(runId: string) {
+    const alert = waitingAlerts.get(runId);
+    if (!alert) return;
+    waitingAlerts.delete(runId);
+    await alert.shown;
+    await withdrawWaitingAlerts(waitingAlertTag(runId));
+  }
+
+  // However a request ends (answered here or elsewhere, expired, stopped), its alert goes.
+  $effect(() => {
+    const runs = activeRuns;
+    if (waitingAlerts.size === 0) return;
+    const waiting = new Map(Object.values(runs).map((run) => [run.runId, waitingRequest(run)]));
+    for (const [runId, { request }] of waitingAlerts) {
+      if (waiting.get(runId) !== request) void dropWaitingAlert(runId);
+    }
+  });
+
   /** An alert when a run in the background needs an approval or an answer. */
   function notifyApprovalNeeded(run: ActiveRunState) {
     if (mutedAlerts.includes('waiting')) return;
     const asksQuestion = !run.pendingApproval && Boolean(run.pendingQuestion);
-    void raiseAlert({
+    const raise = () => raiseAlert({
       title: `${asksQuestion ? 'Question' : 'Approval needed'} · ${agentNameOf(run)}`,
       body: asksQuestion
         ? (run.pendingQuestion?.question ?? 'An agent is waiting for your answer.')
         : (run.pendingApproval?.command ??
           run.pendingApproval?.description ??
           'An agent run is waiting for your approval.'),
-      tag: `iris-approval-${run.runId}`,
+      tag: waitingAlertTag(run.runId),
+      waiting: true,
       inFront: async () => selectedSessionKey === run.sessionKey && (await windowInFront()),
+      chat: run,
       onOpen: () => openFromAlert(run.sessionKey),
     });
+    const shown = dropWaitingAlert(run.runId).then(raise);
+    waitingAlerts.set(run.runId, { request: waitingRequest(run), shown });
   }
 
   /** Ended runs that were looked at, because the stream and a poll can both report the end. */
@@ -2009,6 +2053,7 @@
       tag: `iris-ended-${run.runId}`,
       inFront: async () =>
         activeView === 'sessions' && !settingsOpen && selectedSessionKey === run.sessionKey && (await windowInFront()),
+      chat: run,
       onOpen: () => openFromAlert(run.sessionKey),
     });
   }
@@ -2721,15 +2766,11 @@
     if (!prev || prev.runId !== payload.runId) return;
 
     const wasTerminal = isRunTerminal(prev.status);
-    const wasWaitingApproval = prev.status === 'waiting_for_approval';
     const next = applyRunStreamPayload(prev, payload);
     activeRuns = { ...activeRuns, [key]: next };
 
-    if (!wasWaitingApproval && next.status === 'waiting_for_approval') {
-      notifyApprovalNeeded(next);
-    } else if (!prev.pendingQuestion && next.pendingQuestion) {
-      notifyApprovalNeeded(next);
-    }
+    const request = waitingRequest(next);
+    if (request && request !== waitingRequest(prev)) notifyApprovalNeeded(next);
 
     // The agent on screen started a tool that works in a sandbox: show that sandbox.
     if (
@@ -2826,6 +2867,8 @@
   }
 
   onMount(async () => {
+    // Requests of an earlier run may have been settled since; those still open are raised anew.
+    void withdrawWaitingAlerts();
     window.addEventListener('iris-endpoints-changed', refreshEndpointModels);
     window.addEventListener('iris-voice-settings-changed', applyVoiceSettings);
     textZoomInput = installTextZoomInput(window, {

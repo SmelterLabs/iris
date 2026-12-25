@@ -27,7 +27,7 @@ mod media_stream;
 pub mod microphone;
 pub mod local_state;
 pub mod native_gateway;
-#[cfg(any(windows, test))]
+#[cfg(all(feature = "desktop", any(windows, test)))]
 mod navigation;
 mod private_files;
 pub mod project_files;
@@ -47,6 +47,8 @@ pub mod session_metrics;
 pub mod session_titles;
 #[cfg(feature = "desktop")]
 pub mod terminal;
+#[cfg(feature = "desktop")]
+pub mod toasts;
 pub mod updater;
 pub mod voice;
 #[cfg(feature = "desktop")]
@@ -58,13 +60,14 @@ pub mod web_access;
 #[cfg(feature = "web")]
 pub mod web_auth;
 #[cfg(feature = "web")]
+pub mod web_connections;
+#[cfg(feature = "web")]
 pub mod web_server;
 pub mod workspace_files;
 pub mod workspace_settings;
 
 use config::{
-    default_config_path, load_or_init_config, save_config, AgentSettings, IrisConfig,
-    NewSessionDefaults,
+    default_config_path, load_or_init_config, AgentSettings, IrisConfig, NewSessionDefaults,
     ProjectConfig, UiPreferences,
 };
 use deploy::{BuildStamps, DeployActionResult, DeployManager, DeployStatus};
@@ -88,6 +91,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast;
 use tokio::task::AbortHandle;
+use workspace_settings::{apply_and_save, SettingsError};
 
 #[cfg(feature = "desktop")]
 pub use tauri::State as IrisState;
@@ -300,8 +304,11 @@ pub struct RunStreamPayload {
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 fn get_app_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrap, String> {
+    // Locked before the file is read: a settings change saved in between would otherwise be
+    // undone in memory by the older copy read here.
+    let guard = state.config.write();
     let cfg = load_or_init_config(&state.config_path).map_err(|e| e.to_string())?;
-    if let Ok(mut guard) = state.config.write() {
+    if let Ok(mut guard) = guard {
         *guard = cfg.clone();
     }
     let stamps = BuildStamps::compiled();
@@ -335,18 +342,17 @@ fn save_ui_preferences(
     ui: Value,
     by: Option<String>,
 ) -> Result<UiPreferences, String> {
-    let mut cfg = state.snapshot_config()?;
-    let ui = cfg.ui.patched(ui)?;
-    if ui == cfg.ui {
-        return Ok(ui);
+    let (changed, cfg) = apply_and_save(&state.config_path, &state.config, |cfg| {
+        let ui = cfg.ui.patched(ui).map_err(SettingsError::general)?;
+        let changed = ui != cfg.ui;
+        cfg.ui = ui;
+        Ok(changed)
+    })
+    .map_err(|e| e.message)?;
+    if changed {
+        state.emit_event(UI_CHANGED_EVENT, &serde_json::json!({ "ui": cfg.ui, "by": by }));
     }
-    cfg.ui = ui.clone();
-    save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
-    if let Ok(mut guard) = state.config.write() {
-        *guard = cfg;
-    }
-    state.emit_event(UI_CHANGED_EVENT, &serde_json::json!({ "ui": ui, "by": by }));
-    Ok(ui)
+    Ok(cfg.ui)
 }
 
 /// Program and arguments that show `config_path` in the platform file manager.
@@ -385,16 +391,14 @@ fn save_new_session_defaults(
     state: State<'_, AppState>,
     defaults: NewSessionDefaults,
 ) -> Result<NewSessionDefaults, String> {
-    let mut cfg = state.snapshot_config()?;
     let defaults = defaults.normalized();
-    cfg.ui.new_session_defaults = Some(defaults.clone());
-    save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
-    let ui = cfg.ui.clone();
-    if let Ok(mut guard) = state.config.write() {
-        *guard = cfg;
-    }
+    let (_, cfg) = apply_and_save(&state.config_path, &state.config, |cfg| {
+        cfg.ui.new_session_defaults = Some(defaults.clone());
+        Ok(())
+    })
+    .map_err(|e| e.message)?;
     // New-session defaults belong to the person, so every open device takes them over.
-    state.emit_event(UI_CHANGED_EVENT, &serde_json::json!({ "ui": ui, "by": null }));
+    state.emit_event(UI_CHANGED_EVENT, &serde_json::json!({ "ui": cfg.ui, "by": null }));
     Ok(defaults)
 }
 
@@ -405,13 +409,12 @@ fn save_agent_settings(
     state: State<'_, AppState>,
     settings: AgentSettings,
 ) -> Result<AgentSettings, String> {
-    let mut cfg = state.snapshot_config()?;
     let settings = settings.normalized();
-    cfg.agent_settings = settings.clone();
-    save_config(&state.config_path, &cfg).map_err(|e| e.to_string())?;
-    if let Ok(mut guard) = state.config.write() {
-        *guard = cfg;
-    }
+    apply_and_save(&state.config_path, &state.config, |cfg| {
+        cfg.agent_settings = settings.clone();
+        Ok(())
+    })
+    .map_err(|e| e.message)?;
     Ok(settings)
 }
 
@@ -452,7 +455,7 @@ fn show_started_folder(state: &AppState, session: &NormalizedSession) {
     if !workspace_settings::unhide_started_session(&mut probe, session) {
         return;
     }
-    let saved = workspace_settings::apply_and_save(&state.config_path, &state.config, |cfg| {
+    let saved = apply_and_save(&state.config_path, &state.config, |cfg| {
         Ok(workspace_settings::unhide_started_session(cfg, session))
     });
     if let Ok((_, cfg)) = saved {
@@ -1771,6 +1774,7 @@ pub fn run() {
             if let Ok(mut guard) = app_handle_slot.write() {
                 *guard = Some(app.handle().clone());
             }
+            toasts::register(app.handle());
             // The main window is built here rather than from the config alone so that its
             // webview reports downloads (`tauri.conf.json` marks it `create: false`).
             if let Some(window_config) = app
@@ -1930,7 +1934,9 @@ pub fn run() {
             gpu::get_host_gpus,
             voice::voice_live,
             microphone::reset_microphone_permission,
-            microphone::allow_notifications,
+            toasts::toast_access,
+            toasts::show_toast,
+            toasts::withdraw_toasts,
             keep_running::show_main_window,
             account_pool::set_account_pool_priority,
             account_pool::reset_account_pool_cooldowns,
@@ -2096,5 +2102,119 @@ mod tests {
         assert_eq!(json["buildSha"], "aaaa1111bbbb");
         assert_eq!(json["buildDate"], "2026-01-01T00:00:00Z");
         assert_eq!(json["config"]["ui"]["chatWidth"], "comfortable");
+    }
+
+    /// Commands that replace the configuration. They take a plain `AppState` only in the web
+    /// build.
+    #[cfg(not(feature = "desktop"))]
+    const REPLACING_COMMANDS: [(&str, fn(&AppState) -> Result<(), String>); 6] = [
+        ("get_app_bootstrap", |state| get_app_bootstrap(IrisState(state)).map(|_| ())),
+        ("save_ui_preferences", |state| {
+            let ui = serde_json::json!({ "density": "compact" });
+            save_ui_preferences(IrisState(state), ui, None).map(|_| ())
+        }),
+        ("save_new_session_defaults", |state| {
+            let defaults = NewSessionDefaults { auto_name: Some(false), ..Default::default() };
+            save_new_session_defaults(IrisState(state), defaults).map(|_| ())
+        }),
+        ("save_agent_settings", |state| {
+            save_agent_settings(IrisState(state), AgentSettings::default()).map(|_| ())
+        }),
+        ("remove_project", |state| remove_project(IrisState(state), "demo-app".to_string()).map(|_| ())),
+        ("remember_folder_start_dir", |state| {
+            folders::remember_folder_start_dir(IrisState(state), None, "/workspace/demo-app".to_string())
+        }),
+    ];
+
+    #[cfg(not(feature = "desktop"))]
+    fn state_with_web_access_on(dir: &Path) -> (PathBuf, AppState) {
+        let path = dir.join("config.json");
+        let mut cfg = IrisConfig::default();
+        cfg.web_access.enabled = true;
+        cfg.projects.push(ProjectConfig {
+            id: "demo-app".to_string(),
+            name: "Demo App".to_string(),
+            path: "/workspace/demo-app".to_string(),
+            default_agent_id: None,
+        });
+        config::save_config(&path, &cfg).unwrap();
+        let state = AppState::load_headless(Some(path.clone())).unwrap();
+        (path, state)
+    }
+
+    /// Each command is held up just before it may replace the configuration, while another
+    /// part of Iris turns web access off. It must not bring back the value from before.
+    #[cfg(not(feature = "desktop"))]
+    #[test]
+    fn a_command_in_flight_never_undoes_a_settings_change() {
+        for (name, command) in REPLACING_COMMANDS {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, state) = state_with_web_access_on(dir.path());
+            let before = std::fs::read_to_string(&path).unwrap();
+
+            std::thread::scope(|scope| {
+                // A reader keeps the command from replacing the configuration, not from
+                // copying it.
+                let reading = state.config.read().unwrap();
+                let running = scope.spawn(|| command(&state));
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                assert_eq!(
+                    std::fs::read_to_string(&path).unwrap(),
+                    before,
+                    "{name} wrote the file without the lock"
+                );
+                drop(reading);
+                apply_and_save(&path, &state.config, |cfg| {
+                    cfg.web_access.enabled = false;
+                    Ok(())
+                })
+                .unwrap();
+                running.join().unwrap().unwrap();
+            });
+
+            assert!(!state.config.read().unwrap().web_access.enabled, "{name} in memory");
+            assert!(!load_or_init_config(&path).unwrap().web_access.enabled, "{name} on disk");
+        }
+    }
+
+    /// The desktop app and `iris-web` may share one config folder.
+    #[cfg(not(feature = "desktop"))]
+    #[test]
+    fn a_command_never_undoes_what_another_program_saved() {
+        for (name, command) in REPLACING_COMMANDS {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, state) = state_with_web_access_on(dir.path());
+            let other = AppState::load_headless(Some(path.clone())).unwrap();
+            apply_and_save(&path, &other.config, |cfg| {
+                cfg.web_access.enabled = false;
+                Ok(())
+            })
+            .unwrap();
+
+            command(&state).unwrap();
+            assert!(!load_or_init_config(&path).unwrap().web_access.enabled, "{name} on disk");
+            assert!(!state.config.read().unwrap().web_access.enabled, "{name} in memory");
+        }
+    }
+
+    /// The file is read only once the lock is held, so the answer and the live configuration
+    /// both have a change that was saved while the command waited.
+    #[cfg(not(feature = "desktop"))]
+    #[test]
+    fn bootstrap_reads_the_file_under_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, state) = state_with_web_access_on(dir.path());
+
+        let boot = std::thread::scope(|scope| {
+            let mut changing = state.config.write().unwrap();
+            let running = scope.spawn(|| get_app_bootstrap(IrisState(&state)));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            changing.web_access.enabled = false;
+            config::save_config(&path, &changing).unwrap();
+            drop(changing);
+            running.join().unwrap().unwrap()
+        });
+        assert!(!boot.config.web_access.enabled);
+        assert!(!state.config.read().unwrap().web_access.enabled);
     }
 }

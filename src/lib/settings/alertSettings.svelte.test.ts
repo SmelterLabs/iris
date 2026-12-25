@@ -1,16 +1,22 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
-import { alertHealth, raiseAlert, windowInFront } from '../alerts.svelte';
+import { alertHealth, raiseAlert, windowInFront, withdrawWaitingAlerts } from '../alerts.svelte';
 import AlertSettings from './AlertSettings.svelte';
 
-const runtime = vi.hoisted(() => ({ desktop: false, commands: [] as string[] }));
+const runtime = vi.hoisted(() => ({
+  desktop: false,
+  commands: [] as [string, unknown][],
+  access: 'ready',
+  refusal: '',
+}));
 vi.mock('../transport', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   isTauriRuntime: () => runtime.desktop,
-  invokeCommand: async (cmd: string) => {
-    runtime.commands.push(cmd);
-    if (cmd === 'allow_notifications') Object.assign(Notification, { permission: 'granted' });
+  invokeCommand: async (cmd: string, args?: unknown) => {
+    runtime.commands.push([cmd, args]);
+    if (cmd === 'toast_access') return runtime.access;
+    if (runtime.refusal) throw new Error(runtime.refusal);
   },
 }));
 
@@ -45,7 +51,8 @@ afterEach(() => {
   view = null;
   document.body.innerHTML = '';
   alertHealth.problem = null;
-  Object.assign(runtime, { desktop: false, commands: [] });
+  Object.assign(runtime, { desktop: false, commands: [], access: 'ready', refusal: '' });
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -67,22 +74,60 @@ it('says where to undo a block in a browser, and offers no button that cannot wo
   expect(button('Allow alerts')).toBeUndefined();
 });
 
-it('allows alerts itself in the desktop app, whose webview refuses them without asking', async () => {
-  runtime.desktop = true;
-  const fake = stub('denied');
-  show();
-  expect(text()).toContain('Blocked: Iris may not show alerts');
-  button('Allow alerts')!.click();
-  await vi.waitFor(() => expect(text()).toContain('Allowed.'));
-  expect(runtime.commands).toEqual(['allow_notifications']);
-  expect(fake.requestPermission).not.toHaveBeenCalled();
+/** The desktop app on Windows, which shows the system's own notifications. */
+function onWindows(access = 'ready') {
+  Object.assign(runtime, { desktop: true, access });
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+  return stub('denied');
+}
+
+it('shows a Windows notification with a link to the chat, not one of the page', async () => {
+  const page = onWindows();
+  await raiseAlert({ title: 'Failed · Alpha', body: 'Why', tag: 't', chat: { agentId: 'a&b', sessionId: 's/1 "x"' } });
+  await raiseAlert({ title: 'Iris', body: 'Test', tag: 'u', waiting: true });
+  expect(runtime.commands).toEqual([
+    ['show_toast', { title: 'Failed · Alpha', body: 'Why', tag: 't', group: 'other',
+      link: 'iris://session/s%2F1%20%22x%22?agent=a%26b' }],
+    ['show_toast', { title: 'Iris', body: 'Test', tag: 'u', group: 'waiting', link: 'iris://open' }],
+  ]);
+  expect(page).not.toHaveBeenCalled();
 });
 
-it('shows the first alert of the desktop app without a visit to Settings', async () => {
-  runtime.desktop = true;
-  const fake = stub('denied');
+it('says what is turned off in Windows, and notices when it is turned on again', async () => {
+  onWindows('off-app');
+  show();
+  await vi.waitFor(() => expect(text()).toContain('notifications from Iris are turned off in Windows'));
+  expect(button('Send a test alert')).toBeUndefined();
+  expect(button('Allow alerts')).toBeUndefined();
+  for (const [access, words] of [
+    ['off-all', 'turned off in Windows for every app'],
+    ['off-policy', 'administrator of this computer'],
+    ['ready', 'Allowed.'],
+  ]) {
+    runtime.access = access;
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(text()).toContain(words));
+  }
+  expect(button('Send a test alert')).toBeDefined();
+});
+
+it('shows why Windows did not take a notification', async () => {
+  onWindows();
+  show();
+  await vi.waitFor(() => expect(text()).toContain('Allowed.'));
+  runtime.refusal = 'Element not found.';
   await raiseAlert({ title: 'Failed · Alpha', body: '', tag: 't' });
-  expect(fake).toHaveBeenCalledOnce();
+  flushSync();
+  expect(text()).toContain('The last alert could not be shown: Element not found.');
+});
+
+it('leaves the desktop app on other systems with the alerts of the page', async () => {
+  runtime.desktop = true;
+  const page = stub('granted');
+  await raiseAlert({ title: 'Failed · Alpha', body: '', tag: 't' });
+  await withdrawWaitingAlerts('t');
+  expect(page).toHaveBeenCalledOnce();
+  expect(runtime.commands).toEqual([]);
 });
 
 it('explains an address or a browser that cannot show alerts', () => {

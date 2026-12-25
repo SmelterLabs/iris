@@ -94,7 +94,7 @@ Being on always means **device pairing** is enforced ([web_auth.rs](src-tauri/sr
 
 **Keeping it running.** While access is on, closing the main window hides it and Iris stays in the tray (Open Iris, the access switch, Quit Iris); a setting starts Iris hidden at sign-in through the platform's per-user mechanism. While access is off, closing the window quits as before and there is no tray icon. All of it is in [keep_running.rs](src-tauri/src/keep_running.rs); see [transport](docs/transport.md#keeping-iris-running). When testing with a scratch config, remember that the sign-in entry is written for the real user account: turn the setting off again before you finish.
 
-**A private address.** Under the switch, **How will you connect?** offers a private https address when the computer has a private-network tool that can give one (Tailscale today), and the home-network address with its limits otherwise. Everything about the tool is in [private_address.rs](src-tauri/src/private_address.rs), behind `detect`, `set_up` and `remove`; it is run only while the Settings section asks, and in tests only as a fake. See [transport](docs/transport.md#a-private-address).
+**A private address.** Under the switch, **How will you connect?** offers a private https address when the computer has a private-network tool that can give one (Tailscale today), and the home-network address with its limits otherwise. Everything about the tool is in [private_address.rs](src-tauri/src/private_address.rs), behind `detect`, `set_up` and `remove`; it is run once at launch and while the Settings section asks, and in tests only as a fake. Once a private address was in use, the home network stays closed until the person gives it up or it is clearly gone. See [transport](docs/transport.md#a-private-address).
 
 The server listens on every address of the computer. For development, keep it to `127.0.0.1` so that no firewall prompt appears and nothing is exposed:
 
@@ -115,6 +115,8 @@ In PowerShell: `$env:IRIS_WEB_ACCESS_LOCAL_ONLY = '1'; pnpm run tauri dev`. `pnp
 ## Configuration and storage
 
 [config.rs](src-tauri/src/config.rs) resolves `IRIS_CONFIG_PATH` or `ProjectDirs::from("dev", "iris", "Iris")` plus `config.json`. The web CLI can supply an explicit file. Use **Settings → About → Configuration file** for the actual path; do not infer it from a platform shortcut. A missing file initializes a `Local Gateway` at `http://127.0.0.1:8642` and `Primary` on the root profile. A bad existing file is not a cue to erase it. Stop concurrent writers, preserve the directory, correct the JSON and check read/write access.
+
+Every change to the configuration goes through `apply_and_save` in [workspace_settings.rs](src-tauri/src/workspace_settings.rs): under the in-memory lock and a file lock (`config.lock` beside the file), on top of what the file holds at that moment. The desktop app and an `iris-web` with the same config folder therefore do not undo each other's changes. Never copy the configuration, change the copy and call `save_config` yourself.
 
 Minimal isolated configuration with no gateway traffic:
 

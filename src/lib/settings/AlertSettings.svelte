@@ -4,6 +4,7 @@
     alertAccess,
     alertHealth,
     allowAlerts,
+    checkAlertAccess,
     raiseAlert,
     type AlertKind,
   } from '../alerts.svelte';
@@ -24,9 +25,24 @@
   let asking = $state(false);
   const desktop = isTauriRuntime();
 
+  // The answer can change in the system or browser settings while this page is open.
+  async function check() {
+    access = await checkAlertAccess().catch(() => access);
+  }
+  void check();
+
   const explanation = $derived.by(() => {
     if (access === 'insecure') {
       return 'Blocked: browsers show alerts only for pages opened over https or on this computer. Open Iris at its private https address to get them here.';
+    }
+    if (access === 'off-app') {
+      return 'Blocked: notifications from Iris are turned off in Windows. In the Windows Settings app, open System, then Notifications, and turn on Iris in the list of apps. Then come back here.';
+    }
+    if (access === 'off-all') {
+      return 'Blocked: notifications are turned off in Windows for every app. In the Windows Settings app, open System, then Notifications, and turn Notifications on. Then come back here.';
+    }
+    if (access === 'off-policy') {
+      return 'Blocked: a rule set by the administrator of this computer keeps notifications turned off.';
     }
     if (access === 'unsupported') {
       return desktop
@@ -65,8 +81,7 @@
   }
 </script>
 
-<!-- The answer can change in the system or browser settings while this page is open. -->
-<svelte:window onfocus={() => (access = alertAccess())} />
+<svelte:window onfocus={check} />
 
 <SettingRow label="Alerts on this device" description={explanation}>
   {#if access === 'ready'}

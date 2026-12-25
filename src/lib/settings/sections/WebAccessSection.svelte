@@ -353,9 +353,26 @@
 
       <div class="mt-3 {privateAddress.state === 'missing' ? '' : 'border-t border-white/10 pt-3'}">
         <div class="text-xs font-medium iris-ink">
-          {privateAddress.state === 'missing' ? 'Home network' : 'Until then: home network'}
+          {privateAddress.state === 'missing' || info.privateOnly ? 'Home network' : 'Until then: home network'}
         </div>
-        {#if info.homeAddress}
+        {#if info.privateOnly}
+          <p class="mt-1 text-xs leading-relaxed iris-muted" data-web-access-home-closed>
+            Iris does not answer here. It was set to answer only through your private address, so your home network,
+            where the connection is not encrypted, stays closed until you choose it. Your devices reach Iris again
+            once the private address works.
+          </p>
+          <div class="mt-2.5">
+            <button
+              type="button"
+              class="iris-control px-3 py-1.5 text-xs disabled:opacity-60"
+              disabled={connecting !== null}
+              onclick={() => connect('remove', removePrivateAddress)}
+              data-web-access-home-open
+            >
+              {connecting === 'remove' ? 'Opening…' : 'Use my home network instead'}
+            </button>
+          </div>
+        {:else if info.homeAddress}
           <p class="mt-1 text-xs leading-relaxed iris-muted">
             Works in the browser of a phone or tablet on the same Wi-Fi as this computer. It cannot be installed as
             an app, and it does not work away from home. If your computer asks whether Iris may accept connections,
@@ -428,6 +445,8 @@
                 Or open <span class="font-mono iris-ink">{info.address}</span> in its browser and type these six
                 digits:
               </li>
+            {:else if info.privateOnly}
+              <li>Choose how to connect above, then choose <span class="iris-ink">Show a new code</span>.</li>
             {:else}
               <li>Connect this computer to a network, then choose <span class="iris-ink">Show a new code</span>.</li>
             {/if}

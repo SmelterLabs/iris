@@ -10,6 +10,7 @@ use crate::workspace_files::NOTES_DIR;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Files Iris keeps beside the config file. `secrets.json` and the files of paired devices are
 /// not listed: they set their own mode each time they are written.
@@ -61,6 +62,45 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
         let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
     }
     file.write_all(contents.as_ref())
+}
+
+/// How long a change to a shared file waits for another Iris that is changing it.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// Held while a file that two Iris programs can share is read, changed and written back: the
+/// desktop app and `iris-web` may use one config folder. Released when dropped, and by the
+/// operating system when the program ends.
+#[must_use]
+pub struct SharedFileLock(#[allow(dead_code)] Option<fs::File>);
+
+/// Take the lock for changing `path`, kept in a file beside it with the extension `lock` (the
+/// file itself is replaced on each save, so it cannot carry the lock). A folder on a drive
+/// that has no locks still works: the change then goes ahead without one.
+pub fn lock_for_change(path: &Path) -> io::Result<SharedFileLock> {
+    lock_within(path, LOCK_WAIT)
+}
+
+fn lock_within(path: &Path, wait: Duration) -> io::Result<SharedFileLock> {
+    if let Some(dir) = path.parent() {
+        create_dir_all(dir)?;
+    }
+    let file = write_options().truncate(false).open(path.with_extension("lock"))?;
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(SharedFileLock(Some(file))),
+            Err(fs::TryLockError::Error(_)) => return Ok(SharedFileLock(None)),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "another Iris program is changing this file; try again",
+                ));
+            }
+        }
+    }
 }
 
 /// Close to other accounts what an earlier version of Iris left open beside `config_path`: the
@@ -115,6 +155,25 @@ mod tests {
         restrict_existing(&temp.path().join("iris").join("config.json"), None);
         assert_eq!(fs::read_to_string(&file).unwrap(), "second");
         assert!(write(&temp.path().join("missing").join("demo.md"), "x").is_err());
+    }
+
+    #[test]
+    fn a_shared_file_is_changed_by_one_program_at_a_time() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("iris").join("config.json");
+        let short = Duration::from_millis(30);
+
+        let held = lock_for_change(&config).unwrap();
+        let refused = lock_within(&config, short).err().expect("the lock is taken");
+        assert_eq!(refused.kind(), io::ErrorKind::TimedOut);
+        drop(lock_within(&config.with_file_name("web-devices.json"), short).expect("another file is free"));
+
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| lock_for_change(&config).map(|_| ()));
+            std::thread::sleep(short);
+            drop(held);
+            waiting.join().unwrap().expect("a waiting change goes ahead once the lock is free");
+        });
     }
 }
 

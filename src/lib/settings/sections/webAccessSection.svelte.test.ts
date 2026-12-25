@@ -35,6 +35,7 @@ const OFF: WebAccessInfo = {
   status: { state: 'off' },
   address: null,
   homeAddress: null,
+  privateOnly: false,
   privateAddress: null,
   ...LINKS,
   pairing: null,
@@ -50,7 +51,15 @@ const ON: WebAccessInfo = {
   privateAddress: { state: 'missing' },
 };
 const PRIVATE = 'https://my-computer.example-net.ts.net';
-const READY: WebAccessInfo = { ...ON, address: PRIVATE, privateAddress: { state: 'ready', address: PRIVATE } };
+const READY: WebAccessInfo = {
+  ...ON,
+  address: PRIVATE,
+  homeAddress: null,
+  privateOnly: true,
+  privateAddress: { state: 'ready', address: PRIVATE },
+};
+/** A private address was in use, and the last look did not find it. */
+const CLOSED: WebAccessInfo = { ...READY, address: null, privateAddress: { state: 'signedOut' } };
 const WITH_CODE: WebAccessInfo = {
   ...ON,
   pairing: { code: '042917', expiresAtSecs: NOW + 300, qr: ['101', '010', '111'] },
@@ -470,6 +479,38 @@ describe('Settings → Web and mobile access: how will you connect', () => {
     expect(calls('get_web_access')).toHaveLength(before + 1);
     expect(area().dataset.webAccessConnect).toBe('available');
   });
+
+  it('while the private address in use cannot be found: says the home network stays closed', async () => {
+    await render({ ...CLOSED, pairing: { ...WITH_CODE.pairing!, qr: null } });
+    expect(status().textContent).toContain('Iris answers only through your private address, and could not find that address just now.');
+    expect(status().textContent).not.toContain('not connected to a network');
+    expect(text()).toContain('Open Tailscale, sign in, then choose Check again.');
+    expect(one('[data-web-access-home-closed]')!.textContent!.replace(/\s+/g, ' ')).toContain(
+      'your home network, where the connection is not encrypted, stays closed until you choose it.',
+    );
+    expect(text()).not.toContain('Until then: home network');
+    // No address is handed out that nothing answers on, and pairing does not blame the network.
+    expect(one('[data-web-access-address]')).toBeNull();
+    expect(one('[data-web-access-pairing]')!.textContent).toContain('Choose how to connect above');
+    expect(one('[data-web-access-pairing]')!.textContent).not.toContain('Connect this computer to a network');
+  });
+
+  it.each(['missing', 'signedOut', 'notPermitted', 'available'] as const)(
+    'opens the home network again only when the person asks for it (%s)',
+    async (state) => {
+      await render({ ...CLOSED, privateAddress: { state } });
+      expect(calls('web_access_remove_private_address')).toHaveLength(0);
+      answer = { ...ON, privateAddress: { state } };
+      const open = one<HTMLButtonElement>('[data-web-access-home-open]')!;
+      expect(open.textContent?.trim()).toBe('Use my home network instead');
+      open.click();
+      await settle();
+      expect(calls('web_access_remove_private_address')).toHaveLength(1);
+      expect(one('[data-web-access-home-closed]')).toBeNull();
+      expect(one('[data-web-access-home-open]')).toBeNull();
+      expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8760');
+    },
+  );
 
   it('with an account that hands out no secure addresses: says where to turn them on', async () => {
     await render({ ...ON, privateAddress: { state: 'notPermitted' } });

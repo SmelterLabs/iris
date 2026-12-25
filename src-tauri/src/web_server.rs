@@ -7,7 +7,7 @@
 //! inside Rust.
 
 use crate::attachment_commands::{self, AttachmentState};
-use crate::web_auth::DeviceAuth;
+use crate::web_auth::{DeviceAuth, PairedDevice};
 use crate::{account_pool, agent_models, folders, provider_auth, restart_resume, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, voice, workspace_settings, AppState, IrisState};
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State as AxumState};
@@ -15,7 +15,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use futures_util::stream::Stream;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,7 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
+use tokio_util::sync::CancellationToken;
 use tower_http::services::{ServeDir, ServeFile};
 
 #[cfg(feature = "desktop")]
@@ -156,7 +157,22 @@ fn frontend_router(frontend: Frontend) -> Router {
             },
         )),
     };
-    files.layer(axum::middleware::from_fn(static_cache_headers))
+    files
+        .layer(axum::middleware::from_fn(static_cache_headers))
+        .layer(axum::middleware::map_response(forbid_framing))
+}
+
+/// No page may show the interface in a frame, where a person could be led to click in it
+/// without seeing it. Only the frontend gets these headers; the `/api` routes answer with
+/// data, not pages to click. `vite.config.ts` sends the same ones when it serves a live server.
+async fn forbid_framing(mut resp: Response) -> Response {
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    resp
 }
 
 /// `Cache-Control` for a file of the frontend. Vite puts a content hash in every name under
@@ -196,10 +212,10 @@ pub async fn serve(
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|e| format!("Could not bind Iris web server on {addr}: {e}"))?;
+    let pairing = devices.is_some();
     let router = build_router(ctx, frontend, devices, own_names);
-    axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
-        .await
-        .map_err(|e| format!("Iris web server stopped with an error: {e}"))
+    crate::web_connections::serve(listener, router, pairing, CancellationToken::new()).await;
+    Ok(())
 }
 
 async fn handle_health() -> impl IntoResponse {
@@ -243,10 +259,11 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 async fn handle_command(
     AxumState(ctx): AxumState<WebContext>,
     AxumPath(name): AxumPath<String>,
+    paired: Option<Extension<PairedDevice>>,
     body: Option<Json<Value>>,
 ) -> Response {
     let args = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
-    match dispatch_command(&ctx, &name, args).await {
+    match dispatch_command(&ctx, &name, args, paired.is_some()).await {
         Ok(val) => {
             let mut resp = Json(val).into_response();
             resp.headers_mut().insert(
@@ -277,6 +294,19 @@ struct UploadQuery {
 
 fn upload_error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
+}
+
+/// Removes the file of an upload that ends early, also when the request is dropped where it
+/// waits: its browser went away, its device was removed, or the server was stopped.
+struct UnfinishedUpload<'a> {
+    store: &'a crate::attachments::AttachmentStore,
+    id: &'a str,
+}
+
+impl Drop for UnfinishedUpload<'_> {
+    fn drop(&mut self) {
+        self.store.abandon_upload(self.id);
+    }
 }
 
 /// `POST /api/attachments/upload?name=<file name>&source=<where from>` with the file as the
@@ -323,6 +353,8 @@ async fn handle_attachment_upload(
         Ok(started) => started,
         Err(message) => return upload_error(StatusCode::INTERNAL_SERVER_ERROR, message),
     };
+    // Declared before the file, so the file is closed by the time it is removed.
+    let unfinished = UnfinishedUpload { store: &store, id: &id };
     let options = tokio::fs::OpenOptions::from(crate::private_files::write_options());
     let mut file = match options.open(&path).await {
         Ok(file) => file,
@@ -367,9 +399,10 @@ async fn handle_attachment_upload(
     }
     drop(file);
     if let Some(response) = failure {
-        store.abandon_upload(&id);
         return response;
     }
+    // All of it arrived: the file stays.
+    std::mem::forget(unfinished);
 
     let name = query.name;
     let source = query.source.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "upload".to_string());
@@ -447,7 +480,29 @@ fn computer_only(kept: bool) -> Result<(), (StatusCode, String)> {
     ))
 }
 
-async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResult {
+/// The channel an update from a browser runs on: always the one saved in the settings. A
+/// request that names the other one is refused, so nobody gets an update they did not review.
+#[cfg(not(feature = "desktop"))]
+fn saved_update_channel(
+    saved: &str,
+    asked: Option<&str>,
+) -> Result<crate::updater::UpdateChannel, (StatusCode, String)> {
+    use crate::updater::UpdateChannel;
+    let saved = UpdateChannel::parse(Some(saved));
+    if asked.is_some_and(|asked| UpdateChannel::parse(Some(asked)) != saved) {
+        return Err((
+            StatusCode::CONFLICT,
+            format!(
+                "The update channel in Settings is {}. Check for updates again, or change the channel there first.",
+                saved.as_str()
+            ),
+        ));
+    }
+    Ok(saved)
+}
+
+/// `paired`: the request came with the key of a paired device (`web_auth::PairedDevice`).
+async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: bool) -> CmdResult {
     let state = ctx.app_state();
     match name {
         // --- Bootstrap, config & local UI state ---
@@ -984,10 +1039,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "settings_update_host" => {
             let host_id: String = req_arg(&args, "hostId")?;
             let input: workspace_settings::HostInput = req_arg(&args, "input")?;
-            let cfg = state.snapshot_config().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            let stored = cfg.hosts.iter().find(|host| host.id == host_id);
-            computer_only(workspace_settings::keeps_computer_only_host_settings(stored, &input))?;
-            map_settings(workspace_settings::settings_update_host(state, host_id, input))
+            map_settings(workspace_settings::update_host_checked(&state, &host_id, &input, |stored| {
+                computer_only(workspace_settings::keeps_computer_only_host_settings(stored, &input))
+            })?)
         }
         "settings_remove_host" => map_settings(workspace_settings::settings_remove_host(
             state,
@@ -1123,16 +1177,6 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             )
             .await,
         ),
-        "attachments_read_clipboard" => map_cmd(
-            attachment_commands::attachments_read_clipboard(
-                ctx.attachment_state(),
-                req_arg(&args, "imageName")?,
-            )
-            .await,
-        ),
-        "attachments_capture_targets" => {
-            map_cmd(attachment_commands::attachments_capture_targets().await)
-        }
         "attachments_preview" => map_cmd(
             attachment_commands::attachments_preview(
                 ctx.attachment_state(),
@@ -1288,7 +1332,19 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         )),
 
         // --- Deploy & update checks ---
-        "get_deploy_status" => map_cmd(super::get_deploy_status(state).await),
+        // `needsPairing` lets the page say so before it prepares a restart or an update.
+        "get_deploy_status" => map_cmd(super::get_deploy_status(state).await).map(|mut status| {
+            status["needsPairing"] = json!(!paired);
+            status
+        }),
+        // These restart the local gateway, and an update also changes the checkout and ends this
+        // process, so they take a paired device even on a server that lets everyone in.
+        "restart_local_gateway" | "interrupt_gateway_restart" | "apply_app_update" if !paired => Err((
+            StatusCode::FORBIDDEN,
+            "Only a paired browser can update Iris or restart the gateway. Start iris-web without \
+             --no-pairing and pair this browser, or do it on the server."
+                .to_string(),
+        )),
         "restart_local_gateway" => map_cmd(super::restart_local_gateway(state).await),
         "interrupt_gateway_restart" => map_cmd(super::interrupt_gateway_restart(state)),
         "dismiss_deploy_error" => map_cmd(super::dismiss_deploy_error(state)),
@@ -1307,9 +1363,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
             let cfg = state.snapshot_config().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             let active = state.active_stream_count();
             let channel: Option<String> = opt_arg(&args, "channel")?;
-            let resolved = crate::updater::UpdateChannel::parse(
-                channel.as_deref().or(Some(cfg.ui.update_channel.as_str())),
-            );
+            let resolved = saved_update_channel(&cfg.ui.update_channel, channel.as_deref())?;
             let resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
             map_cmd(
                 crate::updater::apply_web_update(
@@ -1332,16 +1386,22 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value) -> CmdResul
         "get_restart_resume_state" => map_cmd(restart_resume::get_restart_resume_state(state)),
         "run_restart_resume" => map_cmd(restart_resume::run_restart_resume(state).await),
 
-        // Desktop-only commands return a clear message when invoked from a browser.
-        "allow_notifications"
-        | "open_config_folder"
+        // Desktop-only commands return a clear message when invoked from a browser. The
+        // clipboard, the list of open windows and the screen are those of the computer Iris
+        // runs on, so a browser gets none of them.
+        "open_config_folder"
         | "open_local_media"
         | "open_workspace_folder"
         | "open_page_in_browser"
         | "open_external_url"
+        | "attachments_read_clipboard"
+        | "attachments_capture_targets"
         | "attachments_capture"
         | "reload_or_restart_app"
-        | "show_main_window" => Err((
+        | "show_main_window"
+        | "toast_access"
+        | "show_toast"
+        | "withdraw_toasts" => Err((
             StatusCode::NOT_IMPLEMENTED,
             format!("'{name}' is only available in the native Iris desktop app."),
         )),
@@ -1769,9 +1829,7 @@ mod tests {
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await;
-        });
+        let server = tokio::spawn(crate::web_connections::serve(listener, router, true, CancellationToken::new()));
         let client = reqwest::Client::new();
         let ask = |method: &str, path: &str, cookie: Option<&str>| {
             let mut request = client.request(method.parse().unwrap(), format!("{base}{path}"));
@@ -1791,6 +1849,9 @@ mod tests {
             ("POST", "/api/cmd/list_running_sessions", 200),
             ("POST", "/api/cmd/reset_microphone_permission", 200),
             ("POST", "/api/cmd/voice_live", 400),
+            ("POST", "/api/cmd/attachments_read_clipboard", 501),
+            ("POST", "/api/cmd/attachments_capture_targets", 501),
+            ("POST", "/api/cmd/attachments_capture", 501),
             ("GET", "/api/events", 200),
             ("POST", upload.as_str(), 200),
             ("GET", "/api/media/no-such-token", 404),
@@ -1886,6 +1947,125 @@ mod tests {
         }
         assert_eq!(client.get(format!("{base}/api/events")).send().await.unwrap().status(), 200);
         server.abort();
+    }
+
+    /// A server with the real routes over `cfg_path`, as `iris-web` runs it. The server is
+    /// stopped when the token is dropped with the guard.
+    async fn start(cfg_path: &Path, pairing: bool) -> (SocketAddr, Arc<DeviceAuth>, Arc<AttachmentState>, tokio_util::sync::DropGuard) {
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.to_path_buf())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(cfg_path));
+        let devices = DeviceAuth::beside_config(cfg_path, || {});
+        let router = build_router(
+            WebContext::from_headless(app_state, Arc::clone(&att_state)),
+            None,
+            pairing.then(|| Arc::clone(&devices)),
+            Vec::new(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        tokio::spawn(crate::web_connections::serve(listener, router, pairing, stop.clone()));
+        (addr, devices, att_state, stop.drop_guard())
+    }
+
+    /// Pair a device and return the cookie it holds.
+    fn pair(devices: &DeviceAuth) -> String {
+        let now = crate::web_auth::now_secs();
+        let code = devices.new_code(now).unwrap().code;
+        let key = devices.pair(std::net::Ipv4Addr::LOCALHOST.into(), &code, "Phone", now).unwrap();
+        format!("{}={key}", crate::web_auth::COOKIE_NAME)
+    }
+
+    /// Nothing here could start an update or a restart even without the check: the update names
+    /// a channel that cannot be read, and the config has no local gateway to restart. Past the
+    /// check, each command answers 400 with its own reason.
+    #[tokio::test]
+    async fn only_a_paired_browser_gets_as_far_as_an_update_or_a_gateway_restart() {
+        let commands = [
+            ("apply_app_update", json!({ "channel": 5 }), "invalid argument 'channel'"),
+            ("restart_local_gateway", json!({}), "No local Hermes gateway host is configured."),
+            ("interrupt_gateway_restart", json!({}), "No gateway restart is waiting for live chats."),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        std::fs::write(&cfg_path, r#"{"version":1,"hosts":[],"agents":[],"projects":[]}"#).unwrap();
+        let (open, _, _, _open) = start(&cfg_path, false).await;
+        let (guarded, devices, _, _guarded) = start(&cfg_path, true).await;
+        let cookie = pair(&devices);
+        let client = reqwest::Client::new();
+        let ask = |addr: SocketAddr, command: &str, args: &Value, cookie: &str| {
+            client.post(format!("http://{addr}/api/cmd/{command}")).header("cookie", cookie).json(args).send()
+        };
+
+        for (command, args, reason) in &commands {
+            // Without pairing nobody is known, whatever cookie comes along.
+            for sent in ["", "iris_device=made-up", &cookie] {
+                let refused = ask(open, command, args, sent).await.unwrap();
+                assert_eq!(refused.status(), 403, "{command} {sent}");
+                let body: Value = refused.json().await.unwrap();
+                assert!(body["error"].as_str().unwrap().contains("Only a paired browser"), "{command} {body}");
+            }
+            // With pairing, the check lets the paired browser through and nobody else.
+            assert_eq!(ask(guarded, command, args, "").await.unwrap().status(), 401, "{command}");
+            let answered = ask(guarded, command, args, &cookie).await.unwrap();
+            assert_eq!(answered.status(), 400, "{command}");
+            let body = answered.text().await.unwrap();
+            assert!(body.contains(reason), "{command} {body}");
+        }
+        // The page is told, so it does not offer what would be refused.
+        for (addr, needs_pairing) in [(open, true), (guarded, false)] {
+            let status: Value = ask(addr, "get_deploy_status", &json!({}), &cookie).await.unwrap().json().await.unwrap();
+            assert_eq!(status["needsPairing"], needs_pairing);
+        }
+    }
+
+    #[test]
+    fn an_update_from_a_browser_runs_on_the_saved_channel_only() {
+        use crate::updater::UpdateChannel;
+        for (saved, channel) in [("stable", UpdateChannel::Stable), ("main", UpdateChannel::Main)] {
+            assert_eq!(saved_update_channel(saved, None), Ok(channel));
+            assert_eq!(saved_update_channel(saved, Some(saved)), Ok(channel));
+        }
+        for (saved, asked) in [("stable", "main"), ("stable", " MAIN "), ("main", "stable"), ("main", "")] {
+            let (status, message) = saved_update_channel(saved, Some(asked)).unwrap_err();
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert!(message.contains(&format!("in Settings is {saved}")), "{message}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_upload_cut_short_by_removing_its_device_leaves_no_file_behind() {
+        use tokio::io::AsyncReadExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (addr, devices, att_state, _server) = start(&dir.path().join("config.json"), true).await;
+        let folder = att_state.store.dir().to_path_buf();
+        let files = || std::fs::read_dir(&folder).map_or(0, |entries| entries.count());
+        let cookie = pair(&devices);
+
+        let before = files();
+        let mut connection = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let head = format!(
+            "POST {UPLOAD_ROUTE}?name=note.txt HTTP/1.1\r\nhost: {addr}\r\ncookie: {cookie}\r\n\
+             content-type: {UPLOAD_CONTENT_TYPE}\r\ncontent-length: 100\r\n\r\nhalf"
+        );
+        connection.write_all(head.as_bytes()).await.unwrap();
+        let becomes = |count: usize| async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while files() != count {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+        };
+        becomes(before + 1).await.expect("the upload is being written");
+
+        devices.remove(None).unwrap();
+        let mut answer = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(10), connection.read_to_end(&mut answer))
+            .await
+            .expect("the upload is answered");
+        assert!(answer.starts_with(b"HTTP/1.1 401"), "{}", String::from_utf8_lossy(&answer));
+        becomes(before).await.expect("the half-written file is removed");
     }
 
     #[tokio::test]
@@ -2079,16 +2259,86 @@ mod frontend_tests {
         let dispatcher = &source[source.find("async fn dispatch_command").unwrap()
             ..source.find("pub fn resolve_dist_dir").unwrap()];
         for arm in ["\"settings_create_host\" =>", "\"settings_update_host\" =>"] {
-            let body = &dispatcher[dispatcher.find(arm).unwrap()..];
-            let body = &body[..body.find("map_settings(").unwrap()];
+            let body = &dispatcher[dispatcher.find(arm).unwrap() + arm.len()..];
+            let body = &body[..body.find("\" =>").unwrap()]; // up to the next arm
             assert!(!body.contains("#[cfg("), "{arm}");
             assert!(body.contains("computer_only(workspace_settings::keeps_computer_only_host_settings("), "{arm}");
         }
+        // An edit is checked and saved under one lock, so a change in between is not undone.
+        assert!(!dispatcher.contains("workspace_settings::settings_update_host("));
         assert!(computer_only(true).is_ok());
         let (status, message) = computer_only(false).unwrap_err();
         assert_eq!(status, StatusCode::FORBIDDEN);
         let place = if cfg!(feature = "desktop") { "in Iris on the computer itself" } else { "in the config file" };
         assert!(message.contains(&format!("only be changed {place}")), "{message}");
+    }
+
+    /// In the desktop build the clipboard and capture commands are the real ones, so the
+    /// dispatcher must name them only in the desktop-only group and never call them.
+    #[test]
+    fn a_browser_cannot_read_the_clipboard_or_the_screen_of_the_computer() {
+        let source = include_str!("web_server.rs");
+        let dispatcher = &source[source.find("async fn dispatch_command").unwrap()
+            ..source.find("pub fn resolve_dist_dir").unwrap()];
+        let group = &dispatcher[dispatcher.find("\"open_config_folder\"").unwrap()..];
+        let (names, answer) = group.split_once("=>").unwrap();
+        assert!(answer.trim_start().starts_with("Err(("));
+        assert!(answer[..answer.find("format!").unwrap()].contains("StatusCode::NOT_IMPLEMENTED"));
+        for command in ["attachments_read_clipboard", "attachments_capture_targets", "attachments_capture"] {
+            let quoted = format!("\"{command}\"");
+            assert!(names.contains(&quoted), "{command}");
+            assert_eq!(dispatcher.matches(&quoted).count(), 1, "{command}");
+            assert!(!dispatcher.contains(&format!("attachment_commands::{command}(")), "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_answer_of_the_frontend_may_be_framed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("assets")).unwrap();
+        std::fs::write(dir.path().join("index.html"), "<!doctype html>app").unwrap();
+        std::fs::write(dir.path().join("assets").join("app.js"), "console.log(1)").unwrap();
+        let lookup = Frontend::Lookup(Arc::new(|path| {
+            let (body, mime_type) = match path {
+                "/index.html" => ("<!doctype html>app", "text/html"),
+                "/assets/app.js" => ("console.log(1)", "text/javascript"),
+                _ => return None,
+            };
+            Some(FrontendFile { bytes: body.into(), mime_type: mime_type.into() })
+        }));
+        let empty = Frontend::Lookup(Arc::new(|_| None));
+        let client = reqwest::Client::new();
+
+        for (source, frontend, page_status) in [
+            ("folder", Frontend::Dir(dir.path().to_path_buf()), 200),
+            ("lookup", lookup, 200),
+            ("no files", empty, 404),
+        ] {
+            let router = frontend_router(frontend);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let _ = axum::serve(listener, router).await;
+            });
+            for (method, path, status) in [
+                ("GET", "/", page_status),
+                ("GET", "/index.html", page_status),
+                ("GET", "/sessions/any-route", page_status),
+                ("GET", "/assets/app.js", page_status),
+                ("POST", "/", 405),
+            ] {
+                let answer = client
+                    .request(method.parse().unwrap(), format!("{base}{path}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(answer.status().as_u16(), status, "{source}: {method} {path}");
+                let sent = |name: &str| -> Vec<_> { answer.headers().get_all(name).iter().cloned().collect() };
+                assert_eq!(sent("content-security-policy"), ["frame-ancestors 'none'"], "{source}: {method} {path}");
+                assert_eq!(sent("x-frame-options"), ["DENY"], "{source}: {method} {path}");
+            }
+            server.abort();
+        }
     }
 
     #[tokio::test]
