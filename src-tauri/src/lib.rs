@@ -27,7 +27,7 @@ mod media_stream;
 pub mod microphone;
 pub mod local_state;
 pub mod native_gateway;
-#[cfg(any(windows, test))]
+#[cfg(all(feature = "desktop", any(windows, test)))]
 mod navigation;
 mod private_files;
 pub mod project_files;
