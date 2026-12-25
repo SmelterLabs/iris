@@ -131,6 +131,7 @@
     imageSize = null;
     copied = false;
     fileActionError = '';
+    commentProblem = null;
     if (target.text !== null) {
       view = { phase: 'ready', id: target.id, preview: null, text: target.text, url: null };
       return;

@@ -237,6 +237,22 @@ describe('a document', () => {
     expect(messages).toHaveLength(1);
   });
 
+  it('drops that warning once the file is loaded again', async () => {
+    render();
+    await openFile('brief.md');
+    await commentOn('launch day', 'launch day', 'Which day?');
+    files['brief.md'] = null;
+    send()!.click();
+    await settle();
+    expect(q('[data-comments-changed]')).not.toBeNull();
+
+    files['brief.md'] = BRIEF;
+    button('Reload')!.click();
+    await settle();
+    expect(q('[data-comments-changed]')).toBeNull();
+    expect(q('[data-comment-body]')?.textContent).toBe('Which day?');
+  });
+
   it('does not put comments in another chat opened while the file is checked', async () => {
     const props = render();
     await openFile('brief.md');
