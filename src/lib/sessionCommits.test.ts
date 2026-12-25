@@ -141,6 +141,39 @@ describe('a file git lists no change for', () => {
     expect(tags(nested, CLEAN, `${ROOT}/app`)).toEqual({ 'app/a.ts': 'committed' });
   });
 
+  it.each([
+    ['cd', 'cd app && git status --short && git add -A && git commit -m "msg"'],
+    ['pushd', 'pushd app && git status --short && popd && git add -A && git commit -m "msg"'],
+    ['git -C', 'git -C app status --short && git -C app add -A && git -C app commit -m "msg"'],
+  ])('reads the paths of git status from the folder it ran in, after %s', (_, command) => {
+    // The same name in the chat's folder is another file.
+    const messages = [edit('app/a.ts'), edit('a.ts'), sh(command, ` M a.ts\n${summary(1)}`)];
+    expect(tags(messages)).toEqual({ 'app/a.ts': 'committed', 'a.ts': 'no current change' });
+  });
+
+  it('follows git status into its folder when the commit comes in a later call', () => {
+    for (const status of ['cd app && git status --short', 'git -C app status --short']) {
+      const messages = [
+        edit('app/a.ts'),
+        sh(status, ' M a.ts'),
+        sh('git add -A && git commit -m x', summary(1)),
+      ];
+      expect(tags(messages)).toEqual({ 'app/a.ts': 'committed' });
+    }
+  });
+
+  it('reads --porcelain paths from the root, and none when git status ran in two folders', () => {
+    const commit = sh('git add -A && git commit -m x', summary(1));
+    expect(
+      tags([edit('app/a.ts'), sh('cd app && git status --porcelain', ' M app/a.ts'), commit]),
+    ).toEqual({ 'app/a.ts': 'committed' });
+    const twoFolders = sh('git status --short; cd app; git status --short', ' M a.ts');
+    expect(tags([edit('a.ts'), edit('app/a.ts'), twoFolders, commit])).toEqual({
+      'a.ts': 'no current change',
+      'app/a.ts': 'no current change',
+    });
+  });
+
   it('keeps the plain tag when git cut its list short', () => {
     expect(tags([edit('a.ts')], { ...CLEAN, truncated: true })).toEqual({ 'a.ts': 'file' });
   });

@@ -248,7 +248,9 @@ function parseStatusPaths(output: string): string[] {
 // --- Following a chat -------------------------------------------------------------------
 
 /** Commands that change nothing in the working folder, so a `git status` before them still holds. */
-const HARMLESS_COMMANDS = new Set(['cd', 'echo', 'pwd', 'ls', 'cat', 'head', 'tail', 'true']);
+const HARMLESS_COMMANDS = new Set(['echo', 'pwd', 'ls', 'cat', 'head', 'tail', 'true']);
+
+const CHANGES_FOLDER = /^(?:cd|pushd|popd|set-location)$/i;
 
 /** Git commands that can put a file back or empty the staging area. */
 const PUTS_BACK = new Set([
@@ -302,6 +304,29 @@ export function createCommitTracker(
     uncountable = false;
   }
 
+  /** The commands of `text`, each with the folder it runs in. */
+  function locateCommands(text: string, startDir: string | null) {
+    let dir = startDir;
+    const left: (string | null)[] = [];
+    return splitShellCommands(text).map((words) => {
+      const git = parseGitCommand(words);
+      if (/^popd$/i.test(words[0])) {
+        if (left.length > 0) dir = left.pop()!;
+      } else if (CHANGES_FOLDER.test(words[0]) && words[1]) {
+        if (/^pushd$/i.test(words[0])) left.push(dir);
+        dir = resolve(words[1], dir);
+      }
+      return { words, git, dir: git?.dir ? resolve(git.dir, dir) : dir };
+    });
+  }
+
+  /** The folder the paths of a `git status` start from. */
+  function statusDir(git: GitCommand, dir: string | null): string | null {
+    // `--porcelain` counts from the repository root, for which the chat's folder stands in.
+    const fromRoot = git.args.some((arg) => /^--porcelain(?:=|$)/.test(arg));
+    return fromRoot ? baseKey : (dir ?? baseKey);
+  }
+
   function stage(path: string, dir: string | null) {
     const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
     // A folder or a pattern stands for any number of files, so it cannot be counted.
@@ -347,25 +372,27 @@ export function createCommitTracker(
     },
 
     ran(text, output, startDir) {
-      const commands = splitShellCommands(text).map((words) => ({ words, git: parseGitCommand(words) }));
+      const commands = locateCommands(text, startDir);
       const summaries = parseCommitSummaries(output);
       const commits = commands.filter(({ git }) => git?.sub === 'commit').length;
       // With a commit that printed nothing it is not clear which summary belongs to which.
       const matched = commits === summaries.length;
       let nextSummary = 0;
-      let dir = startDir;
 
-      if (commands.some(({ git }) => git?.sub === 'status')) {
+      // The output does not say which `git status` a line is from, so they must share a folder.
+      const statusDirs = new Set(
+        commands.filter(({ git }) => git?.sub === 'status').map(({ git, dir }) => statusDir(git!, dir)),
+      );
+      if (statusDirs.size === 1) {
+        const [dir] = statusDirs;
         for (const path of parseStatusPaths(output)) listed.add(resolve(path, dir));
       }
 
-      for (const { words, git } of commands) {
+      for (const { words, git, dir: gitDir } of commands) {
         if (!git) {
-          if (/^(?:cd|pushd|set-location)$/i.test(words[0]) && words[1]) dir = resolve(words[1], dir);
-          else if (!HARMLESS_COMMANDS.has(words[0])) listed.clear();
+          if (!CHANGES_FOLDER.test(words[0]) && !HARMLESS_COMMANDS.has(words[0])) listed.clear();
           continue;
         }
-        const gitDir = git.dir ? resolve(git.dir, dir) : dir;
         if (git.sub === 'add' || git.sub === 'stage') {
           for (const arg of git.args) {
             if (/^(?:-A|--all|-u|--update)$/.test(arg)) everything = true;
