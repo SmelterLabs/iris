@@ -640,7 +640,7 @@ Use **Edit** to change an existing entry or **Delete** and confirm to remove it.
 
 When you open a model picker, custom models have an availability dot, green for **Ready** when the endpoint reports the exact model ID, grey for **Stopped** when it does not. The dot has a descriptive tooltip and accessible name. If the bridge cannot report status, the dot reads **Status unavailable**. Discovery and availability checks are unauthenticated model-list requests and may report no models when an endpoint requires authorization.
 
-Endpoint management requires a current iris-gateway-bridge on the selected profile. The form accepts HTTP(S) URLs without embedded credentials, queries or fragments. Provider credentials and other configuration fields are kept on the gateway. To change a credentialed endpoint's URL, use Hermes configuration on the host.
+Endpoint management requires a current iris-gateway-bridge on the selected profile. The form accepts HTTP(S) URLs without embedded credentials, queries or fragments. A model ID cannot add a variable reference such as `${LOCAL_MODEL}`, and neither can the models under **Settings → Agents**: write it in the Hermes configuration on the host. Iris then shows it as written and keeps it when you edit that setting. Provider credentials and other configuration fields are kept on the gateway. To change a credentialed endpoint's URL, use Hermes configuration on the host.
 
 #### Load and swap models on this computer
 
