@@ -68,6 +68,8 @@ struct Survey {
     taken: Vec<u16>,
     /// The https port that serves this server, when one does.
     ours: Option<u16>,
+    /// Whether this server is all that is served there.
+    alone: bool,
 }
 
 impl Survey {
@@ -120,10 +122,11 @@ fn survey(run: Run, port: u16) -> Result<Survey, PrivateAddress> {
         sites.iter().find_map(|(site, web)| {
             let https_port = site.strip_prefix(&host)?.strip_prefix(':')?.parse().ok()?;
             let target = web["Handlers"]["/"]["Proxy"].as_str()?;
-            targets.iter().any(|ours| ours == target).then_some(https_port)
+            let alone = web["Handlers"].as_object().is_some_and(|handlers| handlers.len() == 1);
+            targets.iter().any(|ours| ours == target).then_some((https_port, alone))
         })
     });
-    Ok(Survey { host, taken, ours })
+    Ok(Survey { host, taken, ours: ours.map(|(port, _)| port), alone: ours.is_some_and(|(_, alone)| alone) })
 }
 
 /// Whether the tool refused because the person running Iris may not change what it shares:
@@ -221,31 +224,71 @@ pub fn remove(run: Run, port: u16) -> Result<PrivateAddress, String> {
     Ok(detect(run, port))
 }
 
-/// The server moved from port `from` to port `to`: take its private address along, so no
-/// entry is left pointing at a port nothing answers on. The old entry is removed first,
-/// which frees its https port for the new one, so the address usually stays the same.
-/// Does nothing but look when the old port had no private address.
-pub fn move_port(run: Run, from: u16, to: u16) -> Result<PrivateAddress, String> {
-    if !matches!(detect(run, from), PrivateAddress::Ready { .. }) {
-        return Ok(detect(run, to));
+/// Take the private address of the server on `port` along to port `to`, which the server holds
+/// already, before it gives up `port`. The old entry is removed first, which frees its https
+/// port for the new one, so the address usually stays the same. An error means that the server
+/// has to stay: something may still lead to `port`.
+pub fn move_port(run: Run, port: u16, to: u16) -> Result<PrivateAddress, String> {
+    match detect(run, port) {
+        PrivateAddress::Ready { .. } => {}
+        _ => {
+            nothing_leads_to(run, port)?;
+            return Ok(detect(run, to));
+        }
     }
-    remove(run, from)?;
-    match set_up(run, to)? {
-        PrivateAddress::NeedsAdmin { command } => Err(format!(
+    remove(run, port)?;
+    let refused = match set_up(run, to) {
+        Ok(moved @ PrivateAddress::Ready { .. }) => return Ok(moved),
+        Ok(PrivateAddress::NeedsAdmin { command }) => format!(
             "{PROVIDER} lets only an administrator of this computer change what it shares. Run \
              this in a terminal opened as administrator: {command}"
-        )),
-        moved => Ok(moved),
+        ),
+        Ok(_) => format!("{PROVIDER} stopped answering."),
+        Err(why) => why,
+    };
+    // The server stays, so its address comes back if the provider lets it.
+    let _ = set_up(run, port);
+    Err(refused)
+}
+
+/// Take the private address of the server on `port` away because the server is about to give
+/// up that port. Unlike `remove`, which the person asks for, this leaves an https port alone
+/// that serves other things of theirs as well. An error means something may still lead there.
+pub fn withdraw(run: Run, port: u16) -> Result<(), String> {
+    match survey(run, port) {
+        Ok(Survey { ours: Some(_), alone: false, .. }) => {
+            Err(format!("{PROVIDER} serves other things at the same address, so Iris left it alone."))
+        }
+        Ok(Survey { ours: Some(_), .. }) => remove(run, port).map(|_| ()),
+        _ => nothing_leads_to(run, port),
     }
 }
 
-/// What to tell the person when the server changed port and `move_port` failed with `why`:
-/// the port change stands, and the address needs their attention.
-pub fn not_moved(from: u16, to: u16, why: &str) -> String {
+fn nothing_leads_to(run: Run, port: u16) -> Result<(), String> {
+    match survey(run, port) {
+        Err(PrivateAddress::Missing) => Ok(()),
+        Ok(_) if is_gone(run, port) => Ok(()),
+        Ok(_) => Err(format!("Something else that {PROVIDER} serves leads to port {port}.")),
+        Err(_) => Err(format!("{PROVIDER} is not connected, or did not answer as expected.")),
+    }
+}
+
+/// What to tell the person when the port could not change from `port` to `to` because of the
+/// private address.
+pub fn not_moved(port: u16, to: u16, why: &str) -> String {
     format!(
-        "The port is now {to}, but the private address did not move with it. {why} \
-         Check what is shown under \u{201c}How will you connect?\u{201d}: an address that still \
-         leads to port {from} no longer reaches Iris until it is set up again."
+        "The port stays {port}: your private address could not move to {to} with it. {why} You can \
+         also remove the private address first, under \u{201c}How will you connect?\u{201d}."
+    )
+}
+
+/// What to tell the person when access was turned off and the private address could not be
+/// taken away.
+pub fn still_leads(port: u16, why: &str) -> String {
+    format!(
+        "Web and mobile access is off, but the private address still leads to port {port} of this \
+         computer. Until you turn access on again, another program here could answer at that \
+         address, so do not open Iris on your devices meanwhile. {why}"
     )
 }
 
@@ -623,9 +666,71 @@ mod tests {
         assert_eq!(detect(&|args| stuck.run(args), 8760), ready(&format!("https://{HOST}")));
         // What the person is told then: what happened, the tool's own words, what to do.
         let told = not_moved(8760, 8765, &why);
-        assert!(told.starts_with("The port is now 8765, but the private address did not move with it."), "{told}");
+        assert!(told.starts_with("The port stays 8760: your private address could not move to 8765"), "{told}");
         assert!(told.contains("handler is locked"), "{told}");
-        assert!(told.contains("still leads to port 8760 no longer reaches Iris until it is set up again"), "{told}");
+        assert!(told.contains("remove the private address first"), "{told}");
+    }
+
+    /// The server gives its port up only when nothing can lead there afterwards.
+    #[test]
+    fn a_port_something_may_still_lead_to_is_not_given_up() {
+        let off = || status("Stopped", json!([HOST]));
+        let elsewhere = |path: &str| {
+            let tool = FakeTool::signed_in().sharing(443, "http://127.0.0.1:3000");
+            tool.serving.borrow_mut()["Web"][format!("{HOST}:443")]["Handlers"][path] =
+                json!({ "Proxy": "http://127.0.0.1:8760" });
+            tool
+        };
+        for tool in [FakeTool { status: off(), ..FakeTool::signed_in().sharing(443, "http://127.0.0.1:8760") }, elsewhere("/iris")] {
+            let run = |args: &[&str]| tool.run(args);
+            assert!(move_port(&run, 8760, 8765).is_err());
+            assert!(withdraw(&run, 8760).is_err());
+            assert!(tool.changes().is_empty(), "{:?}", tool.changes());
+        }
+        // Nothing leads there, or there is no tool to lead anywhere.
+        for tool in [FakeTool::signed_in(), FakeTool { installed: false, ..FakeTool::signed_in() }] {
+            assert_eq!(withdraw(&|args| tool.run(args), 8760), Ok(()));
+        }
+    }
+
+    #[test]
+    fn the_address_is_taken_away_when_access_goes_off_and_is_the_same_when_it_comes_back() {
+        let tool = FakeTool::signed_in();
+        let run = |args: &[&str]| tool.run(args);
+        let before = set_up(&run, 8760).unwrap();
+        assert_eq!(withdraw(&run, 8760), Ok(()));
+        assert_eq!(*tool.serving.borrow(), json!({ "TCP": {}, "Web": {} }));
+        assert_eq!(set_up(&run, 8760).unwrap(), before);
+
+        // An https port that serves something else of the person's too is left alone.
+        tool.serving.borrow_mut()["Web"][format!("{HOST}:443")]["Handlers"]["/notes"] =
+            json!({ "Proxy": "http://127.0.0.1:3000" });
+        let shared = tool.serving.borrow().clone();
+        let why = withdraw(&run, 8760).unwrap_err();
+        assert_eq!(*tool.serving.borrow(), shared);
+        let told = still_leads(8760, &why);
+        assert!(told.contains("still leads to port 8760") && told.contains("serves other things"), "{told}");
+
+        // A refusal is passed on with what an administrator can run.
+        let locked = FakeTool {
+            refuse: Some("401 Unauthorized: must be a Windows local admin"),
+            ..FakeTool::signed_in().sharing(443, "http://127.0.0.1:8760")
+        };
+        let why = withdraw(&|args| locked.run(args), 8760).unwrap_err();
+        assert!(why.contains("tailscale serve --https=443 off"), "{why}");
+    }
+
+    #[test]
+    fn an_address_that_cannot_move_comes_back_where_it_was() {
+        // The new entry is refused after the old one was removed.
+        let tool = FakeTool::signed_in();
+        set_up(&|args| tool.run(args), 8760).unwrap();
+        let run = |args: &[&str]| match args {
+            ["serve", "--bg", _, "http://127.0.0.1:8765"] => ran(false, "", "try later"),
+            _ => tool.run(args),
+        };
+        assert!(move_port(&run, 8760, 8765).unwrap_err().contains("try later"));
+        assert_eq!(detect(&run, 8760), ready(&format!("https://{HOST}")));
     }
 
     const CLOSED: Kept = Kept { only: true, port: Some(8760) };
