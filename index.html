@@ -12,6 +12,8 @@
     <!-- With credentials: a browser asks for the manifest without cookies unless told otherwise,
          and a server with device pairing answers only a paired device. -->
     <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <!-- Ready before the first text is drawn, so it does not change shape on start. -->
+    <link rel="preload" href="/src/assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin />
     <title>Iris</title>
   </head>
   <body class="antialiased">

@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **The same letters on every computer:** Iris now brings its two fonts, Inter for text and IBM Plex Mono for code and the terminal, instead of using whatever is installed. Code no longer draws `===` as three lines or joins other signs. The installer grows by about 1 MB; the fonts' licences are in the `licenses` folder beside the program.
 - **Workspace rail:** The open tab shows its name beside its icon whenever all seven tabs still fit, which they do at the default width. In **Environment**, **Changed in this chat** replaces **Modified Files** and lists the same files and figures as **This session** in the **Changes** tab; the whole project is under **Repo** there. In **Changes**, a file is marked **committed** only when the chat shows that it was. Any other file without a difference, such as one whose edit was undone, says **no current change**.
 
 ### Fixed
