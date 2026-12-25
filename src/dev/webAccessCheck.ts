@@ -10,7 +10,9 @@
  *
  * `refused` starts as `available` and answers "Set up private address" with a refusal.
  * `&off=1` starts with the switch off, `&code=1` with a pairing code on screen and
- * `&devices=1` with two paired devices. The buttons work against the invented state.
+ * `&devices=1` with two paired devices. `&closed=1` starts as an Iris that had a private
+ * address before, so the home network stays closed. The buttons work against the invented
+ * state.
  */
 import { mount } from 'svelte';
 import '../app.css';
@@ -36,6 +38,7 @@ const STATES: Record<string, PrivateAddress> = {
 let enabled = !query.has('off');
 let startAtLogin = false;
 let privateAddress: PrivateAddress = STATES[scenario] ?? STATES.missing;
+let privateOnly = privateAddress.state === 'ready' || query.has('closed');
 let code: { code: string; expiresAtSecs: number } | null = query.has('code')
   ? { code: '042917', expiresAtSecs: now() + 290 }
   : null;
@@ -60,18 +63,20 @@ const sampleQr = Array.from({ length: 29 }, (_, y) =>
 
 function info(): WebAccessInfo {
   const ready = enabled && privateAddress.state === 'ready' ? privateAddress.address : null;
+  const home = enabled && !privateOnly ? HOME : null;
   return {
     enabled,
     port: 8760,
     startAtLogin: enabled && startAtLogin,
     status: enabled ? { state: 'on', port: 8760 } : { state: 'off' },
-    address: enabled ? (ready ?? HOME) : null,
-    homeAddress: enabled ? HOME : null,
+    address: ready ?? home,
+    homeAddress: home,
+    privateOnly,
     privateAddress: enabled ? privateAddress : null,
     provider: 'Tailscale',
     providerSettingsUrl: 'https://provider.example/settings',
     guideUrl: 'https://docs.example/USER-GUIDE.md#set-up-a-private-address',
-    pairing: enabled && code ? { ...code, qr: sampleQr } : null,
+    pairing: enabled && code ? { ...code, qr: (ready ?? home) ? sampleQr : null } : null,
     devices,
   };
 }
@@ -97,10 +102,12 @@ const fakeBackend = {
         throw 'Tailscale did not set up the address. It answered: “sending serve config: 401 Unauthorized: must be a Windows local admin to serve a path or Unix socket”. Tailscale needs administrator rights to change what it shares on this computer. You can set it up yourself with the guide.';
       }
       privateAddress = { state: 'ready', address: PRIVATE };
+      privateOnly = true;
     }
     if (command === 'web_access_remove_private_address') {
       await wait(600);
-      privateAddress = { state: 'available' };
+      if (privateAddress.state === 'ready') privateAddress = { state: 'available' };
+      privateOnly = false;
     }
     if (command === 'open_external_url') {
       console.info('[dev check] would open', args?.url);

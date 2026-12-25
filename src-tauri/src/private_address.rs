@@ -249,6 +249,69 @@ pub fn not_moved(from: u16, to: u16, why: &str) -> String {
     )
 }
 
+/// Whether the server keeps to its private address and stays off the home network, and the
+/// port that address last led to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kept {
+    pub only: bool,
+    pub port: Option<u16>,
+}
+
+/// Who asked for a look at the private address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// Iris itself, when it starts.
+    AtLaunch,
+    /// The person has the Settings section open.
+    InSettings,
+    /// The person chose to do without the private address.
+    ToGiveUp,
+}
+
+/// What the server on `port` should do after a look that found `answer`.
+///
+/// A private address in use closes the home network, where nothing is encrypted. It opens
+/// again only when the person gives the address up, or, while they look at Settings, when the
+/// tool says clearly that no entry leads to Iris any more. Any other answer can be a passing
+/// one: the tool is still starting, is signed out, or serves the port Iris had before.
+pub fn keep(run: Run, before: Kept, port: u16, asked: Asked, answer: &PrivateAddress) -> Kept {
+    const OPEN: Kept = Kept { only: false, port: None };
+    if matches!(answer, PrivateAddress::Ready { .. }) {
+        return Kept { only: true, port: Some(port) };
+    }
+    match (asked, before) {
+        (Asked::ToGiveUp, _) | (_, Kept { only: false, .. }) => OPEN,
+        (Asked::InSettings, Kept { port: Some(led_to), .. }) if is_gone(run, led_to) => OPEN,
+        _ => before,
+    }
+}
+
+/// Whether the tool runs, says what it serves, and none of it leads to `port`: on any
+/// address, under any path, or as a plain forward.
+fn is_gone(run: Run, port: u16) -> bool {
+    fn leads_to(served: &Value, port: &str) -> bool {
+        match served {
+            Value::String(target) => target
+                .match_indices(port)
+                .any(|(at, _)| !target[at + port.len()..].starts_with(|c: char| c.is_ascii_digit())),
+            Value::Array(all) => all.iter().any(|one| leads_to(one, port)),
+            Value::Object(all) => all.values().any(|one| leads_to(one, port)),
+            _ => false,
+        }
+    }
+    if survey(run, port).is_err() {
+        return false;
+    }
+    let Some(serving) = run(&["serve", "status", "--json"]).filter(|serving| serving.ok) else {
+        return false;
+    };
+    match serving.stdout.trim() {
+        "" => true,
+        text => serde_json::from_str::<Value>(text)
+            .is_ok_and(|served| (served.is_object() || served.is_null()) && !leads_to(&served, &format!(":{port}"))),
+    }
+}
+
 /// Run the real tool: the one on the `PATH`, or where its installer puts it. Gives up on a
 /// run that takes longer than a person would wait for a button.
 pub fn run_tool(args: &[&str]) -> Option<Ran> {
@@ -563,6 +626,92 @@ mod tests {
         assert!(told.starts_with("The port is now 8765, but the private address did not move with it."), "{told}");
         assert!(told.contains("handler is locked"), "{told}");
         assert!(told.contains("still leads to port 8760 no longer reaches Iris until it is set up again"), "{told}");
+    }
+
+    const CLOSED: Kept = Kept { only: true, port: Some(8760) };
+    const OPEN: Kept = Kept { only: false, port: None };
+
+    /// One look, from the answer of the tool to what the server does then.
+    fn look(tool: &FakeTool, before: Kept, port: u16, asked: Asked) -> Kept {
+        let run = |args: &[&str]| tool.run(args);
+        keep(&run, before, port, asked, &detect(&run, port))
+    }
+
+    #[test]
+    fn a_private_address_in_use_closes_the_home_network() {
+        let tool = FakeTool::signed_in().sharing(443, "http://127.0.0.1:8760");
+        for before in [OPEN, CLOSED, Kept { only: true, port: None }, Kept { only: true, port: Some(9100) }] {
+            for asked in [Asked::AtLaunch, Asked::InSettings, Asked::ToGiveUp] {
+                assert_eq!(look(&tool, before, 8760, asked), CLOSED, "{before:?} {asked:?}");
+            }
+        }
+        // Without one, a home network that was open stays open.
+        assert_eq!(look(&FakeTool::signed_in(), OPEN, 8760, Asked::AtLaunch), OPEN);
+    }
+
+    #[test]
+    fn a_private_address_that_cannot_be_found_leaves_the_home_network_closed() {
+        let silent = |status: Option<Ran>| FakeTool { status, ..FakeTool::signed_in() };
+        let passing = [
+            FakeTool { installed: false, ..FakeTool::signed_in() },
+            silent(status("Starting", json!([HOST]))),
+            silent(status("NeedsLogin", json!([HOST]))),
+            silent(status("Running", json!([]))),
+            silent(ran(false, "", "not running")),
+            // It still leads to the port this Iris had before, however that was written.
+            FakeTool::signed_in().sharing(443, "http://127.0.0.1:8760"),
+            FakeTool::signed_in().sharing(443, "https+insecure://192.0.2.20:8760/app"),
+        ];
+        for tool in &passing {
+            for asked in [Asked::AtLaunch, Asked::InSettings] {
+                assert_eq!(look(tool, CLOSED, 8761, asked), CLOSED, "{asked:?}");
+            }
+            // The person may always choose the home network.
+            assert_eq!(look(tool, CLOSED, 8761, Asked::ToGiveUp), OPEN);
+        }
+        // Entries of other kinds that lead to the port.
+        for served in [
+            json!({ "TCP": { "443": { "TCPForward": "127.0.0.1:8760" } } }),
+            json!({ "Web": { "x:443": { "Handlers": { "/iris": { "Proxy": "http://localhost:8760" } } } } }),
+            json!({ "Foreground": { "session": { "Web": { "x:443": { "Handlers": { "/": { "Proxy": "http://127.0.0.1:8760/" } } } } } } }),
+        ] {
+            let tool = FakeTool { serving: RefCell::new(served.clone()), ..FakeTool::signed_in() };
+            assert_eq!(look(&tool, CLOSED, 8761, Asked::InSettings), CLOSED, "{served}");
+        }
+        // An answer about what it serves that failed or cannot be read says nothing.
+        let tool = FakeTool::signed_in();
+        for answer in [(false, "{}"), (true, "not json"), (true, "[]")] {
+            let run = |args: &[&str]| match args {
+                ["serve", "status", "--json"] => ran(answer.0, answer.1, ""),
+                other => tool.run(other),
+            };
+            assert_eq!(keep(&run, CLOSED, 8760, Asked::InSettings, &PrivateAddress::Available), CLOSED, "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn a_private_address_taken_away_outside_iris_opens_the_home_network_only_while_the_person_looks() {
+        for tool in [
+            FakeTool::signed_in(),
+            FakeTool::signed_in().sharing(443, "http://127.0.0.1:3000"),
+            FakeTool::signed_in().sharing(443, "http://127.0.0.1:87600"),
+        ] {
+            assert_eq!(look(&tool, CLOSED, 8760, Asked::AtLaunch), CLOSED);
+            assert_eq!(look(&tool, CLOSED, 8760, Asked::InSettings), OPEN);
+            // Where the address led is not known: it cannot be told whether it is gone.
+            let unknown = Kept { only: true, port: None };
+            assert_eq!(look(&tool, unknown, 8760, Asked::InSettings), unknown);
+            assert!(tool.changes().is_empty());
+        }
+        // Nothing served at all, as the tool says it in one of two ways.
+        for nothing in ["", "null"] {
+            let tool = FakeTool::signed_in();
+            let run = |args: &[&str]| match args {
+                ["serve", "status", "--json"] => ran(true, nothing, ""),
+                other => tool.run(other),
+            };
+            assert_eq!(keep(&run, CLOSED, 8760, Asked::InSettings, &PrivateAddress::Available), OPEN);
+        }
     }
 
     #[test]

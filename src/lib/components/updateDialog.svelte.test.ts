@@ -11,6 +11,8 @@ vi.mock('../gatewayRestartGuard.svelte', () => ({
   confirmGatewayRestart: vi.fn().mockResolvedValue(true),
 }));
 
+import { confirmGatewayRestart } from '../gatewayRestartGuard.svelte';
+import { applyAppUpdate, openExternalUrl } from '../ipc';
 import UpdateDialog from './UpdateDialog.svelte';
 
 const CHECK: UpdateCheckResult = {
@@ -138,5 +140,34 @@ describe('UpdateDialog restart notices', () => {
   it('shows no notice when nothing restarts and no run is active', async () => {
     await mountDialog({ activeRuns: 0 });
     expect(notices()).toHaveLength(0);
+  });
+});
+
+describe('UpdateDialog in a browser that is not paired', () => {
+  const UNPAIRED = { ...DEPLOY, pluginStale: true, needsPairing: true } as DeployStatus;
+  const press = async (label: string) => {
+    [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flushSync();
+  };
+
+  it('says so before anything is prepared for the update', async () => {
+    await mountDialog({
+      check: { ...CHECK, pluginChanged: true, gatewayRestartNeeded: true },
+      deployStatus: UNPAIRED,
+      activeRuns: 0,
+    });
+    await press('Update & Restart');
+    expect(document.body.textContent).toContain('Only a paired browser can update Iris or restart the gateway.');
+    expect(confirmGatewayRestart).not.toHaveBeenCalled();
+    expect(applyAppUpdate).not.toHaveBeenCalled();
+  });
+
+  it('still opens the release page when there is nothing to update in place', async () => {
+    const releaseUrl = 'https://docs.example/releases';
+    await mountDialog({ check: { ...CHECK, mode: 'external_link', releaseUrl }, deployStatus: UNPAIRED, activeRuns: 0 });
+    await press('Open on GitHub');
+    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(releaseUrl);
+    expect(applyAppUpdate).not.toHaveBeenCalled();
   });
 });

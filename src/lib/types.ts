@@ -1222,6 +1222,11 @@ export interface DeployStatus {
   repoHeadVersion: string | null;
   /** Commits in that checkout the running build does not contain; null when unknown. */
   commitsBehind: number | null;
+  /**
+   * Set by the web server when this browser is not a paired device (`iris-web --no-pairing`):
+   * it may neither apply an update nor restart the gateway.
+   */
+  needsPairing?: boolean;
   /** Modification time of the running executable, epoch seconds. */
   runningExeModifiedSecs: number | null;
   isDevMode: boolean;

@@ -9,12 +9,9 @@
 //! from `web_server::dispatch_command`: a browser client, paired or not, can neither switch
 //! access nor pair or remove a device.
 
-use axum::body::Body;
-use axum::response::Response;
 use axum::Router;
-use futures_util::StreamExt;
 use serde::Serialize;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{watch, Mutex};
@@ -35,6 +32,8 @@ pub const DESKTOP_COMMANDS: [&str; 8] = [
 
 /// How many ports are tried, counting up from the chosen one, before giving up.
 const PORT_ATTEMPTS: u16 = 10;
+/// The longest a stop is waited for.
+const STOP_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
@@ -105,37 +104,23 @@ impl WebAccess {
             return self.status();
         };
 
-        // Stopping ends every answer still being sent, the event stream among them, so no
-        // open connection outlives the switch.
         let stop = CancellationToken::new();
-        let cut = stop.clone();
-        let router = router.layer(axum::middleware::map_response(move |response: Response| {
-            let cut = cut.clone();
-            async move {
-                let (parts, body) = response.into_parts();
-                let body = body.into_data_stream().take_until(cut.cancelled_owned());
-                Response::from_parts(parts, Body::from_stream(body))
-            }
-        }));
-        let stopped = stop.clone();
-        let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
-                .with_graceful_shutdown(stopped.cancelled_owned())
-                .await;
-        });
+        let task = tokio::spawn(crate::web_connections::serve(listener, router, true, stop.clone()));
         *server = Some(Server { stop, task });
         self.status.send_replace(WebAccessStatus::On { port });
         self.status()
     }
 
-    /// Stop serving and close the port. Does nothing when already off.
+    /// Stop serving: close the port and every connection. No request begins after that, and
+    /// one that was running is finished or dropped before the status says off. Does nothing
+    /// when already off.
     pub async fn stop(&self) {
         let mut server = self.server.lock().await;
         if let Some(Server { stop, task }) = server.take() {
             stop.cancel();
-            // The port closes as soon as the server sees the signal. A command still running
-            // for a browser may take longer to return; it is not waited for.
-            let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+            // Bounded by the server itself. The limit is for a step that does not give way,
+            // such as a write to a slow disk: its connection can run nothing after it.
+            let _ = tokio::time::timeout(STOP_WAIT, task).await;
         }
         self.status.send_replace(WebAccessStatus::Off);
     }
@@ -161,7 +146,7 @@ pub use desktop::*;
 mod desktop {
     use super::*;
     use crate::config::WebAccessConfig;
-    use crate::private_address::{self, PrivateAddress, Run};
+    use crate::private_address::{self, Asked, Kept, PrivateAddress, Run};
     use crate::web_auth::{now_secs, Device, DeviceAuth};
     use crate::web_server::{build_router, Frontend, FrontendFile, WebContext};
     use crate::workspace_settings::apply_and_save;
@@ -194,46 +179,69 @@ mod desktop {
     #[derive(Default)]
     pub struct PrivateAddressSeen(Mutex<Option<PrivateAddress>>);
 
+    fn seen(app: &AppHandle, answer: Option<PrivateAddress>) {
+        *app.state::<PrivateAddressSeen>().0.lock().unwrap_or_else(|e| e.into_inner()) = answer;
+    }
+
+    fn save_kept(app: &AppHandle, kept: Kept) -> Result<(), String> {
+        let state = app.state::<AppState>();
+        apply_and_save(&state.config_path, &state.config, |cfg| {
+            cfg.web_access.private_only = kept.only;
+            cfg.web_access.private_port = kept.port;
+            Ok(())
+        })
+        .map(|_| ())
+        .map_err(|e| e.message)
+    }
+
     /// Ask the private-address provider something for the running server and remember the
-    /// answer. With the server off there is nothing to ask about.
+    /// answer. With the server off there is nothing to ask about. Answers with something to
+    /// tell the person when the home network opened without them asking for it.
     async fn look(
         app: &AppHandle,
+        asked: Asked,
         ask: fn(Run, u16) -> Result<PrivateAddress, String>,
-    ) -> Result<(), String> {
-        let answer = match app.state::<WebAccess>().status() {
-            WebAccessStatus::On { port } => Some(
-                tauri::async_runtime::spawn_blocking(move || ask(&private_address::run_tool, port))
-                    .await
-                    .map_err(|e| e.to_string())??,
-            ),
-            _ => None,
+    ) -> Result<Option<String>, String> {
+        let WebAccessStatus::On { port } = app.state::<WebAccess>().status() else {
+            seen(app, None);
+            return Ok(None);
         };
-        let ready = matches!(answer, Some(PrivateAddress::Ready { .. }));
-        let on = answer.is_some();
-        *app.state::<PrivateAddressSeen>().0.lock().unwrap_or_else(|e| e.into_inner()) = answer;
+        let saved = app.state::<AppState>().snapshot_config()?.web_access;
+        let before = Kept { only: saved.private_only, port: saved.private_port };
+        let (answer, kept) = tauri::async_runtime::spawn_blocking(move || {
+            let answer = ask(&private_address::run_tool, port)?;
+            let kept = private_address::keep(&private_address::run_tool, before, port, asked, &answer);
+            Ok::<_, String>((answer, kept))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        seen(app, Some(answer));
 
-        // With a private address in use the server keeps to this computer: it is reached
-        // through that address alone and no longer answers on the home network, where
-        // nothing is encrypted. Without one it answers on the network again. The listener
-        // is replaced only when that changed.
-        let state = app.state::<AppState>();
-        if on && state.snapshot_config()?.web_access.private_only != ready {
-            apply_and_save(&state.config_path, &state.config, |cfg| {
-                cfg.web_access.private_only = ready;
-                Ok(())
-            })
-            .map_err(|e| e.message)?;
+        if kept != before {
+            save_kept(app, kept)?;
+        }
+        // The server keeps to this computer or answers on the home network as well, so the
+        // listener is replaced when that changed.
+        if kept.only != before.only {
             app.state::<WebAccess>().stop().await;
             apply_saved(app).await?;
         }
-        Ok(())
+        let reopened = before.only && !kept.only && asked != Asked::ToGiveUp;
+        Ok(reopened.then(|| {
+            format!(
+                "{} no longer has the private address of this Iris, so Iris answers on your home \
+                 network again.",
+                private_address::PROVIDER
+            )
+        }))
     }
 
     /// Look once, at launch, at whether a private address serves this Iris, so the server
-    /// starts out answering where it should even if Settings is never opened: an address
-    /// set up or removed while Iris was closed is followed.
+    /// starts out answering where it should even if Settings is never opened. An address set
+    /// up while Iris was closed is followed; one that is not found is not taken for gone,
+    /// since the provider may still be starting.
     pub async fn follow_private_address(app: &AppHandle) -> Result<(), String> {
-        look(app, |run, port| Ok(private_address::detect(run, port))).await
+        look(app, Asked::AtLaunch, |run, port| Ok(private_address::detect(run, port))).await.map(|_| ())
     }
 
     fn local_only() -> bool {
@@ -264,8 +272,11 @@ mod desktop {
         /// The best address another device can open Iris at right now: the private one when
         /// it is set up, otherwise the home-network one. The pairing code leads here.
         pub address: Option<String>,
-        /// This computer's address on its own network: while on, and while it is on one.
+        /// This computer's address on its own network: while on, on one, and answering there.
         pub home_address: Option<String>,
+        /// The server answers only through a private address, not on the home network. Stays
+        /// so while that address cannot be found.
+        pub private_only: bool,
         /// What the last look found; `None` before the first look and while off.
         pub private_address: Option<PrivateAddress>,
         /// Who provides private addresses, for labels.
@@ -281,12 +292,13 @@ mod desktop {
     }
 
     fn info(app: &AppHandle) -> Result<WebAccessInfo, String> {
-        let WebAccessConfig { enabled, port, start_at_login, .. } =
+        let WebAccessConfig { enabled, port, start_at_login, private_only, .. } =
             app.state::<AppState>().snapshot_config()?.web_access;
         let status = app.state::<WebAccess>().status();
         let paired = devices(app);
         let home_address = match status {
             WebAccessStatus::On { port } if local_only() => Some(format!("http://127.0.0.1:{port}")),
+            WebAccessStatus::On { .. } if private_only => None,
             WebAccessStatus::On { port } => network_address().map(|ip| format!("http://{ip}:{port}")),
             _ => None,
         };
@@ -327,6 +339,7 @@ mod desktop {
             status,
             address,
             home_address,
+            private_only,
             private_address,
             provider: private_address::PROVIDER,
             provider_settings_url: private_address::PROVIDER_SETTINGS_URL,
@@ -367,21 +380,22 @@ mod desktop {
     /// what this computer has for a private address: the section asks when it is opened.
     #[tauri::command]
     pub async fn get_web_access(app: AppHandle) -> Result<WebAccessInfo, String> {
-        look(&app, |run, port| Ok(private_address::detect(run, port))).await?;
-        info(&app)
+        let notice = look(&app, Asked::InSettings, |run, port| Ok(private_address::detect(run, port))).await?;
+        Ok(WebAccessInfo { notice, ..info(&app)? })
     }
 
     /// Give the running server a private https address, through the provider.
     #[tauri::command]
     pub async fn web_access_set_up_private_address(app: AppHandle) -> Result<WebAccessInfo, String> {
-        look(&app, private_address::set_up).await?;
+        look(&app, Asked::InSettings, private_address::set_up).await?;
         info(&app)
     }
 
-    /// Take the private address away again. Nothing else the provider serves is touched.
+    /// Do without the private address: take it away when there is one, and answer on the home
+    /// network again. Nothing else the provider serves is touched.
     #[tauri::command]
     pub async fn web_access_remove_private_address(app: AppHandle) -> Result<WebAccessInfo, String> {
-        look(&app, private_address::remove).await?;
+        look(&app, Asked::ToGiveUp, private_address::remove).await?;
         info(&app)
     }
 
@@ -432,6 +446,9 @@ mod desktop {
                 .map_err(|e| e.to_string())
                 .and_then(|moved| moved);
                 if let Err(why) = moved {
+                    // It is not known where the address leads now, so only the person can say
+                    // that it is gone.
+                    save_kept(app, Kept { only: true, port: None })?;
                     return Ok(Some(private_address::not_moved(from, to, &why)));
                 }
             }
@@ -453,8 +470,8 @@ mod desktop {
             ));
         }
         let notice = switch(&app, enabled, port).await?;
-        look(&app, |run, port| Ok(private_address::detect(run, port))).await?;
-        Ok(WebAccessInfo { notice, ..info(&app)? })
+        let opened = look(&app, Asked::InSettings, |run, port| Ok(private_address::detect(run, port))).await?;
+        Ok(WebAccessInfo { notice: notice.or(opened), ..info(&app)? })
     }
 
     /// Start Iris, hidden in the tray, when the person signs in to this computer, or stop
@@ -508,7 +525,16 @@ mod desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::routing::get;
+    use axum::body::Body;
+    use axum::extract::Request;
+    use axum::middleware::Next;
+    use axum::routing::{get, post};
+    use axum::Json;
+    use futures_util::StreamExt;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
 
     const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
@@ -642,6 +668,145 @@ mod tests {
         })
         .await;
         assert!(drained.is_ok(), "the stream outlived the switch");
+    }
+
+    const HEAD: &str = "POST /run HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\n";
+
+    /// A server with a `/run` route that takes its arguments as the real command route does.
+    /// Its command waits for its turn, as a message to an agent does, and then takes effect.
+    struct Commands {
+        access: WebAccess,
+        port: u16,
+        /// Held by a test to keep every command waiting.
+        turn: Arc<Mutex<()>>,
+        /// One message for each request that reached the router.
+        arrivals: tokio::sync::mpsc::UnboundedReceiver<()>,
+        waiting: Arc<AtomicUsize>,
+        done: Arc<AtomicUsize>,
+    }
+
+    impl Commands {
+        async fn start() -> Self {
+            let (arrived, arrivals) = tokio::sync::mpsc::unbounded_channel();
+            let turn = Arc::new(Mutex::new(()));
+            let (waiting, done) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let (queue, wait, finish) = (Arc::clone(&turn), Arc::clone(&waiting), Arc::clone(&done));
+            let router = Router::new()
+                .route(
+                    "/run",
+                    post(move |_args: Option<Json<serde_json::Value>>| async move {
+                        wait.fetch_add(1, SeqCst);
+                        let _turn = queue.lock().await;
+                        finish.fetch_add(1, SeqCst);
+                        "done"
+                    }),
+                )
+                .layer(axum::middleware::from_fn(move |request: Request, next: Next| {
+                    let _ = arrived.send(());
+                    next.run(request)
+                }));
+            let access = WebAccess::default();
+            let port = free_port().await;
+            assert_eq!(access.start(LOCAL, port, router).await, WebAccessStatus::On { port });
+            Self { access, port, turn, arrivals, waiting, done }
+        }
+
+        /// Open a connection and send `text` on it.
+        async fn send(&self, text: &str) -> TcpStream {
+            let mut connection = TcpStream::connect((LOCAL, self.port)).await.unwrap();
+            connection.write_all(text.as_bytes()).await.unwrap();
+            connection
+        }
+
+        async fn until_waiting(&self, count: usize) {
+            let reached = tokio::time::timeout(Duration::from_secs(5), async {
+                while self.waiting.load(SeqCst) < count {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+            assert!(reached.is_ok(), "the commands did not start");
+        }
+    }
+
+    /// Send `rest` on a connection the server may already have closed, then wait until it is.
+    async fn finish_late(mut connection: TcpStream, rest: &str) {
+        let _ = connection.write_all(rest.as_bytes()).await;
+        let mut answer = Vec::new();
+        let closed = tokio::time::timeout(Duration::from_secs(5), connection.read_to_end(&mut answer)).await;
+        assert!(closed.is_ok(), "the connection outlived the switch");
+    }
+
+    #[tokio::test]
+    async fn a_request_held_back_until_after_stopping_does_not_run_its_command() {
+        // What is sent before the switch, and what is withheld until after it.
+        for (before, after) in [
+            // The whole body is withheld.
+            ("content-length: 2\r\n\r\n", "{}"),
+            // The arguments are complete; only the end of the body is withheld.
+            ("transfer-encoding: chunked\r\n\r\n2\r\n{}\r\n", "0\r\n\r\n"),
+        ] {
+            let mut commands = Commands::start().await;
+            let held = commands.send(&format!("{HEAD}{before}")).await;
+            commands.arrivals.recv().await.unwrap();
+
+            commands.access.stop().await;
+            assert_eq!(commands.access.status(), WebAccessStatus::Off);
+            finish_late(held, after).await;
+            assert_eq!(commands.waiting.load(SeqCst), 0, "a command ran after the switch: {before:?}");
+        }
+
+        // The same with the headers themselves unfinished.
+        let commands = Commands::start().await;
+        let held = commands.send(HEAD).await;
+        tokio::time::sleep(Duration::from_millis(100)).await; // the server reads them
+
+        commands.access.stop().await;
+        finish_late(held, "content-length: 2\r\n\r\n{}").await;
+        assert_eq!(commands.waiting.load(SeqCst), 0, "a command ran after the switch");
+    }
+
+    #[tokio::test]
+    async fn commands_waiting_for_their_turn_do_not_take_effect_once_off() {
+        let commands = Commands::start().await;
+        let turn = commands.turn.lock().await;
+        let mut sent = Vec::new();
+        for _ in 0..5 {
+            sent.push(commands.send(&format!("{HEAD}content-length: 2\r\n\r\n{{}}")).await);
+        }
+        commands.until_waiting(5).await;
+
+        commands.access.stop().await;
+        assert_eq!(commands.access.status(), WebAccessStatus::Off);
+        // Their turn comes only now.
+        drop(turn);
+        for connection in sent {
+            finish_late(connection, "").await;
+        }
+        assert_eq!(commands.done.load(SeqCst), 0, "a command took effect after the switch");
+    }
+
+    #[tokio::test]
+    async fn a_command_runs_while_on_and_may_finish_shortly_after_the_switch() {
+        let commands = Commands::start().await;
+        let run = || {
+            reqwest::Client::new()
+                .post(format!("http://127.0.0.1:{}/run", commands.port))
+                .json(&serde_json::json!({ "text": "x".repeat(100_000) }))
+                .send()
+        };
+        assert_eq!(run().await.unwrap().text().await.unwrap(), "done");
+
+        let turn = Arc::clone(&commands.turn).lock_owned().await;
+        let midway = tokio::spawn(run());
+        commands.until_waiting(2).await;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(turn);
+        });
+        commands.access.stop().await;
+        assert_eq!(commands.done.load(SeqCst), 2);
+        let _ = midway.await;
     }
 
     #[test]
