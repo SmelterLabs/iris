@@ -44,7 +44,7 @@ pub fn close_action(access_on: bool, quitting: bool, told_before: bool) -> Close
 
 /// Bring the main window back: from the tray, or when Iris is started again while running.
 pub fn show_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(crate::browser::MAIN_LABEL) {
+    if let Some(window) = app.get_webview_window(crate::MAIN_LABEL) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -131,7 +131,7 @@ pub fn sync_tray(app: &AppHandle, access_on: bool) {
                         tauri::async_runtime::spawn(async move {
                             let _ = crate::web_access::switch(&app, false, None).await;
                             // An open Settings section follows a change made from the tray.
-                            let _ = app.emit_to(crate::browser::MAIN_LABEL, crate::web_access::CHANGED_EVENT, ());
+                            let _ = app.emit_to(crate::MAIN_LABEL, crate::web_access::CHANGED_EVENT, ());
                         });
                     }
                     "quit" => {

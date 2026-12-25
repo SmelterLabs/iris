@@ -184,7 +184,7 @@ mod desktop {
         Arc::clone(app.state::<PairedDevices>().0.get_or_init(|| {
             let window = app.clone();
             DeviceAuth::beside_config(&app.state::<AppState>().config_path, move || {
-                let _ = window.emit_to(crate::browser::MAIN_LABEL, CHANGED_EVENT, ());
+                let _ = window.emit_to(crate::MAIN_LABEL, CHANGED_EVENT, ());
             })
         }))
     }

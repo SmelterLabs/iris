@@ -6,7 +6,6 @@
     | 'artifacts'
     | 'files'
     | 'terminal'
-    | 'web'
     | 'browser'
     | 'changes'
     | 'agents'
@@ -54,9 +53,6 @@
   {:else if name === 'terminal'}
     <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
     <path d="M4.5 6.25 6.5 8l-2 1.75M8.25 10h3" />
-  {:else if name === 'web'}
-    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
-    <path d="M1.75 6h12.5M4 4.4h.01M6 4.4h.01" />
   {:else if name === 'browser'}
     <circle cx="8" cy="8" r="6.25" />
     <path d="M1.75 8h12.5M8 1.75c2 2.1 2 10.4 0 12.5M8 1.75c-2 2.1-2 10.4 0 12.5" />

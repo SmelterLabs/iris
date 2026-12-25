@@ -414,7 +414,6 @@
   let sidebarCollapsed = $state(false);
   let collapsedGroups = $state<string[]>([]);
   // The right rail beside the chat. While it is closed nothing of it is mounted.
-  let pendingBrowserUrl = $state<string | null>(null);
   // The rail's window-wide open state and tab, plus the chat sessions that have the Sandbox
   // tab open (see `sandboxSessions.ts`). What is on screen is `shownRightRail`.
   let railState = $state.raw<RailState>(initialRailState(false, RIGHT_RAIL_DEFAULT_TAB));
@@ -3092,7 +3091,6 @@
     const nextTab = tab ?? shown.tab;
     if (!open && rightRailMaximized) rightRailMaximized = false;
     if (open === shown.open && nextTab === shown.tab) return;
-    if (!open || nextTab !== 'web') pendingBrowserUrl = null;
     const before = railState;
     railState = setRail(before, railKey, open, nextTab);
     // Only the window-wide pair is saved; the Sandbox tab's sessions are not.
@@ -4823,13 +4821,7 @@
 
     <!-- Right rail: a sibling of the main pane, so the chat area re-measures itself when the
          rail opens, resizes or closes. Closed, it renders nothing. -->
-    <ChatLinks
-      onPane={(url) => {
-        pendingBrowserUrl = url;
-        setRightRailOpen(true, 'web');
-      }}
-      onError={(message) => (actionError = message)}
-    />
+    <ChatLinks onError={(message) => (actionError = message)} />
     <RightRailFrame
       open={shownRightRail.open}
       width={rightRailWidth}
@@ -4847,8 +4839,6 @@
         projectRoot: railProjectRoot,
         attachToChat: railSession ? attachFromRail : undefined,
         openSettings: openSettingsSection,
-        pendingBrowserUrl,
-        onBrowserUrlTaken: () => (pendingBrowserUrl = null),
         sandboxSelection: {
           selectedId: selectedSandboxId(railState, railKey),
           onSelect: (id) => (railState = selectSandbox(railState, railKey, id)),

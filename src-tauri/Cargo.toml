@@ -33,16 +33,9 @@ desktop = [
     "dep:arboard",
     "dep:xcap",
     "dep:portable-pty",
-    # The Browser tab's page is a child webview of the main window (`Window::add_child`),
-    # which Tauri offers behind its `unstable` feature. Desktop app only.
-    "tauri/unstable",
     "dep:webview2-com",
     "dep:windows-core",
     "dep:webkit2gtk",
-    "dep:zip",
-    # Sign-in import of the Browser tab: the public suffix list that tells one site from
-    # another (its one WebSocket call uses `tokio-tungstenite`, which every build has).
-    "dep:psl",
 ]
 web = [
     "dep:tower-http",
@@ -84,14 +77,11 @@ subtle = "2"
 qrcode = { version = "0.14", default-features = false }
 # Workspace rail terminal: ConPTY on Windows, POSIX PTY elsewhere
 portable-pty = { version = "0.9", optional = true }
-# Browser tab extensions: reading a `.zip` of an unpacked extension
-zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
-# The gateway's session connection and the Browser tab's sign-in import (loopback only, so no TLS)
+# The gateway's session connection (loopback only, so no TLS)
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-psl = { version = "2", optional = true }
 
-# Browser tab: the engine's own interfaces for history, settings, browsing data and
-# extensions. The same versions Tauri's runtime already builds with.
+# Voice calls: the engine's own interface for the page's microphone permission. The same
+# versions Tauri's runtime already builds with.
 [target.'cfg(windows)'.dependencies]
 webview2-com = { version = "0.39", optional = true }
 windows-core = { version = "0.62", optional = true }

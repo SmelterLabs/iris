@@ -24,7 +24,6 @@ describe('settings section registry', () => {
       'agents',
       'agent-settings',
       'sandboxes',
-      'browser',
       'new-session',
       'models-providers',
       'voice',
@@ -39,7 +38,6 @@ describe('settings section registry', () => {
       'Agents & projects',
       'Agents',
       'Sandboxes',
-      'Browser',
       'New session defaults',
       'Models & providers',
       'Voice',
@@ -56,7 +54,7 @@ describe('settings section registry', () => {
     expect(shown.length).toBe(SETTINGS_SECTIONS.length + 1);
     const at = shown.findIndex((s) => s.id === 'web-access');
     expect(shown[at].label).toBe('Web and mobile access');
-    expect(shown[at - 1].id).toBe('browser');
+    expect(shown[at - 1].id).toBe('sandboxes');
     expect(shown.filter((s) => s.id !== 'web-access')).toEqual(SETTINGS_SECTIONS);
   });
 

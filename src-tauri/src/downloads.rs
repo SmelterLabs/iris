@@ -2,8 +2,7 @@
 //!
 //! A download the page starts (a media player's **Download**, a link with a `download`
 //! attribute) is saved where the webview would save it anyway, the user's Downloads folder,
-//! and reported to the interface as `iris://download` so it can say so. The Browser tab's
-//! page has its own handler in [`crate::browser`] and still refuses downloads.
+//! and reported to the interface as `iris://download` so it can say so.
 //!
 //! The event never carries the address the file came from: a media player's address is a
 //! temporary capability. **Show in folder** reveals only a file this module saw finish.
@@ -176,7 +175,7 @@ pub fn handle(app: &tauri::AppHandle, event: tauri::webview::DownloadEvent<'_>) 
         }
         _ => return true,
     };
-    let _ = app.emit_to(crate::browser::MAIN_LABEL, DOWNLOAD_EVENT, notice);
+    let _ = app.emit_to(crate::MAIN_LABEL, DOWNLOAD_EVENT, notice);
     true
 }
 

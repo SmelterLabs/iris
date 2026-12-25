@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Removed
+
+- **Browser tab:** The built-in browser beside the chat (Windows) is gone, with its extensions and **Import sign-ins**. It showed one page at a time without downloads, and kept copied sign-ins that needed guarding. Links in a chat open in your usual browser, as they already did with a click. Pages, PDFs and pictures an agent makes still open in **Artifacts**, and the **Sandbox** tab is unchanged. **Its data is not deleted for you:** if you used the tab, **Settings → About** shows the folder and its size and can delete it.
+
 ### Added
 
 - **Remove any project from the sidebar:** Right-clicking a heading that is only a folder name now offers **Remove from sidebar**. Its folder and sessions are kept, and search, **Pinned** and the other groupings still show them. **Settings → Agents & projects → Hidden projects** brings it back.
@@ -28,9 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Links to other computers' files:** More spellings of a network address are refused when Iris opens a file link or restores a picture in an earlier message, so a message cannot make Windows sign in to a file server.
 - **PDF preview:** The Artifacts tab shows a file as a PDF only when it is one. A file that is only named like a PDF is reported as not viewable.
 - **Files private to your account on Linux and macOS:** Settings, sessions, notes, attachments, pairing codes and the gateway restart log are now readable by your account only. Files from an earlier version are closed to others when Iris starts.
-- **Importing sign-ins:** Before asking your browser for its cookies, Iris checks that the program answering is that browser or runs under your own Windows account.
 - **Scheduled jobs:** A job id can no longer lead a request to another part of the gateway.
-- **Browser tab:** A site whose name only begins like a private address, such as `10.example.com`, now opens over `https`.
 - **Slow or endless answers:** Error answers from a gateway and the model check of a custom endpoint are now limited in size and time.
 
 ## [0.4.1] - 2026-12-22

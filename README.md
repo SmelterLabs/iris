@@ -1,6 +1,6 @@
 # Iris
 
-A fast, low-memory native desktop workspace for operating one or more [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateways from one window. Pick an agent, project, model, and reasoning effort level; send files or screenshots; follow live tool calls and approvals across every host; and open artifacts, files, git diffs, terminals, or an isolated [Browser tab](USER-GUIDE.md#browser) (with extensions and sign-in import on Windows) right beside the chat.
+A fast, low-memory native desktop workspace for operating one or more [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateways from one window. Pick an agent, project, model, and reasoning effort level; send files or screenshots; follow live tool calls and approvals across every host; and open artifacts, files, git diffs or terminals right beside the chat.
 
 ![Example Iris desktop workspace](docs/images/iris-hero.png)
 

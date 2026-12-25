@@ -108,7 +108,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **One Iris menu** — right-click shows the actions of what was clicked in a glass menu; the webview's own menu never appears in the desktop app.
 - **Keyboard** — Shift+F10 or the context-menu key opens it; arrows, Home, End, Enter and Esc operate it.
 - **Messages and selections** — copy a message as text or Markdown, quote into the reply, fork from a message, ask about a selection in a new session.
-- **Code, links, pictures and attachments** — Copy code; open a link in the Browser pane or the external browser, or copy it; preview or copy a picture.
+- **Code, links, pictures and attachments** — Copy code; open a link in your browser, or copy it; preview or copy a picture.
 - **Text fields** — Cut, Copy, Paste and Select all; the message box adds plain-text paste and the attach shortcuts.
 - **Sessions and agent chips** — the session actions; a new session with an agent, the agent filter and its settings.
 - **Projects** — from a project heading: new session, rename in place, change folder, open the folder in Files, collapse the others, remove the project; a heading that is only a folder name can be removed from the sidebar.
@@ -454,7 +454,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Open and close the rail** — panel button at the right end of the chat header (the Crons header, or the corner of the empty view), `Ctrl+Shift+R`, or the rail's × (when one pane is open); tab content loads on demand.
 - **Split panes and maximize** — Split into up to two independent side-by-side panes (`Ctrl+\` or the header Split button); each pane has its own **×** button (and **Close pane** in its tab menu) to close that pane while keeping the other open, and Maximize expands the rail over the center chat column while keeping the sidebar visible.
-- **Switch tabs** — Eight tabs (Environment, Artifacts, Files, Terminal, Browser, Sandbox, Changes, Agents) by click or arrow keys, `Home` and `End`; icon-only below 568 px per pane.
+- **Switch tabs** — Seven tabs (Environment, Artifacts, Files, Terminal, Sandbox, Changes, Agents) by click or arrow keys, `Home` and `End`; icon-only below 568 px per pane.
 - **Resize the rail** — Drag, keyboard or double-click the left edge, from 320 px wide to a minimum of 288 px of chat beside the sidebar when space allows; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
 - **Overlay in narrow windows** — In a phone-sized window the rail covers the workspace, cannot be resized, and names the open tab.
@@ -512,38 +512,6 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Copy, paste and clear** — `Ctrl+C`/`Ctrl+Shift+C` copy, `Ctrl+V` paste, Clear empties scrollback.
 - **Themed terminal** — Colours and font follow the active Iris theme and system contrast.
 - **Desktop-only guard** — Not available in the web app, so no browser client can open a shell on the server.
-
-## Browser
-
-[Technical details](docs/workspace.md#browser-tab)
-
-- **Embedded web page** — One persistent-profile page inside the Iris window on Windows.
-- **Address and search** — Site names get https (http for local and private addresses); other text searches DuckDuckGo.
-- **Chat links** — Click for the external browser, or right-click to open in the Browser pane alongside chat (Windows), open externally or copy the link.
-- **Navigation controls** — Back, Forward, Reload/Stop and Open in system browser.
-- **Persistent sign-ins** — Cookies, storage and cache in the Browser tab's own data folder, kept across restarts.
-- **Safe page handling** — Downloads cancelled, new windows kept in the pane, unsupported addresses refused.
-- **Menu and dialog visibility** — The page hides under menus, dialogs, Settings and resizing, then returns unchanged.
-- **Clear browsing data** — Settings → Browser signs out of every site after confirmation.
-
-## Browser extensions
-
-[Technical details](docs/workspace.md#browser-extensions)
-
-- **Install a local extension** — add a trusted folder or ZIP in Settings → Browser on Windows.
-- **Extension pages** — open enabled pop-ups and options from the puzzle-piece menu in the pane.
-- **Manage extensions** — Switch, remove or replace private copies. The page reloads with its sign-in cookies intact.
-- **Load recovery** — distinguish pending and refused extensions, retry blocked startup and recover unindexed copies disabled.
-
-## Import sign-ins
-
-[Technical details](docs/workspace.md#import-sign-ins)
-
-- **Chromium import** — Reads cookies from Chrome, Edge, Brave, Vivaldi, Opera or Chromium with permission controlled by the browser. It may answer without another prompt.
-- **Firefox import** — Reads a Firefox profile's cookie file read-only, failing rather than missing pending changes.
-- **Site selection** — Per-site list with counts, a filter, Select all/none, and banking, email and sign-in labels first.
-- **Result summary** — Copied counts per site plus notes on session, expired and refused cookies.
-- **Cancel and memory-only hold** — Cancel stops a read; cookies are held in memory only, for at most ten minutes.
 
 ## Sandbox
 
@@ -613,7 +581,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Pairing for `iris-web`** — the same sign-in is in front of the headless server unless it is started with `--no-pairing`; `iris-web pair` prints a code.
 - **Installable web app** — The manifest and a cache-free service worker make Iris installable. An installed copy still needs the server.
 - **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network, and unfinished runs catch up.
-- **Desktop-only features explained** — Terminal, Browser tab, sign-in import and desktop rebuilds require the native app.
+- **Desktop-only features explained** — Terminal and desktop rebuilds require the native app.
 - **Attachments from a browser** — a phone, tablet or other browser attaches its own photos and files through the device's picker, paste or drop; each is sent to the server and then handled like any other attachment.
 
 ## Extending a gateway with the bridge plugin

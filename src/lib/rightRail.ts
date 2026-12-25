@@ -41,12 +41,7 @@ export const RIGHT_RAIL_TABS: readonly RightRailTab[] = [
     emptyText: "A terminal in the session's project folder will run here.",
   },
   {
-    // The built-in browser. `browser` is the id of the Sandbox tab, which came first.
-    id: 'web',
-    label: 'Browser',
-    emptyText: 'A web page you open will be shown here, with its own sign-ins.',
-  },
-  {
+    // The id is older than the label: saved settings name the Sandbox tab `browser`.
     id: 'browser',
     label: 'Sandbox',
     emptyText: 'A browser sandbox you connect will be shown here.',

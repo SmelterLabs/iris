@@ -18,7 +18,6 @@ export type RightRailTabId =
   | 'artifacts'
   | 'files'
   | 'terminal'
-  | 'web'
   | 'browser'
   | 'changes'
   | 'agents';

@@ -6,12 +6,11 @@ import { _resetContextMenuForTest } from '../contextMenu.svelte';
 import { renderMarkdown } from '../markdown';
 
 const external = vi.hoisted(() => vi.fn(async (_url: string) => {}));
-vi.mock('../browserPaneIpc', () => ({
-  browserDesktopRuntime: () => true,
-  browserSupport: async () => ({ available: true }),
-  browserOpenExternal: external,
+vi.mock('../ipc', () => ({ openWebLink: external }));
+vi.mock('../transport', async (original) => ({
+  ...(await original<typeof import('../transport')>()),
+  isTauriRuntime: () => true,
 }));
-const pane = vi.fn();
 const error = vi.fn();
 const url = 'http://example.org/path?q=1#details';
 let component: ReturnType<typeof mount>;
@@ -22,7 +21,7 @@ beforeEach(async () => {
   _resetContextMenuForTest({ desktop: true });
   document.body.innerHTML = `<div class="iris-md">${renderMarkdown(`[**Example**](${url})`)}</div>`;
   label = document.querySelector('a strong')!;
-  component = mount(ChatLinks, { target: document.body, props: { onPane: pane, onError: error } });
+  component = mount(ChatLinks, { target: document.body, props: { onError: error } });
   await tick();
 });
 afterEach(async () => {
@@ -43,13 +42,12 @@ it('never navigates the app on primary or middle click, even when launching fail
   await tick();
   expect(external.mock.calls).toEqual([[url], [url]]);
   expect(error).toHaveBeenCalledOnce();
-  expect(pane).not.toHaveBeenCalled();
 });
 
 it('routes only to the chosen destination and dismisses on Escape', async () => {
   const writeText = vi.fn(async (_text: string) => {});
   vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
-  for (const choice of ['Escape', 'Open in Browser pane', 'Open in external browser', 'Copy link']) {
+  for (const choice of ['Escape', 'Open in external browser', 'Copy link']) {
     // A right-click puts the focus on the link before the menu opens.
     label.closest('a')!.focus();
     fire('contextmenu', 2);
@@ -65,7 +63,6 @@ it('routes only to the chosen destination and dismisses on Escape', async () => 
     await tick();
     expect(menu.isConnected).toBe(false);
   }
-  expect(pane.mock.calls).toEqual([[url]]);
   expect(external.mock.calls).toEqual([[url]]);
   expect(writeText.mock.calls).toEqual([[url]]);
   vi.unstubAllGlobals();

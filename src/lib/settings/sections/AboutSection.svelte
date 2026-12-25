@@ -1,9 +1,14 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
+  import { formatBytes } from '../../attachments';
+  import { confirmDialog } from '../../confirmDialog.svelte';
   import {
     checkAppUpdates,
+    deleteBrowserLeftovers,
+    getBrowserLeftovers,
     getDeployStatus,
     openConfigFolder,
+    type BrowserLeftovers,
   } from '../../ipc';
   import { formatAppVersion } from '../../statusBar';
   import type { UpdateChannel, UpdateCheckResult } from '../../types';
@@ -13,6 +18,40 @@
 
   let { ui, app, onUiChange, onOpenUpdate }: SettingsSectionProps = $props();
   const build = $derived(formatAppVersion(app));
+
+  // Data of the Browser tab that earlier versions had. Null while there is none: no card then.
+  let leftovers = $state<BrowserLeftovers | null>(null);
+  let deleting = $state(false);
+  let leftoversResult = $state<{ ok: boolean; text: string } | null>(null);
+  let deleteButton = $state<HTMLButtonElement | null>(null);
+
+  onMount(() => {
+    getBrowserLeftovers().then((found) => (leftovers = found), () => {});
+  });
+
+  async function handleDeleteLeftovers() {
+    if (deleting || !leftovers) return;
+    const confirmed = await confirmDialog({
+      title: 'Delete the old Browser tab data?',
+      message: 'The sign-ins, site data and extensions of the Browser tab that earlier versions of Iris had are deleted.',
+      detail: 'Your usual browser is not affected. This cannot be undone.',
+      confirmLabel: 'Delete data',
+      destructive: true,
+      returnFocus: deleteButton ?? undefined,
+    });
+    if (!confirmed) return;
+    deleting = true;
+    leftoversResult = null;
+    try {
+      await deleteBrowserLeftovers();
+      leftoversResult = { ok: true, text: 'The old Browser tab data was deleted.' };
+    } catch (err) {
+      leftoversResult = { ok: false, text: err instanceof Error ? err.message : String(err) };
+    }
+    // Ask again instead of assuming: a file in use can leave a part behind.
+    leftovers = await getBrowserLeftovers().catch(() => leftovers);
+    deleting = false;
+  }
 
   let opening = $state(false);
   let openError = $state<string | null>(null);
@@ -278,4 +317,36 @@
 
 {#if openError}
   <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{openError}</p>
+{/if}
+
+{#if leftovers}
+  <SettingRow
+    label="Old Browser tab data"
+    description="Earlier versions of Iris had a Browser tab. Its sign-ins, site data and extensions are still on this computer ({formatBytes(
+      leftovers.bytes,
+    )}) and are no longer used."
+  >
+    <button
+      bind:this={deleteButton}
+      type="button"
+      class="iris-btn-danger px-3 py-1.5 text-xs disabled:opacity-50"
+      disabled={deleting}
+      onclick={handleDeleteLeftovers}
+    >
+      {deleting ? 'Deleting…' : 'Delete data…'}
+    </button>
+  </SettingRow>
+
+  <p class="iris-card-subtle select-text break-all px-3 py-2 font-mono text-[11px] iris-muted">
+    {leftovers.path}
+  </p>
+{/if}
+
+{#if leftoversResult}
+  <p
+    class="{leftoversResult.ok ? 'iris-tint-ok' : 'iris-tint-err'} rounded-lg px-3 py-2 text-xs"
+    role={leftoversResult.ok ? 'status' : 'alert'}
+  >
+    {leftoversResult.text}
+  </p>
 {/if}

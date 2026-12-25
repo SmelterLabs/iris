@@ -58,9 +58,6 @@ export interface RightRailContext {
   project?: ScratchpadProject | null;
   /** Open the Settings view on the section with this id. Absent where there is no Settings. */
   openSettings?: (sectionId: string) => void;
-  /** One-shot navigation from a link; consumed only after the native pane opens. */
-  pendingBrowserUrl?: string | null;
-  onBrowserUrlTaken?: () => void;
   /**
    * The folder of the project the session belongs to, for a session that has no working
    * folder of its own. Null when it has neither.
@@ -147,11 +144,6 @@ export interface RightRailTabProps {
   context: RightRailContext;
   /** Null while the rail covers the window and has no width of its own. */
   rail?: RightRailWidthControl | null;
-  /**
-   * Whether the rail's width is being dragged. A body that shows something the interface
-   * cannot draw over (the Browser tab's page) takes it off screen meanwhile.
-   */
-  resizing?: boolean;
 }
 
 export type RightRailTabLoader = () => Promise<{ default: Component<RightRailTabProps> }>;
@@ -163,7 +155,6 @@ export const RIGHT_RAIL_TAB_BODIES: RightRailTabBodies = {
   artifacts: () => import('./components/ArtifactViewerTab.svelte'),
   files: () => import('./components/FileExplorerTab.svelte'),
   terminal: () => import('./components/TerminalTab.svelte'),
-  web: () => import('./components/BrowserTab.svelte'),
   browser: () => import('./components/SandboxBrowserTab.svelte'),
   changes: () => import('./components/ChangesTab.svelte'),
   agents: () => import('./components/AgentsTab.svelte'),

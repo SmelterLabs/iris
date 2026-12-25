@@ -9,9 +9,13 @@ const ipc = vi.hoisted(() => ({
   getDeployStatus: vi.fn(),
   openConfigFolder: vi.fn(),
   applyAppUpdate: vi.fn(),
+  getBrowserLeftovers: vi.fn(),
+  deleteBrowserLeftovers: vi.fn(),
 }));
+const confirm = vi.hoisted(() => vi.fn());
 
 vi.mock('../../ipc', () => ipc);
+vi.mock('../../confirmDialog.svelte', () => ({ confirmDialog: confirm }));
 
 import AboutSection from './AboutSection.svelte';
 
@@ -91,6 +95,9 @@ beforeEach(() => {
   ipc.getDeployStatus.mockReset().mockResolvedValue({ buildingApp: false, lastError: null });
   ipc.openConfigFolder.mockReset().mockResolvedValue(undefined);
   ipc.applyAppUpdate.mockReset();
+  ipc.getBrowserLeftovers.mockReset().mockResolvedValue(null);
+  ipc.deleteBrowserLeftovers.mockReset().mockResolvedValue(undefined);
+  confirm.mockReset().mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -180,5 +187,49 @@ describe('AboutSection', () => {
     onBtn!.click();
     await settle();
     expect(onUiChange).toHaveBeenCalledWith({ autoResumeAfterRestart: true });
+  });
+
+  describe('old Browser tab data', () => {
+    const LEFT = { path: '/data/iris/browser', bytes: 36 * 1024 * 1024 };
+    const button = (target: HTMLElement) =>
+      Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Delete data…');
+
+    it('says nothing when there is none', async () => {
+      const { target } = await mountAbout(APP);
+      expect(target.textContent).not.toContain('Browser tab');
+    });
+
+    it('names the folder and its size, and deletes nothing without a yes', async () => {
+      ipc.getBrowserLeftovers.mockResolvedValue(LEFT);
+      confirm.mockResolvedValue(false);
+      const { target } = await mountAbout(APP);
+      expect(target.textContent).toContain(LEFT.path);
+      expect(target.textContent).toContain('36');
+      button(target)!.click();
+      await settle();
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(ipc.deleteBrowserLeftovers).not.toHaveBeenCalled();
+      expect(button(target)).toBeDefined();
+    });
+
+    it('goes away once the data is deleted', async () => {
+      ipc.getBrowserLeftovers.mockResolvedValueOnce(LEFT).mockResolvedValue(null);
+      const { target } = await mountAbout(APP);
+      button(target)!.click();
+      await settle();
+      expect(ipc.deleteBrowserLeftovers).toHaveBeenCalledOnce();
+      expect(button(target)).toBeUndefined();
+      expect(target.querySelector('[role="status"]')?.textContent).toContain('was deleted');
+    });
+
+    it('stays, with the reason, when a part could not be deleted', async () => {
+      ipc.getBrowserLeftovers.mockResolvedValue(LEFT);
+      ipc.deleteBrowserLeftovers.mockRejectedValue('profile could not be deleted: in use');
+      const { target } = await mountAbout(APP);
+      button(target)!.click();
+      await settle();
+      expect(target.querySelector('[role="alert"]')?.textContent).toContain('in use');
+      expect(button(target)).toBeDefined();
+    });
   });
 });

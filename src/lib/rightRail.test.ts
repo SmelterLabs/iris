@@ -25,13 +25,12 @@ import {
 import { RIGHT_RAIL_TAB_BODIES } from './rightRailTabs';
 
 describe('right rail tabs', () => {
-  it('lists the eight tabs in display order with environment first', () => {
+  it('lists the seven tabs in display order with environment first', () => {
     expect(RIGHT_RAIL_TABS.map((tab) => tab.id)).toEqual([
       'environment',
       'artifacts',
       'files',
       'terminal',
-      'web',
       'browser',
       'changes',
       'agents',
@@ -45,7 +44,7 @@ describe('right rail tabs', () => {
   it('reads a saved tab and falls back to the default for anything unknown', () => {
     expect(RIGHT_RAIL_DEFAULT_TAB).toBe('artifacts');
     for (const tab of RIGHT_RAIL_TABS) expect(parseRightRailTab(tab.id)).toBe(tab.id);
-    for (const bad of [undefined, null, '', 'inspector', 'Files', 3, {}]) {
+    for (const bad of [undefined, null, '', 'web', 'inspector', 'Files', 3, {}]) {
       expect(parseRightRailTab(bad)).toBe('artifacts');
     }
   });
@@ -64,15 +63,11 @@ describe('right rail tabs', () => {
     expect(adjacentRightRailTab('environment', -1)).toBe('agents');
   });
 
-  it('keeps the Browser tab and the Sandbox tab apart', () => {
-    // The Sandbox tab came first and keeps the id `browser`; the built-in browser is `web`.
-    expect(rightRailTab('web').label).toBe('Browser');
+  it('opens on another tab when the saved one was the Browser tab of an earlier version', () => {
+    expect(parseRightRailTab('web')).toBe(RIGHT_RAIL_DEFAULT_TAB);
+    expect(parseRightRailSecondaryTab('web', 'artifacts')).toBe('files');
     expect(rightRailTab('browser').label).toBe('Sandbox');
-    expect(parseRightRailTab('web')).toBe('web');
-    expect(adjacentRightRailTab('terminal', 1)).toBe('web');
-    expect(adjacentRightRailTab('web', 1)).toBe('browser');
-    expect(Object.keys(RIGHT_RAIL_TAB_BODIES)).toContain('web');
-    expect(RIGHT_RAIL_TAB_BODIES.web).not.toBe(RIGHT_RAIL_TAB_BODIES.browser);
+    expect(adjacentRightRailTab('terminal', 1)).toBe('browser');
   });
 
   it('registers bodies only for known tabs', () => {

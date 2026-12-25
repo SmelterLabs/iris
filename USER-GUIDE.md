@@ -384,7 +384,7 @@ Only what was written to be read sits in a bubble: short messages sit on the rig
 
 ### Replies: formatting, files and media
 
-- **Formatting:** replies are Markdown: headings, lists, tables, quotes, links and code with syntax colouring. A single line break in a reply is kept as a line break. On desktop, click a web link to open it in your external browser. Right-click a web link for **Open in Browser pane** (on Windows, to see the page alongside your chat), **Open in external browser** and **Copy link**. Web links never replace your chat.
+- **Formatting:** replies are Markdown: headings, lists, tables, quotes, links and code with syntax colouring. A single line break in a reply is kept as a line break. On desktop, click a web link to open it in your external browser. Right-click a web link for **Open in external browser** and **Copy link**. Web links never replace your chat.
 - **Files in replies** open in Artifacts when you click a supported file link, including a local HTML report. On desktop, right-click a file or folder path and choose **Reveal in file manager** to see its containing folder. Explorer and Finder select the item. On Linux the containing folder opens. A source reference such as `src/components/ExamplePanel.svelte:3677` reveals the file and keeps the line number in your message.
 - **Reveal in file manager** works for paths on this computer. Relative paths use the session’s working folder or, if that is missing, its uniquely named project folder. For a remote session or a relative path without a known folder, the menu explains why Reveal is unavailable. If the item has moved or access is denied, Iris shows the error by the message box.
 - **Long links and inline code** wrap as you resize the workspace rail. You can click or right-click any line of a link. Selecting and copying a path keeps its original text. Wide code blocks scroll sideways inside the block.
@@ -669,11 +669,11 @@ The workspace rail is a panel on the right of the chat for the things you work o
 
 | Tab | What it is |
 |---|---|
+| **Environment** | The session at a glance: folder, usage, changed files and running tasks |
 | **Artifacts** | A reader for the files a session produces or mentions |
 | **Files** | The file tree of your session's folder |
 | **Agents** | Inspect a worker or compare sub-agents above the background task list |
 | **Terminal** | A shell on your computer |
-| **Browser** | A web browser inside Iris with its own sign-ins |
 | **Sandbox** | A browser or desktop you run yourself, shown beside the chat |
 | **Changes** | What a session changed in git, plus your notes for the project |
 
@@ -686,7 +686,7 @@ The workspace rail is a panel on the right of the chat for the things you work o
 - **Phone-sized windows:** narrower than 768 pixels, or shorter than 500, the rail covers the chat instead of sitting beside it, and it cannot be resized. The open tab shows its name beside its icon. Close it to get back to the chat.
 - **Remembered:** whether the rail is open, its width and its tab are restored at the next launch. The **Sandbox** tab is the exception: Iris never starts with it open. If it was the tab you used last, the rail starts closed and the panel button opens the Sandbox in the session you are in.
 - **The Sandbox tab belongs to the chat session:** the rail's open state and tab are the same for every session, except for **Sandbox**. It is open only in the sessions you opened it in (or where Iris opened it for an agent). Switch to another session and the rail is as it would be without the Sandbox: on its other tab if you had the rail open on one before you went to the Sandbox, otherwise closed. Switch back and the Sandbox is there again, on the same sandbox. See [Using the Sandbox tab](#using-the-sandbox-tab).
-- **Closed means off:** while the rail is closed, nothing in it is loaded or running. Closing it ends its shells, unloads the sandbox and stops the Browser tab's engine. A sandbox is also unloaded while you look at a session that does not have the Sandbox tab open.
+- **Closed means off:** while the rail is closed, nothing in it is loaded or running. Closing it ends its shells and unloads the sandbox. A sandbox is also unloaded while you look at a session that does not have the Sandbox tab open.
 - **Session-based tabs** (Artifacts, Files, Agents, Changes, and the Terminal's start folder) follow the chat session you have open. With Scheduled jobs (Crons) on screen, they behave as if no session is open.
 
 ### Sub-agents and @model routing
@@ -863,58 +863,6 @@ A real terminal on your computer. It is part of the desktop app only; Iris in a 
 - **Sessions on another computer:** the tab says the agent runs elsewhere. Shells open on your computer, in your home folder. Opening a shell on the remote host over SSH is not available.
 - **If a shell does not start,** the sub-tab says why (for example, the session's folder no longer exists on this computer) and offers **Try again**.
 
-### Browser
-
-A web browser inside the Iris window: open a page, sign in, and it stays signed in. It is part of the desktop app for Windows. On macOS, on Linux and in a browser, the tab shows a note instead. It is separate from the **Sandbox** tab, which shows a browser you run elsewhere.
-
-- **Opening a page:** type in the address field (**Enter an address or search**) and press `Enter`. `example.com` is enough; Iris adds `https://`. Addresses on your own computer and private network, such as `localhost:3000` or `192.168.1.20`, open with `http://`. Anything else is searched for on DuckDuckGo. Enter web addresses here; open extension pages from **Extensions**. `Esc` in the field puts back the current address.
-- **Toolbar:** **Back**, **Forward**, **Reload** (it becomes **Stop loading** while a page loads), the address field, **Extensions**, and **Open in system browser**, which opens the current page in your normal browser.
-- **Sign-ins stay.** The Browser tab keeps its own cookies, site storage and cache in a folder of its own. Sites that remember you stay signed in after you close the rail or restart Iris. Session-only sign-ins end when you close the rail or quit Iris. Your usual browser stays separate, even if you import sign-ins. Sign-in methods that rely on your normal browser or a security key may not work; use **Open in system browser** for those.
-- **New windows** open in the Browser tab itself, replacing the current page. Use **Back** to return.
-- **Downloads are not saved.** Iris cancels a download and offers **Open in system browser** so you can download it there.
-- **Other kinds of links** (for example, one that wants to start another app) are not opened; a note names the link. **Dismiss** closes the note.
-- **Passwords:** the Browser tab does not offer to save passwords.
-- **When the page steps aside:** whenever a menu, dialog or Settings needs the space, and while you drag the rail's edge, the page is hidden and then comes back exactly as it was. A short note takes its place meanwhile.
-- **Keyboard:** while you type in a page, keys go to the page; click somewhere in Iris to use Iris shortcuts again.
-- **Closed means off:** switching tabs keeps the page. Closing the rail stops the browser engine, and reopening returns to the same address. After a restart of Iris the tab starts empty.
-- **One page:** no tabs, bookmarks, history list or zoom controls.
-- **Settings → Browser** shows the folder the data is kept in, has **Import sign-ins…** (below), and has **Clear browsing data**. Clearing signs you out of every site in the Browser tab and deletes its cookies, site storage and cache. Iris asks first, and it cannot be undone.
-
-### Browser extensions
-
-On Windows, open **Settings → Browser → Extensions**. Choose **Add extension from folder** for an unpacked extension with `manifest.json` at its root or **Add from .zip** for the archive. Use only extensions you trust around your signed-in sites. Iris checks and copies your files; it does not install from a store link or a `.crx` file. If the publisher supplies an extension with a fixed identity, remove the old copy before adding it again. Otherwise adding the same files twice can create two entries.
-
-Select **Extensions** (puzzle piece) beside the address field. Choose a name to open its pop-up as a page, or **Options** if available. Use **Back** to return. A welcome page can replace the current page. Badges, side panels and **Open in system browser** for extension pages are not available. Check Settings for loading or refusal messages; not all extensions work in the pane.
-
-**On** or **Off** changes what loads. **Remove** asks first, then removes Iris's copy, not the original or necessarily the extension's saved data. To update, remove the old version and add the new one. **Clear browsing data** signs you out of sites but keeps the extensions.
-
-Changing the active extensions reloads the open page. Save unfinished work first. The Browser tab keeps your sign-in cookies during the reload, including imported ones. If the page was closed, the change applies when it next opens. If a restart fails, the change may already be saved: check the list before adding again. Close and reopen the rail. During startup, Iris holds navigation until it can check the enabled list. If that check fails, look in Settings and use **Try again**. A lost list can leave recovered copies switched off; a damaged list stops loading until restored.
-
-### Importing sign-ins
-
-You start signed out everywhere in the Browser tab. **Settings → Browser → Import sign-ins…** copies the sign-ins (cookies) of the sites you choose from another browser on this computer, so you need not sign in again. It works with Chrome, Edge, Brave, Vivaldi, Opera, Chromium and Firefox on Windows. Saved passwords, history and bookmarks are never copied.
-
-**Use only your own browser profile.** Choose the source in the import dialog. For Chromium browsers, **Read sign-ins** requests the full cookie list before you choose sites. The browser may respond without another prompt. If it asks for permission, choose **Allow** to continue. Before asking, Iris checks that the program answering is the browser you chose or runs under your own Windows account; if it cannot confirm that, it says so and reads nothing. Turn remote debugging off again when you finish. You can cancel before copying or sign in directly in the Browser tab instead. Firefox uses a read-only check and may ask you to close Firefox first. Private and container sessions are not supported.
-
-**Choosing sites.** After reading, Iris lists the sites it found with each one's cookie count. Nothing has been copied yet. Every site starts selected. Untick what you do not want, or use **Filter sites** with **Select all** and **Select none**, which act on the rows shown. Banking, email and sign-in service sites are marked and listed first, because those deserve a second thought. Only the ticked sites are copied. The rest are dropped from memory when you import, click **Back** or close the dialog, and after ten minutes at the latest. Nothing is saved to a file on the way.
-
-**The result** lists each site with how many cookies were copied. Reload a page already open in the Browser tab to use them.
-
-- **Copied does not always mean signed in.** Some sites tie a sign-in to the browser it was made in, and will ask you to sign in again.
-- **Session cookies** (Chromium browsers only) last until you close the rail or quit Iris, and are copied only while the Browser tab is open. With the tab closed they are left out and the result says how many; open the Browser tab and import again.
-- Cookies that have expired, or are within a minute of expiring, are left out.
-- If Iris could not confirm what reached the Browser tab, it says the import did not finish and some cookies may have been copied. Import again.
-- Cookies a site set inside another site's page are not copied.
-
-| Iris says | What to do |
-|---|---|
-| The browser is unavailable, refuses the connection or times out | Check the source and its consent prompt. If unavailable, sign in directly in the Browser tab. |
-| It has no cookies that can be imported | Nothing to copy from that browser or profile. |
-| Firefox is using its cookie file, or has changes not yet in it | Try again. If it keeps happening, close Firefox (or start it and close it again), then try again. |
-| The import did not finish | Iris could not confirm what was copied. Import again. |
-
-Iris reads the profile the browser treats as its default. To undo an import, use **Clear browsing data**.
-
 ### Sandbox
 
 The **Sandbox** tab shows a browser or remote desktop that you run yourself, on this computer or a server. Because it is yours and keeps running, sign-ins and two-step logins stay inside it, not in Iris. Anything you can open at a web address works: a noVNC desktop, a Kasm workspace, a browser in Docker, or another self-hosted remote browser. Iris stores a name, the address, an optional description, where it is shown, and optional tool names. It never stores a password.
@@ -1053,7 +1001,7 @@ Right-click shows the actions of what is under the pointer, in an Iris menu. `Sh
 | Selected text in the conversation | **Copy**, **Quote in reply**, **Ask about this in a new session** (a new session with the same agent, its message starting with the quote) |
 | A code block | **Copy code**, **Send to terminal** (puts the code on the command line of the Terminal tab), **Save as file…**, then the message's items |
 | A file or folder path in a reply | **Reveal in file manager**, followed by the message actions |
-| A web link | **Open in Browser pane**, **Open in external browser**, **Copy link** |
+| A web link | **Open in external browser**, **Copy link** |
 | A picture in the conversation | **Open preview**, **Copy image** |
 | An attached file in the conversation | **Open preview**, or **Open** for a file in a reply |
 | The message box | **Cut**, **Copy**, **Paste** (copied files and pictures become attachments), **Paste as plain text**, **Select all**, **Upload files**, **Take a screenshot** |
@@ -1065,7 +1013,7 @@ Right-click shows the actions of what is under the pointer, in an Iris menu. `Sh
 | A file or folder in the Files tab | **Open in Artifacts** (files), **Attach to chat**, **Copy path**, **Copy relative path**, **Show only this folder** (folders), **Reveal in file manager** |
 | The terminal | **Copy**, **Paste**, **Send selection to chat**, **Clear**, **New shell**, **End shell** |
 | A shell's tab in the Terminal tab | **New shell**, **End shell** |
-| A tab at the top of the workspace rail | **Reload** (Files, Browser, Sandbox, Changes, Agents), **Open in dedicated window** (Sandbox), and **Close tab** for a tab left open behind the one in view or **Close workspace rail** for the one in view |
+| A tab at the top of the workspace rail | **Reload** (Files, Sandbox, Changes, Agents), **Open in dedicated window** (Sandbox), and **Close tab** for a tab left open behind the one in view or **Close workspace rail** for the one in view |
 | The status bar | **Copy usage figures**, and **Hide** or **Show** for each item of the bar |
 | A sub-agent pill in the conversation, or a worker in the agent pane or the Agents tab | **Open stream**, **Steer…**, **Compare…**, **Copy output**, **Stop** |
 | Selected text anywhere else | **Copy** |
@@ -1077,7 +1025,7 @@ An item that cannot be used right now is dimmed; hover it for the reason. The ar
 - **Hide** takes one item off the status bar on this computer until you show it again; every item, the message count included, is shown until you hide it. The update notice cannot be hidden. **Copy usage figures** copies every figure of the open session, hidden or not, and the context window figure shown by the ring beside **Send**.
 - **Open stream** opens the worker's stream in **Agents**. **Steer…** opens it with the cursor in its steer field, and **Stop** opens it and stops the worker. **Steer…** and **Stop** appear while the worker runs and need a host with the session connection. **Steer…** is dimmed until the worker takes steering, as its steer field is. **Compare…** is offered only when the session has two or more sub-agents; it opens the comparison on the worker you clicked beside another one. If **Copy output** cannot reach the clipboard, a short note says so where the menu was. A dimmed item takes the highlight when the pointer moves onto it, so `Enter` there does nothing rather than running the item the pointer was on before.
 - **Send to terminal** leaves one line on the command line for you to run with Enter. Most shells run each line of a longer block as it arrives, so Iris asks before it sends several lines to such a shell.
-- **Save as file…** asks where to save in the desktop app and downloads the file in the browser client. The Browser and Sandbox tabs show web pages and keep the pages' own menus.
+- **Save as file…** asks where to save in the desktop app and downloads the file in the browser client. The Sandbox tab shows a web page and keeps the page's own menu.
 
 ### Shortcut reference
 
@@ -1102,6 +1050,8 @@ Open **Settings → Keyboard shortcuts** for platform-specific labels. Use Comma
 ## Versions and updates
 
 Use **Settings → About** to see the Iris build and configuration location. **Open containing folder** is a desktop action. The Hermes version belongs to the connected gateway. In About and the status bar, `v0.3.1+28` means the build is 28 commits past `v0.3.1`. Iris omits the count on the release itself or when it can’t verify that release tag in the build’s history.
+
+**Old Browser tab data.** Versions up to 0.4.1 could show a web page beside the chat on Windows. If you used that tab, its sign-ins, site data and extensions are still on this computer, and **About** shows the folder and its size. **Delete data…** asks first, then removes them. Your usual browser is not affected. Without such data the entry does not appear.
 
 Choose **Stable** for tagged releases (default), or **Main** to follow the latest source. **Check** looks for an update; changing channels alone isn't an install. A standalone installation may open GitHub instead of rebuilding. A Main rebuild needs build tools and a copy of Iris that you built and run from its source checkout; a copy installed with the downloaded installer isn't tied to a source folder.
 
@@ -1235,7 +1185,7 @@ Chats, approvals, jobs and project views use the server's resources. File paths 
 
 | Feature | In the web app |
 |---|---|
-| **Terminal** and **Browser** tabs, **Import sign-ins** | Not available; the tab says it's part of the desktop app. |
+| **Terminal** tab | Not available; the tab says it's part of the desktop app. |
 | Sandbox opened in its own window | Opens in a new browser window instead. |
 | Attaching a file or picture from your device | Works: **+** → **Upload files** or **Upload photos or images** opens your device's own picker (on a phone: camera, gallery and files), and you can paste a copied picture into the message box or drop files on the chat. Each file is sent to the server first, up to 256 MB. An agent on a different computer from the server receives pictures and small text files directly; other files need the bridge plugin on that agent's gateway, and the chip says so when it is missing. **Paste from clipboard** and **Take a screenshot** are not in the menu, because they would read the server's clipboard and screen. |
 | Opening a folder or file in your file manager, opening the config folder | Not available. |
