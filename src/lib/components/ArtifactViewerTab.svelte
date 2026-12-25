@@ -10,6 +10,7 @@
     describePreviewProblem,
     failedPreview,
     openInArtifacts,
+    replaceArtifactText,
     selectArtifact,
     shelfFor,
     type ArtifactItem,
@@ -30,10 +31,22 @@
   } from '../artifactsIpc';
   import { isRemoteHttpUrl } from '../inlineMedia';
   import { codeBlockText } from '../codeBlock';
+  import { parseFileDiff } from '../diffLines';
+  import { clearComments, commentsFor, saveComment, startComment } from '../fileCommentStore.svelte';
+  import {
+    commentCountLabel,
+    commentFileName,
+    commentText,
+    commentsMessage,
+    contentVersion,
+    type CommentAnchor,
+  } from '../fileComments';
   import { renderMarkdown } from '../markdown';
   import { loadClickedMedia, showAllowedMedia } from '../remoteMedia.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
+  import DiffView from './DiffView.svelte';
   import RightRailIcon, { type RightRailIconName } from './RightRailIcon.svelte';
+  import TextComments from './TextComments.svelte';
 
   /**
    * The Artifacts tab of the right rail: a shelf of the files opened in the session on
@@ -118,6 +131,7 @@
     imageSize = null;
     copied = false;
     fileActionError = '';
+    commentProblem = null;
     if (target.text !== null) {
       view = { phase: 'ready', id: target.id, preview: null, text: target.text, url: null };
       return;
@@ -206,8 +220,14 @@
   const showsSource = $derived(
     Boolean(ready && item && (kind === 'code' || (kind === 'html' && htmlSource[item.id]))),
   );
+  /** A change handed over by another tab. A `.diff` file is a file like any other. */
+  const diff = $derived(
+    ready && ready.text !== null && item?.text != null && item.format.language === 'diff'
+      ? parseFileDiff(ready.text)
+      : null,
+  );
   const source = $derived.by<HighlightedSource | null>(() => {
-    if (!ready || !item || !showsSource || ready.text === null) return null;
+    if (!ready || !item || !showsSource || ready.text === null || diff) return null;
     return highlightSource(ready.text, item.format.language);
   });
   const documentHtml = $derived(
@@ -220,6 +240,7 @@
     if (!item) return '';
     const parts = [artifactDetails(item, ready?.preview ?? null)];
     if (kind === 'image' && imageSize) parts.push(`${imageSize.width} × ${imageSize.height}`);
+    if (diff?.note) parts.push(diff.note);
     if (source && !source.highlighted && item.format.language !== 'text') {
       parts.push('shown without colours');
     }
@@ -227,6 +248,104 @@
     return parts.filter(Boolean).join(' · ');
   });
   const canCopy = $derived(Boolean(ready && ready.text !== null));
+
+  // --- Comments ---------------------------------------------------------------------------
+  /** Documents, text and code files, and changes. Not web pages, pictures, PDFs or a cut text. */
+  const canComment = $derived(
+    Boolean(
+      ready && context.session && context.insertIntoComposer &&
+        (kind === 'markdown' || diff || (kind === 'code' && source && !source.shortened)),
+    ),
+  );
+  const comments = $derived(canComment && item ? commentsFor(sessionKey, item.id) : []);
+  const writtenComments = $derived(comments.filter((comment) => commentText(comment)));
+  const version = $derived(canComment && ready?.text != null ? contentVersion(ready.text) : '');
+  const commentsOutdated = $derived(writtenComments.some((comment) => comment.version !== version));
+  let sourceEl = $state<HTMLElement | null>(null);
+  let gaps = $state.raw<{ line: number; height: number }[]>([]);
+  let checkingComments = $state(false);
+  /** Why the file could not be compared, said once before the comments are added anyway. */
+  let commentProblem = $state.raw<{ id: string; text: string } | null>(null);
+  const shownProblem = $derived(commentProblem?.id === item?.id ? (commentProblem?.text ?? '') : '');
+
+  /** The line numbers of a source, in pieces with the room its comments take between them. */
+  const gutter = $derived.by(() => {
+    if (!source) return [];
+    if (comments.length === 0 || gaps.length === 0) return [{ numbers: source.gutter, height: 0 }];
+    const numbers = source.gutter.split('\n');
+    const pieces: { numbers: string; height: number }[] = [];
+    let from = 0;
+    for (const { line, height } of gaps) {
+      pieces.push({ numbers: numbers.slice(from, line).join('\n'), height });
+      from = line;
+    }
+    return [...pieces, { numbers: numbers.slice(from).join('\n'), height: 0 }];
+  });
+
+  function beginComment(anchor: CommentAnchor): string {
+    return item ? startComment(sessionKey, item.id, anchor, version) : '';
+  }
+
+  /** The text as it is now, `''` for a change that is gone, or the reason it is not known. */
+  async function currentText(target: ArtifactItem): Promise<{ text: string } | { problem: string }> {
+    const unknown = { problem: `Iris could not check whether ${target.name} has changed since.` };
+    try {
+      if (target.text !== null) {
+        if (!target.change) return { text: target.text };
+        const text = await target.change.reread();
+        if (text === '') return { problem: `${target.name} no longer shows a change: it was committed or undone.` };
+        return text === null ? unknown : { text };
+      }
+      const preview = await load(target.agentId, target.path, target.base);
+      if (preview.status === 'missing') return { problem: `${target.name} was moved, renamed or deleted.` };
+      return preview.status === 'ok' && preview.encoding === 'text' && preview.content !== null
+        ? { text: preview.content }
+        : unknown;
+    } catch {
+      return unknown;
+    }
+  }
+
+  /**
+   * Put the comments in the message box. The file is read again first: when it has changed, or
+   * that cannot be told, the tab says so and the next click adds them.
+   */
+  async function addToMessage() {
+    const target = item;
+    const key = sessionKey;
+    if (!target || !ready || checkingComments) return;
+    const shown = version;
+    checkingComments = true;
+    const now = await currentText(target);
+    checkingComments = false;
+    // Another chat or file came on screen meanwhile: the comments wait where they are.
+    if (sessionKey !== key || item?.id !== target.id || !ready || version !== shown) return;
+    if ('problem' in now) {
+      if (shownProblem !== now.problem) {
+        commentProblem = { id: target.id, text: now.problem };
+        return;
+      }
+    } else {
+      commentProblem = null;
+      if (contentVersion(now.text) !== shown) {
+        if (target.text !== null) replaceArtifactText(key, target.id, now.text);
+        else view = { ...ready, text: now.text };
+        return;
+      }
+    }
+    if (writtenComments.length === 0 || !context.insertIntoComposer) return;
+    const path = target.change?.path ?? (target.text === null ? shownPath : target.name);
+    const message = commentsMessage(
+      commentFileName(path, context.session?.cwd ?? context.projectRoot),
+      writtenComments,
+      commentsOutdated || 'problem' in now,
+    );
+    for (const comment of writtenComments) saveComment(comment, null);
+    clearComments(key, target.id);
+    commentProblem = null;
+    context.insertIntoComposer(message);
+    context.showComposer?.();
+  }
 
   /**
    * Ways to take the file on screen out of the viewer: offered beside a file that is shown and
@@ -589,22 +708,84 @@
         <div class="flex flex-1 items-center justify-center p-6">
           <p class="text-xs iris-dim" role="status" data-artifact-loading>Loading…</p>
         </div>
-      {:else if source}
-        <div class="iris-artifact-code" data-artifact-view="source">
-          <pre class="iris-artifact-gutter" aria-hidden="true">{source.gutter}</pre>
-          <pre class="iris-artifact-source"><code class="hljs">{@html source.html}</code></pre>
-        </div>
-      {:else if kind === 'markdown'}
-        <div class="min-h-0 flex-1 overflow-auto px-4 py-3" data-artifact-view="markdown">
-          <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div
-            bind:this={documentEl}
-            class="iris-md iris-artifact-doc text-[13px] iris-text"
-            onclick={handleDocumentClick}
+      {:else if diff || source || kind === 'markdown'}
+        {#if shownProblem || commentsOutdated}
+          <p
+            class="iris-hairline-b shrink-0 px-4 py-2 text-xs leading-relaxed iris-comment-warning"
+            role="alert"
+            data-comments-changed
           >
-            {@html documentHtml}
-          </div>
+            {shownProblem || `${item.name} has changed since you commented on it.`}
+            Check your comments, then add them to your message.
+          </p>
+        {/if}
+        <div class="iris-comment-pane {writtenComments.length > 0 ? 'iris-comment-pane-bar' : ''}">
+          {#if diff}
+            {#key item.id}
+              <DiffView {diff} {comments} {version} onStart={canComment ? beginComment : null} />
+            {/key}
+          {:else if source}
+            <div class="iris-artifact-code" data-artifact-view="source">
+              {#if canComment}
+                <TextComments
+                  root={sourceEl}
+                  kind="source"
+                  {comments}
+                  {version}
+                  onStart={beginComment}
+                  onGaps={(next) => (gaps = next)}
+                />
+              {/if}
+              <div class="iris-artifact-lines">
+                <pre class="iris-artifact-gutter" aria-hidden="true">{#each gutter as piece, index (index)}{piece.numbers}{#if piece.height}<span
+                        class="block"
+                        style:height="{piece.height}px"></span>{/if}{/each}</pre>
+                {#key source}
+                  <pre class="iris-artifact-source"><code bind:this={sourceEl} class="hljs">{@html source.html}</code></pre>
+                {/key}
+              </div>
+            </div>
+          {:else}
+            <div class="relative min-h-0 flex-1 overflow-auto px-4 py-3" data-artifact-view="markdown">
+              {#if canComment}
+                <TextComments
+                  root={documentEl}
+                  kind="document"
+                  {comments}
+                  {version}
+                  onStart={beginComment}
+                />
+              {/if}
+              <!-- Comments are put into the document, so a changed one starts from a new element. -->
+              {#key documentHtml}
+                <!-- svelte-ignore a11y_click_events_have_key_events -->
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <div
+                  bind:this={documentEl}
+                  class="iris-md iris-artifact-doc text-[13px] iris-text"
+                  onclick={handleDocumentClick}
+                >
+                  {@html documentHtml}
+                </div>
+              {/key}
+            </div>
+          {/if}
+          {#if writtenComments.length > 0}
+            <div class="iris-comment-bar" data-comments-bar>
+              <span>
+                {commentCountLabel(writtenComments.length)} for {context.session?.agentName || 'the agent'}
+              </span>
+              <button
+                type="button"
+                class="iris-btn-primary shrink-0 px-3 py-1.5"
+                disabled={checkingComments}
+                data-comments-send
+                onclick={addToMessage}
+              >
+                {checkingComments ? 'Checking the file…' : 'Add to message'}
+              </button>
+            </div>
+          {/if}
         </div>
       {:else if kind === 'html'}
         <!-- Scripts may run, but the page gets no access to Iris: without allow-same-origin

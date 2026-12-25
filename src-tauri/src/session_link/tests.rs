@@ -751,6 +751,66 @@ async fn after_a_lost_connection_a_run_is_brought_up_to_date() {
 }
 
 #[tokio::test]
+async fn a_page_reads_the_events_of_a_run_it_missed_without_disturbing_the_others() {
+    let fake = Fake::start(basic(|method, params| {
+        (method == "session.events.since").then(|| {
+            assert_eq!(params["replay_epoch"], "epoch-1");
+            Reply::Ok(if params["last_sequence"] == 1 {
+                json!({ "truncated": false, "events": [
+                    { "type": "message.delta", "session_id": SID, "seq": 2, "admission_id": "a1", "payload": { "text": "one " } },
+                    { "type": "message.delta", "session_id": SID, "seq": 3, "admission_id": "other", "payload": { "text": "not ours" } },
+                    { "type": "session.usage", "session_id": SID, "seq": 4, "admission_id": "a1", "payload": {} },
+                    { "type": "approval.request", "session_id": SID, "seq": 5, "admission_id": "a1", "payload": { "prompt_id": "p1", "command": "ls build" } },
+                ] })
+            } else {
+                json!({ "truncated": true, "snapshot_required": true, "events": [] })
+            })
+        })
+    }))
+    .await;
+    let mut bench = bench(&fake);
+    let (run_id, _) = bench.link.send_turn(SID, "Hello", Vec::new(), None, "sub-1").await.expect("send");
+    bench.link.subscribe(&run_id, false).await.expect("subscribe");
+    fake.event("message.start", 1, Some("a1"), json!({}));
+    fake.event("message.delta", 2, Some("a1"), json!({ "text": "one " }));
+    bench.next_frame().await;
+    bench.next_frame().await;
+
+    let missed = bench.link.missed_run_events(&run_id, 1).await.expect("missed events");
+    assert!(missed.complete && missed.followed);
+    let seen: Vec<_> = missed.frames.iter().map(|f| (f.seq().unwrap(), f.event.as_deref().unwrap())).collect();
+    assert_eq!(seen, [(2, "message.delta"), (5, "approval.request")]);
+
+    let gone = bench.link.missed_run_events(&run_id, 0).await.expect("an answer");
+    assert!(!gone.complete && gone.frames.is_empty());
+    assert!(bench.link.missed_run_events("adm_unknown", 0).await.is_err());
+
+    // Nothing went to the other clients, and the live events go on where they were.
+    bench.quiet().await;
+    fake.event("message.delta", 6, Some("a1"), json!({ "text": "two" }));
+    assert_eq!(bench.next_frame().await["delta"], "two");
+}
+
+#[tokio::test]
+async fn an_unfinished_turn_that_was_announced_can_be_asked_for_again() {
+    let fake = Fake::start(basic(|_, _| None)).await;
+    let mut bench = bench(&fake);
+    bench.link.watch(Some(SID)).await.expect("watch");
+    fake.event("message.start", 1, Some("auto"), json!({ "display_kind": "process_complete", "display_text": "Done" }));
+    assert_eq!(bench.next().await.0, "iris://session-turn");
+    let turns = bench.link.host.announced_turns();
+    assert_eq!(turns.len(), 1);
+    assert_eq!((turns[0].run_id.as_str(), turns[0].in_progress), ("adm_auto", true));
+    assert_eq!(turns[0].display_text.as_deref(), Some("Done"));
+
+    bench.link.subscribe("adm_auto", false).await.expect("subscribe");
+    fake.event("message.complete", 2, Some("auto"), json!({ "text": "ok" }));
+    bench.next_frame().await;
+    bench.next_frame().await;
+    assert!(bench.link.host.announced_turns().is_empty());
+}
+
+#[tokio::test]
 async fn a_gateway_without_the_connection_is_not_asked_again_at_once() {
     let dials = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&dials);

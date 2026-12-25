@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../../App.svelte';
 import { sendTurn } from '../attachmentsIpc';
 import * as ipc from '../ipc';
-import { onEventStreamReconnected } from '../transport';
+import { onEventsMissed } from '../transport';
 import type { SessionSummary, SmartFolderRule, UiPreferences } from '../types';
 
 vi.mock('../transport', { spy: true });
@@ -73,7 +73,9 @@ beforeEach(async () => {
     saved = JSON.parse(JSON.stringify(ui));
     return saved;
   });
-  vi.mocked(onEventStreamReconnected).mockImplementation((fn) => { refresh = fn; return () => {}; });
+  const listeners = new Set<() => void>();
+  vi.mocked(onEventsMissed).mockImplementation((fn) => { listeners.add(fn); return () => listeners.delete(fn); });
+  refresh = () => listeners.forEach((fn) => fn());
   vi.mocked(ipc.listAllSessions).mockImplementation(async () => ({ sessions: rows, errors: [] }));
   vi.mocked(ipc.getSessionMessages).mockResolvedValue([{ id: 1, role: 'user', content: 'Check links' }]);
   vi.mocked(ipc.getModelOptions).mockResolvedValue({ model: 'demo', provider: 'test', providers: [] });

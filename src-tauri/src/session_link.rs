@@ -814,6 +814,8 @@ struct RunTrack {
     baseline: Option<Counters>,
     subscribed: bool,
     held: VecDeque<RunStreamPayload>,
+    /// How the run was announced, for a client that missed the announcement.
+    turn: Option<SessionTurn>,
 }
 
 impl RunTrack {
@@ -830,6 +832,7 @@ impl RunTrack {
             baseline: None,
             subscribed: false,
             held: VecDeque::new(),
+            turn: None,
         }
     }
 }
@@ -1382,7 +1385,14 @@ impl HostLink {
         for item in out {
             match item {
                 Out::Frame(payload) => self.emitter.emit("iris://run-event", &payload),
-                Out::Turn(turn) => self.emitter.emit("iris://session-turn", &turn),
+                Out::Turn(turn) => {
+                    if let Some(admission) = admission_of(&turn.run_id) {
+                        if let Some(run) = self.lock().runs.get_mut(admission) {
+                            run.turn = Some(turn.clone());
+                        }
+                    }
+                    self.emitter.emit("iris://session-turn", &turn);
+                }
                 Out::SubagentEvent(ev) => self.emitter.emit("iris://subagent-event", &ev),
                 Out::SessionsChanged(payload) => {
                     self.invalidate_etag_prefix("/api/sessions");
@@ -3160,6 +3170,16 @@ impl HostLink {
         }
     }
 
+    #[cfg(feature = "web")]
+    fn announced_turns(&self) -> Vec<SessionTurn> {
+        let state = self.lock();
+        let unfinished = state.runs.values().filter(|run| !run.status.is_terminal());
+        unfinished
+            .filter_map(|run| run.turn.clone())
+            .map(|turn| SessionTurn { in_progress: true, ..turn })
+            .collect()
+    }
+
     /// Snapshot of currently non-terminal or prompt-waiting sessions tracked in memory on this host.
     fn active_non_terminal_sessions(&self) -> Vec<ActiveLinkSession> {
         let state = self.lock();
@@ -3598,6 +3618,70 @@ impl HostLink {
             self.reconcile(agent_id, profile, admission).await?;
         }
         Ok(())
+    }
+
+    /// The events of a run after number `after`, asked of the gateway once more. Nothing is
+    /// emitted and nothing Iris knows of the run changes: the other clients have these events.
+    /// The end of the turn is not among them; `get_run` tells it.
+    #[cfg(feature = "web")]
+    async fn missed_run_events(
+        self: &Arc<Self>,
+        agent_id: &str,
+        profile: Option<&str>,
+        run_id: &str,
+        after: i64,
+    ) -> Result<crate::missed_events::MissedRunEvents, LinkError> {
+        let (admission, session_id) = self.run_session(run_id)?;
+        self.attach_session(agent_id, profile, &session_id).await?;
+        let conn = self.connection().await?;
+        let epoch = self
+            .lock()
+            .sessions
+            .get(&SessionKey::new(agent_id, &session_id))
+            .and_then(|t| t.replay_epoch.clone());
+        let request = SessionEventsSinceParams {
+            profile: profile.map(str::to_string),
+            session_id,
+            last_sequence: Some(after),
+            replay_epoch: epoch,
+            ..Default::default()
+        };
+        let replay = conn
+            .call(
+                "session.events.since",
+                serde_json::to_value(request).unwrap_or_else(|_| json!({})),
+                CALL_TIMEOUT,
+            )
+            .await?;
+        let says = |name: &str| replay.get(name).and_then(Value::as_bool) == Some(true);
+        let events = replay
+            .get("events")
+            .and_then(Value::as_array)
+            .filter(|_| !says("truncated") && !says("snapshot_required"));
+        let mut missed = crate::missed_events::MissedRunEvents {
+            complete: events.is_some(),
+            followed: true,
+            ..Default::default()
+        };
+        let null = Value::Null;
+        for event in events.into_iter().flatten() {
+            let payload = event.get("payload").unwrap_or(&null);
+            let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+            let seq = event.get("seq").and_then(Value::as_i64);
+            let of = event
+                .get("admission_id")
+                .or_else(|| payload.get("admission_id"))
+                .and_then(Value::as_str);
+            // A change of model route can come without the turn it belongs to.
+            let ours = of.map_or(is_model_route_status(payload), |id| id == admission);
+            if !ours || seq.is_none_or(|seq| seq <= after) {
+                continue;
+            }
+            if let Some(data) = translate_event(kind, payload) {
+                missed.frames.extend(Self::frame(agent_id, run_id, seq, data).frame);
+            }
+        }
+        Ok(missed)
     }
 
     async fn reconcile(
@@ -4314,6 +4398,17 @@ impl AgentLink {
             .await
     }
 
+    #[cfg(feature = "web")]
+    pub async fn missed_run_events(
+        self: &Arc<Self>,
+        run_id: &str,
+        after: i64,
+    ) -> Result<crate::missed_events::MissedRunEvents, LinkError> {
+        self.host
+            .missed_run_events(&self.agent_id, self.profile.as_deref(), run_id, after)
+            .await
+    }
+
     pub async fn get_run(self: &Arc<Self>, run_id: &str) -> Result<Value, LinkError> {
         self.host
             .get_run(&self.agent_id, self.profile.as_deref(), run_id)
@@ -4607,6 +4702,17 @@ impl SessionLinks {
             out.extend(host.active_non_terminal_sessions());
         }
         out
+    }
+
+    /// The unfinished turns announced with `iris://session-turn`, as turns already under way.
+    #[cfg(feature = "web")]
+    pub fn announced_turns(&self) -> Vec<SessionTurn> {
+        let hosts: Vec<Arc<HostLink>> = self
+            .hosts
+            .lock()
+            .map(|h| h.values().cloned().collect())
+            .unwrap_or_default();
+        hosts.iter().flat_map(|host| host.announced_turns()).collect()
     }
 
     /// Returns the shared `HostLink` and optional named profile for a local agent.

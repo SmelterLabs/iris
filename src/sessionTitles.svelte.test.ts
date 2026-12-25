@@ -3,7 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import * as ipc from './lib/ipc';
-import { onEventStreamReconnected } from './lib/transport';
+import { onEventsMissed } from './lib/transport';
 import { sendTurn } from './lib/attachmentsIpc';
 import type { LocalSessionState, RunStreamPayload, SessionSummary, TitleResult } from './lib/types';
 
@@ -73,7 +73,9 @@ beforeEach(() => {
     gitBranch: null, model: null, provider: null, status: 'idle', pinned: true, archived: false,
     createdAt: 100, updatedAt: 100, messageCount: 0, source: 'api_server',
   };
-  vi.mocked(onEventStreamReconnected).mockImplementation((fn) => { reconnect = fn; return () => {}; });
+  const listeners = new Set<() => void>();
+  vi.mocked(onEventsMissed).mockImplementation((fn) => { listeners.add(fn); return () => listeners.delete(fn); });
+  reconnect = () => listeners.forEach((fn) => fn());
   vi.mocked(ipc.getModelOptions).mockResolvedValue({ model: 'demo', provider: 'test', providers: [] });
   vi.mocked(ipc.listenRunEvents).mockImplementation(async (fn) => { stream = fn; return () => {}; });
   vi.mocked(ipc.loadLocalSessionState).mockImplementation(async () => saved);

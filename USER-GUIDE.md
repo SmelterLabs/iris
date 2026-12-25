@@ -808,6 +808,14 @@ The file opens in the Artifacts tab, opening the rail if it was closed. A path t
 
 **The shelf.** Every file you open in a session gets a pill at the top of the tab. Click a pill to switch to it, or its **×** to close it. Each session has its own shelf, which holds up to 12 files (the oldest makes room) and is kept until you quit Iris.
 
+**Comments.** Tell the agent what to change by pointing at it.
+
+1. Select words in a Markdown, text or code file and click **Add comment**. In a change opened from the [Changes](#changes) tab, click a line instead, or move between the line numbers with the arrow keys and press `Enter`.
+2. Write your comment and click **Save** (`Ctrl+Enter`). It stays under the words or the line, with **Edit** and **Remove**.
+3. **Add to message**, at the bottom right, moves all comments on that file into the message box, as a numbered list with the words you marked. You can still change the text there. Nothing is sent until you send it.
+
+Iris reads the file again before it adds your comments. If the file has changed, it shows the new version and says so; a comment whose words are gone moves to the top. Check them and click **Add to message** again. Comments wait with their file, also when you close it or the rail, until you quit Iris. Web pages, pictures and PDFs take no comments.
+
 **Reload** reads the file again, so you see what an agent changed since you opened it. Clicking the file in the chat again does the same. **Copy** copies the file's text.
 
 **Opening or saving a file outside Iris.** The buttons at the end of the tab's header take the file out of Iris. They are also offered when a file is too large to preview or has no viewer.
@@ -877,7 +885,7 @@ Each git-tracked row shows a letter for the kind of change, the path with its fo
 | **?** | New and not yet added to git |
 | **!** | In conflict |
 
-**Seeing a diff or file.** Click a git-changed row to open its diff in the Artifacts tab as "*name* (diff)", with removed and added lines in different colours; click it again later to see the current diff. In **This session**, clicking a file without a git change opens its workspace preview in the Artifacts tab (deleted files show a brief notice instead).
+**Seeing a diff or file.** Click a git-changed row to open its diff in the Artifacts tab as "*name* (diff)", with the line numbers of the old and the new version and removed and added lines in different colours. Click a line to [comment on it](#artifacts). Click the file again later to see the current diff. In **This session**, clicking a file without a git change opens its workspace preview in the Artifacts tab (deleted files show a brief notice instead).
 
 **When the list is updated:** when you open the tab, as file-mutating tools finish during a run, when a turn of the session finishes, and when you click **Refresh**. Iris does not poll in the background, so click **Refresh** after you change files or commit yourself.
 
@@ -1224,7 +1232,7 @@ It needs the secure Iris site: an address that starts with `https`, such as a [p
 | Samsung Internet | **Install** in Iris's bar, or the arrow in the address bar → **Add**. Google Play Protect then says it has not seen this app before: choose **Scan app**, wait a few seconds, then **Install**. Choosing **Don't install app**, or leaving the question unanswered, ends with "Couldn't install web app". If that happens, install with Chrome instead. |
 | Safari on iPhone or iPad | **Share** → **Add to Home Screen**. |
 
-A device is paired per browser. If you pair in one browser and install from another, pair that browser too. You still need a network connection. Reopen the site after a server update. Pull down from the top of the session list to refresh. If your device suspends the app, Iris tries to reconnect and catch up when you return. Check the conversation before sending again.
+A device is paired per browser. If you pair in one browser and install from another, pair that browser too. You still need a network connection. Reopen the site after a server update. Pull down from the top of the session list to refresh. If your device suspends the app, or its connection is too slow to keep up, Iris reads what it missed by itself. A reply that is still being written can pause for a moment while it does. If the gateway no longer has a part, a line in the reply says so until the reply is finished. Check the conversation before sending again.
 
 ### On a phone
 

@@ -480,6 +480,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Isolated HTML viewer** — Script-only sandboxed `srcdoc` frame with a Preview/Source switch and no access to Iris; self-contained pages up to 25 MB, with embedded data left out of a large page's source.
 - **Image and PDF viewer** — Images with Fit/100% on a checkered backdrop; PDFs in the WebView's viewer.
 - **Code and diff viewer** — Highlighted read-only source with sticky line numbers, language badge and Copy.
+- **Comments** — [Comment on selected words or a changed line](docs/workspace.md#comments) and add the comments to the message box as a numbered list; a file that changed meanwhile is named first.
 - **Per-session shelf** — Up to 12 pills per session, deduplicated by resolved path, kept in memory until quit.
 - **Open or save outside Iris** — [Open in browser, Reveal in folder or Download](docs/workspace.md#opening-or-saving-a-file-outside-iris), for files on screen and for those too large or without a viewer.
 - **Reload and error states** — Reload re-reads a file; missing, too large, unsupported, refused, invalid, no plugin and unreachable each get their own message.
@@ -506,7 +507,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Session-specific scope (`This session` default)** — Lists only files created, edited, patched, moved or deleted during the open session (from persisted tool calls and live runs), cross-referenced with git badges/line counts and working in non-git folders; a file without a difference reads **committed** only when the chat proves the commit, else **no current change**; empty state links to **Repo** when unrelated uncommitted files exist.
 - **Repository scope (`Repo`)** — Full list of files differing from the last commit across the repository, labelled **Repository**, with branch, kind letter and line counts; read-only.
-- **Diff and file preview in Artifacts** — Clicking a git-changed row opens or replaces its unified diff in the Artifacts tab; clicking a session file without a git change opens its workspace file preview in Artifacts (deleted files show a clear notice).
+- **Diff and file preview in Artifacts** — Clicking a git-changed row opens or replaces its diff, with the file's line numbers, in the Artifacts tab; clicking a session file without a git change opens its workspace file preview in Artifacts (deleted files show a clear notice).
 - **Refresh on tool and turn end** — List reloads on open, on Refresh, when a live file-mutating tool finishes, and when a session turn finishes, with no timer.
 - **Secret diff refusal** — Secret files are listed but their diffs are never shown.
 - **Remote repository changes** — Changes on another computer listed through the bridge plugin.
@@ -593,7 +594,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Keeps running for your devices** — while access is on, closing the window leaves Iris in the tray (Open Iris, the access switch, Quit Iris), with a one-time note the first time; an optional setting starts Iris hidden when you sign in to the computer. With access off, closing the window quits as before. [Details](docs/transport.md#keeping-iris-running)
 - **Pairing for `iris-web`** — the same sign-in is in front of the headless server unless it is started with `--no-pairing`; `iris-web pair` prints a code.
 - **Installable web app** — The manifest and a cache-free service worker make Iris installable. An installed copy still needs the server.
-- **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network, and unfinished runs catch up.
+- **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network. A page that missed updates, also because it was too slow for them, reads them again, so a running reply has no gaps. [Details](docs/transport.md#catching-up-after-missed-events)
 - **Desktop-only features explained** — Terminal and desktop rebuilds require the native app.
 - **Attachments from a browser** — a phone, tablet or other browser attaches its own photos and files through the device's picker, paste or drop; each is sent to the server and then handled like any other attachment.
 

@@ -6,7 +6,7 @@ import {
   _resetWebEventSourceForTest,
   _setReloadPageForTest,
   classifyHealthProbe,
-  onEventStreamReconnected,
+  onEventsMissed,
   hasBackendRuntime,
   invokeCommand,
   isPreviewRuntime,
@@ -183,7 +183,7 @@ describe('transport (web backend mode)', () => {
   it('reports the event stream coming back after a drop, not its first connection', async () => {
     globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
     let reconnects = 0;
-    const stop = onEventStreamReconnected(() => {
+    const stop = onEventsMissed(() => {
       reconnects += 1;
     });
     const unlisten = await listenEvent('iris://run-event', () => {});
