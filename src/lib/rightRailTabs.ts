@@ -54,6 +54,8 @@ export interface RightRailContext {
    * the cursor there. Missing while no chat is on screen.
    */
   insertIntoComposer?: (text: string) => void;
+  /** Uncovers the chat where the rail hides it: on a phone, or while the rail is maximized. */
+  showComposer?: () => void;
   /**
    * The project of that session, for what Iris keeps per project (the scratchpad note). Null
    * or missing when the session belongs to no project.
