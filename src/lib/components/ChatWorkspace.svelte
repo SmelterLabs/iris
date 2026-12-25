@@ -2301,6 +2301,13 @@
       !voice?.call.active &&
       !voice?.call.notice,
   );
+  /**
+   * Send when done and Steer, beside Stop. On a phone they appear once there is something to
+   * send: disabled, they would only take the room from the buttons that work.
+   */
+  const showRunSend = $derived(
+    isRunning && (!viewport.compact || draft.trim() !== '' || attachments.length > 0),
+  );
   /** Folder and model, as the one-line message box names them. */
   const composerSummary = $derived.by(() => {
     if (!oneLine) return '';
@@ -2841,11 +2848,11 @@
 
   // The agent and folder controls take the look of the model picker's trigger beside them.
   const SETUP_TRIGGER_CLASS =
-    'iris-control inline-flex min-w-0 max-w-40 shrink items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]';
+    'iris-control inline-flex min-w-0 max-w-40 shrink items-center gap-1 px-2 py-1 text-scaled-[11px] compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]';
   const SETUP_TRIGGER_OPEN_CLASS =
-    'iris-control-active inline-flex min-w-0 max-w-40 shrink items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]';
+    'iris-control-active inline-flex min-w-0 max-w-40 shrink items-center gap-1 px-2 py-1 text-scaled-[11px] compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]';
   const SETUP_FIXED_CLASS =
-    'inline-flex min-w-0 max-w-40 shrink cursor-default items-center gap-1 px-1.5 py-1 text-scaled-[11px] iris-muted compact:shrink-0 compact:py-2 compact:text-scaled-[12.5px]';
+    'inline-flex min-w-0 max-w-40 shrink cursor-default items-center gap-1 px-1.5 py-1 text-scaled-[11px] iris-muted compact:py-2 compact:text-scaled-[12.5px]';
 
   function handleComposerKeydown(e: KeyboardEvent) {
     if (e.isComposing) return;
@@ -2959,11 +2966,19 @@
   <button
     type="button"
     disabled={stopping}
-    class="iris-btn-danger px-3 py-1 text-xs font-medium disabled:opacity-50 compact:px-4 compact:py-2.5 compact:text-sm"
+    class="iris-btn-danger px-3 py-1 text-xs font-medium disabled:opacity-50 {viewport.compact ? 'iris-composer-icon-button' : ''}"
     onclick={() => void handleStop()}
     title="Stop active run (/stop)"
+    aria-label={viewport.compact ? (stopping ? 'Stopping…' : 'Stop') : undefined}
+    data-stop-button
   >
-    {stopping ? 'Stopping…' : 'Stop'}
+    {#if viewport.compact}
+      <svg viewBox="0 0 16 16" class="h-4 w-4" fill="currentColor" aria-hidden="true">
+        <rect x="3" y="3" width="10" height="10" rx="2" />
+      </svg>
+    {:else}
+      {stopping ? 'Stopping…' : 'Stop'}
+    {/if}
   </button>
 {/snippet}
 
@@ -3174,7 +3189,7 @@
   <!-- In an empty new chat it is only the space above the heading. -->
   <div
     bind:this={stageEl}
-    class="relative flex min-h-0 flex-col {newChat ? 'flex-[35_1_0px]' : 'flex-1'}"
+    class="relative flex min-h-0 flex-col compact:overflow-hidden {newChat ? 'flex-[35_1_0px]' : 'flex-1'}"
     data-chat-stage
   >
   <!-- Transcript Scroll Container -->
@@ -3551,9 +3566,18 @@
 
   <!-- Composer Area: at the bottom, or in the middle of an empty new chat. The elements stay
        the same when the first message moves it, so the box keeps its cursor. -->
-  <div class="iris-chat-static-gutter shrink-0 bg-transparent pb-3.5 pt-2">
+  <!-- What stands over the box (an approval, a waiting message) can be taller than a phone,
+       more so on its side. Then this area ends at the bottom of the window, where Stop is, and
+       scrolls up to the rest; in a new chat it starts at the text. It cannot scroll with a palette open, which stands outside it. -->
+  <div
+    class="iris-chat-static-gutter bg-transparent pb-3.5 pt-2 {viewport.compact
+      ? `flex min-h-0 shrink ${newChat ? 'flex-col' : 'flex-col-reverse'}`
+      : 'shrink-0'}"
+    class:iris-composer-dock-scroll={viewport.compact && !showMentionPalette && !showSlashPalette}
+    data-composer-dock
+  >
     <!-- The message box takes the same share of the same column as a long message. -->
-    <div class="iris-chat-column">
+    <div class="iris-chat-column shrink-0">
     <div
       bind:this={composerColumnEl}
       class="iris-composer-column relative"
@@ -3715,7 +3739,7 @@
           data-steer-attachments-note
         >
           <SidebarIcon name="warning" size={13} />
-          <span class="min-w-0 flex-1">{steerChipsNotice}</span>
+          <span class="min-w-0 flex-1 max-sm:basis-4/5">{steerChipsNotice}</span>
           <button
             type="button"
             class="iris-control shrink-0 px-2 py-0.5 text-scaled-[11px]"
@@ -3856,11 +3880,13 @@
         {#if voice}
           <VoiceCallLine call={voice.call} onRetry={onVoiceStart} />
         {/if}
-        <!-- On a phone held upright the setup controls take a line of their own, full size
-             and scrolling sideways if they must; the send actions follow on the next line.
-             Elsewhere a control that does not fit moves to a second line, names intact. While
-             a turn runs there are three buttons, which take that line in a narrow chat. -->
-        <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5 {isRunning ? 'flex-wrap' : 'max-sm:flex-wrap'}" data-composer-bar>
+        <!-- On a phone held upright the setup controls take a line of their own, where names
+             shorten and scrolling sideways is only the last resort; the send actions follow
+             on the next line (app.css, "The two rows of the message box"). Elsewhere a
+             control that does not fit moves to a second line, names intact. While a turn runs
+             there are three buttons, which take that line in a narrow chat, as the controls
+             of a voice call do on a phone. -->
+        <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5 {isRunning || (viewport.compact && voice?.call.active) ? 'flex-wrap' : 'max-sm:flex-wrap'}" data-composer-bar>
           <div class="flex min-w-0 items-center gap-1.5 sm:flex-wrap max-sm:w-full max-sm:overflow-x-auto max-sm:[scrollbar-width:none]" data-composer-setup>
             <AttachMenu
               bind:open={attachMenuOpen}
@@ -3939,8 +3965,8 @@
               placeholder="Model"
               triggerSize="dense"
               showProvider={false}
-              triggerClass="iris-control inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
-              triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:shrink-0 compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
+              triggerClass="iris-control inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
+              triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
               triggerAriaLabel={fallbackSentence
                 ? `Session model: ${composerModelName}. ${fallbackSentence}. Change model`
                 : `Session model: ${composerModelName}. Change model`}
@@ -3956,14 +3982,14 @@
             {/if}
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5 compact:gap-2.5 {isRunning ? 'ml-auto' : 'max-sm:ml-auto'}" data-composer-actions>
+          <div class="flex shrink-0 items-center gap-1.5 {isRunning ? 'ml-auto' : 'max-sm:ml-auto'}" data-composer-actions>
             {#if oneLine && isRunning}
               {@render stopButton()}
             {:else if oneLine}
               <!-- Nothing is written yet, so there is nothing to send: this opens the box. -->
               <button
                 type="button"
-                class="iris-btn-primary inline-flex h-11 w-11 items-center justify-center"
+                class="iris-btn-primary iris-composer-icon-button"
                 aria-label="Write a message"
                 data-composer-open
                 onclick={() => composerField?.focus()}
@@ -3977,39 +4003,43 @@
             {#if voice}
               <VoiceControl call={voice.call} engines={voice.engines} onStart={onVoiceStart} />
             {/if}
-            {#if isRunning}
+            {#if showRunSend}
               {#if onHold}
                 <button
                   type="button"
                   disabled={steering || stopSend !== null || attachBusy > 0 || held?.state === 'sending' || (!draft.trim() && attachments.length === 0)}
-                  class="iris-btn-info whitespace-nowrap px-3 py-1 text-xs font-medium disabled:opacity-40 compact:px-4 compact:py-2.5 compact:text-sm"
+                  class="iris-btn-info whitespace-nowrap px-3 py-1 text-xs font-medium disabled:opacity-40"
                   onclick={handleHold}
                   title={held
                     ? 'Add this to the message that waits until the agent has finished'
                     : 'Hold this message and send it when the agent has finished'}
+                  aria-label={viewport.compact ? 'Send when done' : undefined}
                   data-hold-button
                 >
-                  Send when done
+                  {viewport.compact ? 'When done' : 'Send when done'}
                 </button>
               {/if}
               <button
                 type="button"
                 disabled={steering || stopSend !== null || (!draft.trim() && !(canSteerAttachments && attachments.length > 0))}
-                class="iris-btn-info px-3 py-1 text-xs font-medium disabled:opacity-40 compact:px-4 compact:py-2.5 compact:text-sm"
+                class="iris-btn-info px-3 py-1 text-xs font-medium disabled:opacity-40"
                 onclick={() => void handleSubmit()}
                 title={attachments.length > 0 && !canSteerAttachments
                   ? 'Steer with the text only; attachments stay for a normal message'
                   : 'Inject steering guidance mid-turn'}
+                aria-label={viewport.compact && steering ? 'Steering…' : undefined}
                 data-steer-button
               >
-                {steering ? 'Steering…' : 'Steer'}
+                {steering && !viewport.compact ? 'Steering…' : 'Steer'}
               </button>
+            {/if}
+            {#if isRunning}
               {@render stopButton()}
             {:else}
               <button
                 type="button"
                 disabled={sending || held?.state === 'sending' || attachBusy > 0 || (!draft.trim() && attachments.length === 0)}
-                class="iris-btn-primary whitespace-nowrap px-3.5 py-1 text-xs disabled:opacity-40 compact:px-6 compact:py-2.5 compact:text-sm"
+                class="iris-btn-primary whitespace-nowrap px-3.5 py-1 text-xs disabled:opacity-40"
                 onclick={() => void handleSubmit()}
               >
                 {sending ? 'Sending…' : needsAutoFork ? 'Fork & Send' : 'Send'}
@@ -4025,8 +4055,8 @@
 
   {#if newChat}
     <!-- Takes the space left below; in a short window it scrolls and the box stays in view. -->
-    <div class="iris-chat-static-gutter min-h-0 flex-[65_1_auto] overflow-y-auto pb-4 pt-1" data-new-chat-extras>
-      <div class="iris-chat-column">
+    <div class="iris-chat-static-gutter min-h-0 flex-[65_1_auto] overflow-y-auto compact:shrink-[9999]" data-new-chat-extras>
+      <div class="iris-chat-column pb-4 pt-1">
         {#snippet extras()}
           <NewChatExtras
             requests={offeredRequests}

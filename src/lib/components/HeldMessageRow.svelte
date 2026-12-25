@@ -26,7 +26,7 @@
   class="{held.state === 'asking' ? 'iris-tint-warn rounded-lg' : 'iris-card-subtle'} mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-scaled-[11.5px] compact:text-scaled-[13px]"
   data-held-message={held.state}
 >
-  <div class="flex min-w-48 flex-1 items-baseline gap-2">
+  <div class="flex min-w-48 flex-1 compact:min-w-0 compact:basis-48 items-baseline gap-2">
     <span class="shrink-0 font-semibold iris-accent-ink">Next</span>
     <span class="min-w-0 truncate font-medium iris-ink" title={held.text || names} data-held-text>{held.text || names}</span>
     {#if held.text && count > 0}
@@ -45,7 +45,7 @@
         Sends when {agentName} finishes
       {/if}
     </span>
-    <span class="flex shrink-0 items-center gap-1.5">
+    <span class="flex shrink-0 items-center gap-1.5 compact:shrink compact:flex-wrap compact:justify-end">
     {#if held.state === 'asking'}
       <button type="button" class="iris-btn-warn-solid iris-focus-ring shrink-0 px-2 py-0.5 disabled:opacity-40 compact:px-3 compact:py-2" disabled={busy} onclick={onSend} data-held-send>
         {running ? 'Send when done' : 'Send now'}

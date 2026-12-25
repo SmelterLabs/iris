@@ -214,7 +214,7 @@ describe('bubble stylesheet contract', () => {
     expect(box).toContain('max-width: var(--iris-message-width)');
     const workspace = await readSource('./components/ChatWorkspace.svelte');
     expect(workspace).toMatch(
-      /iris-chat-static-gutter[\s\S]{0,200}<div class="iris-chat-column">\s*<div\s+bind:this=\{composerColumnEl\}/,
+      /iris-chat-static-gutter[\s\S]{0,500}<div class="iris-chat-column shrink-0">\s*<div\s+bind:this=\{composerColumnEl\}/,
     );
   });
 
