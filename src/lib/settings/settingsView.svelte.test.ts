@@ -114,6 +114,38 @@ describe('Settings view', () => {
     expect(marked()?.textContent).toContain('Menu transparency');
   });
 
+  it('keeps focus in the search box when a result is clicked', async () => {
+    open();
+    type('text size');
+    const second = document.querySelectorAll<HTMLElement>('[data-settings-result]')[1];
+    // A browser focuses the button before its click.
+    second.focus();
+    second.click();
+    for (let i = 0; i < 5; i += 1) await tick();
+    expect(document.activeElement).toBe(box());
+    await press('ArrowDown');
+    expect(box().getAttribute('aria-activedescendant')).toBe('settings-result-2');
+    await press('Escape');
+    expect(box().value).toBe('');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('stops looking for a setting when another page opens', async () => {
+    open();
+    type('default project');
+    // The agents page shows this setting only while an agent is edited.
+    document.querySelector<HTMLElement>('[data-settings-result="setting:agents:Default project"]')!.click();
+    for (let i = 0; i < 5; i += 1) await tick();
+    expect(title()).toBe('Agents & projects');
+    expect(marked()).toBeNull();
+    type('');
+    document.querySelector<HTMLElement>('[data-settings-nav="new-session"]')!.click();
+    for (let i = 0; i < 5; i += 1) await tick();
+    // This page has a setting of the same name.
+    expect(texts('[role="dialog"]')[0]).toContain('Default project');
+    expect(marked()).toBeNull();
+  });
+
   it('clears the search with the first Esc and closes with the next', async () => {
     open();
     type('nothing like this');

@@ -34,6 +34,7 @@
 
   let rootEl = $state<HTMLElement | null>(null);
   let pageEl = $state<HTMLElement | null>(null);
+  let searchEl = $state<HTMLInputElement | null>(null);
 
   let query = $state('');
   /** The result Enter opens; the arrow keys move it. */
@@ -49,8 +50,11 @@
   }
 
   // Take focus on open. The caller hands focus back when the view closes.
-  onMount(() => {
-    focusActivePage();
+  onMount(focusActivePage);
+
+  // A setting is only looked for, and marked, on the page its result opened.
+  $effect(() => {
+    void active.id;
     return () => stopLooking();
   });
 
@@ -89,6 +93,9 @@
       query = '';
       await tick();
       focusActivePage();
+    } else {
+      // A click moves focus to the result; Esc and the arrow keys work from the search box.
+      searchEl?.focus();
     }
     await tick();
     if (!pageEl) return;
@@ -151,6 +158,7 @@
     class="iris-sidebar flex shrink-0 flex-col gap-2 border-b border-white/10 p-2 md:min-h-0 md:w-[220px] md:border-b-0 md:p-2.5"
   >
     <input
+      bind:this={searchEl}
       bind:value={query}
       type="search"
       role="combobox"
