@@ -2783,17 +2783,18 @@
     if (held?.state !== 'waiting') return;
     const reason = askReason(run, stopped);
     if (reason) setHeld(key, { ...held, state: 'asking', reason });
-    else void sendHeld(key);
+    else void sendHeld(key, true);
   }
 
-  async function sendHeld(key: string) {
+  /** `justEnded`: the turn before it has ended this moment, and its transcript is being read. */
+  async function sendHeld(key: string, justEnded = false) {
     const held = heldBySession[key];
     if (!held) return;
     const sending: HeldMessage = { ...held, state: 'sending', reason: undefined };
     setHeld(key, sending);
     // On screen, the stored copy of the finished turn takes the live one's place first, so the
     // chat can tell the turn about to start from the one before it.
-    if (key === selectedSessionKey && activeRuns[key]) {
+    if (justEnded && key === selectedSessionKey && activeRuns[key]) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, HELD_HISTORY_WAIT_MS);
         heldHistoryWaits.set(key, () => {

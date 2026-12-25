@@ -142,8 +142,8 @@ it.each([
   expect(sent()).toEqual([]);
   expect(status()).toMatch(reason);
   expect(status()).toMatch(/Send it anyway\?$/);
+  // The transcript was read long ago, so there is nothing left to wait for: no clock moves here.
   await click('[data-held-send]');
-  await settle(5000);
   expect(sent()).toEqual(['Next step.']);
   expect(held()).toBeNull();
 });
