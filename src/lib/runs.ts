@@ -179,8 +179,39 @@ function parseApproval(
 }
 
 /** True when both describe the same request. */
-function isSameApproval(a: RunApprovalRequest, b: RunApprovalRequest): boolean {
+export function isSameApproval(a: RunApprovalRequest, b: RunApprovalRequest): boolean {
   return a.requestId ? a.requestId === b.requestId : a === b;
+}
+
+/**
+ * True when `choice`, made on the open request, could allow a queued one instead. Without a
+ * request id the gateway decides which waiting request an answer is for, and the open one may
+ * have stopped waiting there unannounced. A denial runs nothing, whichever request it reaches.
+ */
+export function couldAllowQueued(run: ActiveRunState, choice: string): boolean {
+  return choice !== 'deny' && !run.pendingApproval?.requestId && (run.queuedApprovals?.length ?? 0) > 0;
+}
+
+/**
+ * Opens a request, or queues it while a different one is open (mutates `next`): the request
+ * the user is reading is never replaced by a newer one.
+ */
+function addApproval(next: ActiveRunState, request: RunApprovalRequest): void {
+  const open = next.pendingApproval;
+  if (!open || isSameApproval(open, request)) {
+    next.pendingApproval = request;
+    return;
+  }
+  const queue = next.queuedApprovals ?? [];
+  if (!queue.some((q) => isSameApproval(q, request))) next.queuedApprovals = [...queue, request];
+}
+
+/** Closes the open request; the oldest queued one, if any, takes its place (mutates `next`). */
+function closeOpenApproval(next: ActiveRunState): void {
+  const [following, ...rest] = next.queuedApprovals ?? [];
+  next.pendingApproval = following ?? null;
+  if (following) next.queuedApprovals = rest;
+  else if (next.status === 'waiting_for_approval') next.status = 'running';
 }
 
 /**
@@ -201,6 +232,18 @@ function keepApprovalClock(
   };
 }
 
+/**
+ * True when a snapshot that cannot be told from the open request by id says nothing different
+ * from it: it is that request read again, not a second one.
+ */
+function isReadAgain(open: RunApprovalRequest, snapshot: RunApprovalRequest): boolean {
+  return (
+    !(open.requestId && snapshot.requestId) &&
+    (!snapshot.command || snapshot.command === open.command) &&
+    (!snapshot.description || snapshot.description === open.description)
+  );
+}
+
 /** Moves the run's open approval to `expiredApproval` (mutates `next`). */
 function moveApprovalToExpired(
   next: ActiveRunState,
@@ -209,8 +252,7 @@ function moveApprovalToExpired(
   nowMs: number,
 ): void {
   next.expiredApproval = { ...approval, expired: { reason, at: nowMs } };
-  next.pendingApproval = null;
-  if (next.status === 'waiting_for_approval') next.status = 'running';
+  closeOpenApproval(next);
 }
 
 /**
@@ -395,18 +437,18 @@ export function clearAnsweredApproval(
       : current === answered
     : false;
   if (!same && !expiredToo) return run;
-  const next: ActiveRunState = {
-    ...run,
-    pendingApproval: same ? null : current,
-    status: same && run.status === 'waiting_for_approval' ? 'running' : run.status,
-  };
+  const next: ActiveRunState = { ...run };
   if (expiredToo) next.expiredApproval = null;
+  next.answerUnconfirmed = true;
   if (!same) return next;
+  closeOpenApproval(next);
   if (!hasOpenModelBlocker(next) && run.timing.paused && !run.timing.sawGatewayTimestamp) {
     next.timing = advanceRunTiming(run.timing, 'resume', nowMs, 0, nowMs);
   }
   return next;
 }
+
+const DIFFERENT_APPROVAL = 'The gateway is waiting on a different approval than the one shown. Nothing was sent.';
 
 /**
  * Builds the exact JSON body for `POST /v1/runs/{run_id}/approval`.
@@ -423,6 +465,9 @@ export function buildApprovalResponseBody(
   let generation = approval.executionGeneration ?? null;
 
   if (polledRun) {
+    // Older gateways name the waiting request in the run's status, without an id.
+    const waitingFor = asString(asRecord(polledRun.approval)?.command);
+    if (!requestId && waitingFor && waitingFor !== approval.command) throw new Error(DIFFERENT_APPROVAL);
     if (
       generation === null &&
       typeof polledRun.execution_generation === 'number' &&
@@ -431,12 +476,19 @@ export function buildApprovalResponseBody(
       generation = polledRun.execution_generation;
     }
     if (!requestId && Array.isArray(polledRun.pending_controls)) {
-      const pending = polledRun.pending_controls.find(
+      const waiting = polledRun.pending_controls.filter(
         (item): item is Record<string, unknown> =>
           Boolean(item && typeof item === 'object' && (item as Record<string, unknown>).kind === 'approval'),
       );
+      // The id looked up must belong to the request the user read: the entry with its command,
+      // or the only entry when that one names no command.
+      const pending =
+        waiting.find((item) => approval.command && asString(item.command) === approval.command) ??
+        (waiting.length === 1 && !asString(waiting[0].command) ? waiting[0] : null);
       if (pending) {
         requestId = asString(pending.prompt_id) ?? asString(pending.request_id);
+      } else if (waiting.length > 0) {
+        throw new Error(DIFFERENT_APPROVAL);
       }
     }
   }
@@ -681,6 +733,11 @@ export function applyRunStreamPayload(
   // An approval this event left untouched may have been passed by: the gateway sends no event
   // when its wait runs out, so the run's own progress says so.
   const open = prev.pendingApproval;
+  if (next.queuedApprovals?.length) {
+    next.queuedApprovals = isRunTerminal(next.status)
+      ? []
+      : next.queuedApprovals.filter((q) => !approvalPassedBy(q, next, eventName, data, nowMs));
+  }
   if (open && next.pendingApproval === open && !isRunTerminal(next.status)) {
     const reason = approvalPassedBy(open, next, eventName, data, nowMs);
     if (reason) moveApprovalToExpired(next, open, reason, nowMs);
@@ -862,7 +919,7 @@ function applyRunEventBody(
 
     case 'approval.request': {
       next.status = 'waiting_for_approval';
-      next.pendingApproval = parseApproval(prev.runId, data, nowMs, prev.toolCalls);
+      addApproval(next, parseApproval(prev.runId, data, nowMs, prev.toolCalls));
       // A newer request replaces the notice of one that expired.
       next.expiredApproval = null;
       return;
@@ -870,11 +927,18 @@ function applyRunEventBody(
 
     case 'approval.responded':
     case 'approval.settled': {
-      next.status = 'running';
-      next.pendingApproval = null;
       // An answer for a request Iris already called expired means it was answered in time
-      // after all; an answer that names no request settles whatever was shown.
+      // after all; an answer that names no request settles whatever was shown, unless it
+      // confirms the answer that already closed its card here.
       const settled = asString(data.request_id) ?? asString(data.prompt_id);
+      const openId = prev.pendingApproval?.requestId;
+      if (settled && prev.queuedApprovals?.some((q) => q.requestId === settled)) {
+        next.queuedApprovals = prev.queuedApprovals.filter((q) => q.requestId !== settled);
+      } else if (settled ? !openId || openId === settled : !prev.answerUnconfirmed) {
+        closeOpenApproval(next);
+      }
+      next.answerUnconfirmed = false;
+      next.status = next.pendingApproval ? 'waiting_for_approval' : 'running';
       if (prev.expiredApproval && (!settled || prev.expiredApproval.requestId === settled)) {
         next.expiredApproval = null;
       }
@@ -1086,23 +1150,22 @@ export function applyPolledRunStatus(
 
   if (status === 'waiting_for_approval') {
     const approval = asRecord(polled.approval);
-    if (approval) {
-      next.pendingApproval = keepApprovalClock(
-        prev.pendingApproval,
-        parseApproval(prev.runId, approval, nowMs, prev.toolCalls),
-      );
+    const request =
+      approval &&
+      keepApprovalClock(prev.pendingApproval, parseApproval(prev.runId, approval, nowMs, prev.toolCalls));
+    if (request?.requestId && request.requestId === prev.expiredApproval?.requestId) {
+      // The gateway's status lags behind: this request already stopped waiting.
+      if (!next.pendingApproval) next.status = 'running';
+    } else if (request && !(prev.pendingApproval && isReadAgain(prev.pendingApproval, request))) {
+      addApproval(next, request);
     }
     const open = next.pendingApproval;
-    const expired = prev.expiredApproval;
-    if (open && expired?.requestId && open.requestId === expired.requestId) {
-      // The gateway's status lags behind: this request already stopped waiting.
-      next.pendingApproval = null;
-      next.status = 'running';
-    } else if (open && isApprovalPastDeadline(open, nowMs)) {
+    if (open && isApprovalPastDeadline(open, nowMs)) {
       moveApprovalToExpired(next, open, 'timeout', nowMs);
     }
   } else {
     next.pendingApproval = null;
+    next.queuedApprovals = [];
   }
 
   if (status === 'failed' || status === 'interrupted') {

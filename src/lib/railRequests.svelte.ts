@@ -94,10 +94,18 @@ export const railRequests = {
   },
 };
 
+/** Control characters other than tab and line ends. A terminal acts on them instead of showing them. */
+const CONTROLS = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+
+/** Text a terminal may be given: nothing in it presses a key or ends a paste early. */
+export function withoutControls(text: string): string {
+  return text.replace(CONTROLS, '');
+}
+
 /**
  * Text as it is put on a command line: line ends as the terminal expects them, and no line
  * end after the last line, so nothing runs before the user presses Enter.
  */
 export function terminalInputText(text: string): string {
-  return text.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  return withoutControls(text.replace(/\r\n?/g, '\n')).replace(/\n+$/, '');
 }

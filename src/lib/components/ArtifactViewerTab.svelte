@@ -29,7 +29,9 @@
     type ArtifactLoader,
   } from '../artifactsIpc';
   import { isRemoteHttpUrl } from '../inlineMedia';
+  import { codeBlockText } from '../codeBlock';
   import { renderMarkdown } from '../markdown';
+  import { loadClickedMedia, showAllowedMedia } from '../remoteMedia.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import RightRailIcon, { type RightRailIconName } from './RightRailIcon.svelte';
 
@@ -281,6 +283,7 @@
     const isCurrent = () => token === loadToken && root.isConnected;
     void tick().then(() => {
       if (!isCurrent()) return;
+      showAllowedMedia(root);
       void drawDiagrams(root, isCurrent);
       void loadDocumentImages(root, current, isCurrent);
     });
@@ -348,6 +351,7 @@
   }
 
   async function handleDocumentClick(e: MouseEvent) {
+    if (loadClickedMedia(e)) return;
     const target = e.target as HTMLElement | null;
     const link = target?.closest<HTMLElement>('[data-artifact-path]');
     if (link && item) {
@@ -366,9 +370,9 @@
       return;
     }
     const button = target?.closest<HTMLButtonElement>('button.iris-code-copy');
-    const encoded = button?.dataset.copyCode;
-    if (!button || !encoded) return;
-    if (!(await copyText(decodeURIComponent(encoded)))) return;
+    const code = codeBlockText(button?.closest('.iris-code-block'));
+    if (!button || !code) return;
+    if (!(await copyText(code))) return;
     const label = button.textContent;
     button.textContent = 'Copied!';
     setTimeout(() => {

@@ -81,6 +81,8 @@
     splitModelMentions,
     type ModelMentionCandidate,
   } from '../modelMentions';
+  import { codeBlockText } from '../codeBlock';
+  import { allowRemote, heldAddress, remoteLoadLabel } from '../remoteMedia.svelte';
   import { usageTotalTokens, watchDayChange } from '../messageTime';
   import { isRunTerminal } from '../runs';
   import { matchesShortcut, shortcutLabel } from '../shortcuts';
@@ -147,6 +149,7 @@
     ProjectConfig,
     PersistedMessage,
     RunApprovalRequest,
+    RunQuestion,
     RunUsage,
     SessionSummary,
     SkillInfo,
@@ -280,9 +283,10 @@
      * the words of the user that it answered itself. Shown only, and gone when the app closes.
      */
     spokenLines?: readonly VoiceSpokenLine[];
-    onApprove: (choice: string) => Promise<void>;
-    /** Answer the question the agent asked in the running turn; empty skips it. */
-    onAnswerQuestion?: (answer: string) => Promise<void>;
+    /** Answer `approval`, the request that was on the card when the user clicked. */
+    onApprove: (approval: RunApprovalRequest, choice: string) => Promise<void>;
+    /** Answer `question`, the one that was on the card; empty skips it. */
+    onAnswerQuestion?: (question: RunQuestion, answer: string) => Promise<void>;
     /**
      * A message can be sent into this session as it is. When false it is forked first; when
      * not given, only a session the HTTP API owns counts.
@@ -452,6 +456,12 @@
   );
   /** The approval card that waits for an answer, if any. */
   const liveApprovalCard = $derived(activeRun?.pendingApproval ?? externalApproval ?? null);
+  /** Names the request on the card: a different one gets a new card, with buttons of its own. */
+  const liveApprovalKey = $derived(
+    liveApprovalCard?.requestId
+      ? `${session.agentId}:${session.id}:${liveApprovalCard.requestId}`
+      : liveApprovalCard,
+  );
   /** An approval that stopped waiting, shown until dismissed when nothing live takes its place. */
   const expiredApprovalCard = $derived(
     liveApprovalCard || openQuestion ? null : (activeRun?.expiredApproval ?? expiredExternalApproval ?? null),
@@ -2169,10 +2179,10 @@
     const target = e.target as HTMLElement | null;
     const btn = target?.closest('button.iris-code-copy') as HTMLButtonElement | null;
     if (!btn) return;
-    const encoded = btn.dataset.copyCode;
-    if (!encoded) return;
+    const code = codeBlockText(btn.closest('.iris-code-block'));
+    if (!code) return;
     try {
-      await navigator.clipboard.writeText(decodeURIComponent(encoded));
+      await navigator.clipboard.writeText(code);
       const prev = btn.textContent;
       btn.textContent = 'Copied!';
       setTimeout(() => {
@@ -2439,12 +2449,12 @@
     }
   }
 
-  async function handleQuestionAnswer(answer: string) {
+  async function handleQuestionAnswer(question: RunQuestion, answer: string) {
     if (!onAnswerQuestion) return;
     answering = true;
     composerError = null;
     try {
-      await onAnswerQuestion(answer);
+      await onAnswerQuestion(question, answer);
     } catch (err) {
       composerError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -2452,11 +2462,11 @@
     }
   }
 
-  async function handleApprovalResponse(choice: string) {
+  async function handleApprovalResponse(approval: RunApprovalRequest, choice: string) {
     approving = true;
     composerError = null;
     try {
-      await onApprove(choice);
+      await onApprove(approval, choice);
     } catch (err) {
       composerError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -2590,6 +2600,20 @@
     }
   }
 </script>
+
+<!-- A picture of a message that a server on the web would be asked for: it waits for a click. -->
+{#snippet webPicture(url: string)}
+  <button
+    type="button"
+    class="iris-pill iris-focus-ring inline-flex max-w-full items-center gap-1.5 px-2 py-1 text-scaled-[10.5px]"
+    title={url}
+    data-held-picture
+    onclick={() => allowRemote(url)}
+  >
+    <SidebarIcon name="image" size={12} class="iris-dim" />
+    <span class="truncate">{remoteLoadLabel(url)}</span>
+  </button>
+{/snippet}
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
@@ -2857,24 +2881,32 @@
                   {#if block.images.length > 0 || block.pictures.length > 0}
                     <div class="mb-2 flex flex-wrap justify-end gap-2" data-sent-pictures>
                       {#each block.images as imgUrl}
-                        <button
-                          type="button"
-                          class="iris-focus-ring rounded-lg"
-                          aria-label="Open picture"
-                          onclick={() =>
-                            previewSentPicture({ key: imgUrl, name: null, hash: null, path: null, thumbnail: imgUrl })}
-                        >
-                          <img
-                            src={imgUrl}
-                            alt="Attached to the message"
-                            class="max-h-48 rounded-lg object-contain"
-                            style="border: 1px solid var(--glass-hairline-strong);"
-                          />
-                        </button>
+                        {@const held = heldAddress(imgUrl)}
+                        {#if held}
+                          {@render webPicture(held)}
+                        {:else}
+                          <button
+                            type="button"
+                            class="iris-focus-ring rounded-lg"
+                            aria-label="Open picture"
+                            onclick={() =>
+                              previewSentPicture({ key: imgUrl, name: null, hash: null, path: null, thumbnail: imgUrl })}
+                          >
+                            <img
+                              src={imgUrl}
+                              alt="Attached to the message"
+                              class="max-h-48 rounded-lg object-contain"
+                              style="border: 1px solid var(--glass-hairline-strong);"
+                            />
+                          </button>
+                        {/if}
                       {/each}
                       {#each block.pictures as picture (picture.key)}
                         {@const src = pictureSource(picture)}
-                        {#if src}
+                        {@const held = src && heldAddress(src)}
+                        {#if held}
+                          {@render webPicture(held)}
+                        {:else if src}
                           <button
                             type="button"
                             class="iris-focus-ring rounded-lg"
@@ -2984,25 +3016,30 @@
                   {#if block.images.length > 0}
                     <div class="mt-2 flex flex-wrap gap-2">
                       {#each block.images as imgUrl}
-                        <button
-                          type="button"
-                          class="iris-focus-ring rounded-lg"
-                          aria-label="Open picture"
-                          onclick={() =>
-                            (previewSubject = {
-                              fullscreen: true,
-                              title: 'Assistant image',
-                              details: imgUrl.startsWith('data:') ? [] : [imgUrl],
-                              load: async () => ({ kind: 'image', url: imgUrl }),
-                            })}
-                        >
-                          <img
-                            src={imgUrl}
-                            alt="Assistant attachment"
-                            class="max-h-72 rounded-lg object-contain"
-                            style="border: 1px solid var(--glass-hairline-strong);"
-                          />
-                        </button>
+                        {@const held = heldAddress(imgUrl)}
+                        {#if held}
+                          {@render webPicture(held)}
+                        {:else}
+                          <button
+                            type="button"
+                            class="iris-focus-ring rounded-lg"
+                            aria-label="Open picture"
+                            onclick={() =>
+                              (previewSubject = {
+                                fullscreen: true,
+                                title: 'Assistant image',
+                                details: imgUrl.startsWith('data:') ? [] : [imgUrl],
+                                load: async () => ({ kind: 'image', url: imgUrl }),
+                              })}
+                          >
+                            <img
+                              src={imgUrl}
+                              alt="Assistant attachment"
+                              class="max-h-72 rounded-lg object-contain"
+                              style="border: 1px solid var(--glass-hairline-strong);"
+                            />
+                          </button>
+                        {/if}
                       {/each}
                     </div>
                   {/if}
@@ -3142,15 +3179,20 @@
     >
       {#if liveApprovalCard}
         {@const card = liveApprovalCard}
-        <ApprovalCard
-          approval={card}
-          submitting={approving}
-          onRespond={handleApprovalResponse}
-          onExpire={() => onApprovalExpired?.(card)}
-          onDismiss={() => onDismissApproval?.(card)}
-        />
+        {#key liveApprovalKey}
+          <ApprovalCard
+            approval={card}
+            submitting={approving}
+            waiting={activeRun?.pendingApproval ? (activeRun.queuedApprovals?.length ?? 0) : 0}
+            onRespond={handleApprovalResponse}
+            onExpire={() => onApprovalExpired?.(card)}
+            onDismiss={() => onDismissApproval?.(card)}
+          />
+        {/key}
       {:else if openQuestion}
-        <QuestionCard question={openQuestion} submitting={answering} onAnswer={handleQuestionAnswer} />
+        {#key openQuestion.requestId}
+          <QuestionCard question={openQuestion} submitting={answering} onAnswer={handleQuestionAnswer} />
+        {/key}
       {:else if expiredApprovalCard}
         {@const card = expiredApprovalCard}
         <ApprovalCard

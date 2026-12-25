@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { CARD_GUARD_MS } from '../approvalExpiry';
   import type { RunQuestion } from '../types';
 
   interface Props {
     question: RunQuestion;
     submitting: boolean;
-    /** An empty answer skips the question. */
-    onAnswer: (answer: string) => Promise<void>;
+    /** Answers `question`, the one on the card; an empty answer skips it. */
+    onAnswer: (question: RunQuestion, answer: string) => Promise<void>;
   }
 
   let { question, submitting, onAnswer }: Props = $props();
@@ -13,10 +14,12 @@
   let typed = $state('');
   let picked = $state<string[]>([]);
   let sentChoice = $state<string | null>(null);
+  let shownAt = Date.now();
 
   // A new question starts with nothing typed or picked.
   $effect(() => {
     const _id = question.requestId;
+    shownAt = Date.now();
     typed = '';
     picked = [];
     sentChoice = null;
@@ -33,10 +36,10 @@
   const combined = $derived([...picked, typed.trim()].filter((part) => part.length > 0).join('\n'));
 
   async function send(answer: string, choice: string | null = null) {
-    if (submitting) return;
+    if (submitting || Date.now() - shownAt < CARD_GUARD_MS) return;
     sentChoice = choice;
     try {
-      await onAnswer(answer);
+      await onAnswer(question, answer);
     } finally {
       sentChoice = null;
     }

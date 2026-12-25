@@ -9,6 +9,7 @@
   } from '../inlineMedia';
   import { openLocalMedia, resolveInlineMedia } from '../inlineMediaIpc';
   import { renderMarkdown } from '../markdown';
+  import { loadClickedMedia, showAllowedMedia } from '../remoteMedia.svelte';
   import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
 
   interface Props {
@@ -281,6 +282,13 @@
     slot.appendChild(fileEl);
   }
 
+  // Files from the web that the user loaded stay loaded when the text is drawn again.
+  $effect(() => {
+    void renderedHtml;
+    void mediaAgent;
+    if (containerEl) showAllowedMedia(containerEl);
+  });
+
   // Props can be getters over a new session summary or turn on every refresh.
   // Only changes to their primitive values should restart slot observation.
   const mediaAgent = $derived(agentId);
@@ -398,6 +406,7 @@
   });
 
   function handleClick(e: MouseEvent) {
+    if (loadClickedMedia(e)) return;
     const target = e.target as HTMLElement | null;
     // Native control clicks stay inside the player. Cancel the surface click's
     // default play/pause only. Focused video already handles Space on keyup.

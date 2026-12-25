@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { renderMarkdown } from './markdown';
 
@@ -17,7 +18,7 @@ describe('renderMarkdown', () => {
     expect(html).toContain('iris-table-wrap');
     expect(html).toContain('<td>Iris</td>');
     expect(html).toContain('iris-code-block');
-    expect(html).toContain('data-copy-code=');
+    expect(html).toContain('class="iris-code-copy"');
     expect(html).toContain('hljs-keyword');
   });
 
@@ -51,11 +52,14 @@ describe('renderMarkdown', () => {
     expect(html).toContain('MEDIA:C:\\demo\\literal.png');
   });
 
-  it('renders remote HTTP media directives as clickable image, audio, or video elements', () => {
-    expect(renderMarkdown('MEDIA:https://example.com/a.png')).toContain('data-media-preview-url="https://example.com/a.png"');
-    expect(renderMarkdown('MEDIA:https://example.com/voice.mp3')).toContain('<audio controls');
-    expect(renderMarkdown('MEDIA:https://example.com/clip.mp4')).toContain('<video controls');
+  it('offers remote media directives as buttons that load them', () => {
+    for (const [file, kind] of [['a.png', 'image'], ['voice.mp3', 'audio'], ['clip.mp4', 'video']]) {
+      const html = renderMarkdown(`MEDIA:https://example.com/${file}`);
+      expect(html).toContain(`Load ${kind} from example.com`);
+      expect(html).not.toContain(' src=');
+    }
   });
+
   it('turns links to local files into buttons that open in the Artifacts tab', () => {
     const html = renderMarkdown(
       'See [the guide](docs/guide.md), [the report](/workspace/demo-app/report.pdf) and [the site](https://example.com/guide.md).',
@@ -87,7 +91,7 @@ describe('renderMarkdown', () => {
 
   it('escapes inline code and keeps paths inside fenced code literal', () => {
     expect(renderMarkdown('`<b>&"x"</b>`')).toContain(
-      '<code>&lt;b&gt;&amp;&quot;x&quot;&lt;/b&gt;</code>',
+      '<code>&lt;b&gt;&amp;"x"&lt;/b&gt;</code>',
     );
     const fenced = renderMarkdown('```text\nsrc/lib/artifacts.ts\n```');
     expect(fenced).not.toContain('data-artifact-path');

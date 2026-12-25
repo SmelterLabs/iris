@@ -226,6 +226,9 @@ it('reports an external approval while collapsed and answers it from the origina
   await settle();
   query(folder + ' [data-symbol="approval"]').click();
   await settle();
+  // The buttons of a card that just appeared take no click for a moment.
+  await vi.advanceTimersByTimeAsync(1000);
+  flushSync();
   button('Approve Once').click();
   await settle();
   expect(ipc.respondPendingApproval).toHaveBeenCalledWith('local-root', {
