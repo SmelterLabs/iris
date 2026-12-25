@@ -133,6 +133,21 @@ export interface SavedRequest {
   projectPath?: string | null;
 }
 
+/** A document pinned to a project (see `projectPins.ts`): a link to the live file, never a copy. */
+export interface ProjectPin {
+  id: string;
+  /** Folder of the project it is pinned in. */
+  projectPath: string;
+  /** Full path of the file on the agent's host. */
+  path: string;
+  /** The agent whose host the file is read on. */
+  agentId: string;
+  /** Its name when the file was pinned, for when the agent is no longer in Iris. */
+  agentName: string;
+  /** When it was pinned, in seconds. */
+  pinnedAt: number;
+}
+
 export interface UiPreferences {
   groupBy: GroupByDial;
   orderBy: OrderByDial;
@@ -154,6 +169,8 @@ export interface UiPreferences {
   favoriteModels?: FavoriteModel[];
   /** Requests offered under the message box of a new chat, in the user's order. */
   savedRequests?: SavedRequest[];
+  /** Documents pinned to a project, for all projects. */
+  projectPins?: ProjectPin[];
   /** Whether a new chat shows the ready-made ideas; missing means shown. */
   showNewChatIdeas?: boolean;
   /** Chat column width; missing in config files written before the setting existed. */

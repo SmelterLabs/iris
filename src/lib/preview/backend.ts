@@ -2208,6 +2208,11 @@ const handlers: Record<string, Handler> = {
       state.config.ui.savedRequests = (state.config.ui.savedRequests ?? []).map((r) =>
         r.projectPath === before.path ? { ...r, projectPath: after.path } : r,
       );
+      state.config.ui.projectPins = (state.config.ui.projectPins ?? []).map((p) =>
+        p.projectPath === before.path
+          ? { ...p, projectPath: after.path, path: p.path.replace(`${before.path}/`, `${after.path}/`) }
+          : p,
+      );
       unhideFolder(after.path);
     }
     return workspaceChanged();

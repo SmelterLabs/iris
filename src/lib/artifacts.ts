@@ -294,11 +294,10 @@ function isTextRequest(request: ArtifactRequest): request is ArtifactTextRequest
 }
 
 /**
- * A file's path as it is compared, never shown or read: joined to its base folder, with one
- * kind of slash, `.` and `..` worked out and a Windows drive path in lower case. It makes
- * `docs/../README.md` and a full path to the same file one artifact.
+ * A file's full path: joined to its base folder, with one kind of slash and `.` and `..`
+ * worked out. Still relative when there is no base to join it to.
  */
-export function artifactIdentityPath(path: string, base: string | null): string {
+export function absoluteArtifactPath(path: string, base: string | null): string {
   let text = path;
   const fileUrl = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(text);
   if (fileUrl) {
@@ -323,8 +322,16 @@ export function artifactIdentityPath(path: string, base: string | null): string 
     }
     parts.push(part);
   }
-  const joined = `${drive}${rooted ? '/' : ''}${parts.join('/')}`;
-  return drive ? joined.toLowerCase() : joined;
+  return `${drive}${rooted ? '/' : ''}${parts.join('/')}`;
+}
+
+/**
+ * A file's path as it is compared, never shown or read: its full path, with a Windows drive
+ * path in lower case. It makes `docs/../README.md` and a full path to the same file one artifact.
+ */
+export function artifactIdentityPath(path: string, base: string | null): string {
+  const full = absoluteArtifactPath(path, base);
+  return /^[A-Za-z]:/.test(full) ? full.toLowerCase() : full;
 }
 
 export function fileArtifactId(agentId: string, path: string, base: string | null): string {

@@ -16,19 +16,24 @@
     toggleHiddenEnvironmentSection,
     type EnvironmentSectionId,
   } from '../environmentTab';
+  import { fileExplorerBackend } from '../fileExplorerIpc';
+  import { mediaBasename } from '../inlineMedia';
+  import { findGonePins, pinDetails, removePin } from '../projectPins';
   import { createSessionChangesFeed } from '../sessionChangesFeed.svelte';
   import { sessionChangeTotals, sessionRowTag, type SessionChangeRow } from '../sessionChanges';
   import { listBackgroundTasks } from '../ipc';
   import { railRequests } from '../railRequests.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import { DASH, formatCompactTokens } from '../statusBar';
-  import type { BackgroundTaskList } from '../types';
+  import type { BackgroundTaskList, ProjectPin } from '../types';
   import ContextUsageDetail from './ContextUsageDetail.svelte';
+  import RightRailIcon from './RightRailIcon.svelte';
 
   interface Props extends RightRailTabProps {
     /** Optional overrides for tests. */
     api?: ChangesApi;
     tasksLoader?: typeof listBackgroundTasks;
+    listFolder?: typeof fileExplorerBackend.list;
   }
 
   let {
@@ -36,6 +41,7 @@
     context,
     api = changesApi,
     tasksLoader = listBackgroundTasks,
+    listFolder = fileExplorerBackend.list,
   }: Props = $props();
 
   let viewMode = $state<'overview' | 'usage'>('overview');
@@ -127,6 +133,44 @@
       cancelled = true;
     };
   });
+
+  // Whether the pinned files are still there, looked up each time the list is shown. The key
+  // holds what matters: the session is replaced on every refresh, the pins are not.
+  const projectPins = $derived(context.projectPins ?? null);
+  const pinKey = $derived(projectPins?.pins.map((pin) => `${pin.id} ${pin.path}`).join('\n') ?? '');
+  let gonePins = $state.raw<ReadonlySet<string>>(new Set());
+  let pinError = $state('');
+  $effect(() => {
+    void refreshNonce;
+    if (!pinKey || !active || viewMode !== 'overview' || !isSectionVisible('pinned')) return;
+    let cancelled = false;
+    void findGonePins(untrack(() => projectPins?.pins ?? []), listFolder).then((gone) => {
+      if (!cancelled) gonePins = gone;
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  function openPin(pin: ProjectPin) {
+    if (!session) return;
+    openInArtifacts({
+      path: pin.path,
+      base: null,
+      sessionKey: artifactSessionKey(session),
+      agentId: pin.agentId,
+    });
+  }
+
+  async function unpin(pin: ProjectPin) {
+    pinError = '';
+    try {
+      await projectPins?.onChange((all) => removePin(all, pin.id));
+    } catch (err) {
+      const reason = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
+      pinError = `The pin could not be removed. ${reason}`.trim();
+    }
+  }
 
   function toggleSection(id: EnvironmentSectionId) {
     const next = toggleHiddenEnvironmentSection(hiddenSections, id);
@@ -329,6 +373,59 @@
                   {/each}
                 </div>
               </div>
+            {/if}
+          </section>
+        {/if}
+
+        {#if projectPins && isSectionVisible('pinned')}
+          <section class="iris-card space-y-1.5 p-3" data-env-section="pinned">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="min-w-0 truncate text-[10.5px] font-semibold uppercase tracking-wider iris-dim">
+                Pinned in {projectPins.project.name}
+              </h3>
+              <span class="iris-pill px-1.5 py-0.2 font-mono text-[10px] iris-muted">{projectPins.pins.length}</span>
+            </div>
+            {#if projectPins.pins.length === 0}
+              <p class="text-[11px] iris-dim">Pin a document in Artifacts to keep it here for every chat in this project.</p>
+            {:else}
+              <div class="space-y-0.5">
+                {#each projectPins.pins as pin (pin.id)}
+                  {@const name = mediaBasename(pin.path)}
+                  {@const gone = gonePins.has(pin.id)}
+                  <div class="flex items-center gap-1" data-env-pin={pin.path}>
+                    <button
+                      type="button"
+                      class="iris-wash-hover iris-focus-ring min-w-0 flex-1 rounded-md px-1.5 py-1 text-left text-[11px]"
+                      title={pin.path}
+                      onclick={() => openPin(pin)}
+                    >
+                      <span class="flex items-center justify-between gap-2">
+                        <span class="truncate {gone ? 'iris-muted' : 'iris-text'}">{name}</span>
+                        <span class="max-w-[55%] shrink-0 truncate text-[10px] iris-dim">
+                          {pinDetails(pin, projectPins.agents)}
+                        </span>
+                      </span>
+                      {#if gone}
+                        <span class="block text-[10.5px] iris-warn-ink">
+                          File not found. It was moved, renamed or deleted.
+                        </span>
+                      {/if}
+                    </button>
+                    <button
+                      type="button"
+                      class="iris-wash-hover iris-focus-ring flex h-5 w-5 shrink-0 items-center justify-center rounded-md iris-dim pointer-coarse:h-8 pointer-coarse:w-8"
+                      aria-label="Unpin {name}"
+                      title="Unpin. The file stays where it is."
+                      onclick={() => unpin(pin)}
+                    >
+                      <RightRailIcon name="close" class="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+            {#if pinError}
+              <p class="text-[11px] iris-text" role="alert">{pinError}</p>
             {/if}
           </section>
         {/if}

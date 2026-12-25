@@ -331,6 +331,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Steer** — send guidance into a running turn, shown as your own bubble labelled Steer.
 - **Attachments during a running turn** — pasted screenshots, dropped or picked files go with a steer into the running turn (also without text); pictures and other files are put on the agent's host and named by path, text files go in the text, and the **Steer** bubble shows them. On a host that cannot take them (HTTP API without the bridge's uploads) a note offers **Stop & send** or **Keep for next message**. Attachments are never dropped silently.
+- **Send when done** — holds the next message, with attachments, until the agent has finished; it waits above the message box with **Edit** and **Remove**. After failed or stopped work, or a restart of Iris, it asks before sending.
 - **Undelivered steer** — a steer that missed the turn can be restored to the composer.
 - **Stop** — Stop or `/stop` cancels the running turn.
 - **Dismiss** — notes about a stopped or failed turn can be cleared without removing the turn.
@@ -481,6 +482,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Image and PDF viewer** — Images with Fit/100% on a checkered backdrop; PDFs in the WebView's viewer.
 - **Code and diff viewer** — Highlighted read-only source with sticky line numbers, language badge and Copy.
 - **Comments** — [Comment on selected words or a changed line](docs/workspace.md#comments) and add the comments to the message box as a numbered list; a file that changed meanwhile is named first.
+- **Pin to project** — [Pin the file on screen](docs/workspace.md#pins) and find it under **Pinned in** *project* in Environment, in every chat of that project; a file that is gone is marked, never dropped.
 - **Per-session shelf** — Up to 12 pills per session, deduplicated by resolved path, kept in memory until quit.
 - **Open or save outside Iris** — [Open in browser, Reveal in folder or Download](docs/workspace.md#opening-or-saving-a-file-outside-iris), for files on screen and for those too large or without a viewer.
 - **Reload and error states** — Reload re-reads a file; missing, too large, unsupported, refused, invalid, no plugin and unreachable each get their own message.
