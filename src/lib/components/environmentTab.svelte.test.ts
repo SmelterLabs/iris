@@ -16,10 +16,11 @@ import {
   parseHiddenEnvironmentSections,
   toggleHiddenEnvironmentSection,
 } from '../environmentTab';
+import type { DirListing } from '../fileExplorer';
 import { railRequests } from '../railRequests.svelte';
 import type { RightRailContext } from '../rightRailTabs';
 import { toSessionMetricsView } from '../statusBar';
-import type { PersistedMessage, SessionSummary } from '../types';
+import type { AgentConfig, PersistedMessage, ProjectPin, SessionSummary } from '../types';
 import ChangesTab, { _resetChangesScopeForTest } from './ChangesTab.svelte';
 import ContextUsageDetail from './ContextUsageDetail.svelte';
 import EnvironmentTab from './EnvironmentTab.svelte';
@@ -134,7 +135,7 @@ describe('environmentTab helpers', () => {
     expect(parseHiddenEnvironmentSections(['skills', 'unknown', 'skills'])).toEqual(['skills']);
     expect(toggleHiddenEnvironmentSection([], 'outputs')).toEqual(['outputs']);
     expect(toggleHiddenEnvironmentSection(['outputs'], 'outputs')).toEqual([]);
-    expect(ENVIRONMENT_SECTIONS).toHaveLength(7);
+    expect(ENVIRONMENT_SECTIONS).toHaveLength(8);
   });
 });
 
@@ -189,7 +190,7 @@ describe('EnvironmentTab', () => {
     });
     await settle();
 
-    // All 7 sections visible by default
+    // Every section but Pinned, which needs a project
     expect(document.querySelectorAll('[data-env-section]')).toHaveLength(7);
     expect(document.body.textContent).toContain('Online · 11ms');
     expect(document.body.textContent).toContain('/workspace/demo-app');
@@ -313,6 +314,104 @@ describe('Changed in this chat', () => {
     await show(api, { environmentHiddenSections: ['modifiedFiles'] });
     expect(api.loadChanges).not.toHaveBeenCalled();
     expect(api.loadSessionMessages).not.toHaveBeenCalled();
+  });
+});
+
+describe('Pinned in project', () => {
+  const agents = [
+    { id: 'agent-alpha', hostId: 'host-local', name: 'Alpha' },
+    { id: 'agent-beta', hostId: 'host-local', name: 'Beta' },
+  ] as AgentConfig[];
+  const pin = (id: string, file: string, agentId: string, pinnedAt: number): ProjectPin => ({
+    id,
+    projectPath: '/workspace/demo-app',
+    path: `/workspace/demo-app/${file}`,
+    agentId,
+    agentName: 'Old name',
+    pinnedAt,
+  });
+  const words = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ').trim();
+  const row = (file: string) => document.querySelector<HTMLElement>(`[data-env-pin$="${file}"]`);
+
+  it('lists the pins of the project, says which file is gone, opens one and removes one', async () => {
+    let all = [pin('a', 'docs/brief.md', 'agent-beta', Date.now() / 1000), pin('b', 'docs/gone.pdf', 'agent-old', 1_700_000_000)];
+    const context = $state<RightRailContext>({
+      session: SESSION,
+      environmentHiddenSections: ['modifiedFiles', 'backgroundTasks'],
+    });
+    const show = () =>
+      (context.projectPins = {
+        project: { name: 'Demo App', path: '/workspace/demo-app' },
+        pins: all,
+        agents,
+        onChange: async (update) => {
+          all = update(all);
+          show();
+        },
+      });
+    show();
+    const listFolder = vi.fn(async (_agentId: string, path: string) => ({
+      status: 'ok',
+      path,
+      name: 'docs',
+      entries: [{ name: 'brief.md', path: `${path}/brief.md`, kind: 'file', size: 1, hidden: false }],
+      truncated: false,
+      local: true,
+      reason: null,
+    }) as DirListing);
+    mounted = mount(EnvironmentTab, {
+      target: document.body,
+      props: { active: true, context, api: changesBackend([], []), listFolder },
+    });
+    await settle();
+
+    const section = document.querySelector('[data-env-section="pinned"]');
+    expect(section?.querySelector('h3')?.textContent?.trim()).toBe('Pinned in Demo App');
+    expect(words(row('brief.md'))).toBe('brief.md Beta · today');
+    expect(words(row('gone.pdf'))).toMatch(/^gone\.pdf Old name · .*2023 File not found\./);
+
+    // A refreshed session is not a reason to read the folders again.
+    const reads = listFolder.mock.calls.length;
+    context.session = { ...SESSION, updatedAt: SESSION.updatedAt + 1 };
+    show();
+    await settle();
+    expect(listFolder).toHaveBeenCalledTimes(reads);
+
+    // It opens through the agent it was pinned with, on the shelf of the chat on screen.
+    row('brief.md')!.querySelector<HTMLButtonElement>('button')!.click();
+    let state: ArtifactsState = { shelves: {} };
+    artifacts.subscribe((next) => (state = next))();
+    expect(activeArtifact(shelfFor(state, 'agent-alpha:session-env-1'))).toMatchObject({
+      path: '/workspace/demo-app/docs/brief.md',
+      agentId: 'agent-beta',
+    });
+
+    document.querySelector<HTMLButtonElement>('[aria-label="Unpin gone.pdf"]')!.click();
+    await settle();
+    expect(all.map((p) => p.id)).toEqual(['a']);
+    expect(row('gone.pdf')).toBeNull();
+  });
+
+  it('is left out for a chat without a project, and reads nothing while hidden', async () => {
+    const listFolder = vi.fn();
+    const projectPins = {
+      project: { name: 'Demo App', path: '/workspace/demo-app' },
+      pins: [pin('a', 'docs/brief.md', 'agent-alpha', 1)],
+      agents,
+      onChange: vi.fn(),
+    };
+    const context = $state<RightRailContext>({ session: SESSION, projectPins: null });
+    mounted = mount(EnvironmentTab, {
+      target: document.body,
+      props: { active: true, context, api: changesBackend([], []), listFolder },
+    });
+    await settle();
+    expect(document.querySelector('[data-env-section="pinned"]')).toBeNull();
+    context.environmentHiddenSections = ['pinned'];
+    context.projectPins = projectPins;
+    await settle();
+    expect(document.querySelector('[data-env-section="pinned"]')).toBeNull();
+    expect(listFolder).not.toHaveBeenCalled();
   });
 });
 

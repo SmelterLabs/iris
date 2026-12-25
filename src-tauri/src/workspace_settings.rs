@@ -748,6 +748,16 @@ pub fn create_project(
     Ok(id)
 }
 
+/// Where a file below the folder `old_key` (a `normalize_path_key`) is once that folder is
+/// `new_folder`; `None` for a file somewhere else.
+fn moved_path(path: &str, old_key: &str, new_folder: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    let depth = old_key.split('/').count();
+    let (cut, _) = path.match_indices('/').nth(depth - 1)?;
+    (normalize_path_key(&path[..cut]) == old_key)
+        .then(|| format!("{}{}", new_folder.trim_end_matches(['/', '\\']), &path[cut..]))
+}
+
 /// Edit a project. A new name carries its place in the saved sidebar order with it, and a new
 /// folder is followed by every agent that had the old folder as its default project.
 pub fn update_project(
@@ -793,6 +803,14 @@ pub fn update_project(
                 .is_some_and(|p| normalize_path_key(p) == old_path)
             {
                 request.project_path = Some(clean.path.clone());
+            }
+        }
+        for pin in cfg.ui.project_pins.iter_mut() {
+            if normalize_path_key(&pin.project_path) == old_path {
+                pin.project_path = clean.path.clone();
+                if let Some(moved) = moved_path(&pin.path, &old_path, &clean.path) {
+                    pin.path = moved;
+                }
             }
         }
         unhide_folder(cfg, &clean.path);
@@ -2390,6 +2408,69 @@ mod tests {
         raw["ui"].as_object_mut().unwrap().remove("showNewChatIdeas");
         let old: IrisConfig = serde_json::from_value(raw).expect("older file");
         assert!(old.ui.saved_requests.is_empty() && old.ui.show_new_chat_ideas);
+    }
+
+    #[test]
+    fn project_pins_survive_a_restart_other_saves_and_a_moved_project() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let pin = |id: &str, project: &str, path: &str| {
+            serde_json::json!({
+                "id": id, "projectPath": project, "path": path,
+                "agentId": "agent-alpha", "agentName": "Alpha", "pinnedAt": 1_700_000_000,
+            })
+        };
+        let mut cfg = project_config();
+        cfg.ui = cfg
+            .ui
+            .patched(serde_json::json!({ "projectPins": [
+                pin("inside", "/workspace/demo-app", "/workspace/Demo-App/docs/brief.md"),
+                pin("outside", "/workspace/demo-app", "/workspace/demo-app-notes/brief.md"),
+                pin("other", "/workspace/other", "/workspace/demo-app/docs/brief.md"),
+            ] }))
+            .expect("patch");
+        crate::config::save_config(&path, &cfg).expect("save");
+        let mut loaded = crate::config::load_or_init_config(&path).expect("load");
+        assert_eq!(loaded.ui.project_pins.len(), 3);
+        assert_eq!(loaded.ui.project_pins, cfg.ui.project_pins);
+
+        let other = loaded.ui.patched(serde_json::json!({ "groupBy": "agent" })).expect("patch");
+        assert_eq!(other.project_pins, cfg.ui.project_pins);
+
+        // A project that moves takes its pins along, and the links to files inside it.
+        update_project(
+            &mut loaded,
+            "demo-app",
+            &ProjectInput {
+                name: "Demo App".to_string(),
+                path: "/workspace/moved-app".to_string(),
+                ..ProjectInput::default()
+            },
+        )
+        .expect("update");
+        let places: Vec<_> =
+            loaded.ui.project_pins.iter().map(|p| (p.project_path.as_str(), p.path.as_str())).collect();
+        assert_eq!(
+            places,
+            [
+                ("/workspace/moved-app", "/workspace/moved-app/docs/brief.md"),
+                ("/workspace/moved-app", "/workspace/demo-app-notes/brief.md"),
+                ("/workspace/other", "/workspace/demo-app/docs/brief.md"),
+            ]
+        );
+        assert_eq!(
+            moved_path("C:\\Work\\Demo\\a.md", "c:/work/demo", "D:\\New\\").as_deref(),
+            Some("D:\\New/a.md")
+        );
+
+        // One unreadable row is left out; an older file has none.
+        let mut raw = serde_json::to_value(&cfg).unwrap();
+        raw["ui"]["projectPins"].as_array_mut().unwrap().push(serde_json::json!({ "id": 3 }));
+        let read: IrisConfig = serde_json::from_value(raw.clone()).expect("one bad row is skipped");
+        assert_eq!(read.ui.project_pins, cfg.ui.project_pins);
+        raw["ui"].as_object_mut().unwrap().remove("projectPins");
+        let old: IrisConfig = serde_json::from_value(raw).expect("older file");
+        assert!(old.ui.project_pins.is_empty());
     }
 
     #[test]

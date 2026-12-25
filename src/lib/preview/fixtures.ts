@@ -101,6 +101,19 @@ export function previewConfig(): IrisConfig {
         },
         { id: 'request-notes', text: 'Draft the release notes', projectPath: '/workspace/demo-app' },
       ],
+      projectPins: [
+        ['pin-migration', 'src/migration-2.0.md', 'agent-alpha', 'Atlas', 0] as const,
+        ['pin-readme', 'README.md', 'agent-beta', 'Juniper', 4] as const,
+        // Not among the sample files: a pinned document that is gone.
+        ['pin-launch', 'docs/launch-brief.md', 'agent-alpha', 'Atlas', 9] as const,
+      ].map(([id, file, agentId, agentName, daysAgo]) => ({
+        id,
+        projectPath: '/workspace/demo-app',
+        path: `/workspace/demo-app/${file}`,
+        agentId,
+        agentName,
+        pinnedAt: Math.floor(Date.now() / 1000) - daysAgo * 86_400,
+      })),
     },
     agentSettings: {
       global: {

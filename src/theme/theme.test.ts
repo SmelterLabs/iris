@@ -309,6 +309,24 @@ describe('Dusk to Morning Glass theme', () => {
     }
   });
 
+  it('keeps a pinned document that is gone, and the Pin button, at WCAG AA in both themes', async () => {
+    for (const [theme, tokens] of Object.entries(await readThemes())) {
+      const cases: Array<[string, string[]]> = [
+        ['--warn-ink', ['--glass-panel', '--glass-card']],
+        ['--warn-ink', ['--glass-panel', '--glass-card', '--glass-wash-hover']],
+        ['--text-muted', ['--glass-panel', '--glass-card']],
+        ['--text', ['--glass-panel', '--glass-pill']],
+        ['--accent-ink', ['--glass-panel', '--accent-soft']],
+      ];
+      for (const page of [underGlow(tokens, 0), underGlow(tokens, 1)]) {
+        for (const [ink, layers] of cases) {
+          const surface = layers.reduce((below, layer) => over(parseColor(tokens[layer]), below), page);
+          expect(contrast(parseColor(tokens[ink]), surface), `${theme}: ${ink} on ${layers.join(' + ')}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
   it('keeps the message that waits above the message box readable in both themes', async () => {
     const row = await readThemeFile('../lib/components/HeldMessageRow.svelte');
     for (const name of ['iris-tint-warn', 'iris-card-subtle', 'iris-btn-warn-solid', 'iris-wash-hover', 'iris-accent-ink', 'iris-muted']) {

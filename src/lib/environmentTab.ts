@@ -9,6 +9,7 @@ import type { PersistedMessage, RunUsage, SessionSummary } from './types';
 
 export type EnvironmentSectionId =
   | 'environment'
+  | 'pinned'
   | 'connectors'
   | 'contextUsage'
   | 'skills'
@@ -23,6 +24,7 @@ export interface EnvironmentSectionMeta {
 
 export const ENVIRONMENT_SECTIONS: readonly EnvironmentSectionMeta[] = [
   { id: 'environment', label: 'Environment' },
+  { id: 'pinned', label: 'Pinned in project' },
   { id: 'connectors', label: 'Connectors & MCP' },
   { id: 'contextUsage', label: 'Context & Usage' },
   { id: 'skills', label: 'Skills Used' },

@@ -42,6 +42,7 @@
     type CommentAnchor,
   } from '../fileComments';
   import { renderMarkdown } from '../markdown';
+  import { addPin, canPin, pinOf, removePin } from '../projectPins';
   import { loadClickedMedia, showAllowedMedia } from '../remoteMedia.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import DiffView from './DiffView.svelte';
@@ -388,6 +389,30 @@
     }
   }
 
+  // --- Pin to project ---------------------------------------------------------------------
+  /** The project of the chat, where the file on screen can be pinned. Not a change or other text. */
+  const pinning = $derived(item && item.text === null && canPin(item) ? (context.projectPins ?? null) : null);
+  const pin = $derived(pinning && item ? pinOf(pinning.pins, item, pinning.agents) : null);
+  let pinBusy = $state(false);
+
+  async function togglePin() {
+    if (!pinning || !item || pinBusy) return;
+    const { project, agents, onChange } = pinning;
+    const target = item;
+    const pinned = pin;
+    const token = loadToken;
+    pinBusy = true;
+    fileActionError = '';
+    try {
+      await onChange((all) => (pinned ? removePin(all, pinned.id) : addPin(all, target, project, agents)));
+    } catch (err) {
+      const reason = typeof err === 'string' ? err : err instanceof Error ? err.message : '';
+      if (token === loadToken) fileActionError = `The pin could not be saved. ${reason}`.trim();
+    } finally {
+      pinBusy = false;
+    }
+  }
+
   /** Folder that links and pictures inside the document on screen are relative to. */
   function documentBase(): string | null {
     return artifactDirname(ready?.preview?.path || item?.path || '') ?? item?.base ?? null;
@@ -577,7 +602,7 @@
           </div>
         </div>
 
-        <div class="flex shrink-0 items-center gap-1">
+        <div class="flex max-w-full shrink-0 flex-wrap items-center gap-1">
           {#if ready && kind === 'html'}
             <div class="iris-artifact-segmented" role="group" aria-label="View">
               <button
@@ -630,6 +655,21 @@
               onclick={copySource}
             >
               {copied ? 'Copied!' : 'Copy'}
+            </button>
+          {/if}
+          {#if pinning && (ready || pin)}
+            <button
+              type="button"
+              class="iris-artifact-action {pin ? 'iris-artifact-action-on' : ''}"
+              aria-pressed={Boolean(pin)}
+              title={pin
+                ? `Unpin from ${pinning.project.name}. The file stays where it is.`
+                : `Keep this document in Environment, in every chat in ${pinning.project.name}`}
+              data-artifact-pin
+              disabled={pinBusy}
+              onclick={togglePin}
+            >
+              {pin ? 'Pinned' : 'Pin'}
             </button>
           {/if}
           {#if item.text === null}

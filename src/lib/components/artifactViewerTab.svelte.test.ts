@@ -15,7 +15,8 @@ import {
 } from '../artifacts';
 import type { ArtifactFileActions, ArtifactLoader } from '../artifactsIpc';
 import type { RightRailContext } from '../rightRailTabs';
-import type { SessionSummary } from '../types';
+import type { ProjectPins } from '../projectPins';
+import type { AgentConfig, ProjectPin, SessionSummary } from '../types';
 import ArtifactViewerTab from './ArtifactViewerTab.svelte';
 
 const SESSION = {
@@ -663,5 +664,87 @@ describe('error states', () => {
     await settle();
     expect(errorState()?.dataset.artifactError).toBe('error');
     expect(document.querySelector('[data-artifact-loading]')).toBeNull();
+  });
+});
+
+describe('Pin', () => {
+  const agents = [{ id: 'agent-alpha', hostId: 'host-local', name: 'Alpha' }] as AgentConfig[];
+  const pinButton = () => document.querySelector<HTMLButtonElement>('[data-artifact-pin]');
+
+  function renderWithPins(files: Record<string, FilePreview>, fail?: string) {
+    let all: ProjectPin[] = [];
+    const { props } = render(loader(files).load);
+    const show = () => {
+      props.context = { ...props.context, projectPins: {
+        project: { name: 'Demo App', path: '/workspace/demo-app' },
+        pins: all,
+        agents,
+        onChange: async (update) => {
+          if (fail) throw fail;
+          all = update(all);
+          show();
+        },
+      } satisfies ProjectPins };
+    };
+    show();
+    return { props, pins: () => all };
+  }
+
+  it('pins the file on screen to the project, in every chat there, and takes it back', async () => {
+    const { props, pins } = renderWithPins({ 'docs/brief.md': ok('/workspace/demo-app/docs/brief.md', '# Brief') });
+    open('docs/brief.md');
+    await settle();
+    expect(pinButton()?.textContent?.trim()).toBe('Pin');
+    expect(pinButton()?.getAttribute('aria-pressed')).toBe('false');
+    pinButton()!.click();
+    await settle();
+    expect(pins()).toMatchObject([
+      { projectPath: '/workspace/demo-app', path: '/workspace/demo-app/docs/brief.md', agentId: 'agent-alpha', agentName: 'Alpha' },
+    ]);
+    expect(pinButton()?.getAttribute('aria-pressed')).toBe('true');
+
+    props.context = { ...props.context, session: OTHER_SESSION };
+    openInArtifacts({ path: '/workspace/demo-app/docs/brief.md', sessionKey: 'agent-alpha:session-2' });
+    await settle();
+    expect(pinButton()?.textContent?.trim()).toBe('Pinned');
+    pinButton()!.click();
+    await settle();
+    expect(pins()).toEqual([]);
+  });
+
+  it('can still be taken back when the file is gone, but a missing file is not pinned', async () => {
+    const files = { 'brief.md': ok('/workspace/demo-app/brief.md', '# Brief') } as Record<string, FilePreview>;
+    const { pins } = renderWithPins(files);
+    open('brief.md');
+    await settle();
+    pinButton()!.click();
+    await settle();
+    delete files['brief.md'];
+    button('Reload')!.click();
+    await settle();
+    expect(errorState()?.dataset.artifactError).toBe('missing');
+    pinButton()!.click();
+    await settle();
+    expect(pins()).toEqual([]);
+    expect(pinButton()).toBeNull();
+  });
+
+  it('is not offered for a change or without a project, and says when it could not be saved', async () => {
+    const { props } = renderWithPins({ 'brief.md': ok('/workspace/demo-app/brief.md', '# Brief') }, 'The disk is full.');
+    open('brief.md');
+    await settle();
+    pinButton()!.click();
+    await settle();
+    expect(document.querySelector('[data-artifact-action-error]')?.textContent).toContain(
+      'The pin could not be saved. The disk is full.',
+    );
+    expect(pinButton()?.getAttribute('aria-pressed')).toBe('false');
+    openInArtifacts({ title: 'app.ts (diff)', text: '@@ -1 +1 @@\n-a\n+b\n', formatHint: 'diff' });
+    await settle();
+    expect(pinButton()).toBeNull();
+    open('brief.md');
+    props.context = { ...props.context, projectPins: null };
+    await settle();
+    expect(pinButton()).toBeNull();
   });
 });

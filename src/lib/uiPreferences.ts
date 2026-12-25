@@ -37,6 +37,7 @@ export const UI_KEY_SCOPE = {
   collapsedGroups: 'shared',
   favoriteModels: 'shared',
   savedRequests: 'shared',
+  projectPins: 'shared',
   showNewChatIdeas: 'shared',
   newSessionDefaults: 'shared',
   folderStartDirs: 'shared',

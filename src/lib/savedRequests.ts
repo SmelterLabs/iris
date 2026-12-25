@@ -69,22 +69,25 @@ export function requestProject(
   return { name: projectName, path: findMatchingProject(folder, projects)?.path ?? folder };
 }
 
+/** Whether something kept for the project at `projectPath` is shown in a chat of `project`. */
+export function belongsToProject(projectPath: string, project: RequestProject, projects: ProjectConfig[]): boolean {
+  const here = normalizePathKey(project.path);
+  const root = normalizePathKey(projectPath);
+  // A new chat does not know its repository yet, so a folder inside one counts as part of it,
+  // unless the folder is a project of its own.
+  return here === root || (here.startsWith(`${root}/`) && !findMatchingProject(project.path, projects));
+}
+
 /** The requests a chat in `project` offers: its own and those for every project, in order. */
 export function requestsForProject(
   requests: readonly SavedRequest[],
   project: RequestProject | null,
   projects: ProjectConfig[],
 ): SavedRequest[] {
-  const here = project ? normalizePathKey(project.path) : null;
-  // A new chat does not know its repository yet, so a folder inside one counts as part of it,
-  // unless the folder is a project of its own.
-  const own = project !== null && findMatchingProject(project.path, projects) !== undefined;
-  return requests.filter((request) => {
-    if (!request.projectPath) return true;
-    if (here === null) return false;
-    const root = normalizePathKey(request.projectPath);
-    return here === root || (!own && here.startsWith(`${root}/`));
-  });
+  return requests.filter(
+    (request) =>
+      !request.projectPath || (project !== null && belongsToProject(request.projectPath, project, projects)),
+  );
 }
 
 /** What a request is called: the name it was given, or its first line. */

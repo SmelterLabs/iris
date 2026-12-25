@@ -12,6 +12,7 @@
  */
 import type { Component } from 'svelte';
 import type { ScratchpadProject } from './changes';
+import type { ProjectPins } from './projectPins';
 import type { RightRailTabId } from './rightRail';
 import type { SessionTouchedFile } from './sessionChanges';
 import type { SessionCommits } from './sessionCommits';
@@ -68,6 +69,8 @@ export interface RightRailContext {
    * folder of its own. Null when it has neither.
    */
   projectRoot?: string | null;
+  /** The documents pinned to that session's project. Null when it belongs to none. */
+  projectPins?: ProjectPins | null;
   /**
    * Adds files and folders of the session's host to the attachments of the message being
    * written in the open session's chat, the same way its project file picker does. Missing
