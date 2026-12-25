@@ -207,18 +207,104 @@ describe('unread marker on a group header', () => {
     const { root } = renderSidebar({ sessions: unreadSessions });
     expect(marker(root, 'demo app')).toBeNull();
   });
+});
 
-  it('shows for an unread session behind "Show all N sessions"', () => {
-    const many = Array.from({ length: 12 }, (_, i) =>
-      session({
-        id: `session-${i}`,
-        title: `Session ${i}`,
-        updatedAt: 1_700_000_000 - i * 60,
-        unread: i === 11,
-      }),
+describe('sessions that need the user in a group', () => {
+  // Newest first: four plain sessions, then the older ones under test, then plain ones again.
+  const plain = (n: number) => session({ id: `plain-${n}`, title: `Plain ${n}`, updatedAt: 1_700_000_000 - n * 60 });
+  const waiting = session({ id: 'waiting', title: 'Waiting', status: 'needs_approval', updatedAt: 1_699_990_000 });
+  const question = session({
+    id: 'question',
+    title: 'Question',
+    status: 'needs_approval',
+    awaiting: 'answer',
+    updatedAt: 1_699_980_000,
+  });
+  const failed = session({ id: 'failed', title: 'Failed', status: 'error', updatedAt: 1_699_970_000 });
+  const unread = session({ id: 'unread', title: 'Unread', unread: true, updatedAt: 1_699_960_000 });
+  const oldest = session({ id: 'oldest', title: 'Oldest', updatedAt: 1_699_950_000 });
+  const four = [plain(1), plain(2), plain(3), plain(4)];
+
+  const titles = (root: ParentNode) =>
+    [...root.querySelectorAll<HTMLElement>('[data-session-row] button span.block.truncate')].map((el) =>
+      el.textContent?.trim(),
     );
-    const { root } = renderSidebar({ sessions: many });
-    expect(root.textContent).toContain('Show all 12 sessions');
-    expect(marker(root, 'demo app')).not.toBeNull();
+  const header = (root: ParentNode, key: string) =>
+    root.querySelector<HTMLElement>(`[data-group-header="${key}"]`)!;
+  const diamond = (root: ParentNode, key: string) =>
+    header(root, key).querySelector('[data-needs-user-marker] [data-symbol="approval"]');
+  const dot = (root: ParentNode, key: string) => header(root, key).querySelector('[data-unread-marker]');
+
+  for (const [groupBy, key] of [
+    ['project', 'demo app'],
+    ['agent', 'host-local:agent-alpha'],
+  ] as const) {
+    it(`lists them behind four newer sessions, grouped by ${groupBy}`, () => {
+      const { root } = renderSidebar({
+        groupBy,
+        sessions: [...four, waiting, question, failed, unread, oldest],
+      });
+      expect(titles(root)).toEqual(['Plain 1', 'Plain 2', 'Plain 3', 'Waiting', 'Question', 'Failed', 'Unread']);
+      expect(root.textContent).toContain('Show all 9 sessions');
+      expect(diamond(root, key)).toBeNull();
+      expect(dot(root, key)).toBeNull();
+    });
+
+    it(`shows the diamond and the dot on a closed heading, grouped by ${groupBy}`, () => {
+      const render = (sessions: SessionSummary[]) =>
+        renderSidebar({ groupBy, sessions, collapsedGroups: [`${groupBy}:${key}`] }).root;
+
+      const both = render([...four, waiting, unread]);
+      expect(titles(both)).toEqual([]);
+      expect(diamond(both, key)).not.toBeNull();
+      expect(dot(both, key)).not.toBeNull();
+      const label = header(both, key).querySelector('[data-reorder-toggle]')?.getAttribute('aria-label');
+      expect(label).toContain('waiting or failed sessions inside, unread sessions inside');
+
+      for (const one of [waiting, question, failed]) {
+        const root = render([...four, one]);
+        expect(diamond(root, key)).not.toBeNull();
+        expect(dot(root, key)).toBeNull();
+      }
+      const onlyUnread = render([...four, unread]);
+      expect(diamond(onlyUnread, key)).toBeNull();
+      expect(dot(onlyUnread, key)).not.toBeNull();
+      const calm = render(four);
+      expect(diamond(calm, key)).toBeNull();
+      expect(dot(calm, key)).toBeNull();
+    });
+  }
+
+  it('counts an approval of a reply this window does not receive', () => {
+    const props = {
+      sessions: [...four, oldest],
+      hasExternalApproval: (s: SessionSummary) => s.id === 'oldest',
+    };
+    expect(titles(renderSidebar(props).root)).toContain('Oldest');
+    const closed = renderSidebar({ ...props, collapsedGroups: ['project:demo app'] }).root;
+    expect(diamond(closed, 'demo app')).not.toBeNull();
+  });
+
+  it('keeps the open session listed once it is read or answered', () => {
+    const { root } = renderSidebar({
+      sessions: [...four, { ...unread, unread: false }, oldest],
+      selectedSessionKey: 'agent-alpha:unread',
+    });
+    expect(titles(root)).toEqual(['Plain 1', 'Plain 2', 'Plain 3', 'Unread']);
+  });
+
+  it('offers "Show fewer" only when that would hide something', () => {
+    const { root } = renderSidebar({ sessions: [...four, waiting] });
+    const toggle = (text: string) =>
+      [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === text);
+    click(toggle('Show all 5 sessions')!);
+    expect(titles(root)).toHaveLength(5);
+    click(toggle('Show fewer')!);
+    expect(titles(root)).toHaveLength(4);
+
+    const all = renderSidebar({ sessions: [plain(1), plain(2), plain(3), waiting] }).root;
+    expect(titles(all)).toHaveLength(4);
+    expect(all.textContent).not.toContain('Show all');
+    expect(all.textContent).not.toContain('Show fewer');
   });
 });
