@@ -533,6 +533,13 @@ function extractPathsFromRecord(
   return dedupeWithinCall(found);
 }
 
+/** Longest part of a preview's line that is read: a path is never longer. */
+const MAX_PREVIEW_LINE_CHARS = 4096;
+
+function firstPreviewLine(preview: string): string {
+  return (preview.split(/\r?\n/, 1)[0] ?? '').slice(0, MAX_PREVIEW_LINE_CHARS);
+}
+
 /** Extracts a path from a plain-text tool preview (e.g. live SSE `tool.started` preview). */
 function extractFromPlainPreview(category: MutatingCategory, preview: string): ExtractedTarget[] {
   const trimmed = preview.trim();
@@ -544,7 +551,7 @@ function extractFromPlainPreview(category: MutatingCategory, preview: string): E
   }
 
   if (category === 'move') {
-    const arrow = /^(.+?)\s*(?:->|→)\s*(.+)$/.exec(trimmed.split(/\r?\n/)[0] ?? '');
+    const arrow = /^(.+?)\s*(?:->|→)\s*(.+)$/.exec(firstPreviewLine(trimmed));
     if (arrow) {
       const src = cleanPreviewToken(arrow[1]);
       const dest = cleanPreviewToken(arrow[2]);
@@ -552,7 +559,7 @@ function extractFromPlainPreview(category: MutatingCategory, preview: string): E
     }
   }
 
-  const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? '';
+  const firstLine = firstPreviewLine(trimmed).trim();
   if (!firstLine) return [];
   const cleaned = cleanPreviewToken(firstLine);
   if (!cleaned) return [];

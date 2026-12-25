@@ -12,6 +12,8 @@ pub enum SecretError {
     InvalidRef(String),
     #[error("OS credential store error for '{secret_ref}': {message}")]
     Keyring { secret_ref: String, message: String },
+    #[error("secrets file: {0}")]
+    File(String),
 }
 
 pub trait SecretStore: Send + Sync {
@@ -132,7 +134,7 @@ impl SecretStore for OsSecretStore {
 
 /// File-backed secret store for headless server deployments (`iris-web`) where no
 /// desktop OS keyring daemon is running. Stores credentials in a private JSON file
-/// (`0600` on Unix) beside `config.json` and supports `env:VAR_NAME` references.
+/// (`0600` on Unix, or not at all) beside `config.json` and supports `env:VAR_NAME` references.
 #[derive(Debug)]
 pub struct FileSecretStore {
     path: PathBuf,
@@ -155,56 +157,61 @@ impl FileSecretStore {
         Self::new(path)
     }
 
+    fn error(message: String) -> SecretError {
+        SecretError::File(message)
+    }
+
     fn read_map(&self) -> Result<HashMap<String, String>, SecretError> {
-        let _guard = self.lock.read().map_err(|_| SecretError::Keyring {
-            secret_ref: String::new(),
-            message: "secret file lock poisoned".to_string(),
-        })?;
         match std::fs::read_to_string(&self.path) {
-            Ok(raw) => serde_json::from_str::<HashMap<String, String>>(&raw).map_err(|e| {
-                SecretError::Keyring {
-                    secret_ref: String::new(),
-                    message: format!("failed to parse secrets file: {e}"),
-                }
-            }),
+            Ok(raw) => serde_json::from_str(&raw)
+                .map_err(|e| Self::error(format!("it could not be parsed: {e}"))),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
-            Err(err) => Err(SecretError::Keyring {
-                secret_ref: String::new(),
-                message: format!("failed to read secrets file: {err}"),
-            }),
+            Err(err) => Err(Self::error(format!("it could not be read: {err}"))),
         }
     }
 
-    fn write_map(&self, map: &HashMap<String, String>) -> Result<(), SecretError> {
-        let _guard = self.lock.write().map_err(|_| SecretError::Keyring {
-            secret_ref: String::new(),
-            message: "secret file lock poisoned".to_string(),
-        })?;
+    /// Applies `change` to the stored secrets and saves them. The lock is held from reading to
+    /// writing, so two changes at the same moment cannot undo each other.
+    fn update(
+        &self,
+        change: impl FnOnce(&mut HashMap<String, String>),
+    ) -> Result<(), SecretError> {
+        let _guard = self
+            .lock
+            .write()
+            .map_err(|_| Self::error("lock poisoned".to_string()))?;
+        let before = self.read_map()?;
+        let mut map = before.clone();
+        change(&mut map);
+        if map == before {
+            return Ok(());
+        }
         if let Some(parent) = self.path.parent() {
-            crate::private_files::create_dir_all(parent).map_err(|e| SecretError::Keyring {
-                secret_ref: String::new(),
-                message: format!("failed to create secrets dir: {e}"),
-            })?;
+            crate::private_files::create_dir_all(parent)
+                .map_err(|e| Self::error(format!("its folder could not be created: {e}")))?;
         }
-        let body = serde_json::to_string_pretty(map).map_err(|e| SecretError::Keyring {
-            secret_ref: String::new(),
-            message: format!("failed to serialize secrets: {e}"),
-        })?;
+        let body = serde_json::to_string_pretty(&map)
+            .map_err(|e| Self::error(format!("it could not be put together: {e}")))?;
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, body).map_err(|e| SecretError::Keyring {
-            secret_ref: String::new(),
-            message: format!("failed to write secrets file: {e}"),
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        match crate::private_files::write_secret(&tmp, body.as_bytes()) {
+            Ok(()) => std::fs::rename(&tmp, &self.path).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                Self::error(format!("it could not be replaced: {e}"))
+            }),
+            // The stored file is as open as a new one would be. Taking a secret out of it must
+            // still work, and leaves less in it than before.
+            Err(err)
+                if err.kind() == std::io::ErrorKind::Unsupported
+                    && map.keys().all(|key| map.get(key) == before.get(key)) =>
+            {
+                std::fs::write(&self.path, body)
+                    .map_err(|e| Self::error(format!("it could not be written: {e}")))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Unsupported => Err(Self::error(format!(
+                "the token was not saved: {err}. Keep the Iris config folder on a drive with file permissions, or give the token in an environment variable (env: reference)"
+            ))),
+            Err(err) => Err(Self::error(format!("it could not be written: {err}"))),
         }
-        std::fs::rename(&tmp, &self.path).map_err(|e| SecretError::Keyring {
-            secret_ref: String::new(),
-            message: format!("failed to commit secrets file: {e}"),
-        })?;
-        Ok(())
     }
 }
 
@@ -226,6 +233,10 @@ impl SecretStore for FileSecretStore {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()));
         }
+        let _guard = self
+            .lock
+            .read()
+            .map_err(|_| Self::error("lock poisoned".to_string()))?;
         let map = self.read_map()?;
         Ok(map
             .get(trimmed)
@@ -245,14 +256,14 @@ impl SecretStore for FileSecretStore {
                 "cannot write to an env: secret reference".to_string(),
             ));
         }
-        let mut map = self.read_map()?;
         let cleaned = value.trim();
-        if cleaned.is_empty() {
-            map.remove(trimmed);
-        } else {
-            map.insert(trimmed.to_string(), cleaned.to_string());
-        }
-        self.write_map(&map)
+        self.update(|map| {
+            if cleaned.is_empty() {
+                map.remove(trimmed);
+            } else {
+                map.insert(trimmed.to_string(), cleaned.to_string());
+            }
+        })
     }
 
     fn delete_secret(&self, secret_ref: &str) -> Result<(), SecretError> {
@@ -262,9 +273,9 @@ impl SecretStore for FileSecretStore {
                 "cannot delete an env: secret reference".to_string(),
             ));
         }
-        let mut map = self.read_map()?;
-        map.remove(trimmed);
-        self.write_map(&map)
+        self.update(|map| {
+            map.remove(trimmed);
+        })
     }
 }
 
@@ -380,5 +391,64 @@ mod tests {
 
         store.delete_secret("iris:host:local").unwrap();
         assert!(!store.has_secret("iris:host:local").unwrap());
+    }
+
+    #[test]
+    fn tokens_are_never_written_into_a_file_that_was_there_before() {
+        use std::io::Read;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("secrets.json.tmp");
+        std::fs::write(&tmp, "left over").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        // Someone else opened the file before the tokens are saved.
+        let mut watcher = std::fs::File::open(&tmp).unwrap();
+
+        let store = FileSecretStore::beside_config(&dir.path().join("config.json"));
+        store.set_secret("iris:host:local", "made-up-bearer-token").unwrap();
+
+        let mut seen = String::new();
+        watcher.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "left over");
+        assert!(!tmp.exists());
+        assert_eq!(
+            store.get_secret("iris:host:local").unwrap().as_deref(),
+            Some("made-up-bearer-token")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let saved = std::fs::metadata(dir.path().join("secrets.json")).unwrap();
+            assert_eq!(saved.permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn secrets_saved_at_the_same_moment_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::beside_config(&dir.path().join("config.json"));
+        std::thread::scope(|scope| {
+            for host in 0..8 {
+                let store = &store;
+                scope.spawn(move || {
+                    for round in 0..5 {
+                        store.set_secret(&format!("iris:host:{host}-{round}"), "made-up").unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(store.read_map().unwrap().len(), 40);
+    }
+
+    #[test]
+    fn deleting_a_token_that_is_not_there_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::beside_config(&dir.path().join("config.json"));
+        store.delete_secret("iris:host:local").unwrap();
+        assert!(!dir.path().join("secrets.json").exists());
     }
 }

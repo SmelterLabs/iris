@@ -1270,7 +1270,8 @@ pub fn load_or_init_config(path: &Path) -> Result<IrisConfig, ConfigError> {
             source,
         })?;
     cfg.ui.normalize_smart_folders();
-    if cfg.migrate() {
+    let parted = crate::workspace_settings::part_moved_hosts_from_tokens(&mut cfg.hosts);
+    if cfg.migrate() || parted {
         // Best effort: an unwritable file is migrated again, the same way, on the next load.
         let _ = save_config(path, &cfg);
     }

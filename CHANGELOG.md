@@ -34,6 +34,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Files private to your account on Linux and macOS:** Settings, sessions, notes, attachments, pairing codes and the gateway restart log are now readable by your account only. Files from an earlier version are closed to others when Iris starts.
 - **Scheduled jobs:** A job id can no longer lead a request to another part of the gateway.
 - **Slow or endless answers:** Error answers from a gateway and the model check of a custom endpoint are now limited in size and time.
+- **Tokens, addresses and answers of a gateway:** Iris now holds a gateway to the address you gave it and to a sensible amount of data.
+  - **A saved token stays with its address.** When you change a host's address, the form asks for the token of the new one and **Save host** deletes the old token. **Test connection** uses a saved token at the saved address only. A host that read its token from an environment variable starts without one after a move. Renaming a host changes nothing.
+  - **Redirects are not followed.** If a host is saved with an address that redirects, for example from `http://` to `https://`, enter the final address.
+  - **Everything a gateway sends has a limit,** well above normal use: answers, streamed replies, upload receipts, titles, previews and ids. Iris no longer runs out of memory or freezes when a gateway sends without end, or sends a title or message made to be slow to read.
+  - **`iris-web` keeps its token file closed to other accounts** from the first byte. On a drive without file permissions it no longer saves a token and suggests an environment variable; tokens already saved there keep working.
 
 ## [0.4.1] - 2026-12-22
 

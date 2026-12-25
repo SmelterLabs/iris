@@ -9,6 +9,7 @@
 //! `configure` stores one of the profile's `voice` settings through the gateway's own
 //! `PUT /api/config`, which merges the one key into the profile's configuration.
 
+use crate::gateway_answers::{parse_json, MAX_ANSWER_BYTES};
 use crate::native_gateway::{map_native_err, profile_query};
 use crate::AppState;
 use crate::IrisState as State;
@@ -24,7 +25,7 @@ const TIMEOUT: Duration = Duration::from_secs(25);
 
 /// What the gateway said when it refused: FastAPI's `detail`, a sentence or an object with one.
 fn refusal(status: u16, body: &str) -> String {
-    let detail = serde_json::from_str::<Value>(body)
+    let detail = parse_json::<Value>(body.as_bytes(), MAX_ANSWER_BYTES)
         .ok()
         .and_then(|v| v.get("detail").cloned())
         .unwrap_or(Value::Null);
@@ -102,7 +103,7 @@ pub async fn voice_live(
     if !(200..300).contains(&resp.status) {
         return Err(refusal(resp.status, &resp.body));
     }
-    serde_json::from_str(&resp.body).map_err(|_| "The gateway's voice answer was not valid.".to_string())
+    parse_json(resp.body.as_bytes(), MAX_ANSWER_BYTES).map_err(|_| "The gateway's voice answer was not valid.".to_string())
 }
 
 #[cfg(test)]

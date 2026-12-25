@@ -7,6 +7,7 @@
  *
  * Plain TypeScript with no Svelte or DOM dependency.
  */
+import { trimEndSlashes } from './sessions';
 import type { ChatAttachment, HostCapabilities, StagedAttachment } from './types';
 
 /** Most chips one message can carry. */
@@ -36,7 +37,7 @@ export function formatBytes(bytes: number | null | undefined): string {
 }
 
 function baseName(path: string): string {
-  const trimmed = path.replace(/[\\/]+$/, '');
+  const trimmed = trimEndSlashes(path, '/\\');
   return trimmed.slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1) || trimmed;
 }
 
@@ -631,12 +632,13 @@ export interface SentMessage {
   matchText: string;
 }
 
-const IMAGE_NOTE = /^\[The user (?:sent|attached) an image[\s\S]*?image_url: ([^\n]+?)(?: ~)?\](?:\n\n|$)/;
-const IMAGE_HINTS = /\n\n((?:\[Image attached(?: at)?: [^\n]+\]\n?)+)$/;
-const IMAGE_HINT = /\[Image attached(?: at)?: ([^\n]+)\]/g;
+const IMAGE_NOTE_HEAD = /^\[The user (?:sent|attached) an image/;
+const IMAGE_URL = 'image_url: ';
+const IMAGE_HINT = /^\[Image attached(?: at)?: ([^\n]+)\]$/;
 /** One line per picture that newer gateways store after the paths, in place of the picture itself. */
-const IMAGE_PLACEHOLDERS = /(?:\s*\n\[screenshot(?: detail=[\w-]+)?\])+\s*$/;
-const TEXT_SECTION = /(?:^|\n\n)--- Attached file: ([^\n]+) ---\n([\s\S]*?)\n--- End of \1 ---(?=\n\n|$)/g;
+const IMAGE_PLACEHOLDER = /^\[screenshot(?: detail=[\w-]+)?\]$/;
+const SECTION_START = /(?:^|\n\n)--- Attached file: ([^\n]+) ---\n/g;
+const SECTION_END = /\n--- End of ([^\n]+) ---(?=\n\n|$)/g;
 const BLOCK_LINE = /^- (file|folder) "((?:[^"\\]|\\.)*)"(?: \(([^)]*)\))?: (.+)$/;
 const PAGE_LINE = /^- @url:(https?:\/\/\S+)$/;
 /**
@@ -655,22 +657,99 @@ function splitGatewayContext(raw: string): string {
   return HAS_REFERENCE.test(head) ? head : raw;
 }
 
+// The functions below read a message line by line. One pattern for a whole block of lines can take
+// time that explodes with the length of a message made for it, and messages come from the gateway.
+
+/** The picture note at the start of a message, and what follows it. */
+function takeImageNote(text: string): { path: string; rest: string } | null {
+  const head = IMAGE_NOTE_HEAD.exec(text);
+  if (!head) return null;
+  for (let at = head[0].length; ; ) {
+    const newline = text.indexOf('\n', at);
+    const end = newline < 0 ? text.length : newline;
+    if (text[end - 1] === ']' && (newline < 0 || text[newline + 1] === '\n')) {
+      const line = text.slice(at, end);
+      const url = line.indexOf(IMAGE_URL);
+      const path = url < 0 ? '' : line.slice(url + IMAGE_URL.length, -1).replace(/(?<=.) ~$/, '');
+      if (path) return { path: path.trim(), rest: newline < 0 ? '' : text.slice(newline + 2) };
+    }
+    if (newline < 0) return null;
+    at = newline + 1;
+  }
+}
+
+/** The block of picture paths at the end of a message, and what comes before it. */
+function takeImageHints(text: string): { paths: string[]; rest: string } | null {
+  const start = text.lastIndexOf('\n\n');
+  if (start < 0) return null;
+  const paths: string[] = [];
+  for (const line of text.slice(start + 2).replace(/\n$/, '').split('\n')) {
+    const hint = IMAGE_HINT.exec(line);
+    if (!hint) return null;
+    paths.push(hint[1].trim());
+  }
+  return { paths, rest: text.slice(0, start) };
+}
+
+/** Take the text files sent inside a message out of it. */
+function takeTextSections(text: string): { text: string; files: SentFile[] } {
+  // Where each name's sections end, last one first.
+  const ends = new Map<string, { index: number; after: number }[]>();
+  for (const end of text.matchAll(SECTION_END)) {
+    const known = ends.get(end[1]);
+    const entry = { index: end.index, after: end.index + end[0].length };
+    if (known) known.push(entry);
+    else ends.set(end[1], [entry]);
+  }
+  if (ends.size === 0) return { text, files: [] };
+  for (const known of ends.values()) known.reverse();
+
+  const files: SentFile[] = [];
+  let kept = '';
+  let from = 0;
+  SECTION_START.lastIndex = 0;
+  for (let start = SECTION_START.exec(text); start; start = SECTION_START.exec(text)) {
+    const contentStart = SECTION_START.lastIndex;
+    const known = ends.get(start[1]) ?? [];
+    while (known.length > 0 && known[known.length - 1].index < contentStart) known.pop();
+    const end = known.pop();
+    if (!end) {
+      SECTION_START.lastIndex = start.index + 1;
+      continue;
+    }
+    files.push({ kind: 'text', name: start[1], path: null, detail: null, content: text.slice(contentStart, end.index) });
+    kept += text.slice(from, start.index);
+    from = end.after;
+    SECTION_START.lastIndex = from;
+  }
+  return { text: kept + text.slice(from), files };
+}
+
+/** A message without the placeholder lines at its end. */
+function cutImagePlaceholders(text: string): string {
+  let body = text;
+  for (;;) {
+    const trimmed = body.trimEnd();
+    const lineStart = trimmed.lastIndexOf('\n');
+    if (lineStart < 0 || !IMAGE_PLACEHOLDER.test(trimmed.slice(lineStart + 1))) return body;
+    body = trimmed.slice(0, lineStart).trimEnd();
+  }
+}
+
 /** Take the picture notes the gateway adds to a stored message off it. */
 export function splitImageNotes(raw: string): { text: string; paths: string[] } {
   const paths: string[] = [];
   let rest = raw;
-  for (let match = IMAGE_NOTE.exec(rest); match; match = IMAGE_NOTE.exec(rest)) {
-    paths.push(match[1].trim());
-    rest = rest.slice(match[0].length);
+  for (let note = takeImageNote(rest); note; note = takeImageNote(rest)) {
+    paths.push(note.path);
+    rest = note.rest;
   }
   if (paths.length === 0) {
     // The placeholder lines only count together with the paths: on their own they are text.
-    const placeholders = IMAGE_PLACEHOLDERS.exec(rest);
-    const body = placeholders ? rest.slice(0, placeholders.index) : rest;
-    const hints = IMAGE_HINTS.exec(body);
+    const hints = takeImageHints(cutImagePlaceholders(rest));
     if (hints) {
-      for (const hint of hints[1].matchAll(IMAGE_HINT)) paths.push(hint[1].trim());
-      rest = body.slice(0, hints.index);
+      paths.push(...hints.paths);
+      rest = hints.rest;
     }
   }
   return paths.length > 0 ? { text: rest, paths } : { text: raw, paths: [] };
@@ -731,12 +810,9 @@ export function parseSentMessage(raw: string): SentMessage {
     }
   }
 
-  const inline: SentFile[] = [];
-  text = text.replace(TEXT_SECTION, (_all, name: string, content: string) => {
-    inline.push({ kind: 'text', name, path: null, detail: null, content });
-    return '';
-  });
-  files.unshift(...inline);
+  const inline = takeTextSections(text);
+  text = inline.text;
+  files.unshift(...inline.files);
   files.push(...pages);
 
   text = text.trim();

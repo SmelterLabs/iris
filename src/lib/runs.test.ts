@@ -7,6 +7,8 @@ import {
   clearAnsweredQuestion,
   createInitialRunState,
   isApprovalAlreadySettled,
+  LIVE_DETAIL_LIMIT,
+  LIVE_RUN_LIMIT,
 } from './runs';
 import type { RunStreamPayload } from './types';
 
@@ -689,5 +691,96 @@ describe('native gateway event reducer', () => {
     );
     expect(persisted.persisted).toBe(true);
     expect(persisted.content).toBe('Plan ready.');
+  });
+});
+
+describe('limit of a live run', () => {
+  const text = 'A'.repeat(LIVE_RUN_LIMIT / 8);
+  const start = () =>
+    createInitialRunState({ runId: 'run_1', agentId: 'agent-alpha', sessionId: 'sess_1', userText: 'hi', nowMs: 1000 });
+
+  it('stops keeping text a gateway sends without end, says so once and still follows the run', () => {
+    let state = applyRunStreamPayload(
+      start(),
+      framePayload('run_1', 0, { event: 'tool.started', tool: 'terminal', tool_call_id: 'tc_1' }),
+      1010,
+    );
+    // The text is kept in the answer and in the timeline, so three pieces fit, not four.
+    for (let seq = 1; seq <= 10; seq += 1) {
+      state = applyRunStreamPayload(state, framePayload('run_1', seq, { event: 'message.delta', delta: text }), 1020);
+    }
+    expect(state.content.length).toBe(3 * text.length);
+    expect(state.parts.map((part) => part.kind)).toEqual(['tool', 'text', 'note']);
+
+    for (const body of [
+      { event: 'message.interim', text: 'more' },
+      { event: 'reasoning.delta', delta: 'more' },
+      { event: 'tool.started', tool: 'terminal', tool_call_id: 'tc_2' },
+    ]) {
+      state = applyRunStreamPayload(state, framePayload('run_1', (state.lastSeq ?? 0) + 1, body), 1030);
+    }
+    expect(state.interim).toEqual([]);
+    expect(state.reasoning).toBe('');
+    expect(state.toolCalls.length).toBe(1);
+    expect(state.parts.length).toBe(3);
+
+    state = applyRunStreamPayload(
+      state,
+      framePayload('run_1', 20, { event: 'tool.completed', tool: 'terminal', tool_call_id: 'tc_1' }),
+      1040,
+    );
+    expect(state.toolCalls[0].status).toBe('completed');
+    state = applyRunStreamPayload(state, framePayload('run_1', 21, { event: 'run.completed', output: 'Done.' }), 1050);
+    expect(state.status).toBe('completed');
+    expect(state.parts.length).toBe(3);
+  });
+
+  it('counts notes and final answers sent again and again', () => {
+    let notes = start();
+    let answers = start();
+    for (let seq = 0; seq < 10; seq += 1) {
+      notes = applyRunStreamPayload(
+        notes,
+        framePayload('run_1', seq, { event: 'message.interim', text: `${seq}${text}` }),
+        1010,
+      );
+      answers = applyRunStreamPayload(
+        answers,
+        framePayload('run_1', seq, { event: 'run.completed', output: `${seq}${text}` }),
+        1010,
+      );
+    }
+    expect(notes.interim.length).toBe(3);
+    expect(answers.parts.length).toBeLessThan(9);
+    expect(answers.parts[answers.parts.length - 1].kind).toBe('note');
+  });
+
+  it('does not keep the whole of a long tool result for the short preview of it', () => {
+    // The tests run in Node, whose types this project does not install.
+    const { process } = globalThis as unknown as {
+      process: {
+        memoryUsage(): { heapUsed: number };
+        getBuiltinModule(name: 'v8'): { setFlagsFromString(flags: string): void };
+        getBuiltinModule(name: 'vm'): { runInNewContext(code: string): unknown };
+      };
+    };
+    process.getBuiltinModule('v8').setFlagsFromString('--expose-gc');
+    const collect = process.getBuiltinModule('vm').runInNewContext('gc') as () => void;
+    const heap = () => {
+      collect();
+      return process.memoryUsage().heapUsed;
+    };
+    const before = heap();
+    let state = start();
+    // 40 results of 2 MB each: kept whole they would take 80 MB.
+    for (let n = 0; n < 40; n += 1) {
+      const preview = `${n}${'r'.repeat(2 * 1024 * 1024)}`;
+      const call = { tool: 'terminal', tool_call_id: `tc_${n}` };
+      const answer = JSON.parse(JSON.stringify({ event: 'tool.completed', preview, ...call }));
+      state = applyRunStreamPayload(state, framePayload('run_1', 2 * n, { event: 'tool.started', ...call }), 1010);
+      state = applyRunStreamPayload(state, framePayload('run_1', 2 * n + 1, answer), 1010);
+    }
+    expect(heap() - before).toBeLessThan(20 * 1024 * 1024);
+    expect(state.toolCalls[39].resultPreview).toHaveLength(LIVE_DETAIL_LIMIT);
   });
 });

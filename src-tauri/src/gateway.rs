@@ -1,4 +1,9 @@
 use crate::config::{AgentConfig, HostConfig, IrisConfig};
+use crate::gateway_answers::{
+    parse_json, read_body, read_json_body, read_upload_answer, MAX_ANSWER_BYTES, MAX_HEALTH_BYTES,
+    MAX_MESSAGES_BYTES, MAX_SESSION_ID_BYTES, UPLOAD_ANSWER_DEADLINE,
+};
+use crate::native_gateway::path_segment;
 use crate::secrets::{SecretError, SecretStore};
 use crate::session_models::{SessionModelChoice, SessionModelStore};
 use futures_util::future::join_all;
@@ -437,6 +442,46 @@ struct RawSession {
     parent_session_id: Option<String>,
 }
 
+/// Longest texts of a session that are kept. A title or preview is one line in a list, so it is
+/// cut; a path or model id that is cut would name something else, so it is left out instead.
+const MAX_PREVIEW_CHARS: usize = 1000;
+const MAX_TITLE_CHARS: usize = 500;
+const MAX_PATH_BYTES: usize = 4096;
+const MAX_NAME_BYTES: usize = 512;
+/// Rows a gateway may add to a page of sessions beyond those asked for (pinned ones, say).
+const MAX_EXTRA_SESSIONS: usize = 2000;
+
+impl RawSession {
+    /// The session as Iris takes it in: with texts of a sensible length, or refused when its id
+    /// is not one Iris could keep.
+    fn admit(mut self) -> Result<Self, GatewayError> {
+        if self.id.len() > MAX_SESSION_ID_BYTES {
+            return Err(GatewayError::Http("the gateway sent an invalid session id".to_string()));
+        }
+        for (text, max_chars) in
+            [(&mut self.preview, MAX_PREVIEW_CHARS), (&mut self.title, MAX_TITLE_CHARS)]
+        {
+            if let Some(long) = text.as_mut().filter(|t| t.len() > max_chars) {
+                *long = truncate_chars(long.trim(), max_chars);
+            }
+        }
+        for (text, max_bytes) in [
+            (&mut self.cwd, MAX_PATH_BYTES),
+            (&mut self.git_repo_root, MAX_PATH_BYTES),
+            (&mut self.git_branch, MAX_NAME_BYTES),
+            (&mut self.model, MAX_NAME_BYTES),
+            (&mut self.billing_provider, MAX_NAME_BYTES),
+            (&mut self.source, MAX_NAME_BYTES),
+            (&mut self.parent_session_id, MAX_SESSION_ID_BYTES),
+        ] {
+            if text.as_ref().is_some_and(|t| t.len() > max_bytes) {
+                *text = None;
+            }
+        }
+        Ok(self)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct RawSessionList {
     #[serde(default)]
@@ -580,6 +625,13 @@ impl RawJob {
     }
 }
 
+/// Most one subscription to a run's events delivers, each event counted with a flat size on top.
+/// It bounds what can queue up for a window that takes events slower than a gateway sends them.
+const MAX_STREAM_BYTES: usize = 128 * 1024 * 1024;
+const STREAM_EVENT_BYTES: usize = 256;
+/// How long a gateway may take to open the stream of a run's events.
+const STREAM_OPEN_DEADLINE: Duration = Duration::from_secs(60);
+
 pub struct GatewayClient {
     http: Client,
     stream_http: Client,
@@ -615,7 +667,10 @@ impl GatewayClient {
         session_cwds_path: Option<PathBuf>,
         session_models_path: Option<PathBuf>,
     ) -> Self {
+        // Neither client follows redirects: whoever answers would choose the address and route of
+        // the next request.
         let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(20))
             .pool_idle_timeout(Duration::from_secs(60))
@@ -623,6 +678,7 @@ impl GatewayClient {
             .expect("reqwest client builds");
 
         let stream_http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(60))
             .build()
@@ -692,7 +748,7 @@ impl GatewayClient {
         raw_value: Value,
     ) -> Result<NormalizedSession, GatewayError> {
         let (agent, host, _) = self.resolve_agent(cfg, agent_id)?;
-        let mut raw: RawSession = serde_json::from_value(raw_value)?;
+        let mut raw = serde_json::from_value::<RawSession>(raw_value)?.admit()?;
         let local_meta = read_local_session_metadata(host, agent);
         if let Some(meta) = local_meta.get(&raw.id) {
             apply_local_meta(&mut raw, meta);
@@ -712,7 +768,7 @@ impl GatewayClient {
         let (agent, host, _) = self.resolve_agent(cfg, agent_id)?;
         let raw_list: Vec<RawSession> = raw_values
             .into_iter()
-            .filter_map(|v| serde_json::from_value::<RawSession>(v).ok())
+            .filter_map(|v| serde_json::from_value::<RawSession>(v).ok()?.admit().ok())
             .collect();
         if prune_orphans {
             let live_ids: HashSet<&str> = raw_list.iter().map(|s| s.id.as_str()).collect();
@@ -800,7 +856,10 @@ impl GatewayClient {
 
     fn remember_session_cwd(&self, agent_id: &str, session_id: &str, cwd: &str) {
         let trimmed = cwd.trim();
-        if trimmed.is_empty() || session_id.trim().is_empty() {
+        if trimmed.is_empty()
+            || session_id.trim().is_empty()
+            || session_id.len() > MAX_SESSION_ID_BYTES
+        {
             return;
         }
         if let Ok(mut guard) = self.session_cwds.lock() {
@@ -918,22 +977,23 @@ impl GatewayClient {
     async fn send_json<T: serde::de::DeserializeOwned>(
         req: RequestBuilder,
     ) -> Result<T, GatewayError> {
-        Self::read_json(req.send().await?).await
+        Self::read_json(req.send().await?, MAX_ANSWER_BYTES).await
     }
 
     async fn read_json<T: serde::de::DeserializeOwned>(
         resp: reqwest::Response,
+        max_bytes: usize,
     ) -> Result<T, GatewayError> {
         let status = resp.status();
-        let bytes = resp.bytes().await?;
         if !status.is_success() {
+            let bytes = read_error_body(resp, ERROR_BODY_DEADLINE).await;
             let message = extract_error_message(&bytes, status);
             return Err(GatewayError::Api {
                 status: status.as_u16(),
                 message,
             });
         }
-        Ok(serde_json::from_slice(&bytes)?)
+        read_json_body(resp, max_bytes).await
     }
 
     pub async fn host_health(&self, cfg: &IrisConfig, host_id: &str) -> HostHealthStatus {
@@ -978,7 +1038,8 @@ impl GatewayClient {
                 let status_code = resp.status();
                 let latency_ms = started.elapsed().as_millis() as u64;
                 if status_code.is_success() {
-                    let parsed: Result<RawHealth, _> = resp.json().await;
+                    let parsed: Result<RawHealth, _> =
+                        read_json_body(resp, MAX_HEALTH_BYTES).await;
                     match parsed {
                         Ok(h) => {
                             let active_runs = h
@@ -1018,7 +1079,7 @@ impl GatewayClient {
                         },
                     }
                 } else {
-                    let body = resp.bytes().await.unwrap_or_default();
+                    let body = read_error_body(resp, ERROR_BODY_DEADLINE).await;
                     let msg = extract_error_message(&body, status_code);
                     HostHealthStatus {
                         host_id: host.id.clone(),
@@ -1098,7 +1159,13 @@ impl GatewayClient {
             req = req.query(&params);
         }
 
-        let raw: RawSessionList = Self::send_json(req).await?;
+        let mut raw: RawSessionList = Self::send_json(req).await?;
+        let most = query.limit.unwrap_or(0) as usize + MAX_EXTRA_SESSIONS;
+        if raw.data.len() > most {
+            raw.data.truncate(most);
+            raw.has_more = true;
+        }
+        raw.data = raw.data.into_iter().filter_map(|s| s.admit().ok()).collect();
         let is_full_unfiltered = query.offset.unwrap_or(0) == 0
             && !raw.has_more
             && query.source.is_none()
@@ -1198,6 +1265,7 @@ impl GatewayClient {
             .header(CONTENT_TYPE, "application/json")
             .json(&payload);
         let mut env: RawSessionEnvelope = Self::send_json(req).await?;
+        env.session = env.session.admit()?;
         let mut from_fallback = false;
         if let Some(cwd) = effective_cwd {
             // Always remember the requested folder locally until a subsequent list/get confirms
@@ -1234,10 +1302,10 @@ impl GatewayClient {
         session_id: &str,
     ) -> Result<NormalizedSession, GatewayError> {
         let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}/api/sessions/{session_id}");
+        let url = format!("{base_url}/api/sessions/{}", session_segment(session_id)?);
         let req = self.authed_request(&self.http, Method::GET, &url, host)?;
         let env: RawSessionEnvelope = Self::send_json(req).await?;
-        let mut raw = env.session;
+        let mut raw = env.session.admit()?;
         if let Some(meta) = read_local_session_metadata_for_id(host, agent, &raw.id) {
             apply_local_meta(&mut raw, &meta);
         }
@@ -1253,7 +1321,7 @@ impl GatewayClient {
         patch: &PatchSessionRequest,
     ) -> Result<NormalizedSession, GatewayError> {
         let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}/api/sessions/{session_id}");
+        let url = format!("{base_url}/api/sessions/{}", session_segment(session_id)?);
         let mut payload = serde_json::Map::new();
         if let Some(title) = &patch.title {
             payload.insert("title".to_string(), Value::String(title.clone()));
@@ -1269,7 +1337,7 @@ impl GatewayClient {
             .header(CONTENT_TYPE, "application/json")
             .json(&payload);
         let env: RawSessionEnvelope = Self::send_json(req).await?;
-        let mut raw = env.session;
+        let mut raw = env.session.admit()?;
         if let Some(meta) = read_local_session_metadata_for_id(host, agent, &raw.id) {
             apply_local_meta(&mut raw, &meta);
         }
@@ -1284,12 +1352,12 @@ impl GatewayClient {
         session_id: &str,
     ) -> Result<(), GatewayError> {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}/api/sessions/{session_id}");
+        let url = format!("{base_url}/api/sessions/{}", session_segment(session_id)?);
         let req = self.authed_request(&self.http, Method::DELETE, &url, host)?;
         let resp = req.send().await?;
         let status = resp.status();
         if !status.is_success() {
-            let bytes = resp.bytes().await.unwrap_or_default();
+            let bytes = read_error_body(resp, ERROR_BODY_DEADLINE).await;
             return Err(GatewayError::Api {
                 status: status.as_u16(),
                 message: extract_error_message(&bytes, status),
@@ -1307,13 +1375,13 @@ impl GatewayClient {
         session_id: &str,
     ) -> Result<NormalizedSession, GatewayError> {
         let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}/api/sessions/{session_id}/fork");
+        let url = format!("{base_url}/api/sessions/{}/fork", session_segment(session_id)?);
         let req = self
             .authed_request(&self.http, Method::POST, &url, host)?
             .header(CONTENT_TYPE, "application/json")
             .json(&serde_json::json!({}));
         let env: RawSessionEnvelope = Self::send_json(req).await?;
-        Ok(self.finish_fork(env.session, agent, cfg, session_id))
+        Ok(self.finish_fork(env.session.admit()?, agent, cfg, session_id))
     }
 
     pub async fn fork_through_message(
@@ -1360,7 +1428,7 @@ impl GatewayClient {
         {
             return Err(GatewayError::Http("Could not verify the forked conversation.".into()));
         }
-        Ok(self.finish_fork(reply.session, agent, cfg, session_id))
+        Ok(self.finish_fork(reply.session.admit()?, agent, cfg, session_id))
     }
 
     fn finish_fork(
@@ -1404,7 +1472,7 @@ impl GatewayClient {
         before_cursor: Option<&str>,
     ) -> Result<Value, GatewayError> {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}/api/sessions/{session_id}/messages");
+        let url = format!("{base_url}/api/sessions/{}/messages", session_segment(session_id)?);
         let mut req = self.authed_request(&self.http, Method::GET, &url, host)?;
         let mut params: Vec<(&str, String)> = vec![
             ("order", "latest".to_string()),
@@ -1423,7 +1491,7 @@ impl GatewayClient {
         req = req.query(&params).header(FORK_REVISION, "1");
         let response = req.send().await?;
         let revision = response.headers().get(FORK_REVISION).cloned();
-        let mut page: Value = Self::read_json(response).await?;
+        let mut page: Value = Self::read_json(response, MAX_MESSAGES_BYTES).await?;
         if let Some(obj) = page.as_object_mut() {
             obj.remove("forkRevision");
             if let Some(value) = revision.as_ref().and_then(|v| v.to_str().ok()) {
@@ -1543,8 +1611,8 @@ impl GatewayClient {
             .send()
             .await?;
         let status = resp.status().as_u16();
-        let bytes = resp.bytes().await?;
-        Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+        let bytes = read_body(resp, MAX_ANSWER_BYTES).await?;
+        Ok((status, parse_json(&bytes, MAX_ANSWER_BYTES).unwrap_or(Value::Null)))
     }
 
     /// One call against an agent's base URL (profile prefix included), for optional gateway
@@ -1567,8 +1635,8 @@ impl GatewayClient {
             .send()
             .await?;
         let status = resp.status().as_u16();
-        let bytes = resp.bytes().await?;
-        Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+        let bytes = read_body(resp, MAX_ANSWER_BYTES).await?;
+        Ok((status, parse_json(&bytes, MAX_ANSWER_BYTES).unwrap_or(Value::Null)))
     }
 
     /// One byte range of a file on a host, from a bridge route that answers ranges.
@@ -1668,8 +1736,7 @@ impl GatewayClient {
             .send()
             .await?;
         let status = resp.status().as_u16();
-        let bytes = resp.bytes().await?;
-        Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+        Ok((status, read_upload_answer(resp, UPLOAD_ANSWER_DEADLINE).await?))
     }
 
     /// Keeps a model choice for a session without telling the gateway over HTTP: a session
@@ -1688,7 +1755,7 @@ impl GatewayClient {
         body: &Value,
     ) -> Result<Value, GatewayError> {
         let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}/api/sessions/{session_id}/model");
+        let url = format!("{base_url}/api/sessions/{}/model", session_segment(session_id)?);
         let req = self
             .authed_request(&self.http, Method::POST, &url, host)?
             .header(CONTENT_TYPE, "application/json")
@@ -1799,7 +1866,7 @@ impl GatewayClient {
         run_id: &str,
     ) -> Result<Value, GatewayError> {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}/v1/runs/{run_id}");
+        let url = format!("{base_url}/v1/runs/{}", run_segment(run_id)?);
         let req = self.authed_request(&self.http, Method::GET, &url, host)?;
         Self::send_json(req).await
     }
@@ -1813,7 +1880,7 @@ impl GatewayClient {
         body: &Value,
     ) -> Result<Value, GatewayError> {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}/v1/runs/{run_id}/{action}");
+        let url = format!("{base_url}/v1/runs/{}/{action}", run_segment(run_id)?);
         let req = self
             .authed_request(&self.stream_http, Method::POST, &url, host)?
             .timeout(Duration::from_secs(45))
@@ -1936,6 +2003,10 @@ impl GatewayClient {
     /// Streams SSE frames from `GET /v1/runs/{run_id}/events` until the server closes the stream
     /// or `on_event` returns `false` to stop early. Pass `last_event_id` to replay missed frames
     /// from the gateway's run backlog after a reconnect.
+    ///
+    /// An event past `MAX_ANSWER_BYTES` ends the stream with an error. After `MAX_STREAM_BYTES`
+    /// the stream ends as if the server had closed it: whoever still follows the run subscribes
+    /// again from the last event, once it has taken in those before.
     pub async fn stream_run_events<F>(
         &self,
         cfg: &IrisConfig,
@@ -1948,7 +2019,7 @@ impl GatewayClient {
         F: FnMut(SseFrame) -> bool,
     {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
-        let url = format!("{base_url}/v1/runs/{run_id}/events");
+        let url = format!("{base_url}/v1/runs/{}/events", run_segment(run_id)?);
         let mut req = self
             .authed_request(&self.stream_http, Method::GET, &url, host)?
             .header(ACCEPT, "text/event-stream");
@@ -1956,7 +2027,10 @@ impl GatewayClient {
             req = req.header("Last-Event-ID", last_id.trim());
         }
 
-        let resp = req.send().await?;
+        // The stream itself may be silent for as long as a tool runs, but it opens at once.
+        let resp = tokio::time::timeout(STREAM_OPEN_DEADLINE, req.send())
+            .await
+            .map_err(|_| GatewayError::Stream("the gateway did not answer in time".to_string()))??;
         let status = resp.status();
         if !status.is_success() {
             let bytes = read_error_body(resp, ERROR_BODY_DEADLINE).await;
@@ -1968,14 +2042,25 @@ impl GatewayClient {
 
         let mut stream = resp.bytes_stream();
         let mut parser = SseParser::default();
+        let mut delivered = 0;
 
         while let Some(chunk) = stream.next().await {
             let bytes = chunk.map_err(|e| GatewayError::Stream(e.to_string()))?;
+            delivered += bytes.len();
             let text = String::from_utf8_lossy(&bytes);
             for frame in parser.push(&text) {
+                delivered += STREAM_EVENT_BYTES;
                 if !on_event(frame) {
                     return Ok(());
                 }
+            }
+            if parser.too_large {
+                return Err(GatewayError::Stream(format!(
+                    "an event is over the limit of {MAX_ANSWER_BYTES} bytes"
+                )));
+            }
+            if delivered > MAX_STREAM_BYTES {
+                return Ok(());
             }
         }
 
@@ -1986,74 +2071,112 @@ impl GatewayClient {
     }
 }
 
+fn session_segment(session_id: &str) -> Result<String, GatewayError> {
+    path_segment("session", session_id).map_err(GatewayError::Http)
+}
+
+fn run_segment(run_id: &str) -> Result<String, GatewayError> {
+    path_segment("run", run_id).map_err(GatewayError::Http)
+}
+
 /// Incremental Server-Sent Events parser supporting LF and CRLF framing,
 /// multi-line `data:` fields, and comment/keepalive lines.
+///
+/// It holds at most [`MAX_ANSWER_BYTES`] of an unfinished frame. Past that it drops what it
+/// holds, sets `too_large` and ignores the rest of the stream.
 #[derive(Debug, Default)]
 pub struct SseParser {
+    /// The start of a line whose end has not arrived yet; never holds a newline.
     buffer: String,
     event: Option<String>,
     id: Option<String>,
-    data_lines: Vec<String>,
+    data: Option<String>,
+    /// Bytes of the field lines read since the last blank line.
+    frame_bytes: usize,
+    too_large: bool,
 }
 
 impl SseParser {
     pub fn push(&mut self, chunk: &str) -> Vec<SseFrame> {
-        self.buffer.push_str(chunk);
         let mut frames = Vec::new();
-
-        while let Some(pos) = self.buffer.find('\n') {
-            let mut line = self.buffer[..pos].to_string();
-            self.buffer.drain(..=pos);
-            if line.ends_with('\r') {
-                line.pop();
+        let mut rest = chunk;
+        while let Some(pos) = rest.find('\n').filter(|_| !self.too_large) {
+            let (line, after) = (&rest[..pos], &rest[pos + 1..]);
+            rest = after;
+            if self.buffer.is_empty() {
+                self.take_line(line, &mut frames);
+            } else {
+                let mut whole = std::mem::take(&mut self.buffer);
+                whole.push_str(line);
+                self.take_line(&whole, &mut frames);
             }
-            if line.is_empty() {
-                if let Some(frame) = self.flush_frame() {
-                    frames.push(frame);
-                }
-                continue;
-            }
-            if line.starts_with(':') {
-                // SSE comment / keepalive
-                continue;
-            }
-            let (field, value) = match line.split_once(':') {
-                Some((k, v)) => (k, v.strip_prefix(' ').unwrap_or(v)),
-                None => (line.as_str(), ""),
-            };
-            match field {
-                "event" => self.event = Some(value.to_string()),
-                "id" => self.id = Some(value.to_string()),
-                "data" => self.data_lines.push(value.to_string()),
-                _ => {}
+        }
+        if !self.too_large {
+            self.buffer.push_str(rest);
+            if self.frame_bytes + self.buffer.len() > MAX_ANSWER_BYTES {
+                self.refuse();
             }
         }
         frames
     }
 
+    fn take_line(&mut self, line: &str, frames: &mut Vec<SseFrame>) {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() {
+            frames.extend(self.flush_frame());
+            return;
+        }
+        if line.starts_with(':') {
+            // SSE comment / keepalive
+            return;
+        }
+        self.frame_bytes += line.len();
+        if self.frame_bytes > MAX_ANSWER_BYTES {
+            self.refuse();
+            return;
+        }
+        let (field, value) = match line.split_once(':') {
+            Some((k, v)) => (k, v.strip_prefix(' ').unwrap_or(v)),
+            None => (line, ""),
+        };
+        match field {
+            "event" => self.event = Some(value.to_string()),
+            "id" => self.id = Some(value.to_string()),
+            "data" => match &mut self.data {
+                Some(data) => {
+                    data.push('\n');
+                    data.push_str(value);
+                }
+                None => self.data = Some(value.to_string()),
+            },
+            _ => {}
+        }
+    }
+
+    fn refuse(&mut self) {
+        *self = Self { too_large: true, ..Self::default() };
+    }
+
     pub fn finish(&mut self) -> Option<SseFrame> {
         if !self.buffer.is_empty() {
-            let leftover = std::mem::take(&mut self.buffer);
-            let mut frames = self.push(&format!("{leftover}\n\n"));
-            return frames.pop();
+            return self.push("\n\n").pop();
         }
         self.flush_frame()
     }
 
     fn flush_frame(&mut self) -> Option<SseFrame> {
-        if self.data_lines.is_empty() && self.event.is_none() && self.id.is_none() {
+        self.frame_bytes = 0;
+        if self.data.is_none() && self.event.is_none() && self.id.is_none() {
             return None;
         }
-        let data = self.data_lines.join("\n");
-        let json = serde_json::from_str::<Value>(&data).ok();
-        let frame = SseFrame {
+        let data = self.data.take().unwrap_or_default();
+        let json = parse_json(data.as_bytes(), MAX_ANSWER_BYTES).ok();
+        Some(SseFrame {
             event: self.event.take(),
             id: self.id.take(),
             data,
             json,
-        };
-        self.data_lines.clear();
-        Some(frame)
+        })
     }
 }
 
@@ -2442,9 +2565,8 @@ const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 /// How long the body of an error answer may take to arrive, as a whole.
 const ERROR_BODY_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Reads the body of an error answer to a `stream_http` request, which has no timeout of its
-/// own. Stops at `MAX_ERROR_BODY_BYTES` or after `deadline` and returns what arrived by then;
-/// a body that breaks off counts as empty.
+/// Reads the body of an error answer. Stops at `MAX_ERROR_BODY_BYTES` or after `deadline` and
+/// returns what arrived by then; a body that breaks off counts as empty.
 async fn read_error_body(mut resp: reqwest::Response, deadline: Duration) -> Vec<u8> {
     let mut body = Vec::new();
     let read = async {
@@ -2467,14 +2589,14 @@ async fn read_error_body(mut resp: reqwest::Response, deadline: Duration) -> Vec
 }
 
 fn extract_error_message(bytes: &[u8], status: StatusCode) -> String {
-    if let Ok(val) = serde_json::from_slice::<Value>(bytes) {
+    if let Ok(val) = parse_json::<Value>(bytes, MAX_ANSWER_BYTES) {
         if let Some(msg) = val
             .pointer("/error/message")
             .or_else(|| val.get("message"))
             .or_else(|| val.get("detail"))
             .and_then(Value::as_str)
         {
-            return msg.to_string();
+            return truncate_chars(msg, 2000);
         }
     }
     let text = String::from_utf8_lossy(bytes).trim().to_string();
@@ -2914,6 +3036,371 @@ mod tests {
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].event.as_deref(), Some("delta"));
         assert_eq!(frames[0].data, "{\"text\":\"hi\"}");
+    }
+
+    #[test]
+    fn sse_parser_drops_a_frame_past_the_limit_and_ignores_the_rest() {
+        let filler = "A".repeat(1024 * 1024);
+        let rounds = MAX_ANSWER_BYTES / filler.len() + 1;
+
+        // One line that never ends, and lines that never reach a blank one.
+        for chunk in [filler.clone(), format!("data: {filler}\n"), format!("other: {filler}\n")] {
+            let mut parser = SseParser::default();
+            assert_eq!(parser.push("data: first\n\ndata: ").len(), 1);
+            for _ in 0..rounds {
+                assert!(parser.push(&chunk).is_empty());
+            }
+            assert!(parser.too_large);
+            assert!(parser.buffer.is_empty() && parser.data.is_none());
+            assert!(parser.push("\n\ndata: later\n\n").is_empty());
+            assert!(parser.finish().is_none());
+        }
+
+        // A frame ahead of the oversized one in the same chunk is still delivered.
+        let mut parser = SseParser::default();
+        let oversized = "A".repeat(MAX_ANSWER_BYTES);
+        let frames = parser.push(&format!("data: first\n\ndata: {oversized}\n\n"));
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].data, "first");
+        assert!(parser.too_large);
+    }
+
+    #[test]
+    fn sse_parser_limits_each_frame_not_the_whole_stream() {
+        let value = "A".repeat(MAX_ANSWER_BYTES - "data: ".len());
+        let mut parser = SseParser::default();
+        for _ in 0..2 {
+            assert!(parser.push("data: ").is_empty());
+            assert!(parser.push(&value).is_empty());
+            let frames = parser.push("\n\n");
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0].data.len(), value.len());
+        }
+
+        // The stream may also end without the closing blank line.
+        parser.push("data: ");
+        parser.push(&value);
+        assert_eq!(parser.finish().map(|f| f.data.len()), Some(value.len()));
+        assert!(!parser.too_large);
+    }
+
+    /// A gateway that answers every request with `answer` and then repeats `filler` until the
+    /// reader hangs up. It gives up well past every limit, so a reader without one fails the
+    /// test instead of hanging it. Also returns how much of the filler the last request took.
+    async fn spawn_endless_gateway(
+        answer: String,
+        filler: Vec<u8>,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let sent = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&sent);
+        let handle = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                read_http_request(&mut socket).await;
+                counter.store(0, Ordering::SeqCst);
+                let _ = socket.write_all(answer.as_bytes()).await;
+                while !filler.is_empty() && counter.load(Ordering::SeqCst) < 2 * MAX_STREAM_BYTES {
+                    if socket.write_all(&filler).await.is_err() {
+                        break;
+                    }
+                    counter.fetch_add(filler.len(), Ordering::SeqCst);
+                }
+            }
+        });
+        (format!("http://{addr}"), sent, handle)
+    }
+
+    fn endless_client() -> GatewayClient {
+        GatewayClient::new(Arc::new(
+            MemorySecretStore::new().with_secret("iris:host:local", "test-secret-123456"),
+        ))
+    }
+
+    const EVENT_STREAM: &str =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+
+    #[tokio::test]
+    async fn an_endless_run_event_ends_the_stream_with_an_error() {
+        let answer = format!("{EVENT_STREAM}data: first\n\ndata: ");
+        let (base_url, _, handle) = spawn_endless_gateway(answer, vec![b'A'; 1024 * 1024]).await;
+        let mut frames = Vec::new();
+        let result = endless_client()
+            .stream_run_events(&test_config(base_url), "agent-root", "run-1", None, |frame| {
+                frames.push(frame.data);
+                true
+            })
+            .await;
+        assert!(
+            matches!(&result, Err(GatewayError::Stream(message)) if message.contains("limit")),
+            "{result:?}"
+        );
+        assert_eq!(frames, ["first"]);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn endless_run_events_end_the_subscription() {
+        let event = format!("data: {}\n\n", "A".repeat(1024 * 1024)).into_bytes();
+        let most = MAX_STREAM_BYTES / event.len() + 1;
+        let (base_url, _, handle) = spawn_endless_gateway(EVENT_STREAM.to_string(), event).await;
+        let mut events = 0;
+        endless_client()
+            .stream_run_events(&test_config(base_url), "agent-root", "run-1", None, |_| {
+                events += 1;
+                true
+            })
+            .await
+            .expect("ends like a closed stream");
+        assert!((most / 2..=most).contains(&events), "{events}");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn answers_past_the_limit_are_refused() {
+        use std::sync::atomic::Ordering;
+        let filler = vec![b'A'; 1024 * 1024];
+        for answer in [
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 99999999999\r\nConnection: close\r\n\r\n",
+        ] {
+            let (base_url, sent, handle) = spawn_endless_gateway(answer.to_string(), filler.clone()).await;
+            let cfg = test_config(base_url.clone());
+            let client = endless_client();
+            let refused = |err: GatewayError| matches!(err, GatewayError::Api { status: 413, .. });
+            let cut_short = || sent.load(Ordering::SeqCst) < 2 * MAX_ANSWER_BYTES;
+
+            assert!(refused(client.list_skills(&cfg, "agent-root").await.unwrap_err()));
+            assert!(cut_short());
+            assert!(refused(client.host_get_raw(&cfg, "host-local", "/x", &[]).await.unwrap_err()));
+            assert!(refused(
+                client.agent_call_raw(&cfg, "agent-root", Method::GET, "/x", &[]).await.unwrap_err()
+            ));
+            // The status of an upload counts, not the length of the receipt.
+            let receipt = client.agent_upload(&cfg, "agent-root", "/x", &[], "hi".into()).await.unwrap();
+            assert_eq!(receipt, (200, Value::Null));
+            assert!(sent.load(Ordering::SeqCst) < MAX_ANSWER_BYTES);
+            assert!(refused(
+                client
+                    .get_session_messages(&cfg, "agent-root", "sess-1", None, None, None)
+                    .await
+                    .unwrap_err()
+            ));
+            assert_eq!(client.host_health(&cfg, "host-local").await.status, "degraded");
+            assert!(cut_short());
+
+            // The connection test of Settings.
+            let probe = crate::workspace_settings::probe_connection(&Client::new(), &base_url, None).await;
+            assert_eq!(probe.outcome, crate::workspace_settings::ConnectionOutcome::NotAGateway);
+            assert!(cut_short());
+            handle.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_health_answer_has_a_smaller_limit_than_others() {
+        for (padding, status) in [(MAX_HEALTH_BYTES / 2, "ok"), (2 * MAX_HEALTH_BYTES, "degraded")] {
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{{\"status\":\"ok\",\"note\":\"{}\"}}",
+                "a".repeat(padding)
+            );
+            let (base_url, _, handle) = spawn_endless_gateway(answer, Vec::new()).await;
+            let health = endless_client().host_health(&test_config(base_url), "host-local").await;
+            assert_eq!(health.status, status);
+            handle.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_endless_error_answer_keeps_its_status() {
+        use std::sync::atomic::Ordering;
+        let (base_url, sent, handle) = spawn_endless_gateway(
+            "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n".to_string(),
+            vec![b'A'; 1024 * 1024],
+        )
+        .await;
+        let cut_short = || sent.load(Ordering::SeqCst) < 2 * MAX_ANSWER_BYTES;
+        let result = endless_client()
+            .stream_run_events(&test_config(base_url.clone()), "agent-root", "run-1", None, |_| true)
+            .await;
+        assert!(
+            matches!(&result, Err(GatewayError::Api { status: 500, message }) if message.len() < 300),
+            "{result:?}"
+        );
+        assert!(cut_short());
+
+        let skills = endless_client().list_skills(&test_config(base_url), "agent-root").await;
+        assert!(matches!(skills, Err(GatewayError::Api { status: 500, .. })), "{skills:?}");
+        assert!(cut_short());
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn a_session_list_of_countless_tiny_items_is_refused() {
+        let items = r#"{"id":""},"#.repeat(100_000);
+        let (base_url, _, handle) = spawn_endless_gateway(
+            format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{{\"data\":[{items}{{\"id\":\"\"}}]}}"),
+            Vec::new(),
+        )
+        .await;
+        let refused = endless_client()
+            .list_sessions(&test_config(base_url), "agent-root", &SessionListQuery::default())
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("JSON values"), "{refused}");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn the_receipt_of_an_upload_has_a_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_http_request(&mut socket).await;
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{").await;
+            std::future::pending::<()>().await;
+        });
+        let answer = Client::new().put(url).body("hi").send().await.unwrap();
+        let receipt = tokio::time::timeout(
+            Duration::from_secs(10),
+            read_upload_answer(answer, Duration::from_millis(200)),
+        )
+        .await
+        .expect("gives up");
+        assert!(receipt.unwrap_err().to_string().contains("stopped answering"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_list_keeps_extra_sessions_but_not_an_endless_number() {
+        let rows = |count: usize| {
+            let rows: Vec<String> = (0..count).map(|n| format!(r#"{{"id":"sess-{n}"}}"#)).collect();
+            let body = format!(r#"{{"data":[{}],"limit":50,"offset":0,"has_more":false}}"#, rows.join(","));
+            format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}")
+        };
+        let query = SessionListQuery { limit: Some(50), ..SessionListQuery::default() };
+        for (sent, kept, more) in [(300, 300, false), (5000, 50 + MAX_EXTRA_SESSIONS, true)] {
+            let (base_url, _, handle) = spawn_endless_gateway(rows(sent), Vec::new()).await;
+            let page = endless_client().list_sessions(&test_config(base_url), "agent-root", &query).await.unwrap();
+            assert_eq!((page.sessions.len(), page.has_more), (kept, more));
+            handle.abort();
+        }
+    }
+
+    #[test]
+    fn oversized_session_fields_are_cut_or_left_out() {
+        let cfg = test_config("http://127.0.0.1:1".to_string());
+        let client = endless_client();
+        let normalize = |raw: Value| client.normalize_native_session(&cfg, "agent-root", raw);
+
+        // Texts are cut; é takes two bytes, so characters count, not bytes.
+        let kept = normalize(serde_json::json!({ "id": "sess-1", "preview": "é".repeat(MAX_PREVIEW_CHARS) })).unwrap();
+        assert_eq!(kept.preview, "é".repeat(MAX_PREVIEW_CHARS));
+        let cut = normalize(serde_json::json!({ "id": "sess-1", "preview": "é".repeat(400_000) })).unwrap();
+        assert_eq!(cut.preview, format!("{}…", "é".repeat(MAX_PREVIEW_CHARS)));
+        assert_eq!((cut.title, cut.title_origin.as_str()), (kept.title, "preview"));
+        let titled = normalize(serde_json::json!({ "id": "sess-1", "title": "a".repeat(400_000) })).unwrap();
+        assert_eq!(titled.title.chars().count(), MAX_TITLE_CHARS + 1);
+
+        // A cut path or model would name something else.
+        let long = "a".repeat(400_000);
+        let bare = normalize(serde_json::json!({
+            "id": "sess-1", "cwd": long, "git_repo_root": long, "git_branch": long, "model": long,
+            "billing_provider": long, "source": long, "parent_session_id": long
+        }))
+        .unwrap();
+        assert_eq!(
+            [bare.cwd, bare.git_repo_root, bare.git_branch, bare.model, bare.provider, bare.source],
+            [const { None }; 6]
+        );
+
+        // An id is what everything else is kept under.
+        assert!(normalize(serde_json::json!({ "id": long })).is_err());
+        let rows = vec![serde_json::json!({ "id": long }), serde_json::json!({ "id": "sess-2" })];
+        let list = client.normalize_native_sessions(&cfg, "agent-root", rows, false).unwrap();
+        assert_eq!(list.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["sess-2"]);
+    }
+
+    #[tokio::test]
+    async fn an_id_cannot_change_the_gateway_route() {
+        // Answers every request, so an id that got through would show up as a request.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = test_config(format!("http://{}", listener.local_addr().unwrap()));
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let request = read_http_request(&mut socket).await;
+                seen.lock().unwrap().push(request.lines().next().unwrap_or("").to_string());
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                    .await;
+            }
+        });
+        let client = endless_client();
+        let agent = "agent-root";
+        let body = serde_json::json!({ "any": "body" });
+        let patch = PatchSessionRequest { title: Some("x".into()), ..Default::default() };
+
+        for id in ["../../other", "x/../other", "..", ".", "a\\b", ""] {
+            let refused = [
+                ("session", client.get_session(&cfg, agent, id).await.err()),
+                ("session", client.patch_session(&cfg, agent, id, &patch).await.err()),
+                ("session", client.delete_session(&cfg, agent, id).await.err()),
+                ("session", client.fork_session(&cfg, agent, id).await.err()),
+                ("session", client.get_session_messages(&cfg, agent, id, None, None, None).await.err()),
+                ("session", client.set_session_model(&cfg, agent, id, &body).await.err()),
+                ("run", client.get_run(&cfg, agent, id).await.err()),
+                ("run", client.control_run(&cfg, agent, id, "approval", &body).await.err()),
+                ("run", client.stream_run_events(&cfg, agent, id, None, |_| true).await.err()),
+            ];
+            for (index, (kind, error)) in refused.into_iter().enumerate() {
+                let message = error.map(|e| e.to_string()).unwrap_or_default();
+                assert!(message.ends_with(&format!("Invalid {kind} id.")), "{id:?} call {index}: {message}");
+            }
+        }
+        assert!(requests.lock().unwrap().is_empty(), "{requests:?}");
+
+        // What would end the path early is sent as part of the id.
+        client.get_run(&cfg, agent, "run_1.a~b").await.unwrap();
+        client.control_run(&cfg, agent, "x?y#z%2e", "stop", &body).await.unwrap();
+        assert_eq!(
+            *requests.lock().unwrap(),
+            ["GET /v1/runs/run_1.a~b HTTP/1.1", "POST /v1/runs/x%3Fy%23z%252e/stop HTTP/1.1"]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_redirect_from_a_gateway_is_never_followed() {
+        let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!("http://{}/elsewhere", other.local_addr().unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = test_config(format!("http://{}", listener.local_addr().unwrap()));
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let request = read_http_request(&mut socket).await;
+                let status = if request.starts_with("GET ") { "302 Found" } else { "307 Temporary Redirect" };
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        let client = endless_client();
+        let body = serde_json::json!({ "any": "body" });
+
+        let read = client.get_run(&cfg, "agent-root", "x").await;
+        assert!(matches!(read, Err(GatewayError::Api { status: 302, .. })), "{read:?}");
+        let posted = client.control_run(&cfg, "agent-root", "x", "approval", &body).await;
+        assert!(matches!(posted, Err(GatewayError::Api { status: 307, .. })), "{posted:?}");
+        let streamed = client.stream_run_events(&cfg, "agent-root", "x", None, |_| true).await;
+        assert!(matches!(streamed, Err(GatewayError::Api { status: 302, .. })), "{streamed:?}");
+
+        assert!(tokio::time::timeout(Duration::from_millis(200), other.accept()).await.is_err());
+        server.abort();
     }
 
     #[test]

@@ -11,6 +11,7 @@
  * shown and dropped when another one is.
  */
 import { formatMediaSize, isLocalMediaTarget, mediaBasename } from './inlineMedia';
+import { trimEndSlashes } from './sessions';
 
 // --- Formats ----------------------------------------------------------------------------
 
@@ -216,7 +217,7 @@ export function artifactPathFromCode(text: string | null | undefined): string | 
 
 /** The folder a path is in, with the separators the path uses; null at a root or for a bare name. */
 export function artifactDirname(path: string): string | null {
-  const trimmed = path.replace(/[/\\]+$/, '');
+  const trimmed = trimEndSlashes(path, '/\\');
   const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
   if (cut < 0) return null;
   if (cut === 0) return trimmed.slice(0, 1);

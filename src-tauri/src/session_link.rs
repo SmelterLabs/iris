@@ -23,7 +23,8 @@ pub mod ticket_client;
 
 use crate::config::IrisConfig;
 use crate::deploy::is_local_base_url;
-use crate::gateway::SseFrame;
+use crate::gateway::{GatewayError, SseFrame};
+use crate::gateway_answers::{parse_json, read_body, MAX_MESSAGES_BYTES, MAX_SESSION_ID_BYTES};
 use crate::gateway_contract::{
     self, check_contract, ApprovalRespondParams, ClarifyRespondParams, ClientCapabilitiesParams,
     ClientIdentity, ContractReport, ImageAttachBytesParams, PromptCancelParams,
@@ -1494,12 +1495,14 @@ impl HostLink {
                 .get(reqwest::header::ETAG)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
-            let text = resp.text().await.unwrap_or_default();
-            return Ok(NativeHttpResponse {
-                status,
-                etag,
-                body: text,
-            });
+            let body = match read_body(resp, MAX_MESSAGES_BYTES).await {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(err @ GatewayError::Api { .. }) => {
+                    return Err(LinkError::Other(format!("{err} ({path_and_query})")));
+                }
+                Err(_) => String::new(),
+            };
+            return Ok(NativeHttpResponse { status, etag, body });
         }
         Err(LinkError::Other(format!(
             "native gateway request unauthorized ({path_and_query})"
@@ -1854,7 +1857,7 @@ impl HostLink {
                 if let Ok(mut at) = reader_conn.last_inbound.lock() {
                     *at = Instant::now();
                 }
-                let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+                let Ok(frame) = parse_json::<Value>(text.as_bytes(), MAX_MESSAGES_BYTES) else {
                     continue;
                 };
                 reader_host.on_frame(&reader_conn, frame);
@@ -4527,6 +4530,9 @@ impl SessionLinks {
 
     /// Remembers which connection runs a session, from the `source` the gateway reports.
     pub fn note_source(&self, agent_id: &str, session_id: &str, source: Option<&str>) {
+        if session_id.len() > MAX_SESSION_ID_BYTES {
+            return;
+        }
         if let Ok(mut routes) = self.routes.lock() {
             if routes.len() > 20_000 {
                 routes.clear();
@@ -4701,7 +4707,7 @@ pub(crate) fn parse_native_http_json(
     path_and_query: &str,
 ) -> Result<Value, LinkError> {
     if !(200..300).contains(&resp.status) {
-        let detail = serde_json::from_str::<Value>(&resp.body)
+        let detail = parse_json::<Value>(resp.body.as_bytes(), MAX_MESSAGES_BYTES)
             .ok()
             .and_then(|v| {
                 v.get("detail")
@@ -4716,8 +4722,10 @@ pub(crate) fn parse_native_http_json(
             data: json!({ "status": resp.status }),
         });
     }
-    serde_json::from_str::<Value>(&resp.body)
-        .map_err(|_| LinkError::Other(format!("invalid JSON from native gateway ({path_and_query})")))
+    parse_json(resp.body.as_bytes(), MAX_MESSAGES_BYTES).map_err(|err| match err {
+        GatewayError::Api { .. } => LinkError::Other(format!("{err} ({path_and_query})")),
+        _ => LinkError::Other(format!("invalid JSON from native gateway ({path_and_query})")),
+    })
 }
 
 /// Formats an actionable error when a host in native gateway mode cannot open its native

@@ -9,6 +9,7 @@ use crate::config::{
 };
 use crate::deploy::{is_local_base_url, resolve_hermes_home};
 use crate::gateway::{find_matching_project, NormalizedSession};
+use crate::gateway_answers::{read_json_body, MAX_HEALTH_BYTES};
 use crate::secrets::SecretStore;
 use crate::AppState;
 use reqwest::header::AUTHORIZATION;
@@ -27,6 +28,8 @@ pub const MIN_RESTART_TIMEOUT_SECS: u64 = 30;
 pub const MAX_RESTART_TIMEOUT_SECS: u64 = 3600;
 const MAX_NAME_CHARS: usize = 60;
 const MAX_PROFILE_CHARS: usize = 64;
+/// The address is part of the name a token is stored under, which credential stores limit.
+const MAX_BASE_URL_BYTES: usize = 400;
 
 // --- Errors ---------------------------------------------------------------------------------
 
@@ -218,6 +221,9 @@ pub fn validate_base_url(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("Enter the gateway address, for example http://127.0.0.1:8642.".to_string());
     }
+    if trimmed.len() > MAX_BASE_URL_BYTES {
+        return Err("The address is too long.".to_string());
+    }
     let needs_scheme = "Enter a full address that starts with http:// or https://.";
     let url = Url::parse(trimmed).map_err(|_| needs_scheme.to_string())?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -236,6 +242,44 @@ pub fn validate_base_url(raw: &str) -> Result<String, String> {
         return Err("The address cannot contain a query string or fragment.".to_string());
     }
     Ok(trimmed.trim_end_matches('/').to_string())
+}
+
+/// An address in the one form that all its spellings share, so letter case, a default port or a
+/// trailing slash make no difference.
+fn canonical_address(base_url: &str) -> String {
+    let trimmed = base_url.trim();
+    Url::parse(trimmed)
+        .map(|url| url.to_string())
+        .unwrap_or_else(|_| trimmed.to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// The name a host's token is stored under. It holds the address, because a token belongs to
+/// the address it was entered for: a host with another address has another name, under which
+/// nothing is stored, in every credential store this configuration is used with.
+fn host_secret_ref(host_id: &str, base_url: &str) -> String {
+    format!("iris:host:{host_id}@{}", canonical_address(base_url))
+}
+
+/// Gives a host whose address was edited in the config file a new token reference, as an edit in
+/// Settings does. References from before they named an address cannot be checked. Returns whether
+/// anything changed.
+pub(crate) fn part_moved_hosts_from_tokens(hosts: &mut [HostConfig]) -> bool {
+    let mut changed = false;
+    for host in hosts {
+        let named = host
+            .secret_ref
+            .strip_prefix("iris:host:")
+            .and_then(|rest| rest.split_once('@'))
+            .map(|(_, address)| address)
+            .filter(|address| address.contains("://"));
+        if named.is_some_and(|address| address != canonical_address(&host.base_url)) {
+            host.secret_ref = host_secret_ref(&host.id, &host.base_url);
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn normalize_color(raw: &str) -> Option<String> {
@@ -340,7 +384,7 @@ pub fn create_host(cfg: &mut IrisConfig, input: &HostInput) -> Result<String, Se
     let taken: Vec<&str> = cfg.hosts.iter().map(|h| h.id.as_str()).collect();
     let id = unique_id(&clean.name, "host", &taken);
     cfg.hosts.push(HostConfig {
-        secret_ref: format!("iris:host:{id}"),
+        secret_ref: host_secret_ref(&id, &clean.base_url),
         id: id.clone(),
         name: clean.name,
         base_url: clean.base_url,
@@ -352,7 +396,8 @@ pub fn create_host(cfg: &mut IrisConfig, input: &HostInput) -> Result<String, Se
     Ok(id)
 }
 
-/// Edit a host in place. Its id and credential reference never change.
+/// Edit a host in place. Its id never changes. Its credential reference changes with the address
+/// only, `env:` references included, so a token is never sent to an address it was not given for.
 pub fn update_host(
     cfg: &mut IrisConfig,
     host_id: &str,
@@ -367,6 +412,9 @@ pub fn update_host(
         .iter_mut()
         .find(|h| h.id == host_id)
         .expect("host checked above");
+    if canonical_address(&host.base_url) != canonical_address(&clean.base_url) {
+        host.secret_ref = host_secret_ref(host_id, &clean.base_url);
+    }
     host.name = clean.name;
     host.base_url = clean.base_url;
     host.hermes_home = clean.hermes_home;
@@ -513,7 +561,9 @@ fn clean_agent_input(
     let profile = clean_optional(input.profile.as_deref());
     let mut profile_ok = true;
     if let Some(p) = &profile {
-        if p.chars().count() > MAX_PROFILE_CHARS
+        // It becomes a segment of a URL and a folder name.
+        if matches!(p.as_str(), "." | "..")
+            || p.chars().count() > MAX_PROFILE_CHARS
             || !p
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -1117,7 +1167,7 @@ pub async fn probe_connection(
         result.latency_ms = Some(latency_ms);
         return result;
     }
-    let Ok(basic_body) = basic.json::<Value>().await else {
+    let Ok(basic_body) = read_json_body::<Value>(basic, MAX_HEALTH_BYTES).await else {
         let mut result = ConnectionTestResult::new(
             ConnectionOutcome::NotAGateway,
             "Something answered at this address, but not like a Hermes gateway. Check the address and port.",
@@ -1244,7 +1294,7 @@ pub async fn probe_connection(
         );
     }
 
-    if let Ok(body) = detailed.json::<Value>().await {
+    if let Ok(body) = read_json_body::<Value>(detailed, MAX_HEALTH_BYTES).await {
         if let Some(v) = body.get("version").and_then(Value::as_str) {
             version = Some(v.to_string());
         }
@@ -1276,8 +1326,42 @@ pub async fn probe_connection(
     )
 }
 
+/// Tests an address for the host `host_id`, or for a new one. With no token entered, the host's
+/// saved token is used, but only at the host's saved address: anywhere else it would be handed to
+/// whatever answers there.
+async fn test_connection(
+    client: &Client,
+    secrets: &dyn SecretStore,
+    cfg: &IrisConfig,
+    base_url: &str,
+    entered: Option<&str>,
+    host_id: Option<&str>,
+) -> ConnectionTestResult {
+    let entered = entered.filter(|t| !t.trim().is_empty());
+    let saved = cfg
+        .hosts
+        .iter()
+        .find(|h| entered.is_none() && Some(h.id.as_str()) == host_id)
+        .and_then(|h| Some((h, secrets.get_secret(&h.secret_ref).ok().flatten()?)));
+    let same_address = saved
+        .as_ref()
+        .is_some_and(|(h, _)| canonical_address(&h.base_url) == canonical_address(base_url));
+    let token = match &saved {
+        Some((_, token)) if same_address => Some(token.as_str()),
+        _ => entered,
+    };
+    let mut result = probe_connection(client, base_url, token).await;
+    if saved.is_some() && !same_address && result.outcome == ConnectionOutcome::TokenRequired {
+        result.message = "The gateway is reachable and needs an access token. The saved token belongs to the saved address and was not sent, so enter the token for this one.".to_string();
+    }
+    result
+}
+
+/// Follows no redirects, like the clients of `GatewayClient`, so an address that Iris could not
+/// use afterwards is not reported as healthy.
 fn probe_client() -> Client {
     Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(8))
         .build()
@@ -1402,7 +1486,21 @@ pub fn store_host_token(
         .map_err(|e| SettingsError::field("token", e.to_string()))
 }
 
-/// Delete a removed host's stored token, unless it is an `env:` reference or another host still
+/// Refuses a token that was typed for an address the host no longer has: another window or
+/// device can move a host while its form is open.
+fn require_address(host: &HostConfig, typed_for: Option<&str>) -> Result<(), SettingsError> {
+    match typed_for {
+        Some(address) if canonical_address(address) != canonical_address(&host.base_url) => {
+            Err(SettingsError::field(
+                "token",
+                format!("This host now has the address {}. Enter the token for that address.", host.base_url),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Delete the stored token of a host that was removed or moved to another address, unless it is an `env:` reference or another host still
 /// uses the same credential entry.
 pub fn forget_host_token(secrets: &dyn SecretStore, cfg: &IrisConfig, removed: &HostConfig) {
     if env_var_of(&removed.secret_ref).is_some()
@@ -1411,6 +1509,23 @@ pub fn forget_host_token(secrets: &dyn SecretStore, cfg: &IrisConfig, removed: &
         return;
     }
     let _ = secrets.delete_secret(&removed.secret_ref);
+}
+
+/// Saves an edit of a host. The token of an address the host no longer has is deleted.
+fn save_host_edit(
+    state: &AppState,
+    host_id: &str,
+    input: &HostInput,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let (before, snapshot) = commit(state, |cfg| {
+        let before = find_host(cfg, host_id)?;
+        update_host(cfg, host_id, input)?;
+        Ok(before)
+    })?;
+    if let Ok(cfg) = current_config(state) {
+        forget_host_token(state.gateway.secret_store().as_ref(), &cfg, &before);
+    }
+    Ok(snapshot)
 }
 
 // --- Tauri commands -------------------------------------------------------------------------
@@ -1448,8 +1563,7 @@ pub fn settings_update_host(
     host_id: String,
     input: HostInput,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
-    let (_, snapshot) = commit(&state, |cfg| update_host(cfg, &host_id, &input))?;
-    Ok(snapshot)
+    save_host_edit(&state, &host_id, &input)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1483,9 +1597,11 @@ pub fn settings_set_host_token(
     state: State<'_, AppState>,
     host_id: String,
     token: String,
+    base_url: Option<String>,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
     let cfg = current_config(&state)?;
     let host = find_host(&cfg, &host_id)?;
+    require_address(&host, base_url.as_deref())?;
     store_host_token(state.gateway.secret_store().as_ref(), &host, &token)?;
     state.emit_event(CONFIG_CHANGED_EVENT, &cfg);
     Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
@@ -1512,8 +1628,8 @@ pub fn settings_clear_host_token(
     Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
 }
 
-/// Test an address and token before saving. With no token entered, the token already stored for
-/// `host_id` (if any) is used, so an existing host can be re-tested without retyping it.
+/// Test an address and token before saving. With no token entered, a saved host is tested with
+/// its saved token as long as the address is the saved one.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn settings_test_host_connection(
     state: State<'_, AppState>,
@@ -1521,23 +1637,17 @@ pub async fn settings_test_host_connection(
     token: Option<String>,
     host_id: Option<String>,
 ) -> Result<ConnectionTestResult, SettingsError> {
-    let entered = token.filter(|t| !t.trim().is_empty());
-    let effective = match (entered, host_id) {
-        (Some(tok), _) => Some(tok),
-        (None, Some(id)) => {
-            let cfg = current_config(&state)?;
-            cfg.hosts.iter().find(|h| h.id == id).and_then(|h| {
-                state
-                    .gateway
-                    .secret_store()
-                    .get_secret(&h.secret_ref)
-                    .ok()
-                    .flatten()
-            })
-        }
-        (None, None) => None,
-    };
-    Ok(probe_connection(&probe_client(), &base_url, effective.as_deref()).await)
+    let cfg = current_config(&state)?;
+    let secrets = state.gateway.secret_store().clone();
+    Ok(test_connection(
+        &probe_client(),
+        secrets.as_ref(),
+        &cfg,
+        &base_url,
+        token.as_deref(),
+        host_id.as_deref(),
+    )
+    .await)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1780,7 +1890,7 @@ mod tests {
         assert_eq!(id, "host-remote");
         assert_eq!(host.name, "Host Remote");
         assert_eq!(host.base_url, "https://gateway.example.test:8642");
-        assert_eq!(host.secret_ref, "iris:host:host-remote");
+        assert_eq!(host.secret_ref, "iris:host:host-remote@https://gateway.example.test:8642");
         assert_eq!(host.hermes_home, None);
         assert_eq!(host.gateway_restart_timeout_secs, Some(120));
     }
@@ -1812,7 +1922,7 @@ mod tests {
         update_host(
             &mut cfg,
             "host-remote",
-            &host_input("Renamed Host", "https://gateway.example.test:9443"),
+            &host_input("Renamed Host", "https://Gateway.example.test:8642/"),
         )
         .expect("update host");
 
@@ -1820,13 +1930,13 @@ mod tests {
         assert_eq!(after.id, before.id);
         assert_eq!(after.secret_ref, before.secret_ref);
         assert_eq!(after.name, "Renamed Host");
-        assert_eq!(after.base_url, "https://gateway.example.test:9443");
+        assert_eq!(after.base_url, "https://Gateway.example.test:8642");
         assert_eq!(cfg.agents[1].host_id, "host-remote");
         // Saving a host under its own name and address is not a duplicate.
         update_host(
             &mut cfg,
             "host-remote",
-            &host_input("Renamed Host", "https://gateway.example.test:9443"),
+            &host_input("Renamed Host", "https://Gateway.example.test:8642/"),
         )
         .expect("unchanged update");
     }
@@ -1914,6 +2024,11 @@ mod tests {
         };
         let err = create_agent(&mut cfg, &bad).unwrap_err();
         assert_eq!(field_of(&err), vec!["name", "color", "hostId", "profile"]);
+
+        for dots in [".", ".."] {
+            let err = create_agent(&mut cfg, &agent_input("Dots", "local", Some(dots))).unwrap_err();
+            assert_eq!(field_of(&err), vec!["profile"], "{dots}");
+        }
 
         // The default agent already uses the root profile of host `local`.
         let dup_root = create_agent(&mut cfg, &agent_input("Second Root", "local", None)).unwrap_err();
@@ -2441,5 +2556,166 @@ mod tests {
         let unchecked = probe_connection(&client, &old, None).await;
         assert_eq!(unchecked.outcome, ConnectionOutcome::Healthy);
         assert!(!unchecked.token_checked);
+    }
+
+    #[test]
+    fn a_token_reference_names_one_address_in_all_its_spellings() {
+        let reference = |url: &str| host_secret_ref("host-a", url);
+        assert_eq!(reference("https://gw.example.test"), "iris:host:host-a@https://gw.example.test");
+        for same in ["https://GW.example.test/", "https://gw.example.test:443", " https://gw.example.test// "] {
+            assert_eq!(reference(same), reference("https://gw.example.test"), "{same}");
+        }
+        for other in [
+            "http://gw.example.test",
+            "https://gw.example.test:8443",
+            "https://gw.example.test.other.test",
+            "https://gw.example.test/hermes",
+            "https://other.example.test",
+        ] {
+            assert_ne!(reference(other), reference("https://gw.example.test"), "{other}");
+        }
+        assert!(validate_base_url(&format!("https://{}.test", "a".repeat(500))).is_err());
+    }
+
+    /// Iris with one host that has a token, and the config file it was started from.
+    fn state_with_token(dir: &tempfile::TempDir, base_url: &str, secret_ref: &str) -> AppState {
+        let config = serde_json::json!({
+            "version": 1,
+            "hosts": [{
+                "id": "host-remote", "name": "Remote", "baseUrl": base_url,
+                "secretRef": secret_ref, "sessionConnection": "api"
+            }],
+            "agents": [{ "id": "agent-alpha", "hostId": "host-remote", "name": "Alpha", "color": "#6366f1" }],
+            "projects": []
+        });
+        std::fs::write(dir.path().join("config.json"), config.to_string()).unwrap();
+        let state = AppState::load_headless(Some(dir.path().join("config.json"))).unwrap();
+        if env_var_of(secret_ref).is_none() {
+            state.gateway.secret_store().set_secret(secret_ref, "good-token").unwrap();
+        }
+        state
+    }
+
+    #[tokio::test]
+    async fn a_host_moved_to_another_address_leaves_its_token_behind() {
+        // Both accept the token, so one that is still sent would be noticed.
+        let home = spawn_gateway("good-token", "auth").await;
+        let elsewhere = spawn_gateway("good-token", "auth").await;
+        for reference in ["iris:host:host-remote".to_string(), host_secret_ref("host-remote", &home)] {
+            let dir = tempdir().unwrap();
+            let state = state_with_token(&dir, &home, &reference);
+            let secrets = state.gateway.secret_store().clone();
+
+            // Everything but the address may change.
+            let snapshot = save_host_edit(&state, "host-remote", &host_input("Renamed", &format!("{home}/"))).unwrap();
+            assert!(snapshot.hosts[0].token_set);
+            assert_eq!(state.gateway.host_health(&current_config(&state).unwrap(), "host-remote").await.status, "ok");
+
+            let snapshot = save_host_edit(&state, "host-remote", &host_input("Renamed", &elsewhere)).unwrap();
+            assert!(!snapshot.hosts[0].token_set);
+            assert_eq!(secrets.get_secret(&reference).unwrap(), None, "the old token is deleted");
+            let cfg = current_config(&state).unwrap();
+            assert!(!state.gateway.host_health(&cfg, "host-remote").await.has_secret);
+            let refused = state.gateway.list_skills(&cfg, "agent-alpha").await.unwrap_err();
+            assert!(refused.to_string().contains("missing bearer token"), "{refused}");
+
+            // Another credential store may still hold the old entry; it stays out of reach.
+            secrets.set_secret(&reference, "good-token").unwrap();
+            let refused = state.gateway.list_skills(&cfg, "agent-alpha").await.unwrap_err();
+            assert!(refused.to_string().contains("missing bearer token"), "{refused}");
+
+            store_host_token(secrets.as_ref(), &cfg.hosts[0], "new-token").unwrap();
+            assert!(build_snapshot(&cfg, secrets.as_ref()).hosts[0].token_set);
+        }
+    }
+
+    #[test]
+    fn a_host_moved_to_another_address_leaves_its_environment_token_behind() {
+        let dir = tempdir().unwrap();
+        let state = state_with_token(&dir, "https://gw.example.test", "env:IRIS_TEST_MOVED_HOST_TOKEN");
+        save_host_edit(&state, "host-remote", &host_input("Renamed", "https://gw.example.test")).unwrap();
+        assert_eq!(current_config(&state).unwrap().hosts[0].secret_ref, "env:IRIS_TEST_MOVED_HOST_TOKEN");
+        save_host_edit(&state, "host-remote", &host_input("Renamed", "https://other.example.test")).unwrap();
+        assert_eq!(
+            current_config(&state).unwrap().hosts[0].secret_ref,
+            "iris:host:host-remote@https://other.example.test"
+        );
+    }
+
+    #[test]
+    fn a_host_moved_in_the_config_file_leaves_its_token_behind_as_well() {
+        let dir = tempdir().unwrap();
+        let reference = |url: &str| host_secret_ref("host-remote", url);
+        let saved = reference("https://gw.example.test");
+        let state = state_with_token(&dir, "https://GW.example.test:443/", &saved);
+        assert_eq!(current_config(&state).unwrap().hosts[0].secret_ref, saved, "another spelling");
+        let state = state_with_token(&dir, "https://other.example.test", &saved);
+        assert_eq!(
+            current_config(&state).unwrap().hosts[0].secret_ref,
+            reference("https://other.example.test")
+        );
+        let state = state_with_token(&dir, "https://other.example.test", "iris:host:host-remote");
+        assert_eq!(current_config(&state).unwrap().hosts[0].secret_ref, "iris:host:host-remote");
+    }
+
+    #[test]
+    fn a_token_typed_for_an_address_the_host_no_longer_has_is_refused() {
+        let mut cfg = IrisConfig::default();
+        create_host(&mut cfg, &host_input("Remote", "https://gw.example.test")).unwrap();
+        let host = cfg.hosts.last().unwrap();
+        for same in [None, Some("https://GW.example.test/")] {
+            assert!(require_address(host, same).is_ok(), "{same:?}");
+        }
+        let refused = require_address(host, Some("https://other.example.test")).unwrap_err();
+        assert_eq!(field_of(&refused), ["token"]);
+    }
+
+    #[tokio::test]
+    async fn a_connection_test_sends_the_saved_token_to_the_saved_address_only() {
+        let home = spawn_gateway("good-token", "auth").await;
+        let elsewhere = spawn_gateway("good-token", "auth").await;
+        let mut cfg = IrisConfig::default();
+        let id = create_host(&mut cfg, &host_input("Remote", &home)).unwrap();
+        let secrets = MemorySecretStore::new().with_secret(host_secret_ref(&id, &home), "good-token");
+        let client = probe_client();
+        let test = |url: String, token: Option<&'static str>, host: Option<String>| {
+            let (client, secrets, cfg) = (&client, &secrets, &cfg);
+            async move { test_connection(client, secrets, cfg, &url, token, host.as_deref()).await }
+        };
+
+        let saved = test(format!("{home}/"), None, Some(id.clone())).await;
+        assert_eq!(saved.outcome, ConnectionOutcome::Healthy);
+        assert!(saved.token_checked);
+
+        let moved = test(elsewhere.clone(), Some("  "), Some(id.clone())).await;
+        assert_eq!(moved.outcome, ConnectionOutcome::TokenRequired);
+        assert!(moved.message.contains("was not sent"), "{}", moved.message);
+
+        let typed = test(elsewhere.clone(), Some("good-token"), Some(id)).await;
+        assert_eq!(typed.outcome, ConnectionOutcome::Healthy);
+        let unknown = test(home, None, None).await;
+        assert_eq!(unknown.outcome, ConnectionOutcome::TokenRequired);
+        assert!(!unknown.message.contains("was not sent"), "{}", unknown.message);
+    }
+
+    #[tokio::test]
+    async fn connection_test_does_not_follow_a_redirect() {
+        let healthy = spawn_gateway("good-token", "auth").await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let answer = format!(
+                    "HTTP/1.1 302 Found\r\nlocation: {healthy}/health\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+
+        let result = probe_connection(&probe_client(), &base, Some("good-token")).await;
+        assert_eq!(result.outcome, ConnectionOutcome::NotAGateway);
+        assert!(result.message.contains("HTTP 302"), "{}", result.message);
     }
 }
