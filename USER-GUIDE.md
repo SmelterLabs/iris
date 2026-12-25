@@ -1014,7 +1014,7 @@ Open **Settings → Appearance**. Appearance choices take effect as you make the
 - **Chat width** changes the transcript and the message box together: the box is always as wide as a long reply, and their edges line up. Try **Narrow** for short lines, **Wide** for tables and code or **Full** for the widest view. Both shrink to fit when you narrow the window or open a panel.
 - **Chat text size** and **Sidebar text size** are independent. Use the smaller, larger or reset buttons, or hold `Ctrl` and turn the wheel over the region. Sizes run from 70% to 200% in ten-point steps. Keyboard zoom targets the region you last pointed at or focused.
 - **Activity detail** controls tool calls, reasoning and progress. **Compact** folds activity when work ends; use **Expanded** for detail or **Hidden** for less noise. Manually opened or closed summaries retain your choice.
-- **Show message timestamps** puts the send time under your message and the finish time under a reply. Hover or focus a time for the full date. **Session list density** offers two-line **Comfortable** or one-line **Compact** rows.
+- **Show message timestamps** puts the send time under your message and the finish time at the top of a reply. Hover or focus a time for the full date. **Session list density** offers two-line **Comfortable** or one-line **Compact** rows.
 - **Menu transparency** offers **Glass**, **More solid** and **Solid**. System contrast and transparency preferences can force solid surfaces. **Status bar** shows or hides the bottom strip. If figures disappear in a small window, give the strip more room.
 
 ### Right-click menus

@@ -1157,6 +1157,20 @@ describe('floating background tasks on the chat stage', () => {
       await fit(1268, 768);
       expect(pane()?.dataset.tucked).toBe('false');
     });
+
+    it('starts as the count again when the room goes a second time', async () => {
+      widths = { stage: 1120, column: 768 };
+      await stage(fakeApi());
+      await click(handle);
+      expect(pane()?.dataset.tucked).toBe('false');
+      // Still small at another size: the box stays as the user left it.
+      await fit(1000, 768);
+      expect(pane()?.dataset.tucked).toBe('false');
+      await fit(1600, 768);
+      expect(pane()?.dataset.tucked).toBe('false');
+      await fit(1120, 768);
+      expect(pane()?.dataset.tucked).toBe('true');
+    });
   });
 
   it('stacks below workers and stays in place when inspecting one', async () => {

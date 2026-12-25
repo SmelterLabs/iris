@@ -59,6 +59,11 @@
   let pulledOut = $state(false);
   const cramped = $derived(viewport.compact || !roomy);
   const tucked = $derived(cramped ? !pulledOut : dismissed !== null);
+  // Opening it over the messages holds only while the room stays small: once there was room,
+  // the next lack of it starts from the count again.
+  $effect(() => {
+    if (!cramped) pulledOut = false;
+  });
 
   function remember(keys: string[] | null) {
     dismissed = keys;
