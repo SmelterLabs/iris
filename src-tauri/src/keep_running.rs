@@ -51,6 +51,13 @@ pub fn show_window(app: &AppHandle) {
     }
 }
 
+/// Bring the main window back when the person clicked an alert. The page cannot do it itself
+/// while the window is minimized or in the tray.
+#[tauri::command]
+pub fn show_main_window(app: AppHandle) {
+    show_window(&app);
+}
+
 /// Decide what closing the main window does, each time it is asked to close.
 pub fn watch_close(window: &WebviewWindow) {
     let app = window.app_handle().clone();

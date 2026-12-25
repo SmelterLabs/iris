@@ -62,6 +62,7 @@ export const UI_KEY_SCOPE = {
   statusBarHiddenItems: 'device',
   statusBarAccountUsage: 'device',
   menuTransparency: 'device',
+  mutedAlerts: 'device',
 } as const satisfies Record<keyof UiPreferences, UiScope>;
 
 type UiKey = keyof UiPreferences;

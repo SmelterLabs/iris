@@ -1403,7 +1403,11 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         | "attachments_read_clipboard"
         | "attachments_capture_targets"
         | "attachments_capture"
-        | "reload_or_restart_app" => Err((
+        | "reload_or_restart_app"
+        | "show_main_window"
+        | "toast_access"
+        | "show_toast"
+        | "withdraw_toasts" => Err((
             StatusCode::NOT_IMPLEMENTED,
             format!("'{name}' is only available in the native Iris desktop app."),
         )),
