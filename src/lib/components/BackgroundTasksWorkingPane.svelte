@@ -25,9 +25,11 @@
     turnActive: boolean;
     updatedAt?: number;
     api?: BackgroundTaskApi;
+    /** Whether the open box fits beside the messages without covering any. */
+    roomy?: boolean;
   }
 
-  let { agentId, sessionId, turnActive, updatedAt, api = backgroundTaskApi }: Props = $props();
+  let { agentId, sessionId, turnActive, updatedAt, api = backgroundTaskApi, roomy = true }: Props = $props();
   const uid = $props.id();
   const closedListId = `task-pane-closed-${uid}`;
 
@@ -52,10 +54,11 @@
   let dismissed = $state(untrack(readDismissal));
   let collapsed = $state(false);
   let closedOpen = $state(false);
-  // A phone has no room for the pane beside the transcript: there it waits tucked at the
+  // Without room beside the messages (always so on a phone) the pane waits tucked at the
   // edge, as its count, and comes out only while it is asked for.
   let pulledOut = $state(false);
-  const tucked = $derived(viewport.compact ? !pulledOut : dismissed !== null);
+  const cramped = $derived(viewport.compact || !roomy);
+  const tucked = $derived(cramped ? !pulledOut : dismissed !== null);
 
   function remember(keys: string[] | null) {
     dismissed = keys;
@@ -68,7 +71,7 @@
   }
 
   function toggleTuck() {
-    if (viewport.compact) {
+    if (cramped) {
       pulledOut = !pulledOut;
       return;
     }

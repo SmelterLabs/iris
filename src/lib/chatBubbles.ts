@@ -2,11 +2,10 @@
  * Chat bubble alignment and width.
  *
  * Short messages align to opposite edges of the centered reading column.
- * Long messages share its center with the composer. When space is tight,
- * the timestamp keeps its lane and the opposite margin shrinks first.
+ * Long messages and the message box have the same width and share its center.
  *
- * The two values reach CSS as custom properties set on the chat area root
- * (`ChatArea.svelte`) and are consumed by the `.iris-bubble` rules in `app.css`.
+ * The values reach CSS as custom properties set on the chat area root (`ChatArea.svelte`)
+ * and make up `--iris-message-width` in `app.css`.
  */
 
 import { hasInlineMediaDirective } from './inlineMedia';
@@ -17,37 +16,37 @@ export const BUBBLE_MAX_SHARE = 0.82;
 /** A bubble may always be this wide (capped by the column), so small columns go full width. */
 export const BUBBLE_FULL_WIDTH_BELOW_REM = 24;
 
+/** Room a long message leaves free at each side of the column while the column has it. */
+export const BUBBLE_SIDE_ROOM_REM = 6.25;
+
 export const BUBBLE_MAX_SHARE_PROPERTY = '--iris-bubble-max-share';
 export const BUBBLE_FULL_WIDTH_BELOW_PROPERTY = '--iris-bubble-full-below';
+export const BUBBLE_SIDE_ROOM_PROPERTY = '--iris-bubble-side-room';
 
 export type BubbleSide = 'user' | 'assistant';
 
 /** `fit` shrinks to the content; `wide` always takes the full allowed width. */
 export type BubbleWidth = 'fit' | 'wide';
 
-/** Inline style for the chat area root that hands both values to the `.iris-bubble` rules. */
+/** Inline style for the chat area root that hands the values to the stylesheet. */
 export function bubbleAreaStyle(): string {
   const share = `${Math.round(BUBBLE_MAX_SHARE * 10000) / 100}%`;
   return (
     `${BUBBLE_MAX_SHARE_PROPERTY}: ${share}; ` +
-    `${BUBBLE_FULL_WIDTH_BELOW_PROPERTY}: ${BUBBLE_FULL_WIDTH_BELOW_REM}rem;`
+    `${BUBBLE_FULL_WIDTH_BELOW_PROPERTY}: ${BUBBLE_FULL_WIDTH_BELOW_REM}rem; ` +
+    `${BUBBLE_SIDE_ROOM_PROPERTY}: ${BUBBLE_SIDE_ROOM_REM}rem;`
   );
 }
 
-/**
- * Width of the lane a timed bubble keeps free beside it for its timestamp, in rem at
- * chat text size 1. Mirrors `--iris-msg-time-lane` on `.iris-bubble-timed` in `app.css`.
- */
-export const MESSAGE_TIME_LANE_REM = 4.5;
-
-/**
- * Mirrors the centered width limit and the single required timestamp lane in app.css.
- */
-export function resolveBubbleMaxWidth(columnPx: number, remPx = 16, lanePx = 0): number {
+/** Width of a long message, and of the message box, in pixels. Mirrors `--iris-message-width`. */
+export function resolveBubbleMaxWidth(columnPx: number, remPx = 16): number {
   const column = Math.max(0, columnPx);
   return Math.min(
-    Math.max(0, column - lanePx),
-    Math.max(Math.min(column * BUBBLE_MAX_SHARE, column - 2 * lanePx), BUBBLE_FULL_WIDTH_BELOW_REM * remPx),
+    column,
+    Math.max(
+      Math.min(column * BUBBLE_MAX_SHARE, column - 2 * BUBBLE_SIDE_ROOM_REM * remPx),
+      BUBBLE_FULL_WIDTH_BELOW_REM * remPx,
+    ),
   );
 }
 

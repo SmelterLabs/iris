@@ -467,7 +467,7 @@ describe('in the composer', () => {
     expect(popover()!.textContent).not.toMatch(/85|170k/);
   });
 
-  it('keeps the row on one line: the hints give way, the ring and Send do not', () => {
+  it('keeps the row on one line: the setup controls give way, the ring and Send do not', () => {
     renderChat({ sessionMetrics: metrics() });
     const row = actions().parentElement!;
     expect(row.classList.contains('flex')).toBe(true);
@@ -475,13 +475,9 @@ describe('in the composer', () => {
     // The right-hand group never shrinks, and the ring's own box does not either.
     expect(actions().classList.contains('shrink-0')).toBe(true);
     expect(ring().parentElement!.classList.contains('shrink-0')).toBe(true);
-    // The left-hand group is the one that gives way, and the hints in it are cut first.
+    // The left-hand group is the one that gives way.
     const left = row.firstElementChild as HTMLElement;
     expect(left.classList.contains('min-w-0')).toBe(true);
-    const hints = [...left.children].find((el) => el.textContent!.includes('/skills'))!;
-    expect(hints.classList.contains('truncate')).toBe(true);
-    expect(hints.classList.contains('min-w-0')).toBe(true);
-    expect(hints.classList.contains('hidden')).toBe(true);
     expect(left.contains(ring())).toBe(false);
   });
 });

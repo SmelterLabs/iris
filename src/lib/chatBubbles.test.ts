@@ -4,6 +4,8 @@ import {
   BUBBLE_FULL_WIDTH_BELOW_REM,
   BUBBLE_MAX_SHARE,
   BUBBLE_MAX_SHARE_PROPERTY,
+  BUBBLE_SIDE_ROOM_PROPERTY,
+  BUBBLE_SIDE_ROOM_REM,
   assistantBubbleWidth,
   bubbleAreaStyle,
   bubbleClass,
@@ -36,23 +38,16 @@ describe('bubble width share', () => {
   it('hands the share and the small-column width to CSS as custom properties', () => {
     expect(bubbleAreaStyle()).toBe(
       `${BUBBLE_MAX_SHARE_PROPERTY}: ${BUBBLE_MAX_SHARE * 100}%; ` +
-        `${BUBBLE_FULL_WIDTH_BELOW_PROPERTY}: ${BUBBLE_FULL_WIDTH_BELOW_REM}rem;`,
+        `${BUBBLE_FULL_WIDTH_BELOW_PROPERTY}: ${BUBBLE_FULL_WIDTH_BELOW_REM}rem; ` +
+        `${BUBBLE_SIDE_ROOM_PROPERTY}: ${BUBBLE_SIDE_ROOM_REM}rem;`,
     );
   });
 
-  it('leaves equal margins for long messages at every chat width', () => {
-    for (const option of CHAT_WIDTH_OPTIONS) {
-      const column = resolveChatColumnWidth(option.id, 1600);
-      const bubble = resolveBubbleMaxWidth(column);
-      expect(bubble / column).toBeCloseTo(BUBBLE_MAX_SHARE, 5);
-      expect((column - bubble) / 2).toBeCloseTo(column * 0.09, 5);
-    }
-  });
-
-  it('keeps the share when a sidebar or side panel squeezes the column', () => {
-    for (const column of [700, 560, 480]) {
-      expect(resolveBubbleMaxWidth(column)).toBeCloseTo(column * BUBBLE_MAX_SHARE, 5);
-    }
+  it('keeps replies at their width in every mode', () => {
+    const widths = CHAT_WIDTH_OPTIONS.map((option) =>
+      Math.round(resolveBubbleMaxWidth(resolveChatColumnWidth(option.id, 2000))),
+    );
+    expect(widths).toEqual([440, 568, 1233, 1443]);
   });
 
   it('lets both sides use the full width in a very narrow column', () => {
@@ -75,18 +70,10 @@ describe('bubble width share', () => {
 
   it('follows the root font size', () => {
     expect(resolveBubbleMaxWidth(500, 20)).toBe(480);
+    expect(resolveBubbleMaxWidth(768, 20)).toBe(518);
     expect(resolveBubbleMaxWidth(-10)).toBe(0);
   });
 
-  it('keeps the timestamp lane free beside a timed bubble', () => {
-    expect(resolveBubbleMaxWidth(1504, 16, 100)).toBeCloseTo(1504 * BUBBLE_MAX_SHARE, 5);
-    expect(resolveBubbleMaxWidth(768, 16, 72)).toBe(624);
-    expect(resolveBubbleMaxWidth(640, 16, 100)).toBe(440);
-    expect(resolveBubbleMaxWidth(500, 16, 72)).toBe(384);
-    // A narrow column, where a bubble could fill it: the lane is taken off.
-    expect(resolveBubbleMaxWidth(300, 16, 72)).toBe(228);
-    expect(resolveBubbleMaxWidth(50, 16, 72)).toBe(0);
-  });
 });
 
 describe('bubble classes', () => {
@@ -204,9 +191,11 @@ describe('bubble stylesheet contract', () => {
     const css = await readSource('../app.css');
     const bubble = rule(css, '.iris-bubble');
     expect(bubble).toMatch(/width:\s*fit-content/);
-    expect(bubble).toContain(`var(${BUBBLE_MAX_SHARE_PROPERTY})`);
-    expect(bubble).toContain(`var(${BUBBLE_FULL_WIDTH_BELOW_PROPERTY})`);
-    expect(bubble).toContain('max-width: min(100%, var(--iris-bubble-limit))');
+    expect(bubble).toContain('max-width: var(--iris-message-width)');
+    const width = /--iris-message-width:[^;]*;/.exec(css)?.[0] ?? '';
+    for (const name of [BUBBLE_MAX_SHARE_PROPERTY, BUBBLE_FULL_WIDTH_BELOW_PROPERTY, BUBBLE_SIDE_ROOM_PROPERTY]) {
+      expect(width).toContain(`var(${name})`);
+    }
     expect(bubble).not.toMatch(/\d(vw|vh|vmin|vmax|svw|lvw|dvw)\b/);
     expect(bubble).not.toMatch(/text-align/);
   });
@@ -216,6 +205,26 @@ describe('bubble stylesheet contract', () => {
     expect(rule(css, '.iris-bubble-user')).toMatch(/margin-left:\s*auto/);
     expect(rule(css, '.iris-bubble-assistant')).toMatch(/margin-right:\s*auto/);
     expect(rule(css, '.iris-bubble-wide')).toMatch(/width:\s*100%/);
+  });
+
+  it('gives the message box the width of a long message, in the same column', async () => {
+    const css = await readSource('../app.css');
+    const box = rule(css, '\n.iris-composer-column');
+    expect(box).toContain('width: 100%');
+    expect(box).toContain('max-width: var(--iris-message-width)');
+    const workspace = await readSource('./components/ChatWorkspace.svelte');
+    expect(workspace).toMatch(
+      /iris-chat-static-gutter[\s\S]{0,200}<div class="iris-chat-column">\s*<div\s+bind:this=\{composerColumnEl\}/,
+    );
+  });
+
+  it('draws tables in a reply without a box and keeps the box elsewhere', async () => {
+    const css = await readSource('../app.css');
+    const wrap = rule(css, '.iris-bubble .iris-md .iris-table-wrap');
+    expect(wrap).toMatch(/border:\s*0/);
+    expect(wrap).toMatch(/background-color:\s*transparent/);
+    expect(rule(css, '\n.iris-md .iris-table-wrap')).toMatch(/border:\s*1px/);
+    expect(rule(css, '.iris-md .iris-code-block')).toMatch(/background-color:\s*var\(--glass-code-bg\)/);
   });
 
   it('writes the share in one place only', async () => {

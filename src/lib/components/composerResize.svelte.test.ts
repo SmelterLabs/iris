@@ -51,7 +51,7 @@ function installLayoutMocks() {
   handle = document.querySelector<HTMLElement>('[data-composer-resize]')!;
 
   const header = workspace.querySelector<HTMLElement>('[data-chat-header]')!;
-  const composerArea = workspace.querySelector<HTMLElement>('.iris-chat-static-gutter')!;
+  const composerArea = workspace.querySelector<HTMLElement>('.iris-chat-static-gutter:not([data-task-room-probe])')!;
 
   textarea.style.lineHeight = `${LINE_HEIGHT}px`;
   textarea.style.paddingTop = '4px';

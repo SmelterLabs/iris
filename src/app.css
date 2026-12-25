@@ -288,6 +288,26 @@
   font-weight: 600;
 }
 
+/* In a reply a table has no box: the reply is its glass, and thin lines part the rows. */
+.iris-bubble .iris-md .iris-table-wrap {
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+}
+
+.iris-bubble .iris-md :is(th, td) {
+  padding-block: 0.6em;
+  border-right: 0;
+}
+
+.iris-bubble .iris-md :is(th, td):first-child {
+  padding-left: 0;
+}
+
+.iris-bubble .iris-md th {
+  background-color: transparent;
+}
+
 /* Code blocks with header + 1-click Copy */
 .iris-md .iris-code-block {
   /* Above the text around it, which cannot be drawn over the code that Copy takes. */
@@ -373,24 +393,35 @@
  *
  * The chat column is sized from the chat area's own box, never from the window:
  * no viewport units and no window breakpoints here. `ChatArea.svelte` sets
- * --iris-chat-max-width for the transcript. The composer keeps its own limit.
+ * --iris-chat-max-width for the column. A long message and the message box both take
+ * --iris-message-width of that column, so their edges line up at every setting.
  * ============================================================================ */
 .iris-chat-area {
   --iris-chat-gutter: 1.25rem;
   /* Matches the scrollbar width set in theme/glass.css. */
   --iris-chat-scrollbar: 7px;
+  /* The share, the floor and the room at the sides come from `chatBubbles.ts`. */
+  --iris-message-width: min(
+    100%,
+    max(
+      var(--iris-bubble-full-below),
+      min(var(--iris-bubble-max-share), 100% - 2 * var(--iris-bubble-side-room))
+    )
+  );
   min-width: 0;
 }
 
-.iris-composer-column,
 .iris-chat-column {
   width: 100%;
   max-width: var(--iris-chat-max-width, 48rem);
   margin-inline: auto;
 }
 
+/* Inside an `.iris-chat-column`, like the messages. */
 .iris-composer-column {
-  max-width: 60rem;
+  width: 100%;
+  max-width: var(--iris-message-width);
+  margin-inline: auto;
 }
 
 /* Balance the actual scrollbar on both sides, including on overlay-scrollbar systems. */
@@ -398,30 +429,25 @@
   scrollbar-gutter: stable both-edges;
 }
 
-.iris-chat-scroll-gutter,
-.iris-chat-static-gutter {
+.iris-chat-scroll-gutter {
   padding-inline: var(--iris-chat-gutter, 1.25rem);
 }
 
+/* A box that does not scroll adds the strip the transcript keeps for its scrollbar, as
+   measured by ChatWorkspace, so both hold a column of the same width. */
+.iris-chat-static-gutter {
+  padding-inline: calc(var(--iris-chat-gutter, 1.25rem) + var(--iris-chat-scroll-edge, 0px));
+}
+
 /* ----------------------------------------------------------------------------
- * Short messages sit on opposite sides of a centered reading column. Reserve
- * matching space for the timestamp on either side until that would squeeze
- * the text below its minimum. Then give up the empty side first.
+ * Short messages sit on opposite sides of a centered area; a long one fills it.
  * ---------------------------------------------------------------------------- */
 .iris-bubble {
+  position: relative;
   width: fit-content;
   min-width: 0;
-  --iris-msg-time-lane: 0px;
-  --iris-bubble-limit: max(
-    var(--iris-bubble-full-below),
-    min(var(--iris-bubble-max-share), 100% - 2 * var(--iris-msg-time-lane))
-  );
-  --iris-bubble-inset: clamp(
-    0px,
-    100% - var(--iris-msg-time-lane) - var(--iris-bubble-limit),
-    (100% - var(--iris-bubble-limit)) / 2
-  );
-  max-width: min(100%, var(--iris-bubble-limit));
+  --iris-bubble-inset: calc((100% - var(--iris-message-width)) / 2);
+  max-width: var(--iris-message-width);
 }
 
 .iris-bubble-user {
@@ -441,55 +467,72 @@
 }
 
 /* ----------------------------------------------------------------------------
- * Message timestamps (components/MessageTime.svelte): a small muted label beside
- * a bubble, vertically centred on it, on the side facing the middle of the chat:
- * left of your messages, right of the agent's. It is positioned outside the
- * bubble's box and takes no space in the flow. A timed bubble keeps a lane free
- * for it beside the bubble (--iris-msg-time-lane): the bubble's widest size is the
- * column minus that lane, so even a full-width reply leaves room. A long label
- * wraps onto a second line inside the lane. The lane, the gap and the text all
- * follow the chat text size, so the label fits at every size.
+ * Name, time and Copy of a message (components/MessageTime.svelte). In a reply they are
+ * its first line. Under your message they hang below the bubble, at its right edge, and
+ * may be wider than a short message; the bubble keeps the room for them.
  * ---------------------------------------------------------------------------- */
-.iris-bubble-timed {
-  --iris-msg-time-gap: calc(8px * var(--iris-text-scale, 1));
-  --iris-msg-time-lane: calc(4.5rem * var(--iris-text-scale, 1));
-  position: relative;
-  max-width: min(100% - var(--iris-msg-time-lane), var(--iris-bubble-limit));
-}
-
-/* Reserve the inline copy action's target even before hover. The clock keeps its full label width. */
-.iris-bubble-copy {
-  --iris-msg-time-gap: 36px;
-  --iris-msg-time-lane: calc(36px + 4rem * var(--iris-text-scale, 1));
-  position: relative;
-  max-width: min(100% - var(--iris-msg-time-lane), var(--iris-bubble-limit));
-}
-
-.iris-bubble-copy:has(.iris-msg-copy-only) {
-  --iris-msg-time-lane: 36px;
-}
-
-.iris-msg-copy {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  color: var(--text-dim);
-  cursor: pointer;
+.iris-msg-meta {
+  --iris-msg-meta-height: max(24px, calc(24px * var(--iris-text-scale, 1)));
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--iris-text-scale, 1));
+  height: var(--iris-msg-meta-height);
+  font-size: max(10px, calc(11px * var(--iris-text-scale, 1)));
+  line-height: 1.2;
+  white-space: nowrap;
+  /* Selecting and copying a message never takes its name or time along. */
   -webkit-user-select: none;
   user-select: none;
 }
 
-.iris-bubble-user .iris-msg-copy {
-  right: calc(100% + 4px);
+.iris-msg-meta-assistant {
+  margin-bottom: calc(6px * var(--iris-text-scale, 1));
 }
 
-.iris-bubble-assistant .iris-msg-copy {
-  left: calc(100% + 4px);
+.iris-msg-meta-user {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+}
+
+.iris-bubble-meta {
+  margin-bottom: calc(14px + max(24px, 24px * var(--iris-text-scale, 1)));
+}
+
+.iris-msg-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  font-size: calc(12px * var(--iris-text-scale, 1));
+  font-weight: 600;
+}
+
+.iris-msg-copy {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.iris-msg-copy svg {
+  width: max(14px, calc(14px * var(--iris-text-scale, 1)));
+  height: auto;
+}
+
+.iris-msg-meta-user .iris-msg-copy {
+  padding-inline: 5px;
+}
+
+.iris-msg-meta-assistant .iris-msg-copy {
+  margin-left: auto;
 }
 
 .iris-msg-copy:is(:hover, :focus-visible) {
@@ -499,25 +542,6 @@
 .iris-msg-copy-done,
 .iris-msg-copy-done:is(:hover, :focus-visible) {
   color: var(--ok-ink);
-}
-
-.iris-msg-copy-feedback {
-  position: absolute;
-  bottom: calc(100% + 4px);
-  left: 50%;
-  transform: translateX(-50%);
-  pointer-events: none;
-  padding: 0.125rem 0.4rem;
-  border-radius: 5px;
-  border: 1px solid var(--ok-edge);
-  background: var(--float-surface);
-  color: var(--ok-ink);
-  font-size: max(9px, calc(10px * var(--iris-text-scale, 1)));
-  font-weight: 500;
-  line-height: 1.3;
-  white-space: nowrap;
-  box-shadow: var(--float-shadow);
-  z-index: 4;
 }
 
 .iris-msg-footer {
@@ -554,33 +578,13 @@
 }
 
 .iris-msg-time {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  width: max-content;
-  max-width: calc(var(--iris-msg-time-lane) - var(--iris-msg-time-gap));
-  /* Never below 8px, so it stays readable at the smallest chat text size. */
-  font-size: max(8px, calc(9.5px * var(--iris-text-scale, 1)));
-  line-height: 1.2;
-  white-space: normal;
+  position: relative;
+  flex: none;
   font-variant-numeric: tabular-nums;
   color: var(--text-dim);
   border-radius: 3px;
-  /* Selecting and copying a message never takes its timestamp along. */
-  -webkit-user-select: none;
-  user-select: none;
   /* Reached with the keyboard near the top edge, the note above it stays in view. */
   scroll-margin-block: 3rem;
-}
-
-.iris-msg-time-user {
-  right: calc(100% + var(--iris-msg-time-gap));
-  text-align: right;
-}
-
-.iris-msg-time-assistant {
-  left: calc(100% + var(--iris-msg-time-gap));
-  text-align: left;
 }
 
 .iris-msg-time:hover {
@@ -618,7 +622,7 @@
 }
 
 /* Open the note towards the larger free area in the transcript. */
-.iris-bubble-timed:has(.iris-msg-time:focus-visible) {
+.iris-bubble:has(.iris-msg-time:focus-visible) {
   z-index: 1;
 }
 
@@ -1091,70 +1095,43 @@
 }
 
 /* ----------------------------------------------------------------------------
- * Compact window (the `compact:` variant above). A phone has no width to spare for a
- * lane beside each bubble, so a bubble takes the whole column and its time and copy
- * button sit on a line under it, at the bubble's own edge. Nothing docks beside the chat
- * in a compact window, so the window is the chat's own width here; the narrower gutter
- * is set on the chat area by `ChatArea.svelte`.
+ * Compact window (the `compact:` variant above). A phone has no width to spare beside a
+ * message, so a reply and the message box take the whole column, and Copy is sized for a
+ * thumb. Nothing docks beside the chat in a compact window, so the window is the chat's
+ * own width here; the narrower gutter is set on the chat area by `ChatArea.svelte`.
  * ---------------------------------------------------------------------------- */
 @media (max-width: 767.98px) {
   .iris-bubble,
-  .iris-bubble-timed,
-  .iris-bubble-copy {
-    --iris-msg-time-lane: 0px;
-    --iris-bubble-limit: 100%;
-    --iris-bubble-inset: 0px;
-    max-width: 100%;
+  .iris-composer-column {
+    --iris-message-width: 100%;
   }
 
   .iris-bubble-user {
     max-width: 92%;
   }
 
-  .iris-bubble-timed,
-  .iris-bubble-copy {
-    margin-bottom: 38px;
+  .iris-msg-meta {
+    --iris-msg-meta-height: 36px;
   }
 
-  .iris-msg-copy,
-  .iris-msg-time {
+  .iris-msg-meta-assistant {
+    margin-top: -6px;
+    margin-bottom: 2px;
+  }
+
+  .iris-msg-meta-user {
     top: calc(100% + 1px);
-    transform: none;
+    /* Clear of the count tabs at the edge of the chat. */
+    right: 12px;
+  }
+
+  .iris-bubble-meta {
+    margin-bottom: 42px;
   }
 
   .iris-msg-copy {
-    width: 36px;
+    min-width: 36px;
     height: 36px;
-  }
-
-  .iris-msg-time {
-    max-width: none;
-    line-height: 36px;
-    font-size: max(10px, calc(10.5px * var(--iris-text-scale, 1)));
-  }
-
-  .iris-bubble-user .iris-msg-copy {
-    right: 0;
-  }
-
-  .iris-bubble-assistant .iris-msg-copy {
-    left: 0;
-  }
-
-  .iris-bubble-user .iris-msg-time {
-    right: 4px;
-  }
-
-  .iris-bubble-assistant .iris-msg-time {
-    left: 4px;
-  }
-
-  .iris-bubble-copy.iris-bubble-user .iris-msg-time {
-    right: 40px;
-  }
-
-  .iris-bubble-copy.iris-bubble-assistant .iris-msg-time {
-    left: 40px;
   }
 }
 

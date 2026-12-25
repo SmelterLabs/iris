@@ -44,7 +44,7 @@
 
 <SettingRow
   label="Chat width"
-  description="{chatWidthOption(ui.chatWidth).description} The transcript stays centered over the message box. The box keeps its standard width and shrinks to fit smaller spaces."
+  description="{chatWidthOption(ui.chatWidth).description} The message box is as wide as a long reply, and both shrink to fit smaller spaces."
 >
   <ChoiceGroup
     label="Chat width"
@@ -90,7 +90,7 @@
 
 <SettingRow
   label="Show message timestamps"
-  description="A small time under each of your messages (when it was sent) and each reply (when it was finished). Hover a time, or reach it with the keyboard, for the full date and time."
+  description="A small time under each of your messages (when it was sent) and at the top of each reply (when it was finished). Hover a time, or reach it with the keyboard, for the full date and time."
 >
   <ChoiceGroup
     label="Show message timestamps"
