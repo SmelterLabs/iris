@@ -96,7 +96,7 @@
   {:else}
     <div class="iris-hairline-b flex shrink-0 items-center justify-between gap-1 px-2 py-1">
       <div class="min-w-0">
-        <div class="truncate text-scaled-[12px] font-normal iris-ink">
+        <div class="truncate text-scaled-[12px] font-normal iris-ink compact:whitespace-normal">
           {items.length > 0 ? summary.headline : 'Sub-agents'}
         </div>
       </div>

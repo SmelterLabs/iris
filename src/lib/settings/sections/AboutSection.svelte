@@ -11,6 +11,8 @@
     type BrowserLeftovers,
   } from '../../ipc';
   import { formatAppVersion } from '../../statusBar';
+  import { viewport } from '../../compactViewport.svelte';
+  import { isTauriRuntime } from '../../transport';
   import type { UpdateChannel, UpdateCheckResult } from '../../types';
   import { formatBuildCommit, formatBuildStamp } from '../options';
   import SettingRow from '../SettingRow.svelte';
@@ -301,14 +303,18 @@
   label="Configuration file"
   description="Hosts, agents, projects and these settings are stored in this file. Gateway keys are not: they stay in the system credential store."
 >
-  <button
-    type="button"
-    class="iris-control px-3 py-1.5 text-xs disabled:opacity-50"
-    disabled={opening}
-    onclick={handleOpenFolder}
-  >
-    Open containing folder
-  </button>
+  {#if isTauriRuntime() || !viewport.compact}
+    <button
+      type="button"
+      class="iris-control px-3 py-1.5 text-xs disabled:opacity-50"
+      disabled={opening}
+      onclick={handleOpenFolder}
+    >
+      Open containing folder
+    </button>
+  {:else}
+    <span class="text-xs iris-muted">On the computer Iris runs on</span>
+  {/if}
 </SettingRow>
 
 <p class="iris-card-subtle select-text break-all px-3 py-2 font-mono text-[11px] iris-muted">

@@ -14,6 +14,7 @@
     role="region"
     aria-label="Install Iris"
     data-install-banner={advice.how}
+    data-phone-ui
   >
     <p class="min-w-0 flex-1 basis-56 leading-relaxed iris-muted">
       <span class="font-medium iris-ink">Install Iris as an app</span> to use it full screen, without the browser's

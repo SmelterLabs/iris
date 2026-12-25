@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { viewport } from '../compactViewport.svelte';
   import { onDestroy, untrack } from 'svelte';
   import { isArtifactPreviewable, detectArtifactFormat, openInArtifacts } from '../artifacts';
   import {
@@ -21,13 +22,14 @@
     type GitDot,
     type GitIndex,
   } from '../fileExplorer';
-  import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
+  import { menuTarget, openContextMenu, type MenuEntry } from '../contextMenu.svelte';
   import { fileEntryMenuItems } from '../contextMenus/files';
   import { provideRailTabActions } from '../contextMenus/rightRail';
   import { fileExplorerBackend, type FileExplorerBackend } from '../fileExplorerIpc';
   import { railRequests } from '../railRequests.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import FileExplorerIcon from './FileExplorerIcon.svelte';
+  import SidebarIcon from './SidebarIcon.svelte';
   import RightRailIcon from './RightRailIcon.svelte';
 
   /**
@@ -353,7 +355,14 @@
     const entry = target.entry;
     selectedPath = entry.path;
     return fileEntryMenuItems(
-      { kind: entry.kind, canOpen: canOpen(entry), canAttach, canReveal, revealTitle },
+      {
+        kind: entry.kind,
+        canOpen: canOpen(entry),
+        canAttach,
+        canReveal,
+        revealTitle,
+        offerReveal: canReveal || !viewport.compact,
+      },
       {
         open: () => openEntry(entry),
         attach: () => attachEntry(target),
@@ -363,6 +372,18 @@
         reveal: () => reveal(folderOf(entry)),
       },
     );
+  }
+
+  function openEntryMenu(target: Target, event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    openContextMenu({
+      x: Math.round(rect.left),
+      y: Math.round(rect.bottom),
+      label: `Actions for ${target.entry.name}`,
+      items: entryMenu(target),
+      viaKeyboard: event.detail === 0,
+      opener: event.currentTarget,
+    });
   }
 
   // The tab's header in the rail offers Reload while this body is mounted.
@@ -486,6 +507,22 @@
     {#if loading}
       <span class="iris-file-hint" role="status">Loading…</span>
     {/if}
+    {#if viewport.compact}
+      <!-- A finger cannot hover: the row's menu has a button of its own. -->
+      <button
+        type="button"
+        class="iris-file-action iris-file-more"
+        aria-label="Actions for {entry.name}"
+        aria-haspopup="menu"
+        data-file-action="more"
+        onclick={(e) => {
+          e.stopPropagation();
+          openEntryMenu(target, e);
+        }}
+      >
+        <SidebarIcon name="kebab" size={16} />
+      </button>
+    {:else}
     <span class="iris-file-actions">
       {#if canOpen(entry)}
         <button
@@ -534,6 +571,7 @@
         <FileExplorerIcon name="copy" class="h-3 w-3" />
       </button>
     </span>
+    {/if}
     {#if dot}
       <span
         class="iris-file-dot iris-file-dot-{dot}"
@@ -636,17 +674,20 @@
           >
             <FileExplorerIcon name="refresh" class="h-3.5 w-3.5 {refreshing ? 'iris-file-spin' : ''}" />
           </button>
-          <button
-            type="button"
-            class="iris-file-tool"
-            title={revealTitle}
-            aria-label="Open in the file manager"
-            disabled={!canReveal}
-            data-files-reveal
-            onclick={() => void reveal(shownRoot)}
-          >
-            <FileExplorerIcon name="reveal" />
-          </button>
+          <!-- Never possible from a phone, where a button for it would only take room. -->
+          {#if canReveal || !viewport.compact}
+            <button
+              type="button"
+              class="iris-file-tool"
+              title={revealTitle}
+              aria-label="Open in the file manager"
+              disabled={!canReveal}
+              data-files-reveal
+              onclick={() => void reveal(shownRoot)}
+            >
+              <FileExplorerIcon name="reveal" />
+            </button>
+          {/if}
         </div>
       </div>
       <div class="relative">

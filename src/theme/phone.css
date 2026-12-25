@@ -1,0 +1,157 @@
+/*
+ * The screens around the conversation in a compact window (the `compact:` variant of app.css):
+ * Settings, Schedules, the workspace rail, every dialog and the notices. A control is at least
+ * 44 px both ways, and a text field is 16 px, the size below which a phone zooms the page when
+ * the field is tapped.
+ *
+ * It applies inside these surfaces, so a new control in one of them needs nothing of its own.
+ * `data-phone-ui` brings it to anything else. The top bar, the session drawer and the message
+ * box have their own rules in app.css.
+ */
+@media (max-width: 767.98px), (max-height: 499.98px) {
+  :is(.iris-settings-surface, .iris-right-rail, .iris-modal-backdrop, [data-phone-ui]) {
+    :is(button, summary, select, [role='tab'], [role='button']) {
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    :is(.iris-control, .iris-control-active, .iris-btn-primary, .iris-btn-danger, .iris-btn-ok, .iris-btn-warn) {
+      font-size: 13px;
+    }
+
+    :is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']), select, textarea) {
+      min-height: 44px;
+      font-size: 16px;
+    }
+
+    /* A field drawn by the label around it. */
+    label.iris-input {
+      padding-block: 0;
+    }
+
+    /* A long choice is cut inside its list, never by the edge of the screen. */
+    select,
+    label {
+      max-width: 100%;
+    }
+
+    summary {
+      align-content: center;
+    }
+
+    /* The whole line of a checkbox answers. */
+    label:has(> :is([type='checkbox'], [type='radio'])) {
+      min-height: 44px;
+      align-items: center;
+
+      > input {
+        flex-shrink: 0;
+        width: 18px;
+        height: 18px;
+        margin-block: 0;
+      }
+    }
+
+    /* A button that is part of a sentence keeps its line and answers around it. */
+    p button {
+      position: relative;
+      min-width: 0;
+      min-height: 0;
+
+      &::after {
+        content: '';
+        position: absolute;
+        inset: -14px -6px;
+      }
+    }
+  }
+
+  /* A row of the file tree, and its menu button. */
+  .iris-right-rail .iris-file-row {
+    height: 44px;
+    padding-right: 0;
+    font-size: 14px;
+  }
+
+  .iris-right-rail .iris-file-more {
+    order: 1;
+    width: 44px;
+    margin-left: 0;
+  }
+
+  .iris-right-rail .iris-file-row .iris-file-dot {
+    margin-left: auto;
+  }
+
+  .iris-right-rail .iris-file-row:not(:has(.iris-file-dot)) .iris-file-more {
+    margin-left: auto;
+  }
+
+  .iris-right-rail .iris-file-crumbs {
+    font-size: 13px;
+  }
+
+  /* A line number is as tall as its line, like a link in a sentence: a diff has to be read too. */
+  .iris-right-rail .iris-diff-row .iris-diff-numbers {
+    min-height: 0;
+    align-items: center;
+  }
+
+  /*
+   * Dialogs. The backdrop is what the keyboard leaves of the screen (lib/keyboardInset.ts), and
+   * a dialog taller than that scrolls inside itself.
+   */
+  .iris-modal-backdrop:not(button) {
+    top: var(--iris-covered-top, 0px);
+    bottom: var(--iris-covered-bottom, 0px);
+    padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+
+    > :is([role='dialog'], [role='alertdialog']) {
+      max-height: 100%;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+  }
+
+  /* The heading with Close, and the row of main buttons, stay while the rest scrolls. */
+  :is([role='dialog'], [role='alertdialog']):has(> [data-dialog-head]) {
+    padding: 16px;
+  }
+
+  [data-dialog-head],
+  [data-dialog-actions] {
+    position: sticky;
+    z-index: 2;
+    /* One pixel short of the dialog, whose own edge stays in sight. */
+    margin-inline: -15px;
+    padding-inline: 15px;
+    background: var(--float-surface);
+  }
+
+  [data-dialog-head] {
+    top: -15px;
+    margin-top: -15px;
+    padding-block: 6px;
+  }
+
+  [data-dialog-actions] {
+    bottom: -15px;
+    margin-bottom: -15px;
+    padding-block: 8px;
+  }
+
+  /* The same row in a form that scrolls by itself, without the padding of the dialog. */
+  [data-form-actions] {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    padding-block: 8px;
+    background: var(--float-surface);
+  }
+
+  .iris-settings-surface,
+  [data-right-rail='overlay'] {
+    bottom: var(--iris-covered-bottom, 0px);
+  }
+}

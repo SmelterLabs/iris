@@ -272,7 +272,7 @@
 
         {#if customizeOpen}
           <div
-            class="iris-float absolute right-0 top-7 z-30 w-52 rounded-xl p-2 text-xs"
+            class="iris-float absolute right-0 top-7 z-30 w-52 rounded-xl p-2 text-xs compact:top-full compact:max-h-[calc(100dvh-11rem)] compact:overflow-y-auto"
             role="menu"
             aria-label="Customize environment sections"
             data-customize-popover

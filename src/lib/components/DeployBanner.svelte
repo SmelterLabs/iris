@@ -225,6 +225,7 @@
   <div
     role="status"
     aria-live="polite"
+    data-phone-ui
     class="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b px-3 py-1.5 text-xs {containerClass}"
   >
     <div class="flex min-w-0 flex-wrap items-center gap-2">
@@ -251,7 +252,7 @@
       {/if}
 
       {#if model.detail}
-        <span class="truncate text-[11px] opacity-80" title={model.detail}>
+        <span class="truncate text-[11px] opacity-80 compact:whitespace-normal compact:text-xs" title={model.detail}>
           {model.detail}
         </span>
       {/if}
@@ -264,7 +265,7 @@
       {/if}
     </div>
 
-    <div class="flex shrink-0 items-center gap-1.5">
+    <div class="flex shrink-0 items-center gap-1.5 compact:min-w-0 compact:shrink compact:flex-wrap">
       {#if confirmingAction}
         <span class="text-[11px] text-amber-200">
           {model.activeRunsWarning} — proceed?

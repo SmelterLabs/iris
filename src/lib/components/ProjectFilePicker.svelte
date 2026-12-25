@@ -271,7 +271,7 @@
       </div>
 
       <div class="iris-hairline-t mt-2 flex items-center justify-between gap-3 pt-2.5">
-        <span class="min-w-0 truncate text-[10.5px] iris-dim">
+        <span class="min-w-0 truncate text-[10.5px] iris-dim compact:whitespace-normal">
           {viewport.compact ? 'Tap to choose.' : 'Up/Down to move · Enter to choose · Ctrl+Enter to attach.'} The agent opens these by path; nothing is copied.
         </span>
         <div class="flex shrink-0 items-center gap-2">

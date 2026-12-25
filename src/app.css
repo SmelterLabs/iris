@@ -4,6 +4,7 @@
 @import "./theme/morning.css";
 @import "./theme/touch.css";
 @import "./theme/glass.css";
+@import "./theme/phone.css";
 
 /* A phone-sized window: narrower than a tablet in portrait, or too short for three panes
    (a phone on its side). The same rule as `isCompactViewport` in lib/compactViewport.svelte.ts;

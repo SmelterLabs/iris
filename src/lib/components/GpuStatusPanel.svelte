@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import { viewport } from '../compactViewport.svelte';
   import { portal } from '../menuKeys';
   import { gpuGb, gpuMemoryPercent, gpuTone, type GpuDevice, type GpuHost } from '../gpuStatus';
   import {
@@ -104,6 +105,11 @@
   const loading = $derived(hosts.some((host) => readings[host.hostId] === undefined));
 
   function reposition() {
+    // Above the status bar there is room; on a phone the panel takes the foot of the screen.
+    if (viewport.compact) {
+      placement = { width: window.innerWidth - 16, right: 8, bottom: 8, maxHeight: window.innerHeight - 16 };
+      return;
+    }
     const rect = anchor.getBoundingClientRect();
     const width = Math.max(1, Math.min(340, window.innerWidth - 16));
     const bottom = window.innerHeight - rect.top + 6;
@@ -161,6 +167,7 @@
   role="dialog"
   aria-label="GPU status across connected hosts"
   tabindex="-1"
+  data-phone-ui
   class="iris-float gpu-panel fixed z-[60] text-xs iris-text"
   style="right: {placement.right}px; bottom: {placement.bottom}px; width: {placement.width}px; max-height: {placement.maxHeight}px;"
 >

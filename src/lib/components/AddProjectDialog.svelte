@@ -267,7 +267,8 @@
           <p class="iris-tint-err rounded-lg px-3 py-2 text-[11px]" role="alert">{formError}</p>
         {/if}
 
-        <div class="flex items-center justify-end gap-2 pt-1">
+        <!-- The form scrolls in a small window; its buttons stay in sight. -->
+        <div class="flex items-center justify-end gap-2 pt-1" data-form-actions>
           <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={onClose}>Cancel</button>
           <button type="submit" class="iris-btn-primary px-3.5 py-1.5 text-xs disabled:opacity-50" disabled={!canAdd}>
             {saving ? 'Adding…' : 'Add project'}

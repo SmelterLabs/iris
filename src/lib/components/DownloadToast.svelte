@@ -121,7 +121,7 @@
 </script>
 
 {#if notice}
-  <div class="pointer-events-none fixed bottom-10 right-4 z-[70] flex max-w-[calc(100vw-2rem)] justify-end">
+  <div class="pointer-events-none fixed bottom-10 right-4 z-[70] flex max-w-[calc(100vw-2rem)] justify-end" data-phone-ui>
     <div
       role="status"
       aria-live="polite"

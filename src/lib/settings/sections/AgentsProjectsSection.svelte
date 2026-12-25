@@ -674,7 +674,7 @@
     {@const removing = mode.kind === 'remove-agent' && mode.id === agent.id}
     <div class="iris-card px-4 py-3.5">
       <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-        <div class="min-w-0 flex-1">
+        <div class="min-w-0 flex-1 max-md:basis-full">
           <div class="flex items-center gap-2">
             <span
               class="iris-agent-dot h-2.5 w-2.5 shrink-0 rounded-full"
@@ -791,7 +791,7 @@
     {@const defaultAgent = agents.find((a) => a.id === project.defaultAgentId) ?? null}
     <div id="settings-project-{project.id}" class="iris-card px-4 py-3.5">
       <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-        <div class="min-w-0 flex-1">
+        <div class="min-w-0 flex-1 max-md:basis-full">
           <div class="truncate text-[13px] font-medium iris-ink">{project.name}</div>
           <div class="mt-1 select-text break-all font-mono text-[11px] iris-muted">{project.path}</div>
           {#if dependents.length > 0}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
   import { createGpuPoller, describeGpu, getHostGpus, GPU_IDLE_INTERVAL_MS, GPU_STREAMING_INTERVAL_MS, type GpuDevice, type GpuHost } from '../gpuStatus';
   import GpuStatusPanel from './GpuStatusPanel.svelte';
   import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
@@ -26,6 +26,7 @@
   } from '../statusBar';
   import type {
     DeployStatus,
+    HostHealthStatus,
     RunUsage,
     SessionDensity,
     TurnRate,
@@ -43,9 +44,18 @@
    *
    * The cache timer fires only when the countdown text changes. GPU readings are polled
    * independently, only while the bar and window are visible and focused.
+   *
+   * `asPage` draws the same readings as a page of Settings, for a phone, which has no room for
+   * the bar: every item with its name and its details, whatever was taken off the bar, and the
+   * state of each gateway.
    */
   interface Props {
     density: SessionDensity;
+    asPage?: boolean;
+    /** Every configured gateway, for the page. */
+    hostStates?: readonly HostHealthStatus[];
+    /** Open another page of Settings from the page. */
+    onOpenSection?: ((id: string) => void) | null;
     /** Session figures are shown only while a session is in view. */
     sessionActive: boolean;
     metrics: SessionMetricsView | null;
@@ -91,6 +101,9 @@
 
   let {
     density,
+    asPage = false,
+    hostStates = [],
+    onOpenSection = null,
     sessionActive,
     metrics,
     runUsage = null,
@@ -133,14 +146,20 @@
   let gpuTrigger = $state<HTMLButtonElement | null>(null);
   let pageVisible = $state(typeof document === 'undefined' || !document.hidden);
   const gpuPanelId = $props.id();
-  const gpuEnabled = $derived(!hiddenItems.includes('gpu') && gpuHostId !== null);
-  const gpuTargets = $derived(
-    gpuEnabled && gpuHostId
-      ? [...new Set([gpuHostId, ...(gpuOpen ? gpuHosts.map((host) => host.hostId) : [])])]
-      : [],
+  const gpuEnabled = $derived(asPage || (!hiddenItems.includes('gpu') && gpuHostId !== null));
+  const gpuTargets = $derived.by(() => {
+    if (!gpuEnabled) return [];
+    const all = asPage || gpuOpen ? gpuHosts.map((host) => host.hostId) : [];
+    return [...new Set(gpuHostId ? [gpuHostId, ...all] : all)];
+  });
+  /** The host the item speaks for: that of the open chat. The page takes any that has GPUs. */
+  const gpuShownHostId = $derived(
+    asPage && !(gpuHostId && gpuReadings[gpuHostId]?.length)
+      ? (gpuHosts.find((host) => gpuReadings[host.hostId]?.length)?.hostId ?? gpuHostId)
+      : gpuHostId,
   );
-  const gpuSegment = $derived(gpuHostId
-    ? describeGpu(gpuReadings[gpuHostId] ?? [], gpuOpen || gpuHosts.some((host) => host.hostId !== gpuHostId))
+  const gpuSegment = $derived(gpuShownHostId
+    ? describeGpu(gpuReadings[gpuShownHostId] ?? [], gpuOpen || gpuHosts.some((host) => host.hostId !== gpuShownHostId))
     : null);
   const gpuPoller = createGpuPoller(getHostGpus, (hostId, devices) => {
     gpuReadings = { ...gpuReadings, [hostId]: devices };
@@ -163,6 +182,11 @@
     gpuOpen = false;
     if (restoreFocus) gpuTrigger?.focus();
   }
+
+  // The bar's own reading follows its setting; the page asks when it is opened.
+  onMount(() => {
+    if (asPage) onRefreshAccountUsage?.();
+  });
 
   let countdownTick = $state(0);
   let barWidth = $state(0);
@@ -252,7 +276,7 @@
   }
 
   const modes = $derived(resolveSegmentModes(segments, barWidth));
-  const gpuFits = $derived(modes.gpu !== 'hidden');
+  const gpuFits = $derived(asPage || modes.gpu !== 'hidden');
   const visible = $derived(segments.filter((segment) => (modes[segment.id] ?? 'full') !== 'hidden'));
   const leftSegments = $derived(visible.filter((segment) => segment.side === 'left'));
   const rightSegments = $derived(visible.filter((segment) => segment.side === 'right'));
@@ -368,6 +392,131 @@
 <svelte:window onkeydown={dismissOnEscape} />
 <svelte:document onvisibilitychange={() => (pageVisible = !document.hidden)} />
 
+{#snippet pageRow(segment: StatusSegment)}
+  <!-- A tooltip opens with the name of its reading, which the row already shows. -->
+  {@const lines = segment.tooltip.split('\n')}
+  {@const detail = (lines[0] === segment.label ? lines.slice(1) : lines).join('\n')}
+  <div class="py-2.5" data-segment={segment.id}>
+    <div class="flex flex-wrap items-baseline justify-between gap-x-3">
+      <span class="text-[13px] iris-ink">{segment.label}</span>
+      <span class="text-[13px] {TONE_CLASS[segment.tone]}">{segment.text.trim()}</span>
+    </div>
+    <p class="mt-0.5 whitespace-pre-line text-xs leading-relaxed iris-muted [overflow-wrap:anywhere]">{detail}</p>
+  </div>
+{/snippet}
+
+{#snippet card(title: string, body: Snippet, action: string | null = null, section: string | null = null)}
+  <section class="iris-card px-4 py-3" aria-label={title}>
+    <div class="flex items-center justify-between gap-3">
+      <h2 class="text-[13px] font-medium iris-ink">{title}</h2>
+      {#if action && section && onOpenSection}
+        <button type="button" class="iris-control px-3" onclick={() => onOpenSection(section)}>{action}</button>
+      {/if}
+    </div>
+    {@render body()}
+  </section>
+{/snippet}
+
+{#if asPage}
+  {@const update = allSegments.find((segment) => segment.id === 'update')}
+  <div class="space-y-3" data-status-page>
+    {#if update}
+      <button type="button" class="iris-btn-primary w-full px-4 py-2 text-sm" data-segment="update" onclick={onOpenUpdate}>
+        Update available
+      </button>
+    {/if}
+
+    {#snippet gateways()}
+      {#each hostStates as host (host.hostId)}
+        <div class="flex items-baseline gap-2 py-2" data-status-host={host.hostId}>
+          <span class="h-2 w-2 shrink-0 rounded-full {host.online ? 'iris-dot-ok' : 'iris-dot-err'}" aria-hidden="true"></span>
+          <div class="min-w-0 flex-1 text-[13px] [overflow-wrap:anywhere]">
+            <span class="iris-ink">{host.name}</span>
+            <span class="iris-muted">{host.online ? 'Online' : 'Offline'}{host.version ? ` · Hermes ${host.version}` : ''}</span>
+            {#each [...(host.error ? [host.error] : []), ...(host.issues ?? [])] as line (line)}
+              <p class="text-xs leading-relaxed iris-muted">{line}</p>
+            {/each}
+          </div>
+        </div>
+      {:else}
+        <p class="py-2 text-xs iris-muted">No gateway is set up yet.</p>
+      {/each}
+    {/snippet}
+    {@render card('Gateways', gateways, 'Manage', 'hosts')}
+
+    {#snippet chat()}
+      {#if sessionActive}
+        <div class="iris-status-rows">
+          {#each allSegments.filter((segment) => segment.side === 'left' && segment.id !== 'gpu') as segment (segment.id)}
+            {@render pageRow(segment)}
+          {/each}
+        </div>
+      {:else}
+        <p class="py-2 text-xs iris-muted">Open a chat to see its figures here.</p>
+      {/if}
+    {/snippet}
+    {@render card('Open chat', chat)}
+
+    {#snippet gpus()}
+      {#if gpuSegment}
+        <button
+          type="button"
+          bind:this={gpuTrigger}
+          class="iris-control mt-2 flex w-full items-center justify-between gap-3 px-3"
+          data-segment="gpu"
+          aria-expanded={gpuOpen}
+          aria-haspopup="dialog"
+          aria-controls={gpuOpen ? gpuPanelId : undefined}
+          onclick={() => (gpuOpen = !gpuOpen)}
+        >
+          <span class={TONE_CLASS[gpuSegment.tone]}>{gpuSegment.text}</span>
+          <span class="iris-muted">Details</span>
+        </button>
+      {:else}
+        <p class="py-2 text-xs iris-muted">No connected gateway reports a GPU.</p>
+      {/if}
+    {/snippet}
+    {@render card('GPUs', gpus)}
+
+    {#snippet usage()}
+      {#each accountUsage as item (item.provider)}
+        <div class="py-2" data-account-usage-provider={item.provider}>
+          <div class="flex items-center gap-2 text-[13px]">
+            <LabIcon icon={item.icon} label={item.name} />
+            <span class="min-w-0 flex-1 iris-ink">{item.name}</span>
+            <span class="iris-text">{item.percent !== null ? `${item.percent}% used` : (item.statusLabel ?? DASH)}</span>
+          </div>
+          <p class="mt-0.5 whitespace-pre-line text-xs leading-relaxed iris-muted [overflow-wrap:anywhere]">{item.tooltip}</p>
+        </div>
+      {:else}
+        <p class="py-2 text-xs iris-muted">
+          {refreshingAccountUsage ? 'Reading the usage…' : 'No provider reports its usage.'}
+        </p>
+      {/each}
+      {#if onRefreshAccountUsage}
+        <button
+          type="button"
+          class="iris-control mt-1 px-3"
+          data-refresh-account-usage
+          disabled={refreshingAccountUsage}
+          onclick={() => onRefreshAccountUsage?.()}
+        >
+          Refresh
+        </button>
+      {/if}
+    {/snippet}
+    {@render card('Account usage', usage, 'Accounts', 'accounts')}
+
+    {#snippet versions()}
+      <div class="iris-status-rows">
+        {#each allSegments.filter((segment) => segment.side === 'right' && segment.id !== 'update' && segment.id !== 'gpu') as segment (segment.id)}
+          {@render pageRow(segment)}
+        {/each}
+      </div>
+    {/snippet}
+    {@render card('Versions', versions, 'About', 'about')}
+  </div>
+{:else}
 <footer
   class="iris-statusbar {density === 'compact' ? 'iris-statusbar-compact' : ''}"
   aria-label="Status bar"
@@ -438,6 +587,7 @@
     {/each}
   </div>
 </footer>
+{/if}
 
 {#if gpuOpen && gpuTrigger}
   <GpuStatusPanel
@@ -457,6 +607,10 @@
   .iris-statusbar {
     position: relative;
     overflow: visible;
+  }
+
+  .iris-status-rows > :global(* + *) {
+    border-top: 1px solid var(--glass-hairline);
   }
 
   .details-trigger:focus-visible {

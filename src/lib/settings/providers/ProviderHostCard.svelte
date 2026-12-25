@@ -116,12 +116,12 @@
         {/if}
       </p>
     </div>
-    <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+    <div class="flex shrink-0 flex-wrap items-center gap-1.5 max-md:w-full max-md:flex-nowrap">
       {#if agents.length > 1}
         <label class="sr-only" for="provider-profile-{host.id}">Agent profile on {host.name}</label>
         <select
           id="provider-profile-{host.id}"
-          class="iris-control px-2 py-1 text-[11px]"
+          class="iris-control px-2 py-1 text-[11px] max-md:flex-1"
           value={agentId}
           disabled={loading || refreshing}
           title="Each agent profile on a host has its own provider sign-ins"

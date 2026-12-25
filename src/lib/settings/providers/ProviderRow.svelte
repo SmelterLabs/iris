@@ -349,7 +349,7 @@
             {view.canDeviceLogin || view.canSetApiKey ? 'Or run' : 'Run'} this in a terminal on {hostName}
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <code class="iris-input min-w-0 flex-1 select-all break-all px-2.5 py-1.5 font-mono text-[11px] iris-ink">
+            <code class="iris-input min-w-0 flex-1 select-all break-all px-2.5 max-md:basis-full max-md:[word-break:normal] max-md:[overflow-wrap:anywhere] py-1.5 font-mono text-[11px] iris-ink">
               {view.command}
             </code>
             <button type="button" class="iris-control px-2.5 py-1.5 text-[11px]" onclick={() => void handleCopy('command', view.command!)}>

@@ -33,6 +33,7 @@ function follow(read: () => boolean): () => boolean {
 }
 
 const compact = follow(() => isCompactViewport(window.innerWidth, window.innerHeight));
+const narrow = follow(() => window.innerWidth > 0 && window.innerWidth < COMPACT_BELOW_WIDTH);
 const short = follow(() => window.innerHeight > 0 && window.innerHeight < COMPACT_BELOW_HEIGHT);
 
 const coarse = () => typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
@@ -46,6 +47,10 @@ export const viewport = {
   /** Reactive: read it in markup, `$derived` or `$effect` and it follows the window. */
   get compact(): boolean {
     return compact();
+  },
+  /** Reactive as well: no width to spare, as on a phone held upright. Always compact too. */
+  get narrow(): boolean {
+    return narrow();
   },
   /** Reactive as well: no height to spare, as on a phone on its side. Always compact too. */
   get short(): boolean {
