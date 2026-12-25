@@ -35,6 +35,7 @@ desktop = [
     "dep:portable-pty",
     "dep:webview2-com",
     "dep:windows-core",
+    "dep:windows",
     "dep:webkit2gtk",
 ]
 web = [
@@ -91,6 +92,8 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 [target.'cfg(windows)'.dependencies]
 webview2-com = { version = "0.39", optional = true }
 windows-core = { version = "0.62", optional = true }
+# Alerts as Windows notifications, and the registry key that gives them Iris's name and icon.
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Registry"], optional = true }
 
 # Voice calls: the webview setting and permission request for microphone capture. The same
 # version and feature level Tauri's runtime already builds with.

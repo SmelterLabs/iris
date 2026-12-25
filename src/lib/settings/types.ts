@@ -1,3 +1,4 @@
+import type { AlertKind } from '../alerts.svelte';
 import type {
   ActivityDetailMode,
   AgentConfig,
@@ -60,6 +61,8 @@ export interface SettingsUiState {
   updateChannel: UpdateChannel;
   /** Whether Iris re-attaches and resumes active sessions after app or local gateway restarts. */
   autoResumeAfterRestart: boolean;
+  /** The kinds of computer alert that are turned off. */
+  mutedAlerts: readonly AlertKind[];
 }
 
 /** The configured roster, for sections that offer hosts, agents or projects to choose from. */

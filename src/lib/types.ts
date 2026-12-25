@@ -170,6 +170,8 @@ export interface UiPreferences {
   updateChannel?: UpdateChannel;
   /** Whether Iris automatically resumes active sessions after app or local gateway restarts (default `true`). */
   autoResumeAfterRestart?: boolean;
+  /** Kinds of alert turned off; missing means none (see `alerts.svelte.ts`). */
+  mutedAlerts?: string[];
   /** Whether the right rail is open; missing means closed (see `rightRail.ts`). */
   rightRailOpen?: boolean;
   /** Right rail width in pixels; clamped by the UI when read and when shown. */

@@ -11,7 +11,9 @@
 
   /* Typography */
   --font-ui: "Inter Variable", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "IBM Plex Mono", "Cascadia Code", "JetBrains Mono", ui-monospace, monospace;
+  /* No font here may have ligatures: they draw === as three lines. Cascadia Mono is Cascadia
+     Code without them. */
+  --font-mono: "IBM Plex Mono", "Cascadia Mono", ui-monospace, monospace;
 
   /* Canvas & Dual-Light Ambient Glow */
   --bg: #15141d;

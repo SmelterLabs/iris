@@ -44,6 +44,10 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
   { section: 'appearance', label: 'Status bar', words: 'context cache tokens' },
   { section: 'appearance', label: 'Status bar GPU status', words: 'video memory' },
   { section: 'appearance', label: 'Status bar account usage', words: 'quota' },
+  { section: 'appearance', label: 'Alerts on this device', words: 'notifications blocked permission test' },
+  { section: 'appearance', label: 'Alert when an agent needs you', words: 'notifications approval question' },
+  { section: 'appearance', label: 'Alert when long work finishes', words: 'notifications done completed' },
+  { section: 'appearance', label: 'Alert when work fails', words: 'notifications failure error' },
 
   { section: 'sidebar', label: 'Grouping', words: 'group sessions by date' },
   { section: 'sidebar', label: 'Ordering', words: 'sort sessions by title sorting' },
