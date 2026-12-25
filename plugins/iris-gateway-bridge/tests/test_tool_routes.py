@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import importlib
 import json
 import sys
 import types
@@ -11,17 +11,11 @@ from types import SimpleNamespace
 import pytest
 
 
-def _load_module(filename: str, mod_name: str):
-    path = Path(__file__).resolve().parents[1] / filename
-    spec = importlib.util.spec_from_file_location(mod_name, path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-tr = _load_module("tool_routes.py", "iris_gateway_bridge_tool_routes_test")
-mc = _load_module("model_chain.py", "iris_gateway_bridge_model_chain_tool_routes_test")
+_pkg = types.ModuleType("iris_tool_routes_test")
+_pkg.__path__ = [str(Path(__file__).resolve().parents[1])]
+sys.modules[_pkg.__name__] = _pkg
+tr = importlib.import_module(f"{_pkg.__name__}.tool_routes")
+mc = importlib.import_module(f"{_pkg.__name__}.model_chain")
 
 
 def _body(response) -> dict:

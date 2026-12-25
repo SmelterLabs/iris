@@ -14,7 +14,9 @@ native WebSocket ``plugin-rpc-v1``:
 Whenever ``delegation.provider`` changes or is cleared back to inherit, any stale
 ``delegation.base_url``, ``delegation.api_mode``, and ``delegation.api_key`` keys
 are removed so spawned sub-agents never 404 against a previous provider's endpoint.
-Secrets and endpoint URLs are never returned to clients.
+Secrets and endpoint URLs are never returned to clients. Provider and model are read,
+answered and saved as written in the configuration, and a client cannot add an environment
+reference to it (see "environment references" in ``tool_routes.py``).
 
 Like every route of this plugin, HTTP routes are registered through
 ``_http_route_table`` so the gateway mounts them under ``/p/<profile>`` as well and
@@ -30,6 +32,16 @@ import logging
 import os
 from types import SimpleNamespace
 from typing import Any, Optional
+
+from .tool_routes import (
+    answer_as_sent,
+    config_in_use,
+    config_lock,
+    expand,
+    replace_setting,
+    stored_config,
+    stored_form,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +117,7 @@ def public_defaults(delegation: Any) -> dict[str, Any]:
     custom_endpoint = _is_custom_endpoint(delegation)
     if not provider or not model:
         provider, model = None, None
-    effort = _clean_effort(delegation.get("reasoning_effort"))
+    effort = _clean_effort(expand(delegation.get("reasoning_effort")))
     return {
         "provider": provider,
         "model": model,
@@ -199,22 +211,33 @@ def apply_delegation_defaults(
 
     Preserves every unrelated ``delegation`` key and clears stale provider-specific
     endpoint keys (``base_url``, ``api_mode``, ``api_key``) whenever
-    ``delegation.provider`` changes or is cleared back to inherit.
+    ``delegation.provider`` changes or is cleared back to inherit. Refuses a provider or
+    model that would add an environment reference.
     """
     updated = dict(config) if isinstance(config, dict) else {}
     existing_delegation = updated.get("delegation")
     delegation = dict(existing_delegation) if isinstance(existing_delegation, dict) else {}
 
-    old_provider = _clean_id(delegation.get("provider"))
-    new_provider = requested["provider"]
-    new_model = requested["model"]
+    old_provider = _clean_id(expand(delegation.get("provider")))
+    kept: dict[str, Optional[str]] = {}
+    for field in ("provider", "model"):
+        name = requested[field]
+        kept[field] = None if name is None else stored_form(name, [delegation.get(field)])
+        if name is not None and kept[field] is None:
+            raise DelegationDefaultsError(
+                f"'{field}' cannot hold a new environment reference.",
+                400,
+                "invalid_model",
+            )
+    new_provider = kept["provider"]
+    new_model = kept["model"]
     new_effort = requested["reasoning_effort"]
 
     if new_provider is not None and new_model is not None:
         # Clear stale provider-specific endpoint keys only when replacing a different
         # previously-configured provider (never drop a custom endpoint unless explicitly
         # switching away from a previous provider or overriding with a named provider).
-        if old_provider is not None and old_provider.lower() != new_provider.lower():
+        if old_provider is not None and old_provider.lower() != expand(new_provider).strip().lower():
             for stale_key in STALE_PROVIDER_KEYS:
                 delegation.pop(stale_key, None)
         elif old_provider is None and _is_custom_endpoint(delegation):
@@ -281,21 +304,18 @@ class HermesConfigAccess:
     """Profile-scoped access to Hermes configuration, imported only when used."""
 
     def read_delegation(self) -> dict[str, Any]:
-        from hermes_cli.config import load_config
-
-        config = load_config()
-        if not isinstance(config, dict):
-            return {}
-        delegation = config.get("delegation")
+        delegation = config_in_use(stored_config()).get("delegation")
         return dict(delegation) if isinstance(delegation, dict) else {}
 
     def write_delegation(self, requested: dict[str, Optional[str]]) -> dict[str, Any]:
-        from hermes_cli.config import load_config, save_config
+        from hermes_cli.config import save_config
 
-        config = load_config()
-        updated = apply_delegation_defaults(config if isinstance(config, dict) else {}, requested)
-        save_config(updated)
-        return self.read_delegation()
+        with config_lock():
+            config = stored_config()
+            updated = apply_delegation_defaults(config_in_use(config), requested)
+            replace_setting(config, updated, "delegation")
+            save_config(config)
+            return self.read_delegation()
 
     def can_write(self) -> bool:
         try:
@@ -352,7 +372,7 @@ def write_delegation_defaults(payload: Any, access: Any = None) -> dict[str, Any
             409,
             "delegation_write_failed",
         ) from exc
-    return _defaults_payload(cfg_access, stored)
+    return answer_as_sent(_defaults_payload(cfg_access, stored), requested)
 
 
 # --------------------------------------------------------------------------- HTTP handlers

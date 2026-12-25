@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SETTINGS_SECTION_ID,
+  SETTINGS_GROUPS,
   SETTINGS_SECTIONS,
   findSettingsSection,
   listSettingsSections,
@@ -10,41 +11,46 @@ import {
   DENSITY_OPTIONS,
   GROUP_BY_OPTIONS,
   ORDER_BY_OPTIONS,
-  ORDER_DIRECTION_OPTIONS,
+  REVERSE_ORDER_OPTIONS,
   formatBuildCommit,
   formatBuildStamp,
 } from './options';
 
 describe('settings section registry', () => {
-  it('lists the sections in display order, with About last', () => {
+  it('lists the sections in display order', () => {
     expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual([
       'appearance',
       'sidebar',
-      'hosts',
-      'agents',
-      'agent-settings',
-      'sandboxes',
       'new-session',
-      'models-providers',
-      'voice',
-      'accounts',
       'shortcuts',
       'about',
+      'agents',
+      'agent-settings',
+      'voice',
+      'models-providers',
+      'accounts',
+      'hosts',
+      'sandboxes',
     ]);
     expect(SETTINGS_SECTIONS.map((s) => s.label)).toEqual([
       'Appearance',
       'Sidebar',
-      'Hosts & gateways',
-      'Agents & projects',
-      'Agents',
-      'Sandboxes',
       'New session defaults',
-      'Models & providers',
-      'Voice',
-      'Accounts',
       'Keyboard shortcuts',
       'About',
+      'Agents & projects',
+      'Agent models',
+      'Voice',
+      'Models & providers',
+      'Accounts',
+      'Hosts & gateways',
+      'Sandboxes',
     ]);
+  });
+
+  it('keeps the sections of each heading together, in the order of the headings', () => {
+    const headings = listSettingsSections(true).map((s) => s.group);
+    expect(headings.filter((group, i) => group !== headings[i - 1])).toEqual([...SETTINGS_GROUPS]);
   });
 
   it('lists Web and mobile access in the desktop app only', () => {
@@ -54,7 +60,7 @@ describe('settings section registry', () => {
     expect(shown.length).toBe(SETTINGS_SECTIONS.length + 1);
     const at = shown.findIndex((s) => s.id === 'web-access');
     expect(shown[at].label).toBe('Web and mobile access');
-    expect(shown[at - 1].id).toBe('sandboxes');
+    expect(shown[at - 1].id).toBe('hosts');
     expect(shown.filter((s) => s.id !== 'web-access')).toEqual(SETTINGS_SECTIONS);
   });
 
@@ -89,9 +95,9 @@ describe('settings section registry', () => {
 
   it('steps between neighbouring sections and wraps at both ends', () => {
     expect(neighbourSettingsSectionId('appearance', 1)).toBe('sidebar');
-    expect(neighbourSettingsSectionId('about', 1)).toBe('appearance');
-    expect(neighbourSettingsSectionId('appearance', -1)).toBe('about');
-    expect(neighbourSettingsSectionId('sidebar', 1)).toBe('hosts');
+    expect(neighbourSettingsSectionId('about', 1)).toBe('agents');
+    expect(neighbourSettingsSectionId('appearance', -1)).toBe('sandboxes');
+    expect(neighbourSettingsSectionId('sandboxes', 1)).toBe('appearance');
     expect(neighbourSettingsSectionId('agents', 1)).toBe('agent-settings');
     expect(neighbourSettingsSectionId('no-such-section', 1)).toBe('sidebar');
   });
@@ -100,21 +106,21 @@ describe('settings section registry', () => {
 describe('settings option lists', () => {
   it('covers every stored value of the sidebar and density preferences', () => {
     expect(GROUP_BY_OPTIONS.map((o) => o.value)).toEqual([
-      'project',
-      'agent',
       'updated',
+      'project',
       'status',
+      'agent',
       'none',
     ]);
     expect(ORDER_BY_OPTIONS.map((o) => o.value)).toEqual([
       'updated',
       'created',
       'status',
-      'agent',
-      'project',
       'title',
+      'project',
+      'agent',
     ]);
-    expect(ORDER_DIRECTION_OPTIONS.map((o) => o.value)).toEqual(['desc', 'asc']);
+    expect(REVERSE_ORDER_OPTIONS.map((o) => o.value)).toEqual(['desc', 'asc']);
     expect(DENSITY_OPTIONS.map((o) => o.value)).toEqual(['comfortable', 'compact']);
   });
 
