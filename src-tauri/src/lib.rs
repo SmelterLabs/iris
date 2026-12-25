@@ -27,6 +27,8 @@ mod media_stream;
 pub mod microphone;
 pub mod local_state;
 pub mod native_gateway;
+#[cfg(any(windows, test))]
+mod navigation;
 mod private_files;
 pub mod project_files;
 pub mod provider_auth;
@@ -1783,11 +1785,18 @@ pub fn run() {
                 // Started at sign-in for paired devices: Iris waits in the tray, window unseen.
                 let start_hidden = std::env::args().any(|arg| arg == keep_running::START_HIDDEN_ARG)
                     && startup_cfg.as_ref().is_some_and(|cfg| cfg.web_access.enabled);
-                let main_window =
+                let window_builder =
                     tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
                         .visible(!start_hidden)
-                        .on_download(move |_webview, event| downloads::handle(&download_app, event))
-                        .build()?;
+                        .on_download(move |_webview, event| downloads::handle(&download_app, event));
+                // Only WebView2 asks about the window alone; elsewhere the question is also
+                // asked for frames, and the pages the Artifacts tab shows would not load.
+                #[cfg(windows)]
+                let window_builder = {
+                    let dev_url = app.config().build.dev_url.clone().filter(|_| tauri::is_dev());
+                    window_builder.on_navigation(move |url| navigation::stays_in_iris(url, dev_url.as_ref()))
+                };
+                let main_window = window_builder.build()?;
                 keep_running::watch_close(&main_window);
                 // Voice calls on Linux: WebKitGTK captures no microphone until the setting is
                 // on, and refuses a permission request nobody answers. Both are done for this

@@ -100,12 +100,14 @@
     applyRunStreamPayload,
     buildApprovalResponseBody,
     clearAnsweredQuestion,
+    couldAllowQueued,
     createInitialRunState,
     dismissExpiredApproval,
     expireRunApproval,
     isAlreadyResolvedResponse,
     isApprovalAlreadySettled,
     isRunTerminal,
+    isSameApproval,
   } from './lib/runs';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseAgentOrder, parseHostFilter, parseStartupAgentId, resolveStartupView } from './lib/hostFilter';
@@ -345,6 +347,7 @@
     PersistedMessage,
     RightRailTabId,
     RunApprovalRequest,
+    RunQuestion,
     SessionTurnEvent,
     RunStreamPayload,
     RunUsage,
@@ -1875,11 +1878,13 @@
 
   const externalApprovalsBySession = $derived.by(() => {
     const out: Record<string, GatewayPendingApproval> = {};
+    const seenAt = (item: GatewayPendingApproval) => externalApprovalFirstSeen.get(externalApprovalKey(item)) ?? 0;
     for (const item of gatewayApprovals) {
       const key = `${item.agentId}:${item.sessionId}`;
       if (activeRuns[key]?.pendingApproval) continue;
       if (closedExternalApprovals[externalApprovalKey(item)]) continue;
-      if (!out[key]) out[key] = item;
+      // The one seen first stays on the card, whatever order a later listing has.
+      if (!out[key] || seenAt(item) < seenAt(out[key])) out[key] = item;
     }
     return out;
   });
@@ -4044,26 +4049,48 @@
   }
 
   /** Answer the question the agent asked in this session's turn; an empty answer skips it. */
-  async function handleAnswerQuestion(s: SessionSummary, answer: string) {
+  async function handleAnswerQuestion(s: SessionSummary, asked: RunQuestion, answer: string) {
     const key = sessionKey(s);
     const run = activeRuns[key];
     const question = run?.pendingQuestion;
     if (!run || !question) return;
+    if (question.requestId !== asked.requestId) {
+      throw new Error('The question changed before your answer was sent. Nothing was sent: check the question shown now.');
+    }
     await answerRunQuestion(s.agentId, run.runId, question.requestId, question.executionGeneration, answer);
     const latest = activeRuns[key];
     if (latest) activeRuns = { ...activeRuns, [key]: clearAnsweredQuestion(latest, question) };
   }
 
-  async function handleApproveTurn(s: SessionSummary, choice: string) {
+  /**
+   * Send the user's choice for `approval`, the request that was on the card they clicked. When
+   * that is no longer the open one, nothing is sent: a choice never counts for another request.
+   */
+  async function handleApproveTurn(s: SessionSummary, approval: RunApprovalRequest, choice: string) {
     const key = sessionKey(s);
     const run = activeRuns[key];
+    const replaced = 'The approval request changed before your answer was sent. Nothing was sent: check the request shown now.';
     if (run?.pendingApproval) {
+      if (!isSameApproval(run.pendingApproval, approval)) throw new Error(replaced);
       let polled: Record<string, unknown> | null = null;
       if (run.pendingApproval.executionGeneration == null || !run.pendingApproval.requestId) {
         try {
           polled = await getRun(s.agentId, run.runId);
         } catch {
           // Fall back to the fields already present on the SSE approval event
+        }
+        // Read again: requests may have arrived or ended during the lookup.
+        const now = activeRuns[key];
+        if (!now?.pendingApproval || !isSameApproval(now.pendingApproval, approval)) throw new Error(replaced);
+        if (!approval.requestId && !polled && choice !== 'deny') {
+          throw new Error(
+            'This gateway does not say which request an answer is for, and it could not be asked what is waiting. Nothing was sent: try again.',
+          );
+        }
+        if (couldAllowQueued(now, choice)) {
+          throw new Error(
+            'Another approval is waiting, and this gateway does not say which one an answer is for. Nothing was sent: deny this request or stop the turn.',
+          );
         }
       }
       const answered = run.pendingApproval;
@@ -4088,6 +4115,7 @@
 
     const ext = externalApprovalsBySession[key];
     if (!ext) return;
+    if (ext.requestId !== approval.requestId) throw new Error(replaced);
     if (ext.executionGeneration === null) {
       throw new Error('Pending approval is missing execution_generation; refresh and try again.');
     }
@@ -4730,8 +4758,8 @@
           voice={chatVoice}
           spokenLines={voiceCall.spokenLines.filter((line) => line.chat === selKey)}
           onVoiceStart={(engine) => startVoiceCall(selectedSession, engine)}
-          onApprove={(choice) => handleApproveTurn(selectedSession, choice)}
-          onAnswerQuestion={(answer) => handleAnswerQuestion(selectedSession, answer)}
+          onApprove={(approval, choice) => handleApproveTurn(selectedSession, approval, choice)}
+          onAnswerQuestion={(question, answer) => handleAnswerQuestion(selectedSession, question, answer)}
           directSend={canSendDirectly(selectedSession, connectionAgents)}
           olderApiChat={isOlderApiChat(selectedSession, connectionAgents)}
           onDismissRun={() => {

@@ -1,6 +1,12 @@
 import type { RunApprovalExpiry, RunApprovalRequest } from './types';
 
 /**
+ * How long a card that was just drawn takes no answer, so that a click or the second half of a
+ * double click meant for what was there before does not answer it. Shorter than reading it takes.
+ */
+export const CARD_GUARD_MS = 700;
+
+/**
  * How close to its deadline an approval may be when the agent moves on and still be called
  * timed out rather than answered elsewhere: the gateway and Iris start their clocks a moment apart.
  */

@@ -7,6 +7,7 @@ import {
   greetingInstruction,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
+  NOT_ASKED_BY_USER,
   progressInstruction,
   transcriptWindow,
   voiceLive,
@@ -37,6 +38,8 @@ const RECONNECT_ATTEMPTS = 4
 const GO_AWAY_FALLBACK_MS = 4_000
 const USER_SPEAKING_IDLE_MS = 2_500
 const NOTICE_USER_WAIT_MAX_MS = 8_000
+/** The mic heard the user this recently: they may still be talking, or waiting for their answer. */
+const USER_VOICE_QUIET_MS = 900
 // A spoken notice is answered by a model turn that starts a beat later; a second notice sent before
 // it starts interrupts it. Bounded so a reply that never comes cannot strand the queue.
 const NOTICE_REPLY_START_MAX_MS = 3_000
@@ -256,6 +259,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   private relayedAt = 0
   /** A spoken notice went out and its model turn has not started yet. */
   private noticeReplyPending = false
+  /** The model turn asked for last is a notice's, not the user's (see `answeringNotice`). */
+  private noticeTurn = false
   /** Output transcription cleaned of leaked tool-call text (geminiLiveCaptions). */
   private readonly captions = new GeminiCaptionFilter()
   private readonly cancelledCalls = new Set<string>()
@@ -448,6 +453,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     this.captions.reset()
+    this.noticeTurn = false
     await this.openSocket(minted)
     const greeting = typeof minted.greeting === 'string' ? minted.greeting.trim() : ''
 
@@ -957,6 +963,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       endMs: now,
       speaker,
       startMs: now,
+      ...(speaker === 'user' ? { spokenAt: this.lastUserVoiceAt } : {}),
       text,
       ...(speaker === 'assistant' && this.relaying ? { relayed: true as const } : {})
     }
@@ -976,15 +983,34 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     return `gemini_del_${this.delegationCounter}`
   }
 
+  /** The model turn in progress answers a notice of ours (a result, a progress line, a close), which
+   *  can quote anyone, and the mic has not heard the user since: nobody asked for its tool calls. */
+  private answeringNotice(): boolean {
+    return this.noticeTurn && this.lastUserVoiceAt <= this.relayedAt - USER_VOICE_QUIET_MS
+  }
+
   // Hand-off receipts are SILENT: the model already said its short acknowledgement, and the
   // default WHEN_IDLE scheduling makes it take an extra turn on the receipt itself, which it fills
   // with a spoken "<no speech>" token or an invented answer before Hermes' result arrives.
   private handleToolCalls(calls: GeminiFunctionCall[]): void {
+    const unasked = this.answeringNotice()
+
     for (const call of calls) {
       const callId = call.id ?? this.nextDelegationId()
 
       if (call.id && this.cancelledCalls.has(call.id)) {
         this.cancelledCalls.delete(call.id)
+        continue
+      }
+
+      if (unasked) {
+        this.send({
+          toolResponse: {
+            functionResponses: [
+              { id: callId, name: call.name, response: { error: NOT_ASKED_BY_USER, scheduling: 'SILENT' } }
+            ]
+          }
+        })
         continue
       }
 
@@ -1074,6 +1100,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       this.flushPlayback()
       this.turnOpen = false
       this.relaying = false
+      this.noticeTurn = false
       this.captions.reset()
 
       if (this.goAwayPending) {
@@ -1115,6 +1142,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       this.relayPlaying = this.relaying && this.playing.size > 0
       this.completeModelTurn()
       this.relaying = false
+      this.noticeTurn = false
     }
   }
 
@@ -1336,7 +1364,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     const userBusy =
       !ignoreUserBusy &&
       now - this.noticesSince < NOTICE_USER_WAIT_MAX_MS &&
-      (this.userSpeaking || now - this.lastUserVoiceAt < 900)
+      (this.userSpeaking || now - this.lastUserVoiceAt < USER_VOICE_QUIET_MS)
 
     if (modelBusy || userBusy) {
       this.scheduleNotices(500)
@@ -1362,6 +1390,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       this.relaying = notices.some(entry => entry.relayed)
       this.relayedAt = now
       this.noticeReplyPending = true
+      this.noticeTurn = true
       this.send({ realtimeInput: { text } })
     }
   }

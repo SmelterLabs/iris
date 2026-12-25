@@ -138,4 +138,31 @@ describe('renderMermaidBlocks', () => {
     expect(render).not.toHaveBeenCalled();
     expect(root.querySelector('.iris-code-block')).not.toBeNull();
   });
+
+  it.each([
+    ['a picture node', 'flowchart TD\n  A@{ img: "https://example.com/a.png" }'],
+    ['a picture in a label', 'graph TD; A["<img src=https://example.com/a.png>"]'],
+    ['a style with an address', 'graph TD; A-->B\nstyle A fill:url(https://example.com/a.png)'],
+    ['a style that ends its own rule', 'graph TD; A-->B\nclassDef x fill:red} body{opacity:0'],
+  ])('does not draw a diagram with %s', async (_name, source) => {
+    const render = vi.fn(async () => ({ svg: '<svg></svg>', diagramType: 'flowchart' }));
+    const root = documentWith('```mermaid\n' + source + '\n```\n');
+    expect(await renderMermaidBlocks(root, () => true, async () => ({ render }) as never)).toBe(0);
+    expect(render).not.toHaveBeenCalled();
+    expect(root.querySelector('code.language-mermaid')?.textContent).toBe(source);
+    expect(root.querySelector('.iris-artifact-diagram-note')?.textContent).toContain('from outside it');
+  });
+
+  it('draws an ordinary styled diagram, without anything in it that loads a file', async () => {
+    const render = vi.fn(async (_id: string, _source: string) => ({
+      svg: '<svg><image href="https://example.com/a.png"/><a href="https://example.com/x"><text>x</text></a></svg>',
+      diagramType: 'flowchart',
+    }));
+    const source = 'graph TD; A-->B{Ready?}\nclassDef big fill:#f96,stroke:#333,stroke-width:4px\nclass A big';
+    const root = documentWith('```mermaid\n' + source + '\n```\n');
+    expect(await renderMermaidBlocks(root, () => true, async () => ({ render }) as never)).toBe(1);
+    expect(root.querySelector('image')).toBeNull();
+    expect(root.querySelector('svg a')?.getAttribute('target')).toBe('_blank');
+    expect(render.mock.calls[0][0]).toMatch(/^iris-diagram-\d+-\d+-\d+$/);
+  });
 });

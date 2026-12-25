@@ -1,4 +1,3 @@
-import DOMPurify from 'dompurify';
 import hljs from 'highlight.js/lib/core';
 import bash from 'highlight.js/lib/languages/bash';
 import css from 'highlight.js/lib/languages/css';
@@ -23,6 +22,8 @@ import {
   parseMediaDirectiveAt,
   type InlineMediaKind,
 } from './inlineMedia';
+import { remoteAddress, remoteMediaButton, type RemoteMedia } from './remoteMedia.svelte';
+import { closedHtml, ReplySlots, sanitizeReplyHtml } from './replyHtml';
 
 hljs.registerLanguage('bash', bash);
 hljs.registerLanguage('sh', bash);
@@ -74,12 +75,24 @@ function renderMediaSlot(path: string, kind: InlineMediaKind, alt = ''): string 
   return `<span class="iris-media-slot" data-media-kind="${kind}" data-media-path="${encodedPath}" data-media-name="${escapeHtml(name)}"${altAttr}><span class="iris-media-loading">${escapeHtml(alt || name)}</span></span>`;
 }
 
+/** A picture, audio or video from the web: a button that loads it (see `remoteMedia.svelte.ts`). */
+function renderRemoteMedia(media: RemoteMedia): string {
+  return remoteMediaButton(document, media).outerHTML;
+}
+
+/** A picture the reply carries itself, or one the Artifacts tab reads from beside its document. */
 function renderClickableImage(src: string, alt: string, title?: string | null): string {
   const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
-  const safeAlt = escapeHtml(alt || 'Image');
   const safeSrc = escapeHtml(src);
-  return `<img src="${safeSrc}" alt="${safeAlt}" loading="lazy" class="iris-md-img" data-media-preview-url="${safeSrc}"${titleAttr} />`;
+  const srcAttr = EMBEDDED_IMAGE.test(src) ? ` src="${safeSrc}"` : '';
+  const preview = /^[/\\]{2}/.test(src) ? '' : ` data-media-preview-url="${safeSrc}"`;
+  return `<img${srcAttr} alt="${escapeHtml(alt || 'Image')}" loading="lazy" class="iris-md-img"${preview}${titleAttr} />`;
 }
+
+const EMBEDDED_IMAGE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i;
+
+/** The controls of the text being rendered (`replyHtml.ts`). */
+let slots = new ReplySlots();
 
 /**
  * Native buttons form atomic boxes, and even a focusable inline wrapper can
@@ -88,8 +101,14 @@ function renderClickableImage(src: string, alt: string, title?: string | null): 
  * anything to the text copied from the message.
  */
 function renderArtifactLink(target: string, labelHtml: string): string {
-  const action = `Open ${escapeHtml(target)} in Artifacts`;
-  return `<span class="iris-artifact-link" data-artifact-path="${encodeURIComponent(target)}" title="${action}"><button type="button" aria-label="${action}"></button>${labelHtml}</span>`;
+  const action = `Open ${target} in Artifacts`;
+  const attributes = {
+    class: 'iris-artifact-link',
+    'data-artifact-path': encodeURIComponent(target),
+    title: action,
+  };
+  const mark = slots.mark(attributes, `<button type="button" aria-label="${escapeHtml(action)}"></button>`);
+  return `<span ${mark}>${labelHtml}</span>`;
 }
 
 // Preserve local destinations that have no Artifacts viewer. The sanitizer removes
@@ -98,7 +117,7 @@ function revealAttribute(raw: string, inline = false): string {
   const path = cleanArtifactTarget(raw);
   if (!path || /^(?:[/\\]{2}|[?#])/.test(path)) return '';
   if (inline && (!/[/\\]/.test(path) || /^-|\s+[/\\]|[<>|"*?{}=;$]/.test(path))) return '';
-  return ` data-reveal-path="${encodeURIComponent(path)}"`;
+  return ` ${slots.mark({ 'data-reveal-path': encodeURIComponent(path) })}`;
 }
 
 function decodeMarkdownLocalHref(href: string): string {
@@ -108,6 +127,15 @@ function decodeMarkdownLocalHref(href: string): string {
   } catch {
     return href;
   }
+}
+
+/** Longest language name in the header of a code block. */
+const CODE_LABEL_MAX = 40;
+
+/** The language a fence names, as its header shows it: short and plain, so it cannot pass for code. */
+function codeLabel(lang: string): string {
+  const plain = lang.replace(/[^\x21-\x7e]/g, '');
+  return plain.length > CODE_LABEL_MAX ? `${plain.slice(0, CODE_LABEL_MAX - 1)}…` : plain || 'text';
 }
 
 /**
@@ -123,14 +151,25 @@ const markedInstance = new Marked({
     code(token: Tokens.Code): string {
       const lang = (token.lang ?? '').trim().split(/\s+/)[0]?.toLowerCase() ?? '';
       let highlighted: string;
-      let displayLang = lang || 'text';
+      const displayLang = codeLabel(lang);
+      // Marks that make a line read in another order than it runs.
+      const code = token.text.replace(/[\u202a-\u202e\u2066-\u2069]/g, '\ufffd');
       if (lang && hljs.getLanguage(lang)) {
-        highlighted = hljs.highlight(token.text, { language: lang, ignoreIllegals: true }).value;
+        highlighted = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
       } else {
-        highlighted = escapeHtml(token.text);
+        highlighted = escapeHtml(code);
       }
-      const encodedRaw = encodeURIComponent(token.text);
-      return `<div class="iris-code-block"><div class="iris-code-header"><span class="iris-code-lang">${escapeHtml(displayLang)}</span><button type="button" class="iris-code-copy" data-copy-code="${encodedRaw}">Copy</button></div><pre><code class="hljs language-${escapeHtml(displayLang)}">${highlighted}</code></pre></div>`;
+      // Copy and the menu read the code that is on screen (`codeBlock.ts`), so it is not repeated here.
+      return slots.place(
+        `<div class="iris-code-block"><div class="iris-code-header"><span class="iris-code-lang">${escapeHtml(displayLang)}</span><button type="button" class="iris-code-copy">Copy</button></div><pre><code class="hljs language-${escapeHtml(displayLang)}">${highlighted}</code></pre></div>`,
+        'div',
+      );
+    },
+    html(token: Tokens.HTML | Tokens.Tag): string {
+      return closedHtml(token.text);
+    },
+    checkbox({ checked }: Tokens.Checkbox): string {
+      return `${slots.place(`<input ${checked ? 'checked="" ' : ''}disabled="" type="checkbox">`)} `;
     },
     table(token: Tokens.Table): string {
       const headerCells = token.header
@@ -150,7 +189,7 @@ const markedInstance = new Marked({
           return `<tr>${cells}</tr>`;
         })
         .join('');
-      return `<div class="iris-table-wrap"><table><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
+      return `<div ${slots.mark({ class: 'iris-table-wrap' })}><table><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table></div>`;
     },
     link(token: Tokens.Link): string {
       const href = token.href ?? '';
@@ -179,9 +218,14 @@ const markedInstance = new Marked({
       const href = (token.href ?? '').trim();
       const alt = token.text ?? '';
       if (isLocalMediaTarget(href)) {
-        return renderMediaSlot(decodeMarkdownLocalHref(href), 'image', alt);
+        return slots.place(renderMediaSlot(decodeMarkdownLocalHref(href), 'image', alt));
       }
-      return renderClickableImage(href, alt, token.title);
+      const url = remoteAddress(href);
+      return slots.place(
+        url
+          ? renderRemoteMedia({ kind: 'image', url, label: alt, title: token.title ?? undefined })
+          : renderClickableImage(href, alt, token.title),
+      );
     },
   },
   extensions: [
@@ -204,54 +248,42 @@ const markedInstance = new Marked({
       },
       renderer(token: Token): string {
         const media = token as IrisMediaToken;
-        if (isRemoteHttpUrl(media.path)) {
+        const url = isRemoteHttpUrl(media.path) ? remoteAddress(media.path) : null;
+        if (url) {
           const name = mediaBasename(media.path);
-          if (media.kind === 'image') {
-            return `<span class="iris-media-block">${renderClickableImage(media.path, name)}</span>`;
+          if (media.kind !== 'file') {
+            const button = renderRemoteMedia({ kind: media.kind, url, label: name });
+            return slots.place(`<span class="iris-media-block">${button}</span>`);
           }
-          if (media.kind === 'audio') {
-            return `<span class="iris-media-block iris-media-audio-card"><span class="iris-media-caption">${escapeHtml(name)}</span><audio controls preload="metadata" src="${escapeHtml(media.path)}"></audio></span>`;
-          }
-          if (media.kind === 'video') {
-            return `<span class="iris-media-block iris-media-video-card"><video controls preload="metadata" src="${escapeHtml(media.path)}"></video><span class="iris-media-caption">${escapeHtml(name)}</span></span>`;
-          }
-          return `<a href="${escapeHtml(media.path)}" target="_blank" rel="noopener noreferrer">${escapeHtml(name)}</a>`;
+          return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(name)}</a>`;
         }
-        return renderMediaSlot(media.path, media.kind);
+        return slots.place(renderMediaSlot(media.path, media.kind));
       },
     },
   ],
 });
 
-const ALLOWED_URI_REGEXP = /^(?:(?:https?|mailto|file):|data:image\/(?:png|jpeg|jpg|gif|webp);base64,)/i;
-
 const RENDER_CACHE_LIMIT = 400;
 const renderCache = new Map<string, string>();
 
-function renderUncached(source: string): string {
-  const rawHtml = markedInstance.parse(source, { async: false }) as string;
-  if (typeof window === 'undefined' || typeof DOMPurify.sanitize !== 'function') {
-    return rawHtml;
-  }
-  return DOMPurify.sanitize(rawHtml, {
-    ADD_TAGS: ['audio', 'video'],
-    ADD_ATTR: [
-      'target',
-      'rel',
-      'data-copy-code',
-      'data-artifact-path',
-      'data-reveal-path',
-      'data-media-kind',
-      'data-media-path',
-      'data-media-name',
-      'data-media-alt',
-      'data-media-preview-url',
-      'loading',
-      'controls',
-      'preload',
-    ],
-    ALLOWED_URI_REGEXP,
+/** Control characters other than tab and line ends: unseen on screen, and acted on by a terminal. */
+const CONTROLS = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+
+/** Text with its control characters replaced by a sign for each, so that a copy holds what is seen. */
+function showControls(source: string): string {
+  return source.replace(CONTROLS, (char) => {
+    const code = char.charCodeAt(0);
+    return code < 0x20 ? String.fromCharCode(0x2400 + code) : code === 0x7f ? '\u2421' : '\ufffd';
   });
+}
+
+function renderUncached(source: string): string {
+  // Sanitizing needs a document. Without one nothing is trusted to be HTML.
+  if (typeof window === 'undefined') return `<p>${escapeHtml(source)}</p>`;
+  const text = showControls(source);
+  slots = new ReplySlots();
+  const html = sanitizeReplyHtml(markedInstance.parse(text, { async: false }) as string, slots);
+  return html ?? `<p style="white-space:pre-wrap">${escapeHtml(text)}</p>`;
 }
 
 /**
