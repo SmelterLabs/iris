@@ -52,6 +52,7 @@ import type {
   SessionMetrics,
   SessionModelEvents,
   SessionSummary,
+  SseFrame,
   SessionTurnEvent,
   SkillInfo,
   SubagentModelConfig,
@@ -458,6 +459,28 @@ export async function subscribeRunEvents(
     runId,
     lastEventId: lastEventId ?? null,
   });
+}
+
+export interface MissedRunEvents {
+  frames: SseFrame[];
+  /** False when the gateway no longer has all of them; `frames` is then empty. */
+  complete: boolean;
+  /** False when Iris does not follow the run now, so it has to be subscribed to again. */
+  followed: boolean;
+}
+
+/** Events of a run after `lastEventId`, for a web page that missed some. Web server only. */
+export async function missedRunEvents(
+  agentId: string,
+  runId: string,
+  lastEventId: string | null,
+): Promise<MissedRunEvents> {
+  return invokeCommand<MissedRunEvents>('missed_run_events', { agentId, runId, lastEventId });
+}
+
+/** Unfinished turns that were announced as started elsewhere. Web server only. */
+export async function listAnnouncedTurns(): Promise<SessionTurnEvent[]> {
+  return invokeCommand<SessionTurnEvent[]>('list_announced_turns');
 }
 
 export async function unsubscribeRunEvents(agentId: string, runId: string): Promise<void> {

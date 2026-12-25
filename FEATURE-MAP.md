@@ -588,7 +588,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Keeps running for your devices** — while access is on, closing the window leaves Iris in the tray (Open Iris, the access switch, Quit Iris), with a one-time note the first time; an optional setting starts Iris hidden when you sign in to the computer. With access off, closing the window quits as before. [Details](docs/transport.md#keeping-iris-running)
 - **Pairing for `iris-web`** — the same sign-in is in front of the headless server unless it is started with `--no-pairing`; `iris-web pair` prints a code.
 - **Installable web app** — The manifest and a cache-free service worker make Iris installable. An installed copy still needs the server.
-- **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network, and unfinished runs catch up.
+- **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network. A page that missed updates, also because it was too slow for them, reads them again, so a running reply has no gaps. [Details](docs/transport.md#catching-up-after-missed-events)
 - **Desktop-only features explained** — Terminal and desktop rebuilds require the native app.
 - **Attachments from a browser** — a phone, tablet or other browser attaches its own photos and files through the device's picker, paste or drop; each is sent to the server and then handled like any other attachment.
 

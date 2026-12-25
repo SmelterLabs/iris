@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  EVENTS_MISSED_EVENT,
   HEARTBEAT_EVENT,
   HIDDEN_RECONNECT_MS,
   STREAM_STALE_MS,
   _resetWebEventSourceForTest,
   listenEvent,
-  onEventStreamReconnected,
+  onEventsMissed,
 } from './transport';
 
 class FakeEventSource {
@@ -55,7 +56,7 @@ describe('the web event stream on a device that freezes pages', () => {
     reconnects = 0;
     received = [];
     setVisibility('visible');
-    onEventStreamReconnected(() => {
+    onEventsMissed(() => {
       reconnects += 1;
     });
     await listenEvent('iris://run-event', (ev) => received.push(ev.payload));
@@ -87,6 +88,16 @@ describe('the web event stream on a device that freezes pages', () => {
     // Listeners moved to the new stream.
     latest().emit('iris://run-event', { runId: 'r1' });
     expect(received).toEqual([{ runId: 'r1' }]);
+  });
+
+  it('says so at the place of the gap when the server dropped events', () => {
+    const stop = onEventsMissed(() => received.push('missed'));
+    latest().emit('iris://run-event', 1);
+    latest().emit(EVENTS_MISSED_EVENT, {});
+    latest().emit('iris://run-event', 9);
+    expect(received).toEqual([1, 'missed', 9]);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    stop();
   });
 
   it('keeps the stream through a glance away', () => {

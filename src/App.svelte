@@ -58,6 +58,7 @@
     getSessionModelEvents,
     getTitleCapabilities,
     listAllSessions,
+    listAnnouncedTurns,
     listRunningSessions,
     listPendingApprovals,
     listSkills,
@@ -70,6 +71,7 @@
     listenSubagentEvents,
     listSessionSubagents,
     loadLocalSessionState,
+    missedRunEvents,
     patchSession,
     respondPendingApproval,
     runRestartResume,
@@ -99,6 +101,7 @@
     ApprovalAnswerLog,
     applyPolledRunStatus,
     applyRunStreamPayload,
+    noteMissedPart,
     buildApprovalResponseBody,
     clearAnsweredQuestion,
     couldAllowQueued,
@@ -216,7 +219,7 @@
   import { connectUi } from './lib/uiPreferences';
   import { overlayRunOnSession } from './lib/sessionStatus';
   import { inlineMediaCache } from './lib/inlineMedia';
-  import { isPreviewRuntime, onEventStreamReconnected } from './lib/transport';
+  import { isPreviewRuntime, onEventsMissed } from './lib/transport';
   import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
   import {
     AUTO_MODEL_BACKOFF_MS,
@@ -2242,10 +2245,13 @@
   }
 
   $effect(() => {
-    if (!watchedSessionKey) return;
-    const target = untrack(() => watchedSession);
+    if (watchedSessionKey) void untrack(followWatchedSession);
+  });
+
+  async function followWatchedSession() {
+    const target = watchedSession;
     if (!target) return;
-    void watchSession(target.agentId, target.id)
+    await watchSession(target.agentId, target.id)
       .then((followed) => {
         // A gateway that turned out not to offer the connection changes how its sessions are sent to.
         if (!followed) {
@@ -2257,7 +2263,7 @@
       .catch(() => {
         // The session is still shown from its stored transcript.
       });
-  });
+  }
 
   // The first use of an agent's session connection runs the gateway's own command for a
   // ticket, which can take many seconds. Opening the connection when one of the agent's
@@ -2691,12 +2697,7 @@
     }
   }
 
-  /**
-   * The web event stream came back after a drop. Whatever the runs on screen sent in the
-   * meantime was lost, and a restarted server no longer follows them at all, so each
-   * unfinished run is asked for its state and followed again from the last event seen.
-   * Without this a run stays frozen on screen until the window is reloaded.
-   */
+  /** A gateway came back: ask each unfinished run for its state and follow it again. */
   function reconcileActiveRunsAfterReconnect() {
     for (const [key, run] of Object.entries(activeRuns)) {
       if (isRunTerminal(run.status)) continue;
@@ -2706,16 +2707,145 @@
     }
   }
 
-  function handleEventStreamReconnected() {
-    inlineMediaCache.clearStreams();
-    reconcileActiveRunsAfterReconnect();
-    void refreshAll();
-    // Shared preferences changed on another device while this page was away.
-    void getAppBootstrap()
-      .then((data) => uiConnection.refresh(data.config.ui))
-      .catch(() => {
-        // Still unreachable; the next reconnect asks again.
+  /**
+   * Runs of which this page missed events. What arrives for one is held until the missed part
+   * is there: shown at once, the text would have a hole in it.
+   */
+  const heldRuns = new Map<string, { events: RunStreamPayload[]; again: boolean; stalled: boolean }>();
+  let refreshingMissed = false;
+  let missedAgain = false;
+
+  /**
+   * This page missed events: the web event stream dropped and came back, or the page was too
+   * slow for it. Read again what those events would have changed.
+   */
+  function handleEventsMissed() {
+    for (const [key, run] of Object.entries(activeRuns)) {
+      if (!isRunTerminal(run.status)) holdAndCatchUp(key, run.runId);
+    }
+    if (refreshingMissed) missedAgain = true;
+    else void refreshMissed();
+  }
+
+  /** One round at a time, so a page that keeps falling behind is not given ever more to read. */
+  async function refreshMissed() {
+    refreshingMissed = true;
+    do {
+      missedAgain = false;
+      inlineMediaCache.clearStreams();
+      await Promise.allSettled([
+        refreshAll(),
+        getAppBootstrap().then(({ config }) => {
+          const parts = (c: IrisConfig | undefined) =>
+            JSON.stringify([c?.hosts, c?.agents, c?.projects, c?.agentSettings]);
+          if (parts(config) === parts(bootstrap?.config)) uiConnection.refresh(config.ui);
+          else handleConfigChanged(config);
+        }),
+        listSandboxes().then((list) => (agentSandboxes = list)),
+        // A server that was started again follows the session in view from here on.
+        followWatchedSession().then(listAnnouncedTurns).then(takeAnnouncedTurns),
+        reconcileRestartResume({ hasDeepLink: true }),
+      ]);
+    } while (missedAgain);
+    refreshingMissed = false;
+  }
+
+  /** Turns started elsewhere whose announcement this page missed. */
+  function takeAnnouncedTurns(turns: SessionTurnEvent[]) {
+    for (const turn of turns) {
+      const key = `${turn.agentId}:${turn.sessionId}`;
+      if (activeRuns[key]?.runId === turn.runId) continue;
+      handleSessionTurn(turn);
+      // It may have asked something, or ended, before this page knew of it.
+      if (activeRuns[key]?.runId === turn.runId) holdAndCatchUp(key, turn.runId);
+    }
+  }
+
+  function holdAndCatchUp(key: string, runId: string) {
+    const held = heldRuns.get(runId);
+    if (held && !held.stalled) {
+      held.events = [];
+      held.again = true;
+      return;
+    }
+    heldRuns.set(runId, { events: [], again: false, stalled: false });
+    void catchUpRun(key, runId);
+  }
+
+  /** Ask for the events of a held run after the last one shown, then let the held ones through. */
+  async function catchUpRun(key: string, runId: string) {
+    const held = heldRuns.get(runId);
+    if (!held) return;
+    const unfinished = () => {
+      const run = activeRuns[key];
+      return run?.runId === runId && !isRunTerminal(run.status) ? run : null;
+    };
+    let followed = true;
+    let failures = 0;
+    let run = unfinished();
+    while (run) {
+      held.again = false;
+      try {
+        const polled = await getRun(run.agentId, runId);
+        if (!(run = unfinished())) break;
+        const reconciled = applyPolledRunStatus(run, polled);
+        if (isRunTerminal(reconciled.status)) {
+          heldRuns.delete(runId);
+          activeRuns = { ...activeRuns, [key]: reconciled };
+          await finalizeCompletedRun(key, reconciled);
+          return;
+        }
+        const missed = await missedRunEvents(
+          run.agentId,
+          runId,
+          run.lastSeq !== null ? String(run.lastSeq) : null,
+        );
+        if (!(run = unfinished())) break;
+        followed = missed.followed;
+        if (missed.complete) {
+          const { agentId } = run;
+          const next = missed.frames.reduce(
+            (state, frame) => applyRunStreamPayload(state, { agentId, runId, kind: 'frame', frame, error: null }),
+            run,
+          );
+          advanceRun(key, run, next);
+        } else {
+          showGap(key, reconciled);
+        }
+        failures = 0;
+        if (!held.again) break;
+      } catch {
+        failures += 1;
+        if (failures > 5) {
+          if (!held.events.length) {
+            // Nothing came since: the next event shows that asking again is worthwhile.
+            held.stalled = true;
+            return;
+          }
+          if ((run = unfinished())) showGap(key, run);
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000 * failures));
+      }
+      run = unfinished();
+    }
+    heldRuns.delete(runId);
+    for (const payload of held.events) handleRunStreamEvent(payload);
+    run = unfinished();
+    if (run && !followed) {
+      void subscribeRunEvents(run.agentId, runId, run.lastSeq !== null ? String(run.lastSeq) : null).catch(() => {
+        // The run is brought up to date when its state is asked for.
       });
+    }
+  }
+
+  /**
+   * The missed events of a run cannot be had any more: say so where they are missing. What a
+   * turn followed from the middle shows is in the stored transcript, which is read again.
+   */
+  function showGap(key: string, run: ActiveRunState) {
+    activeRuns = { ...activeRuns, [key]: noteMissedPart(run) };
+    if (run.joined) invalidateHistory(key);
   }
 
   async function recoverStreamDisconnect(key: string, run: ActiveRunState) {
@@ -2779,9 +2909,25 @@
     if (!key) return;
     const prev = activeRuns[key];
     if (!prev || prev.runId !== payload.runId) return;
-
-    const wasTerminal = isRunTerminal(prev.status);
+    const held = heldRuns.get(payload.runId);
+    if (held) {
+      held.events.push(payload);
+      if (held.stalled) {
+        held.stalled = false;
+        void catchUpRun(key, payload.runId);
+      }
+      return;
+    }
     const next = applyRunStreamPayload(prev, payload);
+    advanceRun(key, prev, next);
+    if ((payload.kind === 'error' || payload.kind === 'closed') && !isRunTerminal(next.status)) {
+      void recoverStreamDisconnect(key, next);
+    }
+  }
+
+  /** Take over what one or more events made of a run, with everything that follows from it. */
+  function advanceRun(key: string, prev: ActiveRunState, next: ActiveRunState) {
+    const wasTerminal = isRunTerminal(prev.status);
     activeRuns = { ...activeRuns, [key]: next };
 
     const request = waitingRequest(next);
@@ -2838,10 +2984,6 @@
       (next.usedRoutes?.length ?? 0) > (prev.usedRoutes?.length ?? 0)
     ) {
       void refreshModelNotice(key, next);
-    }
-
-    if ((payload.kind === 'error' || payload.kind === 'closed') && !isRunTerminal(next.status)) {
-      void recoverStreamDisconnect(key, next);
     }
   }
 
@@ -2909,7 +3051,7 @@
         void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
       });
       unlistenRestartResumeUpdated = await listenRestartResumeUpdated(handleRestartResumeUpdated);
-      unlistenStreamReconnect = onEventStreamReconnected(handleEventStreamReconnected);
+      unlistenStreamReconnect = onEventsMissed(handleEventsMissed);
       unlistenSandboxes = await listenSandboxesChanged((list) => (agentSandboxes = list));
       agentSandboxes = await listSandboxes();
       unlistenDeepLink = await listenDeepLink((target) => {

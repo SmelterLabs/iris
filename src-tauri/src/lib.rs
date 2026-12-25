@@ -25,6 +25,8 @@ pub mod gateway_contract;
 pub mod inline_media;
 mod local_links;
 mod media_stream;
+#[cfg(feature = "web")]
+mod missed_events;
 #[cfg(feature = "desktop")]
 pub mod microphone;
 pub mod local_state;
@@ -1421,6 +1423,7 @@ async fn subscribe_run_events(
             prev.abort();
         }
     }
+    state.gateway.set_run_position(&agent_id, &run_id, last_event_id.as_deref());
 
     let gateway = Arc::clone(&state.gateway);
     let streams_ref = Arc::clone(&state.active_streams);
@@ -1431,6 +1434,7 @@ async fn subscribe_run_events(
     let handle = tokio::spawn(async move {
         let res = gateway
             .stream_run_events(&cfg, &aid, &rid, last_event_id.as_deref(), |frame| {
+                gateway.advance_run_position(&aid, &rid, &frame);
                 emitter.emit(
                     "iris://run-event",
                     &RunStreamPayload {
@@ -1448,6 +1452,7 @@ async fn subscribe_run_events(
         if let Ok(mut streams) = streams_ref.lock() {
             streams.remove(&key_for_cleanup);
         }
+        gateway.forget_run_position(&aid, &rid);
 
         let payload = match res {
             Ok(()) => RunStreamPayload {
@@ -1486,6 +1491,7 @@ fn unsubscribe_run_events(
             handle.abort();
         }
     }
+    state.gateway.forget_run_position(&agent_id, &run_id);
     Ok(())
 }
 

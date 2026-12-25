@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import FolderChooser from '../../components/FolderChooser.svelte';
   import { getHostsHealth, getSessionLinks } from '../../ipc';
+  import { onEventsMissed } from '../../transport';
   import type { HostHealthStatus, SessionLinkStatus } from '../../types';
   import WorkspaceField from '../WorkspaceField.svelte';
   import type { SettingsSectionProps } from '../types';
@@ -142,18 +143,21 @@
     // that a token is never saved for an address other than the one it was typed for.
     let stopListening: (() => void) | null = null;
     let gone = false;
-    void listenConfigChanged(() => {
+    const readAgain = () => {
       getWorkspace().then(
         (latest) => (workspace = latest),
         () => {},
       );
-    }).then((stop) => {
+    };
+    const stopMissed = onEventsMissed(readAgain);
+    void listenConfigChanged(readAgain).then((stop) => {
       if (gone) stop();
       else stopListening = stop;
     });
     return () => {
       gone = true;
       stopListening?.();
+      stopMissed();
       clearInterval(timer);
       healthRequest += 1;
     };
