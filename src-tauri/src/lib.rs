@@ -1057,6 +1057,17 @@ async fn list_agent_jobs(
     native_gateway::list_agent_jobs_hybrid(&state, &cfg, &agent_id).await
 }
 
+/// The newest runs of one scheduled job, where the host serves them.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn list_job_runs(
+    state: State<'_, AppState>,
+    agent_id: String,
+    job_id: String,
+) -> Result<native_gateway::JobRuns, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::list_job_runs(&state, &cfg, &agent_id, &job_id).await
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn create_job(
     state: State<'_, AppState>,
@@ -1928,6 +1939,7 @@ pub fn run() {
             set_session_model,
             list_all_jobs,
             list_agent_jobs,
+            list_job_runs,
             create_job,
             patch_job,
             delete_job,
