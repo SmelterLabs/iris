@@ -288,6 +288,46 @@ describe('the background tasks of a phone', () => {
   });
 });
 
+describe('the title', () => {
+  it('opens the full title and what the pills say, and closes them again', async () => {
+    await renderChat();
+    const title = q('[data-header-title]')!;
+    expect(title.getAttribute('aria-expanded')).toBe('false');
+    expect(q('[data-header-details]')).toBeNull();
+    title.click();
+    flushSync();
+    expect(title.getAttribute('aria-expanded')).toBe('true');
+    const details = q('[data-header-details]')!.textContent!;
+    for (const part of [SESSION.title, SESSION.agentName, 'Host', '/workspace/demo-app']) expect(details).toContain(part);
+    title.click();
+    flushSync();
+    expect(q('[data-header-details]')).toBeNull();
+  });
+
+  it('is plain text in a larger window, with the running state in words', async () => {
+    await renderChat(runningTurn());
+    expect(q('[data-header-running]')?.getAttribute('aria-label')).toBe('Streaming');
+    setWindow(1280, 800);
+    expect(q('[data-header-title]')).toBeNull();
+    expect(q('[data-header-running]')).toBeNull();
+    expect(q('[data-chat-header-row]')!.textContent).toContain('Streaming');
+  });
+});
+
+describe('the actions of a message', () => {
+  it('have a button under a finger only', async () => {
+    await renderChat();
+    expect(q('[data-message-more]')).toBeNull();
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: coarse)', addEventListener() {}, removeEventListener() {},
+    }));
+    await renderChat();
+    const more = q('[data-message-more="user"]')!;
+    expect(more.getAttribute('aria-label')).toBe('Message actions');
+    expect(more.closest('[data-block-id]')).not.toBeNull();
+  });
+});
+
 it('puts Approve Once beside Deny on a phone, and the wider scopes after them', () => {
   const approval: RunApprovalRequest = {
     runId: 'run-1', requestId: 'req-1', executionGeneration: 1, tool: 'terminal', command: 'rm -rf build',

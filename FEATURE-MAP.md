@@ -39,7 +39,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Resize sidebar** — drag, keyboard or double-click the edge; width remembered and clamped to the window.
 - **Hide sidebar** — top-bar button or Ctrl+B; remembered across restarts.
 - **Narrow-window drawer** — in a phone-sized window (narrower than 768 pixels, or shorter than 500) the sidebar slides over the chat and closes on selection; the host pills and Accounts sit at its foot.
-- **Phone layout** — one column with thumb-sized controls: a top bar of Sessions, Schedules, New session and Settings; full-width replies; a message box that is one line until tapped, then has its setup controls on their own line; **Stop** always in reach while an agent works, with **Send when done** and **Steer** once there is something to send; background tasks counted beside the chat title; large **Deny** and **Approve Once** buttons side by side; no status bar. [Details](USER-GUIDE.md#on-a-phone)
+- **Phone layout** — one column with thumb-sized controls: a top bar of Sessions, Schedules, New session and Settings; full-width replies; a message box that is one line until tapped, then has its setup controls on their own line; **Stop** always in reach while an agent works, with **Send when done** and **Steer** once there is something to send; background tasks counted beside the chat title; large **Deny** and **Approve Once** buttons side by side; a tap on the chat title shows all of it with project, folder and branch; no status bar. [Details](USER-GUIDE.md#on-a-phone)
 - **Offline banner** — names agents whose sessions could not load, with Retry.
 - **Pull to refresh** — on touch screens, pull the list down from the top.
 
@@ -108,6 +108,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](TECHNICAL-GUIDE.md#interface-contracts)
 
 - **One Iris menu** — right-click shows the actions of what was clicked in a glass menu; the webview's own menu never appears in the desktop app.
+- **Touch** — a long press opens the same menus; messages, sessions and project headings also have a **⋮** button. [Details](USER-GUIDE.md#on-a-phone)
 - **Keyboard** — Shift+F10 or the context-menu key opens it; arrows, Home, End, Enter and Esc operate it.
 - **Messages and selections** — copy a message as text or Markdown, quote into the reply, save a sent message as a request, fork from a message, ask about a selection in a new session.
 - **Code, links, pictures and attachments** — Copy code; open a link in your browser, or copy it; preview or copy a picture.

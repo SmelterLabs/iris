@@ -38,7 +38,7 @@
       : null,
   );
 
-  const BUTTON = 'iris-btn-plain-off px-3 py-1.5 text-xs pointer-coarse:py-3';
+  const BUTTON = 'iris-btn-plain-off px-3 py-1.5 text-xs pointer-coarse:min-h-11';
 </script>
 
 <li class="flex gap-2.5 px-4 py-3" data-waiting-item={item.key} data-settled={settledNote !== null}>

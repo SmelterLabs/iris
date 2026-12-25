@@ -240,7 +240,7 @@
   <button
     bind:this={buttonEl}
     type="button"
-    class="chat-jobs-chip inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-scaled-[10.5px] font-medium {chip.kind === 'running'
+    class="chat-jobs-chip iris-tap inline-flex compact:h-[36px] compact:min-w-[36px] compact:justify-center shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-scaled-[10.5px] font-medium {chip.kind === 'running'
       ? 'iris-tint-accent'
       : chip.kind === 'error' || (chip.kind === 'ended' && chip.failed > 0)
         ? 'iris-tint-err'
@@ -263,7 +263,7 @@
       <span aria-hidden="true">🕐</span>
     {/if}
     <span class="compact:hidden" data-chip-label>{chip.label}</span>
-    <span class="hidden compact:inline" aria-hidden="true">{chip.short}</span>
+    <span class="hidden compact:inline" aria-hidden="true">{chip.kind === 'ended' ? chip.short.replace(/\D+/g, '') : chip.running + chip.scheduled || chip.failed}</span>
   </button>
 {/if}
 

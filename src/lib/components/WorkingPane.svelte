@@ -422,6 +422,12 @@
         padding: 0;
       }
     }
+    /* No room for it on a stage that an approval has left almost nothing of. */
+    @container (max-height: 59px) {
+      .iris-agent-pane-handle {
+        display: none;
+      }
+    }
     .iris-agent-pane-handle:hover {
       padding-right: 9px;
       border-color: var(--working-pane-border-hover);
@@ -604,6 +610,24 @@
     @container (max-width: 270px) {
       .iris-agent-pane-logos {
         display: none;
+      }
+    }
+
+    @media (pointer: coarse) {
+      .iris-agent-pane-island {
+        width: min(320px, calc(100cqw - 12px));
+      }
+      .iris-agent-pane-logos {
+        display: none;
+      }
+      .iris-agent-pane-chevron,
+      .iris-agent-pane-tuck,
+      .iris-agent-pane-compare {
+        min-width: 44px;
+        min-height: 44px;
+      }
+      .iris-agent-pane-list :is([data-subagent-state], .iris-task-row.compact, .iris-task-label) {
+        min-height: 44px;
       }
     }
 

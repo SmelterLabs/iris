@@ -12,6 +12,7 @@
   import { parseCommandError, validateProjectForm } from '../settings/workspace';
   import { matchesShortcut } from '../shortcuts';
   import { createProject } from '../settings/workspaceIpc';
+  import { viewport } from '../compactViewport.svelte';
   import type { HostConfig, ProjectConfig } from '../types';
   import FolderChooser from './FolderChooser.svelte';
 
@@ -170,6 +171,7 @@
       aria-modal="true"
       aria-labelledby="{ID}-title"
       tabindex="-1"
+      data-add-project
       data-folder-drop={canDropHere ? 'dialog' : undefined}
       onclick={(e) => e.stopPropagation()}
     >
@@ -235,7 +237,7 @@
           />
           {#if dropNotice}
             <p class="text-[11px] leading-relaxed" style="color: var(--warn-ink);" role="alert">{dropNotice}</p>
-          {:else if !path && canDropHere && !remote}
+          {:else if !path && canDropHere && !remote && !viewport.touch}
             <p class="text-[11px] leading-relaxed iris-dim">
               You can also drag a folder here from your file manager.
             </p>

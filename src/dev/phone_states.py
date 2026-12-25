@@ -15,6 +15,8 @@ from playwright.sync_api import Locator, Page
 
 LONG = "Investigate the intermittent"
 SHORT = "Fix the flaky checkout test"
+#: A chat in which nothing waits, so that a phone on its side has room for its messages.
+CALM = "Add a dark mode toggle"
 
 
 class Iris:
@@ -55,7 +57,8 @@ class Iris:
 
     def chat(self, title: str = LONG) -> None:
         self.press(self.sidebar().get_by_text(title))
-        self.page.locator("[data-block]").first.wait_for()
+        # On its side, a phone shows an approval instead of the messages behind it.
+        self.page.locator("[data-block]").first.wait_for(state="attached")
         self.settle(200)
 
     def scroll_chat(self, to: float) -> None:
@@ -136,7 +139,7 @@ def _(i): i.settle(300)
 
 @state("nav-saved-request-menu", CONVERSATION, scene="calm")
 def _(i):
-    i.press('[aria-label^="Actions for"]')
+    i.press('[data-saved-request] [aria-label^="Actions for"]')
 
 
 @state("nav-sidebar", CONVERSATION)
@@ -186,6 +189,19 @@ def _(i):
 def _(i):
     i.sidebar()
     i.hold("[data-reorder-toggle]")
+
+
+@state("nav-project-actions", CONVERSATION, phone_only=True)
+def _(i):
+    i.sidebar()
+    i.press("[data-group-actions]")
+
+
+@state("nav-search-from-drawer", CONVERSATION, typing=True, phone_only=True)
+def _(i):
+    i.sidebar()
+    i.press("[data-search-everything]")
+    i.settle(300)
 
 
 @state("nav-agent-chip-menu", CONVERSATION)
@@ -253,6 +269,24 @@ def _(i):
     i.scroll_chat(0)
 
 
+@state("chat-details", CONVERSATION, phone_only=True)
+def _(i):
+    i.chat()
+    i.press("[data-header-title]")
+
+
+@state("chat-message-actions", CONVERSATION, phone_only=True)
+def _(i):
+    i.chat(CALM)
+    i.press(i.page.locator('[data-message-more="assistant"]').last)
+
+
+@state("chat-message-date", CONVERSATION, phone_only=True)
+def _(i):
+    i.chat(CALM)
+    i.press(i.page.locator(".iris-msg-time").last)
+
+
 @state("chat-activity-open", CONVERSATION)
 def _(i):
     i.chat()
@@ -262,7 +296,7 @@ def _(i):
 
 @state("chat-message-menu", CONVERSATION)
 def _(i):
-    i.chat(SHORT)
+    i.chat(CALM)
     i.hold('[data-block="reply"] p')
 
 

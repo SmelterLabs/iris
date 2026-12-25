@@ -247,7 +247,7 @@
 {/snippet}
 
 <div
-  class="group/row relative grid grid-cols-[minmax(0,1fr)_auto] items-stretch pr-1.5 {comfortable
+  class="group/row relative grid grid-cols-[minmax(0,1fr)_auto] items-stretch pr-1.5 pointer-coarse:pr-0 {comfortable
     ? 'min-h-11'
     : 'min-h-6.5'} {selected ? 'iris-row-selected' : 'iris-row'} {busy ? 'opacity-50' : ''}"
   role="presentation"
@@ -338,7 +338,7 @@
     </span>
     <button
       type="button"
-      class="iris-focus-ring iris-wash-hover absolute right-0 grid size-5 place-items-center rounded iris-dim opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 pointer-coarse:static pointer-coarse:size-9 pointer-coarse:opacity-100"
+      class="iris-focus-ring iris-wash-hover absolute right-0 grid size-5 place-items-center rounded iris-dim opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 pointer-coarse:static pointer-coarse:size-[44px] pointer-coarse:opacity-100"
       aria-label="Session actions"
       aria-haspopup="menu"
       title="Session actions"

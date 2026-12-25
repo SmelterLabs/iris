@@ -1248,10 +1248,15 @@ A device is paired per browser. If you pair in one browser and install from anot
 In a phone-sized window Iris is one column, with controls sized for a thumb.
 
 - **Top bar:** the sidebar button, **Sessions** and **Schedules**, **+** for a new session, and Settings. A session waiting for you shows as a count beside the tabs; tap it to go there, or to see the list when there are several.
-- **Sessions:** tap the sidebar button to open the session drawer. The host pills and **Accounts** are at its foot.
+- **Sessions:** tap the sidebar button to open the session drawer. The host pills and **Accounts** are at its foot. **Search messages, settings and actions** near the top is what `Ctrl+K` opens on a computer.
+- **Menus:** what a right-click offers on a computer opens with a long press: on a session, a project heading, an agent chip, a code block's top bar or the model button. Sessions, project headings and messages also have a **⋮** button. A choice that is not available says why under its name.
+- **Moving a project:** open the **⋮** menu of its heading and choose **Move up** or **Move down**.
+- **Chat title:** tap it to read the whole title with the agent, host, project, folder and branch. Tap again to close. The small pulsing dot beside it means that the agent is working, or needs your approval when it is amber.
+- **Messages:** **⋮** beside **Copy** holds **Quote in reply**, **Copy as Markdown** and **Fork from here**. Tap the time of a message for its full date.
 - **Chat:** replies and the message box take the full width. A wide table or code block scrolls sideways inside the message.
 - **Message box:** in a chat it is one line that names the folder and the model. Tap it, or the arrow, to write: the agent, folder and model buttons come back above **Send**; the agent and folder names shorten so that the model stays in view. Tap the chat to make it one line again. It stays open while it holds a message and while an agent works.
 - **While an agent works:** **Stop** is the red square at the right end of the message box, always in the same place. Once you type or attach something, **When done** (**Send when done**) and **Steer** appear beside it. At a large chat text size these buttons stop growing where they would no longer fit.
+- **What the agent did:** tap a line to see its details. A long tool name is shortened so that you still see what it did and how long it took.
 - **Background tasks:** their number stands beside the chat's title. Tap it to open the list and again to close it.
 - **Approvals:** **Deny** and **Approve Once** stand side by side in large buttons, with **Always Allow** and **Allow Session** below them.
 - **Photos and files:** tap **+**, then **Upload photos or images** to take a picture or choose one, or **Upload files** for anything else.

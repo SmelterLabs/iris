@@ -1190,20 +1190,6 @@
       opacity: 1;
     }
   }
-  /* Finger-sized rows on a touch screen. */
-  @media (pointer: coarse) {
-    .iris-picker-row-main,
-    .iris-picker-provider {
-      padding-block: 11px;
-    }
-    .iris-picker-search {
-      height: 40px;
-    }
-    .iris-picker-search input {
-      font-size: 16px;
-    }
-  }
-
   .iris-picker-provider {
     display: flex;
     width: 100%;
@@ -1281,6 +1267,48 @@
   }
   .iris-picker-segmented button:disabled {
     opacity: 0.6;
+  }
+
+  /* Finger-sized rows on a touch screen. */
+  @media (pointer: coarse) {
+    .iris-picker-row-main,
+    .iris-picker-provider,
+    .iris-picker-search,
+    .iris-picker-search input,
+    .iris-picker-segmented button {
+      min-height: 44px;
+    }
+    .iris-picker-search {
+      height: auto;
+      padding-right: 0;
+    }
+    .iris-picker-search input {
+      font-size: 16px;
+    }
+    .iris-picker-star,
+    .iris-picker-refresh {
+      width: 44px;
+      height: 44px;
+    }
+    /* A tap leaves its row hovered: there the levels would lie over the name. The bar at the
+       foot of the panel sets the level instead. */
+    .iris-picker-row .iris-picker-row-levels {
+      display: none !important;
+    }
+    .iris-picker-row:has(.iris-picker-row-levels) :global(.iris-model-label-tag) {
+      display: revert !important;
+    }
+  }
+  /* A phone on its side: too short for the search, a confirmation and the levels around a
+     list, so the panel scrolls as a whole. */
+  @media (max-height: 499.98px) {
+    .iris-picker {
+      overflow-y: auto;
+    }
+    .iris-picker-list {
+      flex: none;
+      overflow: visible;
+    }
   }
 
   @media (forced-colors: active) {

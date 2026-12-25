@@ -255,7 +255,7 @@
                 {#if isChosen}<SidebarIcon name="check" size={11} />{/if}
               </span>
               <SidebarIcon name={entry.kind === 'folder' ? 'folder' : 'file'} size={13} class="iris-dim" />
-              <span class="shrink-0 text-xs font-medium iris-ink">{entry.name}</span>
+              <span class="shrink-0 text-xs font-medium iris-ink compact:min-w-0 compact:shrink compact:truncate">{entry.name}</span>
               <span class="min-w-0 flex-1 truncate font-mono text-[10.5px] iris-dim">{entry.path}</span>
               {#if isAttached}
                 <span class="shrink-0 text-[10px] iris-dim">attached</span>

@@ -35,6 +35,13 @@ function follow(read: () => boolean): () => boolean {
 const compact = follow(() => isCompactViewport(window.innerWidth, window.innerHeight));
 const short = follow(() => window.innerHeight > 0 && window.innerHeight < COMPACT_BELOW_HEIGHT);
 
+const coarse = () => typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+const subscribeTouch = createSubscriber((update) => {
+  const query = typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
+  query?.addEventListener?.('change', update);
+  return () => query?.removeEventListener?.('change', update);
+});
+
 export const viewport = {
   /** Reactive: read it in markup, `$derived` or `$effect` and it follows the window. */
   get compact(): boolean {
@@ -43,5 +50,10 @@ export const viewport = {
   /** Reactive as well: no height to spare, as on a phone on its side. Always compact too. */
   get short(): boolean {
     return short();
+  },
+  /** Reactive: the main pointer is a finger (`pointer-coarse:`), whatever the window's size. */
+  get touch(): boolean {
+    subscribeTouch();
+    return coarse();
   },
 };
