@@ -57,7 +57,7 @@ function runningTurn(): ActiveRunState {
   return { ...run, status: 'running' };
 }
 
-async function renderChat(activeRun: ActiveRunState | null = null, attachments: ChatAttachment[] = []) {
+async function renderChat(activeRun: ActiveRunState | null = null, attachments: ChatAttachment[] = [], extra: Record<string, unknown> = {}) {
   const noop = vi.fn();
   const onStop = vi.fn(async () => {});
   const props = $state({
@@ -94,6 +94,7 @@ async function renderChat(activeRun: ActiveRunState | null = null, attachments: 
     onNewSession: noop,
     onForkSession: noop,
     onRenameSession: noop,
+    ...extra,
   });
   mounted.push(mount(ChatWorkspace as never, { target: document.body, props: props as never }));
   await settle();
@@ -167,7 +168,50 @@ describe('the message box of a phone', () => {
     await renderChat(runningTurn());
     expect(resting()).toBe(false);
     expect(field().placeholder).toBe('Send a correction…');
-    expect(buttonTexts(q('[data-composer-actions]')!)).toContain('Stop');
+    expect(q('[data-stop-button]')?.getAttribute('aria-label')).toBe('Stop');
+  });
+
+  it('shows Stop alone while an agent works, and the ways to send once there is something to send', async () => {
+    const { props, onStop } = await renderChat(runningTurn(), [], { onHold: vi.fn() });
+    const names = () => [...q('[data-composer-actions]')!.querySelectorAll('button:not([data-context-ring])')]
+      .map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim());
+    const before = field();
+    field().focus();
+    flushSync();
+    expect(names()).toEqual(['Stop']);
+
+    props.draft = '   ';
+    flushSync();
+    expect(names()).toEqual(['Stop']);
+
+    props.draft = 'Use the other folder';
+    flushSync();
+    expect(names()).toEqual(['Send when done', 'Steer', 'Stop']);
+    expect(q('[data-hold-button]')!.textContent?.trim()).toBe('When done');
+    // The buttons come and go beside the text: the keyboard stays up.
+    expect(field()).toBe(before);
+    expect(document.activeElement).toBe(before);
+
+    props.draft = '';
+    flushSync();
+    expect(names()).toEqual(['Stop']);
+    expect(document.activeElement).toBe(before);
+    q('[data-stop-button]')!.click();
+    expect(onStop).toHaveBeenCalledOnce();
+  });
+
+  it('offers the ways to send for an attachment without text', async () => {
+    vi.mocked(getHostCapabilities).mockResolvedValue({ uploads: false, steerAttachments: true } as never);
+    await renderChat(runningTurn(), [chipFromHostPath('/workspace/demo-app/notes.txt', false, 'project')], { onHold: vi.fn() });
+    expect(q<HTMLButtonElement>('[data-hold-button]')!.disabled).toBe(false);
+    expect(q<HTMLButtonElement>('[data-steer-button]')!.disabled).toBe(false);
+  });
+
+  it('keeps all three buttons, with their words, in a larger window', async () => {
+    setWindow(1280, 800);
+    await renderChat(runningTurn(), [], { onHold: vi.fn() });
+    expect(buttonTexts(q('[data-composer-actions]')!).filter(Boolean)).toEqual(['Send when done', 'Steer', 'Stop']);
+    expect(q<HTMLButtonElement>('[data-steer-button]')!.disabled).toBe(true);
   });
 
   it('is one line with Stop while an agent works and the phone lies on its side', async () => {
@@ -175,7 +219,7 @@ describe('the message box of a phone', () => {
     const { onStop } = await renderChat(runningTurn());
     expect(resting()).toBe(true);
     const stop = [...q('[data-composer-actions]')!.querySelectorAll('button')];
-    expect(stop.map((b) => b.textContent?.trim())).toEqual(['Stop']);
+    expect(stop.map((b) => b.getAttribute('aria-label'))).toEqual(['Stop']);
     stop[0].click();
     expect(onStop).toHaveBeenCalledOnce();
   });

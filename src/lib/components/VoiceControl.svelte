@@ -101,35 +101,35 @@
 
 {#if call.active}
   <div
-    class="flex shrink-0 items-center gap-1.5 compact:gap-2.5"
+    class="flex shrink-0 items-center gap-1.5 compact:min-w-0 compact:flex-1 compact:shrink"
     role="group"
     aria-label="Voice call"
     title={inUse}
     data-voice-call={call.status}
   >
     <span
-      class="inline-flex items-center gap-1.5 whitespace-nowrap text-scaled-[11px] {call.status === 'needs-you'
+      class="inline-flex items-center gap-1.5 whitespace-nowrap text-scaled-[11px] compact:mr-auto compact:min-w-0 compact:overflow-hidden {call.status === 'needs-you'
         ? 'iris-accent-ink'
         : 'iris-dim'}"
       role="status"
     >
       <span
-        class="h-1.5 w-1.5 rounded-full bg-current {call.status === 'listening' && !call.muted
+        class="h-1.5 w-1.5 shrink-0 rounded-full bg-current {call.status === 'listening' && !call.muted
           ? 'animate-pulse'
           : ''}"
         aria-hidden="true"
       ></span>
-      {label}
+      <span class="compact:min-w-0 compact:truncate">{label}</span>
       {#if current?.model}
         <!-- Visible, not only in the tooltip: touch screens never show one. -->
-        <span class="-ml-1 max-w-[8rem] truncate" title={modelTooltip(current.model)} data-voice-model
+        <span class="-ml-1 max-w-[8rem] truncate compact:min-w-0 compact:shrink-[1000]" title={modelTooltip(current.model)} data-voice-model
           >· {modelDisplayName(current.model)}</span
         >
       {/if}
     </span>
     <button
       type="button"
-      class="px-2 py-1 text-xs compact:px-3 compact:py-2.5 compact:text-sm {call.muted
+      class="px-2 py-1 text-xs {call.muted
         ? 'iris-pill-active'
         : 'iris-pill'}"
       aria-pressed={call.muted}
@@ -140,7 +140,7 @@
     </button>
     <button
       type="button"
-      class="iris-btn-danger px-3 py-1 text-xs font-medium compact:px-4 compact:py-2.5 compact:text-sm"
+      class="iris-btn-danger px-3 py-1 text-xs font-medium"
       title="End the voice call (a running turn keeps going in the chat)"
       onclick={() => call.end()}
       data-voice-end
@@ -151,7 +151,7 @@
 {:else}
   <button
     type="button"
-    class="iris-pill inline-flex h-6 w-6 shrink-0 items-center justify-center disabled:opacity-40 compact:h-10 compact:w-10"
+    class="iris-pill inline-flex h-6 w-6 shrink-0 items-center justify-center disabled:opacity-40 compact:h-11 compact:w-11"
     disabled={unavailable !== null}
     aria-label="Start a voice call"
     aria-haspopup={ready.length > 1 ? 'menu' : undefined}

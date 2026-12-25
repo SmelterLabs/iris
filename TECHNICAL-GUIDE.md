@@ -259,6 +259,8 @@ Agent colours are chosen by the user and may be too pale for a light page. Set t
 
 Constraints: unlayered classes in `theme/glass.css` and `app.css` outrank Tailwind utilities, so a `compact:` utility cannot resize a property such a class sets; put that override in the class's own stylesheet under the same media rule. The chat column still sizes from its own box, never from the window ([chat width](docs/conversation.md)); the compact bubble rules are the one exception, and hold because nothing docks beside the chat in a compact window. The message box, the session search and the model search are 16 px on a phone, the size below which iOS zooms the page on focus; other text fields (Settings, Schedules) are not yet.
 
+The message box keeps two rules on a phone (`[data-composer-actions]` and `[data-composer-setup]` in `app.css`). Nothing passes its edge: buttons are 44 px high, their labels grow with the chat text size only up to a cap, and in the setup row the agent and folder give way before the model. **Stop** stays in view while a turn runs: the area under the transcript (`data-composer-dock`) shrinks and scrolls, starting at its end, when an approval or a held message makes it taller than the window; with a palette open it does not scroll, because the palette stands outside it. When you add a control there, measure at 320 px wide and 200% chat text.
+
 Check a change at 384 × 832, 832 × 384 and a desktop size in Preview mode (`pnpm run dev`, touch emulation on) before relying on it; jsdom does not lay anything out.
 
 ### GPU status

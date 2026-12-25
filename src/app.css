@@ -1167,4 +1167,154 @@
     padding: 0.45rem 0.85rem;
     font-size: 12px;
   }
+
+  /* The two rows of the message box. Its buttons are 44px high at every text size, and a label that stops
+     growing where the row would no longer hold. Wrapping is the last resort, never the plan. */
+  [data-composer-actions] {
+    flex-wrap: wrap;
+    max-width: 100%;
+    gap: clamp(4px, 1.6vw, 10px);
+  }
+
+  [data-composer-actions] :is(button, [data-voice-call]) {
+    min-height: 44px;
+  }
+
+  [data-composer-actions] :is(.iris-btn-info, .iris-btn-primary, .iris-btn-danger, .iris-pill, .iris-pill-active) {
+    font-size: clamp(13px, 14px * var(--iris-text-scale, 1), min(4.2vw, 18px));
+    padding-inline: clamp(5px, 1.6vw, 16px);
+  }
+
+  [data-composer-actions] > .iris-btn-primary:not(.iris-composer-icon-button) {
+    padding-inline: 24px;
+  }
+
+  [data-composer-actions] :is(.iris-composer-icon-button, [data-voice-start]) {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+
+  [data-composer-actions] :is(.iris-composer-icon-button, [data-voice-start]) svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  [data-composer-actions] [data-context-ring] {
+    width: 30px;
+  }
+
+  [data-composer-actions] [data-voice-call] > button {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .iris-composer-dock-scroll {
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+}
+
+/* Upright, the row spans the box while an agent works: Stop keeps its place at the end, and
+   the two ways to send share what is left between it and the microphone. */
+@media (max-width: 639.98px) {
+  [data-composer-actions]:has([data-stop-button]) {
+    width: 100%;
+  }
+
+  .iris-composer-one-line [data-composer-actions] {
+    width: auto;
+  }
+
+  [data-composer-actions] :is([data-hold-button], [data-steer-button]) {
+    flex: 1 1 auto;
+  }
+
+  [data-composer-actions] [data-stop-button] {
+    margin-left: auto;
+  }
+
+  /* A call's state, Mute and End call have a line of their own. */
+  [data-composer-actions]:has([data-voice-call]) {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  [data-composer-actions] > [data-voice-call] {
+    order: -1;
+    flex: 1 0 100%;
+  }
+
+  [data-voice-call] [role='status'] {
+    font-size: min(11px * var(--iris-text-scale, 1), 14px);
+  }
+
+  /* Agent, folder and model share one line. The first two shorten first, and the text stops
+     growing at a size at which the model can still be told. */
+  [data-composer-setup] {
+    gap: 4px;
+  }
+
+  [data-composer-setup] > :is(button, [data-fixed]) {
+    min-width: 40px;
+    min-height: 40px;
+    flex-shrink: 12;
+    gap: 4px;
+    padding-inline: 7px;
+    font-size: min(12.5px * var(--iris-text-scale, 1), 15px);
+  }
+
+  [data-composer-setup] > [data-attach-trigger] {
+    flex-shrink: 0;
+  }
+
+  [data-composer-setup] > [data-model-picker-trigger] {
+    min-width: 92px;
+    flex-shrink: 1;
+  }
+
+  [data-composer-setup] > :not([data-attach-trigger]) > svg {
+    flex-shrink: 0;
+    max-width: 14px;
+  }
+
+  /* The room of the arrows and of the lock goes to the names. */
+  [data-composer-setup] > button:not([data-attach-trigger]) > [aria-hidden='true']:last-child,
+  [data-composer-setup] > [data-fixed] > svg ~ svg {
+    display: none;
+  }
+
+  /* The effort gives way before the name of the model does. */
+  [data-composer-setup] [data-picker-trigger-effort] {
+    min-width: 0;
+    flex-shrink: 1000;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* The narrowest phones: the same row, closer together. */
+@media (max-width: 349.98px) {
+  [data-composer-actions] {
+    gap: 3px;
+  }
+
+  [data-composer-actions] :is(.iris-btn-info, .iris-btn-danger, .iris-pill, .iris-pill-active) {
+    padding-inline: 4px;
+    font-size: 13px;
+  }
+
+  [data-composer-actions] [data-context-ring] {
+    width: 24px;
+  }
+
+  [data-composer-actions] [data-voice-start] {
+    width: 40px;
+  }
 }

@@ -1250,13 +1250,14 @@ In a phone-sized window Iris is one column, with controls sized for a thumb.
 - **Top bar:** the sidebar button, **Sessions** and **Schedules**, **+** for a new session, and Settings. A session waiting for you shows as a count beside the tabs; tap it to go there, or to see the list when there are several.
 - **Sessions:** tap the sidebar button to open the session drawer. The host pills and **Accounts** are at its foot.
 - **Chat:** replies and the message box take the full width. A wide table or code block scrolls sideways inside the message.
-- **Message box:** in a chat it is one line that names the folder and the model. Tap it, or the arrow, to write: the agent, folder and model buttons come back above **Send**; swipe their line sideways if a name is cut short. Tap the chat to make it one line again. It stays open while it holds a message and while an agent works.
+- **Message box:** in a chat it is one line that names the folder and the model. Tap it, or the arrow, to write: the agent, folder and model buttons come back above **Send**; the agent and folder names shorten so that the model stays in view. Tap the chat to make it one line again. It stays open while it holds a message and while an agent works.
+- **While an agent works:** **Stop** is the red square at the right end of the message box, always in the same place. Once you type or attach something, **When done** (**Send when done**) and **Steer** appear beside it. At a large chat text size these buttons stop growing where they would no longer fit.
 - **Background tasks:** their number stands beside the chat's title. Tap it to open the list and again to close it.
 - **Approvals:** **Deny** and **Approve Once** stand side by side in large buttons, with **Always Allow** and **Allow Session** below them.
 - **Photos and files:** tap **+**, then **Upload photos or images** to take a picture or choose one, or **Upload files** for anything else.
 - **Workspace rail:** opens over the whole chat. Tap **×** to return.
 - **No status bar:** the version and updates are in **Settings → About**; the ring beside **Send** shows the context window.
-- **On its side:** a phone held sideways keeps the same single column. The message box is one line there also while an agent works, with **Stop** at its end, and the approval buttons are in one row.
+- **On its side:** a phone held sideways keeps the same single column. The message box is one line there also while an agent works, with **Stop** at its end, and the approval buttons are in one row. When an approval or a waiting message leaves too little height, the area scrolls: **Stop** stays in view and you swipe down for the rest.
 
 ### What's different in the browser
 
