@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Room for the chat beside the workspace rail:** On a tablet or in a small window, opening the rail no longer squeezes the chat until an approval cannot be read. The chat now keeps 480 pixels where the window has them (it was 288). If the sidebar does not fit as well, it closes while the rail is open and comes back afterwards; the sidebar button or `Ctrl+B` slides it over the chat in the meantime.
 - **Sessions that need you stay in the list:** A project or agent in the sidebar still lists three sessions, and now also every other one that is unread, waiting for your approval or answer, or failed. When you close the project or agent, its heading shows the amber diamond for waiting or failed sessions and the green dot for unread ones.
 
 ### Security
