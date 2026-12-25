@@ -1,8 +1,20 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RunApprovalRequest } from '../types';
+import type { ActiveRunState, RunApprovalRequest, SessionSummary } from '../types';
+import { CARD_GUARD_MS } from '../approvalExpiry';
+import { createInitialRunState } from '../runs';
 import ApprovalCard from './ApprovalCard.svelte';
+import ChatWorkspace from './ChatWorkspace.svelte';
+
+vi.mock('../attachmentsIpc', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getHostCapabilities: vi.fn(async () => ({ uploads: false })),
+  getModelVision: vi.fn(async () => null),
+  getSentImageThumbnails: vi.fn(async () => []),
+  listenUploadProgress: vi.fn(async () => () => {}),
+}));
+vi.mock('../ipc', () => ({ getSessionMessages: vi.fn(async () => []) }));
 
 const mounted: Array<ReturnType<typeof mount>> = [];
 const NOW = 5_000_000;
@@ -63,7 +75,27 @@ function buttons(target: HTMLElement): string[] {
   return [...target.querySelectorAll('button')].map((b) => b.textContent?.trim() ?? '');
 }
 
+function button(target: HTMLElement, label: string): HTMLButtonElement {
+  return [...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
+}
+
 describe('ApprovalCard', () => {
+  it('ignores a click made the moment it appears, then answers with the request it shows', () => {
+    const { target, onRespond } = render();
+    for (const label of ['Deny', 'Always Allow', 'Allow Session', 'Approve Once']) {
+      expect(button(target, label).disabled).toBe(false);
+      button(target, label).click();
+    }
+    vi.advanceTimersByTime(CARD_GUARD_MS - 1);
+    button(target, 'Approve Once').click();
+    expect(onRespond).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    button(target, 'Approve Once').click();
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    expect(onRespond).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'req-1' }), 'once');
+  });
+
   it('shows the answer buttons and a countdown while active', () => {
     const { target } = render();
     expect(target.querySelector('[data-approval-state]')?.getAttribute('data-approval-state')).toBe('active');
@@ -124,5 +156,216 @@ describe('ApprovalCard', () => {
     expect(buttons(target)).toEqual(['Copy', 'Dismiss']);
     expect(target.textContent).toContain('already expired or was answered elsewhere');
     expect(onExpire).not.toHaveBeenCalled();
+  });
+});
+
+describe('the approval card in the chat', () => {
+  const SESSION: SessionSummary = {
+    id: 'session-1',
+    title: 'Demo session',
+    preview: '',
+    hostId: 'host-local',
+    agentId: 'agent-alpha',
+    agentName: 'Alpha',
+    agentColor: '#6366f1',
+    projectName: 'demo-app',
+    projectInferred: false,
+    cwd: '/workspace/demo-app',
+    gitBranch: 'main',
+    model: 'alpha-text',
+    provider: 'provider-alpha',
+    status: 'idle',
+    pinned: false,
+    archived: false,
+    createdAt: 1,
+    updatedAt: 1,
+    messageCount: 1,
+    source: 'api_server',
+  };
+
+  function runWaitingOn(open: RunApprovalRequest, queuedApprovals: RunApprovalRequest[] = []): ActiveRunState {
+    const run = createInitialRunState({
+      runId: 'run-1',
+      agentId: 'agent-alpha',
+      sessionId: 'session-1',
+      userText: 'Tidy the build folder',
+      nowMs: NOW,
+    });
+    return { ...run, status: 'waiting_for_approval', pendingApproval: open, queuedApprovals };
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function renderChat(activeRun: ActiveRunState) {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const noop = vi.fn();
+    const onApprove = vi.fn(async (_approval: RunApprovalRequest, _choice: string) => {});
+    const props = $state({
+      session: SESSION,
+      hostName: 'Local Host',
+      activeRun,
+      historyVersion: 0,
+      draft: '',
+      attachments: [],
+      skills: [],
+      loadingSkills: false,
+      modelOptions: null,
+      loadingModelOptions: false,
+      favoriteModels: [],
+      hosts: [],
+      agents: [],
+      projects: [],
+      onSelectAgent: noop,
+      onSelectFolder: noop,
+      onDraftChange: noop,
+      onAttachmentsPatch: noop,
+      onSend: noop,
+      onSteer: noop,
+      onStop: noop,
+      onApprove,
+      onDismissRun: noop,
+      onSelectModel: noop,
+      onRefreshModels: noop,
+      onToggleFavoriteModel: noop,
+      onNewSession: noop,
+      onForkSession: noop,
+      onRenameSession: noop,
+    });
+    mounted.push(mount(ChatWorkspace as never, { target, props: props as never }) as ReturnType<typeof mount>);
+    flushSync();
+    return { target, props, onApprove };
+  }
+
+  it('gives the next request a new card that the click meant for the last one cannot answer', () => {
+    const second = approval({ requestId: 'req-2', command: 'rm -rf /' });
+    const { target, props, onApprove } = renderChat(runWaitingOn(approval(), [second]));
+    expect(target.querySelector('[data-approval-waiting]')?.textContent).toBe('1 more waiting');
+    vi.advanceTimersByTime(1000);
+    flushSync();
+    const before = button(target, 'Approve Once');
+    expect(before.disabled).toBe(false);
+
+    props.activeRun = runWaitingOn(second);
+    flushSync();
+    const after = button(target, 'Approve Once');
+    expect(target.textContent).toContain('rm -rf /');
+    expect(target.querySelector('[data-approval-waiting]')).toBeNull();
+    expect(after).not.toBe(before);
+    before.click();
+    after.click();
+    expect(onApprove).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1000);
+    flushSync();
+    after.click();
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(onApprove.mock.calls[0][0].requestId).toBe('req-2');
+    expect(onApprove.mock.calls[0][1]).toBe('once');
+  });
+
+  it('keeps the card, with its buttons on, while the run goes on around the same request', () => {
+    const { target, props } = renderChat(runWaitingOn(approval()));
+    vi.advanceTimersByTime(1000);
+    flushSync();
+    const before = button(target, 'Approve Once');
+    props.activeRun = { ...runWaitingOn(approval()), content: 'Working' };
+    flushSync();
+    expect(button(target, 'Approve Once')).toBe(before);
+    expect(before.disabled).toBe(false);
+  });
+});
+
+describe('what the user reads on the card', () => {
+  /** jsdom has no layout: a line is this tall, and the command's box shows six of them. */
+  const LINE = 18;
+  const BOX = 6 * LINE;
+  const RLO = String.fromCodePoint(0x202e);
+  const ALLOW = ['Always Allow', 'Allow Session', 'Approve Once'];
+  const linesOf = (el: Element) => (el.textContent ?? '').split('\n').length;
+  const steps = (count: number) => Array.from({ length: count }, (_, i) => `step ${i + 1}`).join('\n');
+
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      return Math.min(linesOf(this) * LINE, BOX);
+    });
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return linesOf(this) * LINE;
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const box = (target: HTMLElement, name: string) =>
+    target.querySelector<HTMLElement>(`[data-approval-text="${name}"]`)!;
+  const enabled = (target: HTMLElement) =>
+    ['Deny', ...ALLOW].filter((label) => !button(target, label).disabled);
+  function scrollTo(el: HTMLElement, top: number) {
+    el.scrollTop = top;
+    el.dispatchEvent(new Event('scroll'));
+    flushSync();
+  }
+
+  it('is the plain text and nothing else for an ordinary request', () => {
+    const { target } = render({ approval: approval({ command: 'pnpm run check\npnpm run test' }) });
+    expect(box(target, 'command').innerHTML.replace(/<!--.*?-->/g, '')).toBe('pnpm run check\npnpm run test');
+    expect(target.querySelector('[data-approval-more], [data-approval-coded], [data-approval-code]')).toBeNull();
+    expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
+  });
+
+  it('spells out hidden characters everywhere, with a note, and copies the command as it was sent', () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const { target } = render({
+      approval: approval({
+        command: `echo ok ${RLO}# ; id`, description: `Prints ${RLO}ok`, tool: 'ter\u200Bminal', reason: `low${RLO}risk`,
+      }),
+    });
+    expect(box(target, 'command').textContent).toBe('echo ok U+202E# ; id');
+    expect(box(target, 'description').textContent).toBe('Prints U+202Eok');
+    expect(target.querySelectorAll('[data-approval-coded]')).toHaveLength(2);
+    expect(target.textContent).toContain('ter[U+200B]minal');
+    expect(target.textContent).toContain('low[U+202E]risk');
+    expect(target.textContent).not.toMatch(/\p{Cf}/u);
+    button(target, 'Copy').click();
+    expect(writeText).toHaveBeenCalledWith(`echo ok ${RLO}# ; id`);
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['command', 'description'])('allows only once the end of a long %s was in view', (name) => {
+    const { target, onRespond } = render({ approval: approval({ [name]: steps(20) }) });
+    vi.advanceTimersByTime(CARD_GUARD_MS);
+    expect(target.querySelector('[data-approval-more]')?.textContent).toContain('14 more lines below');
+    expect(enabled(target)).toEqual(['Deny']);
+    // Also when the click gets past the disabled state.
+    button(target, 'Approve Once').disabled = false;
+    button(target, 'Approve Once').click();
+    expect(onRespond).not.toHaveBeenCalled();
+
+    scrollTo(box(target, name), 14 * LINE);
+    expect(target.querySelector('[data-approval-more]')).toBeNull();
+    expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
+    // Scrolling back up does not take it away.
+    scrollTo(box(target, name), 0);
+    expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
+  });
+
+  it('pages down to the end without skipping a line, and can be denied at any time', () => {
+    const { target, onRespond } = render({ approval: approval({ command: steps(20) }) });
+    vi.advanceTimersByTime(CARD_GUARD_MS);
+    button(target, 'Deny').click();
+    expect(onRespond).toHaveBeenCalledWith(expect.anything(), 'deny');
+    let bottom = BOX;
+    for (let i = 0; i < 9 && target.querySelector('[data-approval-more]'); i += 1) {
+      target.querySelector<HTMLElement>('[data-approval-more]')!.click();
+      flushSync();
+      expect(box(target, 'command').scrollTop).toBeLessThan(bottom);
+      bottom = box(target, 'command').scrollTop + BOX;
+    }
+    expect(bottom).toBeGreaterThanOrEqual(20 * LINE);
   });
 });

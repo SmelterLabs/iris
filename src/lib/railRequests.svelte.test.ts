@@ -34,6 +34,11 @@ describe('text put on a command line', () => {
     expect(terminalInputText('pnpm run check\r\n\r\n')).toBe('pnpm run check');
   });
 
+  it('holds nothing a terminal would act on, and keeps tabs', () => {
+    expect(terminalInputText('echo one\u001b[201~\n\techo two\u0003\u007f\u009b')).toBe('echo one[201~\n\techo two');
+    expect(terminalInputText('ls\u0000\n\u001b\n')).toBe('ls');
+  });
+
   it('keeps the lines of a longer block, with one kind of line end', () => {
     expect(terminalInputText('one\r\ntwo\rthree\n')).not.toMatch(/\r\n/);
     expect(terminalInputText('one\r\ntwo\n').split(/\r|\n/)).toEqual(['one', 'two']);

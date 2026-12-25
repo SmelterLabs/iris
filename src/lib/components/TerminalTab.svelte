@@ -4,7 +4,7 @@
   import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
   import { readClipboardText } from '../contextMenus/clipboard';
   import { shellTabMenuItems, terminalMenuItems } from '../contextMenus/terminal';
-  import { railRequests, terminalInputText } from '../railRequests.svelte';
+  import { railRequests, terminalInputText, withoutControls } from '../railRequests.svelte';
   import type { RightRailTabProps } from '../rightRailTabs';
   import { matchesShortcut } from '../shortcuts';
   import {
@@ -367,6 +367,15 @@
     fitView(node, view);
     views.set(key, view);
 
+    // Ctrl+V: the terminal takes the webview's paste event itself, control characters included.
+    const handlePaste = (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      if (withoutControls(text) === text) return;
+      e.preventDefault();
+      e.stopPropagation();
+      pasteText(key, text);
+    };
+    node.addEventListener('paste', handlePaste, true);
     term.attachCustomKeyEventHandler((e) => handleTerminalKey(term, e));
     term.onData((data) => {
       const id = findTab(key)?.ptyId;
@@ -390,6 +399,7 @@
 
     return {
       destroy() {
+        node.removeEventListener('paste', handlePaste, true);
         observer?.disconnect();
         views.delete(key);
         term.dispose();
@@ -448,7 +458,7 @@
   function pasteText(key: number, text: string) {
     const view = views.get(key);
     if (!view || !text || !isRunning(findTab(key))) return;
-    view.term.paste(text);
+    view.term.paste(withoutControls(text));
     view.term.focus();
   }
 

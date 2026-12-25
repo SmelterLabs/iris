@@ -181,25 +181,6 @@ export function delegationPrompt(
   return { context: transcript, prompt, said: prompt, through }
 }
 
-/**
- * What a delegation's turn says. Once the transport has every word the user said (`settled`), the
- * chat shows those words and the voice's restated `request` rides the model-only context as an
- * extra line; until then the request stands in for them. With neither, the prompt is '' and no
- * turn is filed: a hand-off carries only words the user's input transcription produced.
- */
-export function delegationTurn(
-  heard: { prompt: string; said: string },
-  request: string | undefined,
-  settled: boolean
-): { prompt: string; restatement: string } {
-  const restated = request?.trim() ?? ''
-  const own = settled ? heard.said : ''
-  const restatement =
-    own && restated && restated !== own ? `\nVoice assistant's restatement of the request: ${restated}` : ''
-
-  return { prompt: own || restated || heard.prompt, restatement }
-}
-
 /** An engine's request in comparable form (case, punctuation and spacing are not what was
  *  asked); null when it named none. */
 export function requestKey(request: string | undefined): null | string {
