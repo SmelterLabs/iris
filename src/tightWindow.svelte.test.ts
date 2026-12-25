@@ -186,3 +186,10 @@ it.each([
   expect(sidebarShown()).toBe(true);
   expect(query('[aria-label="Resize sidebar"]')!.parentElement!.style.width).toBe(width);
 });
+
+it('has no status bar on a phone', async () => {
+  await start(1024);
+  expect(query('.iris-statusbar')).not.toBeNull();
+  setWidth(384);
+  expect(query('.iris-statusbar')).toBeNull();
+});

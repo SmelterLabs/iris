@@ -5711,8 +5711,9 @@
     />
   {/if}
 
-  <!-- Status bar: below the sidebar, the chat and any side panel, across the whole window. -->
-  {#if statusBarVisible && bootstrap}
+  <!-- Status bar: below the sidebar, the chat and any side panel, across the whole window.
+       A phone has no room for it: the version and updates are in Settings, About. -->
+  {#if statusBarVisible && bootstrap && !isMobileViewport}
     {@const barSession =
       !settingsOpen && activeView === 'sessions' ? selectedSession : null}
     {@const barKey = barSession ? sessionKey(barSession) : null}

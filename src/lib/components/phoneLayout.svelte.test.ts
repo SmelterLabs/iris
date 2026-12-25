@@ -1,0 +1,237 @@
+// @vitest-environment jsdom
+/**
+ * The chat on a phone: the message box that rests as one line, the background tasks counted in
+ * the header, and the order of the answers to an approval. jsdom does no layout, so sizes are
+ * checked in the running app.
+ */
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CHECK_SESSION } from '../../dev/chatWidthFixtures';
+import { backgroundTaskApi } from '../backgroundTasks';
+import { createInitialRunState } from '../runs';
+import type { ActiveRunState, BackgroundTask, RunApprovalRequest } from '../types';
+import ApprovalCard from './ApprovalCard.svelte';
+import ChatWorkspace from './ChatWorkspace.svelte';
+
+vi.mock('../attachmentsIpc', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getHostCapabilities: vi.fn(async () => ({ uploads: false })),
+  getModelVision: vi.fn(async () => null),
+  getSentImageThumbnails: vi.fn(async () => []),
+  listenUploadProgress: vi.fn(async () => () => {}),
+}));
+vi.mock('../ipc', () => ({ getSessionMessages: vi.fn(async () => [{ id: 1, role: 'user', content: 'Hello' }]) }));
+
+const SESSION = { ...CHECK_SESSION, model: 'claude-fable-5-2', provider: 'anthropic', projectName: 'Demo App', cwd: '/workspace/demo-app' };
+const original = { width: window.innerWidth, height: window.innerHeight };
+const mounted: Array<ReturnType<typeof mount>> = [];
+
+const q = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector);
+const box = () => q('[data-composer]')!;
+const field = () => q<HTMLTextAreaElement>('[data-composer] textarea')!;
+const resting = () => box().classList.contains('iris-composer-one-line');
+const buttonTexts = (root: Element) => [...root.querySelectorAll('button')].map((b) => b.textContent?.trim());
+
+function setWindow(width: number, height: number) {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
+  window.dispatchEvent(new Event('resize'));
+  flushSync();
+}
+
+async function settle() {
+  await new Promise((resolve) => setTimeout(resolve));
+  flushSync();
+}
+
+function runningTurn(): ActiveRunState {
+  const run = createInitialRunState({
+    runId: 'run-1',
+    agentId: SESSION.agentId,
+    sessionId: SESSION.id,
+    userText: 'Tidy the build folder',
+    nowMs: Date.now(),
+  });
+  return { ...run, status: 'running' };
+}
+
+async function renderChat(activeRun: ActiveRunState | null = null) {
+  const noop = vi.fn();
+  const onStop = vi.fn(async () => {});
+  const props = $state({
+    session: SESSION,
+    hostName: 'Host',
+    historyVersion: 0,
+    activeRun,
+    draft: '',
+    skills: [],
+    attachments: [],
+    hosts: [],
+    agents: [],
+    projects: [],
+    favoriteModels: [],
+    loadingSkills: false,
+    modelOptions: null,
+    loadingModelOptions: false,
+    onDraftChange: (text: string) => {
+      props.draft = text;
+    },
+    onSend: vi.fn(async () => {}),
+    onStop,
+    onAttachmentsPatch: noop,
+    onSelectAgent: noop,
+    onSelectFolder: noop,
+    onSteer: noop,
+    onApprove: noop,
+    onDismissRun: noop,
+    onSelectModel: noop,
+    onRefreshModels: noop,
+    onToggleFavoriteModel: noop,
+    onNewSession: noop,
+    onForkSession: noop,
+    onRenameSession: noop,
+  });
+  mounted.push(mount(ChatWorkspace as never, { target: document.body, props: props as never }));
+  await settle();
+  await settle();
+  return { props, onStop };
+}
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
+  vi.spyOn(backgroundTaskApi, 'list').mockResolvedValue({ supported: true, tasks: [], sources: [] });
+  setWindow(384, 832);
+});
+
+afterEach(async () => {
+  while (mounted.length > 0) await unmount(mounted.pop()!);
+  document.body.innerHTML = '';
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  setWindow(original.width, original.height);
+});
+
+describe('the message box of a phone', () => {
+  it('rests as one line that names the folder and the model', async () => {
+    await renderChat();
+    expect(resting()).toBe(true);
+    expect(q('[data-composer-summary]')?.textContent).toBe('Demo App · Fable 5.2');
+    expect(q('[aria-label^="Session model"]')).toBeNull();
+    expect(q('[data-attach-trigger]')).not.toBeNull();
+  });
+
+  it('has its agent, folder and model buttons back once tapped, until something else is', async () => {
+    await renderChat();
+    const before = field();
+    field().focus();
+    flushSync();
+    expect(resting()).toBe(false);
+    expect(q('[aria-label^="Session model"]')).not.toBeNull();
+    // The element that took the focus stays, or the keyboard would close again.
+    expect(field()).toBe(before);
+
+    box().click();
+    flushSync();
+    expect(resting()).toBe(false);
+
+    q('[data-transcript-scroll]')!.click();
+    flushSync();
+    expect(resting()).toBe(true);
+    expect(document.activeElement).not.toBe(field());
+  });
+
+  it('opens from the arrow, which has nothing to send yet', async () => {
+    const { props } = await renderChat();
+    q('[data-composer-open]')!.click();
+    flushSync();
+    expect(document.activeElement).toBe(field());
+    expect(resting()).toBe(false);
+    expect(props.onSend).not.toHaveBeenCalled();
+  });
+
+  it('stays open while it holds a draft', async () => {
+    const { props } = await renderChat();
+    props.draft = 'Look at the log';
+    flushSync();
+    expect(resting()).toBe(false);
+    q('[data-transcript-scroll]')!.click();
+    flushSync();
+    expect(resting()).toBe(false);
+  });
+
+  it('keeps its full size and drops "press Enter" while an agent works', async () => {
+    await renderChat(runningTurn());
+    expect(resting()).toBe(false);
+    expect(field().placeholder).toBe('Send a correction…');
+    expect(buttonTexts(q('[data-composer-actions]')!)).toContain('Stop');
+  });
+
+  it('is one line with Stop while an agent works and the phone lies on its side', async () => {
+    setWindow(832, 384);
+    const { onStop } = await renderChat(runningTurn());
+    expect(resting()).toBe(true);
+    const stop = [...q('[data-composer-actions]')!.querySelectorAll('button')];
+    expect(stop.map((b) => b.textContent?.trim())).toEqual(['Stop']);
+    stop[0].click();
+    expect(onStop).toHaveBeenCalledOnce();
+  });
+
+  it('never rests as one line in a larger window', async () => {
+    setWindow(1280, 800);
+    await renderChat();
+    expect(resting()).toBe(false);
+    expect(q('[aria-label^="Session model"]')).not.toBeNull();
+  });
+});
+
+describe('the background tasks of a phone', () => {
+  const task = (over: Partial<BackgroundTask> = {}): BackgroundTask => ({
+    id: 'proc-1', agentId: SESSION.agentId, agentName: 'Agent', agentColor: '#38bdf8',
+    hostId: SESSION.hostId, hostName: 'Host', profile: 'default', sessionId: SESSION.id, sessionKey: null,
+    command: 'pnpm run dev', label: 'pnpm run dev', cwd: null, status: 'running', startedAt: 1,
+    exitedAt: null, elapsedSecs: 5, pid: 1, exitCode: null, completionReason: null, detached: false,
+    lastOutputLine: '', canStop: true, canPause: false, canResume: false, ...over,
+  });
+
+  it('are counted beside the title, which opens and closes their list', async () => {
+    vi.mocked(backgroundTaskApi.list).mockResolvedValue({ supported: true, tasks: [task(), task({ id: 'proc-2' })], sources: [] });
+    await renderChat();
+    const count = q('[data-chat-header-row] [data-header-tasks]')!;
+    expect(count.textContent?.trim()).toBe('2');
+    expect(count.getAttribute('aria-expanded')).toBe('false');
+    expect(q('[data-task-pane-handle]')).toBeNull();
+
+    count.click();
+    flushSync();
+    expect(q('[data-task-pane]')?.dataset.tucked).toBe('false');
+    expect(count.getAttribute('aria-expanded')).toBe('true');
+    count.click();
+    flushSync();
+    expect(q('[data-task-pane]')?.dataset.tucked).toBe('true');
+  });
+
+  it('keep their place at the edge of the chat in a larger window', async () => {
+    setWindow(1280, 800);
+    vi.mocked(backgroundTaskApi.list).mockResolvedValue({ supported: true, tasks: [task()], sources: [] });
+    await renderChat();
+    expect(q('[data-task-pane]')).not.toBeNull();
+    expect(q('[data-header-tasks]')).toBeNull();
+  });
+});
+
+it('puts Approve Once beside Deny on a phone, and the wider scopes after them', () => {
+  const approval: RunApprovalRequest = {
+    runId: 'run-1', requestId: 'req-1', executionGeneration: 1, tool: 'terminal', command: 'rm -rf build',
+    description: null, reason: null, choices: ['once', 'session', 'always', 'deny'], timeoutSeconds: 300,
+    requestedAt: Date.now(), expiresAt: Date.now() + 300_000, exactStart: true, expired: null,
+  };
+  mounted.push(mount(ApprovalCard, {
+    target: document.body,
+    props: { approval, submitting: false, onRespond: vi.fn(async () => {}) },
+  }));
+  flushSync();
+  const answers = () => buttonTexts(q('[data-approval-actions]')!);
+  expect(answers()).toEqual(['Deny', 'Approve Once', 'Always Allow', 'Allow Session']);
+  setWindow(1280, 800);
+  expect(answers()).toEqual(['Deny', 'Always Allow', 'Allow Session', 'Approve Once']);
+});

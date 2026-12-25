@@ -10,6 +10,8 @@ export const COMPOSER_MIN_TRANSCRIPT_PX = 160;
 /** Lines the message box rests at: in a chat, and in an empty new chat. */
 export const COMPOSER_LINES = 2;
 export const COMPOSER_NEW_CHAT_LINES = 3;
+/** On a phone, in a chat, until the box is tapped. */
+export const COMPOSER_ONE_LINE = 1;
 
 /** Height delta applied per ArrowUp / ArrowDown press on the top-edge resize handle. */
 export const COMPOSER_KEY_STEP_PX = 24;

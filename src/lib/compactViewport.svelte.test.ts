@@ -44,4 +44,11 @@ describe('compact viewport', () => {
     stop();
     expect(seen).toEqual([false, true, false]);
   });
+
+  it('tells a phone on its side from one held upright', () => {
+    setWindow(390, 844);
+    expect(viewport.short).toBe(false);
+    setWindow(844, 390);
+    expect(viewport.short).toBe(true);
+  });
 });

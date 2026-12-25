@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { viewport } from '../compactViewport.svelte';
   import { tick, untrack } from 'svelte';
   import { formatBytes } from '../attachments';
   import { searchProjectFiles, type ProjectEntry, type ProjectFilesOutcome } from '../attachmentsIpc';
@@ -271,7 +272,7 @@
 
       <div class="iris-hairline-t mt-2 flex items-center justify-between gap-3 pt-2.5">
         <span class="min-w-0 truncate text-[10.5px] iris-dim">
-          Up/Down to move · Enter to choose · Ctrl+Enter to attach. The agent opens these by path; nothing is copied.
+          {viewport.compact ? 'Tap to choose.' : 'Up/Down to move · Enter to choose · Ctrl+Enter to attach.'} The agent opens these by path; nothing is copied.
         </span>
         <div class="flex shrink-0 items-center gap-2">
           <button type="button" class="iris-control px-3 py-1 text-xs" onclick={onClose}>Cancel</button>

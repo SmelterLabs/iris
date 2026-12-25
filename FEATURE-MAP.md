@@ -39,7 +39,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Resize sidebar** — drag, keyboard or double-click the edge; width remembered and clamped to the window.
 - **Hide sidebar** — top-bar button or Ctrl+B; remembered across restarts.
 - **Narrow-window drawer** — in a phone-sized window (narrower than 768 pixels, or shorter than 500) the sidebar slides over the chat and closes on selection; the host pills and Accounts sit at its foot.
-- **Phone layout** — one column with thumb-sized controls: a top bar of Sessions, Schedules, New session and Settings; full-width replies; setup controls on their own line of the message box; task drawers tucked to a count. [Details](USER-GUIDE.md#on-a-phone)
+- **Phone layout** — one column with thumb-sized controls: a top bar of Sessions, Schedules, New session and Settings; full-width replies; a message box that is one line until tapped, then has its setup controls on their own line; background tasks counted beside the chat title; large **Deny** and **Approve Once** buttons side by side; no status bar. [Details](USER-GUIDE.md#on-a-phone)
 - **Offline banner** — names agents whose sessions could not load, with Retry.
 - **Pull to refresh** — on touch screens, pull the list down from the top.
 

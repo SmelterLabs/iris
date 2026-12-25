@@ -149,7 +149,7 @@
 
 <SettingRow
   label="Status bar"
-  description="The line along the bottom of the window with the session's context usage, prompt cache state and tokens per second, and the Iris version."
+  description="The line along the bottom of the window with the session's context usage, prompt cache state and tokens per second, and the Iris version. A phone has no room for it."
 >
   <ChoiceGroup
     label="Status bar"

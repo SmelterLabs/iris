@@ -1,5 +1,16 @@
+<script lang="ts" module>
+  /** What the chat header of a phone needs to stand in for the handle at the edge. */
+  export interface TaskPaneHandle {
+    active: number;
+    total: number;
+    summary: string;
+    open: boolean;
+    toggle: () => void;
+  }
+</script>
+
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import {
     activeTasks,
     backgroundTaskApi,
@@ -27,9 +38,11 @@
     api?: BackgroundTaskApi;
     /** Whether the open box fits beside the messages without covering any. */
     roomy?: boolean;
+    /** Takes over the pane's handle in a compact window; null while there is nothing to show. */
+    onHandle?: (handle: TaskPaneHandle | null) => void;
   }
 
-  let { agentId, sessionId, turnActive, updatedAt, api = backgroundTaskApi, roomy = true }: Props = $props();
+  let { agentId, sessionId, turnActive, updatedAt, api = backgroundTaskApi, roomy = true, onHandle }: Props = $props();
   const uid = $props.id();
   const closedListId = `task-pane-closed-${uid}`;
 
@@ -83,6 +96,16 @@
     const opening = tucked;
     remember(opening ? null : tasks.map(taskKey));
   }
+
+  const inHeader = $derived(viewport.compact && onHandle !== undefined);
+  $effect(() => {
+    onHandle?.(
+      inHeader && tasks.length > 0
+        ? { active: active.length, total: tasks.length, summary, open: !tucked, toggle: toggleTuck }
+        : null,
+    );
+  });
+  onDestroy(() => onHandle?.(null));
 
   $effect(() => {
     if (working && !tucked && !collapsed) return holdSecondTick();
@@ -169,6 +192,7 @@
   <WorkingPane
     tasks
     {tucked}
+    handle={!inHeader}
     {working}
     activeCount={active.length}
     heading="Background tasks"

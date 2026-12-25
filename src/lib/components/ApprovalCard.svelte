@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { RunApprovalExpiry, RunApprovalRequest } from '../types';
   import { approvalLabel } from '../approvalText';
+  import { viewport } from '../compactViewport.svelte';
   import ApprovalText from './ApprovalText.svelte';
   import {
     CARD_GUARD_MS,
@@ -107,13 +108,16 @@
     return 'iris-btn-warn';
   }
 
-  /** Put Deny on the far left, secondary allow scopes in the middle, and Approve Once as primary on the right. */
+  /**
+   * Put Deny on the far left, secondary allow scopes in the middle, and Approve Once as primary
+   * on the right. On a phone Approve Once stands beside Deny and the wider scopes come after.
+   */
   const orderedChoices = $derived.by(() => {
     const rank = (c: string) => {
       if (c === 'deny') return 0;
       if (c === 'always') return 1;
       if (c === 'session') return 2;
-      if (c === 'once') return 3;
+      if (c === 'once') return viewport.compact ? 0.5 : 3;
       return 2;
     };
     return [...approval.choices].sort((a, b) => rank(a) - rank(b));
@@ -239,7 +243,14 @@
   {/if}
 
   <!-- Actions -->
-  <div class="mt-3 flex flex-wrap items-center justify-end gap-2">
+  <!-- On a phone held upright: Deny and Approve Once share the first line, the wider scopes the
+       second. A phone on its side has the width for one line, and no height for two. -->
+  <div
+    class="mt-3 gap-2 {expiry
+      ? 'flex justify-end'
+      : 'flex flex-wrap items-center justify-end max-md:grid max-md:grid-cols-[3fr_5fr]'}"
+    data-approval-actions
+  >
     {#if expiry}
       <button
         type="button"
@@ -254,7 +265,9 @@
           type="button"
           disabled={submitting || !canAnswer(choice)}
           title={canAnswer(choice) ? undefined : 'Read the text above to its end first'}
-          class="px-3.5 py-1.5 text-xs disabled:opacity-50 {choice === 'deny' ? 'mr-auto' : ''} {buttonStyle(choice)}"
+          class="px-3.5 py-1.5 text-xs disabled:opacity-50 compact:flex-1 compact:px-2 compact:text-sm max-md:last:odd:col-span-2 {choice === 'deny' || choice === 'once'
+            ? 'compact:min-h-12.5'
+            : 'compact:min-h-11'} {choice === 'deny' ? 'mr-auto compact:mr-0' : ''} {buttonStyle(choice)}"
           onclick={() => void handleClick(choice)}
         >
           {submitting && activeChoice === choice ? 'Sending…' : labelForChoice(choice)}

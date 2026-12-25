@@ -2,7 +2,7 @@
   import { isSubagentActive, subagentSessionKey, type SessionSubagentRoster } from '../subagents';
   import type { AnchoredSubagentBatches } from '../subagentView';
   import type { BackgroundTaskApi } from '../backgroundTasks';
-  import BackgroundTasksWorkingPane from './BackgroundTasksWorkingPane.svelte';
+  import BackgroundTasksWorkingPane, { type TaskPaneHandle } from './BackgroundTasksWorkingPane.svelte';
   import AgentWorkingPane from './AgentWorkingPane.svelte';
 
   // The floating lists stay on the chat edge. Worker detail lives in Agents.
@@ -17,6 +17,8 @@
     taskApi?: BackgroundTaskApi;
     turnActive?: boolean;
     updatedAt?: number;
+    /** Where the background tasks' count goes in a compact window (the chat header). */
+    onTaskHandle?: (handle: TaskPaneHandle | null) => void;
   }
 
   let {
@@ -28,6 +30,7 @@
     taskApi,
     turnActive = false,
     updatedAt,
+    onTaskHandle,
   }: Props = $props();
 
   /** Room the task box needs beside the chat column: its 242px and a small gap. */
@@ -76,5 +79,6 @@
     {updatedAt}
     api={taskApi}
     roomy={sideRoom === null || sideRoom >= TASK_BOX_ROOM}
+    onHandle={onTaskHandle}
   />
 </div>
