@@ -327,6 +327,30 @@ describe('Dusk to Morning Glass theme', () => {
     }
   });
 
+  it('keeps the message that waits above the message box readable in both themes', async () => {
+    const row = await readThemeFile('../lib/components/HeldMessageRow.svelte');
+    for (const name of ['iris-tint-warn', 'iris-card-subtle', 'iris-btn-warn-solid', 'iris-wash-hover', 'iris-accent-ink', 'iris-muted']) {
+      expect(row).toContain(name);
+    }
+    for (const [theme, tokens] of Object.entries(await readThemes())) {
+      const states: Array<[string, string[], string[]]> = [
+        ['waiting', ['--glass-wash'], ['--accent-ink', '--ink', '--text-muted']],
+        ['its button under the pointer', ['--glass-wash', '--glass-wash-hover'], ['--ink']],
+        ['asking', ['--warn-soft'], ['--accent-ink', '--ink', '--warn-ink', '--text-muted']],
+        ['its button under the pointer, asking', ['--warn-soft', '--glass-wash-hover'], ['--ink']],
+        ['Send now', ['--warn'], ['--accent-on-fill']],
+      ];
+      for (const page of [parseColor(tokens['--bg']), underGlow(tokens, 0), underGlow(tokens, 1)]) {
+        for (const [name, layers, inks] of states) {
+          const surface = layers.reduce((below, layer) => over(parseColor(tokens[layer]), below), page);
+          for (const ink of inks) {
+            expect(contrast(parseColor(tokens[ink]), surface), `${theme}: ${ink}, ${name}`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+    }
+  });
+
   it('keeps agent names readable in Morning, whatever colour an agent has', async () => {
     const { morning: tokens } = await readThemes();
     const row = [underGlow(tokens, 0), underGlow(tokens, 1)].map((page) =>

@@ -27,6 +27,14 @@
   import { resolveDeepLinkTarget } from './lib/deepLink';
   import { artifactSessionKey, registerArtifactRail, setArtifactSession } from './lib/artifacts';
   import { moveComments } from './lib/fileCommentStore.svelte';
+  import {
+    askReason,
+    holdMessage,
+    joinTexts,
+    loadHeldMessages,
+    storeHeldMessage,
+    type HeldMessage,
+  } from './lib/heldMessages';
   import { sandboxForTool, showSandbox, type SandboxConfig } from './lib/sandboxes';
   import { listSandboxes, listenSandboxesChanged } from './lib/sandboxesIpc';
   import RailToggleButton from './lib/components/RailToggleButton.svelte';
@@ -806,6 +814,8 @@
   let lastUsageBySession = $state<Record<string, RunUsage>>({});
   let draftsBySession = $state<Record<string, string>>({});
   let attachmentsBySession = $state<Record<string, ChatAttachment[]>>({});
+  /** The message each chat holds until its agent has finished ("Send when done"). */
+  let heldBySession = $state.raw<Record<string, HeldMessage>>({});
 
   // Status bar data. Session figures are fetched on events (a session comes into view, a tool
   // finishes, a turn ends, the gateway reconnects), never on a timer. The update check is the
@@ -1096,6 +1106,14 @@
     pendingSessions = restored.pending;
     draftsBySession = { ...draftsBySession, ...restored.drafts };
     attachmentsBySession = { ...attachmentsBySession, ...(await restoreDraftAttachments(restored.attachments)) };
+    const heldMessages = loadHeldMessages(agentIds);
+    const heldChips = await restoreDraftAttachments(
+      Object.fromEntries(Object.entries(heldMessages).map(([key, held]) => [key, held.attachments])),
+    );
+    for (const [key, held] of Object.entries(heldMessages)) {
+      const chips = heldChips[key] ?? [];
+      setHeld(key, held.text || chips.length > 0 ? { ...held, attachments: chips } : null);
+    }
     orphanedSessions = stored.orphanedSessions.filter((r) => agentIds.has(r.agentId));
     leftoverCleanupAgents = stored.leftoverCleanupAgents.filter((id) => agentIds.has(id));
     titleRecords = Object.fromEntries(
@@ -1106,7 +1124,10 @@
     usualEffort = parseReasoningEffort(stored.usualReasoningEffort) ?? null;
     localStateLoaded = true;
     // Staged files no draft refers to any more (a crash, a discarded draft) are cleared.
-    void pruneAttachments(stagedIdsInUse(attachmentsBySession)).catch(() => {});
+    void pruneAttachments([
+      ...stagedIdsInUse(attachmentsBySession),
+      ...Object.values(heldBySession).flatMap((held) => stagedIdsInUse({ held: held.attachments })),
+    ]).catch(() => {});
   }
 
   /** Bring back the chips of saved drafts, without those whose staged file has gone. */
@@ -2501,6 +2522,7 @@
     void refreshSessionMetrics(run.agentId, run.sessionId);
     void refreshModelNotice(key, run);
     invalidateHistory(key);
+    settleHeld(key, run);
 
     rememberVisibleTitle(key);
     const revision = titleRevision;
@@ -2722,7 +2744,114 @@
         activeRuns = next;
         forgetRunTracking(current.runId);
       }
+      heldHistoryWaits.get(key)?.();
     }
+  }
+
+  // --- Send when done -----------------------------------------------------------------------
+
+  /** Turns the user asked to stop; one can still finish before the stop reaches it. */
+  const stopRequested = new Set<string>();
+  /** Lets a held message go once the turn before it is read from the stored transcript. */
+  const heldHistoryWaits = new Map<string, () => void>();
+  const HELD_HISTORY_WAIT_MS = 3000;
+
+  function setHeld(key: string, held: HeldMessage | null) {
+    const next = { ...heldBySession };
+    if (held) next[key] = held;
+    else delete next[key];
+    heldBySession = next;
+    storeHeldMessage(key, held);
+  }
+
+  /** Forget the held message of a chat, with its staged files. */
+  function dropHeld(key: string) {
+    const held = heldBySession[key];
+    if (!held) return;
+    for (const chip of held.attachments) {
+      if (!isReferenceChip(chip)) void discardAttachment(chip.id);
+    }
+    setHeld(key, null);
+  }
+
+  function handleHold(key: string, text: string, attachments: ChatAttachment[]) {
+    if (!hasLiveRun(key)) throw new Error('The agent has just finished. Send this as a normal message.');
+    setHeld(key, holdMessage(heldBySession[key], text, attachments));
+  }
+
+  /** The held message goes back to the box, before anything typed there since. */
+  function handleEditHeld(key: string) {
+    const held = heldBySession[key];
+    if (!held || held.state === 'sending') return;
+    draftsBySession = { ...draftsBySession, [key]: joinTexts(held.text, draftsBySession[key] ?? '') };
+    patchAttachments(key, (chips) => [
+      ...held.attachments,
+      ...chips.filter((chip) => !held.attachments.some((h) => h.id === chip.id)),
+    ]);
+    setHeld(key, null);
+    composerFocusKey = key;
+  }
+
+  /** The user's answer when Iris asked: send it, after the turn that runs now if there is one. */
+  function handleSendHeld(key: string) {
+    const held = heldBySession[key];
+    if (held?.state !== 'asking') return;
+    if (hasLiveRun(key)) setHeld(key, { ...held, state: 'waiting', reason: undefined });
+    else void sendHeld(key);
+  }
+
+  /** A turn has ended: send the message that waited for it, or ask. */
+  function settleHeld(key: string, run: ActiveRunState) {
+    const stopped = stopRequested.delete(run.runId);
+    const held = heldBySession[key];
+    if (held?.state !== 'waiting') return;
+    const reason = askReason(run, stopped);
+    if (reason) setHeld(key, { ...held, state: 'asking', reason });
+    else void sendHeld(key, true);
+  }
+
+  /** `justEnded`: the turn before it has ended this moment, and its transcript is being read. */
+  async function sendHeld(key: string, justEnded = false) {
+    const held = heldBySession[key];
+    if (!held) return;
+    const sending: HeldMessage = { ...held, state: 'sending', reason: undefined };
+    setHeld(key, sending);
+    // On screen, the stored copy of the finished turn takes the live one's place first, so the
+    // chat can tell the turn about to start from the one before it.
+    if (justEnded && key === selectedSessionKey && activeRuns[key]) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, HELD_HISTORY_WAIT_MS);
+        heldHistoryWaits.set(key, () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      heldHistoryWaits.delete(key);
+    }
+    // The chat was deleted, or its agent removed.
+    if (heldBySession[key] !== sending) return;
+    // The gateway started a turn of its own meanwhile (a background task finished).
+    if (hasLiveRun(key)) {
+      setHeld(key, { ...sending, state: 'waiting' });
+      return;
+    }
+    const previousRun = activeRuns[key]?.runId;
+    let problem: string | null = null;
+    try {
+      const target = rawSession(key);
+      if (!target) throw new Error('The chat is not in the list. Refresh it and try again.');
+      // Sending would open a copy of the chat, which only the user should decide.
+      if (!canSendDirectly(target, connectionAgents)) throw new Error('The connection to the agent has changed.');
+      await handleSendTurn(target, sending.text, sending.attachments);
+    } catch (err) {
+      // Once its turn is there the message was accepted, whatever failed afterwards.
+      const run = activeRuns[key];
+      if (!run || run.runId === previousRun || !isOwnRun(run)) {
+        problem = err instanceof Error ? err.message : String(err);
+      }
+    }
+    if (heldBySession[key] !== sending) return;
+    setHeld(key, problem === null ? null : { ...sending, state: 'asking', reason: `It was not sent: ${problem.replace(/\.?\s*$/, '.')}` });
   }
 
   /** A gateway came back: ask each unfinished run for its state and follow it again. */
@@ -3035,6 +3164,9 @@
     );
     for (const key of [...lastHistoryAnchorBySession.keys()]) {
       if (!agentIds.has(key.split(':')[0] ?? '')) lastHistoryAnchorBySession.delete(key);
+    }
+    for (const key of Object.keys(heldBySession)) {
+      if (!agentIds.has(key.split(':')[0] ?? '')) dropHeld(key);
     }
     titleCapsByAgent = {};
     for (const p of pendingSessions) {
@@ -3863,6 +3995,7 @@
       createdHereAtMs.delete(key);
       renamedAt.delete(key);
       settleTitle(key);
+      dropHeld(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
       railState = forgetSandboxUse(railState, key);
       if (ephemeralTurnsBySession[key]) {
@@ -4379,7 +4512,13 @@
     const key = sessionKey(s);
     const run = activeRuns[key];
     if (!run || isRunTerminal(run.status)) return;
-    await stopRun(s.agentId, run.runId);
+    stopRequested.add(run.runId);
+    try {
+      await stopRun(s.agentId, run.runId);
+    } catch (err) {
+      stopRequested.delete(run.runId);
+      throw err;
+    }
   }
 
   /** Answer the question the agent asked in this session's turn; an empty answer skips it. */
@@ -5096,6 +5235,11 @@
           onSend={(text, atts) => handleSendTurn(selectedSession, text, atts)}
           onSteer={(text, atts) => handleSteerTurn(selectedSession, text, atts)}
           onStop={() => handleStopTurn(selectedSession)}
+          held={heldBySession[selKey] ?? null}
+          onHold={(text, atts) => handleHold(selKey, text, atts)}
+          onSendHeld={() => handleSendHeld(selKey)}
+          onEditHeld={() => handleEditHeld(selKey)}
+          onRemoveHeld={() => dropHeld(selKey)}
           voice={chatVoice}
           spokenLines={voiceCall.spokenLines.filter((line) => line.chat === selKey)}
           onVoiceStart={(engine) => startVoiceCall(selectedSession, engine)}
