@@ -1062,7 +1062,7 @@ Use **Settings → About** to see the Iris build and configuration location. **O
 
 Choose **Stable** for tagged releases (default), or **Main** to follow the latest source. **Check** looks for an update; changing channels alone isn't an install. A standalone installation may open GitHub instead of rebuilding. A Main rebuild needs build tools and a copy of Iris that you built and run from its source checkout; a copy installed with the downloaded installer isn't tied to a source folder.
 
-Select **Update available** on the status bar or **Update** in **Settings → About** to open the update dialog. Review the versions, the steps and the notice about active runs before confirming, or select **Check** to refresh the result. A web update affects the shared server, not just your tab.
+Select **Update available** on the status bar or **Update** in **Settings → About** to open the update dialog. Review the versions, the steps and the notice about active runs before confirming, or select **Check** to refresh the result. A web update affects the shared server, not just your tab, and only a paired browser can start one: update a server that runs with `--no-pairing` on the server itself.
 
 What happens to running chats depends on what the update restarts. The dialog shows at most one notice about them:
 
@@ -1071,7 +1071,7 @@ What happens to running chats depends on what the update restarts. The dialog sh
 - **A run waiting on your approval or answer** is never continued on its own: you answer it again after the restart.
 - Background tasks an agent started (a dev server, a test run) are stopped by a gateway restart. Iris lists them before the restart, as described below, and afterwards asks the agent that started them to start again the ones still needed (see [Resume active sessions after restarts](#resume-active-sessions-after-restarts)).
 
-**Reload UI** refreshes a development window. **Restart Iris** starts an available build; **Rebuild & Restart** builds from source first. **Sync & Restart Gateway** copies the local bridge and restarts the local gateway. **Restart Gateway** is not a way to fix an incorrect key. If agents on that gateway still have background tasks running, Iris lists them before a restart (also before an update that restarts the gateway) and lets you cancel, stop them first, or continue without stopping them; a restart can end such a task or leave it running where its output can no longer be read. Hermes restarts only between replies: if a chat on that gateway is still mid-reply, the banner says **Waiting for N live chats to finish before restarting** and nothing is stopped yet. The restart runs by itself as soon as they finish; **Restart now** (after a confirmation) interrupts them and restarts at once. Iris gives up after 30 minutes of waiting and says so. A host with a custom restart command offers only the wait. If the gateway is still starting, Iris keeps checking. Don't issue another restart. If a build fails, read the error and check the checkout and build prerequisites before retrying.
+**Reload UI** refreshes a development window. **Restart Iris** starts an available build; **Rebuild & Restart** builds from source first. **Sync & Restart Gateway** copies the local bridge and restarts the local gateway. With `iris-web`, only a paired browser can restart it. **Restart Gateway** is not a way to fix an incorrect key. If agents on that gateway still have background tasks running, Iris lists them before a restart (also before an update that restarts the gateway) and lets you cancel, stop them first, or continue without stopping them; a restart can end such a task or leave it running where its output can no longer be read. Hermes restarts only between replies: if a chat on that gateway is still mid-reply, the banner says **Waiting for N live chats to finish before restarting** and nothing is stopped yet. The restart runs by itself as soon as they finish; **Restart now** (after a confirmation) interrupts them and restarts at once. Iris gives up after 30 minutes of waiting and says so. A host with a custom restart command offers only the wait. If the gateway is still starting, Iris keeps checking. Don't issue another restart. If a build fails, read the error and check the checkout and build prerequisites before retrying.
 
 ### Resume active sessions after restarts
 
@@ -1122,7 +1122,7 @@ A code works once and for five minutes. **Show a new code** replaces it. After f
 
 When Web and mobile access is off, none of this applies: closing the window quits Iris as it always did, and Iris does not start by itself.
 
-**Your devices.** The same Settings section lists every paired device with when it was paired and last used. **Rename** gives one a name you recognise. **Remove** signs a device out at once, even if Iris is open on it; **Remove all devices** does that for every device. Turning the switch off stops all access and keeps the list, so nobody has to pair again when you turn it back on.
+**Your devices.** The same Settings section lists every paired device with when it was paired and last used. **Rename** gives one a name you recognise. **Remove** signs a device out at once, even if Iris is open on it; **Remove all devices** does that for every device. Turning the switch off stops all access and keeps the list, so nobody has to pair again when you turn it back on. Something a device had just asked for gets two seconds to finish; after that it is cut off.
 
 **Keep in mind**
 
@@ -1147,6 +1147,8 @@ Iris gets it from [Tailscale](https://tailscale.com), a free app that links your
 **Remove private address** takes it away again. Turning Web and mobile access off stops Iris answering there without removing it.
 
 **While a private address is in use, Iris answers only through it.** It stops answering on your home network, where the connection is not encrypted. A device that paired at the home-network address pairs once more at the private one.
+
+Your home network stays closed while Iris cannot find the private address, for example because Tailscale is signed out or still starting; Settings says so. To use the home network again, choose **Remove private address**, or **Use my home network instead** when the address cannot be found. If you took the address away in Tailscale yourself, Iris notices when you open this Settings section and tells you that it answers on your home network again.
 
 **If Tailscale wants an administrator.** Tailscale lets only an administrator of the computer change what it shares in some setups (on Windows, once you have shared a file or folder with it; on Linux, until your user is made its operator). Iris then shows the exact command with a **Copy command** button. Open a terminal as administrator, run it once, and choose **Check again**.
 

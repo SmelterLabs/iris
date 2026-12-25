@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { NEEDS_PAIRING } from '../deploy';
   import { confirmGatewayRestart } from '../gatewayRestartGuard.svelte';
   import { applyAppUpdate, openExternalUrl } from '../ipc';
   import { portal } from '../menuKeys';
@@ -92,6 +93,11 @@
     applyError = null;
     applyNotice = null;
     try {
+      if (deployStatus?.needsPairing) {
+        if (check?.mode === 'git_rebuild' || !check?.releaseUrl) throw NEEDS_PAIRING;
+        await openExternalUrl(check.releaseUrl);
+        return;
+      }
       // An update that restarts the local gateway interrupts its background tasks, which
       // auto-resume does not bring back.
       if (plan.restartsGateway) {

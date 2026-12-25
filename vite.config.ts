@@ -34,6 +34,12 @@ export default defineConfig(({ mode }) => {
       // `xfwd` passes on the address the page was opened at, which the server compares with
       // the page a command comes from.
       proxy: apiTarget ? { '/api': { target: apiTarget, changeOrigin: true, xfwd: true } } : undefined,
+      // A page that can reach a real server must not be shown in a frame, as `forbid_framing`
+      // in web_server.rs has it for the server's own pages. Preview mode has nothing to protect
+      // and may be embedded. `vite preview` takes these over.
+      headers: apiTarget
+        ? { 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' }
+        : undefined,
     },
     envPrefix: ['VITE_', 'TAURI_ENV_*'],
   };

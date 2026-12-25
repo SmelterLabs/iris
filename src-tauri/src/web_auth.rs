@@ -9,8 +9,15 @@
 //!
 //! The pending code lives in `web-pairing-code.json` beside the config file, so a code can
 //! be issued by another process (`iris-web pair`) for a server that is already running.
+//!
+//! `web-devices.json` is shared too: the desktop app and an `iris-web` with the same config
+//! file use the same one. So it is read again before a key is accepted, and changed only
+//! under a lock and on top of what it holds at that moment. A device removed in one process
+//! is then out in all of them, and none writes it back.
 
-use axum::body::Body;
+use crate::private_files::lock_for_change;
+use crate::web_connections::Visitor;
+use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
@@ -21,11 +28,12 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 
@@ -51,6 +59,11 @@ const LOCKOUT_MAX_SECS: u64 = 60 * 60;
 const STRIKES_FORGOTTEN_SECS: u64 = 60 * 60;
 /// How often a device's "last seen" is written and its cookie renewed.
 const SEEN_INTERVAL_SECS: u64 = 60 * 60;
+/// How often the devices file is looked at while a request is worked on or an answer is still
+/// being sent, so both end when another process removes their device.
+const REMOVED_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// How long a browser may take to send the body of the exchange, which is one short line.
+const PAIR_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest life a browser gives a cookie. Renewed while the device is in use, so a
 /// device that stays away for less than this never has to pair again.
 const COOKIE_MAX_AGE_SECS: u64 = 400 * 24 * 60 * 60;
@@ -171,11 +184,36 @@ impl Strikes {
 #[derive(Default)]
 struct Inner {
     devices: Vec<StoredDevice>,
-    /// Cancelled when the device is removed, which ends every answer still being sent to it.
+    /// The devices file as this process last read or wrote it; `None` when there was none.
+    file: Option<Vec<u8>>,
+    /// Ids of the devices removed by this process. They stay out whatever the file says: the
+    /// removal may not have been saved, or an older Iris may have written its own list back.
+    removed: HashSet<String>,
+    /// Cancelled when the device is removed, which drops every request of it still being
+    /// worked on and ends every answer still being sent to it.
     revoked: HashMap<String, CancellationToken>,
     by_address: HashMap<IpAddr, Strikes>,
     overall: Strikes,
 }
+
+impl Inner {
+    /// End everything still going on for a device that is not in the list any more.
+    fn cut_off_removed(&mut self) {
+        let devices = &self.devices;
+        self.revoked.retain(|id, revoked| {
+            let paired = devices.iter().any(|d| d.id == *id);
+            if !paired {
+                revoked.cancel();
+            }
+            paired
+        });
+    }
+}
+
+/// Carried by every request `guard` let through with a paired device's key. A request without
+/// it comes from a server without pairing.
+#[derive(Clone, Copy)]
+pub struct PairedDevice;
 
 /// What a valid device key is allowed.
 pub struct Access {
@@ -193,21 +231,17 @@ pub struct DeviceAuth {
 }
 
 impl DeviceAuth {
-    /// The devices paired with the Iris whose config file is `config_path`. A missing or
-    /// unreadable devices file is no devices: everyone pairs again.
+    /// The devices paired with the Iris whose config file is `config_path`. A missing
+    /// devices file, or one that is not a list of devices, is no devices: everyone pairs again.
     pub fn beside_config(config_path: &Path, changed: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
-        let devices_path = config_path.with_file_name("web-devices.json");
-        let devices = std::fs::read_to_string(&devices_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<DevicesFile>(&raw).ok())
-            .unwrap_or_default()
-            .devices;
-        Arc::new(Self {
-            devices_path,
+        let auth = Self {
+            devices_path: config_path.with_file_name("web-devices.json"),
             code_path: config_path.with_file_name("web-pairing-code.json"),
-            state: Mutex::new(Inner { devices, ..Inner::default() }),
+            state: Mutex::default(),
             changed: Box::new(changed),
-        })
+        };
+        let _ = auth.refresh(&mut auth.state());
+        Arc::new(auth)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -216,8 +250,10 @@ impl DeviceAuth {
 
     /// Replace `path` through a temporary file and a rename. The temporary file is always a
     /// new one, and on Unix only this user can open it from the moment it exists: whoever
-    /// opens a file before its mode is changed can go on reading it afterwards.
-    fn write(path: &Path, body: &impl Serialize) -> Result<(), String> {
+    /// opens a file before its mode is changed can go on reading it afterwards. Answers with
+    /// what the file now holds.
+    fn write(path: &Path, body: &impl Serialize) -> Result<Vec<u8>, String> {
+        let bytes = serde_json::to_vec_pretty(body).expect("serializes");
         let tmp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4()));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -228,8 +264,9 @@ impl DeviceAuth {
         }
         options
             .open(&tmp)
-            .and_then(|mut file| file.write_all(&serde_json::to_vec_pretty(body).expect("serializes")))
+            .and_then(|mut file| file.write_all(&bytes))
             .and_then(|()| std::fs::rename(&tmp, path))
+            .map(|()| bytes)
             .map_err(|e| {
                 // The name is never used again, so nothing else would clear the file away.
                 let _ = std::fs::remove_file(&tmp);
@@ -237,8 +274,50 @@ impl DeviceAuth {
             })
     }
 
-    fn save_devices(&self, state: &Inner) -> Result<(), String> {
-        Self::write(&self.devices_path, &DevicesFile { devices: state.devices.clone() })
+    /// Take over the devices file when it is not what this process last read or wrote:
+    /// another process changed it. A missing file, or one that is not a list of devices, is
+    /// no devices. When it cannot be read the list stays as it was, and that is an error.
+    fn refresh(&self, state: &mut Inner) -> Result<(), String> {
+        let mut tries = 0;
+        let file = loop {
+            match std::fs::read(&self.devices_path) {
+                Ok(bytes) => break Some(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break None,
+                // Some systems refuse to open a file at the moment it is replaced.
+                Err(_) if tries < 3 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => return Err(format!("Iris could not read {}: {e}", self.devices_path.display())),
+            }
+        };
+        if file == state.file {
+            return Ok(());
+        }
+        state.devices = file
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<DevicesFile>(bytes).ok())
+            .unwrap_or_default()
+            .devices;
+        state.file = file;
+        let Inner { devices, removed, .. } = &mut *state;
+        devices.retain(|d| !removed.contains(&d.id));
+        state.cut_off_removed();
+        Ok(())
+    }
+
+    /// Change the list of devices and save it, on top of what other processes saved. The
+    /// change holds in this process even when it could not be saved, which is an error.
+    fn update(&self, state: &mut Inner, change: impl FnOnce(&mut Vec<StoredDevice>)) -> Result<(), String> {
+        let locked = lock_for_change(&self.devices_path)
+            .map_err(|e| format!("Iris could not change {}: {e}", self.devices_path.display()))
+            .and_then(|lock| self.refresh(state).map(|()| lock));
+        change(&mut state.devices);
+        state.cut_off_removed();
+        let _lock = locked?;
+        let saved = Self::write(&self.devices_path, &DevicesFile { devices: state.devices.clone() })?;
+        state.file = Some(saved);
+        Ok(())
     }
 
     /// The code a browser may pair with right now, if there is one. A code that has run
@@ -312,16 +391,16 @@ impl DeviceAuth {
         state.by_address.remove(&peer);
         let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes::<32>());
         let name = clean_name(name);
-        state.devices.push(StoredDevice {
+        let device = StoredDevice {
             id: uuid::Uuid::new_v4().to_string(),
             name: if name.is_empty() { "Browser".to_string() } else { name },
             key_hash: key_hash(&key),
             paired_at_secs: now,
             last_seen_secs: now,
-        });
+        };
         // A device that could not be written down would be forgotten at the next start, so
         // it is not let in now either.
-        if self.save_devices(&state).is_err() {
+        if self.update(&mut state, |devices| devices.push(device)).is_err() {
             state.devices.pop();
             return Err(PairError::NoCode);
         }
@@ -337,6 +416,9 @@ impl DeviceAuth {
         }
         let hash = key_hash(key);
         let mut state = self.state();
+        // Another process may have removed the device. A list that cannot be read lets
+        // nobody in.
+        self.refresh(&mut state).ok()?;
         // Every stored hash is compared, in constant time, whether or not one matched.
         let mut found = None;
         for (index, device) in state.devices.iter().enumerate() {
@@ -346,17 +428,56 @@ impl DeviceAuth {
         }
         let index = found?;
         let renew = now.saturating_sub(state.devices[index].last_seen_secs) >= SEEN_INTERVAL_SECS;
-        if renew {
-            state.devices[index].last_seen_secs = now;
-            let _ = self.save_devices(&state);
-        }
         let id = state.devices[index].id.clone();
+        if renew {
+            let mut paired = false;
+            let _ = self.update(&mut state, |devices| {
+                if let Some(device) = devices.iter_mut().find(|d| d.id == id) {
+                    device.last_seen_secs = now;
+                    paired = true;
+                }
+            });
+            // Removed by another process since the list was read above.
+            if !paired {
+                return None;
+            }
+        }
         let revoked = state.revoked.entry(id).or_default().clone();
         Some(Access { revoked, renew })
     }
 
+    /// Whether the device `revoked` belongs to is out by now, in this process or another.
+    fn is_removed(&self, revoked: &CancellationToken) -> bool {
+        // Cancels the token when the device is gone from the file.
+        let _ = self.refresh(&mut self.state());
+        revoked.is_cancelled()
+    }
+
+    /// Ends when the device `revoked` belongs to is removed, by this process or another.
+    async fn until_removed(self: Arc<Self>, revoked: CancellationToken) {
+        while tokio::time::timeout(REMOVED_CHECK_INTERVAL, revoked.cancelled()).await.is_err() {
+            self.is_removed(&revoked);
+        }
+    }
+
+    /// The body of a request of the device `revoked` belongs to. The device is looked up once
+    /// more when all of it is there, before the command that waits for it can begin: the body
+    /// may end long after the head, whose key was good.
+    fn while_paired(self: Arc<Self>, body: Body, revoked: CancellationToken) -> Body {
+        if body.is_end_stream() {
+            return body;
+        }
+        let last_look = futures_util::stream::once(async move {
+            self.is_removed(&revoked)
+                .then(|| Err(axum::Error::new("this device is not paired any more")))
+        });
+        Body::from_stream(body.into_data_stream().chain(last_look.filter_map(std::future::ready)))
+    }
+
     pub fn devices(&self) -> Vec<Device> {
-        self.state()
+        let mut state = self.state();
+        let _ = self.refresh(&mut state);
+        state
             .devices
             .iter()
             .map(|d| Device {
@@ -373,31 +494,38 @@ impl DeviceAuth {
         if name.is_empty() {
             return Err("Type a name for the device.".to_string());
         }
-        let mut state = self.state();
-        let device = state
-            .devices
-            .iter_mut()
-            .find(|d| d.id == id)
-            .ok_or("That device is no longer paired.")?;
-        device.name = name;
-        self.save_devices(&state)
+        let mut paired = false;
+        let saved = self.update(&mut self.state(), |devices| {
+            if let Some(device) = devices.iter_mut().find(|d| d.id == id) {
+                device.name = name;
+                paired = true;
+            }
+        });
+        if !paired {
+            return Err("That device is no longer paired.".to_string());
+        }
+        saved
     }
 
     /// Remove one device, or every device with `None`. Its access ends at once: the key
-    /// stops working and every answer still being sent to it, an event stream included,
-    /// is cut.
+    /// stops working, every request of it still being worked on is dropped where it waits,
+    /// and every answer still being sent to it, an event stream included, is cut. Another
+    /// process with the same devices file refuses the key from then on too, and cuts what is
+    /// still going on there within `REMOVED_CHECK_INTERVAL`.
     pub fn remove(&self, id: Option<&str>) -> Result<(), String> {
         let mut state = self.state();
-        let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.devices)
-            .into_iter()
-            .partition(|d| id.is_none_or(|id| d.id == id));
-        state.devices = kept;
-        for device in &removed {
-            if let Some(revoked) = state.revoked.remove(&device.id) {
-                revoked.cancel();
-            }
-        }
-        self.save_devices(&state)
+        let mut removed = Vec::new();
+        let saved = self.update(&mut state, |devices| {
+            devices.retain(|d| {
+                let goes = id.is_none_or(|id| d.id == id);
+                if goes {
+                    removed.push(d.id.clone());
+                }
+                !goes
+            });
+        });
+        state.removed.extend(removed);
+        saved
     }
 }
 
@@ -407,6 +535,13 @@ fn answer(status: StatusCode, body: serde_json::Value) -> Response {
 
 fn refuse(status: StatusCode, message: &str) -> Response {
     answer(status, json!({ "error": message }))
+}
+
+fn not_paired() -> Response {
+    answer(
+        StatusCode::UNAUTHORIZED,
+        json!({ "error": "This device is not paired with Iris.", "pairing": "required" }),
+    )
 }
 
 /// Whether a request that changes something was made by a page of this server itself. A
@@ -542,8 +677,7 @@ struct PairRequest {
 }
 
 /// The one middleware in front of every route of a server with pairing on.
-pub async fn guard(State(auth): State<Arc<DeviceAuth>>, request: Request, next: Next) -> Response {
-    let now = now_secs();
+pub async fn guard(State(auth): State<Arc<DeviceAuth>>, mut request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     let reads = request.method() == Method::GET || request.method() == Method::HEAD;
     let headers = request.headers().clone();
@@ -581,14 +715,18 @@ pub async fn guard(State(auth): State<Arc<DeviceAuth>>, request: Request, next: 
             .filter(IpAddr::is_loopback)
             .and_then(|_| headers.get("x-forwarded-for")?.to_str().ok()?.rsplit(',').next()?.trim().parse().ok())
             .unwrap_or(peer);
-        let Some(asked) = axum::body::to_bytes(request.into_body(), 4096)
+        let body = axum::body::to_bytes(request.into_body(), 4096);
+        let Some(asked) = tokio::time::timeout(PAIR_BODY_TIMEOUT, body)
             .await
             .ok()
+            .and_then(Result::ok)
             .and_then(|body| serde_json::from_slice::<PairRequest>(&body).ok())
         else {
             return refuse(StatusCode::BAD_REQUEST, "Type the six digits shown on your computer.");
         };
-        return match auth.pair(peer, &asked.code, &asked.name, now) {
+        // The time is taken only now: the code has to be good when it is checked, not when
+        // the request began.
+        return match auth.pair(peer, &asked.code, &asked.name, now_secs()) {
             Ok(key) => {
                 let mut response = answer(StatusCode::OK, json!({}));
                 response
@@ -629,7 +767,7 @@ pub async fn guard(State(auth): State<Arc<DeviceAuth>>, request: Request, next: 
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .find_map(|pair| pair.trim().strip_prefix(COOKIE_NAME)?.strip_prefix('='));
-    let Some(access) = key.and_then(|key| auth.verify(key, now)) else {
+    let Some(access) = key.and_then(|key| auth.verify(key, now_secs())) else {
         // A person opening the address gets the pairing page; anything else gets an answer
         // a program can read.
         if reads && !path.starts_with("/api/") {
@@ -639,28 +777,40 @@ pub async fn guard(State(auth): State<Arc<DeviceAuth>>, request: Request, next: 
                     (header::CONTENT_TYPE, "text/html; charset=utf-8"),
                     (header::CACHE_CONTROL, "no-store"),
                     (header::CONTENT_SECURITY_POLICY, PAIR_PAGE_POLICY),
+                    (header::X_FRAME_OPTIONS, "DENY"),
                     (header::REFERRER_POLICY, "no-referrer"),
                 ],
                 PAIR_PAGE,
             )
                 .into_response();
         }
-        return answer(
-            StatusCode::UNAUTHORIZED,
-            json!({ "error": "This device is not paired with Iris.", "pairing": "required" }),
-        );
+        return not_paired();
     };
+    if let Some(visitor) = request.extensions().get::<Visitor>() {
+        visitor.mark_paired();
+    }
+    request.extensions_mut().insert(PairedDevice);
 
     let response = if path == DEVICE_ROUTE {
         answer(StatusCode::OK, json!({}))
     } else {
-        next.run(request).await
+        // The key was good when the headers arrived. The body may come much later, and the
+        // command may wait its turn behind others, so a removal has to end the request here
+        // too. It is looked at first: a command that could go on at that moment does not.
+        // What is dropped stops where it waits, as when the browser closes the connection.
+        let revoked = access.revoked.clone();
+        let request = request.map(|body| Arc::clone(&auth).while_paired(body, revoked));
+        tokio::select! {
+            biased;
+            () = Arc::clone(&auth).until_removed(access.revoked.clone()) => return not_paired(),
+            response = next.run(request) => response,
+        }
     };
     let (mut parts, body) = response.into_parts();
     if let (true, Some(key)) = (access.renew, key) {
         parts.headers.append(header::SET_COOKIE, device_cookie(key, &headers));
     }
-    let body = body.into_data_stream().take_until(access.revoked.cancelled_owned());
+    let body = body.into_data_stream().take_until(auth.until_removed(access.revoked));
     Response::from_parts(parts, Body::from_stream(body))
 }
 
@@ -973,6 +1123,114 @@ mod tests {
         assert!(auth_in(dir.path()).devices().is_empty());
     }
 
+    fn pair_one(auth: &DeviceAuth, name: &str) -> String {
+        let code = auth.new_code(T0).unwrap();
+        auth.pair(PEER, &code.code, name, T0).unwrap()
+    }
+
+    fn id_of(auth: &DeviceAuth, name: &str) -> String {
+        auth.devices().into_iter().find(|d| d.name == name).unwrap().id
+    }
+
+    #[test]
+    fn a_device_removed_by_another_process_is_refused_and_never_written_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = auth_in(dir.path());
+        let phone = pair_one(&desktop, "Phone");
+        // Started with the phone in its list, and told of the tablet by the file alone.
+        let web = auth_in(dir.path());
+        let tablet = pair_one(&desktop, "Tablet");
+        let access = web.verify(&phone, T0).unwrap();
+        assert!(web.verify(&tablet, T0).is_some());
+
+        desktop.remove(Some(&id_of(&desktop, "Phone"))).unwrap();
+        let later = T0 + SEEN_INTERVAL_SECS;
+        assert!(web.verify(&phone, later).is_none());
+        assert!(access.revoked.is_cancelled());
+
+        // The hourly save of the device that stayed does not bring the other one back.
+        assert!(web.verify(&tablet, later).unwrap().renew);
+        let saved = auth_in(dir.path());
+        assert!(saved.verify(&phone, later).is_none());
+        assert_eq!(saved.devices(), web.devices());
+        assert_eq!(saved.devices().len(), 1);
+        assert_eq!((saved.devices()[0].name.as_str(), saved.devices()[0].last_seen_secs), ("Tablet", later));
+
+        // Nor do a new pairing and a new name in the other process.
+        pair_one(&web, "Laptop");
+        web.rename(&id_of(&web, "Tablet"), "Kitchen").unwrap();
+        let names: Vec<String> = desktop.devices().into_iter().map(|d| d.name).collect();
+        assert_eq!(names, ["Kitchen", "Laptop"]);
+        desktop.remove(None).unwrap();
+        assert!(web.verify(&tablet, later).is_none() && web.devices().is_empty());
+    }
+
+    #[test]
+    fn two_processes_changing_the_devices_at_once_lose_and_restore_nothing() {
+        const HOURS: u64 = 100;
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = auth_in(dir.path());
+        let web = auth_in(dir.path());
+        let tablet = pair_one(&desktop, "Tablet");
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                for hour in 1..=HOURS {
+                    assert!(web.verify(&tablet, T0 + hour * SEEN_INTERVAL_SECS).unwrap().renew);
+                }
+            });
+            for _ in 0..HOURS / 2 {
+                let phone = pair_one(&desktop, "Phone");
+                desktop.remove(Some(&id_of(&desktop, "Phone"))).unwrap();
+                assert!(web.verify(&phone, T0).is_none());
+            }
+        });
+        let left = auth_in(dir.path()).devices();
+        assert_eq!(left.len(), 1);
+        assert_eq!((left[0].name.as_str(), left[0].last_seen_secs), ("Tablet", T0 + HOURS * SEEN_INTERVAL_SECS));
+    }
+
+    #[test]
+    fn a_removed_device_stays_out_when_an_older_iris_writes_its_own_list_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("web-devices.json");
+        let auth = auth_in(dir.path());
+        let (phone, tablet) = (pair_one(&auth, "Phone"), pair_one(&auth, "Tablet"));
+        let before = std::fs::read(&file).unwrap();
+        auth.remove(Some(&id_of(&auth, "Phone"))).unwrap();
+        std::fs::write(&file, before).unwrap();
+        assert!(auth.verify(&phone, T0).is_none());
+        // The next save takes it out of the file again.
+        assert!(auth.verify(&tablet, T0 + SEEN_INTERVAL_SECS).unwrap().renew);
+        assert_eq!(auth_in(dir.path()).devices().len(), 1);
+    }
+
+    #[test]
+    fn a_devices_file_that_cannot_be_read_lets_nobody_in_and_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("web-devices.json");
+        let auth = auth_in(dir.path());
+        let (phone, tablet) = (pair_one(&auth, "Phone"), pair_one(&auth, "Tablet"));
+        let id = id_of(&auth, "Phone");
+        let aside = dir.path().join("aside.json");
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap(); // reading a folder as a file is an error
+
+        assert!(auth.verify(&phone, T0).is_none() && auth.verify(&tablet, T0).is_none());
+        let code = auth.new_code(T0).unwrap();
+        assert_eq!(auth.pair(PEER, &code.code, "Laptop", T0), Err(PairError::NoCode));
+        assert!(auth.remove(Some(&id)).unwrap_err().contains("web-devices.json"));
+
+        // Readable again: everyone is back but the device that was removed meanwhile.
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        assert!(auth.verify(&phone, T0).is_none() && auth.verify(&tablet, T0).is_some());
+        assert_eq!(auth.devices().len(), 1);
+
+        // No file at all is no devices.
+        std::fs::remove_file(&file).unwrap();
+        assert!(auth.verify(&tablet, T0).is_none() && auth.devices().is_empty());
+    }
+
     #[test]
     fn the_desktop_is_told_when_a_device_pairs_and_when_a_code_is_used_up() {
         let dir = tempfile::tempdir().unwrap();
@@ -1122,6 +1380,7 @@ mod tests {
         assert!(page.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
         let policy = page.headers()["content-security-policy"].to_str().unwrap();
         assert!(policy.contains("default-src 'none'") && policy.contains("frame-ancestors 'none'"));
+        assert_eq!(page.headers()["x-frame-options"], "DENY");
         // The page is complete in itself: it asks this server for nothing but the exchange.
         let html = page.text().await.unwrap();
         assert!(!html.contains("src=") && !html.contains("href="));
@@ -1159,6 +1418,33 @@ mod tests {
                 .unwrap();
             assert_eq!(malformed.status(), 400, "{body}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_exchange_whose_body_never_arrives_is_given_up() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let code = auth.new_code(now_secs()).unwrap();
+        let base = serve(guarded(&auth)).await;
+        let mut raw = tokio::net::TcpStream::connect(base.strip_prefix("http://").unwrap()).await.unwrap();
+        raw.write_all(
+            format!(
+                "POST {PAIR_ROUTE} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n{{"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+
+        // Answered, and the connection closed, though the browser keeps its side open.
+        let mut answer = String::new();
+        tokio::time::timeout(PAIR_BODY_TIMEOUT * 2, raw.read_to_string(&mut answer))
+            .await
+            .expect("the connection is not held open")
+            .unwrap();
+        assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+        assert_eq!(auth.current_code(now_secs()), Some(code));
     }
 
     #[tokio::test]
@@ -1324,6 +1610,186 @@ mod tests {
         assert_eq!(&tablet_stream.next().await.unwrap().unwrap()[..], b"tick\n");
         let still = client.get(format!("{base}{DEVICE_ROUTE}")).header("cookie", &tablet).send().await.unwrap();
         assert_eq!(still.status(), 200);
+    }
+
+    /// Commands whose key was good when they arrived, and that have not run when the device is
+    /// removed: one held open without the end of its body, one complete and waiting its turn.
+    #[tokio::test]
+    async fn removing_a_device_drops_its_commands_that_have_not_run_yet() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let turn = Arc::new(tokio::sync::Mutex::new(()));
+        let (arrived, ran) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let command = {
+            let (turn, arrived, ran) = (Arc::clone(&turn), Arc::clone(&arrived), Arc::clone(&ran));
+            // Takes its body as the real handler does, then waits for its turn.
+            move |_: Option<Json<serde_json::Value>>| async move {
+                arrived.fetch_add(1, Ordering::SeqCst);
+                let _turn = turn.lock().await;
+                ran.fetch_add(1, Ordering::SeqCst);
+                "cmd"
+            }
+        };
+        let router = Router::new()
+            .route("/api/cmd/{name}", post(command))
+            .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), guard));
+        let base = serve(router).await;
+        let address = base.strip_prefix("http://").unwrap();
+        let phone = pair_over_http(&auth, &base).await;
+        let tablet = pair_over_http(&auth, &base).await;
+        let within = std::time::Duration::from_secs(10);
+
+        let earlier = turn.lock().await;
+        let (mut held, mut waiting) = (Vec::new(), Vec::new());
+        for cookie in [&phone, &tablet] {
+            let mut connection = tokio::net::TcpStream::connect(address).await.unwrap();
+            let head = format!(
+                "POST /api/cmd/x HTTP/1.1\r\nhost: {address}\r\ncookie: {cookie}\r\n\
+                 content-type: application/json\r\ncontent-length: 3\r\n\
+                 expect: 100-continue\r\nconnection: close\r\n\r\n"
+            );
+            connection.write_all(head.as_bytes()).await.unwrap();
+            // The server asks for the body once the command, past the guard, waits for it.
+            let mut go_on = [0u8; 25];
+            tokio::time::timeout(within, connection.read_exact(&mut go_on)).await.unwrap().unwrap();
+            assert_eq!(&go_on, b"HTTP/1.1 100 Continue\r\n\r\n");
+            connection.write_all(b"{}").await.unwrap();
+            held.push(connection);
+
+            let request = reqwest::Client::new()
+                .post(format!("{base}/api/cmd/x"))
+                .header("cookie", cookie)
+                .json(&json!({}));
+            waiting.push(tokio::spawn(request.send()));
+        }
+        tokio::time::timeout(within, async {
+            while arrived.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("both complete commands wait for their turn");
+
+        let phone_id = auth.devices()[0].id.clone();
+        auth.remove(Some(&phone_id)).unwrap();
+
+        // The waiting command is answered at once, while its turn has still not come.
+        let (tablet_waiting, phone_waiting) = (waiting.pop().unwrap(), waiting.pop().unwrap());
+        let refused = tokio::time::timeout(within, phone_waiting).await.unwrap().unwrap().unwrap();
+        assert_eq!(refused.status(), 401);
+        assert!(refused.text().await.unwrap().contains(r#""pairing":"required""#));
+
+        // Sending the rest of the held body gets nothing done either.
+        drop(earlier);
+        let mut answers = Vec::new();
+        for mut connection in held {
+            // The connection of the removed device may be closed by now.
+            let _ = connection.write_all(b" ").await;
+            let mut answer = Vec::new();
+            let _ = tokio::time::timeout(within, connection.read_to_end(&mut answer)).await.unwrap();
+            answers.push(answer.starts_with(b"HTTP/1.1 200"));
+        }
+        assert_eq!(answers, [false, true]);
+        // The other device is untouched: its two commands ran, and nothing else did.
+        let answered = tokio::time::timeout(within, tablet_waiting).await.unwrap().unwrap().unwrap();
+        assert_eq!(answered.status(), 200);
+        assert_eq!(ran.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_removal_in_another_process_cuts_an_open_event_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let base = serve(guarded(&auth)).await;
+        let cookie = pair_over_http(&auth, &base).await;
+        let client = reqwest::Client::new();
+        let events = client.get(format!("{base}/api/events")).header("cookie", &cookie).send().await.unwrap();
+        let mut stream = events.bytes_stream();
+        assert_eq!(&stream.next().await.unwrap().unwrap()[..], b"tick\n");
+
+        // Nothing asks this server anything after the removal.
+        auth_in(dir.path()).remove(None).unwrap();
+        let ended = tokio::time::timeout(REMOVED_CHECK_INTERVAL * 3, async {
+            while let Some(Ok(_)) = stream.next().await {}
+        })
+        .await;
+        assert!(ended.is_ok(), "the removed device's stream stayed open");
+        let again = client.get(format!("{base}{DEVICE_ROUTE}")).header("cookie", &cookie).send().await.unwrap();
+        assert_eq!(again.status(), 401);
+    }
+
+    /// A server with one command that says how often it ran, over the devices of `auth`.
+    async fn serve_counting(auth: &Arc<DeviceAuth>) -> (String, Arc<AtomicUsize>) {
+        let ran = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&ran);
+        let command = move |_: Option<Json<serde_json::Value>>| async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            "cmd"
+        };
+        let router = Router::new()
+            .route("/api/cmd/{name}", post(command))
+            .layer(axum::middleware::from_fn_with_state(Arc::clone(auth), guard));
+        (serve(router).await, ran)
+    }
+
+    /// The other process is noticed when the body is complete, not only on the next look at
+    /// the devices file.
+    #[tokio::test]
+    async fn a_command_completed_after_a_removal_in_another_process_does_not_run() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let (base, ran) = serve_counting(&auth).await;
+        let address = base.strip_prefix("http://").unwrap();
+        let cookie = pair_over_http(&auth, &base).await;
+        for removed in [false, true] {
+            let mut connection = tokio::net::TcpStream::connect(address).await.unwrap();
+            let head = format!(
+                "POST /api/cmd/x HTTP/1.1\r\nhost: {address}\r\ncookie: {cookie}\r\n\
+                 content-type: application/json\r\ncontent-length: 2\r\n\
+                 expect: 100-continue\r\nconnection: close\r\n\r\n"
+            );
+            connection.write_all(head.as_bytes()).await.unwrap();
+            // The server asks for the body once the command, past the guard, waits for it.
+            let mut go_on = [0u8; 25];
+            connection.read_exact(&mut go_on).await.unwrap();
+            if removed {
+                auth_in(dir.path()).remove(None).unwrap();
+            }
+            connection.write_all(b"{}").await.unwrap();
+            let mut answer = String::new();
+            connection.read_to_string(&mut answer).await.unwrap();
+            assert_eq!(answer.starts_with("HTTP/1.1 200"), !removed, "{answer}");
+            assert_eq!(ran.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// A code that runs out while the exchange is on its way is no longer good.
+    #[tokio::test]
+    async fn a_code_is_checked_when_the_exchange_is_complete() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        let base = serve(guarded(&auth)).await;
+        let address = base.strip_prefix("http://").unwrap();
+        // Two seconds left.
+        let code = auth.new_code(now_secs() + 2 - CODE_LIFETIME_SECS).unwrap().code;
+        let body = format!("{{\"code\":\"{code}\"}}");
+        let mut connection = tokio::net::TcpStream::connect(address).await.unwrap();
+        let head = format!(
+            "POST {PAIR_ROUTE} HTTP/1.1\r\nhost: {address}\r\ncontent-type: application/json\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        );
+        connection.write_all(head.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(3100)).await;
+        connection.write_all(body.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        assert!(auth.devices().is_empty());
     }
 
     /// A private-address provider answers https itself and passes each request on to this

@@ -5,10 +5,12 @@
 //! Access tokens are written to the OS credential store here and are never returned to the webview.
 
 use crate::config::{
-    save_config, AgentConfig, HiddenProject, HostConfig, IrisConfig, ProjectConfig, SessionConnection,
+    read_config, save_config, AgentConfig, ConfigError, HiddenProject, HostConfig, IrisConfig, ProjectConfig,
+    SessionConnection,
 };
 use crate::deploy::{is_local_base_url, resolve_hermes_home};
 use crate::gateway::{find_matching_project, NormalizedSession};
+use crate::private_files::lock_for_change;
 use crate::secrets::SecretStore;
 use crate::AppState;
 use reqwest::header::AUTHORIZATION;
@@ -1338,8 +1340,12 @@ pub fn profile_suggestions(host: &HostConfig) -> ProfileSuggestions {
 // --- Persistence ----------------------------------------------------------------------------
 
 /// Apply a change to a copy of the configuration, write it with the shared atomic save path, and
-/// only then replace the in-memory configuration. The lock is held throughout so two settings
-/// changes cannot overwrite each other. On any error nothing changes.
+/// only then replace the in-memory configuration. On any error nothing changes.
+///
+/// Every change to the configuration goes through here, so none can undo another: the lock is
+/// held from the copy to the replacement, and the copy is what the file holds now, because the
+/// desktop app and `iris-web` may share one file. A change that leaves everything as it is
+/// writes nothing.
 pub fn apply_and_save<T>(
     config_path: &Path,
     config: &RwLock<IrisConfig>,
@@ -1348,9 +1354,22 @@ pub fn apply_and_save<T>(
     let mut guard = config
         .write()
         .map_err(|_| SettingsError::general("config lock poisoned"))?;
-    let mut next = guard.clone();
+    let _lock = lock_for_change(config_path)
+        .map_err(|e| SettingsError::general(format!("Could not save the settings: {e}")))?;
+    let (saved, up_to_date) = match read_config(config_path) {
+        Ok((cfg, migrated)) => (cfg, !migrated),
+        // No file yet, or one that is not a configuration: what is in use is written.
+        Err(ConfigError::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            (guard.clone(), false)
+        }
+        Err(ConfigError::Parse { .. }) => (guard.clone(), false),
+        Err(e) => return Err(SettingsError::general(e.to_string())),
+    };
+    let mut next = saved.clone();
     let out = change(&mut next)?;
-    save_config(config_path, &next).map_err(|e| SettingsError::general(e.to_string()))?;
+    if !up_to_date || next != saved {
+        save_config(config_path, &next).map_err(|e| SettingsError::general(e.to_string()))?;
+    }
     *guard = next.clone();
     Ok((out, next))
 }
@@ -1450,6 +1469,30 @@ pub fn settings_update_host(
 ) -> Result<WorkspaceSnapshot, SettingsError> {
     let (_, snapshot) = commit(&state, |cfg| update_host(cfg, &host_id, &input))?;
     Ok(snapshot)
+}
+
+/// `settings_update_host`, but only when `check` accepts the edit; its refusal is the outer
+/// error and changes nothing. `check` is given the host as saved (`None` when it is gone)
+/// under the lock the edit is saved under, so a change made by someone else is either seen
+/// by the check or made after the edit, and never undone by it.
+pub fn update_host_checked<E>(
+    state: &AppState,
+    host_id: &str,
+    input: &HostInput,
+    check: impl FnOnce(Option<&HostConfig>) -> Result<(), E>,
+) -> Result<Result<WorkspaceSnapshot, SettingsError>, E> {
+    let mut refusal = None;
+    let saved = commit(state, |cfg| {
+        if let Err(refused) = check(cfg.hosts.iter().find(|h| h.id == host_id)) {
+            refusal = Some(refused);
+            return Err(SettingsError::general("This edit was refused."));
+        }
+        update_host(cfg, host_id, input)
+    });
+    match refusal {
+        Some(refused) => Err(refused),
+        None => Ok(saved.map(|(_, snapshot)| snapshot)),
+    }
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -2295,6 +2338,61 @@ mod tests {
         assert!(err.message.contains("no longer exists"));
         assert_eq!(*lock.read().unwrap(), initial);
         assert!(!path.exists(), "nothing is written on failure");
+    }
+
+    #[test]
+    fn a_change_that_changes_nothing_writes_nothing() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        save_config(&path, &two_host_config()).unwrap();
+        let untouched = std::fs::read_to_string(&path).unwrap() + "\n\n";
+        std::fs::write(&path, &untouched).unwrap();
+        let lock = RwLock::new(two_host_config());
+
+        apply_and_save(&path, &lock, |_| Ok(())).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), untouched);
+        apply_and_save(&path, &lock, |cfg| {
+            cfg.ui.density = "compact".to_string();
+            Ok(())
+        })
+        .unwrap();
+        assert_ne!(std::fs::read_to_string(&path).unwrap(), untouched);
+    }
+
+    #[test]
+    fn a_checked_host_edit_is_compared_and_saved_under_one_lock() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        let mut initial = two_host_config();
+        initial.hosts[0].gateway_restart_command = Some("restart-demo".to_string());
+        save_config(&path, &initial).unwrap();
+        let state = AppState::load_headless(Some(path.clone())).unwrap();
+        let host_id = initial.hosts[0].id.clone();
+        let edit = |input: &HostInput| {
+            update_host_checked(&state, &host_id, input, |stored| {
+                assert!(
+                    state.config.try_read().is_err(),
+                    "the check runs under the lock the edit is saved under"
+                );
+                if keeps_computer_only_host_settings(stored, input) { Ok(()) } else { Err("refused") }
+            })
+        };
+
+        // The restart command came back as saved, so the rest of the edit goes through.
+        let mut input = host_input("Renamed", &initial.hosts[0].base_url);
+        input.gateway_restart_command = Some("restart-demo".to_string());
+        edit(&input).unwrap().unwrap();
+        assert_eq!(state.config.read().unwrap().hosts[0].name, "Renamed");
+
+        // The command is cleared on the computer: the same edit, now out of date, must not
+        // bring it back.
+        apply_and_save(&path, &state.config, |cfg| {
+            cfg.hosts[0].gateway_restart_command = None;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(edit(&input).unwrap_err(), "refused");
+        assert_eq!(load_or_init_config(&path).unwrap().hosts[0].gateway_restart_command, None);
     }
 
     #[test]
