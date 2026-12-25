@@ -486,6 +486,7 @@ pub fn translate_event(kind: &str, payload: &Value) -> Option<Value> {
             "execution_generation": get("execution_generation").and_then(Value::as_i64),
             "command": s("command"),
             "description": s("description"),
+            "why": s("why"),
             "choices": get("choices").cloned().unwrap_or(Value::Null),
             "timeout_s": get("timeout_s").and_then(Value::as_f64),
         })),

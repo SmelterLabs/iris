@@ -90,6 +90,19 @@ describe('ApprovalCard', () => {
     expect([...row.children].map((b) => b.classList.contains('mr-auto'))).toEqual([true, false, false, false]);
   });
 
+  it('says why the gateway asked, with hidden characters spelled out, until the request expired', () => {
+    const why = 'Asked by your approval rules. Nearly covered by the rule `rm -rf dist`.' + String.fromCodePoint(0x202e);
+    const { target } = render({ approval: approval({ why }) });
+    const line = target.querySelector('[data-approval-why]')!;
+    expect(line.textContent).toContain('Why you are asked');
+    expect(line.textContent).toContain('Nearly covered by the rule `rm -rf dist`.');
+    expect(line.textContent).toContain('U+202E');
+
+    expect(render().target.querySelector('[data-approval-why]')).toBeNull();
+    const expired = render({ approval: approval({ why, expired: { reason: 'timeout', at: NOW } }) });
+    expect(expired.target.querySelector('[data-approval-why]')).toBeNull();
+  });
+
   it('ignores a click made the moment it appears, then answers with the request it shows', () => {
     const { target, onRespond } = render();
     for (const label of ['Deny', 'Always Allow', 'Allow Session', 'Approve Once']) {
@@ -324,6 +337,14 @@ describe('what the user reads on the card', () => {
     const { target } = render({ approval: approval({ command: 'pnpm run check\npnpm run test' }) });
     expect(box(target, 'command').innerHTML.replace(/<!--.*?-->/g, '')).toBe('pnpm run check\npnpm run test');
     expect(target.querySelector('[data-approval-more], [data-approval-coded], [data-approval-code]')).toBeNull();
+    expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
+  });
+
+  it('a long reason of the gateway is not required reading', () => {
+    const why = Array.from({ length: 40 }, (_, i) => `rule ${i}`).join('\n');
+    const { target } = render({ approval: approval({ command: 'pnpm run check', why }) });
+    const more = target.querySelector('[data-approval-why] [data-approval-more]')!;
+    expect(more.textContent).toMatch(/more lines below\s*$/);
     expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
   });
 

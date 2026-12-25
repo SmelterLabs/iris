@@ -126,6 +126,17 @@ it('an agent reply offers both copies, a quote and the fork, with the reason whe
   expect(copied).not.toMatch(/shCopy|Copy\s*pnpm/);
 });
 
+it('forks at a message when the gateway checks the message itself', async () => {
+  await start('gateway');
+  vi.mocked(ipc.forkThroughMessage).mockResolvedValueOnce({ ...sessions[0], id: 'child' });
+  rightClick(reply().querySelector('p')!);
+  expect(item('Fork from here').getAttribute('aria-disabled')).not.toBe('true');
+  await choose('Fork from here');
+  expect(ipc.forkThroughMessage).toHaveBeenCalledExactlyOnceWith(
+    'agent-alpha', 'first', 2, 'gateway', expect.stringMatching(/^[0-9a-f]{32}$/),
+  );
+});
+
 it('a message of your own has no Markdown copy', async () => {
   await start();
   rightClick(user().querySelector('.whitespace-pre-wrap')!);

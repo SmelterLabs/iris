@@ -33,6 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Room for the chat beside the workspace rail:** On a tablet or in a small window, opening the rail no longer squeezes the chat until an approval cannot be read. The chat now keeps 480 pixels where the window has them (it was 288). If the sidebar does not fit as well, it closes while the rail is open and comes back afterwards; the sidebar button or `Ctrl+B` slides it over the chat in the meantime.
 - **Sessions that need you stay in the list:** A project or agent in the sidebar still lists three sessions, and now also every other one that is unread, waiting for your approval or answer, or failed. When you close the project or agent, its heading shows the amber diamond for waiting or failed sessions and the green dot for unread ones.
 - **A phone or browser that falls behind catches up:** When a phone, tablet or browser misses updates, because its connection is slow or it was in the background, it now reads them again by itself. Before, it was not told about updates it was too slow for, and a reply that was being written could stay without its middle part until it was finished.
+- **Saving a provider key on this computer:** **Send to gateway** in **Settings → Models & providers** stored nothing for an agent whose gateway runs on the same computer as Iris; the gateway refused every key. It now saves the key.
+- **Fork from here on this computer:** The menu item was always off for an agent whose gateway runs on the same computer as Iris. It now works there, without the bridge plugin, and says what to do when a message can no longer be chosen.
+- **Why an approval is asked:** The card now shows the gateway's own reason under **Why you are asked**, for example the saved approval that nearly covered the command.
+- **Errors in Settings on a phone or browser:** A refused change to a host, agent or project now shows its message beside the field, as in the desktop app, instead of raw data.
 
 ### Security
 

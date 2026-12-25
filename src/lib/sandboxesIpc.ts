@@ -10,22 +10,12 @@ import {
   invokeCommand,
   isTauriRuntime,
   listenEvent,
+  readCommandError,
   type TransportUnlistenFn,
 } from './transport';
 import { safeSandboxUrl, type SandboxConfig, type SandboxInput, type SandboxProbeResult } from './sandboxes';
 
 const NEEDS_APP = 'Sandboxes need the Iris app or its web server to be running.';
-
-/** The web transport delivers a command error as its JSON text; the app as an object. */
-function readCommandError(err: unknown): unknown {
-  if (typeof err !== 'string') return err;
-  try {
-    const parsed: unknown = JSON.parse(err);
-    return parsed && typeof parsed === 'object' ? parsed : err;
-  } catch {
-    return err;
-  }
-}
 
 function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (!hasBackendRuntime()) return Promise.reject({ message: NEEDS_APP, fields: [] });

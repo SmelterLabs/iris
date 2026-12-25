@@ -400,7 +400,7 @@ Shows a remote browser or desktop the user runs themselves (noVNC, Kasm, a brows
   4. Otherwise `embedded`. `Content-Security-Policy-Report-Only` is not read.
 - **Sandbox window** (`sandboxes_open_window { sandboxId }`, desktop only, `async` because creating a window from a synchronous command deadlocks on Windows). It reads the address from config, never from the webview, and opens or focuses a `WebviewWindow` labelled `sandbox-<id>`. The window gets no Iris commands, because no capability file names it and `main_webview_only` refuses every webview but the main one.
 - **System browser** (`sandboxes_open_external { sandboxId }`) reads the address from config and passes it to the system handler as one argument. It exists because `open_external_url` accepts `https://` only, while local sandboxes are usually `http://localhost`.
-- **Web server:** list, edit and test are dispatched by `iris-web`. The two open commands are desktop only; in a browser, `sandboxesIpc.ts` opens a browser window instead. `readCommandError` turns the web transport's JSON error text back into `{ message, fields }`.
+- **Web server:** list, edit and test are dispatched by `iris-web`. The two open commands are desktop only; in a browser, `sandboxesIpc.ts` opens a browser window instead. `readCommandError` in `transport.ts` turns the web transport's JSON error text back into `{ message, fields }`; the hosts, agents and projects commands use it too.
 
 ### Sandbox frontend
 

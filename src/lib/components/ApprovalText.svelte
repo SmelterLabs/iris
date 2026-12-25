@@ -10,11 +10,13 @@
     text: string;
     /** A command: fixed width, broken anywhere. */
     command?: boolean;
+    /** The allow buttons wait until the end was in view. */
+    required?: boolean;
     /** There is text below that was never in view. */
     unread?: boolean;
   }
 
-  let { text, command = false, unread = $bindable(false) }: Props = $props();
+  let { text, command = false, required = true, unread = $bindable(false) }: Props = $props();
 
   const shown = $derived(approvalText(text));
 
@@ -70,7 +72,7 @@
       onclick={showMore}
       data-approval-more
     >
-      ↓ {linesBelow} more {linesBelow === 1 ? 'line' : 'lines'} below{unread ? ' · read to the end to allow' : ''}
+      ↓ {linesBelow} more {linesBelow === 1 ? 'line' : 'lines'} below{required && unread ? ' · read to the end to allow' : ''}
     </button>
   {/if}
   {#if shown.coded > 0}
