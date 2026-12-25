@@ -132,7 +132,7 @@ const SHORTCUT_LIST = [
   },
   {
     id: 'app.showCrons',
-    description: 'Switch to the Crons view',
+    description: 'Switch to the Schedules view',
     area: 'General',
     scope: 'global',
     keys: [{ key: '2', mod: true }],

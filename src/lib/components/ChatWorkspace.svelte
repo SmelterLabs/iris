@@ -340,7 +340,7 @@
     railOpen?: boolean;
     /** Open or close the workspace rail. Without it the header has no toggle. */
     onToggleRail?: (() => void) | null;
-    /** Show one of the chat's scheduled jobs in the Crons view. Without it the popover has no link. */
+    /** Show one of the chat's scheduled jobs in the Schedules view. Without it the popover has no link. */
     onOpenJobInCrons?: ((job: JobRecord) => void) | null;
   }
 

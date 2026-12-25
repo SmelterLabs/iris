@@ -21,7 +21,7 @@
    * Shown while one of them is scheduled or running, and quietly for a few hours after the last
    * one finished (`ended`). A click opens a popover with every
    * job (name, schedule, next and last run, the last result, paused state) and **Open in
-   * Crons**; editing stays in the Crons view. The jobs are read when the chat opens, when the
+   * Schedules**; editing stays in that view. The jobs are read when the chat opens, when the
    * window gets the focus, when a turn ends, after a job tool call finishes and when a local
    * gateway reports a job change; by itself, once just after the earliest run comes due, then
    * about once a minute while a job runs or is past due (`nextReadDelay`).
@@ -318,7 +318,7 @@
                 data-open-in-crons
                 onclick={() => openInCrons(job)}
               >
-                Open in Crons <span aria-hidden="true">→</span>
+                Open in Schedules <span aria-hidden="true">→</span>
               </button>
             {/if}
           </li>

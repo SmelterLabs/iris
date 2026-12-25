@@ -765,6 +765,23 @@ export interface JobRecord {
   originPlatform?: string | null;
 }
 
+/** One past or present run of a job, as the gateway's run history lists it. */
+export interface JobRun {
+  /** The chat the run left behind; null for a run without one (a script, or one that never began). */
+  sessionId: string | null;
+  /** Epoch seconds. */
+  startedAt: number | null;
+  endedAt: number | null;
+  running: boolean;
+}
+
+export interface JobRuns {
+  /** False on a connection that serves no run history (the older HTTP API). */
+  supported: boolean;
+  /** Newest first. */
+  runs: JobRun[];
+}
+
 export interface AllJobsResponse {
   jobs: JobRecord[];
   errors: AgentFetchError[];

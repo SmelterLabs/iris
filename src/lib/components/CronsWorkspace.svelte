@@ -1,16 +1,45 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
+  import {
+    failedFirst,
+    jobLastRunFailed,
+    lastRunVerdict,
+    runOfLastResult,
+    runResultLine,
+    type JobVerdict,
+  } from '../chatJobs';
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
+  import { openContextMenu } from '../contextMenu.svelte';
   import {
     createJob,
     deleteJob,
+    getSessionMessages,
     listAllJobs,
+    listJobRuns,
     listenCronChanged,
     patchJob,
     pauseJob,
     resumeJob,
     runJobNow,
   } from '../ipc';
+  import {
+    DEFAULT_PICK,
+    describeJobSchedule,
+    HOUR_STEPS,
+    isOneTimeJob,
+    nextRunOfPick,
+    pickFromSchedule,
+    scheduleAsWritten,
+    scheduleFromPick,
+    scheduleSource,
+    scheduleWords,
+    WEEKDAY_OPTIONS,
+    WHEN_MODES,
+    type WhenMode,
+    type WhenPick,
+  } from '../jobSchedule';
+  import { isLocalBaseUrl } from '../settings/workspace';
+  import { messagesFromResponse } from '../sessionTitles';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import type { AgentConfig, AgentFetchError, HostConfig, JobRecord } from '../types';
   import ModelLabel from './ModelLabel.svelte';
@@ -30,6 +59,8 @@
     focusJob?: { agentId: string; jobId: string } | null;
     /** Called once `focusJob` has been taken, so it is not applied again on a later visit. */
     onFocusJobTaken?: (() => void) | null;
+    /** Show the chat a run left behind. Without it a result has no **Open run**. */
+    onOpenRun?: ((run: { agentId: string; sessionId: string }) => void) | null;
   }
 
   let {
@@ -39,6 +70,7 @@
     onToggleRail = null,
     focusJob = null,
     onFocusJobTaken = null,
+    onOpenRun = null,
   }: Props = $props();
 
   /** While set, the list shows only this job, with a way back to all of them. */
@@ -65,7 +97,7 @@
   let editingJob = $state<JobRecord | null>(null);
   let formAgentId = $state('');
   let formName = $state('');
-  let formSchedule = $state('');
+  let formPick = $state<WhenPick>({ ...DEFAULT_PICK });
   let formPrompt = $state('');
   let formTimezone = $state('');
   let formSaving = $state(false);
@@ -85,14 +117,6 @@
 
   function isJobPaused(j: JobRecord): boolean {
     return !j.enabled || (j.state ?? '').toLowerCase() === 'paused';
-  }
-
-  function extractScheduleExpr(j: JobRecord): string {
-    if (j.schedule && typeof j.schedule === 'object' && 'expr' in j.schedule) {
-      const expr = (j.schedule as { expr?: unknown }).expr;
-      if (typeof expr === 'string' && expr.trim()) return expr;
-    }
-    return j.scheduleDisplay ?? '';
   }
 
   function extractTimezone(j: JobRecord): string {
@@ -126,7 +150,7 @@
     const focus = focusedJob;
     if (focus) return jobs.filter((j) => j.agentId === focus.agentId && j.id === focus.jobId);
     const q = search.trim().toLowerCase();
-    return jobs.filter((j) => {
+    const matching = jobs.filter((j) => {
       if (hostFilter && j.hostId !== hostFilter) return false;
       if (agentFilter && j.agentId !== agentFilter) return false;
       if (statusFilter === 'active' && isJobPaused(j)) return false;
@@ -137,6 +161,7 @@
           j.prompt ?? '',
           j.agentName,
           j.scheduleDisplay ?? '',
+          describeJobSchedule(j).text,
           j.id,
         ]
           .join(' ')
@@ -145,7 +170,90 @@
       }
       return true;
     });
+    return failedFirst(matching);
   });
+
+  // --- The last run of each job --------------------------------------------------------------
+
+  /** What the run history says about the run at `lastRunAt`. */
+  interface LastRun {
+    lastRunAt: string;
+    history: 'read' | 'unsupported' | 'failed';
+    /** A run was found; `sessionId` is null when it left no chat. */
+    run: { sessionId: string | null } | null;
+    /** The first line of its reply. */
+    line: string | null;
+  }
+
+  let lastRuns = $state<Record<string, LastRun>>({});
+  /** How many histories are read at once. */
+  const RUN_READERS = 4;
+  /** Bumped by every read of the list, which ends the reads of the one before. */
+  let runsGeneration = 0;
+
+  async function readLastRun(job: JobRecord, lastRunAt: string): Promise<LastRun> {
+    const found: LastRun = { lastRunAt, history: 'read', run: null, line: null };
+    try {
+      const history = await listJobRuns(job.agentId, job.id);
+      if (!history.supported) return { ...found, history: 'unsupported' };
+      found.run = runOfLastResult(job, history.runs);
+    } catch {
+      return { ...found, history: 'failed' };
+    }
+    if (found.run?.sessionId && lastRunVerdict(job)?.verdict === 'ok') {
+      try {
+        const raw = await getSessionMessages(job.agentId, found.run.sessionId, 1);
+        found.line = runResultLine(messagesFromResponse(raw));
+      } catch {
+        // The run can still be opened; its row says that it finished.
+      }
+    }
+    return found;
+  }
+
+  /** Read the last run of every job that has a new one. */
+  async function readLastRuns() {
+    const generation = ++runsGeneration;
+    const waiting = jobs.filter((job) => {
+      const known = lastRuns[jobKey(job)];
+      return job.lastRunAt && (known?.lastRunAt !== job.lastRunAt || known.history === 'failed');
+    });
+    const reader = async () => {
+      for (let job = waiting.shift(); job; job = waiting.shift()) {
+        const found = await readLastRun(job, job.lastRunAt!);
+        if (generation !== runsGeneration) return;
+        lastRuns[jobKey(job)] = found;
+      }
+    };
+    await Promise.all(Array.from({ length: RUN_READERS }, reader));
+  }
+
+  /** The run history of the job's present `lastRunAt`; undefined until it is read. */
+  function lastRunOf(job: JobRecord): LastRun | undefined {
+    const known = lastRuns[jobKey(job)];
+    return known && known.lastRunAt === job.lastRunAt ? known : undefined;
+  }
+
+  const VERDICT: Record<JobVerdict, { mark: string; spoken: string; ink: string }> = {
+    ok: { mark: '✓', spoken: 'Last run succeeded:', ink: 'var(--ok-ink)' },
+    failed: { mark: '✕', spoken: 'Last run failed:', ink: 'var(--err-ink)' },
+    unknown: { mark: '–', spoken: 'Last run:', ink: 'var(--text-muted)' },
+  };
+
+  function openJobMenu(job: JobRecord, event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    openContextMenu({
+      x: Math.round(rect.left),
+      y: Math.round(rect.bottom) + 4,
+      label: 'Job actions',
+      items: [
+        { id: 'edit', label: 'Edit', icon: 'pencil', run: () => openEditModal(job) },
+        { id: 'delete', label: 'Delete', icon: 'trash', destructive: true, run: () => confirmDeleteJob(job) },
+      ],
+      viaKeyboard: event.detail === 0,
+      opener: event.currentTarget,
+    });
+  }
 
   async function refreshJobs() {
     loading = true;
@@ -154,6 +262,7 @@
       const res = await listAllJobs();
       jobs = res.jobs;
       errors = res.errors;
+      void readLastRuns();
     } catch (err) {
       feedback = { kind: 'err', text: err instanceof Error ? err.message : String(err) };
     } finally {
@@ -165,7 +274,7 @@
     editingJob = null;
     formAgentId = agentFilter || agents[0]?.id || '';
     formName = '';
-    formSchedule = '0 9 * * *';
+    formPick = { ...DEFAULT_PICK };
     formPrompt = '';
     formTimezone = '';
     formError = null;
@@ -176,11 +285,38 @@
     editingJob = job;
     formAgentId = job.agentId;
     formName = job.name ?? '';
-    formSchedule = extractScheduleExpr(job);
+    formPick = pickFromSchedule(scheduleSource(job));
     formPrompt = job.prompt ?? '';
     formTimezone = extractTimezone(job);
     formError = null;
     modalOpen = true;
+  }
+
+  /**
+   * The schedule to send. A setting that still means what the job has keeps the job's own
+   * wording: `every 2h` counts from the job's start, which no setting of the picker says.
+   */
+  const formSchedule = $derived.by(() => {
+    const picked = scheduleFromPick(formPick);
+    if (!editingJob) return picked;
+    const source = scheduleSource(editingJob);
+    return picked !== null && picked === scheduleFromPick(pickFromSchedule(source)) ? source : picked;
+  });
+
+  /** Without a time zone the gateway's own clock counts, which only a gateway here shares. */
+  const formNextRun = $derived.by(() => {
+    const agent = agents.find((a) => a.id === formAgentId);
+    const host = hosts.find((h) => h.id === agent?.hostId);
+    if (!formTimezone.trim() && !isLocalBaseUrl(host?.baseUrl ?? '')) return null;
+    return nextRunOfPick(formPick, new Date(), formTimezone);
+  });
+
+  const formCustomWords = $derived(formPick.mode === 'custom' ? scheduleWords(formPick.custom) : null);
+
+  function chooseWhen(mode: WhenMode) {
+    // Custom opens on the code of the setting it replaces.
+    if (mode === 'custom' && formPick.mode !== 'custom') formPick.custom = formSchedule ?? '';
+    formPick.mode = mode;
   }
 
   function handleModalKeydown(e: KeyboardEvent) {
@@ -193,7 +329,7 @@
 
   async function handleSaveModal(e: SubmitEvent) {
     e.preventDefault();
-    if (!formName.trim() || !formSchedule.trim() || !formPrompt.trim()) {
+    if (!formName.trim() || !formSchedule || !formPrompt.trim()) {
       formError = 'Name, schedule, and prompt are required.';
       return;
     }
@@ -202,9 +338,13 @@
     try {
       const body: Record<string, unknown> = {
         name: formName.trim(),
-        schedule: formSchedule.trim(),
+        schedule: formSchedule,
         prompt: formPrompt.trim(),
       };
+      // The moment of a job that runs once may have passed; the gateway refuses it as a new one.
+      if (editingJob && isOneTimeJob(editingJob) && formSchedule === scheduleSource(editingJob)) {
+        delete body.schedule;
+      }
       const tz = formTimezone.trim();
       if (tz) {
         body.timezone = tz;
@@ -409,23 +549,37 @@
           {@const paused = isJobPaused(job)}
           {@const isBusy = busyKey === jobKey(job)}
           {@const color = agentColorFor(job.agentId)}
+          {@const failed = jobLastRunFailed(job)}
+          {@const schedule = describeJobSchedule(job)}
+          {@const verdict = lastRunVerdict(job)}
+          {@const lastRun = lastRunOf(job)}
           <div
             class="iris-card iris-card-hover p-3.5 {isBusy ? 'opacity-60' : ''}"
+            data-job={job.id}
           >
             <!-- In a compact window the job takes the full width and its actions the line below. -->
             <div class="flex flex-wrap items-start justify-between gap-3">
               <div class="min-w-0 flex-1 compact:basis-full">
                 <div class="flex flex-wrap items-center gap-2">
-                  <span
-                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium {paused
-                      ? 'iris-tint-warn'
-                      : 'iris-tint-ok'}"
-                  >
+                  {#if failed}
+                    <span class="iris-tint-err inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium">
+                      <span class="iris-dot-err h-1.5 w-1.5 rounded-full"></span>
+                      Last run failed
+                    </span>
+                  {/if}
+                  <!-- After a failure the plain "scheduled" says nothing more. -->
+                  {#if !failed || paused || job.running}
                     <span
-                      class="h-1.5 w-1.5 rounded-full {paused ? 'iris-dot-warn' : 'iris-dot-ok'}"
-                    ></span>
-                    {paused ? 'Paused' : job.running ? 'Running' : job.state || 'Scheduled'}
-                  </span>
+                      class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium {paused
+                        ? 'iris-tint-warn'
+                        : 'iris-tint-ok'}"
+                    >
+                      <span
+                        class="h-1.5 w-1.5 rounded-full {paused ? 'iris-dot-warn' : 'iris-dot-ok'}"
+                      ></span>
+                      {paused ? 'Paused' : job.running ? 'Running' : job.state || 'Scheduled'}
+                    </span>
+                  {/if}
 
                   <span class="text-xs font-semibold iris-ink">
                     {job.name || job.id}
@@ -442,8 +596,12 @@
                     {hostNameFor(job.hostId)}
                   </span>
 
-                  <span class="iris-pill px-2 py-0.5 font-mono text-[10px] iris-text">
-                    {job.scheduleDisplay || extractScheduleExpr(job) || '—'}
+                  <span
+                    class="iris-pill px-2 py-0.5 text-[10px] iris-text {schedule.plain ? '' : 'font-mono'}"
+                    title={scheduleAsWritten(job)}
+                    data-job-schedule
+                  >
+                    {schedule.text}
                   </span>
                   {#if extractTimezone(job)}
                     <span class="iris-pill px-2 py-0.5 font-mono text-[10px] iris-muted">
@@ -474,6 +632,36 @@
                     </span>
                   {/if}
                 </div>
+
+                {#if verdict}
+                  {@const look = VERDICT[verdict.verdict]}
+                  <div class="mt-2 flex items-start gap-2 text-xs" data-last-run={verdict.verdict}>
+                    <span class="shrink-0" style="color: {look.ink};" aria-hidden="true">{look.mark}</span>
+                    <p class="min-w-0 leading-relaxed iris-muted [overflow-wrap:anywhere]">
+                      <span class="sr-only">{look.spoken}</span>
+                      <span style={verdict.verdict === 'failed' ? `color: ${look.ink};` : ''}>
+                        {(verdict.verdict === 'ok' && lastRun?.line) || verdict.text}
+                      </span>
+                      {#if lastRun?.run?.sessionId && onOpenRun}
+                        {@const sessionId = lastRun.run.sessionId}
+                        <button
+                          type="button"
+                          class="iris-accent-ink iris-focus-ring ml-1 rounded font-medium hover:underline compact:-my-1.5 compact:px-1 compact:py-1.5"
+                          aria-label={`Open run of ${job.name || job.id}`}
+                          onclick={() => onOpenRun({ agentId: job.agentId, sessionId })}
+                        >
+                          Open run
+                        </button>
+                      {:else if lastRun?.run}
+                        <span class="ml-1 iris-dim">This run left no chat.</span>
+                      {:else if lastRun?.history === 'unsupported'}
+                        <span class="ml-1 iris-dim">Run history unavailable</span>
+                      {:else if lastRun?.history === 'failed'}
+                        <span class="ml-1 iris-dim">Run history could not be read</span>
+                      {/if}
+                    </p>
+                  </div>
+                {/if}
               </div>
 
               <!-- Row Actions -->
@@ -514,18 +702,12 @@
                   type="button"
                   disabled={isBusy}
                   class="iris-control px-2 py-1 disabled:opacity-50"
-                  onclick={() => openEditModal(job)}
+                  aria-label={`More actions for ${job.name || job.id}`}
+                  title="More actions"
+                  aria-haspopup="menu"
+                  onclick={(event) => openJobMenu(job, event)}
                 >
-                  Edit
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  class="iris-btn-danger px-2 py-1 disabled:opacity-50"
-                  onclick={() => void confirmDeleteJob(job)}
-                >
-                  Delete
+                  ⋯
                 </button>
               </div>
             </div>
@@ -597,18 +779,26 @@
           />
         </label>
 
-        <div class="grid grid-cols-2 gap-2">
-          <label class="block space-y-1">
-            <span class="text-[11px] font-medium iris-muted">Schedule (cron or interval)</span>
-            <input
-              bind:value={formSchedule}
-              type="text"
-              placeholder="0 9 * * 1-5"
-              class="iris-input w-full px-2.5 py-2 font-mono text-xs"
-            />
-          </label>
+        <div class="grid grid-cols-2 gap-2 compact:grid-cols-1">
+          <div class="space-y-1" role="group" aria-labelledby="cron-job-when">
+            <span id="cron-job-when" class="block text-[11px] font-medium iris-muted">When</span>
+            <div class="flex flex-wrap gap-1.5">
+              {#each WHEN_MODES as { mode, label } (mode)}
+                <button
+                  type="button"
+                  aria-pressed={formPick.mode === mode}
+                  class="px-2.5 py-1 text-xs compact:py-2 {formPick.mode === mode
+                    ? 'iris-control-active'
+                    : 'iris-control'}"
+                  onclick={() => chooseWhen(mode)}
+                >
+                  {label}
+                </button>
+              {/each}
+            </div>
+          </div>
 
-          <label class="block space-y-1">
+          <label class="block space-y-1 compact:order-last">
             <span class="text-[11px] font-medium iris-muted">Timezone (optional)</span>
             <input
               bind:value={formTimezone}
@@ -617,6 +807,55 @@
               class="iris-input w-full px-2.5 py-2 font-mono text-xs"
             />
           </label>
+
+          <div class="col-span-2 flex flex-wrap items-center gap-2 iris-muted compact:col-span-1" data-job-when={formPick.mode}>
+            {#if formPick.mode === 'custom'}
+              <input
+                bind:value={formPick.custom}
+                type="text"
+                aria-label="Schedule (cron or interval)"
+                placeholder="0 9 * * 1-5"
+                class="iris-input min-w-0 flex-1 px-2.5 py-2 font-mono text-xs"
+              />
+              <span class="basis-full text-[11px] iris-dim">
+                {formCustomWords ?? 'Cron code (minute, hour, day, month, weekday), or an interval such as every 30m.'}
+              </span>
+            {:else}
+              {#if formPick.mode === 'hours'}
+                <label class="inline-flex items-center gap-2">
+                  every
+                  <select bind:value={formPick.hours} aria-label="Hours between runs" class="iris-input px-2 py-1.5 text-xs">
+                    {#each HOUR_STEPS as hours (hours)}
+                      <option value={hours}>{hours === 1 ? 'hour' : `${hours} hours`}</option>
+                    {/each}
+                  </select>
+                </label>
+              {:else}
+                {#if formPick.mode === 'weekly'}
+                  <label class="inline-flex items-center gap-2">
+                    on
+                    <select bind:value={formPick.day} aria-label="Day of the week" class="iris-input px-2 py-1.5 text-xs">
+                      {#each WEEKDAY_OPTIONS as { day, name } (day)}
+                        <option value={day}>{name}</option>
+                      {/each}
+                    </select>
+                  </label>
+                {/if}
+                <label class="inline-flex items-center gap-2">
+                  at
+                  <input
+                    bind:value={formPick.time}
+                    type="time"
+                    aria-label="Time of day"
+                    class="iris-input px-2 py-1.5 text-xs"
+                  />
+                </label>
+              {/if}
+              {#if formNextRun}
+                <span data-job-next>Next: {formNextRun}</span>
+              {/if}
+            {/if}
+          </div>
         </div>
 
         <label class="block space-y-1">

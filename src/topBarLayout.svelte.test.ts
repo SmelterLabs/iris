@@ -106,8 +106,8 @@ it('toggles the rail from the chat header, with the button and with Ctrl+Shift+R
   expect(toggle.getAttribute('aria-pressed')).toBe(String(wasOpen));
 });
 
-it('keeps one toggle in the Crons header', async () => {
-  all('header.iris-topbar nav button').find((b) => b.textContent?.trim() === 'Crons')!.click();
+it('keeps one toggle in the Schedules header', async () => {
+  all('header.iris-topbar nav button').find((b) => b.textContent?.trim() === 'Schedules')!.click();
   await settle();
   expect(railToggles().length).toBe(1);
   expect(query('main .iris-chat-header')!.contains(railToggles()[0])).toBe(true);
