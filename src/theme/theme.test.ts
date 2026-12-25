@@ -85,9 +85,9 @@ async function readThemes(): Promise<{ dusk: Record<string, string>; morning: Re
 }
 
 /** The page colour where the first glow of the canvas is strongest. */
-function underGlow(tokens: Record<string, string>, glow: number): Rgb {
+function underGlow(tokens: Record<string, string>, glow: number, strength = 1): Rgb {
   const glows = [...tokens['--glass-ambient'].matchAll(/rgb\([^)]*\)/g)].map(([color]) => parseColor(color));
-  return over(glows[glow], parseColor(tokens['--bg']));
+  return over({ ...glows[glow], a: glows[glow].a * strength }, parseColor(tokens['--bg']));
 }
 
 describe('Dusk to Morning Glass theme', () => {
@@ -304,6 +304,51 @@ describe('Dusk to Morning Glass theme', () => {
       for (const [name, surface, inks] of surfaces) {
         for (const ink of inks) {
           expect(contrast(parseColor(tokens[ink]), surface(page)), `${ink} on ${name}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
+  it('keeps the waiting list readable in both themes, over a chat and on the opening screen', async () => {
+    const row = (await readComponentSources()).find(([file]) => file.endsWith('WaitingRow.svelte'))![1];
+    // A faded button or symbol is not what is measured below.
+    expect(row).toContain("BUTTON = 'iris-btn-plain-off ");
+    expect(row).not.toMatch(/disabled:opacity|opacity-(?!75\b)\d/);
+    const off = stripCssComments(await readThemeFile('./glass.css')).match(/\.iris-btn-plain-off:disabled \{([^}]*)\}/)?.[1];
+    expect(off).toContain('background: var(--glass-wash);');
+    expect(off).toContain('color: var(--text-muted);');
+
+    for (const [theme, tokens] of Object.entries(await readThemes())) {
+      const color = (name: string) => parseColor(tokens[name]);
+      const channel = theme === 'dusk' ? 255 * Number(tokens['--float-backdrop-brightness']) : 0;
+      const popup = over(
+        { ...color('--float-surface'), a: parseFloat(tokens['--float-alpha-glass']) / 100 },
+        { r: channel, g: channel, b: channel, a: 1 },
+      );
+      // The first glow peaks in the corner of the window; below the top bar and the chat header
+      // nine tenths of it are left at most.
+      const surfaces: Record<string, Rgb> = {
+        'the opening screen (first glow)': over(color('--glass-card'), underGlow(tokens, 0, 0.9)),
+        'the opening screen (second glow)': over(color('--glass-card'), underGlow(tokens, 1)),
+        'the list over a chat': theme === 'dusk' ? over(color('--float-sheen-top'), popup) : popup,
+      };
+      for (const [where, surface] of Object.entries(surfaces)) {
+        const pairs: Array<[string, Rgb, Rgb, number]> = [
+          ...['--text', '--ink', '--text-muted', '--err-ink'].map((ink): [string, Rgb, Rgb, number] => [ink, color(ink), surface, 4.5]),
+          ['the deadline', color('--warn-ink'), surface, 4.5],
+          ['a command', color('--ink'), over(color('--glass-code-bg'), surface), 4.5],
+          ['the lines left to read', color('--warn-ink'), over(color('--glass-code-bg'), surface), 4.5],
+          ['Deny', color('--err-ink'), over(color('--err-soft'), surface), 4.5],
+          ['Open chat', color('--text'), over(color('--glass-pill'), surface), 4.5],
+          ['Approve Once', color('--accent-on-fill'), color('--warn'), 4.5],
+          ['a switched-off button', color('--text-muted'), over(color('--glass-wash'), surface), 4.5],
+          // Symbols need 3:1 (WCAG 1.4.11).
+          ['the amber diamond', color('--warn'), surface, 3],
+          ['the diamond of a settled request', over({ ...color('--warn'), a: 0.75 }, surface), surface, 3],
+          ['the failed cross', color('--err'), surface, 3],
+        ];
+        for (const [name, ink, below, least] of pairs) {
+          expect(contrast(ink, below), `${theme}: ${name} on ${where}`).toBeGreaterThanOrEqual(least);
         }
       }
     }

@@ -2303,10 +2303,13 @@
     }
   }
 
+  // What could not be read is asked for again when another chat is opened, the lists are reset or
+  // the hosts were read again; not because the attempt ended, which would repeat it without end.
+  const metadataAgentId = $derived(selectedSession?.agentId ?? null);
   $effect(() => {
-    if (selectedSession) {
-      void ensureAgentMetadata(selectedSession.agentId);
-    }
+    void [selectedSessionKey, modelOptionsByAgent, skillsByAgent, hostHealth];
+    const agentId = metadataAgentId;
+    if (agentId) untrack(() => void ensureAgentMetadata(agentId));
   });
 
   // Keep the backend informed of the open chat so a pre-restart snapshot can reopen it afterwards.

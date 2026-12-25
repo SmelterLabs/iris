@@ -38,11 +38,11 @@
       : null,
   );
 
-  const BUTTON = 'px-3 py-1.5 text-xs disabled:opacity-50 pointer-coarse:py-3';
+  const BUTTON = 'iris-btn-plain-off px-3 py-1.5 text-xs pointer-coarse:py-3';
 </script>
 
 <li class="flex gap-2.5 px-4 py-3" data-waiting-item={item.key} data-settled={settledNote !== null}>
-  <span class="mt-0.5 shrink-0" class:opacity-40={settledNote !== null}>
+  <span class="mt-0.5 shrink-0" class:opacity-75={settledNote !== null}>
     <SessionStatusSymbol symbol="approval" label={item.kind === 'question' ? 'Question' : 'Approval needed'} />
   </span>
   <div class="min-w-0 flex-1">

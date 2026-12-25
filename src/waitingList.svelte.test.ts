@@ -302,6 +302,21 @@ it('opens on a new chat with the saved requests and ideas, and leaves no row beh
   expect(query('[data-new-chat-heading]')).not.toBeNull();
 });
 
+it('does not ask an agent for its models over and over when it cannot answer', async () => {
+  // Stops a loop, which would otherwise never give the test a chance to fail.
+  vi.mocked(ipc.getModelOptions).mockImplementation(() =>
+    vi.mocked(ipc.getModelOptions).mock.calls.length > 20 ? new Promise(() => {}) : Promise.reject(new Error('offline')));
+  await start();
+  await settle(5000);
+  const asked = vi.mocked(ipc.getModelOptions).mock.calls.length;
+  expect(asked).toBeGreaterThan(0);
+  expect(asked).toBeLessThan(5);
+  // Once the hosts are read again, it is asked again.
+  missEvents();
+  await settle(1000);
+  expect(vi.mocked(ipc.getModelOptions).mock.calls.length).toBeGreaterThan(asked);
+});
+
 it('lists what waits and failed under the box in place of the ideas, until a new chat is asked for', async () => {
   vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('one', 'ls -la')]);
   vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [failedJob], errors: [] });
