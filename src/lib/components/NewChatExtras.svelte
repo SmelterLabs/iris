@@ -44,7 +44,10 @@
     typedName = requestLabel(request);
     renaming = request.id;
     await tick();
-    rootEl?.querySelector<HTMLInputElement>('[data-rename-request]')?.select();
+    const input = rootEl?.querySelector<HTMLInputElement>('[data-rename-request]');
+    // Safari does not focus a field on select().
+    input?.focus();
+    input?.select();
   }
 
   function finishRename(save: boolean, returnFocus: boolean) {

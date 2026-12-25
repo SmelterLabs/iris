@@ -144,6 +144,9 @@ it('a click on a saved request or an idea fills the box and never sends', async 
 it('renames, moves and removes a saved request', async () => {
   await act('Summarize what changed this week', 'rename');
   const input = document.querySelector<HTMLInputElement>('[data-rename-request]')!;
+  // select() alone does not move the focus in every browser.
+  expect(document.activeElement).toBe(input);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
   input.value = 'Weekly';
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
