@@ -138,6 +138,7 @@
     parseMenuTransparency,
     type MenuTransparency,
   } from './lib/menuGlass';
+  import { applyTheme, parseTheme, rememberedTheme, type ThemeChoice } from './lib/theme.svelte';
   import { DEFAULT_UPDATE_CHANNEL, parseUpdateChannel } from './lib/updater';
   import {
     DEFAULT_AUTO_RESUME_AFTER_RESTART,
@@ -488,6 +489,9 @@
   let updateCheckTimer: ReturnType<typeof setInterval> | null = null;
   // The stylesheet reads the level from the root element (theme/glass.css).
   $effect(() => applyMenuTransparency(menuTransparency));
+  // As it was last seen here until the saved preferences are read, so a start does not flash.
+  let theme = $state<ThemeChoice>(rememberedTheme());
+  $effect(() => applyTheme(theme));
 
   const activeHermesHost = $derived.by(() => {
     const selectedHostId = selectedSession?.hostId ?? null;
@@ -564,6 +568,7 @@
     if ('statusBarVisible' in ui) statusBarVisible = ui.statusBarVisible !== false;
     if ('statusBarHiddenItems' in ui) statusBarHiddenItems = parseHiddenStatusItems(ui.statusBarHiddenItems);
     if ('statusBarAccountUsage' in ui) statusBarAccountUsage = parseStatusBarAccountUsage(ui.statusBarAccountUsage);
+    if ('theme' in ui) theme = parseTheme(ui.theme);
     if ('menuTransparency' in ui) menuTransparency = parseMenuTransparency(ui.menuTransparency);
     if ('updateChannel' in ui) updateChannel = parseUpdateChannel(ui.updateChannel);
     if ('autoResumeAfterRestart' in ui) autoResumeAfterRestart = parseAutoResumeAfterRestart(ui.autoResumeAfterRestart);
@@ -602,6 +607,7 @@
       statusBarVisible,
       statusBarHiddenItems,
       statusBarAccountUsage,
+      theme,
       menuTransparency,
       updateChannel,
       autoResumeAfterRestart,
@@ -3238,6 +3244,7 @@
         : parseHiddenStatusItems([...statusBarHiddenItems, 'gpu']);
     }
     if (patch.statusBarAccountUsage !== undefined) statusBarAccountUsage = patch.statusBarAccountUsage;
+    if (patch.theme !== undefined) theme = patch.theme;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     if (patch.startupAgentId !== undefined) startupAgentId = patch.startupAgentId;
     if (patch.updateChannel !== undefined && patch.updateChannel !== updateChannel) {
@@ -5284,6 +5291,7 @@
             statusBarVisible,
             statusBarGpu: !statusBarHiddenItems.includes('gpu'),
             statusBarAccountUsage,
+            theme,
             menuTransparency,
             updateChannel,
             autoResumeAfterRestart,

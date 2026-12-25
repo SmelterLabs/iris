@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { agentColorStyle } from '../agentColor';
   import {
     describeTaskStatus,
     displayTaskLabel,
@@ -154,7 +155,7 @@
       >{stale ? 'Stale' : state.label}</span>
       {#if showAgent}
         <span class="iris-task-agent" title={agentTitle} data-task-agent>
-          <span class="iris-task-agent-dot" style="background: {task.agentColor}" aria-hidden="true"></span>
+          <span class="iris-task-agent-dot iris-agent-dot" style={agentColorStyle(task.agentColor)} aria-hidden="true"></span>
           <span class="truncate">{task.agentName}</span>
         </span>
       {/if}

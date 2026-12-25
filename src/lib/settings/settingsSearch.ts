@@ -33,6 +33,7 @@ const PAGE_WORDS: Record<string, string> = {
 const WHEN_ON = 'once it is on';
 
 export const SETTING_ENTRIES: readonly SettingEntry[] = [
+  { section: 'appearance', label: 'Theme', words: 'dark light mode system dusk morning colour color' },
   { section: 'appearance', label: 'Chat width', words: 'narrow comfortable wide full column' },
   { section: 'appearance', label: 'Chat text size', words: 'font zoom larger smaller' },
   { section: 'appearance', label: 'Sidebar text size', words: 'font zoom larger smaller' },
