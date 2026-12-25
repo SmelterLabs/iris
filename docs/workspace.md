@@ -62,12 +62,12 @@ Source: [`rightRail.ts`](../src/lib/rightRail.ts) (plain TypeScript, tests in [`
 | Constant | Value | Meaning |
 |---|---|---|
 | `RIGHT_RAIL_DEFAULT_WIDTH` | 420 | Default and **Normal** width (px). |
-| `RIGHT_RAIL_MIN_WIDTH` / `RIGHT_RAIL_CHAT_WIDTH` | 320 / 288 | Minimum rail width and preferred minimum chat width in CSS pixels. |
+| `RIGHT_RAIL_MIN_WIDTH` / `RIGHT_RAIL_CHAT_WIDTH` | 320 / 480 | Minimum rail width and preferred minimum chat width in CSS pixels. |
 | `RIGHT_RAIL_KEYBOARD_STEP` | 16 | Pixels per arrow-key press on the handle. |
 | `RIGHT_RAIL_WIDE_FRACTION` | 0.5 | **Wide** is half the window. |
 | `RIGHT_RAIL_LABELS_MIN_WIDTH` | 568 | From this width every tab is named. Narrower, at most the open one is. |
 
-- **The width shown is the saved width clamped to the window.** `clampRightRailWidth(width, viewportWidth, reservedWidth)` subtracts the visible sidebar width and 288 px of chat from the window width. At 2560 px the maximum is 1952 px with a 320 px sidebar and 2272 px with the sidebar hidden. A small window does not rewrite the saved value.
+- **The width shown is the saved width clamped to the window.** `clampRightRailWidth(width, viewportWidth, reservedWidth)` subtracts the visible sidebar width and 480 px of chat from the window width. At 2560 px the maximum is 1760 px with a 320 px sidebar and 2080 px with the sidebar hidden. A small window does not rewrite the saved value.
 - **Handle** (`iris-resize-handle-left`, 7 px, on the left edge, `role="separator"`). Dragging uses pointer capture, applies at most one width change per animation frame, and saves once on release. A lost capture also saves. Double-click and `Enter` restore 420. `←` widens and `→` narrows, because the handle is on the left. `Home` goes to the minimum and `End` to the largest width this window allows. `Esc` during a drag cancels it without saving.
 - **Presets.** One button toggles between Normal and Wide. `nextRightRailPreset` offers Wide unless the rail is already as wide as Wide can get in this window. A preset is saved as `rightRailWidth` like any other width. A tab body can show the same control through its `rail` prop (`{ wide, toggleWide }`, or `null` in overlay or maximized mode); the Sandbox tab does.
 - **Split panes (`Ctrl+\` / Split button).** Splits the right rail into at most **2** independent side-by-side panes (`RIGHT_RAIL_MAX_PANES = 2`), each with its own tab strip, active tab and **×** close button (**Close left pane** / **Close right pane**, plus **Close pane** in each pane's active tab right-click menu). Split state (`rightRailSplit`) and secondary tab (`rightRailSecondaryTab`) persist in `ui` preferences. Closing the right pane (via its **×**, the Split toggle, `Ctrl+\`, or its tab menu) keeps the left pane mounted and unmounts secondary pane bodies immediately; closing the left pane promotes the right pane's existing mounted tab instance(s) in place without restarting them (preserving live terminals, browser pages and sandboxes), remembers the closed tab as `rightRailSecondaryTab`, and unmounts the closed left pane's bodies immediately. With a single pane open, **×** closes the workspace rail (the rail toggle button, `Ctrl+Shift+R`, and **Close workspace rail** in a tab's context menu close the whole rail at any time). When split, opening a file in Artifacts (`openInArtifacts`, e.g., from Instructions, Memory, Changed in this chat or Outputs in the Environment tab) automatically targets pane 2 unless pane 1 is already Artifacts.
@@ -87,7 +87,9 @@ Source: [`rightRail.ts`](../src/lib/rightRail.ts) (plain TypeScript, tests in [`
 
 ### Tight windows
 
-If the sidebar, 288 px of chat and the 320 px minimum rail cannot all fit, the chat gets the remaining space. In a compact window the full overlay takes over.
+The rail gives way first, down to its 320 px minimum. If the sidebar, 480 px of chat and that minimum still do not fit (`sidebarFitsBesideRail`), the sidebar leaves its place while the rail is open: `sidebarIsDrawer` in `App.svelte` turns it into the [slide-over drawer](sessions.md#sidebar-layout) of a compact window. This is derived from the window, the sidebar width and the rail, and nothing is saved, so the sidebar is back once the rail closes or the window grows. A maximized rail leaves no chat to protect and keeps the sidebar.
+
+From 800 px up the chat then has its 480 px. Between 768 and 799 px it has 448 to 479 px, in which an approval and its buttons still fit, so the rail stays beside it. Below that the window is compact and the full overlay takes over.
 
 ## Tab context and App wiring
 

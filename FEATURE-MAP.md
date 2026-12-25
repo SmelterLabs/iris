@@ -455,8 +455,9 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Open and close the rail** — panel button at the right end of the chat header (the Crons header, or the corner of the empty view), `Ctrl+Shift+R`, or the rail's × (when one pane is open); tab content loads on demand.
 - **Split panes and maximize** — Split into up to two independent side-by-side panes (`Ctrl+\` or the header Split button); each pane has its own **×** button (and **Close pane** in its tab menu) to close that pane while keeping the other open, and Maximize expands the rail over the center chat column while keeping the sidebar visible.
 - **Switch tabs** — Seven tabs (Environment, Artifacts, Files, Terminal, Sandbox, Changes, Agents) by click or arrow keys, `Home` and `End`; all named from 568 px per pane; below that only the open tab, while every tab still fits.
-- **Resize the rail** — Drag, keyboard or double-click the left edge, from 320 px wide to a minimum of 288 px of chat beside the sidebar when space allows; `Esc` cancels a drag.
+- **Resize the rail** — Drag, keyboard or double-click the left edge, from 320 px wide to a minimum of 480 px of chat beside the sidebar when space allows; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
+- **Room for the chat in small windows** — Where the sidebar, the chat and the rail do not all fit, the sidebar closes while the rail is open, slides over the chat when asked for, and returns when the rail closes.
 - **Overlay in narrow windows** — In a phone-sized window the rail covers the workspace, cannot be resized, and names the open tab.
 - **Remembered rail state** — Open state, width, tab, split state and secondary tab are saved in `ui` and restored at launch; the Sandbox tab is per session and never starts open.
 
