@@ -125,6 +125,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/sessions.md#starting-a-new-session)
 
 - **Instant new session** — + New, Ctrl+N, group +, or /new opens a blank chat with the cursor in the message box.
+- **Opening screen** — Iris opens on a new chat, with the waiting list under the message box when something waits or failed.
 - **New chat layout** — a larger message box in the middle, which moves to the bottom with the first message.
 - **Saved requests** — keep a sent message for one project or every project; a click fills the box, never sends.
 - **Ideas** — three ready-made requests under the box, which can be hidden.
@@ -294,7 +295,8 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Approval card** — Approve Once, Allow Session, Always Allow and Deny on a card above the composer.
 - **Approval countdown and expiry** — time left while the agent waits; an approval that ran out turns into an **Approval expired** notice with only Dismiss and stops counting as waiting. [Details](docs/conversation.md#approval-expiry)
 - **Gateway-wide approvals** — approvals from other clients and scheduled jobs appear and can be answered (needs the bridge plugin).
-- **Approval pill and jump** — the top bar counts pending approvals and goes to the next waiting session each time, soonest deadline first, also with Ctrl+Shift+A.
+- **Approval pill and jump** — the top bar counts pending approvals; the pill opens the one waiting session, or the waiting list when there are more. Ctrl+Shift+A goes to the next waiting session each time, soonest deadline first.
+- **Waiting list** — approvals and questions from every host, soonest deadline first, with Deny, Open chat and Approve Once, then failed chats and scheduled jobs with the reason; names hosts it cannot read. [Details](docs/conversation.md#waiting-list)
 - **Approval notifications** — followed background runs can prompt on the desktop; other approvals update the window title.
 - **Work alerts** — a followed turn that ran two minutes or longer, or failed, raises an alert when its session is not in front; each kind can be turned off in Settings → Appearance, which also explains blocked alerts. [Details](docs/conversation.md#alerts)
 

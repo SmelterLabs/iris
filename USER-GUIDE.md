@@ -212,6 +212,10 @@ Under the message box of a new chat you find your saved requests and three ideas
 - **Rename, reorder or remove:** open the **⋮** menu on a saved request. A new name changes only the label, not the text. Removing asks first.
 - **Ideas:** **Hide** turns them off. To see them again, turn on **Settings → New session defaults → Ideas in a new chat**.
 
+### When Iris opens
+
+Iris opens on a new chat, ready to type. When something waits for you or has failed, [the waiting list](#the-waiting-list) is under the message box in place of the saved requests and ideas; select **+ New** to see those. The chat gets its row in the sidebar once you type something.
+
 ### Empty new sessions
 
 Until its first message is sent, a new session exists only in Iris.
@@ -426,9 +430,18 @@ When an agent needs your consent for a tool, an amber **Approval required** card
 - **Time left:** the agent waits only so long for an answer (five minutes unless your gateway is set otherwise). When the gateway says how long, the card shows the time left in its corner, such as `4:12 left`; it turns amber in the last minute.
 - **Expired approvals:** when nobody answers in time, the gateway refuses the action and the agent carries on with the rest of its turn. The card then turns gray and reads **Approval expired** — *Timed out after 5m. The agent continued without running this action.* — with a single **Dismiss** button; the answer buttons are gone. If the agent moves on before the time is up (for example because the request was answered in another app), the card reads **No longer waiting** instead. If you click an answer just as the request runs out and the gateway turns it down, the card says the request already expired or was answered elsewhere and that your choice was not applied. Clicking twice in a row never shows this: the second click of your own answer is ignored quietly. An expired card stays until you dismiss it or the turn ends.
 - **Expired approvals stop counting as waiting:** the top-bar pill, the window title, the session's amber diamond and a Smart Folder's "need approval" note drop them.
-- **Approvals waiting anywhere** are counted in the top bar (**1 Approval Pending**) and in the window title. Click the pill, or press `Ctrl+Shift+A`, to jump to the session with the least time left; do it again for the next one, until you have seen them all.
+- **Approvals waiting anywhere** are counted in the top bar (**1 Approval Pending**) and in the window title. With one waiting, click the pill to open its session. With more, the pill opens [the waiting list](#the-waiting-list). `Ctrl+Shift+A` always jumps to the session with the least time left; press it again for the next one, until you have seen them all.
 - **Approvals from other places** (another app, a scheduled job, another agent) appear the same way when the gateway has the Iris bridge plugin. Iris looks for them when it starts, when you refresh (`Ctrl+R`) and when a turn started elsewhere ends.
 - **Alerts:** when a turn Iris is following starts waiting while you are in another session or another window, Iris shows an alert (**Approval needed · agent name**). Click it to go to that session. See [Alerts](#alerts).
+
+### The waiting list
+
+When more than one thing waits for you, the amber count in the top bar opens a list over the chat you are in. Press **Esc** or click outside to close it. The same list is under the message box when Iris opens.
+
+- **Waiting for you:** approvals and questions from all your hosts, the one with the least time left on top. Each approval shows the full command and, for a turn this window follows, the time left. **Deny** and **Approve Once** answer it there. **Open chat** only opens the chat and answers nothing. **Allow Session** and **Always Allow** are only in the chat, and so are the answers to a question.
+- **Failed:** chats whose last reply failed while this window was following it, and scheduled jobs whose last run failed, with the reason. Click one to open the chat, or the job in **Schedules**. A failed job stays listed until it runs well again.
+- **Answered somewhere else, or out of time:** the buttons switch off and a line says what happened; the entry leaves the list a few seconds later.
+- **When Iris cannot see everything,** for example because a host is offline, a line at the end of the list says so.
 
 ### Questions from the agent
 
@@ -436,7 +449,7 @@ On a gateway on this computer an agent can stop in the middle of a turn to ask y
 
 - **Answer** by clicking one of the offered answers, or type your own in the box and press `Enter` (or click **Answer**). When several answers can be picked, click each one and then **Answer**.
 - **Skip** lets the agent go on without an answer. It also goes on by itself after the wait shown on the card.
-- While a question waits, the session's row shows the blinking amber diamond (**Waiting for your answer**), the top bar counts it (**1 Question Waiting**; click it or press `Ctrl+Shift+A` to go there), and a session you are not looking at raises a notification (**Question · agent name**).
+- While a question waits, the session's row shows the blinking amber diamond (**Waiting for your answer**), the top bar counts it (**1 Question Waiting**; click it, or press `Ctrl+Shift+A`, as for an approval), and a session you are not looking at raises a notification (**Question · agent name**).
 
 ### Alerts
 
@@ -1234,8 +1247,8 @@ A device is paired per browser. If you pair in one browser and install from anot
 
 In a phone-sized window Iris is one column, with controls sized for a thumb.
 
-- **Top bar:** the sidebar button, **Sessions** and **Schedules**, **+** for a new session, and Settings. A session waiting for you shows as a count beside the tabs; tap it to go there.
-- **Sessions:** tap the sidebar button, or **Browse sessions** on the start screen, to open the session drawer. The host pills and **Accounts** are at its foot.
+- **Top bar:** the sidebar button, **Sessions** and **Schedules**, **+** for a new session, and Settings. A session waiting for you shows as a count beside the tabs; tap it to go there, or to see the list when there are several.
+- **Sessions:** tap the sidebar button to open the session drawer. The host pills and **Accounts** are at its foot.
 - **Chat:** replies and the message box take the full width. A wide table or code block scrolls sideways inside the message.
 - **Message box:** agent, folder and model are on a line of their own above **Send**; swipe that line sideways if a name is cut short.
 - **Photos and files:** tap **+**, then **Upload photos or images** to take a picture or choose one, or **Upload files** for anything else.

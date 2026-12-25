@@ -1,7 +1,7 @@
 <script lang="ts">
   import { isReferenceChip, reconcileStoredChips, sendItems, stagedIdsInUse } from './lib/attachments';
   import { discardAttachment, lookupStaged, pruneAttachments, sendTurn } from './lib/attachmentsIpc';
-  import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import AccountSwitcherPill from './lib/components/AccountSwitcherPill.svelte';
   import HostFilterStrip from './lib/components/HostFilterStrip.svelte';
@@ -44,6 +44,8 @@
   import TextZoomIndicator from './lib/components/TextZoomIndicator.svelte';
   import StatusBar from './lib/components/StatusBar.svelte';
   import UpdateDialog from './lib/components/UpdateDialog.svelte';
+  import WaitingList from './lib/components/WaitingList.svelte';
+  import WaitingPopover from './lib/components/WaitingPopover.svelte';
   import {
     approveRun,
     checkAppUpdates,
@@ -69,7 +71,9 @@
     listAllSessions,
     listAnnouncedTurns,
     listRunningSessions,
+    listAllJobs,
     listPendingApprovals,
+    listenCronChanged,
     listSkills,
     listenDeepLink,
     listenHostLinkReady,
@@ -130,7 +134,6 @@
     workAlert,
     type AlertKind,
   } from './lib/alerts.svelte';
-  import { approvalDeadline } from './lib/approvalExpiry';
   import { nextChatWidth, parseChatWidth } from './lib/chatWidth';
   import { parseAgentOrder, parseHostFilter, parseStartupAgentId, resolveStartupView } from './lib/hostFilter';
   import { parseActivityDetail } from './lib/transcript';
@@ -222,7 +225,16 @@
   import type { MessageTarget } from './lib/messageSearch';
   import type { SettingsSearchResult } from './lib/settings/settingsSearch';
   import { viewport } from './lib/compactViewport.svelte';
-  import { nextWaitingChat, type WaitingChat } from './lib/waitingChats';
+  import { nextWaitingChat } from './lib/waitingChats';
+  import {
+    failedItems,
+    isAwaitingAnswer,
+    unseenNotes,
+    waitingItems,
+    type ChatLabel,
+    type ChatTarget,
+    type FailedItem,
+  } from './lib/waitingList';
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
   import { hideProjects, listenConfigChanged, removeProject, updateProject } from './lib/settings/workspaceIpc';
@@ -351,6 +363,7 @@
     ActiveSessionHint,
     ActivityDetailMode,
     AgentFetchError,
+    JobRecord,
     AgentSettings,
     AppBootstrap,
     ChatAttachment,
@@ -795,6 +808,8 @@
   /** Completed turns that the gateway did not persist to session storage (e.g. slash command replies), by sessionKey. */
   let ephemeralTurnsBySession = $state<Record<string, EphemeralTurn[]>>({});
   let gatewayApprovals = $state<GatewayPendingApproval[]>([]);
+  /** The last listing of approvals failed as a whole: the one before it is still shown. */
+  let approvalsUnread = $state(false);
   /**
    * Approvals listed by the gateway (outside this window's runs) that stopped waiting, by
    * `agentId:sessionId:requestId`. They are left out of the waiting counts even if a later
@@ -861,6 +876,7 @@
   let unlistenSubagentEvents: UnlistenFn | null = null;
   let unlistenSessionsChanged: UnlistenFn | null = null;
   let unlistenHostLinkReady: UnlistenFn | null = null;
+  let unlistenCronChanged: UnlistenFn | null = null;
   let unlistenRestartResumeUpdated: UnlistenFn | null = null;
   let gatewayPushRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let unlistenStreamReconnect: (() => void) | null = null;
@@ -1965,6 +1981,17 @@
     return out;
   });
 
+  /** How many listed approvals of each session are open, the one on its card included. */
+  const externalApprovalCounts = $derived.by(() => {
+    const out: Record<string, number> = {};
+    for (const item of gatewayApprovals) {
+      if (closedExternalApprovals[externalApprovalKey(item)]) continue;
+      const key = `${item.agentId}:${item.sessionId}`;
+      out[key] = (out[key] ?? 0) + 1;
+    }
+    return out;
+  });
+
   /**
    * Records a listed approval as closed, with the expired card to show or none. A session
    * shows at most one such card: an older one is dropped with it.
@@ -1987,17 +2014,28 @@
     return out;
   });
 
-  const pendingApprovalsCount = $derived(
-    Object.values(activeRuns).filter((r) => r.status === 'waiting_for_approval').length +
-      Object.keys(externalApprovalsBySession).length,
-  );
-
-  /** Runs whose agent asked the user a question and waits for the answer. */
-  function isAwaitingAnswer(run: ActiveRunState): boolean {
-    return Boolean(run.pendingQuestion) && !isRunTerminal(run.status) && run.status !== 'waiting_for_approval';
+  /** How the waiting list names a chat, also one that is older than the session list reaches. */
+  function chatLabelOf(chat: ChatTarget): ChatLabel {
+    const known = sessionsWithLiveStatus.find((s) => s.agentId === chat.agentId && s.id === chat.id);
+    if (known) return known;
+    const agent = bootstrap?.config.agents.find((a) => a.id === chat.agentId);
+    return { title: 'Older chat', agentName: agent?.name ?? chat.agentId, projectName: '', hostId: agent?.hostId ?? '', archived: false };
   }
 
-  const pendingQuestionsCount = $derived(Object.values(activeRuns).filter(isAwaitingAnswer).length);
+  /** Approvals and questions on every host, the soonest deadline first. */
+  const waiting = $derived(
+    waitingItems(
+      Object.values(activeRuns),
+      Object.entries(externalApprovalsBySession).map(([key, item]) => ({
+        chat: { agentId: item.agentId, id: item.sessionId },
+        approval: externalRunApproval(item),
+        more: externalApprovalCounts[key] - 1,
+      })),
+      chatLabelOf,
+    ),
+  );
+  const pendingQuestionsCount = $derived(waiting.filter((item) => item.kind === 'question').length);
+  const pendingApprovalsCount = $derived(waiting.length - pendingQuestionsCount);
 
   /** The header pill and the window title: approvals alone keep their own wording. */
   const waitingForUserCount = $derived(pendingApprovalsCount + pendingQuestionsCount);
@@ -2030,6 +2068,102 @@
           ? `(${pendingApprovalsCount} Approval${pendingApprovalsCount === 1 ? '' : 's'}) Iris`
           : `(${waitingForUserCount} waiting) Iris`;
   });
+
+  // --- The waiting list ------------------------------------------------------------------------
+
+  /** The list over the current chat, at the amber count. */
+  let waitingListOpen = $state(false);
+  let waitingCountEl = $state<HTMLButtonElement | null>(null);
+  /** The amber count the list was opened from; it is gone once nothing waits. */
+  let waitingAnchor = $state.raw<HTMLElement | null>(null);
+
+  /** The new chat Iris opened by itself, by session key: the waiting list stands under its box. */
+  let openingKey = $state<string | null>(null);
+  const openingInView = $derived(openingKey !== null && sessionInView === openingKey);
+
+  /** The sessions, approvals and host states were read at least once. */
+  let firstLoadDone = $state(false);
+
+  // Scheduled jobs are read only while a list that shows them is on screen: when it appears,
+  // when a gateway reports a change, when the window gets the focus, and with the sessions.
+  let listedJobs = $state.raw<JobRecord[]>([]);
+  let jobErrors = $state.raw<AgentFetchError[]>([]);
+  let jobsUnread = $state(false);
+  let jobsRead = $state(false);
+  const JOBS_READ_GAP_MS = 10_000;
+  let jobsReadAt = -Infinity;
+  let jobsTimer: ReturnType<typeof setTimeout> | null = null;
+  const waitingListShown = $derived(waitingListOpen || openingInView);
+
+  async function readJobs() {
+    if (jobsTimer) clearTimeout(jobsTimer);
+    jobsTimer = null;
+    const mine = (jobsReadAt = Date.now());
+    try {
+      const res = await listAllJobs();
+      if (mine !== jobsReadAt) return;
+      listedJobs = res.jobs;
+      jobErrors = res.errors;
+      jobsUnread = false;
+    } catch {
+      if (mine !== jobsReadAt) return;
+      jobsUnread = true;
+    }
+    jobsRead = true;
+  }
+
+  /** Read the jobs again, soon but not over and over. */
+  function readJobsSoon() {
+    if (!waitingListShown || !firstLoadDone || jobsTimer) return;
+    jobsTimer = setTimeout(readJobs, Math.max(250, jobsReadAt + JOBS_READ_GAP_MS - Date.now()));
+  }
+
+  $effect(() => {
+    if (waitingListShown && firstLoadDone) untrack(() => void readJobs());
+  });
+
+  const failedWork = $derived(
+    waitingListShown ? failedItems(Object.values(activeRuns), listedJobs, chatLabelOf) : [],
+  );
+  const waitingNotes = $derived(
+    unseenNotes({
+      hosts: bootstrap?.config.hosts ?? [],
+      health: hostHealth,
+      errors: [...fetchErrors, ...jobErrors],
+      loading: !firstLoadDone || !jobsRead,
+      unread: approvalsUnread || jobsUnread,
+    }),
+  );
+  const offlineHosts = $derived(new Set(hostHealth.filter((h) => !h.online).map((h) => h.hostId)));
+
+  function openWaitingList() {
+    if (waiting.length === 1) return jumpToNextApproval();
+    waitingAnchor = waitingCountEl;
+    waitingListOpen = true;
+    // What another device answered since the last look goes from the list.
+    void listApprovals().then(takeApprovals);
+  }
+
+  function openFromWaitingList(target: FailedItem['target']) {
+    waitingListOpen = false;
+    if ('chat' in target) goToChat(target.chat);
+    else {
+      setSettingsOpen(false);
+      openJobInCrons(target.job);
+    }
+  }
+
+  /** Bring a chat to the front, also one the session list does not reach. */
+  function goToChat(chat: ChatTarget) {
+    const key = sessionKey(chat);
+    setSettingsOpen(false);
+    if (rawSession(key) || findPending(key)) {
+      selectedSessionKey = key;
+      activeView = 'sessions';
+    } else {
+      void openDeepLinkTarget({ sessionId: chat.id, agentId: chat.agentId, host: null, profile: null });
+    }
+  }
 
   /** Open a chat from an alert. */
   function openFromAlert(key: string) {
@@ -2202,10 +2336,13 @@
     }
   }
 
+  // What could not be read is asked for again when another chat is opened, the lists are reset or
+  // the hosts were read again; not because the attempt ended, which would repeat it without end.
+  const metadataAgentId = $derived(selectedSession?.agentId ?? null);
   $effect(() => {
-    if (selectedSession) {
-      void ensureAgentMetadata(selectedSession.agentId);
-    }
+    void [selectedSessionKey, modelOptionsByAgent, skillsByAgent, hostHealth];
+    const agentId = metadataAgentId;
+    if (agentId) untrack(() => void ensureAgentMetadata(agentId));
   });
 
   // Keep the backend informed of the open chat so a pre-restart snapshot can reopen it afterwards.
@@ -2365,6 +2502,15 @@
     }
   }
 
+  /** The approvals the gateways list; null when they could not be read. */
+  const listApprovals = () => listPendingApprovals().catch(() => null);
+
+  /** Take over a listing. When it could not be read, the last one stays. */
+  function takeApprovals(items: GatewayPendingApproval[] | null) {
+    approvalsUnread = items === null;
+    if (items) setGatewayApprovals(items);
+  }
+
   function scheduleGatewayRefresh(delayMs = 250) {
     if (gatewayPushRefreshTimer) clearTimeout(gatewayPushRefreshTimer);
     gatewayPushRefreshTimer = setTimeout(() => {
@@ -2429,15 +2575,16 @@
     const requestedAtMs = Date.now();
     const revision = titleRevision;
     try {
-      const [health, sessRes, pendingGatewayApprovals] = await Promise.all([
+      const [health, sessRes, approvals] = await Promise.all([
         getHostsHealth(),
         listAllSessions({ limit: SESSION_PAGE_LIMIT }),
-        listPendingApprovals().catch((): GatewayPendingApproval[] => []),
+        listApprovals(),
       ]);
-      setGatewayApprovals(pendingGatewayApprovals);
       const prevSelected = selectedSession;
       const prevKey = prevSelected ? sessionKey(prevSelected) : null;
       hostHealth = health;
+      // With the state of the hosts, which tells an answered request from an unreachable one.
+      takeApprovals(approvals);
       // The list was read a moment ago: a session created since, a message counted for a
       // running turn and a name given since are kept (see sessionList.ts).
       const listed = mergeSessionList(sessions, sessRes.sessions, {
@@ -2470,6 +2617,8 @@
       actionError = err instanceof Error ? err.message : String(err);
     } finally {
       loadingSessions = false;
+      firstLoadDone = true;
+      readJobsSoon();
     }
   }
 
@@ -3201,6 +3350,7 @@
         }
         scheduleGatewayRefresh(250);
       });
+      unlistenCronChanged = await listenCronChanged(readJobsSoon);
       unlistenHostLinkReady = await listenHostLinkReady(() => {
         void refreshSessionLinks();
         reconcileActiveRunsAfterReconnect();
@@ -3275,6 +3425,8 @@
     unlistenSubagentEvents?.();
     unlistenSessionsChanged?.();
     unlistenHostLinkReady?.();
+    unlistenCronChanged?.();
+    if (jobsTimer) clearTimeout(jobsTimer);
     unlistenRestartResumeUpdated?.();
     if (gatewayPushRefreshTimer) clearTimeout(gatewayPushRefreshTimer);
     unlistenStreamReconnect?.();
@@ -4137,25 +4289,81 @@
     });
     if (plan.kind === 'reuse') {
       if (shown) composerFocusKey = sessionKey(shown);
+      // Asked for, it is a new chat like any other: with the saved requests and ideas.
+      openingKey = null;
       return;
     }
-    const prefill = plan.prefill;
-    const pending = startPendingSession(prefill, agents, {
-      id: newPendingSessionId(),
-      createdAt: Math.floor(Date.now() / 1000),
-    });
+    const pending = addPendingSession(plan.prefill);
     if (!pending) {
       actionError = 'Add an agent in Settings before starting a session.';
       return;
     }
     actionError = null;
-    pendingSessions = [pending, ...pendingSessions];
-    selectedSessionKey = sessionKey(pending);
     // The composer takes the focus, not whatever had it before Settings was opened.
     focusBeforeSettings = null;
     setSettingsOpen(false);
     activeView = 'sessions';
     composerFocusKey = sessionKey(pending);
+  }
+
+  /** Put a new session on screen; null when there is no agent to start it with. */
+  function addPendingSession(prefill: Parameters<typeof startPendingSession>[0]): PendingSession | null {
+    const pending = startPendingSession(prefill, bootstrap?.config.agents ?? [], {
+      id: newPendingSessionId(),
+      createdAt: Math.floor(Date.now() / 1000),
+    });
+    if (!pending) return null;
+    pendingSessions = [pending, ...pendingSessions];
+    selectedSessionKey = sessionKey(pending);
+    return pending;
+  }
+
+  /** Whether the message box took the focus when Iris opened; later it comes without asking. */
+  let openingFocused = false;
+
+  /** With no chat to show, Iris opens a new one, with what waits for the user under its box. */
+  function showOpeningScreen() {
+    if (!bootstrap) return;
+    const { hosts, agents, projects } = bootstrap.config;
+    const plan = planNewSession({
+      trigger: null,
+      inView: null,
+      defaults: newSessionDefaults,
+      roster: { hosts, agents, projects },
+      sessions,
+    });
+    const pending = plan.kind === 'create' ? addPendingSession(plan.prefill) : null;
+    if (!pending) return;
+    openingKey = sessionKey(pending);
+    // Not on a phone, where the keyboard would cover the list.
+    if (!openingFocused && !viewport.compact) composerFocusKey = openingKey;
+    openingFocused = true;
+  }
+
+  $effect(() => {
+    if (!localStateLoaded || !bootstrap?.config.agents.length) return;
+    if (activeView === 'sessions' && !settingsOpen && !selectedSessionKey) untrack(showOpeningScreen);
+  });
+
+  /** The opening screen while nothing was put into it: it is no chat of the user's yet. */
+  const untouchedOpeningKey = $derived(
+    openingKey !== null &&
+      isEmptyPendingSession(
+        { pending: pendingSessions, drafts: draftsBySession, attachments: attachmentsBySession, sending: sendingPendingKeys },
+        openingKey,
+      )
+      ? openingKey
+      : null,
+  );
+  const sidebarSessions = $derived(
+    untouchedOpeningKey === null
+      ? sessionsWithLiveStatus
+      : sessionsWithLiveStatus.filter((s) => sessionKey(s) !== untouchedOpeningKey),
+  );
+
+  /** The chat the user is in, if any. */
+  function chosenSessionKey(): string | null {
+    return selectedSessionKey === untouchedOpeningKey ? null : selectedSessionKey;
   }
 
   /** Move a session that has not sent its first message to another agent. */
@@ -4178,6 +4386,7 @@
     attachmentsBySession = composer.attachments;
     moveComments(oldKey, newKey);
     railState = moveSandboxUse(railState, oldKey, newKey);
+    if (openingKey === oldKey) openingKey = newKey;
     if (selectedSessionKey === oldKey) {
       // Not a leave: the session in view is the same one under its new key.
       previousSessionInView = newKey;
@@ -4538,8 +4747,9 @@
   /**
    * Send the user's choice for `approval`, the request that was on the card they clicked. When
    * that is no longer the open one, nothing is sent: a choice never counts for another request.
+   * False when the gateway had already stopped waiting, so the choice did not count.
    */
-  async function handleApproveTurn(s: SessionSummary, approval: RunApprovalRequest, choice: string) {
+  async function handleApproveTurn(s: ChatTarget, approval: RunApprovalRequest, choice: string): Promise<boolean> {
     const key = sessionKey(s);
     const run = activeRuns[key];
     const replaced = 'The approval request changed before your answer was sent. Nothing was sent: check the request shown now.';
@@ -4583,11 +4793,11 @@
       if (latest) {
         activeRuns = { ...activeRuns, [key]: applyApprovalAnswer(latest, answered, { refused, answeredBefore }) };
       }
-      return;
+      return !refused || answeredBefore;
     }
 
     const ext = externalApprovalsBySession[key];
-    if (!ext) return;
+    if (!ext) return false;
     if (ext.requestId !== approval.requestId) throw new Error(replaced);
     if (ext.executionGeneration === null) {
       throw new Error('Pending approval is missing execution_generation; refresh and try again.');
@@ -4619,10 +4829,11 @@
         : null,
     );
     invalidateHistory(key);
+    return !refused || answeredBefore;
   }
 
   /** The deadline of an open approval passed while its card was on screen. */
-  function handleApprovalExpired(s: SessionSummary, approval: RunApprovalRequest) {
+  function handleApprovalExpired(s: ChatTarget, approval: RunApprovalRequest) {
     const key = sessionKey(s);
     const run = activeRuns[key];
     if (run?.pendingApproval) {
@@ -4726,20 +4937,20 @@
 
     let reopen = resolveRestartReopenSession(state, sessions, {
       hasDeepLink: options.hasDeepLink,
-      currentSelectedKey: selectedSessionKey,
+      currentSelectedKey: chosenSessionKey(),
       appliedRestartId: appliedRestartReopenId,
     });
     if (
       !reopen &&
       state.activeSession &&
       !options.hasDeepLink &&
-      !selectedSessionKey &&
+      !chosenSessionKey() &&
       appliedRestartReopenId !== state.restartId
     ) {
       try {
         const fetched = await getSession(state.activeSession.agentId, state.activeSession.sessionId);
         // Re-check after awaiting in case a deep link or user click arrived meanwhile.
-        if (!startupHasDeepLink && !selectedSessionKey && appliedRestartReopenId !== state.restartId) {
+        if (!startupHasDeepLink && !chosenSessionKey() && appliedRestartReopenId !== state.restartId) {
           readAloneKeys.add(sessionKey(fetched));
           replaceSession(fetched);
           reopen = fetched;
@@ -4822,33 +5033,21 @@
 
   /** Go to the next chat that waits for the user, soonest deadline first. */
   function jumpToNextApproval() {
-    const runs = Object.values(activeRuns);
-    const waiting: WaitingChat[] = [
-      ...runs
-        .filter((r) => r.status === 'waiting_for_approval')
-        .map((r) => ({ key: r.sessionKey, deadline: r.pendingApproval && approvalDeadline(r.pendingApproval) })),
-      ...runs.filter(isAwaitingAnswer).map((r) => ({
-        key: r.sessionKey,
-        deadline: r.pendingQuestion?.timeoutSec ? r.pendingQuestion.askedAt + r.pendingQuestion.timeoutSec * 1000 : null,
-      })),
-      ...Object.entries(externalApprovalsBySession).map(([key, item]) => ({
-        key,
-        deadline: approvalDeadline(externalRunApproval(item)),
-      })),
-    ];
+    const chats = waiting.map(({ chat, deadline }) => ({ key: sessionKey(chat), deadline, chat }));
     // Behind Settings or another view the open chat is not the one being looked at.
-    const next = nextWaitingChat(waiting, activeView === 'sessions' && !settingsOpen ? selectedSessionKey : null);
-    if (!next) return;
-    setSettingsOpen(false);
-    selectedSessionKey = next;
-    activeView = 'sessions';
+    const next = nextWaitingChat(chats, sessionInView);
+    waitingListOpen = false;
+    if (next) goToChat(chats.find(({ key }) => key === next)!.chat);
   }
 </script>
 
 <svelte:window
   bind:innerWidth={windowWidth}
   onkeydown={handleKeydown}
-  onfocus={() => (windowFocused = true)}
+  onfocus={() => {
+    windowFocused = true;
+    readJobsSoon();
+  }}
   onblur={() => (windowFocused = false)}
 />
 
@@ -4859,6 +5058,25 @@
     configuredCount={bootstrap ? bootstrap.config.hosts.length : null}
     onHostFilterChange={setHostFilter}
   />
+{/snippet}
+
+{#snippet waitingList(surface: string, empty?: Snippet)}
+  <WaitingList
+    {waiting}
+    failed={failedWork}
+    notes={waitingNotes}
+    {offlineHosts}
+    onAnswer={handleApproveTurn}
+    onExpire={handleApprovalExpired}
+    onOpen={openFromWaitingList}
+    {surface}
+    {empty}
+    onEmpty={empty ? undefined : () => (waitingListOpen = false)}
+  />
+{/snippet}
+
+{#snippet openingList(empty: Snippet)}
+  {@render waitingList('iris-card mx-auto max-w-[560px]', empty)}
 {/snippet}
 
 {#snippet accountSwitcher()}
@@ -4940,9 +5158,12 @@
       {#if waitingForUserCount > 0}
         <button
           type="button"
+          bind:this={waitingCountEl}
           class="iris-tint-warn inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90 compact:px-3 compact:py-2 compact:text-xs"
           aria-label={waitingForUserLabel}
-          onclick={jumpToNextApproval}
+          aria-haspopup={waitingForUserCount > 1 ? 'dialog' : undefined}
+          aria-expanded={waitingForUserCount > 1 ? waitingListOpen : undefined}
+          onclick={() => (waitingListOpen ? (waitingListOpen = false) : openWaitingList())}
         >
           <span class="iris-dot-warn-glow h-1.5 w-1.5 animate-pulse rounded-full"></span>
           {isMobileViewport ? waitingForUserCount : waitingForUserLabel}
@@ -5077,7 +5298,7 @@
         hosts={bootstrap.config.hosts}
         agents={bootstrap.config.agents}
         projects={bootstrap.config.projects}
-        sessions={sessionsWithLiveStatus}
+        sessions={sidebarSessions}
         errors={fetchErrors}
         loading={loadingSessions}
         {selectedSessionKey}
@@ -5243,7 +5464,7 @@
           voice={chatVoice}
           spokenLines={voiceCall.spokenLines.filter((line) => line.chat === selKey)}
           onVoiceStart={(engine) => startVoiceCall(selectedSession, engine)}
-          onApprove={(approval, choice) => handleApproveTurn(selectedSession, approval, choice)}
+          onApprove={async (approval, choice) => void (await handleApproveTurn(selectedSession, approval, choice))}
           onAnswerQuestion={(question, answer) => handleAnswerQuestion(selectedSession, question, answer)}
           directSend={canSendDirectly(selectedSession, connectionAgents)}
           olderApiChat={isOlderApiChat(selectedSession, connectionAgents)}
@@ -5311,6 +5532,7 @@
           onSavedRequestsChange={handleSavedRequestsChange}
           showIdeas={showNewChatIdeas}
           onHideIdeas={() => void handleSettingsChange({ showNewChatIdeas: false })}
+          underNewChat={openingKey === selKey ? openingList : null}
         />
         </ChatArea>
       {:else}
@@ -5321,45 +5543,29 @@
           disabled={!bootstrap}
           class="absolute right-4 top-2 z-10"
         />
-        <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <div class="iris-card max-w-md space-y-3 p-6">
-            <h1 class="text-xl font-semibold tracking-tight iris-ink">Iris Workspace</h1>
-            {#if sidebarIsDrawer}
-              <!-- No session list in view: the two ways forward are buttons. -->
+        <!-- Iris opens on a new chat; this is what is left when it cannot show one. -->
+        {#if localStateLoaded && bootstrap}
+          {@const noAgents = bootstrap.config.agents.length === 0}
+          <div class="flex flex-1 flex-col items-center justify-center p-8 text-center">
+            <div class="iris-card max-w-md space-y-3 p-6" data-no-chat>
+              <h1 class="text-xl font-semibold tracking-tight iris-ink">
+                {noAgents ? 'No agent yet' : 'This chat cannot be shown right now'}
+              </h1>
               <p class="text-[13px] leading-relaxed iris-muted">
-                Pick up a session where you left it, or start a new one on any host and agent.
+                {noAgents
+                  ? 'Add an agent in Settings to start a chat.'
+                  : 'Its host may be offline. It opens by itself when the host lists it again.'}
               </p>
-              <div class="flex flex-col gap-2 pt-1" data-compact-start>
-                <button
-                  type="button"
-                  class="iris-btn-primary px-4 py-3 text-sm"
-                  disabled={!bootstrap}
-                  onclick={() => startNewSession(null)}
-                >
-                  New session
-                </button>
-                <button
-                  type="button"
-                  class="iris-control px-4 py-3 text-sm"
-                  onclick={() => (mobileDrawerOpen = true)}
-                >
-                  Browse sessions
-                </button>
-              </div>
-            {:else}
-              <p class="text-xs leading-relaxed iris-muted">
-                Select any session on the left to chat, or press
-                <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{shortcutLabel('app.newSession')}</kbd>
-                to start a new session on any host and agent.
-              </p>
-              <p class="text-xs leading-relaxed iris-muted">
-                Press
-                <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10px]">{settingsShortcut}</kbd>
-                for Settings.
-              </p>
-            {/if}
+              <button
+                type="button"
+                class="iris-btn-primary px-4 py-2 text-sm compact:py-3"
+                onclick={() => (noAgents ? openSettingsSection('agents') : startNewSession(null))}
+              >
+                {noAgents ? 'Open Settings' : 'New session'}
+              </button>
+            </div>
           </div>
-        </div>
+        {/if}
       {/if}
     </main>
 
@@ -5574,6 +5780,12 @@
 />
 
 <DownloadToast />
+
+{#if waitingListOpen && waitingAnchor}
+  <WaitingPopover anchor={waitingAnchor} onClose={() => (waitingListOpen = false)}>
+    {@render waitingList('')}
+  </WaitingPopover>
+{/if}
 
 {#if zoomIndicator}
   <TextZoomIndicator

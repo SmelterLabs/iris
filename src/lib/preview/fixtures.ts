@@ -7,6 +7,7 @@
 import type {
   AccountPoolSnapshot,
   AgentConfig,
+  GatewayPendingApproval,
   HostConfig,
   IrisConfig,
   ModelOptionsResponse,
@@ -886,6 +887,36 @@ export interface SampleJob {
   /** A run is in progress. */
   running?: boolean;
 }
+
+/** Approvals two chats wait on, as a gateway lists them for turns started outside this window. */
+export const SAMPLE_APPROVALS: GatewayPendingApproval[] = [
+  {
+    agentId: 'agent-alpha',
+    hostId: 'host-local',
+    sessionId: 'session-flaky-checkout',
+    runId: null,
+    requestId: 'sample-approval-build',
+    executionGeneration: 1,
+    tool: 'terminal',
+    command: 'rm -rf build/',
+    description: null,
+    reason: null,
+    choices: ['once', 'session', 'deny'],
+  },
+  {
+    agentId: 'agent-gamma',
+    hostId: 'host-studio',
+    sessionId: 'session-ingest-triage',
+    runId: null,
+    requestId: 'sample-approval-retry',
+    executionGeneration: 1,
+    tool: 'terminal',
+    command: 'python retry_batch.py --batch 414',
+    description: null,
+    reason: null,
+    choices: ['once', 'session', 'deny'],
+  },
+];
 
 export const SAMPLE_JOBS: SampleJob[] = [
   {

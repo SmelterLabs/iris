@@ -121,7 +121,8 @@ it('keeps one toggle in the Schedules header', async () => {
 });
 
 it('shows the message count in the status bar, not in the chat header', async () => {
-  expect(query('footer [data-segment="messages"]')).toBeNull();
+  // Iris opens on a new chat.
+  expect(query('footer [data-segment="messages"] [aria-hidden]')!.textContent).toBe('0 msgs');
   await select('First');
   expect(query('footer [data-segment="messages"] [aria-hidden]')!.textContent).toBe('201 msgs');
   expect(query('[data-chat-header]')!.textContent).not.toMatch(/msgs/);
