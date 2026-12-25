@@ -1,0 +1,176 @@
+// @vitest-environment jsdom
+/** Settings as a person uses it: the headings, the search box and what a result opens. */
+import { flushSync, mount, tick, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import SidebarViewMenu from '../components/SidebarViewMenu.svelte';
+import SettingsView from './SettingsView.svelte';
+
+const mounted: Record<string, unknown>[] = [];
+const onClose = vi.fn();
+
+const ui = {
+  chatWidth: 'comfortable', chatTextSize: 100, sidebarTextSize: 100, activityDetail: 'compact',
+  showMessageTimestamps: true, showMessageUsage: true, density: 'comfortable', groupBy: 'updated',
+  orderBy: 'updated', orderDirection: 'desc', projectOrder: [], projectOrderMode: 'recent',
+  smartFolders: [], favoriteModels: [], startupAgentId: null, statusBarVisible: true,
+  statusBarAccountUsage: false, menuTransparency: 'glass', updateChannel: 'stable',
+  autoResumeAfterRestart: true,
+  newSessionDefaults: { hostId: null, agentId: null, projectId: null, autoName: true, namingModel: null },
+  agentSettings: { defaultModel: null, fallbackModels: [], agents: [] },
+};
+
+function open(sectionId = 'appearance', overrides: Partial<typeof ui> = {}) {
+  const onUiChange = vi.fn();
+  const props = $state({
+    sectionId,
+    ui: { ...ui, ...overrides },
+    app: { appVersion: '1.0.0', buildSha: '', buildDate: '', configPath: '/workspace/config.json' },
+    config: { hosts: [], agents: [], projects: [] },
+    shortcutLabel: 'Ctrl+,',
+    onSectionChange: (id: string) => (props.sectionId = id),
+    onUiChange,
+    onClose,
+  });
+  mounted.push(mount(SettingsView, { target: document.body, props: props as never }));
+  flushSync();
+  return onUiChange;
+}
+
+const box = () => document.querySelector<HTMLInputElement>('[aria-label="Search settings"]')!;
+const texts = (selector: string) =>
+  [...document.querySelectorAll(selector)].map((el) => el.textContent!.replace(/\s+/g, ' ').trim());
+const results = () => texts('[data-settings-result] span:first-child');
+const title = () => document.querySelector('h1')!.textContent;
+const marked = () => document.querySelector('[data-setting-found]');
+
+function type(value: string) {
+  box().focus();
+  box().value = value;
+  box().dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+}
+
+async function press(key: string) {
+  box().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  for (let i = 0; i < 5; i += 1) await tick();
+}
+
+const closeOnEscape = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+
+beforeEach(() => window.addEventListener('keydown', closeOnEscape));
+afterEach(async () => {
+  window.removeEventListener('keydown', closeOnEscape);
+  for (const app of mounted.splice(0)) await unmount(app);
+  document.body.innerHTML = '';
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('Settings view', () => {
+  it('lists the pages under four headings', () => {
+    open();
+    const groups = [...document.querySelectorAll('nav [role="group"]')].map((group) => [
+      group.firstElementChild!.textContent!.trim(),
+      [...group.querySelectorAll('button')].map((b) => b.textContent!.trim()),
+    ]);
+    expect(groups).toEqual([
+      ['Iris', ['Appearance', 'Sidebar', 'New session defaults', 'Keyboard shortcuts', 'About']],
+      ['Agents', ['Agents & projects', 'Agent models', 'Voice']],
+      ['Models', ['Models & providers', 'Accounts']],
+      ['Connections', ['Hosts & gateways', 'Sandboxes']],
+    ]);
+  });
+
+  it('opens the page of a setting with Enter and marks the setting', async () => {
+    open();
+    type('reverse');
+    expect(results()).toEqual(['Reverse order']);
+    await press('Enter');
+    expect(title()).toBe('Sidebar');
+    expect(marked()?.textContent).toContain('Reverse order');
+    // The results stay, so the next one can be tried.
+    expect(results()).toEqual(['Reverse order']);
+  });
+
+  it('moves through the results with the arrow keys and opens a shortcut on its page', async () => {
+    open();
+    type('text size');
+    const at = results().findIndex((label) => label.startsWith('Make the text larger'));
+    for (let i = 0; i < at; i += 1) await press('ArrowDown');
+    expect(box().getAttribute('aria-activedescendant')).toBe(`settings-result-${at}`);
+    await press('Enter');
+    expect(title()).toBe('Keyboard shortcuts');
+    expect(marked()?.getAttribute('data-shortcut-id')).toBe('app.textSizeIncrease');
+  });
+
+  it('opens a clicked result, and on a narrow window shows the pages again', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    open();
+    type('menu transparency');
+    document.querySelector<HTMLElement>('[data-settings-result]')!.click();
+    for (let i = 0; i < 5; i += 1) await tick();
+    expect(box().value).toBe('');
+    expect(document.querySelector('[data-settings-nav="appearance"]')).not.toBeNull();
+    expect(marked()?.textContent).toContain('Menu transparency');
+  });
+
+  it('clears the search with the first Esc and closes with the next', async () => {
+    open();
+    type('nothing like this');
+    expect(texts('[role="status"]')).toContain('No setting matches “nothing like this”.');
+    await press('Escape');
+    expect(box().value).toBe('');
+    expect(onClose).not.toHaveBeenCalled();
+    await press('Escape');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('words for grouping and ordering', () => {
+  async function menuWords(orderBy: string) {
+    const noop = () => {};
+    mounted.push(
+      mount(SidebarViewMenu, {
+        target: document.body,
+        props: {
+          groupBy: 'project', orderBy, orderDirection: 'desc', density: 'comfortable',
+          showArchived: false, showAutomated: false, customized: false, canFold: false,
+          allCollapsed: false, projectOrderMode: 'recent', onViewChange: noop,
+          onShowArchivedChange: noop, onShowAutomatedChange: noop, onResetView: noop,
+          onFoldAll: noop, onProjectOrderModeChange: noop, onRefresh: noop,
+        } as never,
+      }),
+    );
+    flushSync();
+    document.querySelector<HTMLElement>('[aria-haspopup="menu"]')!.click();
+    await tick();
+    const words: Record<string, string[]> = {};
+    for (const section of ['grouping', 'ordering', 'projectOrder']) {
+      const toggle = document.querySelector<HTMLElement>(`[data-section-toggle="${section}"]`)!;
+      toggle.click();
+      await tick();
+      words[toggle.querySelector('span')!.textContent!] = texts(
+        `[data-section="${section}"] [role="menuitemradio"]`,
+      );
+    }
+    return words;
+  }
+
+  it.each(['updated', 'title'])('are the same in the menu and in Settings (ordering %s)', async (orderBy) => {
+    const menu = await menuWords(orderBy);
+    open('sidebar', { orderBy, groupBy: 'project' });
+    expect({
+      [texts('label[for="settings-group-by"]')[0]]: texts('#settings-group-by option'),
+      [texts('label[for="settings-order-by"]')[0]]: texts('#settings-order-by option'),
+      'Project order': texts('[role="radiogroup"][aria-label="Project order"] button'),
+    }).toEqual(menu);
+  });
+
+  it('saves the same direction values as before', () => {
+    const onUiChange = open('sidebar');
+    const group = document.querySelector('[role="radiogroup"][aria-label="Reverse order"]')!;
+    expect(group.querySelector('[aria-checked="true"]')!.textContent!.trim()).toBe('Off');
+    group.querySelector<HTMLElement>('[data-choice="asc"]')!.click();
+    expect(onUiChange).toHaveBeenCalledWith({ orderDirection: 'asc' });
+  });
+});

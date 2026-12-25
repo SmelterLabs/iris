@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Search in Settings:** A search box at the top of Settings finds single settings and keyboard shortcuts and opens their page. The pages now sit under four headings (**Iris**, **Agents**, **Models**, **Connections**), **Agents** is called **Agent models**, and **Settings → Sidebar** uses the same words as the sidebar's view menu for grouping and ordering. The **Default model** card in **New session defaults**, which only pointed to another page, is gone. Your settings are unchanged.
 - **Remove any project from the sidebar:** Right-clicking a heading that is only a folder name now offers **Remove from sidebar**. Its folder and sessions are kept, and search, **Pinned** and the other groupings still show them. **Settings → Agents & projects → Hidden projects** brings it back.
 
 ### Fixed
