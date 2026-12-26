@@ -16,7 +16,7 @@
 //!
 //! The bridge plugin has the same rule for other computers (`local_links.py`). Keep the two alike.
 
-use std::fs::{self, DirEntry};
+use std::fs::{self, DirEntry, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -52,6 +52,12 @@ pub fn is_file(path: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many entries this thread opened to learn about them.
+    pub(crate) static OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What an entry of a folder is, once links are followed.
 pub struct Look {
     pub is_dir: bool,
@@ -59,15 +65,38 @@ pub struct Look {
     pub size: Option<u64>,
 }
 
-/// What an entry is, from a folder that was listed by its `exact` path. A link that leads away is
-/// a folder or a file by what the link itself records. Fails for a broken link.
-pub fn look(entry: &DirEntry) -> io::Result<Look> {
+/// What an entry is, from a folder that was listed by its `exact` path. `own` is the entry's own
+/// metadata. A link that leads away is a folder or a file by what the link itself records. Fails
+/// for a broken link.
+///
+/// Only a link is opened. Windows lists a folder with all that is asked about its other entries, and
+/// opening each of them is most of the time a large folder takes. The size it lists can be old: ask
+/// `size_now` for the files that are shown.
+pub fn look(entry: &DirEntry, own: &Metadata) -> io::Result<Look> {
+    if !own.is_symlink() {
+        return Ok(Look { is_dir: own.is_dir(), size: own.is_file().then_some(own.len()) });
+    }
     let path = entry.path();
-    if let Err(e) = entry.file_type().and_then(|kind| if kind.is_symlink() { check(&path) } else { Ok(()) }) {
+    if let Err(e) = check(&path) {
         return if leads_away(&e) { Ok(Look { is_dir: is_folder_link(entry), size: None }) } else { Err(e) };
     }
+    #[cfg(test)]
+    OPENED.set(OPENED.get() + 1);
     let found = fs::metadata(&path)?;
     Ok(Look { is_dir: found.is_dir(), size: found.is_file().then_some(found.len()) })
+}
+
+/// The size of a file that `look` found at an `exact` path, from the file itself. A folder on
+/// Windows learns a new size only when the file is closed, and not at all when the file was written
+/// by another of its names. `listed` stays the answer for a link, which is not followed here, and
+/// for what cannot be examined.
+pub fn size_now(path: &Path, listed: Option<u64>) -> Option<u64> {
+    #[cfg(test)]
+    OPENED.set(OPENED.get() + 1);
+    match fs::symlink_metadata(path) {
+        Ok(own) if own.is_file() => Some(own.len()),
+        _ => listed,
+    }
 }
 
 #[cfg(not(windows))]

@@ -228,11 +228,62 @@ fn a_name_that_ends_in_a_dot_is_not_taken_for_the_link_beside_it() {
     let entries: Vec<DirEntry> = fs::read_dir(&root).unwrap().flatten().collect();
     let seen = |name: &str| {
         let entry = entries.iter().find(|entry| entry.file_name() == OsString::from(name)).unwrap();
-        let look = look(entry).unwrap();
+        let look = look(entry, &entry.metadata().unwrap()).unwrap();
         (look.is_dir, look.size)
     };
     assert_eq!(seen("x."), (false, Some(5)));
     assert_eq!(seen("x"), (true, None), "a link that leads away is what it was made for");
+}
+
+/// Only links are opened, and yet every entry is what opening it says.
+#[test]
+fn every_entry_is_what_opening_it_says() {
+    let dir = tempdir().unwrap();
+    let root = exact(dir.path()).join("demo-app");
+    let outside = exact(dir.path()).join("outside");
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(root.join("gone")).unwrap();
+    for name in ["notes.md", "empty", "x.", "hidden.md", "packed.bin"] {
+        fs::write(root.join(name), name.repeat(if name == "empty" { 0 } else { 10_000 })).unwrap();
+    }
+    fs::write(outside.join("far.md"), "far").unwrap();
+    let shown = |path: &Path| PathBuf::from(crate::workspace_files::display_path(path));
+    let run = |program: &str, args: &[&str], path: &Path| {
+        std::process::Command::new(program).args(args).arg(shown(path)).output().unwrap();
+    };
+    run("attrib", &["+h", "+s"], &root.join("hidden.md"));
+    // Packed by Windows, where the drive allows it: it takes less room than its size says.
+    run("compact", &["/c", "/exe:lzx"], &root.join("packed.bin"));
+    junction_to(&shown(&root.join("docs")), &shown(&root.join("junction")));
+    junction_to(&shown(&outside), &shown(&root.join("junction-out")));
+    junction_to(&shown(&root.join("gone")), &shown(&root.join("junction-broken")));
+    fs::remove_dir(root.join("gone")).unwrap();
+    for (name, text, folder) in [
+        ("file", "notes.md", false),
+        ("file-out", r"..\outside\far.md", false),
+        ("file-again", "file", false),
+        ("file-broken", "missing.md", false),
+        ("file-to-folder", "docs", false),
+        ("folder", "docs", true),
+        ("folder-out", r"..\outside", true),
+        ("folder-broken", "missing", true),
+    ] {
+        link_to(text, &root.join(name), folder);
+    }
+    // Written by its other name, and still being written: the folder does not know these sizes yet.
+    fs::write(outside.join("first.md"), "1").unwrap();
+    fs::hard_link(outside.join("first.md"), root.join("second.md")).unwrap();
+    fs::write(outside.join("first.md"), "longer now").unwrap();
+    let mut growing = fs::File::create(root.join("growing.log")).unwrap();
+    io::Write::write_all(&mut growing, b"not closed yet").unwrap();
+
+    for entry in fs::read_dir(&root).unwrap().flatten() {
+        let (path, own) = (entry.path(), entry.metadata().unwrap());
+        let seen = look(&entry, &own).ok().map(|seen| (seen.is_dir, size_now(&path, seen.size)));
+        let opened = fs::metadata(&path).ok().map(|found| (found.is_dir(), found.is_file().then_some(found.len())));
+        assert_eq!(seen, opened, "{path:?}");
+    }
 }
 
 // --- The routes that ask here ------------------------------------------------------------------

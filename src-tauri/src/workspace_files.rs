@@ -849,7 +849,7 @@ pub fn list_local_dir_with_limit(raw_path: &str, limit: usize) -> DirListing {
         let path = entry.path();
         // What a link points at decides whether it is a folder; the link itself whether it is hidden.
         let own = entry.metadata().ok();
-        let target = local_links::look(&entry).ok();
+        let target = own.as_ref().and_then(|own| local_links::look(&entry, own).ok());
         let is_dir = target.as_ref().is_some_and(|target| target.is_dir);
         entries.push(DirEntry {
             hidden: is_hidden_name(&name) || own.as_ref().is_some_and(has_hidden_attribute),
@@ -862,6 +862,9 @@ pub fn list_local_dir_with_limit(raw_path: &str, limit: usize) -> DirListing {
     sort_entries(&mut entries);
     let truncated = entries.len() > limit;
     entries.truncate(limit);
+    for entry in entries.iter_mut().filter(|entry| entry.kind == "file") {
+        entry.size = local_links::size_now(&folder.join(&entry.name), entry.size);
+    }
     DirListing {
         status: "ok".to_string(),
         name: filename_of(&shown),

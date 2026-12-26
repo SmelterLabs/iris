@@ -234,11 +234,31 @@
   let filterToken = 0;
   let filterEl = $state<HTMLInputElement | null>(null);
 
+  /**
+   * The search under way, and the text to search for once it is over. A search cannot be called
+   * off, and one for every letter at the same time would only slow down the one that counts.
+   */
+  let running: { agent: string; folder: string; next: string | null } | null = null;
+
   async function runFilter(text: string) {
     const token = ++filterToken;
     const folder = root;
     if (!folder || !agentId) return;
+    if (running?.agent === agentId && running.folder === folder) {
+      running.next = text;
+      return;
+    }
+    const run: NonNullable<typeof running> = { agent: agentId, folder, next: null };
+    running = run;
     const outcome = await backend.search(agentId, folder, text);
+    if (running === run) {
+      running = null;
+      // Text that has changed again since starts a search of its own.
+      if (run.next === query) {
+        clearTimeout(filterTimer);
+        void runFilter(run.next);
+      }
+    }
     if (token !== filterToken) return;
     filterView = outcome.ok
       ? { phase: 'done', query: text, rows: filterRows(outcome.entries), truncated: outcome.truncated }
@@ -459,6 +479,7 @@
   onDestroy(() => {
     generation += 1;
     filterToken += 1;
+    running = null;
     clearTimeout(filterTimer);
     clearTimeout(noticeTimer);
   });

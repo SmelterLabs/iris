@@ -125,7 +125,7 @@ fn walk(root: &Path, show_hidden: bool, max_scan: usize, max_depth: usize) -> (V
             if !show_hidden && is_hidden(&name, &meta) {
                 continue;
             }
-            let look = local_links::look(&entry);
+            let look = local_links::look(&entry, &meta);
             if file_type.is_symlink() && look.as_ref().is_ok_and(|look| look.is_dir) {
                 continue;
             }
@@ -249,14 +249,24 @@ pub fn search_local_with(
         matches.truncate(limit);
         truncated = true;
     }
+    let top = local_links::exact(root_path);
     let entries = matches
         .into_iter()
-        .map(|f| ProjectEntry {
-            host_path: resolve_host_path(Some(&root), &f.path).unwrap_or_else(|| f.path.clone()),
-            path: f.path,
-            name: f.name,
-            kind: if f.is_dir { "folder" } else { "file" }.to_string(),
-            size: f.size,
+        .map(|f| {
+            let size = if f.is_dir {
+                None
+            } else {
+                let mut found_at = top.clone();
+                found_at.extend(f.path.split('/'));
+                local_links::size_now(&found_at, f.size)
+            };
+            ProjectEntry {
+                size,
+                host_path: resolve_host_path(Some(&root), &f.path).unwrap_or_else(|| f.path.clone()),
+                path: f.path,
+                name: f.name,
+                kind: if f.is_dir { "folder" } else { "file" }.to_string(),
+            }
         })
         .collect();
     ProjectFilesOutcome {
@@ -483,6 +493,51 @@ mod tests {
         let shown = search_local(&root, "app", 200, true);
         assert!(paths(&shown).contains(&".config/app.toml"));
         assert!(!paths(&shown).iter().any(|p| p.starts_with(".git/") || p.starts_with("node_modules/")));
+    }
+
+    /// Opening every entry is most of the time a search of a large folder takes.
+    #[test]
+    fn only_the_files_that_are_shown_are_opened() {
+        let dir = tempdir().unwrap();
+        for n in 0..300 {
+            let folder = dir.path().join(format!("part{}", n / 100));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(format!("file{n:03}.ts")), "export {}").unwrap();
+        }
+        let root = dir.path().display().to_string();
+        let opened = |query: &str, limit: usize| {
+            local_links::OPENED.set(0);
+            let found = search_local(&root, query, limit, true).entries;
+            (found.len(), local_links::OPENED.get())
+        };
+        assert_eq!(opened("file123", 200), (1, 1));
+        assert_eq!(opened("file", 30), (30, 30));
+        assert_eq!(opened("nothing-like-this", 200), (0, 0));
+
+        local_links::OPENED.set(0);
+        let part = dir.path().join("part0").display().to_string();
+        assert_eq!(crate::workspace_files::list_local_dir_with_limit(&part, 7).entries.len(), 7);
+        assert_eq!(local_links::OPENED.get(), 7);
+    }
+
+    /// Windows does not keep these sizes up to date in the folder.
+    #[test]
+    fn a_size_is_read_from_the_file_itself() {
+        let dir = project();
+        let root = dir.path();
+        let far = tempdir().unwrap();
+        fs::write(far.path().join("first.md"), "1").unwrap();
+        fs::hard_link(far.path().join("first.md"), root.join("src/second.md")).unwrap();
+        fs::write(far.path().join("first.md"), "longer now").unwrap();
+        let mut growing = fs::File::create(root.join("src/growing.log")).unwrap();
+        std::io::Write::write_all(&mut growing, b"not closed yet").unwrap();
+
+        let searched = search_local(&root.display().to_string(), "src", 200, false).entries;
+        let listed = crate::workspace_files::list_local_dir(&root.join("src").display().to_string()).entries;
+        for (name, size) in [("second.md", 10), ("growing.log", 14)] {
+            assert_eq!(searched.iter().find(|e| e.name == name).unwrap().size, Some(size), "{name}");
+            assert_eq!(listed.iter().find(|e| e.name == name).unwrap().size, Some(size), "{name}");
+        }
     }
 
     #[test]

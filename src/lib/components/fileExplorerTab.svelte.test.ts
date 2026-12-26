@@ -474,6 +474,71 @@ describe('filter', () => {
     expect(fake.searched).toEqual([{ root: ROOT, query: 'uti' }]);
   });
 
+  /** A project whose searches take until they are answered here, oldest first. */
+  function slowProject() {
+    const fake = backend(PROJECT);
+    const waiting: Array<() => void> = [];
+    fake.search = (_agentId, root, query) => {
+      fake.searched.push({ root, query });
+      const entries = [{ ...found[0], path: `src/${query}.ts`, name: `${query}.ts` }];
+      return new Promise((resolve) => {
+        waiting.push(() => resolve({ ok: true, entries, truncated: false, message: null }));
+      });
+    };
+    return {
+      fake,
+      texts: () => fake.searched.map((search) => search.query),
+      async answer() {
+        waiting.shift()!();
+        await settle();
+      },
+    };
+  }
+
+  it('runs one search at a time, and then the one for the text typed last', async () => {
+    const { fake, texts, answer } = slowProject();
+    render(fake);
+    await settle();
+    for (const text of ['u', 'ut', 'uti', 'util']) await type(text);
+    expect(texts()).toEqual(['u']);
+    await answer();
+    expect(texts()).toEqual(['u', 'util']);
+    expect(rowNames(), 'an answer for older text is not shown').toEqual([]);
+    await answer();
+    expect(rowNames()).toEqual(['util.ts']);
+    expect(texts()).toEqual(['u', 'util']);
+  });
+
+  it('starts no other search when the filter was cleared meanwhile', async () => {
+    const { fake, texts, answer } = slowProject();
+    render(fake);
+    await settle();
+    await type('u');
+    await type('ut');
+    await click(one('[aria-label="Clear the filter"]'));
+    await answer();
+    expect(texts()).toEqual(['u']);
+    expect(rowNames()).toContain('README.md');
+    await type('docs');
+    await answer();
+    expect(rowNames()).toEqual(['docs.ts']);
+  });
+
+  it('does not wait for a search in the folder of another session', async () => {
+    const { fake, texts, answer } = slowProject();
+    const { props } = render(fake);
+    await settle();
+    await type('u');
+    props.context = { ...props.context, session: { ...SESSION, id: 'other', cwd: `${ROOT}/src` } } as RightRailContext;
+    await settle();
+    await type('ut');
+    expect(texts()).toEqual(['u', 'ut']);
+    await answer();
+    expect(rowNames()).toEqual([]);
+    await answer();
+    expect(rowNames()).toEqual(['ut.ts']);
+  });
+
   it('says when nothing matches', async () => {
     render(backend(PROJECT, { found: [] }));
     await settle();
