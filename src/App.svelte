@@ -400,6 +400,7 @@
     SessionTurnEvent,
     RunStreamPayload,
     RunUsage,
+    SeenMarker,
     SeenMarkers,
     ProjectOrderMode,
     SessionDensity,
@@ -437,7 +438,8 @@
   }
 
   let hostHealth = $state<HostHealthStatus[]>([]);
-  let sessions = $state.raw<SessionSummary[]>([]);
+  // `$state.raw` only reacts to reference replacement; `readonly` rejects in-place mutation at compile time.
+  let sessions = $state.raw<readonly Readonly<SessionSummary>[]>([]);
   let fetchErrors = $state<AgentFetchError[]>([]);
   let loadingSessions = $state(false);
 
@@ -989,7 +991,7 @@
   let leftoverCleanupAgents = $state<string[]>([]);
   let localStateLoaded = $state(false);
   /** In-flight requests and names to keep across refreshes; see "Session names" below. */
-  let titleRecords = $state.raw<TitleRecords>({});
+  let titleRecords = $state.raw<Readonly<Record<string, Readonly<TitleRecord>>>>({});
   let titleCapsByAgent = $state<Record<string, TitleCapabilities>>({});
   /** Pending sessions whose first message is being sent; never discarded meanwhile. */
   const sendingPendingKeys = new Set<string>();
@@ -1244,7 +1246,7 @@
 
   // Unread state: the last activity seen per session on this installation (`unread.ts`).
   // Nothing is unread until the stored markers have loaded.
-  let seenMarkers = $state.raw<SeenMarkers>({});
+  let seenMarkers = $state.raw<Readonly<Record<string, Readonly<SeenMarker>>>>({});
   let seenReady = $state(false);
   let windowFocused = $state(typeof document === 'undefined' ? true : document.hasFocus());
   let seenSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1294,7 +1296,7 @@
     );
   }
 
-  let lastListedRuns: Record<string, ListedRun> = {};
+  let lastListedRuns: Readonly<Record<string, ListedRun>> = {};
   /**
    * What the session list shows of each run. `activeRuns` is replaced with every event of any
    * chat; this stays the same object until one of the values in it changes. Read this, not
@@ -1424,7 +1426,7 @@
   /** Least time between two re-reads of a session triggered by tool activity. */
   const SUMMARY_TOOL_INTERVAL_MS = 5000;
 
-  function rawSession(key: string): SessionSummary | undefined {
+  function rawSession(key: string): Readonly<SessionSummary> | undefined {
     return sessions.find((s) => sessionKey(s) === key);
   }
 

@@ -55,24 +55,96 @@ export function deriveRunActivity(run: RunActivityInput): {
 }
 
 /**
+ * Exhaustive classification of every field on `ActiveRunState` with respect to the sidebar
+ * session list (`ListedRun`). Adding a field to `ActiveRunState` fails TypeScript checking
+ * here until it is explicitly marked `'listed'` (projected into `ListedRun` and covered in
+ * `sessionStatus.test.ts` and `liveSessionList.svelte.test.ts`) or `'ignored'` (not rendered
+ * by the session list).
+ */
+export const ACTIVE_RUN_LIST_FIELDS = {
+  // Projected into `ListedRun` (read by `listedRun()` and `deriveRunActivity()`):
+  status: 'listed',
+  toolCalls: 'listed',
+  parts: 'listed',
+  pendingApproval: 'listed',
+  pendingQuestion: 'listed',
+  servedModel: 'listed',
+  servedProvider: 'listed',
+  updatedAt: 'listed',
+
+  // Ignored by the session list (chat transcript, notices, timing, reconnect, identity):
+  runId: 'ignored',
+  agentId: 'ignored',
+  sessionId: 'ignored',
+  sessionKey: 'ignored',
+  userText: 'ignored',
+  attachments: 'ignored',
+  sentText: 'ignored',
+  sentImages: 'ignored',
+  content: 'ignored',
+  interim: 'ignored',
+  reasoning: 'ignored',
+  queuedApprovals: 'ignored',
+  answerUnconfirmed: 'ignored',
+  expiredApproval: 'ignored',
+  origin: 'ignored',
+  noticeKind: 'ignored',
+  noticeTitle: 'ignored',
+  noticeText: 'ignored',
+  joined: 'ignored',
+  steers: 'ignored',
+  pendingSteer: 'ignored',
+  usage: 'ignored',
+  requestedModel: 'ignored',
+  requestedProvider: 'ignored',
+  activeRoute: 'ignored',
+  usedRoutes: 'ignored',
+  error: 'ignored',
+  persisted: 'ignored',
+  lastSeq: 'ignored',
+  liveSize: 'ignored',
+  reconnectAttempts: 'ignored',
+  startedAt: 'ignored',
+  endedAt: 'ignored',
+  timing: 'ignored',
+} as const satisfies Record<keyof ActiveRunState, 'listed' | 'ignored'>;
+
+/** `ActiveRunState` fields that affect `ListedRun`; derived directly from `ACTIVE_RUN_LIST_FIELDS`. */
+export type ListedActiveRunField = {
+  [K in keyof typeof ACTIVE_RUN_LIST_FIELDS]: (typeof ACTIVE_RUN_LIST_FIELDS)[K] extends 'listed'
+    ? K
+    : never;
+}[keyof typeof ACTIVE_RUN_LIST_FIELDS];
+
+/** Narrow view passed to `listedRun`, preventing it from reading any `'ignored'` field. */
+export type ListedRunInput = Pick<ActiveRunState, ListedActiveRunField>;
+
+/**
  * All the session list shows of a run. A run changes with every piece of a reply; these few
  * plain values rarely do, so the list reads them and never the run itself.
  */
 export interface ListedRun
-  extends Pick<SessionSummary, 'activity' | 'activityTool' | 'failure' | 'awaiting'> {
+  extends Readonly<Pick<SessionSummary, 'activity' | 'activityTool' | 'failure' | 'awaiting'>> {
   /** Absent when the run leaves the gateway's status alone. */
-  status?: SessionStatus;
-  servedModel: string | null;
-  servedProvider: string | null;
+  readonly status?: SessionStatus;
+  readonly servedModel: string | null;
+  readonly servedProvider: string | null;
   /** Last activity of an unfinished run in Unix seconds, 0 once it ended. */
-  activeAt: number;
+  readonly activeAt: number;
   /** The run's own card shows an approval. */
-  approvalOpen: boolean;
+  readonly approvalOpen: boolean;
 }
 
-export function listedRun(run: ActiveRunState): ListedRun {
+// `keepUnchanged` compares `ListedRun` values with `===`, so every field must stay a primitive.
+type Primitive = string | number | boolean | null | undefined;
+type AssertTrue<T extends true> = T;
+type _AssertFlatListedRun = AssertTrue<ListedRun[keyof ListedRun] extends Primitive ? true : never>;
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+export function listedRun(run: ListedRunInput): ListedRun {
   const ended = isRunTerminal(run.status);
-  const listed: ListedRun = {
+  const listed: Mutable<ListedRun> = {
     servedModel: run.servedModel,
     servedProvider: run.servedProvider,
     // While a turn streams, the time of last activity follows the stream.

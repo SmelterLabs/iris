@@ -193,18 +193,68 @@ describe('Updated grouping', () => {
     expect(groups.length).toBeGreaterThan(9);
   });
 
+  it('formats month labels via UTC calendar dates so a cached formatter cannot drift across time zones', () => {
+    const seen: { arg: number | Date | undefined; timeZone: string }[] = [];
+    const descriptor = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'format')!;
+    Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', {
+      ...descriptor,
+      get(this: Intl.DateTimeFormat) {
+        const bound = descriptor.get!.call(this) as (value?: number | Date) => string;
+        const timeZone = this.resolvedOptions().timeZone;
+        return (value?: number | Date) => {
+          seen.push({ arg: value, timeZone });
+          return bound(value);
+        };
+      },
+    });
+    onTestFinished(() => {
+      Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', descriptor);
+    });
+
+    calendarBucket(at(5, 1, 0, 30), now, 1);
+    calendarBucket(at(12, 5, 10, 0, 2025), now, 1);
+    expect(seen).toEqual([
+      { arg: Date.UTC(2026, 4, 1), timeZone: 'UTC' },
+      { arg: Date.UTC(2025, 11, 5), timeZone: 'UTC' },
+    ]);
+  });
+
   it('names the month of the local day after the computer moved to another time zone', () => {
-    onTestFinished(() => void vi.unstubAllEnvs());
-    // The first hour of a month is still the month before in every zone further west.
-    for (const [zone, offset] of [['Pacific/Kiritimati', -840], ['Pacific/Pago_Pago', 660]] as const) {
+    const originalZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const originalOffset = new Date(Date.UTC(2026, 4, 1)).getTimezoneOffset();
+    const restoreZone = () => {
+      // On Windows, unstubbing (deleting) TZ alone leaves Node stuck on the last stubbed zone
+      // unless the original zone is written back before unstubbing.
+      vi.stubEnv('TZ', originalZone);
+      vi.unstubAllEnvs();
+    };
+    onTestFinished(restoreZone);
+
+    // May 1 00:30 in UTC+14 is still April everywhere west; May 31 23:30 in UTC-11 is already
+    // June everywhere east. Likewise Dec 1 / Dec 31 cross the year boundary for MONTH_AND_YEAR.
+    const cases = [
+      { zone: 'Pacific/Kiritimati', offset: -840, day: 1, hour: 0, minute: 30 },
+      { zone: 'Pacific/Pago_Pago', offset: 660, day: 31, hour: 23, minute: 30 },
+    ] as const;
+    for (const { zone, offset, day, hour, minute } of cases) {
       vi.stubEnv('TZ', zone);
-      expect(new Date().getTimezoneOffset()).toBe(offset);
-      const firstHour = at(5, 1, 0, 30);
-      expect(calendarBucket(firstHour, at(6, 17, 15), 1)).toMatchObject({
+      expect(new Date(Date.UTC(2026, 4, 1)).getTimezoneOffset()).toBe(offset);
+      const nowInZone = at(6, 17, 15);
+      const mayEdge = at(5, day, hour, minute);
+      expect(calendarBucket(mayEdge, nowInZone, 1)).toMatchObject({
         key: 'month-2026-5',
-        label: monthLabel(firstHour, false),
+        label: monthLabel(mayEdge, false),
+      });
+      const decEdge = at(12, day, hour, minute, 2025);
+      expect(calendarBucket(decEdge, nowInZone, 1)).toMatchObject({
+        key: 'month-2025-12',
+        label: monthLabel(decEdge, true),
       });
     }
+
+    // Verify the restore sequence returns Node's local offset so later tests never see a leaked TZ.
+    restoreZone();
+    expect(new Date(Date.UTC(2026, 4, 1)).getTimezoneOffset()).toBe(originalOffset);
   });
 
   it('moves the week boundary with the first day of the week', () => {
