@@ -47,6 +47,17 @@ export function mergeSessionList(
   return [...kept, ...listed];
 }
 
+/**
+ * Whether two lists hold the same sessions with the same values. Most answers of a host bring
+ * nothing new, and drawing thousands of rows again for them takes longer than this.
+ */
+export function sameSessions(a: readonly SessionSummary[], b: readonly SessionSummary[]): boolean {
+  return a.length === b.length && a.every((session, i) => {
+    const fields = Object.keys(session) as (keyof SessionSummary)[];
+    return fields.length === Object.keys(b[i]).length && fields.every((field) => session[field] === b[i][field]);
+  });
+}
+
 /** The fields a rename changes. */
 export const TITLE_FIELDS = ['title', 'titleOrigin', 'titleSource'] as const;
 

@@ -44,7 +44,7 @@ From top to bottom:
 
 1. **Search sessions** with **+ New** beside it.
 2. **Agent chips.** Click an agent to show only its sessions; click it again or **All** to show every agent. When an agent has unread sessions, a subtle green count badge appears on the right side of its chip so you can spot activity on other agents without switching filters (sessions held in a Smart Folder count on the folder instead). Drag a chip to [put the agents in the order you want](#arranging-the-agent-chips).
-3. If an agent's host cannot be reached, a banner such as **1 offline (Alpha)**. The sessions of the other agents stay usable. **Retry** tries again; it shows a spinner and **Retrying…** until the attempt is over.
+3. If an agent's host cannot be reached, a banner such as **1 offline (Alpha)**. Its last known sessions stay in the list, and the sessions of the other agents load and update without waiting for it. **Retry** tries again; it shows a spinner and **Retrying…** until the attempt is over.
 4. **Pinned.** Pinned sessions are listed here and leave their group below. Shift-click a session to pin or unpin it.
 5. **Sessions**, titled **Projects** when grouped by project. Hover the header for **+** (a new session, or the **New project** dialog when grouped by project) and the filter button that opens the view menu.
 6. **Smart Folders**, once you have created one.

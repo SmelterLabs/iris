@@ -65,7 +65,10 @@ beforeEach(() => {
   seq = 0;
   vi.useFakeTimers();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
-  vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions: [session], errors: [] });
+  // One answer brings a host's sessions with its state and its approvals.
+  vi.mocked(ipc.listAllSessions).mockImplementation(async () => ({
+    sessions: [session], errors: [], health: (await ipc.getHostsHealth())[0], approvals: await ipc.listPendingApprovals(),
+  }));
   vi.mocked(ipc.getSession).mockResolvedValue(session);
   vi.mocked(ipc.getSessionMessages).mockResolvedValue([{ id: 1, role: 'user', content: 'Continue' }]);
   vi.mocked(ipc.getModelOptions).mockResolvedValue({ model: 'demo', provider: 'test', providers: [] });

@@ -232,6 +232,12 @@ pub struct AgentFetchError {
 pub struct AllSessionsResponse {
     pub sessions: Vec<NormalizedSession>,
     pub errors: Vec<AgentFetchError>,
+    /// The state and the open approvals of the one host that was asked for; absent when every
+    /// host was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<HostHealthStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals: Option<Vec<GatewayPendingApproval>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1267,7 +1273,7 @@ impl GatewayClient {
                 Err(err) => errors.push(err),
             }
         }
-        AllSessionsResponse { sessions, errors }
+        AllSessionsResponse { sessions, errors, health: None, approvals: None }
     }
 
     pub async fn create_session(

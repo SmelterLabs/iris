@@ -55,7 +55,6 @@
     forkThroughMessage,
     generateSessionTitle,
     getAppBootstrap,
-    getHostsHealth,
     answerRunQuestion,
     getModelOptions,
     getRun,
@@ -273,7 +272,7 @@
     titleRecordsToPersist,
     titleVariants,
   } from './lib/sessionTitles';
-  import { TITLE_FIELDS, mergeSessionList, withFields } from './lib/sessionList';
+  import { TITLE_FIELDS, mergeSessionList, sameSessions, withFields } from './lib/sessionList';
   import {
     DEFAULT_STATUS_BAR_ACCOUNT_USAGE,
     mergeSessionMetrics,
@@ -1770,30 +1769,26 @@
   }
 
   /** Prune missing sessions and retry only genuinely unnamed backfill candidates. */
-  function reconcileTitleRecords(list: SessionSummary[], errors: AgentFetchError[]) {
+  function reconcileTitleRecords(list: SessionSummary[], answered: ReadonlySet<string>) {
     if (!bootstrap || !localStateLoaded) return;
     const counts = new Map<string, number>();
     for (const s of list) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
-    const failed = new Set(errors.map((e) => e.agentId));
     const agentIds = new Set(bootstrap.config.agents.map((a) => a.id));
     titleRecords = pruneTitleRecords(titleRecords, {
       agentIds,
-      completeAgentIds: new Set(
-        [...agentIds].filter((id) => !failed.has(id) && (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT),
-      ),
+      completeAgentIds: new Set([...answered].filter((id) => (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT)),
       liveKeys: new Set(list.map(sessionKey)),
     });
     for (const key of [...titleBackfillRetry]) {
       const agentId = key.slice(0, key.indexOf(':'));
-      if (failed.has(agentId)) continue;
+      if (!answered.has(agentId)) continue;
       titleBackfillRetry.delete(key);
       titleBackfill.release(key);
       offerTitleBackfill({ agentId, id: key.slice(agentId.length + 1) });
     }
     // What a gateway can do may have changed (a restart, a plugin installed meanwhile): ask
     // again when nothing usable is known, and otherwise only now and then.
-    for (const agentId of agentIds) {
-      if (failed.has(agentId)) continue;
+    for (const agentId of answered) {
       const known = titleCapsByAgent[agentId];
       const age = Date.now() - (titleCapsAskedAt.get(agentId) ?? 0);
       if (!canRequestTitle(known) || age > TITLE_CAPS_MAX_AGE_MS) {
@@ -2344,10 +2339,11 @@
   }
 
   // What could not be read is asked for again when another chat is opened, the lists are reset or
-  // the hosts were read again; not because the attempt ended, which would repeat it without end.
+  // its host was read again; not because the attempt ended, which would repeat it without end.
   const metadataAgentId = $derived(selectedSession?.agentId ?? null);
+  const metadataHost = $derived(hostHealth.find((h) => h.hostId === selectedSession?.hostId));
   $effect(() => {
-    void [selectedSessionKey, modelOptionsByAgent, skillsByAgent, hostHealth];
+    void [selectedSessionKey, modelOptionsByAgent, skillsByAgent, metadataHost];
     const agentId = metadataAgentId;
     if (agentId) untrack(() => void ensureAgentMetadata(agentId));
   });
@@ -2385,7 +2381,7 @@
           if (!latest.includes(key)) remoteRunningRefreshedFor.delete(key);
         }
         remoteRunning = change.running;
-        if (change.refresh && !loadingSessions) void refreshAll();
+        if (change.refresh) void refreshAll();
       } catch {
         // A hint only: the sidebar keeps what it last knew.
       }
@@ -2522,10 +2518,6 @@
     if (gatewayPushRefreshTimer) clearTimeout(gatewayPushRefreshTimer);
     gatewayPushRefreshTimer = setTimeout(() => {
       gatewayPushRefreshTimer = null;
-      if (loadingSessions) {
-        scheduleGatewayRefresh(300);
-        return;
-      }
       void refreshAll();
     }, delayMs);
   }
@@ -2568,78 +2560,139 @@
     });
 
     if (!rawSession(key)) {
-      if (!loadingSessions) void refreshAll();
+      void refreshAll();
     } else if (turn.origin === 'external' || turn.inProgress) {
       // The message that started it, and what it did so far, are in the stored transcript.
       invalidateHistory(key);
     }
   }
 
-  async function refreshAll() {
+  /** The question each host is being asked, and the one that follows it. A host has one at a time. */
+  const hostAsks = new Map<string, { answered: Promise<void>; next: Promise<void> | null }>();
+  /** Bumped when configuration changes so queued follow-up questions from before do not fire. */
+  let hostAsksGen = 0;
+  /** Hosts that were offline when last asked. They are still asked, but nothing waits for them. */
+  const awayHosts = new Set<string>();
+
+  /**
+   * Read the sessions, the state and the approvals of every host. Each host's part shows when that
+   * host answers. The promise settles when all have, without those that were already offline unless
+   * `waitForAway`.
+   */
+  async function refreshAll(waitForAway = false) {
+    // Startup reads everything once it knows the hosts.
+    if (!bootstrap) return;
     loadingSessions = true;
     actionError = null;
     void refreshSessionLinks();
+    const { hosts, agents } = bootstrap.config;
+    // An agent on a host that is not configured is an error to show, too.
+    const hostIds = new Set([...hosts.map((h) => h.id), ...agents.map((a) => a.hostId)]);
+    await Promise.all(
+      [...hostIds].map((id) => {
+        const wait = waitForAway || !awayHosts.has(id);
+        const answered = refreshHost(id);
+        return wait ? answered : undefined;
+      }),
+    );
+    loadingSessions = false;
+    firstLoadDone = true;
+    readJobsSoon();
+  }
+
+  /**
+   * Ask one host. While it is being asked, one more question follows that answer, which may be
+   * older than what the caller wants to see. Nobody waits for the second one when the first found
+   * the host offline.
+   */
+  function refreshHost(hostId: string): Promise<void> {
+    const asking = hostAsks.get(hostId);
+    if (asking) {
+      const gen = hostAsksGen;
+      return (asking.next ??= asking.answered.then(() => {
+        if (gen !== hostAsksGen) return;
+        const again = refreshHost(hostId);
+        return awayHosts.has(hostId) ? undefined : again;
+      }));
+    }
+    // Replaced or removed when the configuration changes: an answer from before is not taken.
+    const isCurrent = () => hostAsks.get(hostId)?.answered === answered;
+    const answered: Promise<void> = askHost(hostId, isCurrent)
+      .catch((err) => {
+        if (!isCurrent()) return;
+        actionError = err instanceof Error ? err.message : String(err);
+        takeApprovals(null);
+      })
+      .then(() => {
+        if (isCurrent()) hostAsks.delete(hostId);
+      });
+    hostAsks.set(hostId, { answered, next: null });
+    return answered;
+  }
+
+  async function askHost(hostId: string, isCurrent: () => boolean) {
     const requestedAtMs = Date.now();
     const revision = titleRevision;
-    try {
-      const [health, sessRes, approvals] = await Promise.all([
-        getHostsHealth(),
-        listAllSessions({ limit: SESSION_PAGE_LIMIT }),
-        listApprovals(),
-      ]);
-      const prevSelected = selectedSession;
-      const prevKey = prevSelected ? sessionKey(prevSelected) : null;
-      hostHealth = health;
-      // With the state of the hosts, which tells an answered request from an unreachable one.
-      takeApprovals(approvals);
-      // The list was read a moment ago: a session created since, a message counted for a
-      // running turn and a name given since are kept (see sessionList.ts).
-      const listed = mergeSessionList(sessions, sessRes.sessions, {
-        requestedAtMs,
-        isLive: hasLiveRun,
-        createdAtMs: createdHereAtMs,
-        openedKey: prevKey && readAloneKeys.has(prevKey) ? prevKey : null,
-        reviewTitle: (previous, fresh) => reviewGatewayTitle(previous, fresh, revision),
-      });
-      for (const [key, atMs] of createdHereAtMs) {
-        if (atMs < requestedAtMs) createdHereAtMs.delete(key);
+    const answer = await listAllSessions({ limit: SESSION_PAGE_LIMIT }, hostId);
+    if (!isCurrent() || !bootstrap) return;
+    const { hosts, agents } = bootstrap.config;
+    const ofHost = new Set(agents.filter((a) => a.hostId === hostId).map((a) => a.id));
+    const failed = new Set(answer.errors.map((e) => e.agentId));
+    const answered = new Set([...ofHost].filter((id) => !failed.has(id)));
+    /** `all` with the part of these agents replaced, in the order the agents are configured. */
+    const withPart = <T extends { agentId: string }>(all: T[], ids: ReadonlySet<string>, part: T[]) =>
+      agents.flatMap(({ id }) => (ids.has(id) ? part : all).filter((item) => item.agentId === id));
+
+    const prevSelected = selectedSession;
+    const prevKey = prevSelected ? sessionKey(prevSelected) : null;
+    const { health } = answer;
+    if (health) {
+      if (health.online) awayHosts.delete(hostId);
+      else awayHosts.add(hostId);
+      hostHealth = hosts.flatMap(({ id }) => (id === hostId ? health : (hostHealth.find((h) => h.hostId === id) ?? [])));
+    }
+    // With the state of the host, which tells an answered request from an unreachable one.
+    takeApprovals(withPart(gatewayApprovals, ofHost, answer.approvals ?? []));
+    // The list was read a moment ago: a session created since, a message counted for a
+    // running turn and a name given since are kept (see sessionList.ts). So are the sessions
+    // of an agent that did not answer.
+    const before = sessions.filter((s) => answered.has(s.agentId));
+    const listed = mergeSessionList(before, answer.sessions, {
+      requestedAtMs,
+      isLive: hasLiveRun,
+      createdAtMs: createdHereAtMs,
+      openedKey: prevKey && readAloneKeys.has(prevKey) ? prevKey : null,
+      reviewTitle: (previous, fresh) => reviewGatewayTitle(previous, fresh, revision),
+    });
+    for (const [key, atMs] of createdHereAtMs) {
+      if (atMs < requestedAtMs && answered.has(key.slice(0, key.indexOf(':')))) createdHereAtMs.delete(key);
+    }
+    if (!sameSessions(before, listed)) sessions = withPart(sessions, answered, listed);
+    fetchErrors = withPart(fetchErrors, ofHost, answer.errors);
+    pruneSeenFor(listed, answered);
+    // Also the path taken after a gateway restart or reconnect.
+    if (prevSelected && ofHost.has(prevSelected.agentId)) refreshSelectedSessionMetrics();
+    reconcileTitleRecords(listed, answered);
+    if (prevSelected && prevKey && !activeRuns[prevKey]) {
+      const nextSelected = answer.sessions.find((s) => sessionKey(s) === prevKey);
+      if (
+        nextSelected &&
+        (nextSelected.updatedAt > prevSelected.updatedAt ||
+          nextSelected.messageCount > prevSelected.messageCount)
+      ) {
+        invalidateHistory(prevKey);
       }
-      sessions = listed;
-      fetchErrors = sessRes.errors;
-      pruneSeenFor(listed, sessRes.errors);
-      // Also the path taken after a gateway restart or reconnect.
-      refreshSelectedSessionMetrics();
-      reconcileTitleRecords(listed, sessRes.errors);
-      if (prevSelected && prevKey && !activeRuns[prevKey]) {
-        const nextSelected = sessRes.sessions.find((s) => sessionKey(s) === prevKey);
-        if (
-          nextSelected &&
-          (nextSelected.updatedAt > prevSelected.updatedAt ||
-            nextSelected.messageCount > prevSelected.messageCount)
-        ) {
-          invalidateHistory(prevKey);
-        }
-      }
-    } catch (err) {
-      actionError = err instanceof Error ? err.message : String(err);
-    } finally {
-      loadingSessions = false;
-      firstLoadDone = true;
-      readJobsSoon();
     }
   }
 
   /** Forget the seen markers of sessions that no longer exist (see `pruneSeenMarkers`). */
-  function pruneSeenFor(list: SessionSummary[], errors: AgentFetchError[]) {
+  function pruneSeenFor(list: SessionSummary[], answered: ReadonlySet<string>) {
     if (!seenReady || !bootstrap) return;
     const counts = new Map<string, number>();
     for (const s of list) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
-    const failed = new Set(errors.map((e) => e.agentId));
     const agentIds = new Set(bootstrap.config.agents.map((a) => a.id));
     const completeAgentIds = new Set(
-      [...agentIds].filter(
-        (id) => !failed.has(id) && (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT,
-      ),
+      [...answered].filter((id) => (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT),
     );
     setSeenMarkers(
       pruneSeenMarkers(seenMarkers, {
@@ -3323,12 +3376,18 @@
     for (const p of pendingSessions) {
       if (!agentIds.has(p.agentId)) forgetPending(sessionKey(p));
     }
+    fetchErrors = fetchErrors.filter((e) => agentIds.has(e.agentId));
+    setGatewayApprovals(gatewayApprovals.filter((a) => agentIds.has(a.agentId)));
     hostHealth = hostHealth.filter((h) => config.hosts.some((host) => host.id === h.hostId));
     // An agent may now point at another host or profile, so its cached skills and models are stale.
     skillsByAgent = {};
     modelOptionsByAgent = {};
     metricsBySession = {};
     metricsFetchedAt.clear();
+    // A host may have another address, or be gone: what it is being asked now no longer counts.
+    hostAsksGen += 1;
+    hostAsks.clear();
+    awayHosts.clear();
     void refreshAll();
     // An agent may have been added, or moved to a gateway on this computer.
     void refreshSessionLinks().then(() => openSessionConnections());
@@ -5037,9 +5096,7 @@
       invalidateHistory(sessionKey(selectedSession));
     }
     void pollRemoteRunning();
-    if (!loadingSessions) {
-      void refreshAll();
-    }
+    void refreshAll();
   }
 
   async function openDeepLinkTarget(target: DeepLinkTarget) {

@@ -78,7 +78,10 @@ beforeEach(() => {
   seq = 0;
   vi.useFakeTimers();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
-  vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions, errors: [] });
+  // One answer brings a host's sessions with its state and its approvals.
+  vi.mocked(ipc.listAllSessions).mockImplementation(async () => ({
+    sessions, errors: [], health: (await ipc.getHostsHealth())[0], approvals: await ipc.listPendingApprovals(),
+  }));
   vi.mocked(ipc.getSession).mockImplementation(async (_agent, id) => sessions.find((s) => s.id === id)!);
   vi.mocked(ipc.getSessionMessages).mockResolvedValue([{ id: 1, role: 'user', content: 'Continue' }]);
   vi.mocked(ipc.getModelOptions).mockResolvedValue({ model: 'demo', provider: 'test', providers: [] });
@@ -303,6 +306,8 @@ it('opens on a new chat with the saved requests and ideas, and leaves no row beh
 });
 
 it('does not ask an agent for its models over and over when it cannot answer', async () => {
+  vi.mocked(ipc.getHostsHealth).mockImplementation(async () =>
+    [{ hostId: 'local', name: 'Local Gateway', online: false, status: 'offline' } as HostHealthStatus]);
   // Stops a loop, which would otherwise never give the test a chance to fail.
   vi.mocked(ipc.getModelOptions).mockImplementation(() =>
     vi.mocked(ipc.getModelOptions).mock.calls.length > 20 ? new Promise(() => {}) : Promise.reject(new Error('offline')));

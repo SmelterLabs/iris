@@ -671,7 +671,28 @@ pub async fn list_all_sessions_hybrid(
             }
         }
     }
-    AllSessionsResponse { sessions, errors }
+    AllSessionsResponse { sessions, errors, health: None, approvals: None }
+}
+
+/// The sessions, state and open approvals of one host, in one answer: a host that does not answer
+/// holds back only its own, and keeps a browser waiting on one connection instead of three.
+pub async fn list_host_sessions(
+    state: &AppState,
+    mut cfg: IrisConfig,
+    host_id: &str,
+    query: &SessionListQuery,
+) -> Result<AllSessionsResponse, String> {
+    cfg.hosts.retain(|h| h.id == host_id);
+    cfg.agents.retain(|a| a.host_id == host_id);
+    if cfg.hosts.is_empty() && cfg.agents.is_empty() {
+        return Err(format!("unknown host id '{host_id}'"));
+    }
+    let (list, mut health, approvals) = tokio::join!(
+        list_all_sessions_hybrid(state, &cfg, query),
+        all_hosts_health_hybrid(state, &cfg),
+        list_pending_approvals_hybrid(state, &cfg),
+    );
+    Ok(AllSessionsResponse { health: health.pop(), approvals: Some(approvals), ..list })
 }
 
 pub async fn get_session_native(
@@ -3322,6 +3343,119 @@ mod tests {
             }),
         ));
         (state, tickets)
+    }
+
+    /// The fixture's host on this computer, and `host-far`, reached over the HTTP API at `far`.
+    fn with_far_host(state: &AppState, far: &str) -> IrisConfig {
+        let mut cfg = state.snapshot_config().unwrap();
+        let mut host = cfg.hosts[0].clone();
+        host.id = "host-far".into();
+        host.base_url = far.into();
+        host.session_connection = crate::config::SessionConnection::Api;
+        let mut agent = cfg.agents[0].clone();
+        agent.id = "far".into();
+        agent.host_id = host.id.clone();
+        cfg.hosts.push(host);
+        cfg.agents.push(agent);
+        cfg
+    }
+
+    fn cached_row(id: &str) -> NormalizedSession {
+        serde_json::from_value(json!({
+            "id": id, "title": id, "preview": "", "hostId": "host-a", "agentId": "alpha", "agentName": "Alpha",
+            "agentColor": "blue", "projectName": "Demo", "status": "idle", "pinned": false, "archived": false,
+            "createdAt": 1, "updatedAt": 2, "messageCount": 3,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_cached_list_of_one_host_asks_no_other_host() {
+        let far = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        far.set_nonblocking(true).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Its session connection is not open yet, as right after the start of Iris.
+        let state = crate::media_stream::tests::fixture(&dir, "http://127.0.0.1:9");
+        state.session_cache.set_host("host-a", &[cached_row("one")]);
+        let cfg = with_far_host(&state, &format!("http://{}", far.local_addr().unwrap()));
+
+        let near = list_host_sessions(&state, cfg.clone(), "host-a", &SessionListQuery::default()).await.unwrap();
+        assert_eq!(near.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["one"]);
+        assert!(near.errors.is_empty());
+        assert_eq!(near.health.unwrap().status, "connecting");
+        assert!(near.approvals.unwrap().is_empty());
+        assert_eq!(far.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "the other host was asked");
+
+        let unknown = list_host_sessions(&state, cfg, "host-gone", &SessionListQuery::default()).await;
+        assert_eq!(unknown.unwrap_err(), "unknown host id 'host-gone'");
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_host_answers_for_itself_and_a_caller_without_a_host_gets_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::media_stream::tests::fixture(&dir, "http://127.0.0.1:9");
+        state.session_cache.set_host("host-a", &[cached_row("one")]);
+        let cfg = with_far_host(&state, "http://127.0.0.1:1");
+
+        let far = list_host_sessions(&state, cfg.clone(), "host-far", &SessionListQuery::default()).await.unwrap();
+        assert!(far.sessions.is_empty());
+        assert_eq!(far.errors.iter().map(|e| e.agent_id.as_str()).collect::<Vec<_>>(), ["far"]);
+        let health = far.health.unwrap();
+        assert_eq!((health.host_id.as_str(), health.online), ("host-far", false));
+
+        let all = list_all_sessions_hybrid(&state, &cfg, &SessionListQuery::default()).await;
+        assert_eq!((all.sessions.len(), all.errors.len()), (1, 1));
+        let sent = serde_json::to_value(&all).unwrap();
+        assert_eq!((sent.get("health"), sent.get("approvals")), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_list_with_an_agent_missing_is_never_cached_as_the_whole_one() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let failing = Arc::new(AtomicBool::new(false));
+        let fails = Arc::clone(&failing);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let worker = uri.query().is_some_and(|q| q.contains("profile=worker"));
+            let status = if worker && fails.load(Ordering::SeqCst) { 500 } else { 200 };
+            let id = if worker { "of-worker" } else { "of-alpha" };
+            async move {
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap(),
+                    axum::Json(json!({ "sessions": [{ "id": id, "title": id, "started_at": 1 }], "total": 1 })),
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let mut cfg = state.snapshot_config().unwrap();
+        let mut worker = cfg.agents[0].clone();
+        worker.id = "worker".into();
+        worker.profile = Some("worker".into());
+        cfg.agents.push(worker);
+        let cached = || {
+            let mut ids: Vec<String> =
+                state.session_cache.get_host("host-a").unwrap().into_iter().map(|s| s.id).collect();
+            ids.sort();
+            ids
+        };
+
+        let whole = list_host_sessions(&state, cfg.clone(), "host-a", &SessionListQuery::default()).await.unwrap();
+        assert!(whole.errors.is_empty(), "{:?}", whole.errors);
+        assert_eq!(cached(), ["of-alpha", "of-worker"]);
+
+        failing.store(true, Ordering::SeqCst);
+        let part = list_host_sessions(&state, cfg, "host-a", &SessionListQuery::default()).await.unwrap();
+        assert_eq!(part.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["of-alpha"]);
+        assert_eq!(part.errors.iter().map(|e| e.agent_id.as_str()).collect::<Vec<_>>(), ["worker"]);
+        assert_eq!(cached(), ["of-alpha", "of-worker"]);
+        server.abort();
     }
 
     #[tokio::test]
