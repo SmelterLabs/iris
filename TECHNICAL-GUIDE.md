@@ -150,6 +150,15 @@ On Unix, Iris closes what it keeps there to other accounts ([private files](src-
 
 [Inline media](docs/conversation.md#inline-media-in-replies) belongs to the mounted reply. A refreshed session summary can reach the same keyed reply repeatedly. Rebuilding a video even from a cached URL resets playback and starts metadata sizing again, so the renderer retains unchanged players. Fullscreen uses the same player and browser controls. Run the [chat media check](src/dev/check_chat_media.py) against the dev server with Python Playwright, Chromium and FFmpeg to verify playback, keyboard focus and scroll across refreshes.
 
+### Requests while a reply streams
+
+Every event of a running turn replaces the chat's `SessionSummary` and `ActiveRunState` objects. An effect that reads a field of either (`session.agentId`) runs again for each streamed piece, and so does an effect of a child that is given `agentId={session.agentId}`. On a slow connection those requests queue in front of everything else, **Stop** included. An effect that calls the backend therefore reads plain values:
+
+- **Which chat:** a `$derived` id, such as `shownAgentId` and `shownSessionId` in [ChatWorkspace.svelte](src/lib/components/ChatWorkspace.svelte).
+- **What a turn can change:** `chatReadMark(session, run)` in [runs.ts](src/lib/runs.ts), which changes with each finished tool call while a turn runs and with the summary object otherwise. Background tasks, older pages for Changes and account usage use it. Host capabilities and delegation routing wait for the end of the turn; opening the attach menu asks for the capabilities at any time.
+
+[streamRequests.svelte.test.ts](src/streamRequests.svelte.test.ts) mounts the app and counts every backend call while a reply streams; a new effect that asks for each piece fails it.
+
 ### Audio and video streaming
 
 `resolve_inline_media` checks the agent, host, path and canonical extension. Images still use bounded data URLs and documents return metadata. For audio and video, [the registry](src-tauri/src/media_stream.rs) returns a random UUIDv4 capability as `streamUrl`. Desktop starts a loopback listener on first use at `http://127.0.0.1:<ephemeral-port>/media/{token}`. Web clients receive a relative `/api/media/{token}` on the server origin. Treat these URLs as temporary secrets and keep them out of logs.

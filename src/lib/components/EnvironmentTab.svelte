@@ -23,6 +23,7 @@
   import { sessionChangeTotals, sessionRowTag, type SessionChangeRow } from '../sessionChanges';
   import { listBackgroundTasks } from '../ipc';
   import { railRequests } from '../railRequests.svelte';
+  import { chatReadMark } from '../runs';
   import type { RightRailTabProps } from '../rightRailTabs';
   import { DASH, formatCompactTokens } from '../statusBar';
   import type { BackgroundTaskList, ProjectPin } from '../types';
@@ -106,27 +107,31 @@
   }
 
   // Lazily load Background Tasks only while active and their section is shown.
+  const agentId = $derived(session?.agentId ?? null);
+  const sessionId = $derived(session?.id ?? null);
+  const localOnly = $derived(Boolean(session?.localOnly));
+  const taskReadMark = $derived(chatReadMark(session, context.activeRun));
+  const wantTasks = $derived(
+    active && viewMode === 'overview' && isSectionVisible('backgroundTasks'),
+  );
   $effect(() => {
-    const s = session;
-    const wantTasks = active && viewMode === 'overview' && isSectionVisible('backgroundTasks');
+    void taskReadMark;
     void refreshNonce;
 
-    if (!s) {
+    if (!agentId || !sessionId || localOnly) {
       taskList = null;
       return;
     }
 
     let cancelled = false;
-    if (wantTasks && !s.localOnly) {
-      tasksLoader(s.agentId, { sessionId: s.id, includeExited: true })
+    if (wantTasks) {
+      tasksLoader(agentId, { sessionId, includeExited: true })
         .then((res) => {
           if (!cancelled) taskList = res;
         })
         .catch(() => {
           if (!cancelled) taskList = null;
         });
-    } else if (s.localOnly) {
-      taskList = null;
     }
 
     return () => {
@@ -138,11 +143,12 @@
   // holds what matters: the session is replaced on every refresh, the pins are not.
   const projectPins = $derived(context.projectPins ?? null);
   const pinKey = $derived(projectPins?.pins.map((pin) => `${pin.id} ${pin.path}`).join('\n') ?? '');
+  const wantPins = $derived(active && viewMode === 'overview' && isSectionVisible('pinned'));
   let gonePins = $state.raw<ReadonlySet<string>>(new Set());
   let pinError = $state('');
   $effect(() => {
     void refreshNonce;
-    if (!pinKey || !active || viewMode !== 'overview' || !isSectionVisible('pinned')) return;
+    if (!pinKey || !wantPins) return;
     let cancelled = false;
     void findGonePins(untrack(() => projectPins?.pins ?? []), listFolder).then((gone) => {
       if (!cancelled) gonePins = gone;

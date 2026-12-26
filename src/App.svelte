@@ -124,6 +124,7 @@
     expireRunApproval,
     isAlreadyResolvedResponse,
     isApprovalAlreadySettled,
+    chatReadMark,
     isRunTerminal,
     isSameApproval,
   } from './lib/runs';
@@ -688,13 +689,19 @@
     }
   }
 
+  const accountUsageAgentId = $derived.by(
+    () => selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null,
+  );
+  const accountUsageReadMark = $derived.by(() => chatReadMark(selectedSession, selectedRun));
   $effect(() => {
+    void accountUsageReadMark;
+    void selectedSessionKey;
     const enabled =
       statusBarVisible &&
       statusBarAccountUsage &&
       !statusBarHiddenItems.includes('account-usage') &&
       Boolean(bootstrap);
-    const agentId = selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null;
+    const agentId = accountUsageAgentId;
     if (!enabled || !agentId) return;
     void untrack(() => refreshAccountUsage(agentId));
   });
