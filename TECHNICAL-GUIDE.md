@@ -26,7 +26,7 @@ pnpm run tauri dev
 
 [Tauri configuration](src-tauri/tauri.conf.json) starts Vite on port 1420; [Vite](vite.config.ts) uses a strict port and 1421 for HMR when `TAURI_DEV_HOST` is set. Do not start a second Vite server on that port. `pnpm run dev` alone is for frontend development: it serves the app in [standalone Preview mode](#standalone-preview-mode) and the [fixture pages](#verification), and is not a substitute for the Rust backend.
 
-For a second desktop window, set `IRIS_ALLOW_MULTI_INSTANCE=1` in the test process only. Set `IRIS_CONFIG_PATH` to a new file in a separate directory; on Windows use a separate `WEBVIEW2_USER_DATA_FOLDER` for the app webview, especially with different webview flags. The embedded Browser has its own profile. A different config file alone does **not** isolate OS credentials, the local gateway, OS protocol registration or external accounts. Use disposable host references and a test gateway. Close the test instance when finished.
+For a second desktop window, set `IRIS_ALLOW_MULTI_INSTANCE=1` and `IRIS_WEB_ACCESS_LOCAL_ONLY=1` in the test process only. Set `IRIS_CONFIG_PATH` to a new file in a separate directory; on Windows use a separate `WEBVIEW2_USER_DATA_FOLDER` for the app webview, especially with different webview flags. The embedded Browser has its own profile. A different config file alone does **not** isolate OS credentials, the local gateway, OS protocol registration or external accounts. Use disposable host references and a test gateway. Close the test instance when finished.
 
 For a native build use `pnpm run tauri build --no-bundle` for the executable or `pnpm run tauri build` for platform bundles. The CLI runs the frontend build and embeds `dist/`; a bare Cargo build is not equivalent. Standard output is under `src-tauri/target/release/` unless the Cargo target directory was overridden. The Windows installer is under `bundle/nsis/` there. A local build does not publish a release, and its installer is **not fit to publish**: it carries the paths of the machine that built it. Use the release build below.
 
@@ -381,6 +381,12 @@ python -m pytest plugins/iris-gateway-bridge/tests
 python scripts/gen_gateway_contract.py --check
 python -m pytest scripts/tests
 python scripts/check_private_terms.py
+```
+
+Tests listen on `127.0.0.1` only. Windows Firewall asks about any program that listens beyond this computer, and asks again for every newly built test program. The one test that has to, which checks that no other program can take Iris's port, is therefore skipped on Windows. Run it there before a release and after changing how Iris listens ([web_access.rs](src-tauri/src/web_access.rs), [web_connections.rs](src-tauri/src/web_connections.rs)). It works whether the firewall request is allowed or refused:
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml no_other_program_can_take_the_port -- --ignored
 ```
 
 Use a Python environment with pytest. Inspect skipped or ignored tests: link creation can require OS rights, and live gateway and model-turn probes are not ordinary unit tests. Do not enable those against real accounts as part of routine verification. The targeted web command avoids compiling the [desktop keyring example](src-tauri/examples/set_secret.rs), which imports a desktop-only type. Default and web-only Rust results overlap. The [private-terms check](scripts/check_private_terms.py) needs a populated local denylist or `IRIS_PRIVATE_TERMS_FILE`; without one it exits successfully without scanning.

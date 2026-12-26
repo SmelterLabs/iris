@@ -774,7 +774,12 @@ mod tests {
     /// While Iris answers on every address of the computer, no other program can take its
     /// port on one of them and be sent the connections instead.
     /// (macOS has no such protection to ask for.)
+    ///
+    /// This is the only test that listens beyond this computer. Windows Firewall asks about
+    /// that once for every newly built test program, so there it runs only when asked for:
+    /// `cargo test --manifest-path src-tauri/Cargo.toml no_other_program_can_take_the_port -- --ignored`
     #[cfg(any(windows, target_os = "linux"))]
+    #[cfg_attr(windows, ignore = "makes Windows Firewall ask; run it when changing how Iris listens")]
     #[tokio::test]
     async fn no_other_program_can_take_the_port_on_one_address() {
         let port = free_port().await;
