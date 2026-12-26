@@ -451,4 +451,35 @@ describe('SessionSidebar virtualized long lists', () => {
     expect(root.querySelector('[data-search-everything]')).not.toBeNull();
     expect(rows(root).length).toBeLessThan(60);
   });
+
+  it('syncs scrollTop when a lower project expands into virtualization and tracks stepped selection down and up', async () => {
+    const sessions = makeSessions(300);
+    const { root, scroller, props } = renderSidebar({ sessions, groupBy: 'project' });
+    // Scroll down while unvirtualized (preview lists are short), then expand a huge project.
+    setScrollerMetrics(scroller, { clientHeight: 600, scrollHeight: 10_000 });
+    scroller.scrollTop = 2_400;
+    scroller.dispatchEvent(new Event('scroll'));
+    flushSync();
+    const showAll = [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('Show all'),
+    );
+    expect(showAll).not.toBeNull();
+    showAll!.click();
+    flushSync();
+    await tick();
+    expect(rows(root).length).toBeLessThan(70);
+
+    // Switch back to flat date grouping and step selection downward past the initial window, then back up.
+    props.groupBy = 'updated';
+    flushSync();
+    for (const idx of [0, 35, 95, 180, 12]) {
+      const target = sessions[idx];
+      props.selectedSessionKey = `${target.agentId}:${target.id}`;
+      flushSync();
+      await tick();
+      const selectedBtn = root.querySelector<HTMLButtonElement>('[data-session-row] button[aria-current="true"]');
+      expect(selectedBtn?.textContent).toContain(target.title);
+      expect(rows(root).length).toBeLessThan(60);
+    }
+  });
 });

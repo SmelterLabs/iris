@@ -1364,13 +1364,31 @@
     if (!nestedGroups && flatItems.length > VIRTUAL_THRESHOLD) return true;
     if (nestedGroups && !collapsedSet.has(SESSIONS_SECTION_ID)) {
       for (const g of groups) {
-        if (expandedGroups[g.key] && g.sessions.length > VIRTUAL_THRESHOLD) return true;
+        if (
+          g.sessions.length > VIRTUAL_THRESHOLD &&
+          !isCollapsed(g.key) &&
+          visibleSlice(g.key, g.sessions).length > VIRTUAL_THRESHOLD
+        ) {
+          return true;
+        }
       }
     }
     for (const f of smartFolders) {
       if (f.open && (view.byFolderId.get(f.id)?.length ?? 0) > VIRTUAL_THRESHOLD) return true;
     }
     return false;
+  });
+
+  let wasVirtualized = false;
+  $effect(() => {
+    const active = anyListVirtualized;
+    if (active && !wasVirtualized && scrollEl) {
+      const live = scrollEl.scrollTop;
+      if (live > 0 && untrack(() => scrollTop) === 0) {
+        scrollTop = live;
+      }
+    }
+    wasVirtualized = active;
   });
 
   function syncListOffsets() {
@@ -1388,7 +1406,11 @@
       const nextFlat = offsetInScroller(flatListEl, scroller);
       if (nextFlat !== flatListOffset) flatListOffset = nextFlat;
     }
-    if (!searching && subListEls.size > 0 && (Object.values(expandedGroups).some(Boolean) || smartFolders.some((f) => f.open))) {
+    if (
+      !searching &&
+      subListEls.size > 0 &&
+      ((nestedGroups && !collapsedSet.has(SESSIONS_SECTION_ID)) || smartFolders.some((f) => f.open))
+    ) {
       let changed = false;
       const nextSub: Record<string, number> = {};
       for (const [id, el] of subListEls) {
