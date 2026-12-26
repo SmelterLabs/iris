@@ -44,6 +44,17 @@
     watchSessionTasks,
   } from '../sessionTaskActivity.svelte';
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
+  import {
+    VIRTUAL_THRESHOLD,
+    buildFlatLayout,
+    computeFlatWindow,
+    computeUniformWindow,
+    estimateSidebarHeights,
+    flattenSessionGroups,
+    scrollTopForFlatIndex,
+    scrollTopForUniformIndex,
+    shouldUpdateScrollWindow,
+  } from '../sidebarWindow';
   import { textScaleStyle } from '../textZoom';
   import { pullToRefresh } from '../pullToRefresh';
   import { agentChipLabel, countUnreadByAgent, formatUnreadCount } from '../unread';
@@ -455,7 +466,7 @@
   const AUTOSCROLL_EDGE_PX = 44;
   const AUTOSCROLL_MAX_STEP_PX = 16;
 
-  let scrollEl: HTMLDivElement | null = null;
+  let scrollEl = $state<HTMLDivElement | null>(null);
   let reorderAnnouncement = $state('');
   let endActiveDrag: (() => void) | null = null;
 
@@ -1236,17 +1247,45 @@
     });
   });
 
+  let skipNextScrollReset = false;
+
   // Reveal a deep-linked session without wiping matching filters.
   $effect(() => {
     const target = revealSession;
     if (!target || target.seq === lastRevealSessionSeq) return;
     lastRevealSessionSeq = target.seq;
     untrack(() => {
-      if (search) search = '';
+      let filterChanged = false;
+      if (search) {
+        if (search.trim()) filterChanged = true;
+        search = '';
+      }
       if (agentFilter !== null && agentFilter !== target.agentId) {
         agentFilter = null;
+        filterChanged = true;
       }
-      if (target.archived) showArchived = true;
+      if (target.archived && !showArchived) {
+        showArchived = true;
+        filterChanged = true;
+      }
+      if (filterChanged) skipNextScrollReset = true;
+      if (selectedSessionKey) {
+        const hidden: string[] = [];
+        const isPinned = view.pinned.some((s) => sessionKey(s) === selectedSessionKey);
+        if (isPinned) {
+          if (collapsedSet.has(PINNED_SECTION_ID)) hidden.push(PINNED_SECTION_ID);
+        } else {
+          if (collapsedSet.has(SESSIONS_SECTION_ID)) hidden.push(SESSIONS_SECTION_ID);
+          const owner = groups.find((g) => g.sessions.some((s) => sessionKey(s) === selectedSessionKey));
+          if (owner && !owner.headless) {
+            const id = collapsedGroupId(groupBy, owner.key);
+            if (collapsedSet.has(id)) hidden.push(id);
+          }
+        }
+        if (hidden.length > 0) {
+          onCollapsedGroupsChange(setCollapsedGroups(collapsedGroups, hidden, false));
+        }
+      }
     });
   });
 
@@ -1281,6 +1320,461 @@
   function agentColorForGroup(sample: SessionSummary | undefined): string | undefined {
     return sample?.agentColor;
   }
+
+  // ---- Virtualized windowing for long session lists ----
+
+  let scrollTop = $state(0);
+  let viewportHeight = $state(0);
+  let searchListEl = $state<HTMLDivElement | null>(null);
+  let pinnedListEl = $state<HTMLDivElement | null>(null);
+  let flatListEl = $state<HTMLDivElement | null>(null);
+  let searchListOffset = $state(0);
+  let pinnedListOffset = $state(0);
+  let flatListOffset = $state(0);
+  let subListOffsets = $state<Record<string, number>>({});
+  const subListEls = new Map<string, HTMLElement>();
+
+  function trackSubList(el: HTMLElement, id: string) {
+    subListEls.set(id, el);
+    return {
+      destroy() {
+        if (subListEls.get(id) === el) subListEls.delete(id);
+      },
+    };
+  }
+
+  function offsetInScroller(el: HTMLElement | null, scroller: HTMLElement | null): number {
+    if (!el || !scroller) return 0;
+    let y = 0;
+    let node: HTMLElement | null = el;
+    while (node && node !== scroller) {
+      y += node.offsetTop;
+      node = node.offsetParent as HTMLElement | null;
+    }
+    if (node === scroller) return y;
+    const scRect = scroller.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    if (scRect.height === 0 && elRect.height === 0) return 0;
+    return Math.max(0, Math.round(elRect.top - scRect.top + scroller.scrollTop));
+  }
+
+  const anyListVirtualized = $derived.by(() => {
+    if (searching) return searchResults.length > VIRTUAL_THRESHOLD;
+    if (!collapsedSet.has(PINNED_SECTION_ID) && view.pinned.length > VIRTUAL_THRESHOLD) return true;
+    if (!nestedGroups && flatItems.length > VIRTUAL_THRESHOLD) return true;
+    if (nestedGroups && !collapsedSet.has(SESSIONS_SECTION_ID)) {
+      for (const g of groups) {
+        if (expandedGroups[g.key] && g.sessions.length > VIRTUAL_THRESHOLD) return true;
+      }
+    }
+    for (const f of smartFolders) {
+      if (f.open && (view.byFolderId.get(f.id)?.length ?? 0) > VIRTUAL_THRESHOLD) return true;
+    }
+    return false;
+  });
+
+  function syncListOffsets() {
+    const scroller = scrollEl;
+    if (!scroller || !anyListVirtualized) return;
+    if (searching && searchResults.length > VIRTUAL_THRESHOLD) {
+      const nextSearch = offsetInScroller(searchListEl, scroller);
+      if (nextSearch !== searchListOffset) searchListOffset = nextSearch;
+    }
+    if (!searching && view.pinned.length > VIRTUAL_THRESHOLD) {
+      const nextPinned = offsetInScroller(pinnedListEl, scroller);
+      if (nextPinned !== pinnedListOffset) pinnedListOffset = nextPinned;
+    }
+    if (!searching && !nestedGroups && flatItems.length > VIRTUAL_THRESHOLD) {
+      const nextFlat = offsetInScroller(flatListEl, scroller);
+      if (nextFlat !== flatListOffset) flatListOffset = nextFlat;
+    }
+    if (!searching && subListEls.size > 0 && (Object.values(expandedGroups).some(Boolean) || smartFolders.some((f) => f.open))) {
+      let changed = false;
+      const nextSub: Record<string, number> = {};
+      for (const [id, el] of subListEls) {
+        const y = offsetInScroller(el, scroller);
+        nextSub[id] = y;
+        if (subListOffsets[id] !== y) changed = true;
+      }
+      if (changed || Object.keys(subListOffsets).length !== subListEls.size) {
+        subListOffsets = nextSub;
+      }
+    } else if (Object.keys(subListOffsets).length > 0) {
+      subListOffsets = {};
+    }
+  }
+
+  const heightKey = $derived(`${density}:${textSize}:${viewport.touch ? 1 : 0}`);
+  let measuredHeights = $state<{
+    key: string;
+    row: number | null;
+    caption: number | null;
+    folderRow: number | null;
+  }>({ key: '', row: null, caption: null, folderRow: null });
+
+  const itemHeights = $derived.by(() => {
+    const est = estimateSidebarHeights({ density, textSize, touch: viewport.touch });
+    if (measuredHeights.key !== heightKey) return est;
+    return {
+      row: measuredHeights.row ?? est.row,
+      caption: measuredHeights.caption ?? est.caption,
+      gap: est.gap,
+    };
+  });
+
+  const folderItemHeights = $derived.by(() => {
+    const est = estimateSidebarHeights({ density, textSize, touch: viewport.touch, inFolder: true });
+    if (measuredHeights.key !== heightKey) return est;
+    return {
+      row: measuredHeights.folderRow ?? est.row,
+      caption: est.caption,
+      gap: est.gap,
+    };
+  });
+
+  const flatItems = $derived.by(() =>
+    searching || nestedGroups || collapsedSet.has(SESSIONS_SECTION_ID)
+      ? []
+      : flattenSessionGroups(groups, isCollapsed, sessionKey),
+  );
+  const flatLayout = $derived(buildFlatLayout(flatItems, itemHeights));
+  const flatWindow = $derived(
+    computeFlatWindow(flatLayout, {
+      scrollTop,
+      viewportHeight,
+      listOffsetTop: flatListOffset,
+    }),
+  );
+  const flatVisibleItems = $derived(flatItems.slice(flatWindow.start, flatWindow.end));
+
+  const searchWindow = $derived(
+    searching
+      ? computeUniformWindow(searchResults.length, itemHeights.row, itemHeights.gap, {
+          scrollTop,
+          viewportHeight,
+          listOffsetTop: searchListOffset,
+        })
+      : null,
+  );
+  const searchVisibleItems = $derived(
+    searchWindow ? searchResults.slice(searchWindow.start, searchWindow.end) : [],
+  );
+
+  const pinnedWindow = $derived(
+    !searching && !collapsedSet.has(PINNED_SECTION_ID)
+      ? computeUniformWindow(view.pinned.length, itemHeights.row, itemHeights.gap, {
+          scrollTop,
+          viewportHeight,
+          listOffsetTop: pinnedListOffset,
+        })
+      : null,
+  );
+  const pinnedVisibleItems = $derived(
+    pinnedWindow ? view.pinned.slice(pinnedWindow.start, pinnedWindow.end) : [],
+  );
+
+  function nestedGroupWindow(groupKey: string, count: number) {
+    return computeUniformWindow(count, itemHeights.row, itemHeights.gap, {
+      scrollTop,
+      viewportHeight,
+      listOffsetTop: subListOffsets[`group:${groupKey}`] ?? 0,
+    });
+  }
+
+  function smartFolderWindow(folderId: string, count: number) {
+    return computeUniformWindow(count, folderItemHeights.row, folderItemHeights.gap, {
+      scrollTop,
+      viewportHeight,
+      listOffsetTop: subListOffsets[`folder:${folderId}`] ?? 0,
+    });
+  }
+
+  function handleListScroll() {
+    if (!scrollEl || !anyListVirtualized) return;
+    const next = scrollEl.scrollTop;
+    const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+    if (shouldUpdateScrollWindow(scrollTop, next, itemHeights.row, maxScroll)) {
+      scrollTop = next;
+    }
+  }
+
+  // Track viewport height (including drawer open/close and window resize).
+  $effect(() => {
+    const el = scrollEl;
+    if (!el) return;
+    const update = () => {
+      const nextH = el.clientHeight;
+      if (nextH !== viewportHeight) viewportHeight = nextH;
+      syncListOffsets();
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  // Re-measure list container offsets when sections above them change.
+  $effect(() => {
+    if (!anyListVirtualized) return;
+    void [
+      searching,
+      nestedGroups,
+      collapsedGroups,
+      view.pinned.length,
+      groups.length,
+      expandedGroups,
+      smartFolders,
+      viewport.compact,
+      density,
+      textSize,
+      scrollEl,
+      searchListEl,
+      pinnedListEl,
+      flatListEl,
+    ];
+    untrack(() => {
+      void tick().then(syncListOffsets);
+    });
+  });
+
+  // Measure actual rendered row/caption heights once per (density, textSize, touch) tuple,
+  // adjusting scrollTop if items above the viewport changed height so there is no visual jump.
+  $effect(() => {
+    const key = heightKey;
+    const scroller = scrollEl;
+    const needCaption = !searching && !nestedGroups && groups.some((g) => !g.headless);
+    const needFolder = !searching && smartFolders.some((f) => f.open);
+    const alreadyDone =
+      measuredHeights.key === key &&
+      measuredHeights.row !== null &&
+      (!needCaption || measuredHeights.caption !== null) &&
+      (!needFolder || measuredHeights.folderRow !== null);
+    if (!scroller || !anyListVirtualized || alreadyDone) return;
+    // Re-check as the window moves until each needed item kind has been seen once.
+    void [flatWindow.start, searchWindow?.start, pinnedWindow?.start, smartFolders];
+    untrack(() => {
+      const base = measuredHeights.key === key
+        ? measuredHeights
+        : { key, row: null, caption: null, folderRow: null };
+      let row = base.row;
+      let caption = base.caption;
+      let folderRow = base.folderRow;
+      if (row === null) {
+        for (const el of scroller.querySelectorAll<HTMLElement>('[data-session-row]')) {
+          if (el.closest('[data-smart-folder-list]') || el.querySelector('input')) continue;
+          if (el.offsetHeight > 0) {
+            row = el.offsetHeight;
+            break;
+          }
+        }
+      }
+      if (needCaption && caption === null) {
+        const cap = scroller.querySelector<HTMLElement>('[data-group-caption]');
+        if (cap && cap.offsetHeight > 0) caption = cap.offsetHeight;
+      }
+      if (needFolder && folderRow === null) {
+        for (const el of scroller.querySelectorAll<HTMLElement>('[data-smart-folder-list] [data-session-row]')) {
+          if (el.querySelector('input')) continue;
+          if (el.offsetHeight > 0) {
+            folderRow = el.offsetHeight;
+            break;
+          }
+        }
+      }
+      if (
+        measuredHeights.key !== key ||
+        row !== base.row ||
+        caption !== base.caption ||
+        folderRow !== base.folderRow
+      ) {
+        const prevScroll = scroller.scrollTop;
+        let delta = 0;
+        if (prevScroll > 0) {
+          const est = estimateSidebarHeights({ density, textSize, touch: viewport.touch });
+          const nextHeights = {
+            row: row ?? est.row,
+            caption: caption ?? est.caption,
+            gap: est.gap,
+          };
+          if (!searching && !nestedGroups && flatWindow.virtualized && flatWindow.start > 0) {
+            const oldStart = flatLayout.offsets[flatWindow.start];
+            const nextLayout = buildFlatLayout(flatItems, nextHeights);
+            delta = nextLayout.offsets[flatWindow.start] - oldStart;
+          } else if (searching && searchWindow?.virtualized && searchWindow.start > 0) {
+            delta = searchWindow.start * (nextHeights.row - itemHeights.row);
+          }
+        }
+        measuredHeights = { key, row, caption, folderRow };
+        if (delta !== 0) {
+          const adjusted = Math.max(0, prevScroll + delta);
+          scroller.scrollTop = adjusted;
+          scrollTop = adjusted;
+        }
+      }
+    });
+  });
+
+  // Reset scroll to the top when the list view itself changes (search, grouping, filters).
+  const scrollResetKey = $derived(
+    `${search.trim()}\0${groupBy}\0${agentFilter ?? ''}\0${hostFilter ?? ''}\0${showArchived ? 1 : 0}\0${hideAutomated ? 1 : 0}`,
+  );
+  let lastScrollResetKey: string | null = null;
+  $effect(() => {
+    const key = scrollResetKey;
+    if (lastScrollResetKey === null) {
+      lastScrollResetKey = key;
+      return;
+    }
+    if (key === lastScrollResetKey) return;
+    lastScrollResetKey = key;
+    if (skipNextScrollReset) {
+      skipNextScrollReset = false;
+      return;
+    }
+    untrack(() => {
+      scrollTop = 0;
+      if (scrollEl) scrollEl.scrollTop = 0;
+    });
+  });
+
+  // Bring a newly selected (or deep-linked) off-screen session into view.
+  let lastScrolledSelectedKey: string | null = null;
+  let lastScrolledRevealSeq = -1;
+
+  function scrollSelectedIntoView(key: string, forceReveal: boolean): boolean {
+    const liveScrollTop = scrollEl?.scrollTop ?? scrollTop;
+    const vh = scrollEl?.clientHeight ?? viewportHeight;
+    const align = forceReveal ? 'center' : 'nearest';
+    let target: number | null = null;
+    let found = false;
+
+    if (searching) {
+      const idx = searchResults.findIndex((s) => sessionKey(s) === key);
+      if (idx >= 0) {
+        found = true;
+        if (searchResults.length > VIRTUAL_THRESHOLD) {
+          target = scrollTopForUniformIndex(
+            searchResults.length,
+            idx,
+            itemHeights.row,
+            itemHeights.gap,
+            { listOffsetTop: searchListOffset, scrollTop: liveScrollTop, viewportHeight: vh, align },
+          );
+        }
+      }
+    } else {
+      const pinIdx = view.pinned.findIndex((s) => sessionKey(s) === key);
+      if (pinIdx >= 0 && !collapsedSet.has(PINNED_SECTION_ID)) {
+        found = true;
+        if (view.pinned.length > VIRTUAL_THRESHOLD) {
+          target = scrollTopForUniformIndex(
+            view.pinned.length,
+            pinIdx,
+            itemHeights.row,
+            itemHeights.gap,
+            { listOffsetTop: pinnedListOffset, scrollTop: liveScrollTop, viewportHeight: vh, align },
+          );
+        }
+      } else if (!nestedGroups && !collapsedSet.has(SESSIONS_SECTION_ID)) {
+        const idx = flatItems.findIndex(
+          (item) => item.kind === 'session' && sessionKey(item.session) === key,
+        );
+        if (idx >= 0) {
+          found = true;
+          if (flatItems.length > VIRTUAL_THRESHOLD) {
+            target = scrollTopForFlatIndex(flatLayout, idx, {
+              listOffsetTop: flatListOffset,
+              scrollTop: liveScrollTop,
+              viewportHeight: vh,
+              align,
+            });
+          }
+        }
+      } else if (nestedGroups && !collapsedSet.has(SESSIONS_SECTION_ID)) {
+        for (const group of groups) {
+          if (!group.headless && isCollapsed(group.key)) continue;
+          const visible = visibleSlice(group.key, group.sessions);
+          const idx = visible.findIndex((s) => sessionKey(s) === key);
+          if (idx >= 0) {
+            found = true;
+            if (visible.length > VIRTUAL_THRESHOLD) {
+              target = scrollTopForUniformIndex(
+                visible.length,
+                idx,
+                itemHeights.row,
+                itemHeights.gap,
+                {
+                  listOffsetTop: subListOffsets[`group:${group.key}`] ?? 0,
+                  scrollTop: liveScrollTop,
+                  viewportHeight: vh,
+                  align,
+                },
+              );
+            }
+            break;
+          }
+        }
+      }
+      if (!found) {
+        for (const folder of smartFolders) {
+          if (!folder.open) continue;
+          const rows = view.byFolderId.get(folder.id) ?? [];
+          const idx = rows.findIndex((s) => sessionKey(s) === key);
+          if (idx >= 0) {
+            found = true;
+            if (rows.length > VIRTUAL_THRESHOLD) {
+              target = scrollTopForUniformIndex(
+                rows.length,
+                idx,
+                folderItemHeights.row,
+                folderItemHeights.gap,
+                {
+                  listOffsetTop: subListOffsets[`folder:${folder.id}`] ?? 0,
+                  scrollTop: liveScrollTop,
+                  viewportHeight: vh,
+                  align,
+                },
+              );
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    if (!found) return false;
+    if (target !== null) {
+      scrollTop = target;
+      if (scrollEl) {
+        scrollEl.scrollTop = target;
+        const wanted = target;
+        void tick().then(() => {
+          if (scrollEl && Math.abs(scrollEl.scrollTop - wanted) > 2) {
+            scrollEl.scrollTop = wanted;
+          }
+        });
+      }
+    }
+    return true;
+  }
+
+  $effect(() => {
+    const key = selectedSessionKey;
+    const seq = revealSession?.seq ?? -1;
+    if (!key) {
+      lastScrolledSelectedKey = null;
+      return;
+    }
+    const seqChanged = seq !== lastScrolledRevealSeq && seq >= 0;
+    if (key === lastScrolledSelectedKey && !seqChanged) return;
+    void [searching, searchResults, flatItems, groups, view.pinned, collapsedGroups, smartFolders];
+    const found = untrack(() => scrollSelectedIntoView(key, seqChanged));
+    if (found) {
+      lastScrolledSelectedKey = key;
+      if (seqChanged) lastScrolledRevealSeq = seq;
+    }
+  });
 </script>
 
 {#snippet sessionRow(s: SessionSummary, underGroupHeader: boolean, folderId?: string)}
@@ -1532,7 +2026,10 @@
 <!-- Caption separating date or status ranges: small label, hairline, caret and "+" on hover. -->
 {#snippet groupCaption(group: { key: string; label: string; sessions: SessionSummary[] })}
   {@const collapsed = isCollapsed(group.key)}
-  <div class="group/hdr flex select-none items-center gap-2 pb-0.5 pl-2 pr-1 pt-2">
+  <div
+    class="group/hdr flex select-none items-center gap-2 pb-0.5 pl-2 pr-1 pt-2"
+    data-group-caption={group.key}
+  >
     <button
       type="button"
       data-section-toggle
@@ -1743,9 +2240,10 @@
       </div>
     {/if}
   <div
-    class="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2"
+    class="relative min-h-0 flex-1 overflow-y-auto px-1.5 pb-2"
     data-zoom-scroll
     bind:this={scrollEl}
+    onscroll={handleListScroll}
     use:pullToRefresh={{ onRefresh, enabled: drag === null }}
     data-folder-drop={groupBy === 'project' ? 'projects' : undefined}
   >
@@ -1763,10 +2261,16 @@
       {#if searchResults.length === 0}
         {@render emptyNote(`No sessions match “${search.trim()}”.`)}
       {:else}
-        <div class="grid grid-cols-[minmax(0,1fr)] gap-px">
-          {#each searchResults as s (sessionKey(s))}
+        <div class="grid grid-cols-[minmax(0,1fr)] gap-px" bind:this={searchListEl}>
+          {#if searchWindow && searchWindow.topPad > 0}
+            <div class="pointer-events-none" aria-hidden="true" data-virtual-spacer="top" style:height="{searchWindow.topPad}px"></div>
+          {/if}
+          {#each searchVisibleItems as s (sessionKey(s))}
             {@render sessionRow(s, false)}
           {/each}
+          {#if searchWindow && searchWindow.bottomPad > 0}
+            <div class="pointer-events-none" aria-hidden="true" data-virtual-spacer="bottom" style:height="{searchWindow.bottomPad}px"></div>
+          {/if}
         </div>
       {/if}
       {#if onSearchMessages}
@@ -1797,17 +2301,25 @@
       <!-- PINNED -->
       {@render sectionHeader(PINNED_SECTION_ID, 'Pinned')}
       {#if !collapsedSet.has(PINNED_SECTION_ID)}
-        <div class="grid grid-cols-[minmax(0,1fr)] gap-px pb-1">
-          {#each view.pinned as s (sessionKey(s))}
-            {@render sessionRow(s, false)}
-          {:else}
+        <div class="grid grid-cols-[minmax(0,1fr)] gap-px pb-1" bind:this={pinnedListEl}>
+          {#if view.pinned.length === 0}
             <div class="flex min-h-7 items-center gap-1.5 pl-2 text-xs iris-dim">
               <span class="grid size-3.5 shrink-0 place-items-center opacity-70">
                 <SidebarIcon name="pin" size={12} />
               </span>
               <span class="truncate">{viewport.touch ? 'Pin a session from its menu' : 'Shift-click a session to pin'}</span>
             </div>
-          {/each}
+          {:else}
+            {#if pinnedWindow && pinnedWindow.topPad > 0}
+              <div class="pointer-events-none" aria-hidden="true" data-virtual-spacer="top" style:height="{pinnedWindow.topPad}px"></div>
+            {/if}
+            {#each pinnedVisibleItems as s (sessionKey(s))}
+              {@render sessionRow(s, false)}
+            {/each}
+            {#if pinnedWindow && pinnedWindow.bottomPad > 0}
+              <div class="pointer-events-none" aria-hidden="true" data-virtual-spacer="bottom" style:height="{pinnedWindow.bottomPad}px"></div>
+            {/if}
+          {/if}
         </div>
       {/if}
 
@@ -1830,6 +2342,22 @@
                   ? 'Everything here is pinned. Unpin a session to show it here.'
                   : 'No sessions yet',
           )}
+        {:else if !nestedGroups}
+          <div class="grid grid-cols-[minmax(0,1fr)] gap-px" bind:this={flatListEl}>
+            {#if flatWindow.topPad > 0}
+              <div class="pointer-events-none" aria-hidden="true" data-virtual-spacer="top" style:height="{flatWindow.topPad}px"></div>
+            {/if}
+            {#each flatVisibleItems as item (item.key)}
+              {#if item.kind === 'caption'}
+                {@render groupCaption(item.group)}
+              {:else}
+                {@render sessionRow(item.session, false)}
+              {/if}
+            {/each}
+            {#if flatWindow.bottomPad > 0}
+              <div class="pointer-events-none" aria-hidden="true" data-virtual-spacer="bottom" style:height="{flatWindow.bottomPad}px"></div>
+            {/if}
+          </div>
         {:else}
           <div class="grid grid-cols-[minmax(0,1fr)] gap-px">
             {#each groups as group (group.key)}
@@ -1838,6 +2366,8 @@
               {@const movable = reorderEnabled && isReorderableProjectKey(group.key)}
               {@const moveIndex = movable ? reorderableKeys.indexOf(group.key) : -1}
               {@const collapsed = !group.headless && isCollapsed(group.key)}
+              {@const groupWin = !collapsed && visible.length > VIRTUAL_THRESHOLD ? nestedGroupWindow(group.key, visible.length) : null}
+              {@const groupSlice = groupWin ? visible.slice(groupWin.start, groupWin.end) : visible}
               <div
                 class="relative {drag?.key === group.key ? 'opacity-60' : ''}"
                 data-reorder-block={movable ? group.key : undefined}
@@ -1850,17 +2380,22 @@
                   ></div>
                 {/if}
 
-                {#if nestedGroups}
-                  {@render groupRowHeader(group, movable)}
-                {:else if !group.headless}
-                  {@render groupCaption(group)}
-                {/if}
+                {@render groupRowHeader(group, movable)}
 
                 {#if !collapsed && group.sessions.length > 0}
-                  <div class="grid grid-cols-[minmax(0,1fr)] gap-px {nestedGroups ? 'pb-1 pl-2' : ''}">
-                    {#each visible as s (sessionKey(s))}
-                      {@render sessionRow(s, nestedGroups)}
+                  <div
+                    class="grid grid-cols-[minmax(0,1fr)] gap-px pb-1 pl-2"
+                    use:trackSubList={`group:${group.key}`}
+                  >
+                    {#if groupWin && groupWin.topPad > 0}
+                      <div class="pointer-events-none" aria-hidden="true" data-virtual-spacer="top" style:height="{groupWin.topPad}px"></div>
+                    {/if}
+                    {#each groupSlice as s (sessionKey(s))}
+                      {@render sessionRow(s, true)}
                     {/each}
+                    {#if groupWin && groupWin.bottomPad > 0}
+                      <div class="pointer-events-none" aria-hidden="true" data-virtual-spacer="bottom" style:height="{groupWin.bottomPad}px"></div>
+                    {/if}
 
                     {#if hiddenCount > 0}
                       <button
@@ -1870,7 +2405,7 @@
                       >
                         Show all {group.sessions.length} sessions
                       </button>
-                    {:else if nestedGroups && expandedGroups[group.key] && groupPreview(group.sessions).length < group.sessions.length}
+                    {:else if expandedGroups[group.key] && groupPreview(group.sessions).length < group.sessions.length}
                       <button
                         type="button"
                         class="iris-row iris-focus-ring min-h-6.5 truncate px-2 py-0.5 pl-7.5 text-left text-xs iris-dim"
@@ -1956,12 +2491,26 @@
               {/if}
             </button>
             {#if folder.open}
-              <div class="grid grid-cols-[minmax(0,1fr)] gap-px pb-1 pl-2">
-                {#each rows as s (sessionKey(s))}
-                  {@render sessionRow(s, false, folder.id)}
-                {:else}
+              {@const folderWin = rows.length > VIRTUAL_THRESHOLD ? smartFolderWindow(folder.id, rows.length) : null}
+              {@const folderSlice = folderWin ? rows.slice(folderWin.start, folderWin.end) : rows}
+              <div
+                class="grid grid-cols-[minmax(0,1fr)] gap-px pb-1 pl-2"
+                data-smart-folder-list={folder.id}
+                use:trackSubList={`folder:${folder.id}`}
+              >
+                {#if rows.length === 0}
                   <p class="py-1 pl-5 text-xs iris-dim">No matching sessions</p>
-                {/each}
+                {:else}
+                  {#if folderWin && folderWin.topPad > 0}
+                    <div class="pointer-events-none" aria-hidden="true" data-virtual-spacer="top" style:height="{folderWin.topPad}px"></div>
+                  {/if}
+                  {#each folderSlice as s (sessionKey(s))}
+                    {@render sessionRow(s, false, folder.id)}
+                  {/each}
+                  {#if folderWin && folderWin.bottomPad > 0}
+                    <div class="pointer-events-none" aria-hidden="true" data-virtual-spacer="bottom" style:height="{folderWin.bottomPad}px"></div>
+                  {/if}
+                {/if}
               </div>
             {/if}
           {/each}
