@@ -111,11 +111,12 @@ describe('mergeSessionList', () => {
 });
 
 describe('sameSessions', () => {
-  it('sees a changed value, an added field, another order and another length', () => {
+  it('sees a changed value, an added field, distinct undefined keys, another order and another length', () => {
     const list = [session('a'), session('b')];
     expect(sameSessions(list, [session('a'), session('b')])).toBe(true);
     expect(sameSessions(list, [session('a'), session('b', { messageCount: 1 })])).toBe(false);
     expect(sameSessions(list, [session('a'), session('b', { reasoningEffort: 'high' })])).toBe(false);
+    expect(sameSessions([session('a', { reasoningEffort: undefined })], [session('a', { titleSource: undefined })])).toBe(false);
     expect(sameSessions(list, [session('b'), session('a')])).toBe(false);
     expect(sameSessions(list, [session('a')])).toBe(false);
   });

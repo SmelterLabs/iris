@@ -816,8 +816,12 @@
   /** Completed turns that the gateway did not persist to session storage (e.g. slash command replies), by sessionKey. */
   let ephemeralTurnsBySession = $state<Record<string, EphemeralTurn[]>>({});
   let gatewayApprovals = $state<GatewayPendingApproval[]>([]);
-  /** The last listing of approvals failed as a whole: the one before it is still shown. */
-  let approvalsUnread = $state(false);
+  /** The last whole-fleet or per-host listing of approvals failed: the one before it is still shown. */
+  let allApprovalsUnread = $state(false);
+  let unreadApprovalHosts = $state.raw<ReadonlySet<string>>(new Set());
+  const approvalsUnread = $derived(allApprovalsUnread || unreadApprovalHosts.size > 0);
+  /** Bumped whenever approvals change so a stale full-fleet listing cannot overwrite a newer per-host answer. */
+  let approvalsSeq = 0;
   /**
    * Approvals listed by the gateway (outside this window's runs) that stopped waiting, by
    * `agentId:sessionId:requestId`. They are left out of the waiting counts even if a later
@@ -2143,7 +2147,12 @@
     waitingAnchor = waitingCountEl;
     waitingListOpen = true;
     // What another device answered since the last look goes from the list.
-    void listApprovals().then(takeApprovals);
+    const gen = hostAsksGen;
+    const seq = ++approvalsSeq;
+    void listApprovals().then((items) => {
+      if (gen !== hostAsksGen || seq !== approvalsSeq) return;
+      takeApprovals(items);
+    });
   }
 
   function openFromWaitingList(target: FailedItem['target']) {
@@ -2508,10 +2517,13 @@
   /** The approvals the gateways list; null when they could not be read. */
   const listApprovals = () => listPendingApprovals().catch(() => null);
 
-  /** Take over a listing. When it could not be read, the last one stays. */
+  /** Take over a whole-fleet listing. When it could not be read, the last one stays. */
   function takeApprovals(items: GatewayPendingApproval[] | null) {
-    approvalsUnread = items === null;
-    if (items) setGatewayApprovals(items);
+    allApprovalsUnread = items === null;
+    if (items) {
+      unreadApprovalHosts = new Set();
+      setGatewayApprovals(items);
+    }
   }
 
   function scheduleGatewayRefresh(delayMs = 250) {
@@ -2571,6 +2583,8 @@
   const hostAsks = new Map<string, { answered: Promise<void>; next: Promise<void> | null }>();
   /** Bumped when configuration changes so queued follow-up questions from before do not fire. */
   let hostAsksGen = 0;
+  /** Active `refreshAll` calls in the current config generation so overlapping refreshes do not clear `loadingSessions` early. */
+  let refreshesInFlight = 0;
   /** Hosts that were offline when last asked. They are still asked, but nothing waits for them. */
   const awayHosts = new Set<string>();
 
@@ -2582,20 +2596,29 @@
   async function refreshAll(waitForAway = false) {
     // Startup reads everything once it knows the hosts.
     if (!bootstrap) return;
+    const gen = hostAsksGen;
+    refreshesInFlight += 1;
     loadingSessions = true;
     actionError = null;
     void refreshSessionLinks();
     const { hosts, agents } = bootstrap.config;
     // An agent on a host that is not configured is an error to show, too.
     const hostIds = new Set([...hosts.map((h) => h.id), ...agents.map((a) => a.hostId)]);
-    await Promise.all(
-      [...hostIds].map((id) => {
-        const wait = waitForAway || !awayHosts.has(id);
-        const answered = refreshHost(id);
-        return wait ? answered : undefined;
-      }),
-    );
-    loadingSessions = false;
+    try {
+      await Promise.all(
+        [...hostIds].map((id) => {
+          const wait = waitForAway || !awayHosts.has(id);
+          const answered = refreshHost(id, waitForAway);
+          return wait ? answered : undefined;
+        }),
+      );
+    } finally {
+      if (gen === hostAsksGen) {
+        refreshesInFlight = Math.max(0, refreshesInFlight - 1);
+        loadingSessions = refreshesInFlight > 0;
+      }
+    }
+    if (gen !== hostAsksGen) return;
     firstLoadDone = true;
     readJobsSoon();
   }
@@ -2603,17 +2626,20 @@
   /**
    * Ask one host. While it is being asked, one more question follows that answer, which may be
    * older than what the caller wants to see. Nobody waits for the second one when the first found
-   * the host offline.
+   * the host offline, unless `waitForAway` (explicit Retry).
    */
-  function refreshHost(hostId: string): Promise<void> {
+  function refreshHost(hostId: string, waitForAway = false): Promise<void> {
     const asking = hostAsks.get(hostId);
     if (asking) {
       const gen = hostAsksGen;
-      return (asking.next ??= asking.answered.then(() => {
+      const followUp = (asking.next ??= asking.answered.then(() => {
         if (gen !== hostAsksGen) return;
-        const again = refreshHost(hostId);
-        return awayHosts.has(hostId) ? undefined : again;
+        return refreshHost(hostId);
       }));
+      if (waitForAway) return followUp;
+      return asking.answered.then(() =>
+        gen !== hostAsksGen || awayHosts.has(hostId) ? undefined : followUp,
+      );
     }
     // Replaced or removed when the configuration changes: an answer from before is not taken.
     const isCurrent = () => hostAsks.get(hostId)?.answered === answered;
@@ -2621,7 +2647,9 @@
       .catch((err) => {
         if (!isCurrent()) return;
         actionError = err instanceof Error ? err.message : String(err);
-        takeApprovals(null);
+        if (!unreadApprovalHosts.has(hostId)) {
+          unreadApprovalHosts = new Set([...unreadApprovalHosts, hostId]);
+        }
       })
       .then(() => {
         if (isCurrent()) hostAsks.delete(hostId);
@@ -2651,13 +2679,23 @@
       else awayHosts.add(hostId);
       hostHealth = hosts.flatMap(({ id }) => (id === hostId ? health : (hostHealth.find((h) => h.hostId === id) ?? [])));
     }
+    if (unreadApprovalHosts.has(hostId)) {
+      const nextUnread = new Set(unreadApprovalHosts);
+      nextUnread.delete(hostId);
+      unreadApprovalHosts = nextUnread;
+    }
     // With the state of the host, which tells an answered request from an unreachable one.
-    takeApprovals(withPart(gatewayApprovals, ofHost, answer.approvals ?? []));
+    if (answer.approvals !== undefined) {
+      approvalsSeq += 1;
+      allApprovalsUnread = false;
+      setGatewayApprovals(withPart(gatewayApprovals, ofHost, answer.approvals));
+    }
     // The list was read a moment ago: a session created since, a message counted for a
     // running turn and a name given since are kept (see sessionList.ts). So are the sessions
     // of an agent that did not answer.
+    const answeredSessions = answer.sessions.filter((s) => answered.has(s.agentId));
     const before = sessions.filter((s) => answered.has(s.agentId));
-    const listed = mergeSessionList(before, answer.sessions, {
+    const listed = mergeSessionList(before, answeredSessions, {
       requestedAtMs,
       isLive: hasLiveRun,
       createdAtMs: createdHereAtMs,
@@ -2671,10 +2709,10 @@
     fetchErrors = withPart(fetchErrors, ofHost, answer.errors);
     pruneSeenFor(listed, answered);
     // Also the path taken after a gateway restart or reconnect.
-    if (prevSelected && ofHost.has(prevSelected.agentId)) refreshSelectedSessionMetrics();
+    if (prevSelected && answered.has(prevSelected.agentId)) refreshSelectedSessionMetrics();
     reconcileTitleRecords(listed, answered);
     if (prevSelected && prevKey && !activeRuns[prevKey]) {
-      const nextSelected = answer.sessions.find((s) => sessionKey(s) === prevKey);
+      const nextSelected = answeredSessions.find((s) => sessionKey(s) === prevKey);
       if (
         nextSelected &&
         (nextSelected.updatedAt > prevSelected.updatedAt ||
@@ -3378,7 +3416,10 @@
     }
     fetchErrors = fetchErrors.filter((e) => agentIds.has(e.agentId));
     setGatewayApprovals(gatewayApprovals.filter((a) => agentIds.has(a.agentId)));
-    hostHealth = hostHealth.filter((h) => config.hosts.some((host) => host.id === h.hostId));
+    hostHealth = config.hosts.flatMap((host) => {
+      const prev = hostHealth.find((h) => h.hostId === host.id);
+      return prev ? { ...prev, name: host.name, baseUrl: host.baseUrl } : [];
+    });
     // An agent may now point at another host or profile, so its cached skills and models are stale.
     skillsByAgent = {};
     modelOptionsByAgent = {};
@@ -3386,6 +3427,11 @@
     metricsFetchedAt.clear();
     // A host may have another address, or be gone: what it is being asked now no longer counts.
     hostAsksGen += 1;
+    refreshesInFlight = 0;
+    loadingSessions = false;
+    allApprovalsUnread = false;
+    unreadApprovalHosts = new Set();
+    approvalsSeq += 1;
     hostAsks.clear();
     awayHosts.clear();
     void refreshAll();

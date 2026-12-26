@@ -53,8 +53,12 @@ export function mergeSessionList(
  */
 export function sameSessions(a: readonly SessionSummary[], b: readonly SessionSummary[]): boolean {
   return a.length === b.length && a.every((session, i) => {
+    const other = b[i];
     const fields = Object.keys(session) as (keyof SessionSummary)[];
-    return fields.length === Object.keys(b[i]).length && fields.every((field) => session[field] === b[i][field]);
+    return (
+      fields.length === Object.keys(other).length &&
+      fields.every((field) => Object.hasOwn(other, field) && Object.is(session[field], other[field]))
+    );
   });
 }
 
