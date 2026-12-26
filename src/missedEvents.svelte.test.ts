@@ -35,7 +35,8 @@ const text = (seq: number, delta: string) => frame(seq, { event: 'message.delta'
 
 async function emit(next: SseFrame) {
   stream({ kind: 'frame', agentId: 'local-root', runId: 'reply', error: null, frame: next });
-  await settle();
+  // Streamed deltas commit once per animation frame (~16 ms); advance one frame.
+  await settle(20);
 }
 
 async function open() {
