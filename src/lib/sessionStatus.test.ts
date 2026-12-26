@@ -3,6 +3,8 @@ import { applyRunStreamPayload, createInitialRunState } from './runs';
 import {
   deriveRunActivity,
   formatToolName,
+  keepUnchanged,
+  listedRun,
   overlayRunOnSession,
   resolveSessionIndicator,
 } from './sessionStatus';
@@ -116,7 +118,64 @@ describe('deriveRunActivity', () => {
   });
 });
 
+describe('listedRun', () => {
+  const pieces = (count: number, nowMs = 2_000) => {
+    let run = play(event('run.started'), event('message.delta', { delta: 'Here ' }));
+    for (let i = 0; i < count; i += 1) {
+      run = applyRunStreamPayload(run, event('message.delta', { delta: 'more ' }), nowMs);
+    }
+    return listedRun(run);
+  };
+
+  it('stays the same while a reply is streamed, and moves with each second of it', () => {
+    const first = pieces(0);
+    expect(keepUnchanged(first, pieces(50, 2_999))).toBe(first);
+    expect(keepUnchanged(first, pieces(50, 3_000))).toEqual({ ...first, activeAt: 3 });
+  });
+
+  it('changes with everything the list shows of a run', () => {
+    const writing = pieces(1);
+    for (const run of [
+      play(event('run.started')),
+      play(event('tool.started', { tool: 'terminal', tool_call_id: 'call-1' })),
+      play(event('approval.request', { command: 'rm -rf build' })),
+      play(event('clarify.request', { request_id: 'q1', question: 'Tea or coffee?' })),
+      play(event('run.failed')),
+      play(event('run.interrupted')),
+      play(event('run.completed', { output: 'Done' })),
+      { ...play(event('run.started'), event('message.delta', { delta: 'Hi' })), servedModel: 'model-b' },
+      { ...play(event('run.started'), event('message.delta', { delta: 'Hi' })), servedProvider: 'provider-b' },
+    ]) {
+      const next = listedRun(run);
+      expect(keepUnchanged(writing, next)).toBe(next);
+    }
+  });
+});
+
+describe('keepUnchanged', () => {
+  it('keeps the earlier object only when every value is the same', () => {
+    const before = { title: 'One', unread: true };
+    expect(keepUnchanged(before, { title: 'One', unread: true })).toBe(before);
+    expect(keepUnchanged(before, { title: 'Two', unread: true })).toEqual({ title: 'Two', unread: true });
+    expect(keepUnchanged<object>(before, { title: 'One' })).toEqual({ title: 'One' });
+    // As many fields, but not the same ones.
+    expect(keepUnchanged<object>(before, { title: 'One', pinned: undefined })).not.toBe(before);
+    expect(keepUnchanged(undefined, before)).toBe(before);
+  });
+});
+
 describe('overlayRunOnSession', () => {
+  const overlay = (session: SessionSummary, run: ActiveRunState) =>
+    overlayRunOnSession(session, listedRun(run));
+
+  it('moves the last activity with an unfinished run, never back', () => {
+    const run = play(event('run.started'));
+    expect(overlay(makeSession({ updatedAt: 1 }), run).updatedAt).toBe(2);
+    expect(overlay(makeSession({ updatedAt: 90 }), run).updatedAt).toBe(90);
+    const ended = play(event('run.completed', { output: 'Done' }));
+    expect(overlay(makeSession({ updatedAt: 1 }), ended).updatedAt).toBe(1);
+  });
+
   it('returns the same session object when there is no run', () => {
     const session = makeSession();
     expect(overlayRunOnSession(session, undefined)).toBe(session);
@@ -124,11 +183,11 @@ describe('overlayRunOnSession', () => {
   });
 
   it('marks a queued or running run as running with its activity', () => {
-    const queued = overlayRunOnSession(makeSession(), makeRun());
+    const queued = overlay(makeSession(), makeRun());
     expect(queued.status).toBe('running');
     expect(queued.activity).toBe('queued');
 
-    const tool = overlayRunOnSession(
+    const tool = overlay(
       makeSession(),
       play(event('tool.started', { tool: 'terminal', tool_call_id: 'call-1' })),
     );
@@ -139,14 +198,14 @@ describe('overlayRunOnSession', () => {
 
   it('marks a run waiting for approval', () => {
     const run = play(event('approval.request', { command: 'rm -rf build' }));
-    const session = overlayRunOnSession(makeSession(), run);
+    const session = overlay(makeSession(), run);
     expect(session.status).toBe('needs_approval');
     expect(session.activity).toBeUndefined();
   });
 
   it('marks a run whose agent asked a question as waiting for the answer', () => {
     const asked = play(event('clarify.request', { request_id: 'q1', question: 'Tea or coffee?' }));
-    const session = overlayRunOnSession(makeSession(), asked);
+    const session = overlay(makeSession(), asked);
     expect(session).toMatchObject({ status: 'needs_approval', awaiting: 'answer' });
     expect(resolveSessionIndicator(session)).toEqual({
       symbol: 'approval',
@@ -154,20 +213,20 @@ describe('overlayRunOnSession', () => {
       sweep: false,
     });
     // An approval keeps its own words, and a finished turn waits for nothing.
-    expect(overlayRunOnSession(makeSession(), play(event('approval.request', { command: 'rm -rf build' }))).awaiting).toBeUndefined();
+    expect(overlay(makeSession(), play(event('approval.request', { command: 'rm -rf build' }))).awaiting).toBeUndefined();
     const ended = play(
       event('clarify.request', { request_id: 'q1', question: 'Tea or coffee?' }),
       event('run.completed', { output: 'Tea.' }),
     );
-    expect(overlayRunOnSession(makeSession(), ended).status).not.toBe('needs_approval');
+    expect(overlay(makeSession(), ended).status).not.toBe('needs_approval');
   });
 
   it('marks failed and interrupted runs as errors and says which', () => {
-    expect(overlayRunOnSession(makeSession(), play(event('run.failed')))).toMatchObject({
+    expect(overlay(makeSession(), play(event('run.failed')))).toMatchObject({
       status: 'error',
       failure: 'failed',
     });
-    expect(overlayRunOnSession(makeSession(), play(event('run.interrupted')))).toMatchObject({
+    expect(overlay(makeSession(), play(event('run.interrupted')))).toMatchObject({
       status: 'error',
       failure: 'interrupted',
     });
@@ -177,7 +236,7 @@ describe('overlayRunOnSession', () => {
     const run = play(
       event('run.completed', { output: 'Done', runtime: { model: 'model-b', provider: 'provider-b' } }),
     );
-    const session = overlayRunOnSession(makeSession(), run);
+    const session = overlay(makeSession(), run);
     expect(session.status).toBe('idle');
     expect(session.model).toBe('model-b');
     expect(session.provider).toBe('provider-b');

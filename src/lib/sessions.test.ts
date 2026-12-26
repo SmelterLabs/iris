@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   DEFAULT_SESSION_VIEW,
   applyProjectOrder,
@@ -180,6 +180,31 @@ describe('Updated grouping', () => {
     expect(label(at(6, 7))).toBe('Earlier this month');
     expect(label(at(5, 31))).toBe(monthLabel(at(5, 31), false));
     expect(label(at(12, 5, 10, 0, 2025))).toBe(monthLabel(at(12, 5, 10, 0, 2025), true));
+  });
+
+  it('builds no formatter to group a list, however many old sessions it holds', () => {
+    const old = Array.from({ length: 300 }, (_, i) =>
+      makeSession({ id: `old-${i}`, updatedAt: at(1 + (i % 5), 1 + (i % 28), 10, 0, 2025 + (i % 2)) }),
+    );
+    const build = vi.spyOn(Intl, 'DateTimeFormat');
+    const groups = organizeSessions(old, { groupBy: 'updated', orderBy: 'updated', direction: 'desc', nowSec: now });
+    expect(build).not.toHaveBeenCalled();
+    build.mockRestore();
+    expect(groups.length).toBeGreaterThan(9);
+  });
+
+  it('names the month of the local day after the computer moved to another time zone', () => {
+    onTestFinished(() => void vi.unstubAllEnvs());
+    // The first hour of a month is still the month before in every zone further west.
+    for (const [zone, offset] of [['Pacific/Kiritimati', -840], ['Pacific/Pago_Pago', 660]] as const) {
+      vi.stubEnv('TZ', zone);
+      expect(new Date().getTimezoneOffset()).toBe(offset);
+      const firstHour = at(5, 1, 0, 30);
+      expect(calendarBucket(firstHour, at(6, 17, 15), 1)).toMatchObject({
+        key: 'month-2026-5',
+        label: monthLabel(firstHour, false),
+      });
+    }
   });
 
   it('moves the week boundary with the first day of the week', () => {
