@@ -47,6 +47,7 @@ import type {
   RestartResumeUpdatedEvent,
   RunStreamPayload,
   SeenMarkers,
+  SeenMarkersPatch,
   SessionLinkStatus,
   SessionListQuery,
   SessionMetrics,
@@ -222,6 +223,15 @@ export async function getSessionSeen(): Promise<unknown> {
 export async function saveSessionSeen(markers: SeenMarkers): Promise<void> {
   if (!isTauriRuntime()) return;
   return invokeCommand<void>('save_session_seen', { markers });
+}
+
+export async function patchSessionSeen(patch: SeenMarkersPatch): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const args: Record<string, unknown> = {};
+  if (patch.upsert && Object.keys(patch.upsert).length > 0) args.upsert = patch.upsert;
+  if (patch.remove && patch.remove.length > 0) args.remove = patch.remove;
+  if (!args.upsert && !args.remove) return;
+  return invokeCommand<void>('patch_session_seen', args);
 }
 
 export async function removeProject(projectId: string): Promise<ProjectConfig[]> {

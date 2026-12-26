@@ -640,6 +640,7 @@ describe('the Preview mode backend', () => {
       'sandboxes_list',
       'load_local_session_state',
       'get_session_seen',
+      'patch_session_seen',
       'get_session_links',
       'get_hosts_health',
       'list_all_sessions',
@@ -655,6 +656,22 @@ describe('the Preview mode backend', () => {
       'run_restart_resume',
     ];
     expect(previewCommandNames()).toEqual(expect.arrayContaining(startup));
+  });
+
+  it('merges upserts and removals in patch_session_seen', async () => {
+    await call('save_session_seen', {
+      markers: {
+        'agent-a:s1': { updatedAt: 10, messageCount: 2 },
+        'agent-a:s2': { updatedAt: 20, messageCount: 3 },
+      },
+    });
+    await call('patch_session_seen', {
+      upsert: { 'agent-a:s1': { updatedAt: 30, messageCount: 5 } },
+      remove: ['agent-a:s2'],
+    });
+    expect(await call('get_session_seen')).toEqual({
+      'agent-a:s1': { updatedAt: 30, messageCount: 5 },
+    });
   });
 
   it('supplies per-host GPU fixtures and omits unknown hosts', async () => {

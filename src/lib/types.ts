@@ -669,6 +669,12 @@ export interface SeenMarker {
 /** Seen markers keyed by session key (`<agentId>:<sessionId>`). */
 export type SeenMarkers = Record<string, SeenMarker>;
 
+/** Incremental update to stored seen markers: only changed or removed session keys. */
+export interface SeenMarkersPatch {
+  upsert?: SeenMarkers;
+  remove?: string[];
+}
+
 export interface AgentFetchError {
   hostId: string;
   agentId: string;

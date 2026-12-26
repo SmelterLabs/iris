@@ -1344,6 +1344,17 @@ const handlers: Record<string, Handler> = {
     state.seen = clone(record(markers));
     return null;
   },
+  patch_session_seen: ({ upsert, remove }) => {
+    if (Array.isArray(remove)) {
+      for (const key of remove) {
+        if (typeof key === 'string') delete state.seen[key];
+      }
+    }
+    for (const [key, marker] of Object.entries(record(upsert))) {
+      if (key) state.seen[key] = clone(marker);
+    }
+    return null;
+  },
   take_pending_deep_link: () => null,
   check_host_secret: () => true,
   set_host_secret: () => true,

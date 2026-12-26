@@ -86,12 +86,12 @@
     loadLocalSessionState,
     missedRunEvents,
     patchSession,
+    patchSessionSeen,
     respondPendingApproval,
     runRestartResume,
     saveAgentSettings,
     saveLocalSessionState,
     saveNewSessionDefaults,
-    saveSessionSeen,
     setActiveSessionHint,
     setSessionModel,
     steerRun,
@@ -308,13 +308,18 @@
     type Turn,
   } from './lib/transcript';
   import {
+    createSeenDelta,
     forgetSeenMarker,
+    hasPendingSeenDelta,
     isSessionUnread,
     markSessionRead,
     markSessionUnread,
     parseSeenMarkers,
     pruneSeenMarkers,
     reconcileSeenMarkers,
+    recordSeenDelta,
+    restoreSeenPatch,
+    takeSeenPatch,
   } from './lib/unread';
   import {
     SIDEBAR_DEFAULT_WIDTH,
@@ -1247,25 +1252,72 @@
   let seenReady = $state(false);
   let windowFocused = $state(typeof document === 'undefined' ? true : document.hasFocus());
   let seenSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let seenSaveInFlight = 0;
+  let seenSaveRetryCount = 0;
+  let seenDestroyed = false;
+  const pendingSeenDelta = createSeenDelta();
 
   // The session the user is looking at: open in the chat view of a focused window.
   const onScreenSessionKey = $derived(
     windowFocused && activeView === 'sessions' && !settingsOpen ? selectedSessionKey : null,
   );
 
-  function scheduleSeenSave() {
+  function scheduleSeenSave(delayMs = 400) {
+    if (seenDestroyed || !hasPendingSeenDelta(pendingSeenDelta)) return;
     if (seenSaveTimer) clearTimeout(seenSaveTimer);
     seenSaveTimer = setTimeout(() => {
       seenSaveTimer = null;
-      // Non-fatal: the markers are saved again with the next change.
-      void saveSessionSeen(seenMarkers).catch(() => {});
-    }, 400);
+      flushSeenSave();
+    }, delayMs);
+  }
+
+  function flushSeenSave(force = false) {
+    if (seenSaveTimer) {
+      clearTimeout(seenSaveTimer);
+      seenSaveTimer = null;
+    }
+    if (seenSaveInFlight > 0 && !force) return;
+    const patch = takeSeenPatch(pendingSeenDelta);
+    if (!patch) return;
+    seenSaveInFlight += 1;
+    void patchSessionSeen(patch)
+      .then(() => {
+        seenSaveRetryCount = 0;
+        seenSaveInFlight = Math.max(0, seenSaveInFlight - 1);
+        if (!seenDestroyed && seenSaveInFlight === 0 && hasPendingSeenDelta(pendingSeenDelta)) {
+          flushSeenSave();
+        }
+      })
+      .catch(() => {
+        seenSaveInFlight = Math.max(0, seenSaveInFlight - 1);
+        // Keep unsent keys using the latest local state so a dropped connection retries cleanly.
+        restoreSeenPatch(pendingSeenDelta, patch, seenMarkers);
+        if (!seenDestroyed && seenSaveRetryCount < 4) {
+          const delay = Math.min(15_000, 2000 * 2 ** seenSaveRetryCount);
+          seenSaveRetryCount += 1;
+          scheduleSeenSave(delay);
+        }
+      });
+  }
+
+  function retryPendingSeenSave() {
+    if (seenDestroyed || !hasPendingSeenDelta(pendingSeenDelta)) return;
+    seenSaveRetryCount = 0;
+    scheduleSeenSave(0);
+  }
+
+  function handleSeenUnload() {
+    flushSeenSave(true);
   }
 
   function setSeenMarkers(next: SeenMarkers) {
     if (next === seenMarkers) return;
+    const prev = seenMarkers;
     seenMarkers = next;
-    scheduleSeenSave();
+    if (recordSeenDelta(pendingSeenDelta, prev, next)) {
+      seenSaveRetryCount = 0;
+      scheduleSeenSave();
+    }
   }
 
   // First sight of a session counts as read; the session on screen is read as it changes.
@@ -3033,6 +3085,7 @@
    * slow for it. Read again what those events would have changed.
    */
   function handleEventsMissed() {
+    retryPendingSeenSave();
     for (const [key, run] of Object.entries(activeRuns)) {
       if (!isRunTerminal(run.status)) holdAndCatchUp(key, run.runId);
     }
@@ -3393,6 +3446,8 @@
       agentSettings = parseAgentSettings(data.config.agentSettings);
       await restoreLocalSessionState(data.config);
       window.addEventListener('beforeunload', flushLocalSessionState);
+      window.addEventListener('beforeunload', handleSeenUnload);
+      window.addEventListener('online', retryPendingSeenSave);
       try {
         seenMarkers = parseSeenMarkers(await getSessionSeen());
       } catch {
@@ -3443,10 +3498,10 @@
     if (zoomSaveTimer) clearTimeout(zoomSaveTimer);
     if (updateCheckTimer) clearInterval(updateCheckTimer);
     unlistenFolderDrops?.();
-    if (seenSaveTimer) {
-      clearTimeout(seenSaveTimer);
-      void saveSessionSeen(seenMarkers).catch(() => {});
-    }
+    seenDestroyed = true;
+    window.removeEventListener('beforeunload', handleSeenUnload);
+    window.removeEventListener('online', retryPendingSeenSave);
+    flushSeenSave(true);
     for (const timer of reconnectTimers.values()) {
       clearTimeout(timer);
     }

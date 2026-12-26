@@ -188,6 +188,8 @@ pub struct AppState {
     pub links: Arc<session_link::SessionLinks>,
     /// Startup session metadata cache (`session-cache.json` beside `config.json`, zero secrets).
     pub session_cache: Arc<native_gateway::SessionCacheStore>,
+    /// Unread seen markers (`session-seen.json` beside `config.json`, zero secrets).
+    pub session_seen: Arc<session_seen::SessionSeenStore>,
     pub deploy: Arc<DeployManager>,
     pub restart_resume: Arc<restart_resume::RestartResumeManager>,
     pub active_streams: Arc<Mutex<HashMap<String, AbortHandle>>>,
@@ -207,6 +209,7 @@ impl AppState {
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
         let session_cache = Arc::new(native_gateway::SessionCacheStore::beside_config(&config_path));
+        let session_seen = Arc::new(session_seen::SessionSeenStore::beside_config(&config_path));
         let restart_resume = Arc::new(restart_resume::RestartResumeManager::beside_config(&config_path));
         let gateway = Arc::new(GatewayClient::with_local_stores(
             Arc::new(OsSecretStore::new()),
@@ -226,6 +229,7 @@ impl AppState {
             gateway,
             links,
             session_cache,
+            session_seen,
             deploy: Arc::new(DeployManager::default()),
             restart_resume,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
@@ -246,6 +250,7 @@ impl AppState {
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
         let session_cache = Arc::new(native_gateway::SessionCacheStore::beside_config(&config_path));
+        let session_seen = Arc::new(session_seen::SessionSeenStore::beside_config(&config_path));
         let restart_resume = Arc::new(restart_resume::RestartResumeManager::beside_config(&config_path));
         let secret_store: Arc<dyn secrets::SecretStore> =
             Arc::new(FileSecretStore::beside_config(&config_path));
@@ -269,6 +274,7 @@ impl AppState {
             gateway,
             links,
             session_cache,
+            session_seen,
             deploy: Arc::new(DeployManager::default()),
             restart_resume,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
@@ -2002,6 +2008,7 @@ pub fn run() {
             account_pool::reorder_account_pool_credentials,
             session_seen::get_session_seen,
             session_seen::save_session_seen,
+            session_seen::patch_session_seen,
             provider_auth::get_provider_auth,
              custom_endpoints::custom_endpoints,
              local_models::local_model_runtime,

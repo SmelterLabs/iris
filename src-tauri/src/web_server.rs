@@ -535,6 +535,11 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         "save_session_seen" => {
             map_cmd(session_seen::save_session_seen(state, req_arg(&args, "markers")?))
         }
+        "patch_session_seen" => map_cmd(session_seen::patch_session_seen(
+            state,
+            opt_arg(&args, "upsert")?,
+            opt_arg(&args, "remove")?,
+        )),
         "remove_project" => {
             map_cmd(super::remove_project(state, req_arg(&args, "projectId")?))
         }

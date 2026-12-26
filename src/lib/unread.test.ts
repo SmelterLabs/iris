@@ -3,15 +3,20 @@ import type { SeenMarkers, SessionStatus, SessionSummary } from './types';
 import {
   agentChipLabel,
   countUnreadByAgent,
+  createSeenDelta,
   forgetSeenMarker,
   formatUnreadCount,
+  hasPendingSeenDelta,
   isSessionUnread,
   markSessionRead,
   markSessionUnread,
   parseSeenMarkers,
   pruneSeenMarkers,
   reconcileSeenMarkers,
+  recordSeenDelta,
+  restoreSeenPatch,
   seenKey,
+  takeSeenPatch,
 } from './unread';
 
 type Row = Pick<SessionSummary, 'agentId' | 'id' | 'updatedAt' | 'messageCount' | 'status'>;
@@ -188,6 +193,85 @@ describe('pruneSeenMarkers', () => {
       },
     );
     expect(Object.keys(next)).toEqual(['agent-alpha:scope:42']);
+  });
+
+  it('keeps live session markers ahead of unlisted markers and does not churn past 5,000 live sessions', () => {
+    const many: SeenMarkers = {};
+    const liveKeys = new Set<string>();
+    for (let i = 0; i < 5200; i += 1) {
+      const key = `agent-alpha:live-${i}`;
+      many[key] = { updatedAt: 1000 + i, messageCount: 2, ...(i === 0 ? { manualUnread: true } : {}) };
+      liveKeys.add(key);
+    }
+    // Unlisted markers with newer timestamps should be dropped before any live marker.
+    for (let i = 0; i < 50; i += 1) {
+      many[`agent-alpha:unlisted-${i}`] = { updatedAt: 90_000 + i, messageCount: 2 };
+    }
+
+    const pruned = pruneSeenMarkers(many, {
+      agentIds: new Set(['agent-alpha']),
+      completeAgentIds: new Set(),
+      liveKeys,
+    });
+    expect(Object.keys(pruned)).toHaveLength(5200);
+    expect(pruned['agent-alpha:live-0']).toEqual({ updatedAt: 1000, messageCount: 2, manualUnread: true });
+    expect(pruned['agent-alpha:unlisted-49']).toBeUndefined();
+    // Calling prune again with the same live set is a no-op (no refresh churn).
+    expect(
+      pruneSeenMarkers(pruned, {
+        agentIds: new Set(['agent-alpha']),
+        completeAgentIds: new Set(),
+        liveKeys,
+      }),
+    ).toBe(pruned);
+  });
+});
+
+describe('seen marker delta tracking', () => {
+  it('records only changed or removed keys instead of the whole map', () => {
+    const prev: SeenMarkers = {};
+    for (let i = 0; i < 1000; i += 1) {
+      prev[`agent-alpha:s-${i}`] = { updatedAt: 1000 + i, messageCount: 2 };
+    }
+    const next = { ...prev, 'agent-alpha:s-42': { updatedAt: 9999, messageCount: 6 } };
+    const delta = createSeenDelta();
+    expect(recordSeenDelta(delta, prev, next)).toBe(true);
+    expect(hasPendingSeenDelta(delta)).toBe(true);
+
+    const patch = takeSeenPatch(delta);
+    expect(patch).toEqual({
+      upsert: { 'agent-alpha:s-42': { updatedAt: 9999, messageCount: 6 } },
+    });
+    expect(hasPendingSeenDelta(delta)).toBe(false);
+    expect(takeSeenPatch(delta)).toBeNull();
+  });
+
+  it('coalesces upsert-then-remove and restores failed patches without clobbering newer edits', () => {
+    const delta = createSeenDelta();
+    const s1: SeenMarkers = { 'agent-alpha:a': { updatedAt: 1, messageCount: 1 } };
+    const s2: SeenMarkers = {
+      'agent-alpha:a': { updatedAt: 2, messageCount: 3 },
+      'agent-alpha:b': { updatedAt: 1, messageCount: 1 },
+    };
+    recordSeenDelta(delta, s1, s2);
+    const s3 = forgetSeenMarker(s2, 'agent-alpha:b');
+    recordSeenDelta(delta, s2, s3);
+
+    const patch = takeSeenPatch(delta)!;
+    expect(patch).toEqual({
+      upsert: { 'agent-alpha:a': { updatedAt: 2, messageCount: 3 } },
+      remove: ['agent-alpha:b'],
+    });
+
+    // While the patch is in flight, key `a` gets a newer local edit; then the patch fails.
+    const s4: SeenMarkers = { 'agent-alpha:a': { updatedAt: 5, messageCount: 8 } };
+    recordSeenDelta(delta, s3, s4);
+    restoreSeenPatch(delta, patch, s4);
+
+    expect(takeSeenPatch(delta)).toEqual({
+      upsert: { 'agent-alpha:a': { updatedAt: 5, messageCount: 8 } },
+      remove: ['agent-alpha:b'],
+    });
   });
 });
 

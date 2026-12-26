@@ -12,10 +12,12 @@
  */
 import { filterSessions, isWorkingStatus } from './sessions';
 import { smartFolderSeparator } from './smartFolders';
-import type { SeenMarker, SeenMarkers, SessionSummary, SmartFolderRule } from './types';
+import type { SeenMarker, SeenMarkers, SeenMarkersPatch, SessionSummary, SmartFolderRule } from './types';
 
 /** Most markers kept; beyond it the ones with the oldest activity are dropped. */
 export const SEEN_MARKER_LIMIT = 5000;
+/** Hard ceiling matching `MAX_MARKERS` in `session_seen.rs`. */
+const SEEN_MARKER_MAX = 20000;
 
 type KeyedSession = Pick<SessionSummary, 'agentId' | 'id' | 'updatedAt' | 'messageCount'>;
 
@@ -175,7 +177,6 @@ export function pruneSeenMarkers(
     limit?: number;
   },
 ): SeenMarkers {
-  const limit = opts.limit ?? SEEN_MARKER_LIMIT;
   let kept = Object.entries(markers).filter(([key]) => {
     const agentId = agentOfKey(key);
     if (!opts.agentIds.has(agentId)) return false;
@@ -183,8 +184,23 @@ export function pruneSeenMarkers(
     return true;
   });
 
+  let liveKept = 0;
+  for (const [key] of kept) {
+    if (opts.liveKeys.has(key)) liveKept += 1;
+  }
+  const limit =
+    opts.limit !== undefined
+      ? opts.limit
+      : Math.min(SEEN_MARKER_MAX, Math.max(SEEN_MARKER_LIMIT, liveKept));
+
   if (kept.length > limit) {
-    kept = kept.sort(([, a], [, b]) => b.updatedAt - a.updatedAt).slice(0, limit);
+    kept = kept
+      .sort(([keyA, a], [keyB, b]) => {
+        const liveDiff = Number(opts.liveKeys.has(keyB)) - Number(opts.liveKeys.has(keyA));
+        if (liveDiff !== 0) return liveDiff;
+        return b.updatedAt - a.updatedAt;
+      })
+      .slice(0, limit);
   }
   if (kept.length === Object.keys(markers).length) return markers;
   return Object.fromEntries(kept);
@@ -196,6 +212,105 @@ export function forgetSeenMarker(markers: SeenMarkers, key: string): SeenMarkers
   const next = { ...markers };
   delete next[key];
   return next;
+}
+
+/** Pending incremental changes waiting to be sent through `patch_session_seen`. */
+export interface SeenDelta {
+  upsert: SeenMarkers;
+  remove: Set<string>;
+}
+
+export function createSeenDelta(): SeenDelta {
+  return { upsert: {}, remove: new Set() };
+}
+
+export function hasPendingSeenDelta(delta: SeenDelta): boolean {
+  return delta.remove.size > 0 || Object.keys(delta.upsert).length > 0;
+}
+
+function sameSeenMarker(a: SeenMarker | undefined, b: SeenMarker | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.updatedAt === b.updatedAt &&
+    a.messageCount === b.messageCount &&
+    Boolean(a.manualUnread) === Boolean(b.manualUnread) &&
+    Boolean(a.heldInView) === Boolean(b.heldInView)
+  );
+}
+
+function snapshotSeenMarker(marker: SeenMarker): SeenMarker {
+  const out: SeenMarker = { updatedAt: marker.updatedAt, messageCount: marker.messageCount };
+  if (marker.manualUnread) {
+    out.manualUnread = true;
+    if (marker.heldInView) out.heldInView = true;
+  }
+  return out;
+}
+
+/** Record keys added, updated, or removed between `prev` and `next` into `delta`. */
+export function recordSeenDelta(delta: SeenDelta, prev: SeenMarkers, next: SeenMarkers): boolean {
+  if (prev === next) return false;
+  let changed = false;
+  for (const key in next) {
+    if (!Object.hasOwn(next, key)) continue;
+    const marker = next[key];
+    const prevMarker = Object.hasOwn(prev, key) ? prev[key] : undefined;
+    if (!sameSeenMarker(prevMarker, marker)) {
+      delta.upsert[key] = snapshotSeenMarker(marker);
+      delta.remove.delete(key);
+      changed = true;
+    }
+  }
+  for (const key in prev) {
+    if (!Object.hasOwn(prev, key)) continue;
+    if (!Object.hasOwn(next, key)) {
+      delete delta.upsert[key];
+      delta.remove.add(key);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/** Extract the accumulated patch and clear `delta`. Returns `null` when nothing is pending. */
+export function takeSeenPatch(delta: SeenDelta): SeenMarkersPatch | null {
+  const hasUpsert = Object.keys(delta.upsert).length > 0;
+  const hasRemove = delta.remove.size > 0;
+  if (!hasUpsert && !hasRemove) return null;
+  const patch: SeenMarkersPatch = {};
+  if (hasUpsert) {
+    patch.upsert = delta.upsert;
+    delta.upsert = {};
+  }
+  if (hasRemove) {
+    patch.remove = [...delta.remove];
+    delta.remove.clear();
+  }
+  return patch;
+}
+
+/**
+ * Re-queue keys from a failed patch using `current` as truth, without overwriting keys
+ * that already received a newer local edit while the request was in flight.
+ */
+export function restoreSeenPatch(
+  delta: SeenDelta,
+  failed: SeenMarkersPatch,
+  current: SeenMarkers,
+): void {
+  const requeue = (key: string) => {
+    if (Object.hasOwn(delta.upsert, key) || delta.remove.has(key)) return;
+    const marker = Object.hasOwn(current, key) ? current[key] : undefined;
+    if (marker) delta.upsert[key] = snapshotSeenMarker(marker);
+    else delta.remove.add(key);
+  };
+  if (failed.upsert) {
+    for (const key in failed.upsert) requeue(key);
+  }
+  if (failed.remove) {
+    for (const key of failed.remove) requeue(key);
+  }
 }
 
 function asCount(value: unknown): number | null {
