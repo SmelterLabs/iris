@@ -8,7 +8,7 @@
     type InlineMediaResult,
   } from '../inlineMedia';
   import { openLocalMedia, resolveInlineMedia } from '../inlineMediaIpc';
-  import { renderMarkdown } from '../markdown';
+  import { ReplyStream } from '../markdown';
   import { loadClickedMedia, showAllowedMedia } from '../remoteMedia.svelte';
   import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
 
@@ -38,14 +38,50 @@
   }: Props = $props();
 
   let containerEl = $state<HTMLDivElement | null>(null);
-  const renderedHtml = $derived(renderMarkdown(text, { cache: !streaming }));
+  // Props can be getters over a new session summary or turn on every refresh.
+  // Only changes to their primitive values should render the text or restart slot observation.
+  const plainText = $derived(text);
+  const mediaAgent = $derived(agentId);
+  const isStreaming = $derived(streaming);
+  const reply = new ReplyStream();
+  const pieces = $derived(reply.draw(plainText, isStreaming));
 
-  // {@html} replaces even finished fences on every delta. Match them by order
-  // within this append-only reply so reading and keyboard scrolling can continue.
+  // The code block that is being written: its finished lines stay, what follows them is replaced.
+  let drawnCode: { body: Element; lines: string[]; count: number; nodes: number } | null = null;
+  $effect(() => {
+    const open = pieces.at(-1);
+    void mediaAgent;
+    if (!containerEl || !open || typeof open === 'string') {
+      if (drawnCode?.body.isConnected) drawnCode.body.replaceChildren();
+      drawnCode = null;
+      return;
+    }
+    const body = [...containerEl.querySelectorAll('.iris-code-block > pre > code')].at(-1);
+    if (!body) {
+      drawnCode = null;
+      return;
+    }
+    if (drawnCode?.body !== body || drawnCode.lines !== open.lines) {
+      if (drawnCode && drawnCode.body !== body && drawnCode.body.isConnected) drawnCode.body.replaceChildren();
+      body.replaceChildren();
+      drawnCode = { body, lines: open.lines, count: 0, nodes: 0 };
+    }
+    while (body.childNodes.length > drawnCode.nodes) body.lastChild!.remove();
+    if (drawnCode.count < open.lines.length) {
+      body.insertAdjacentHTML('beforeend', open.lines.slice(drawnCode.count).join(''));
+      drawnCode.count = open.lines.length;
+      drawnCode.nodes = body.childNodes.length;
+    }
+    body.insertAdjacentHTML('beforeend', open.rest);
+  });
+
+  // {@html} replaces a fence once when the block it is in is finished, and on every delta while
+  // that block is a list or a quote. Match them by order within this append-only reply so
+  // reading and keyboard scrolling can continue.
   $effect.pre(() => {
     const root = containerEl;
-    if (!streaming || !root?.closest('[data-transcript-scroll] [data-block="reply"]')) return;
-    const html = renderedHtml;
+    if (!isStreaming || !root?.closest('[data-transcript-scroll] [data-block="reply"]')) return;
+    const drawn = pieces;
     const selector = '.iris-code-block > pre';
     const positions = Array.from(root.querySelectorAll<HTMLElement>(selector), (body, index) => ({
       index,
@@ -55,7 +91,7 @@
     })).filter(({ top, left, focused }) => top || left || focused);
     if (!positions.length) return;
     void tick().then(() => {
-      if (!root.isConnected || html !== renderedHtml) return;
+      if (!root.isConnected || drawn !== pieces) return;
       const bodies = root.querySelectorAll<HTMLElement>(selector);
       for (const { index, top, left, focused } of positions) {
         const body = bodies[index];
@@ -284,20 +320,16 @@
 
   // Files from the web that the user loaded stay loaded when the text is drawn again.
   $effect(() => {
-    void renderedHtml;
+    void pieces;
     void mediaAgent;
     if (containerEl) showAllowedMedia(containerEl);
   });
 
-  // Props can be getters over a new session summary or turn on every refresh.
-  // Only changes to their primitive values should restart slot observation.
-  const mediaAgent = $derived(agentId);
-  const isStreaming = $derived(streaming);
   let previousSlots = new Map<string, HTMLElement[]>();
 
   $effect(() => {
     const root = containerEl;
-    const _html = renderedHtml;
+    void pieces;
     const currentAgentId = mediaAgent;
     const streamingNow = isStreaming;
     if (!root) return;
@@ -334,7 +366,7 @@
         });
     };
 
-    // A text edit replaces the entire {@html} tree. Reattach matching slots in
+    // An edit of a block replaces its {@html} tree. Reattach matching slots in
     // occurrence order, including failures that the shared cache does not keep.
     const remaining = previousSlots;
     previousSlots = new Map();
@@ -453,6 +485,6 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div bind:this={containerEl} class="iris-md" onclick={handleClick}>
   {#key mediaAgent}
-    {@html renderedHtml}
+    {#each pieces as html, index (index)}{@html typeof html === 'string' ? html : html.frame}{/each}
   {/key}
 </div>

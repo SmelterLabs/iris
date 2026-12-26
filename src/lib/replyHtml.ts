@@ -239,17 +239,19 @@ function fillSlots(root: Element, slots: ReplySlots): void {
 
 /**
  * Sanitizes the HTML the Markdown renderer wrote for a text and puts its controls in place. Null
- * when the text is nested too deeply to be drawn as written.
+ * when the text is nested too deeply to be drawn as written. `follows` is for HTML that comes after
+ * other HTML in the same document, which is read differently from the start of one.
  */
-export function sanitizeReplyHtml(html: string, slots: ReplySlots): string | null {
+export function sanitizeReplyHtml(html: string, slots: ReplySlots, follows = false): string | null {
   current = slots;
   let root: Element;
   try {
-    root = replyPurifier().sanitize(html, CONFIG) as unknown as Element;
+    root = replyPurifier().sanitize(follows ? `<p>.</p>${html}` : html, CONFIG) as unknown as Element;
   } finally {
     current = null;
   }
   if (!root) return '';
+  if (follows) root.firstElementChild!.remove();
   if (tooDeep(root)) return null;
   flattenShifts(root);
   openLinksOutside(root);

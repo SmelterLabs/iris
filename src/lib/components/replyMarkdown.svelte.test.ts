@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { inlineMediaCache, type InlineMediaResult } from '../inlineMedia';
 import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
+import { renderMarkdown, ReplyStream } from '../markdown';
 import ReplyMarkdown from './ReplyMarkdown.svelte';
 
 let mounted: Record<string, unknown> | null = null;
@@ -24,7 +25,94 @@ async function flushMicrotasks() {
 }
 
 describe('ReplyMarkdown', () => {
-  it('restores scroll offsets for each fence when streaming replaces the reply HTML', async () => {
+  it('does not render an unchanged text again when a refresh brings a new turn', () => {
+    const draw = vi.spyOn(ReplyStream.prototype, 'draw');
+    const parent = $state({ session: { agentId: 'agent-alpha' }, turn: { text: 'Some **text**', streaming: false } });
+    mounted = mount(ReplyMarkdown, {
+      target: document.body,
+      props: {
+        get agentId() { return parent.session.agentId; },
+        get text() { return parent.turn.text; },
+        get streaming() { return parent.turn.streaming; },
+        onPreview: vi.fn(),
+      },
+    });
+    flushSync();
+    for (let i = 0; i < 5; i += 1) {
+      parent.session = { ...parent.session };
+      parent.turn = { ...parent.turn };
+      flushSync();
+    }
+    expect(draw).toHaveBeenCalledTimes(1);
+    parent.turn = { ...parent.turn, text: 'Other text' };
+    flushSync();
+    expect(draw).toHaveBeenCalledTimes(2);
+    draw.mockRestore();
+    expect(document.body.textContent).toContain('Other text');
+  });
+
+  it('adds the same number of nodes for each delta however long the reply is', () => {
+    const section = '## Part\n\nSome `code` and *words*.\n\n- one\n- two\n\n```ts\nconst a = 1;\n```\n\n';
+    const added = (sections: number) => {
+      const props = $state({
+        text: section.repeat(sections) + 'Now', agentId: 'agent-alpha', streaming: true, onPreview: vi.fn(),
+      });
+      const target = document.body.appendChild(document.createElement('div'));
+      const app = mount(ReplyMarkdown, { target, props });
+      flushSync();
+      const seen = new MutationObserver(() => {});
+      seen.observe(target, { childList: true, subtree: true });
+      for (let i = 0; i < 10; i += 1) {
+        props.text += ' word';
+        flushSync();
+      }
+      const nodes = seen.takeRecords().flatMap((record) => [...record.addedNodes]).length;
+      expect(target.querySelector('.iris-md')!.textContent).toContain('Now' + ' word'.repeat(10));
+      unmount(app);
+      return nodes;
+    };
+    expect(added(40)).toBe(added(2));
+  });
+
+  it('keeps finished blocks, and the finished lines of an open fence, in place', () => {
+    const code = Array.from({ length: 80 }, (_, i) => `export const value${i} = compute(${i}); // line ${i}`).join('\n');
+    const props = $state({ text: 'First *part*.\n\n```ts\n', agentId: 'agent-alpha', streaming: true, onPreview: vi.fn() });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
+    flushSync();
+    const root = document.querySelector('.iris-md')!;
+    const first = root.querySelector('p')!;
+    const seen: Element[] = [];
+    const whole = document.createElement('div');
+    for (let at = 0; at < code.length; at += 120) {
+      props.text += code.slice(at, at + 120);
+      flushSync();
+      whole.innerHTML = renderMarkdown(props.text, { cache: false });
+      expect(root.querySelector('code')!.innerHTML).toBe(whole.querySelector('code')!.innerHTML);
+      if (!seen.length && at >= 3200) seen.push(...[...root.querySelectorAll('.hljs-keyword')].slice(0, 10));
+    }
+    expect(seen).toHaveLength(10);
+    expect(seen.every((word) => word.isConnected)).toBe(true);
+
+    // The end of the reply changes nothing on screen: the block keeps its place and selection.
+    const pre = root.querySelector('pre')!;
+    props.streaming = false;
+    flushSync();
+    expect(root.querySelector('pre')).toBe(pre);
+    expect(root.querySelector('p')).toBe(first);
+    expect(pre.textContent).toBe(code);
+
+    // Replacing an open fence with an empty fence of the same language clears stale code.
+    props.streaming = true;
+    props.text = '```ts\nlet stale = 1;';
+    flushSync();
+    expect(root.querySelector('code')!.textContent).toBe('let stale = 1;');
+    props.text = '```ts\n```\n\nAfter';
+    flushSync();
+    expect(root.querySelector('code')!.textContent).toBe('');
+    expect(root.querySelector('p')!.textContent).toBe('After');
+  });
+
+  it('keeps the scroll offsets of each fence while the reply grows', async () => {
     document.body.innerHTML = '<div data-transcript-scroll><div data-block="reply"></div></div>';
     const target = document.querySelector<HTMLElement>('[data-block="reply"]')!;
     const props = $state({
@@ -46,7 +134,7 @@ describe('ReplyMarkdown', () => {
     await flushMicrotasks();
 
     const [newReview, newCode] = bodies();
-    expect(newReview).not.toBe(review);
+    expect(newReview).toBe(review);
     expect(newCode.textContent).toContain('const next');
     expect(newReview.scrollTop).toBe(120);
     expect(newCode.scrollTop).toBe(42);

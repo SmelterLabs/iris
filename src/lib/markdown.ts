@@ -138,6 +138,25 @@ function codeLabel(lang: string): string {
   return plain.length > CODE_LABEL_MAX ? `${plain.slice(0, CODE_LABEL_MAX - 1)}…` : plain || 'text';
 }
 
+/** The language a fence names, the header text for it, and the code as it is shown. */
+function readFence(token: Tokens.Code): { lang: string; label: string; code: string } {
+  const lang = (token.lang ?? '').trim().split(/\s+/)[0]?.toLowerCase() ?? '';
+  // Marks that make a line read in another order than it runs.
+  return { lang, label: codeLabel(lang), code: token.text.replace(/[\u202a-\u202e\u2066-\u2069]/g, '\ufffd') };
+}
+
+/** `complete`: nothing is open at the end of `code`, so what follows is highlighted on its own. */
+function highlight(code: string, lang: string): { html: string; complete: boolean } {
+  if (!lang || !hljs.getLanguage(lang)) return { html: escapeHtml(code), complete: true };
+  const result = hljs.highlight(code, { language: lang, ignoreIllegals: true });
+  return { html: result.value, complete: !result._top?.parent };
+}
+
+/** Copy and the menu read the code that is on screen (`codeBlock.ts`), so it is not repeated here. */
+function codeBlock(label: string, codeHtml: string): string {
+  return `<div class="iris-code-block"><div class="iris-code-header"><span class="iris-code-lang">${escapeHtml(label)}</span><button type="button" class="iris-code-copy">Copy</button></div><pre><code class="hljs language-${escapeHtml(label)}">${codeHtml}</code></pre></div>`;
+}
+
 /**
  * How many links are being rendered around the current inline text. A file path written as
  * inline code inside a link must stay plain code so only the outer destination is actionable.
@@ -149,21 +168,8 @@ const markedInstance = new Marked({
   breaks: true,
   renderer: {
     code(token: Tokens.Code): string {
-      const lang = (token.lang ?? '').trim().split(/\s+/)[0]?.toLowerCase() ?? '';
-      let highlighted: string;
-      const displayLang = codeLabel(lang);
-      // Marks that make a line read in another order than it runs.
-      const code = token.text.replace(/[\u202a-\u202e\u2066-\u2069]/g, '\ufffd');
-      if (lang && hljs.getLanguage(lang)) {
-        highlighted = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
-      } else {
-        highlighted = escapeHtml(code);
-      }
-      // Copy and the menu read the code that is on screen (`codeBlock.ts`), so it is not repeated here.
-      return slots.place(
-        `<div class="iris-code-block"><div class="iris-code-header"><span class="iris-code-lang">${escapeHtml(displayLang)}</span><button type="button" class="iris-code-copy">Copy</button></div><pre><code class="hljs language-${escapeHtml(displayLang)}">${highlighted}</code></pre></div>`,
-        'div',
-      );
+      const { lang, label, code } = readFence(token);
+      return slots.place(codeBlock(label, highlight(code, lang).html), 'div');
     },
     html(token: Tokens.HTML | Tokens.Tag): string {
       return closedHtml(token.text);
@@ -311,26 +317,217 @@ export function renderMarkdown(source: string, options: { cache?: boolean } = {}
   return html;
 }
 
-/**
- * Splits Markdown into its top-level blocks (paragraphs, lists, fenced code, tables,
- * and so on), each returned as source text. While a reply streams, only the last
- * block can still change, so rendering block by block keeps the work per update
- * proportional to that block instead of the whole reply.
- *
- * Sources with reference-style link definitions are returned as a single block,
- * because a definition can apply to any other block.
- */
-export function splitMarkdownBlocks(source: string): string[] {
-  if (!source) return [];
-  const tokens = markedInstance.lexer(source);
-  const blocks: string[] = [];
-  for (const token of tokens) {
-    if (token.type === 'def') return [source];
-    if (token.type === 'space') {
-      if (blocks.length > 0) blocks[blocks.length - 1] += token.raw;
-      continue;
+/** A code block at the end of a growing reply, for `OpenCode.draw`. */
+export interface OpenCodeHtml {
+  /** The block without its code. */
+  frame: string;
+  /** HTML of the lines that stay as they are; the array only ever grows. */
+  lines: string[];
+  /** HTML of what follows them. */
+  rest: string;
+}
+
+/** From this many characters on, the first lines of an open code block are set aside. */
+const OPEN_CODE_MAX = 1600;
+/** How much code is looked at past a line before it is set aside. */
+const OPEN_CODE_AHEAD = 600;
+
+/** Highlights a code block while it is written, starting each time after the lines it is done with. */
+class OpenCode {
+  private lang = '';
+  private done = '';
+  private lines: string[] = [];
+  private tryAt = OPEN_CODE_MAX;
+
+  draw(token: Tokens.Code): OpenCodeHtml {
+    const { lang, label, code } = readFence(token);
+    if (lang !== this.lang || !code.startsWith(this.done)) {
+      this.lang = lang;
+      this.done = '';
+      this.lines = [];
+      this.tryAt = OPEN_CODE_MAX;
     }
-    blocks.push(token.raw);
+    const open = code.slice(this.done.length);
+    let rest = highlight(open, lang).html;
+    if (open.length > this.tryAt) {
+      const cut = open.lastIndexOf('\n', open.length - OPEN_CODE_AHEAD) + 1;
+      const before = highlight(open.slice(0, cut), lang);
+      const after = highlight(open.slice(cut), lang);
+      if (cut && before.complete && before.html + after.html === rest) {
+        this.done += open.slice(0, cut);
+        this.lines.push(before.html);
+        this.tryAt = OPEN_CODE_MAX;
+        rest = after.html;
+      } else {
+        // Inside a long comment or string: look again when there is a quarter more of it.
+        this.tryAt = open.length * 1.25;
+      }
+    }
+    return { frame: codeBlock(label, ''), lines: this.lines, rest };
   }
-  return blocks;
+}
+
+export type ReplyPiece = string | OpenCodeHtml;
+
+/** The HTML of `pieces` once they are drawn. */
+export function joinPieces(pieces: ReplyPiece[]): string {
+  return pieces
+    .map((piece) => {
+      if (typeof piece === 'string') return piece;
+      const block = document.createElement('template');
+      block.innerHTML = piece.frame;
+      block.content.querySelector('code')!.innerHTML = piece.lines.join('') + piece.rest;
+      return block.innerHTML;
+    })
+    .join('');
+}
+
+/** One or more top-level blocks of a growing reply whose HTML no other block changes. */
+interface Piece {
+  /** How much of the reply it covers. */
+  length: number;
+  /** What the lexer read there. The same source can be read differently once more text follows. */
+  read: string;
+  /** Ends in a paragraph without a blank line after it: how the next line is read depends on it. */
+  joins: boolean;
+  html: ReplyPiece;
+}
+
+/** Tags that act on the whole document, wherever they are written. */
+const DOCUMENT_TAG = /<\/?(?:html|head|body|frameset)\b/i;
+
+/** The last HTML tag or block written inside `token`. */
+function lastHtml(token: Token): Tokens.HTML | Tokens.Tag | undefined {
+  let last: Tokens.HTML | Tokens.Tag | undefined;
+  if (token.raw.includes('<')) {
+    markedInstance.walkTokens([token], (inner) => {
+      if (inner.type === 'html') last = inner as Tokens.HTML | Tokens.Tag;
+    });
+  }
+  return last;
+}
+
+/**
+ * Whether what comes after `tokens` ends up inside an element that HTML in them leaves open.
+ * `follows` as in `sanitizeReplyHtml`.
+ */
+function leavesOpen(tokens: Token[], follows: boolean): boolean {
+  slots = new ReplySlots();
+  const next = '<iris-next>.</iris-next>';
+  const page = `${follows ? '<p>.</p>' : ''}${markedInstance.parser(tokens)}${next}`;
+  return new DOMParser().parseFromString(page, 'text/html').body.lastElementChild?.outerHTML !== next;
+}
+
+/**
+ * The HTML of a reply that is still being written, in pieces. Joined they are what
+ * `renderMarkdown` gives for the same text, and a finished block keeps its piece, so each update
+ * parses, sanitizes and draws only the blocks at the end that more text can still change.
+ *
+ * Text that reaches across blocks stays together: HTML left open takes in what follows until it is
+ * closed. A link definition, which any other block can refer to, makes the reply one piece.
+ *
+ * A code block at the end is one block however long it gets, so while it is written it comes as
+ * `OpenCodeHtml`, of which only the end changes. Any other HTML is sanitized as in `renderMarkdown`.
+ */
+export class ReplyStream {
+  /** The reply so far, as the lexer reads it. */
+  private source = '';
+  private pieces: Piece[] = [];
+  /** How many pieces more text cannot change, and where the text after them starts. */
+  private settled = 0;
+  private settledAt = 0;
+  /** HTML left open is known not to be closed before this place. */
+  private openUntil = 0;
+  private openCode = new OpenCode();
+  private html: ReplyPiece[] = [];
+
+  /** The pieces for `text`. The same array comes back when none of them changed. */
+  draw(text: string, streaming: boolean): ReplyPiece[] {
+    let html = streaming || this.source ? this.grow(text) : [];
+    if (!streaming) {
+      // The finished reply is always the whole text rendered at once.
+      const whole = renderMarkdown(text);
+      if (joinPieces(html) !== whole) {
+        this.restart();
+        html = [whole];
+      }
+    }
+    if (html.length !== this.html.length || html.some((piece, i) => piece !== this.html[i])) this.html = html;
+    return this.html;
+  }
+
+  private restart(): void {
+    this.source = '';
+    this.pieces = [];
+    this.settled = this.settledAt = this.openUntil = 0;
+  }
+
+  private grow(text: string): ReplyPiece[] {
+    if (typeof window === 'undefined') return [renderMarkdown(text, { cache: false })];
+    const source = showControls(text).replace(/\x0d\n?/g, '\n');
+    if (!source.startsWith(this.source)) this.restart();
+    this.source = source;
+    // A line can still join the block before it until it and the next one are complete, as the
+    // header of a table does. So more text changes no block that ends before the last two lines.
+    const lastNewline = source.lastIndexOf('\n');
+    const complete = lastNewline > 0 ? source.lastIndexOf('\n', lastNewline - 1) : -1;
+    const tail = this.readTail(complete);
+    if (!tail) {
+      this.restart();
+      return [renderMarkdown(text, { cache: false })];
+    }
+    this.pieces.splice(this.settled, Infinity, ...tail);
+    let end = this.settledAt;
+    for (const [i, piece] of this.pieces.entries()) {
+      if (i < this.settled) continue;
+      end += piece.length;
+      if (end > complete) break;
+      if (piece.joins) continue;
+      this.settledAt = end;
+      this.settled = i + 1;
+    }
+    return this.pieces.map((piece) => piece.html);
+  }
+
+  /** The pieces after the settled ones; null when the reply can only be rendered whole. */
+  private readTail(complete: number): Piece[] | null {
+    const tokens = markedInstance.lexer(this.source.slice(this.settledAt));
+    if (Object.keys(tokens.links).length > 0) return null;
+    const pieces: Piece[] = [];
+    let follows = this.pieces.slice(0, this.settled).some((piece) => piece.html);
+    let end = this.settledAt;
+    for (let at = 0; at < tokens.length; ) {
+      const group: Token[] = [];
+      const start = end;
+      let read = '';
+      let open = false;
+      do {
+        const token = tokens[at++];
+        group.push(token);
+        read += `${token.type}\0${token.raw}\0${'text' in token ? token.text : ''}\0`;
+        end += token.raw.length;
+        const html = lastHtml(token);
+        if (html) {
+          if (DOCUMENT_TAG.test(token.raw)) return null;
+          // An open `<a>` also changes how the lexer reads addresses further on.
+          open = end <= this.openUntil || ('inLink' in html && html.inLink) || leavesOpen(group, follows);
+          if (open && end <= complete) this.openUntil = end;
+        }
+      } while (at < tokens.length && (open || tokens[at].type === 'space'));
+
+      let piece = this.pieces[this.settled + pieces.length];
+      const lastCode = at === tokens.length && group[0].type === 'code';
+      if (lastCode || piece?.read !== read || typeof piece.html !== 'string') {
+        slots = new ReplySlots();
+        const html = lastCode
+          ? this.openCode.draw(group[0] as Tokens.Code)
+          : sanitizeReplyHtml(markedInstance.parser(group), slots, follows);
+        if (html === null) return null;
+        piece = { length: end - start, read, joins: group.at(-1)!.type === 'paragraph', html };
+      }
+      pieces.push(piece);
+      follows ||= piece.html !== '';
+    }
+    return pieces;
+  }
 }
