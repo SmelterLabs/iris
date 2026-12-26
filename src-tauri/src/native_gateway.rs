@@ -25,6 +25,7 @@ use crate::session_metrics::{SessionCache, SessionContext, SessionMetrics, Sessi
 use crate::session_titles::{TitleCapabilities, TitleRequest, TitleResult};
 use crate::AppState;
 use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -37,6 +38,8 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const MODEL_REFRESH_TIMEOUT: Duration = Duration::from_secs(90);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(8);
+/// Max concurrent `approval.pending` WS RPCs per agent when the bridge plugin is absent.
+const APPROVAL_POLL_CONCURRENCY: usize = 12;
 
 // ---------------------------------------------------------------------------------------
 // Startup session cache (instant paint on launch, zero secrets)
@@ -2041,23 +2044,35 @@ async fn collect_ws_pending_approvals(
                 .collect()
         })
         .unwrap_or_default();
-    let mut out = Vec::new();
-    for sid in sids {
-        if let Ok(val) = host_link
-            .rpc_call(
-                profile,
-                "approval.pending",
-                json!({ "session_id": sid }),
-                Duration::from_secs(4),
-            )
-            .await
-        {
+    if sids.is_empty() {
+        return Vec::new();
+    }
+    let concurrency = sids.len().min(APPROVAL_POLL_CONCURRENCY);
+    let mut by_slot: Vec<Vec<GatewayPendingApproval>> =
+        (0..sids.len()).map(|_| Vec::new()).collect();
+    let mut pending = stream::iter(sids.into_iter().enumerate())
+        .map(|(idx, sid)| async move {
+            if !host_link.is_connected() {
+                return (idx, Vec::new());
+            }
+            let Ok(val) = host_link
+                .rpc_call(
+                    profile,
+                    "approval.pending",
+                    json!({ "session_id": sid }),
+                    Duration::from_secs(4),
+                )
+                .await
+            else {
+                return (idx, Vec::new());
+            };
+            let mut found = Vec::new();
             if let Some(items) = val.get("approvals").and_then(Value::as_array) {
                 for item in items {
                     let Some(request_id) = item.get("request_id").and_then(Value::as_str) else {
                         continue;
                     };
-                    out.push(GatewayPendingApproval {
+                    found.push(GatewayPendingApproval {
                         agent_id: agent_id.to_string(),
                         host_id: host_id.to_string(),
                         session_id: sid.clone(),
@@ -2092,9 +2107,13 @@ async fn collect_ws_pending_approvals(
                     });
                 }
             }
-        }
+            (idx, found)
+        })
+        .buffer_unordered(concurrency);
+    while let Some((idx, items)) = pending.next().await {
+        by_slot[idx] = items;
     }
-    out
+    by_slot.into_iter().flatten().collect()
 }
 
 fn parse_pending_approvals(
@@ -3940,5 +3959,625 @@ mod tests {
         assert!(missing["nextCursor"].is_null());
         assert!(missing["childSessionId"].is_null());
         assert_eq!(missing["messages"], json!([]));
+    }
+
+    struct ApprovalWsConfig {
+        live_sessions: Vec<String>,
+        bridge_approvals: Option<Value>,
+        gate_wave_at: Option<usize>,
+        reverse_order_gate: bool,
+        fail_sessions: HashSet<String>,
+        hang_sessions: HashSet<String>,
+        drop_after_approvals: std::sync::atomic::AtomicUsize,
+    }
+
+    #[derive(Default)]
+    struct ApprovalWsTelemetry {
+        session_list_calls: std::sync::atomic::AtomicUsize,
+        approval_pending_calls: std::sync::atomic::AtomicUsize,
+        cur_inflight: std::sync::atomic::AtomicUsize,
+        max_inflight: std::sync::atomic::AtomicUsize,
+        hung_inflight: std::sync::atomic::AtomicBool,
+        tail_completed_while_hung: std::sync::atomic::AtomicBool,
+    }
+
+    fn sample_ws_approvals_payload(sid: &str) -> Value {
+        if sid == "live-000" {
+            json!({
+                "approvals": [
+                    { "request_id": "req-000-a", "execution_generation": 1, "tool": "terminal", "command": "echo a", "choices": ["once", "deny"], "timeout_s": 120 },
+                    { "tool": "missing_request_id_is_skipped" },
+                    { "request_id": "req-000-b", "execution_generation": 2, "tool": "terminal", "command": "echo b", "timeout_s": 0 }
+                ]
+            })
+        } else if sid
+            .strip_prefix("live-")
+            .and_then(|n| n.parse::<usize>().ok())
+            .is_some_and(|n| n % 3 == 0)
+        {
+            json!({
+                "approvals": [
+                    { "request_id": format!("req-{sid}"), "execution_generation": 3, "tool": "terminal", "command": format!("echo {sid}"), "description": "Run command", "reason": "Needs check", "timeout_s": 300 }
+                ]
+            })
+        } else {
+            json!({ "approvals": [] })
+        }
+    }
+
+    async fn spawn_approval_ws_fixture(
+        dir: &tempfile::TempDir,
+        ws_cfg: ApprovalWsConfig,
+    ) -> (
+        AppState,
+        std::sync::Arc<ApprovalWsTelemetry>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use crate::session_link::ticket_client::{
+            DialGrant, DialWsFuture, HostDialer, HttpTicketGrant, MintHttpFuture,
+        };
+        use crate::session_link::SessionLinks;
+        use crate::EventEmitter;
+        use futures_util::SinkExt;
+        use std::sync::atomic::Ordering;
+        use std::sync::Arc;
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let ws_url = format!("ws://{addr}/api/ws");
+        let http_origin = format!("http://{addr}");
+        let ws_cfg = Arc::new(ws_cfg);
+        let telemetry = Arc::new(ApprovalWsTelemetry::default());
+        let wave_notify = Arc::new(tokio::sync::Notify::new());
+        let wave_released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reverse_notify = Arc::new(tokio::sync::Notify::new());
+        let reverse_released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let drop_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let cfg_srv = Arc::clone(&ws_cfg);
+        let tel_srv = Arc::clone(&telemetry);
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let ws_cfg = Arc::clone(&cfg_srv);
+                let telemetry = Arc::clone(&tel_srv);
+                let wave_notify = Arc::clone(&wave_notify);
+                let wave_released = Arc::clone(&wave_released);
+                let reverse_notify = Arc::clone(&reverse_notify);
+                let reverse_released = Arc::clone(&reverse_released);
+                let drop_seen = Arc::clone(&drop_seen);
+                tokio::spawn(async move {
+                    #[allow(clippy::result_large_err)]
+                    let Ok(sock) = tokio_tungstenite::accept_hdr_async(
+                        stream,
+                        |_: &Request, mut r: Response| {
+                            r.headers_mut().insert(
+                                "Sec-WebSocket-Protocol",
+                                "hermes-gateway-v1".parse().unwrap(),
+                            );
+                            Ok(r)
+                        },
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    let (mut tx, mut rx) = sock.split();
+                    let (out, mut outrx) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
+                    let writer = tokio::spawn(async move {
+                        while let Some(msg) = outrx.recv().await {
+                            match msg {
+                                Some(text) => {
+                                    if tx.send(Message::text(text)).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                None => {
+                                    let _ = tx.close().await;
+                                    return;
+                                }
+                            }
+                        }
+                    });
+                    while let Some(Ok(frame)) = rx.next().await {
+                        let Message::Text(text) = frame else {
+                            continue;
+                        };
+                        let Ok(req) = serde_json::from_str::<Value>(text.as_str()) else {
+                            continue;
+                        };
+                        let Some(method) = req.get("method").and_then(Value::as_str).map(str::to_string)
+                        else {
+                            continue;
+                        };
+                        let id = req.get("id").cloned().unwrap_or(Value::Null);
+                        let ws_cfg = Arc::clone(&ws_cfg);
+                        let telemetry = Arc::clone(&telemetry);
+                        let wave_notify = Arc::clone(&wave_notify);
+                        let wave_released = Arc::clone(&wave_released);
+                        let reverse_notify = Arc::clone(&reverse_notify);
+                        let reverse_released = Arc::clone(&reverse_released);
+                        let drop_seen = Arc::clone(&drop_seen);
+                        let out = out.clone();
+                        tokio::spawn(async move {
+                            match method.as_str() {
+                                "runtime.describe" => {
+                                    let _ = out.send(Some(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "capabilities": ["durable-admission-v1", "event-replay-v1"],
+                                                "session_create": { "sources": ["cli", "tui"], "parameters": ["cwd", "title"] }
+                                            }
+                                        })
+                                        .to_string(),
+                                    ));
+                                }
+                                "client.capabilities" => {
+                                    let _ = out.send(Some(
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } })
+                                            .to_string(),
+                                    ));
+                                }
+                                m if m == bridge_method("approvals") => {
+                                    if let Some(val) = &ws_cfg.bridge_approvals {
+                                        let _ = out.send(Some(
+                                            json!({ "jsonrpc": "2.0", "id": id, "result": val })
+                                                .to_string(),
+                                        ));
+                                    } else {
+                                        let _ = out.send(Some(
+                                            json!({
+                                                "jsonrpc": "2.0",
+                                                "id": id,
+                                                "error": { "code": -32601, "message": "method not found" }
+                                            })
+                                            .to_string(),
+                                        ));
+                                    }
+                                }
+                                "session.list" => {
+                                    telemetry.session_list_calls.fetch_add(1, Ordering::SeqCst);
+                                    let sessions: Vec<Value> = ws_cfg
+                                        .live_sessions
+                                        .iter()
+                                        .map(|sid| json!({ "session_id": sid, "running": true }))
+                                        .collect();
+                                    let _ = out.send(Some(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": { "sessions": sessions }
+                                        })
+                                        .to_string(),
+                                    ));
+                                }
+                                "approval.pending" => {
+                                    telemetry.approval_pending_calls.fetch_add(1, Ordering::SeqCst);
+                                    let cur =
+                                        telemetry.cur_inflight.fetch_add(1, Ordering::SeqCst) + 1;
+                                    telemetry.max_inflight.fetch_max(cur, Ordering::SeqCst);
+
+                                    let sid = req["params"]["session_id"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let drop_at = ws_cfg.drop_after_approvals.load(Ordering::SeqCst);
+                                    if drop_at > 0 {
+                                        let seen = drop_seen.fetch_add(1, Ordering::SeqCst) + 1;
+                                        if seen == drop_at {
+                                            ws_cfg.drop_after_approvals.store(0, Ordering::SeqCst);
+                                            telemetry.cur_inflight.fetch_sub(1, Ordering::SeqCst);
+                                            let _ = out.send(None);
+                                            return;
+                                        }
+                                    }
+                                    if let Some(target) = ws_cfg.gate_wave_at {
+                                        if !wave_released.load(Ordering::SeqCst) {
+                                            if cur >= target {
+                                                wave_released.store(true, Ordering::SeqCst);
+                                                wave_notify.notify_waiters();
+                                            } else {
+                                                let notified = wave_notify.notified();
+                                                if !wave_released.load(Ordering::SeqCst) {
+                                                    let _ = tokio::time::timeout(
+                                                        Duration::from_millis(150),
+                                                        notified,
+                                                    )
+                                                    .await;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let mut release_reverse_after_send = false;
+                                    if ws_cfg.reverse_order_gate {
+                                        let last_sid = ws_cfg
+                                            .live_sessions
+                                            .last()
+                                            .map(String::as_str)
+                                            .unwrap_or("");
+                                        if sid == last_sid {
+                                            release_reverse_after_send = true;
+                                        } else if !reverse_released.load(Ordering::SeqCst) {
+                                            let notified = reverse_notify.notified();
+                                            if !reverse_released.load(Ordering::SeqCst) {
+                                                let _ = tokio::time::timeout(
+                                                    Duration::from_millis(250),
+                                                    notified,
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                    }
+                                    if ws_cfg.hang_sessions.contains(&sid) {
+                                        telemetry.hung_inflight.store(true, Ordering::SeqCst);
+                                        tokio::time::sleep(Duration::from_millis(4_600)).await;
+                                        telemetry.hung_inflight.store(false, Ordering::SeqCst);
+                                        telemetry.cur_inflight.fetch_sub(1, Ordering::SeqCst);
+                                        return;
+                                    }
+                                    let last_sid = ws_cfg
+                                        .live_sessions
+                                        .last()
+                                        .map(String::as_str)
+                                        .unwrap_or("");
+                                    if sid == last_sid
+                                        && telemetry.hung_inflight.load(Ordering::SeqCst)
+                                    {
+                                        telemetry
+                                            .tail_completed_while_hung
+                                            .store(true, Ordering::SeqCst);
+                                    }
+                                    telemetry.cur_inflight.fetch_sub(1, Ordering::SeqCst);
+                                    if ws_cfg.fail_sessions.contains(&sid) {
+                                        let _ = out.send(Some(
+                                            json!({
+                                                "jsonrpc": "2.0",
+                                                "id": id,
+                                                "error": { "code": -32000, "message": "session unavailable" }
+                                            })
+                                            .to_string(),
+                                        ));
+                                        return;
+                                    }
+                                    let payload = sample_ws_approvals_payload(&sid);
+                                    let _ = out.send(Some(
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": payload })
+                                            .to_string(),
+                                    ));
+                                    if release_reverse_after_send {
+                                        reverse_released.store(true, Ordering::SeqCst);
+                                        reverse_notify.notify_waiters();
+                                    }
+                                }
+                                _ => {
+                                    let _ = out.send(Some(
+                                        json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+                                            .to_string(),
+                                    ));
+                                }
+                            }
+                        });
+                    }
+                    writer.abort();
+                });
+            }
+        });
+
+        struct WsDialer {
+            ws_url: String,
+            http_origin: String,
+        }
+        impl HostDialer for WsDialer {
+            fn dial_ws(&self) -> DialWsFuture {
+                let url = self.ws_url.clone();
+                Box::pin(async move {
+                    Ok(DialGrant {
+                        url,
+                        protocols: vec!["hermes-gateway-v1".into(), "t.x".into()],
+                        api_origin: None,
+                        instance_id: None,
+                        code_sha: None,
+                        probe_succeeded: true,
+                        multiplexed: true,
+                    })
+                })
+            }
+            fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
+                let api_origin = self.http_origin.clone();
+                Box::pin(async move {
+                    Ok(HttpTicketGrant { api_origin, ticket: "t-1".into(), expires_in: 30 })
+                })
+            }
+            fn probe_succeeded(&self) -> bool {
+                true
+            }
+            fn invalidate_channel(&self) {}
+        }
+
+        let mut state = crate::media_stream::tests::fixture(dir, &http_origin);
+        state.links = Arc::new(SessionLinks::with_dialer_factory(
+            EventEmitter::for_channel(state.web_events.clone()),
+            Arc::new(move |_, _| {
+                Arc::new(WsDialer {
+                    ws_url: ws_url.clone(),
+                    http_origin: http_origin.clone(),
+                })
+            }),
+        ));
+        let cfg = state.snapshot_config().unwrap();
+        state
+            .links
+            .host_link(&cfg, &cfg.hosts[0].id)
+            .unwrap()
+            .ensure_connected()
+            .await
+            .unwrap();
+        (state, telemetry, server)
+    }
+
+    #[tokio::test]
+    async fn ws_pending_approvals_polls_concurrently_within_cap_and_preserves_order() {
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let live_sessions: Vec<String> = (0..30).map(|i| format!("live-{i:03}")).collect();
+        let (state, telemetry, server) = spawn_approval_ws_fixture(
+            &dir,
+            ApprovalWsConfig {
+                live_sessions,
+                bridge_approvals: None,
+                gate_wave_at: Some(APPROVAL_POLL_CONCURRENCY),
+                reverse_order_gate: false,
+                fail_sessions: HashSet::new(),
+                hang_sessions: HashSet::new(),
+                drop_after_approvals: std::sync::atomic::AtomicUsize::new(0),
+            },
+        )
+        .await;
+        let cfg = state.snapshot_config().unwrap();
+        let approvals = list_pending_approvals_hybrid(&state, &cfg).await;
+        server.abort();
+
+        assert_eq!(telemetry.session_list_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(telemetry.approval_pending_calls.load(Ordering::SeqCst), 30);
+        let peak = telemetry.max_inflight.load(Ordering::SeqCst);
+        assert!(
+            peak > 1,
+            "expected concurrent approval.pending RPCs, got peak in-flight {peak}"
+        );
+        assert!(
+            peak <= APPROVAL_POLL_CONCURRENCY,
+            "peak in-flight {peak} exceeded cap {APPROVAL_POLL_CONCURRENCY}"
+        );
+        assert_eq!(peak, APPROVAL_POLL_CONCURRENCY);
+
+        let ids: Vec<(String, String)> = approvals
+            .iter()
+            .map(|a| (a.session_id.clone(), a.request_id.clone()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("live-000".into(), "req-000-a".into()),
+                ("live-000".into(), "req-000-b".into()),
+                ("live-003".into(), "req-live-003".into()),
+                ("live-006".into(), "req-live-006".into()),
+                ("live-009".into(), "req-live-009".into()),
+                ("live-012".into(), "req-live-012".into()),
+                ("live-015".into(), "req-live-015".into()),
+                ("live-018".into(), "req-live-018".into()),
+                ("live-021".into(), "req-live-021".into()),
+                ("live-024".into(), "req-live-024".into()),
+                ("live-027".into(), "req-live-027".into()),
+            ]
+        );
+        assert_eq!(approvals[0].choices, vec!["once", "deny"]);
+        assert_eq!(approvals[0].timeout_seconds, Some(120.0));
+        assert_eq!(approvals[1].choices, vec!["once", "session", "deny"]);
+        assert_eq!(approvals[1].timeout_seconds, None);
+        assert_eq!(approvals[2].timeout_seconds, Some(300.0));
+    }
+
+    #[tokio::test]
+    async fn ws_pending_approvals_preserves_deterministic_order_when_replies_arrive_out_of_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let live_sessions: Vec<String> = (0..10).map(|i| format!("live-{i:03}")).collect();
+        let (state, _, server) = spawn_approval_ws_fixture(
+            &dir,
+            ApprovalWsConfig {
+                live_sessions,
+                bridge_approvals: None,
+                gate_wave_at: None,
+                reverse_order_gate: true,
+                fail_sessions: HashSet::new(),
+                hang_sessions: HashSet::new(),
+                drop_after_approvals: std::sync::atomic::AtomicUsize::new(0),
+            },
+        )
+        .await;
+        let cfg = state.snapshot_config().unwrap();
+        let approvals = list_pending_approvals_hybrid(&state, &cfg).await;
+        server.abort();
+
+        let ids: Vec<(String, String)> = approvals
+            .iter()
+            .map(|a| (a.session_id.clone(), a.request_id.clone()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("live-000".into(), "req-000-a".into()),
+                ("live-000".into(), "req-000-b".into()),
+                ("live-003".into(), "req-live-003".into()),
+                ("live-006".into(), "req-live-006".into()),
+                ("live-009".into(), "req-live-009".into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_pending_approvals_isolates_failing_and_timed_out_sessions_without_head_of_line_blocking() {
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let live_sessions: Vec<String> = (0..20).map(|i| format!("live-{i:03}")).collect();
+        let (state, telemetry, server) = spawn_approval_ws_fixture(
+            &dir,
+            ApprovalWsConfig {
+                live_sessions,
+                bridge_approvals: None,
+                gate_wave_at: None,
+                reverse_order_gate: false,
+                fail_sessions: HashSet::from(["live-003".to_string()]),
+                hang_sessions: HashSet::from(["live-000".to_string()]),
+                drop_after_approvals: std::sync::atomic::AtomicUsize::new(0),
+            },
+        )
+        .await;
+        let cfg = state.snapshot_config().unwrap();
+        let approvals = list_pending_approvals_hybrid(&state, &cfg).await;
+        server.abort();
+
+        let ids: Vec<(String, String)> = approvals
+            .iter()
+            .map(|a| (a.session_id.clone(), a.request_id.clone()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("live-006".into(), "req-live-006".into()),
+                ("live-009".into(), "req-live-009".into()),
+                ("live-012".into(), "req-live-012".into()),
+                ("live-015".into(), "req-live-015".into()),
+                ("live-018".into(), "req-live-018".into()),
+            ]
+        );
+        assert!(
+            telemetry.tail_completed_while_hung.load(Ordering::SeqCst),
+            "expected tail session beyond concurrency cap to finish while live-000 was still hung"
+        );
+        let peak = telemetry.max_inflight.load(Ordering::SeqCst);
+        assert!(peak > 1 && peak <= APPROVAL_POLL_CONCURRENCY, "peak={peak}");
+    }
+
+    #[tokio::test]
+    async fn ws_pending_approvals_handles_empty_single_session_and_bridge_fast_paths() {
+        use std::sync::atomic::Ordering;
+
+        // Empty live list -> zero approval.pending RPCs.
+        let dir = tempfile::tempdir().unwrap();
+        let (state, telemetry, server) = spawn_approval_ws_fixture(
+            &dir,
+            ApprovalWsConfig {
+                live_sessions: Vec::new(),
+                bridge_approvals: None,
+                gate_wave_at: None,
+                reverse_order_gate: false,
+                fail_sessions: HashSet::new(),
+                hang_sessions: HashSet::new(),
+                drop_after_approvals: std::sync::atomic::AtomicUsize::new(0),
+            },
+        )
+        .await;
+        let cfg = state.snapshot_config().unwrap();
+        assert!(list_pending_approvals_hybrid(&state, &cfg).await.is_empty());
+        assert_eq!(telemetry.session_list_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(telemetry.approval_pending_calls.load(Ordering::SeqCst), 0);
+        server.abort();
+
+        // Single live session -> 1 RPC, exact approvals.
+        let dir = tempfile::tempdir().unwrap();
+        let (state, telemetry, server) = spawn_approval_ws_fixture(
+            &dir,
+            ApprovalWsConfig {
+                live_sessions: vec!["live-000".to_string()],
+                bridge_approvals: None,
+                gate_wave_at: None,
+                reverse_order_gate: false,
+                fail_sessions: HashSet::new(),
+                hang_sessions: HashSet::new(),
+                drop_after_approvals: std::sync::atomic::AtomicUsize::new(0),
+            },
+        )
+        .await;
+        let cfg = state.snapshot_config().unwrap();
+        let one = list_pending_approvals_hybrid(&state, &cfg).await;
+        assert_eq!(telemetry.approval_pending_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(telemetry.max_inflight.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            one.iter().map(|a| a.request_id.as_str()).collect::<Vec<_>>(),
+            vec!["req-000-a", "req-000-b"]
+        );
+        server.abort();
+
+        // Bridge plugin installed -> returns bridge payload without session.list or approval.pending.
+        let dir = tempfile::tempdir().unwrap();
+        let (state, telemetry, server) = spawn_approval_ws_fixture(
+            &dir,
+            ApprovalWsConfig {
+                live_sessions: vec!["live-000".to_string()],
+                bridge_approvals: Some(json!({
+                    "approvals": [
+                        { "session_id": "cron-1", "request_id": "req-bridge", "tool": "terminal" }
+                    ]
+                })),
+                gate_wave_at: None,
+                reverse_order_gate: false,
+                fail_sessions: HashSet::new(),
+                hang_sessions: HashSet::new(),
+                drop_after_approvals: std::sync::atomic::AtomicUsize::new(0),
+            },
+        )
+        .await;
+        let cfg = state.snapshot_config().unwrap();
+        let bridged = list_pending_approvals_hybrid(&state, &cfg).await;
+        assert_eq!(telemetry.session_list_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(telemetry.approval_pending_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(bridged.len(), 1);
+        assert_eq!(bridged[0].session_id, "cron-1");
+        assert_eq!(bridged[0].request_id, "req-bridge");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ws_pending_approvals_recovers_cleanly_after_mid_poll_disconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let live_sessions: Vec<String> = (0..15).map(|i| format!("live-{i:03}")).collect();
+        let (state, _, server) = spawn_approval_ws_fixture(
+            &dir,
+            ApprovalWsConfig {
+                live_sessions,
+                bridge_approvals: None,
+                gate_wave_at: None,
+                reverse_order_gate: false,
+                fail_sessions: HashSet::new(),
+                hang_sessions: HashSet::new(),
+                drop_after_approvals: std::sync::atomic::AtomicUsize::new(4),
+            },
+        )
+        .await;
+        let cfg = state.snapshot_config().unwrap();
+        let _during_drop = list_pending_approvals_hybrid(&state, &cfg).await;
+        let after_restore = list_pending_approvals_hybrid(&state, &cfg).await;
+        server.abort();
+
+        let ids: Vec<(String, String)> = after_restore
+            .iter()
+            .map(|a| (a.session_id.clone(), a.request_id.clone()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("live-000".into(), "req-000-a".into()),
+                ("live-000".into(), "req-000-b".into()),
+                ("live-003".into(), "req-live-003".into()),
+                ("live-006".into(), "req-live-006".into()),
+                ("live-009".into(), "req-live-009".into()),
+                ("live-012".into(), "req-live-012".into()),
+            ]
+        );
     }
 }
