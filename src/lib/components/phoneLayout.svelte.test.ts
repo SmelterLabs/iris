@@ -10,6 +10,7 @@ import { CHECK_SESSION } from '../../dev/chatWidthFixtures';
 import { chipFromHostPath } from '../attachments';
 import { getHostCapabilities } from '../attachmentsIpc';
 import { backgroundTaskApi } from '../backgroundTasks';
+import { getSessionMessages } from '../ipc';
 import { createInitialRunState } from '../runs';
 import type { ActiveRunState, BackgroundTask, ChatAttachment, RunApprovalRequest } from '../types';
 import ApprovalCard from './ApprovalCard.svelte';
@@ -325,6 +326,26 @@ describe('the actions of a message', () => {
     const more = q('[data-message-more="user"]')!;
     expect(more.getAttribute('aria-label')).toBe('Message actions');
     expect(more.closest('[data-block-id]')).not.toBeNull();
+  });
+
+  it('keep their button on a message that is only a picture, while there is something in the menu', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: coarse)', addEventListener() {}, removeEventListener() {},
+    }));
+    vi.mocked(getSessionMessages).mockResolvedValueOnce([
+      { id: 1, role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }] },
+    ] as never);
+    const { props } = await renderChat(null, [], { showTimestamps: false, onForkMessage: vi.fn(async () => {}) });
+    const bubble = q('[data-block="user"]')!;
+    expect(bubble.querySelector('img')).not.toBeNull();
+    expect(bubble.querySelector('[data-message-more]')).not.toBeNull();
+    // The line stands under the bubble, which keeps the room for it.
+    expect(bubble.classList.contains('iris-bubble-meta')).toBe(true);
+
+    Object.assign(props, { onForkMessage: undefined });
+    flushSync();
+    expect(bubble.querySelector('[data-message-more]')).toBeNull();
+    expect(bubble.classList.contains('iris-bubble-meta')).toBe(false);
   });
 });
 

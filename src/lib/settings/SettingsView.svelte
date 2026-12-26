@@ -4,8 +4,8 @@
   import SidebarIcon from '../components/SidebarIcon.svelte';
   import {
     SETTINGS_GROUPS,
-    SETTINGS_SECTIONS,
     STATUS_SECTION,
+    settingsSections,
     findSettingsSection,
     neighbourSettingsSectionId,
   } from './sections';
@@ -46,7 +46,7 @@
 
   let { sectionId, ui, app, config, shortcutLabel, onSectionChange, onUiChange, onOpenUpdate, onClose, reveal = null, onRevealed, pageRequest, status, updateAvailable = false }: Props = $props();
 
-  const sections = $derived(status && viewport.compact ? [STATUS_SECTION, ...SETTINGS_SECTIONS] : SETTINGS_SECTIONS);
+  const sections = $derived(settingsSections(!!status && viewport.compact));
   const active = $derived(findSettingsSection(sectionId, sections));
   const ActiveSection = $derived(active.component);
 

@@ -3313,9 +3313,10 @@
               {#if block.kind === 'user'}
                 {@const userTimeMs = showTimestamps ? block.atMs : null}
                 {@const hasUserCopy = block.text.trim().length > 0}
+                {@const hasUserMenu = hasUserCopy || !!boundary}
                 <div
                   class="iris-card-user {bubbleClass('user')} px-4 py-3 text-scaled-[13px] iris-ink"
-                  class:iris-bubble-meta={userTimeMs !== null || hasUserCopy}
+                  class:iris-bubble-meta={userTimeMs !== null || hasUserCopy || (hasUserMenu && viewport.touch)}
                   data-block="user"
                   data-block-id={block.id}
                   use:menuTarget={messageMenu(
@@ -3414,7 +3415,7 @@
                     <!-- One line on purpose: this text keeps its white space, so the markup adds none. -->
                     <div class="whitespace-pre-wrap break-words leading-relaxed" data-sent-text>{#each splitModelMentions(block.text, sentMentionTargets) as segment, segmentIndex (segmentIndex)}{#if segment.kind === 'mention'}<ModelMentionPill token={segment.text} target={segment.target} provider={segment.provider} routeName={segment.routeName} routeModel={segment.routeName ? segment.model : null} />{:else}{segment.text}{/if}{/each}</div>
                   {/if}
-                  <MessageTime atMs={userTimeMs} nowMs={clockMs} side="user" copyText={block.text} menu />
+                  <MessageTime atMs={userTimeMs} nowMs={clockMs} side="user" copyText={block.text} menu={hasUserMenu} />
                 </div>
               {:else if block.kind === 'reply'}
                 {@const bubbleWidth = assistantBubbleWidth({

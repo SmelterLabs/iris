@@ -29,7 +29,7 @@
     name?: string | null;
     /** Message text copied by the Copy button; empty/null hides the button. */
     copyText?: string | null;
-    /** Show the button that opens the message's menu, where there is no right-click. */
+    /** The message's menu has something in it: show its button, where there is no right-click. */
     menu?: boolean;
   }
 
@@ -92,7 +92,7 @@
   });
 </script>
 
-{#if name || atMs !== null || canCopy}
+{#if name || atMs !== null || canCopy || (menu && viewport.touch)}
   <div class="iris-msg-meta iris-msg-meta-{side}" data-message-meta={side}>
     {#if name}
       <span class="iris-msg-name" title={name} data-message-name>{name}</span>

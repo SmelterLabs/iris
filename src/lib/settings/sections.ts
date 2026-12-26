@@ -161,6 +161,11 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
 
 export const SETTINGS_SECTIONS = listSettingsSections(isTauriRuntime());
 
+/** The sections to list and to search. `status`: the window is too small for a status bar. */
+export function settingsSections(status: boolean): readonly SettingsSection[] {
+  return status ? [STATUS_SECTION, ...SETTINGS_SECTIONS] : SETTINGS_SECTIONS;
+}
+
 export const DEFAULT_SETTINGS_SECTION_ID = SETTINGS_SECTIONS[0].id;
 
 /** The section with this id, or the first section when the id is unknown or missing. */
