@@ -150,11 +150,12 @@
   } from '../transcript';
   import {
     EARLY_MOUNT_THRESHOLD_PX,
+    INTERACTION_DEFER_MS,
     anchoredScrollTop,
     findWindowStartIndex,
     initialWindowStart,
-    isFindInPageKey,
     nextWindowStart,
+    transcriptKeyFlushAction,
   } from '../turnWindow';
   import { describeSessionFolder, type FolderChoice } from '../sessionSetup';
   import type {
@@ -1739,8 +1740,26 @@
 
   function handleWindowKeydown(e: KeyboardEvent) {
     if (e.defaultPrevented) return;
-    if (hiddenTurnCount > 0 && isFindInPageKey(e)) {
-      flushTurnWindow();
+    if (hiddenTurnCount > 0) {
+      const target = e.target;
+      const inEditable =
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      const inTranscript = target instanceof Node && Boolean(transcriptEl?.contains(target));
+      const hasModal = Boolean(document.querySelector('[aria-modal="true"]'));
+      const action = transcriptKeyFlushAction(e, { inEditable, inTranscript, hasModal });
+      if (action === 'flush') {
+        flushTurnWindow();
+      } else if (
+        action === 'chunk' &&
+        transcriptEl &&
+        transcriptEl.scrollTop <= Math.max(EARLY_MOUNT_THRESHOLD_PX, transcriptEl.clientHeight * 2)
+      ) {
+        mountOlderTurnChunk();
+      }
     }
     const openMenu = matchesShortcut(e, 'composer.openAttachMenu');
     // In a browser the screen Iris could capture is the server's.
@@ -1894,7 +1913,14 @@
     const aid = historyAgentId;
     const sid = historySessionId;
     const loadKey = `${aid}:${sid}`;
-    if (!cursor || !hasMoreHistory || loadingOlderHistory || loadingHistory || historyLocalOnly) {
+    if (
+      !cursor ||
+      !hasMoreHistory ||
+      loadingOlderHistory ||
+      loadingHistory ||
+      historyLocalOnly ||
+      (!options.until && hiddenTurnCount > 0)
+    ) {
       return false;
     }
     const seq = ++olderLoadSeq;
@@ -2136,6 +2162,9 @@
       return;
     }
     revealProblem = null;
+    cancelTurnBackfill();
+    turnWindowSession = viewKey;
+    turnWindowStartId = null;
     let index = findSearchHit(messages, target);
     if (index === -1 && hasMoreHistory && !olderHistoryError) {
       await loadOlderHistory({ until: (page) => findSearchHit(page, target) !== -1 });
@@ -2143,9 +2172,6 @@
     }
     if (index === -1) index = findSearchHit(messages, target, true);
     const place = index === -1 ? null : placeOfMessage(messages, index, target);
-    cancelTurnBackfill();
-    turnWindowSession = viewKey;
-    turnWindowStartId = null;
     onMessageRevealed?.();
     if (!place) {
       revealProblem = olderHistoryError
@@ -2306,14 +2332,58 @@
   // backfill older turns in idle/frame chunks while keeping the viewport anchored.
   let turnWindowSession = $state<string | null>(null);
   let turnWindowStartId = $state<string | null>(null);
+  let holdOverflowAnchor = $state(false);
   let cancelBackfillHandle: (() => void) | null = null;
+  let cancelOverflowAnchorRelease: (() => void) | null = null;
+  let cancelAnchoredScrollClear: (() => void) | null = null;
+  let anchoredScrollExpected: number | null = null;
   let backfillGen = 0;
   let adjustingTurnWindow = false;
+  let transcriptTouchActive = false;
+  let transcriptPointerActive = false;
+  let interactUntilMs = 0;
+
+  function clearAnchoredScrollExpectation() {
+    anchoredScrollExpected = null;
+    cancelAnchoredScrollClear?.();
+    cancelAnchoredScrollClear = null;
+  }
 
   function cancelTurnBackfill() {
     backfillGen += 1;
     cancelBackfillHandle?.();
     cancelBackfillHandle = null;
+  }
+
+  function scheduleOverflowAnchorRelease() {
+    cancelOverflowAnchorRelease?.();
+    if (typeof window.requestAnimationFrame === 'function') {
+      let id: number | null = window.requestAnimationFrame(() => {
+        id = null;
+        cancelOverflowAnchorRelease = null;
+        holdOverflowAnchor = false;
+      });
+      cancelOverflowAnchorRelease = () => {
+        if (id !== null) window.cancelAnimationFrame(id);
+        id = null;
+      };
+    } else {
+      let id: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+        id = null;
+        cancelOverflowAnchorRelease = null;
+        holdOverflowAnchor = false;
+      }, 0);
+      cancelOverflowAnchorRelease = () => {
+        if (id !== null) clearTimeout(id);
+        id = null;
+      };
+    }
+  }
+
+  function interactionDeferMs(): number {
+    if (transcriptTouchActive || transcriptPointerActive) return INTERACTION_DEFER_MS;
+    const remaining = interactUntilMs - Date.now();
+    return remaining > 0 ? Math.max(16, remaining) : 0;
   }
 
   const renderedStartIndex = $derived.by(() => {
@@ -2386,9 +2456,12 @@
         }
       : null;
     const pinned = pinnedToBottom;
+    cancelOverflowAnchorRelease?.();
+    cancelOverflowAnchorRelease = null;
     adjustingTurnWindow = true;
     try {
       flushSync(() => {
+        if (scroller) holdOverflowAnchor = true;
         turnWindowSession = viewKey;
         turnWindowStartId = nextStartId;
       });
@@ -2396,11 +2469,41 @@
       const afterHeight = scroller.scrollHeight;
       const nextTop = anchoredScrollTop(before, afterHeight, pinned);
       if (nextTop !== null) {
+        const prevActual = scroller.scrollTop;
         scroller.scrollTop = nextTop;
+        const applied = scroller.scrollTop;
+        if (Math.abs(applied - prevActual) > 0.5) {
+          clearAnchoredScrollExpectation();
+          anchoredScrollExpected = applied;
+          if (typeof window.requestAnimationFrame === 'function') {
+            let id: number | null = window.requestAnimationFrame(() => {
+              id = null;
+              anchoredScrollExpected = null;
+              cancelAnchoredScrollClear = null;
+            });
+            cancelAnchoredScrollClear = () => {
+              if (id !== null) window.cancelAnimationFrame(id);
+              id = null;
+            };
+          } else {
+            let id: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+              id = null;
+              anchoredScrollExpected = null;
+              cancelAnchoredScrollClear = null;
+            }, 32);
+            cancelAnchoredScrollClear = () => {
+              if (id !== null) clearTimeout(id);
+              id = null;
+            };
+          }
+        }
       }
       return afterHeight - before.scrollHeight;
     } finally {
       adjustingTurnWindow = false;
+      if (nextStartId === null && holdOverflowAnchor) {
+        scheduleOverflowAnchorRelease();
+      }
     }
   }
 
@@ -2423,17 +2526,94 @@
     }
   }
 
+  // While older turns are still unmounted, watch passive touch/pointer/wheel/selection
+  // activity so idle backfill waits until an active drag or momentum gesture settles.
+  $effect(() => {
+    const scroller = transcriptEl;
+    if (!scroller || hiddenTurnCount === 0) {
+      transcriptTouchActive = false;
+      transcriptPointerActive = false;
+      interactUntilMs = 0;
+      return;
+    }
+    const onTouchStart = () => {
+      transcriptTouchActive = true;
+      clearAnchoredScrollExpectation();
+    };
+    const onTouchEnd = (e: Event) => {
+      const remaining = (e as TouchEvent).touches?.length ?? 0;
+      if (remaining > 0) return;
+      if (transcriptTouchActive) {
+        transcriptTouchActive = false;
+        interactUntilMs = Math.max(interactUntilMs, Date.now() + INTERACTION_DEFER_MS);
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
+      transcriptPointerActive = true;
+      clearAnchoredScrollExpectation();
+    };
+    const onPointerEnd = () => {
+      transcriptPointerActive = false;
+    };
+    const onWheel = () => {
+      clearAnchoredScrollExpectation();
+      interactUntilMs = Math.max(interactUntilMs, Date.now() + INTERACTION_DEFER_MS);
+    };
+    const onSelectionChange = () => {
+      const sel = window.getSelection?.();
+      if (!sel) return;
+      if (
+        (sel.anchorNode && scroller.contains(sel.anchorNode)) ||
+        (sel.focusNode && scroller.contains(sel.focusNode))
+      ) {
+        interactUntilMs = Math.max(interactUntilMs, Date.now() + INTERACTION_DEFER_MS);
+      }
+    };
+    const passive: AddEventListenerOptions = { passive: true };
+    scroller.addEventListener('touchstart', onTouchStart, passive);
+    scroller.addEventListener('pointerdown', onPointerDown, passive);
+    scroller.addEventListener('wheel', onWheel, passive);
+    window.addEventListener('touchend', onTouchEnd, passive);
+    window.addEventListener('touchcancel', onTouchEnd, passive);
+    window.addEventListener('pointerup', onPointerEnd, passive);
+    window.addEventListener('pointercancel', onPointerEnd, passive);
+    window.addEventListener('blur', onPointerEnd);
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      scroller.removeEventListener('touchstart', onTouchStart);
+      scroller.removeEventListener('pointerdown', onPointerDown);
+      scroller.removeEventListener('wheel', onWheel);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
+      window.removeEventListener('blur', onPointerEnd);
+      document.removeEventListener('selectionchange', onSelectionChange);
+      transcriptTouchActive = false;
+      transcriptPointerActive = false;
+      interactUntilMs = 0;
+    };
+  });
+
   $effect(() => {
     const key = viewKey;
     untrack(() => {
       if (turnWindowSession !== key) {
         cancelTurnBackfill();
+        clearAnchoredScrollExpectation();
+        cancelOverflowAnchorRelease?.();
+        cancelOverflowAnchorRelease = null;
+        holdOverflowAnchor = false;
         turnWindowSession = null;
         turnWindowStartId = null;
       }
     });
     return () => {
       cancelTurnBackfill();
+      clearAnchoredScrollExpectation();
+      cancelOverflowAnchorRelease?.();
+      cancelOverflowAnchorRelease = null;
     };
   });
 
@@ -2468,11 +2648,18 @@
     });
     const gen = ++backfillGen;
     cancelBackfillHandle?.();
-    cancelBackfillHandle = scheduleBackfillStep(isFirstStep, () => {
+    const attemptBackfill = () => {
       cancelBackfillHandle = null;
       if (gen !== backfillGen || viewKey !== key) return;
+      const deferMs = interactionDeferMs();
+      if (deferMs > 0) {
+        const timerId = setTimeout(attemptBackfill, deferMs);
+        cancelBackfillHandle = () => clearTimeout(timerId);
+        return;
+      }
       mountOlderTurnChunk();
-    });
+    };
+    cancelBackfillHandle = scheduleBackfillStep(isFirstStep, attemptBackfill);
     return () => {
       cancelTurnBackfill();
     };
@@ -2667,20 +2854,30 @@
 
   function handleTranscriptScroll() {
     if (!transcriptEl || adjustingTurnWindow) return;
+    if (
+      anchoredScrollExpected !== null &&
+      Math.abs(transcriptEl.scrollTop - anchoredScrollExpected) <= 1.5
+    ) {
+      clearAnchoredScrollExpectation();
+      return;
+    }
+    clearAnchoredScrollExpectation();
     pinnedToBottom = isNearScrollEnd(
       transcriptEl.scrollHeight,
       transcriptEl.scrollTop,
       transcriptEl.clientHeight,
     );
     if (hiddenTurnCount > 0) {
-      const earlyThreshold = Math.max(EARLY_MOUNT_THRESHOLD_PX, transcriptEl.clientHeight);
       let mounted = 0;
-      while (hiddenTurnCount > 0 && transcriptEl.scrollTop <= earlyThreshold && mounted < 4) {
-        const grew = mountOlderTurnChunk();
-        mounted += 1;
-        if (grew <= 0) break;
+      if (!pinnedToBottom || transcriptEl.scrollTop <= TOP_LOAD_THRESHOLD_PX) {
+        const earlyThreshold = Math.max(EARLY_MOUNT_THRESHOLD_PX, transcriptEl.clientHeight);
+        while (hiddenTurnCount > 0 && transcriptEl.scrollTop <= earlyThreshold && mounted < 4) {
+          const grew = mountOlderTurnChunk();
+          mounted += 1;
+          if (grew <= 0) break;
+        }
       }
-      if (hiddenTurnCount > 0) return;
+      if (hiddenTurnCount > 0 || mounted > 0) return;
     }
     if (
       hasMoreHistory &&
@@ -3196,7 +3393,13 @@
   </button>
 {/snippet}
 
-<svelte:window onkeydown={handleWindowKeydown} onclick={handleWindowClick} />
+<svelte:window
+  onkeydown={handleWindowKeydown}
+  onclick={handleWindowClick}
+  onbeforeprint={() => {
+    if (hiddenTurnCount > 0) flushTurnWindow();
+  }}
+/>
 
 <!-- Files dragged in from the file manager are followed by the app shell, which finds this
      area by its `data-folder-drop` mark and hands the dropped paths over. In a browser there
@@ -3468,6 +3671,7 @@
   <div
     bind:this={transcriptEl}
     class="iris-chat-scroll-gutter relative flex-1 overflow-y-auto bg-transparent py-4"
+    style:overflow-anchor={hiddenTurnCount > 0 || holdOverflowAnchor ? 'none' : undefined}
     data-zoom-scroll="follow"
     data-transcript-scroll
     onscroll={handleTranscriptScroll}

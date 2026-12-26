@@ -11,6 +11,7 @@ import {
   initialWindowStart,
   isFindInPageKey,
   nextWindowStart,
+  transcriptKeyFlushAction,
   turnRenderWeight,
 } from './turnWindow';
 
@@ -131,12 +132,38 @@ describe('turnWindow', () => {
     ).toBeNull();
   });
 
-  it('detects Ctrl+F, Cmd+F, and F3 without matching Alt+Ctrl+F or plain F', () => {
+  it('detects Ctrl/Cmd+F, Ctrl/Cmd+G, and F3 without matching Alt modifiers or plain keys', () => {
     expect(isFindInPageKey({ key: 'f', ctrlKey: true, metaKey: false, altKey: false })).toBe(true);
     expect(isFindInPageKey({ key: 'F', ctrlKey: false, metaKey: true, altKey: false })).toBe(true);
+    expect(isFindInPageKey({ key: 'g', ctrlKey: true, metaKey: false, altKey: false })).toBe(true);
+    expect(isFindInPageKey({ key: 'G', ctrlKey: false, metaKey: true, altKey: false })).toBe(true);
     expect(isFindInPageKey({ key: 'F3', ctrlKey: false, metaKey: false, altKey: false })).toBe(true);
     expect(isFindInPageKey({ key: 'f', ctrlKey: true, metaKey: false, altKey: true })).toBe(false);
+    expect(isFindInPageKey({ key: 'g', ctrlKey: true, metaKey: false, altKey: true })).toBe(false);
     expect(isFindInPageKey({ key: 'f', ctrlKey: false, metaKey: false, altKey: false })).toBe(false);
+    expect(isFindInPageKey({ key: 'g', ctrlKey: false, metaKey: false, altKey: false })).toBe(false);
+  });
+
+  it('maps navigation and selection keys to flush/chunk actions while respecting editable and modal focus', () => {
+    const bare = { ctrlKey: false, metaKey: false, altKey: false, shiftKey: false };
+    const idle = { inEditable: false, inTranscript: false, hasModal: false };
+    // Find-in-page always flushes, even from editable fields or modals.
+    expect(transcriptKeyFlushAction({ ...bare, key: 'f', ctrlKey: true }, { inEditable: true, inTranscript: false, hasModal: true })).toBe('flush');
+    expect(transcriptKeyFlushAction({ ...bare, key: 'g', metaKey: true }, { inEditable: true, inTranscript: false, hasModal: false })).toBe('flush');
+    // Home and Cmd+ArrowUp flush outside editable/modal focus.
+    expect(transcriptKeyFlushAction({ ...bare, key: 'Home' }, idle)).toBe('flush');
+    expect(transcriptKeyFlushAction({ ...bare, key: 'Home', ctrlKey: true }, idle)).toBe('flush');
+    expect(transcriptKeyFlushAction({ ...bare, key: 'ArrowUp', metaKey: true }, idle)).toBe('flush');
+    expect(transcriptKeyFlushAction({ ...bare, key: 'Home' }, { ...idle, inEditable: true })).toBeNull();
+    expect(transcriptKeyFlushAction({ ...bare, key: 'Home' }, { ...idle, hasModal: true })).toBeNull();
+    // Ctrl/Cmd+A flushes only when focus is inside the transcript.
+    expect(transcriptKeyFlushAction({ ...bare, key: 'a', ctrlKey: true }, { ...idle, inTranscript: true })).toBe('flush');
+    expect(transcriptKeyFlushAction({ ...bare, key: 'a', ctrlKey: true }, idle)).toBeNull();
+    expect(transcriptKeyFlushAction({ ...bare, key: 'a', ctrlKey: true }, { inEditable: true, inTranscript: true, hasModal: false })).toBeNull();
+    // PageUp mounts a chunk outside editable/modal focus.
+    expect(transcriptKeyFlushAction({ ...bare, key: 'PageUp' }, idle)).toBe('chunk');
+    expect(transcriptKeyFlushAction({ ...bare, key: 'PageUp' }, { ...idle, inEditable: true })).toBeNull();
+    expect(transcriptKeyFlushAction({ ...bare, key: 'PageUp', ctrlKey: true }, idle)).toBeNull();
   });
 
   it('weights replies, user bubbles, and activity blocks sensibly', () => {

@@ -30,6 +30,9 @@ export const CHUNK_MAX_TURNS = 20;
 /** Distance from the top of mounted turns that triggers immediate mounting on scroll-up. */
 export const EARLY_MOUNT_THRESHOLD_PX = 480;
 
+/** Quiet period after wheel, touch-end, or transcript selection changes before idle backfill writes scrollTop. */
+export const INTERACTION_DEFER_MS = 180;
+
 /** Estimated DOM/Markdown render weight of one turn (characters plus per-block overhead). */
 export function turnRenderWeight(turn: Turn): number {
   let weight = 0;
@@ -131,13 +134,40 @@ export function anchoredScrollTop(
   return before.scrollTop + delta;
 }
 
-/** Whether a keydown event invokes browser/webview find-in-page (Ctrl+F, Cmd+F, F3). */
-export function isFindInPageKey(e: {
+export interface TurnWindowKeyEvent {
   key: string;
   ctrlKey: boolean;
   metaKey: boolean;
   altKey: boolean;
-}): boolean {
+  shiftKey?: boolean;
+}
+
+/** Whether a keydown event invokes browser/webview find-in-page (Ctrl/Cmd+F, Ctrl/Cmd+G, F3). */
+export function isFindInPageKey(e: TurnWindowKeyEvent): boolean {
   if (e.key === 'F3') return true;
-  return (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f';
+  const lower = e.key.toLowerCase();
+  return (e.ctrlKey || e.metaKey) && !e.altKey && (lower === 'f' || lower === 'g');
+}
+
+export type TurnWindowKeyAction = 'flush' | 'chunk' | null;
+
+/**
+ * Decide whether a keydown needs unmounted older turns before the browser handles it.
+ * - Find-in-page shortcuts flush all loaded turns regardless of focus.
+ * - Jump-to-top (Home / Cmd+ArrowUp) and transcript Select All (Ctrl/Cmd+A) flush all turns.
+ * - PageUp mounts an older chunk when near the top of the mounted window.
+ */
+export function transcriptKeyFlushAction(
+  e: TurnWindowKeyEvent,
+  ctx: { inEditable: boolean; inTranscript: boolean; hasModal: boolean },
+): TurnWindowKeyAction {
+  if (isFindInPageKey(e)) return 'flush';
+  if (ctx.hasModal || ctx.inEditable) return null;
+  if (e.key === 'Home' && !e.altKey) return 'flush';
+  if (e.metaKey && !e.ctrlKey && !e.altKey && e.key === 'ArrowUp') return 'flush';
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a' && ctx.inTranscript) {
+    return 'flush';
+  }
+  if (e.key === 'PageUp' && !e.altKey && !e.ctrlKey && !e.metaKey) return 'chunk';
+  return null;
 }

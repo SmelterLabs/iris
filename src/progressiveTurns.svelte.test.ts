@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import { sendTurn } from './lib/attachmentsIpc';
 import * as ipc from './lib/ipc';
-import { INITIAL_MIN_TURNS } from './lib/turnWindow';
+import { INITIAL_MIN_TURNS, INTERACTION_DEFER_MS } from './lib/turnWindow';
 import type { PersistedMessage, RunStreamPayload, SessionSummary } from './lib/types';
 
 vi.mock('./lib/ipc', { spy: true });
@@ -341,4 +341,274 @@ it('streams a live reply immediately at the bottom without disturbing in-flight 
   expect(renderedTurnEls().length).toBe(41);
   expect(transcript().textContent).toContain('Dense reply 0');
   expect(transcript().textContent).toContain('Streaming answer now');
+});
+
+it('disables native overflow-anchor while backfilling dense chats and restores it after settling', async () => {
+  await selectChat('Short Chat');
+  expect(transcript().style.overflowAnchor).toBe('');
+
+  await selectChat('Dense Chat');
+  expect(renderedTurnEls().length).toBe(INITIAL_MIN_TURNS);
+  expect(transcript().style.overflowAnchor).toBe('none');
+
+  // Still disabled after synchronous flush until the paint frame completes.
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+  expect(renderedTurnEls().length).toBe(40);
+  expect(transcript().style.overflowAnchor).toBe('none');
+
+  await vi.advanceTimersByTimeAsync(64);
+  flushSync();
+  expect(transcript().style.overflowAnchor).toBe('');
+});
+
+it('ignores its own async programmatic scroll event and never fires premature loadOlderHistory on the boundary chunk', async () => {
+  await selectChat('Dense Chat');
+  const scroller = transcript();
+  Object.defineProperty(scroller, 'clientHeight', { value: 1200, configurable: true });
+  Object.defineProperty(scroller, 'scrollHeight', {
+    get: () => 1500 + renderedTurnEls().length * 100,
+    configurable: true,
+  });
+  // Scrolled up near the top (unpinned): scrollTop 100, scrollHeight 1800, clientHeight 1200.
+  scroller.scrollTop = 100;
+  // Let the first backfill chunk run (2 rAFs @ 16ms + 16ms fallback timer = 48ms), before the post-paint rAF clears the expectation.
+  const callsAfterOpen = getMessages.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(50);
+  flushSync();
+  const countAfterChunk = renderedTurnEls().length;
+  expect(countAfterChunk).toBeGreaterThan(INITIAL_MIN_TURNS);
+  expect(countAfterChunk).toBeLessThan(40);
+  // Anchored scrollTop (500) is still <= clientHeight (1200); queued scroll event must NOT cascade eager mounts.
+  expect(scroller.scrollTop).toBeLessThan(1200);
+  scroller.dispatchEvent(new Event('scroll'));
+  flushSync();
+  expect(renderedTurnEls().length).toBe(countAfterChunk);
+  expect(getMessages.mock.calls.length).toBe(callsAfterOpen);
+
+  // Advance until only one chunk of turns remains, then scroll to top to mount the final local chunk.
+  while (renderedTurnEls().length < 34) {
+    await vi.advanceTimersByTimeAsync(48);
+    flushSync();
+  }
+  expect(renderedTurnEls().length).toBeLessThan(40);
+  // Make the last local chunk growth tiny so scrollTop stays <= TOP_LOAD_THRESHOLD_PX (160).
+  Object.defineProperty(scroller, 'scrollHeight', { value: 950, configurable: true });
+  scroller.scrollTop = 10;
+  scroller.dispatchEvent(new Event('scroll'));
+  flushSync();
+  expect(renderedTurnEls().length).toBe(40);
+  // Even though scrollTop stayed <= 160 in the same event, local turns were just mounted: no premature gateway fetch.
+  expect(getMessages.mock.calls.length).toBe(callsAfterOpen);
+
+  // A subsequent user scroll at the true top (with all local turns already mounted) DOES fetch older history.
+  scroller.scrollTop = 5;
+  scroller.dispatchEvent(new Event('scroll'));
+  await settleMicrotasks();
+  expect(getMessages.mock.calls.length).toBe(callsAfterOpen + 1);
+});
+
+it('defers idle backfill during active touch drag, pointer drag, and wheel gestures, then resumes cleanly', async () => {
+  await selectChat('Dense Chat');
+  const scroller = transcript();
+  expect(renderedTurnEls().length).toBe(INITIAL_MIN_TURNS);
+
+  // Touch drag holds backfill paused until finger lifts + cooldown.
+  scroller.dispatchEvent(new Event('touchstart'));
+  await vi.advanceTimersByTimeAsync(500);
+  flushSync();
+  expect(renderedTurnEls().length).toBe(INITIAL_MIN_TURNS);
+
+  window.dispatchEvent(new Event('touchend'));
+  // Still inside INTERACTION_DEFER_MS cooldown.
+  await vi.advanceTimersByTimeAsync(INTERACTION_DEFER_MS - 40);
+  flushSync();
+  expect(renderedTurnEls().length).toBe(INITIAL_MIN_TURNS);
+
+  // After cooldown, chunk mounts.
+  await vi.advanceTimersByTimeAsync(200);
+  flushSync();
+  const afterTouch = renderedTurnEls().length;
+  expect(afterTouch).toBeGreaterThan(INITIAL_MIN_TURNS);
+  expect(afterTouch).toBeLessThan(40);
+
+  // Mouse pointerdown (scrollbar/selection drag) pauses until pointerup.
+  const pDown = new Event('pointerdown');
+  Object.defineProperty(pDown, 'pointerType', { value: 'mouse' });
+  scroller.dispatchEvent(pDown);
+  await vi.advanceTimersByTimeAsync(500);
+  flushSync();
+  expect(renderedTurnEls().length).toBe(afterTouch);
+
+  window.dispatchEvent(new Event('pointerup'));
+  await vi.advanceTimersByTimeAsync(250);
+  flushSync();
+  const afterPointer = renderedTurnEls().length;
+  expect(afterPointer).toBeGreaterThan(afterTouch);
+
+  // Wheel gesture defers briefly and resumes once quiet.
+  scroller.dispatchEvent(new Event('wheel'));
+  await vi.advanceTimersByTimeAsync(INTERACTION_DEFER_MS - 40);
+  flushSync();
+  expect(renderedTurnEls().length).toBe(afterPointer);
+
+  await vi.advanceTimersByTimeAsync(2500);
+  flushSync();
+  expect(renderedTurnEls().length).toBe(40);
+});
+
+it('works with requestIdleCallback undefined (WebKit/Safari fallback) and cancels idle handles when present', async () => {
+  // Explicit WebKit/Safari path: requestIdleCallback absent.
+  vi.stubGlobal('requestIdleCallback', undefined);
+  vi.stubGlobal('cancelIdleCallback', undefined);
+  await selectChat('Dense Chat');
+  expect(renderedTurnEls().length).toBe(INITIAL_MIN_TURNS);
+  await vi.advanceTimersByTimeAsync(2000);
+  flushSync();
+  expect(renderedTurnEls().length).toBe(40);
+
+  // Switch away and now stub requestIdleCallback + cancelIdleCallback to verify cancellation.
+  await selectChat('Other Chat');
+  const cancelIdle = vi.fn();
+  let nextId = 1;
+  const reqIdle = vi.fn(() => nextId++);
+  vi.stubGlobal('requestIdleCallback', reqIdle);
+  vi.stubGlobal('cancelIdleCallback', cancelIdle);
+
+  await selectChat('Dense Chat');
+  // Advance past the two initial animation frames so requestIdleCallback is scheduled.
+  await vi.advanceTimersByTimeAsync(64);
+  flushSync();
+  expect(reqIdle).toHaveBeenCalled();
+
+  // Switch chats mid-idle: cancelIdleCallback must fire cleanly.
+  await selectChat('Other Chat');
+  expect(cancelIdle).toHaveBeenCalled();
+  expect(renderedTurnEls().length).toBe(3);
+});
+
+it('flushes on Home, Ctrl+G, transcript Ctrl+A, and beforeprint, and mounts a chunk on PageUp without disturbing composer typing', async () => {
+  await selectChat('Dense Chat');
+  const input = document.querySelector('textarea')!;
+  // Home and Ctrl+A inside the composer must NOT prematurely flush turns.
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
+  expect(renderedTurnEls().length).toBe(INITIAL_MIN_TURNS);
+
+  // PageUp outside composer near the top mounts an older chunk synchronously.
+  const scroller = transcript();
+  Object.defineProperty(scroller, 'clientHeight', { value: 800, configurable: true });
+  Object.defineProperty(scroller, 'scrollHeight', {
+    get: () => renderedTurnEls().length * 400,
+    configurable: true,
+  });
+  scroller.scrollTop = 200;
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true, cancelable: true }));
+  const afterPageUp = renderedTurnEls().length;
+  expect(afterPageUp).toBeGreaterThan(INITIAL_MIN_TURNS);
+  expect(afterPageUp).toBeLessThan(40);
+
+  // Home outside composer flushes all 40 turns immediately without preventing default.
+  const homeEvt = new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true });
+  window.dispatchEvent(homeEvt);
+  expect(homeEvt.defaultPrevented).toBe(false);
+  expect(renderedTurnEls().length).toBe(40);
+
+  // Ctrl+G flushes all turns immediately.
+  await selectChat('Other Chat');
+  await selectChat('Dense Chat');
+  expect(renderedTurnEls().length).toBe(INITIAL_MIN_TURNS);
+  const ctrlG = new KeyboardEvent('keydown', { key: 'g', ctrlKey: true, bubbles: true, cancelable: true });
+  window.dispatchEvent(ctrlG);
+  expect(ctrlG.defaultPrevented).toBe(false);
+  expect(renderedTurnEls().length).toBe(40);
+
+  // Ctrl+A inside transcript flushes all turns immediately.
+  await selectChat('Other Chat');
+  await selectChat('Dense Chat');
+  expect(renderedTurnEls().length).toBe(INITIAL_MIN_TURNS);
+  renderedTurnEls()[0].dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }),
+  );
+  expect(renderedTurnEls().length).toBe(40);
+
+  // beforeprint flushes all turns immediately.
+  await selectChat('Other Chat');
+  await selectChat('Dense Chat');
+  expect(renderedTurnEls().length).toBe(INITIAL_MIN_TURNS);
+  window.dispatchEvent(new Event('beforeprint'));
+  expect(renderedTurnEls().length).toBe(40);
+});
+
+it('flushes and highlights turn #0 when Ctrl+K jumps within the already-open dense chat mid-backfill', async () => {
+  await selectChat('Dense Chat');
+  expect(renderedTurnEls().length).toBe(INITIAL_MIN_TURNS);
+
+  vi.mocked(ipc.searchMessages).mockResolvedValue({
+    supported: true,
+    hits: [
+      {
+        sessionId: 'dense',
+        title: 'Dense Chat',
+        snippet: 'Dense >>>question 0<<<',
+        role: 'user',
+        lastActive: 1,
+        archived: false,
+        exact: true,
+      },
+    ],
+  });
+
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }));
+  flushSync();
+  await settleMicrotasks();
+  const box = document.querySelector<HTMLInputElement>('[data-search-dialog] input')!;
+  box.value = 'question 0';
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+  await vi.advanceTimersByTimeAsync(350);
+  flushSync();
+  await settleMicrotasks();
+
+  document.querySelector<HTMLElement>('[data-search-result="message:local-root:dense"]')!.click();
+  await settleMicrotasks();
+
+  expect(renderedTurnEls().length).toBe(40);
+  const found = document.querySelector<HTMLElement>('[data-message-found]');
+  expect(found).not.toBeNull();
+  expect(found!.textContent).toContain('Dense question 0');
+});
+
+it('preserves active text selection and handles viewport resize cleanly during backfill', async () => {
+  await selectChat('Dense Chat');
+  const scroller = transcript();
+  let viewportHeight = 800;
+  Object.defineProperty(scroller, 'clientHeight', { get: () => viewportHeight, configurable: true });
+  Object.defineProperty(scroller, 'scrollHeight', {
+    get: () => renderedTurnEls().length * 400,
+    configurable: true,
+  });
+  scroller.scrollTop = 400;
+
+  // Select text inside the newest rendered turn.
+  const lastTurn = renderedTurnEls().at(-1)!;
+  const walker = document.createTreeWalker(lastTurn, NodeFilter.SHOW_TEXT);
+  const textNode = walker.nextNode()!;
+  const range = document.createRange();
+  range.selectNodeContents(textNode);
+  const sel = window.getSelection()!;
+  sel.removeAllRanges();
+  sel.addRange(range);
+  const selectedBefore = sel.toString();
+  expect(selectedBefore.length).toBeGreaterThan(0);
+
+  // Resize the pane mid-backfill and let all turns mount.
+  viewportHeight = 500;
+  window.dispatchEvent(new Event('resize'));
+  await vi.advanceTimersByTimeAsync(2500);
+  flushSync();
+
+  expect(renderedTurnEls().length).toBe(40);
+  expect(sel.toString()).toBe(selectedBefore);
+  expect(sel.anchorNode?.isConnected).toBe(true);
+  sel.removeAllRanges();
 });
