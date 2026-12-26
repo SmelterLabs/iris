@@ -53,7 +53,7 @@ tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 axum = { version = "0.8", features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
-tower-http = { version = "0.6", features = ["fs", "cors"], optional = true }
+tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip", "compression-br"], optional = true }
 tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 # The connections of the web server: `axum::serve` has no time limit for a request head. The
 # same version and features axum already builds with.
@@ -102,4 +102,6 @@ webkit2gtk = { version = "3", features = ["v2_40"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+# Reads the compressed answers of the web server back.
+tower-http = { version = "0.6", features = ["decompression-gzip", "decompression-br"] }
 tokio = { version = "1", features = ["net", "io-util"] }
