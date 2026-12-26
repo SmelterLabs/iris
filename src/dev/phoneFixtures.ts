@@ -8,6 +8,7 @@ import {
   PREVIEW_PROJECTS,
   SAMPLE_JOBS,
   SAMPLE_SESSIONS,
+  hoursTo,
   type SampleSession,
 } from '../lib/preview/fixtures';
 import type { SubagentRosterRow } from '../lib/subagents';
@@ -156,8 +157,8 @@ export function makeBusy(): void {
     prompt: 'List the certificates that expire soon and open one ticket for each of them, with the owner and the renewal steps.',
     expr: '15 5 * * 1,3,5',
     enabled: true,
-    nextInHours: 9,
-    lastHoursAgo: 20,
+    nextInHours: hoursTo(1, 5, 15, [1, 3, 5]),
+    lastHoursAgo: hoursTo(-1, 5, 15, [1, 3, 5]),
     lastStatus: 'ok',
   });
 }

@@ -8,7 +8,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import * as ipc from './lib/ipc';
-import type { SessionSummary } from './lib/types';
+import type { SessionSummary, UpdateCheckResult } from './lib/types';
 
 vi.mock('./lib/ipc', { spy: true });
 
@@ -192,4 +192,18 @@ it('has no status bar on a phone', async () => {
   expect(query('.iris-statusbar')).not.toBeNull();
   setWidth(384);
   expect(query('.iris-statusbar')).toBeNull();
+});
+
+it('marks the gear of a phone when an update waits, which the status bar says elsewhere', async () => {
+  vi.mocked(ipc.checkAppUpdates).mockResolvedValue({
+    channel: 'stable', currentVersion: '1.0.0', latestVersion: '1.1.0', updateAvailable: true,
+  } as Partial<UpdateCheckResult> as never);
+  await start(384);
+  await vi.advanceTimersByTimeAsync(60_000);
+  flushSync();
+  expect(query('[data-topbar-update]')).not.toBeNull();
+  expect(query('[aria-label="Settings, update available"]')).not.toBeNull();
+  setWidth(1024);
+  expect(query('[data-topbar-update]')).toBeNull();
+  expect(query('.iris-topbar [aria-label="Settings"]')).not.toBeNull();
 });

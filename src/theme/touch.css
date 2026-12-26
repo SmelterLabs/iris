@@ -163,8 +163,10 @@
       justify-content: center;
     }
 
+    /* The two buttons stand together at the edge of the text, which leaves the name its room. */
     .iris-msg-meta-assistant .iris-msg-copy + .iris-msg-more {
-      margin-left: 0;
+      margin-left: calc(-8px * var(--iris-text-scale, 1));
+      margin-right: -14px;
     }
 
     .iris-bubble-meta {

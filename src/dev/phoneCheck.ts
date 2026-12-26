@@ -36,7 +36,7 @@ import {
   sampleWorkers,
   sampleWorkerTranscript,
 } from './phoneFixtures';
-import type { AppBootstrap, HostHealthStatus, JobRecord, PersistedMessage, SessionSummary } from '../lib/types';
+import type { AppBootstrap, HostHealthStatus, JobRecord, PersistedMessage, SessionSummary, StagedAttachment } from '../lib/types';
 
 type Args = Record<string, unknown>;
 type Answer = (args: Args, sample: () => Promise<unknown>) => unknown;
@@ -187,6 +187,18 @@ const answers: Record<string, Answer> = {
     const runId = heldTurn(args.agentId, text);
     return runId ? { runId, status: 'started', inputText: text, images: [] } : sample();
   },
+  stop_run: ({ agentId, runId }, sample) => {
+    if (!String(runId).startsWith('phone-run-')) return sample();
+    const json = { event: 'run.cancelled', seq: 99 };
+    emit('iris://run-event', {
+      agentId,
+      runId,
+      kind: 'frame',
+      frame: { event: null, id: '99', data: JSON.stringify(json), json },
+      error: null,
+    });
+    return { ok: true };
+  },
   list_session_subagents: ({ sessionId }) => ({ supported: true, sessionId, subagents: sampleWorkers(sessionId) }),
   get_subagent_transcript: ({ sessionId, subagentId }) => sampleWorkerTranscript(sessionId, subagentId),
   get_deploy_status: async (_args, sample) => ({
@@ -225,8 +237,24 @@ window.fetch = async (input, init) => {
   if (!url.pathname.startsWith('/api/')) return realFetch(input, init);
   if (url.pathname === '/api/health') return json({ status: 'ok', mode: 'web' });
   if (url.pathname === '/api/attachments/upload') {
+    // Nothing is kept; the answer is the one the server gives for a file it took.
     const name = url.searchParams.get('name') ?? 'picture.png';
-    return json({ error: `"${name}" was not kept: the phone check stores nothing.` }, 400);
+    const picture = /\.(png|jpe?g|webp|gif)$/i.test(name);
+    const staged: StagedAttachment = {
+      id: `upload-${name}`,
+      name,
+      mimeType: picture ? 'image/png' : 'text/plain',
+      size: init?.body instanceof Blob ? init.body.size : 0,
+      kind: picture ? 'image' : 'text',
+      source: url.searchParams.get('source') ?? 'picker',
+      path: `/workspace/.uploads/${name}`,
+      owned: true,
+      width: null,
+      height: null,
+      thumbnail: null,
+      uploaded: null,
+    };
+    return json(staged);
   }
   const command = /^\/api\/cmd\/(.+)$/.exec(url.pathname)?.[1];
   if (!command) return json({ error: 'not found' }, 404);

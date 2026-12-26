@@ -1966,7 +1966,7 @@ const handlers: Record<string, Handler> = {
     if (chosen) {
       pool.accounts = [chosen, ...pool.accounts.filter((a) => a !== chosen)].map((a, i) => ({
         ...a,
-        priority: i + 1,
+        priority: i,
         active: i === 0,
       }));
     }
@@ -1990,7 +1990,7 @@ const handlers: Record<string, Handler> = {
     const rank = (id: string) => (ids.includes(id) ? ids.indexOf(id) : ids.length);
     pool.accounts = [...pool.accounts]
       .sort((a, b) => rank(a.id) - rank(b.id))
-      .map((a, i) => ({ ...a, priority: i + 1 }));
+      .map((a, i) => ({ ...a, priority: i }));
     return clone(pool);
   },
 

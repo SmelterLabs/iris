@@ -3618,6 +3618,8 @@
   }
 
   const isMobileViewport = $derived(viewport.compact);
+  /** A larger window says it in the status bar, which a phone does not have. */
+  const updateOnGear = $derived(isMobileViewport && appUpdateAvailable(deployStatus, updateCheck));
   let mobileDrawerOpen = $state(false);
   let windowWidth = $state(0);
   const railBesideChat = $derived(shownRightRail.open && !rightRailMaximized && !isMobileViewport);
@@ -5209,11 +5211,11 @@
 
       <button
         type="button"
-        class="iris-tap inline-flex h-6 w-6 shrink-0 items-center justify-center compact:h-9 compact:w-9 {settingsOpen
+        class="iris-tap relative inline-flex h-6 w-6 shrink-0 items-center justify-center compact:h-9 compact:w-9 {settingsOpen
           ? 'iris-pill-active'
           : 'iris-pill'}"
         disabled={!bootstrap}
-        aria-label="Settings"
+        aria-label={updateOnGear ? 'Settings, update available' : 'Settings'}
         aria-pressed={settingsOpen}
         title="Settings ({settingsShortcut})"
         onclick={() => setSettingsOpen(!settingsOpen)}
@@ -5233,6 +5235,13 @@
             d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
           />
         </svg>
+        {#if updateOnGear}
+          <span
+            class="pointer-events-none absolute right-0 top-0 h-2.5 w-2.5 rounded-full"
+            style="background: var(--accent);"
+            data-topbar-update
+          ></span>
+        {/if}
       </button>
     </div>
   </header>

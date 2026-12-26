@@ -46,6 +46,9 @@ class Iris:
     def button(self, name: str, exact: bool = False) -> Locator:
         return self.page.get_by_role("button", name=name, exact=exact)
 
+    def gear(self) -> Locator:
+        return self.page.locator('[data-topbar-actions] [aria-label^="Settings"]')
+
     # Getting around ------------------------------------------------------------------------
 
     def sidebar(self) -> Locator:
@@ -76,7 +79,7 @@ class Iris:
         self.page.locator("[data-job]").first.wait_for()
 
     def settings(self, section: str) -> None:
-        self.press(self.button("Settings", exact=True))
+        self.press(self.gear())
         self.press(f'[data-settings-nav="{section}"]')
         self.settle(200)
 
@@ -714,12 +717,12 @@ for section in (
 
 
 @state("settings-list", REST, phone_only=True)
-def _(i): i.press(i.button("Settings", exact=True))
+def _(i): i.press(i.gear())
 
 
 @state("settings-list-update", REST, scene="update", phone_only=True)
 def _(i):
-    i.press(i.button("Settings", exact=True))
+    i.press(i.gear())
     i.settle(300)
 
 
@@ -757,7 +760,7 @@ def _(i):
 
 @state("settings-search", REST, typing=True)
 def _(i):
-    i.press(i.button("Settings", exact=True))
+    i.press(i.gear())
     i.page.get_by_label("Search settings").fill("text")
     i.settle()
 
