@@ -812,6 +812,8 @@ struct RunTrack {
     persisted: bool,
     usage: Option<Value>,
     model: Option<String>,
+    provider: Option<String>,
+    terminal_seq: Option<i64>,
     baseline: Option<Counters>,
     subscribed: bool,
     held: VecDeque<RunStreamPayload>,
@@ -830,11 +832,86 @@ impl RunTrack {
             persisted: false,
             usage: None,
             model: None,
+            provider: None,
+            terminal_seq: None,
             baseline: None,
             subscribed: false,
             held: VecDeque::new(),
             turn: None,
         }
+    }
+
+    /// Fills `output` from buffered `message.delta` frames when a completed unfollowed turn
+    /// omitted final text, before its intermediate frames are discarded.
+    fn capture_held_output_if_empty(&mut self) {
+        if self.subscribed
+            || self.status != RunStatus::Completed
+            || !self.output.as_deref().unwrap_or("").is_empty()
+            || self.held.is_empty()
+        {
+            return;
+        }
+        let mut text = String::new();
+        for item in &self.held {
+            let Some(json) = item.frame.as_ref().and_then(|f| f.json.as_ref()) else {
+                continue;
+            };
+            if json.get("event").and_then(Value::as_str) == Some("message.delta") {
+                if let Some(delta) = json.get("delta").and_then(Value::as_str) {
+                    text.push_str(delta);
+                }
+            }
+        }
+        if !text.is_empty() {
+            self.output = Some(text);
+        }
+    }
+
+    /// Rebuilds the terminal `message.complete` payload from the retained run summary so a
+    /// client subscribing after an unfollowed run finished still gets the complete final state
+    /// without keeping every streamed piece in memory.
+    fn terminal_payload(&self, run_id: &str) -> RunStreamPayload {
+        let mut data = Map::new();
+        data.insert("event".into(), json!("message.complete"));
+        data.insert("status".into(), json!(self.status.word()));
+        match self.status {
+            RunStatus::Completed => {
+                data.insert(
+                    "output".into(),
+                    json!(self.output.as_deref().unwrap_or("")),
+                );
+                if self.persisted {
+                    data.insert("persisted".into(), json!(true));
+                }
+                if let Some(usage) = &self.usage {
+                    data.insert("usage".into(), usage.clone());
+                }
+                if self.model.is_some() || self.provider.is_some() {
+                    data.insert(
+                        "runtime".into(),
+                        json!({ "model": self.model, "provider": self.provider }),
+                    );
+                }
+            }
+            RunStatus::Cancelled => {}
+            RunStatus::Failed => {
+                data.insert(
+                    "error".into(),
+                    json!(self.error.as_deref().unwrap_or("The turn failed.")),
+                );
+            }
+            RunStatus::Interrupted => {
+                data.insert(
+                    "error".into(),
+                    json!(self
+                        .error
+                        .as_deref()
+                        .unwrap_or("The gateway restarted while this turn was running.")),
+                );
+            }
+            RunStatus::Queued | RunStatus::Running => {}
+        }
+        HostLink::frame(&self.agent_id, run_id, self.terminal_seq, Value::Object(data))
     }
 }
 
@@ -1389,7 +1466,9 @@ impl HostLink {
                 Out::Turn(turn) => {
                     if let Some(admission) = admission_of(&turn.run_id) {
                         if let Some(run) = self.lock().runs.get_mut(admission) {
-                            run.turn = Some(turn.clone());
+                            if !run.status.is_terminal() {
+                                run.turn = Some(turn.clone());
+                            }
                         }
                     }
                     self.emitter.emit("iris://session-turn", &turn);
@@ -1648,6 +1727,13 @@ impl HostLink {
         };
         if run.subscribed {
             out.push(Out::Frame(payload));
+        } else if run.status.is_terminal() {
+            // Once an unfollowed run ends, drop its buffered streamed pieces (and their
+            // VecDeque backing buffer) and announcement. A returning page reads finished turns
+            // from the transcript, while a client subscribing right after completion still gets
+            // the terminal `message.complete` frame built from the retained run summary.
+            run.held = VecDeque::new();
+            run.turn = None;
         } else if run.held.len() < MAX_HELD_FRAMES {
             run.held.push_back(payload);
         }
@@ -2473,6 +2559,8 @@ impl HostLink {
                     _ => None,
                 };
                 run.model = usage_model.clone().or(run.model.take());
+                run.provider = provider.clone();
+                run.terminal_seq = seq;
                 run.usage = usage.clone();
                 run.status = match run_end(payload) {
                     RunEnd::Completed => RunStatus::Completed,
@@ -2489,6 +2577,7 @@ impl HostLink {
                     .get("output")
                     .and_then(Value::as_str)
                     .map(str::to_string);
+                run.capture_held_output_if_empty();
                 run.error = frame
                     .get("error")
                     .and_then(Value::as_str)
@@ -2519,6 +2608,7 @@ impl HostLink {
                     .unwrap_or_else(|| "The session reported an error.".into());
                 run.status = RunStatus::Failed;
                 run.error = Some(message.clone());
+                run.terminal_seq = seq;
                 Some(json!({ "event": "message.complete", "status": "failed", "error": message }))
             }
             "approval.request" | "clarify.request" => {
@@ -3608,8 +3698,15 @@ impl HostLink {
             let mut state = self.lock();
             match state.runs.get_mut(admission) {
                 Some(run) => {
-                    run.subscribed = true;
-                    run.held.drain(..).map(Out::Frame).collect()
+                    let was_subscribed = std::mem::replace(&mut run.subscribed, true);
+                    let mut frames: Vec<Out> = std::mem::take(&mut run.held)
+                        .into_iter()
+                        .map(Out::Frame)
+                        .collect();
+                    if !was_subscribed && run.status.is_terminal() && frames.is_empty() {
+                        frames.push(Out::Frame(run.terminal_payload(run_id)));
+                    }
+                    frames
                 }
                 None => Vec::new(),
             }
@@ -3898,6 +3995,7 @@ impl HostLink {
                         .get("output")
                         .and_then(Value::as_str)
                         .map(str::to_string);
+                    run.capture_held_output_if_empty();
                     run.error = frame
                         .get("error")
                         .and_then(Value::as_str)

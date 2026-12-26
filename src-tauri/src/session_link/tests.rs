@@ -3096,3 +3096,249 @@ async fn a_chat_is_forked_at_a_message_and_a_refusal_says_what_to_do() {
     assert!(fork(10).await.unwrap_err().contains("may already exist"));
     server.abort();
 }
+
+#[tokio::test]
+async fn finished_unfollowed_runs_drop_held_frames_and_keep_terminal_summary() {
+    let fake = Fake::start(basic(|_, _| None)).await;
+    let mut b = bench(&fake);
+    b.link.watch(Some(SID)).await.expect("watch");
+
+    let mut seq = 1i64;
+    let turns = 16usize;
+    let pieces_per_turn = 400usize;
+    for t in 1..=turns {
+        let adm = format!("bg-{t}");
+        fake.event(
+            "session.usage",
+            seq,
+            Some(&adm),
+            json!({ "prompt_tokens": t * 100, "completion_tokens": t * 10, "total_tokens": t * 110, "provider": "provider-a" }),
+        );
+        seq += 1;
+        fake.event(
+            "message.start",
+            seq,
+            Some(&adm),
+            json!({ "display_kind": "async_delegation_complete", "display_text": format!("Background turn {t}") }),
+        );
+        seq += 1;
+        for i in 0..pieces_per_turn {
+            if i % 25 == 24 {
+                fake.event(
+                    "tool.complete",
+                    seq,
+                    Some(&adm),
+                    json!({ "tool_id": format!("t{i}"), "name": "terminal", "result": "r".repeat(512) }),
+                );
+            } else {
+                fake.event("message.delta", seq, Some(&adm), json!({ "text": "twenty four characters.." }));
+            }
+            seq += 1;
+        }
+        if t == 1 {
+            // While still unfinished and unfollowed, frames are buffered so a follower can join.
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                let buffered = b.link.host.lock().runs.get(&adm).map_or(0, |r| r.held.len());
+                if buffered >= pieces_per_turn + 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let buffered = b.link.host.lock().runs.get(&adm).map_or(0, |r| r.held.len());
+            assert!(buffered >= pieces_per_turn, "unfinished unfollowed run must buffer frames");
+        }
+        fake.event(
+            "session.usage",
+            seq,
+            Some(&adm),
+            json!({ "prompt_tokens": t * 100 + 50, "completion_tokens": t * 10 + 15, "total_tokens": t * 110 + 65, "provider": "provider-a" }),
+        );
+        seq += 1;
+        fake.event(
+            "message.complete",
+            seq,
+            Some(&adm),
+            json!({
+                "text": format!("Final reply {t}"),
+                "status": "complete",
+                "persisted_turn": { "id": t },
+                "usage": { "model": "model-a" }
+            }),
+        );
+        seq += 1;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            while b.events.try_recv().is_ok() {}
+            if b.link.host.lock().runs.get(&adm).is_some_and(|r| r.status.is_terminal()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    // Stray late event for an already-finished unfollowed run must not re-grow held frames.
+    fake.event("message.delta", seq, Some("bg-1"), json!({ "text": "late stray delta" }));
+    settle().await;
+
+    // Count-based win assertion: finished unfollowed runs hold zero buffered pieces and zero capacity.
+    let (run_count, held_frames, held_capacity, held_turns) = {
+        let s = b.link.host.lock();
+        (
+            s.runs.len(),
+            s.runs.values().map(|r| r.held.len()).sum::<usize>(),
+            s.runs.values().map(|r| r.held.capacity()).sum::<usize>(),
+            s.runs.values().filter(|r| r.turn.is_some()).count(),
+        )
+    };
+    assert_eq!(run_count, turns);
+    assert_eq!(held_frames, 0, "finished unfollowed runs must not retain buffered pieces");
+    assert_eq!(held_capacity, 0, "VecDeque backing allocation must be released on finish");
+    assert_eq!(held_turns, 0, "finished unfollowed runs need not keep turn announcements");
+    #[cfg(feature = "web")]
+    assert!(b.link.host.announced_turns().is_empty());
+
+    // Terminal state and summary stay intact for `get_run` on both earliest and latest runs.
+    for t in [1usize, turns] {
+        let run = b.link.get_run(&run_id_of(&format!("bg-{t}"))).await.expect("get_run");
+        assert_eq!(run["status"], "completed");
+        assert_eq!(run["output"], format!("Final reply {t}"));
+        assert_eq!(run["persisted"], true);
+        assert_eq!(run["usage"]["input_tokens"], 50);
+        assert_eq!(run["usage"]["output_tokens"], 15);
+        assert_eq!(run["runtime"]["model"], "model-a");
+    }
+}
+
+#[tokio::test]
+async fn active_follower_and_reconnecting_client_receive_every_event_and_final_state() {
+    let fake = Fake::start(basic(|method, params| match method {
+        "session.events.since" => {
+            assert_eq!(params["last_sequence"], 4);
+            Some(Reply::Ok(json!({ "events": [
+                { "type": "message.delta", "session_id": SID, "seq": 5, "admission_id": "a1", "payload": { "text": " missed-part" } },
+            ] })))
+        }
+        "prompt.receipt" => Some(Reply::Ok(json!({
+            "admission_id": "a1",
+            "status": "terminal",
+            "outcome": "completed",
+            "result": { "final_response": "early-part live-part missed-part", "persisted_turn": { "id": 1 } }
+        }))),
+        _ => None,
+    }))
+    .await;
+    let mut b = bench(&fake);
+    let (run_id, _) = b.link.send_turn(SID, "Hello", Vec::new(), None, "sub-active").await.expect("send");
+
+    // Frames arrive before subscribe (unfinished run): all must be held and replayed in order.
+    fake.event("message.start", 1, Some("a1"), json!({}));
+    fake.event("message.delta", 2, Some("a1"), json!({ "text": "early-part" }));
+    fake.event("tool.start", 3, Some("a1"), json!({ "tool_id": "t1", "name": "terminal", "context": "ls" }));
+    settle().await;
+    b.quiet().await;
+
+    b.link.subscribe(&run_id, false).await.expect("subscribe");
+    assert_eq!(b.next_frame().await["event"], "message.start");
+    assert_eq!(b.next_frame().await["delta"], "early-part");
+    assert_eq!(b.next_frame().await["event"], "tool.start");
+    assert_eq!(b.link.host.lock().runs.get("a1").unwrap().held.capacity(), 0);
+
+    // Live streaming continues after subscribe.
+    fake.event("message.delta", 4, Some("a1"), json!({ "text": " live-part" }));
+    assert_eq!(b.next_frame().await["delta"], " live-part");
+
+    // Reconnecting client calls subscribe with catch_up=true: missed delta and final state arrive.
+    b.link.subscribe(&run_id, true).await.expect("catch up");
+    assert_eq!(b.next_frame().await["delta"], " missed-part");
+    let done = b.next_frame().await;
+    assert_eq!(done["event"], "message.complete");
+    assert_eq!(done["status"], "completed");
+    assert_eq!(done["output"], "early-part live-part missed-part");
+    assert_eq!(done["persisted"], true);
+
+    // Calling subscribe again on an already-subscribed terminal run emits no duplicate.
+    b.link.subscribe(&run_id, true).await.expect("repeat catch up");
+    b.quiet().await;
+    assert_eq!(b.link.get_run(&run_id).await.unwrap()["output"], "early-part live-part missed-part");
+}
+
+#[tokio::test]
+async fn turn_finishing_right_before_subscribe_or_reconnect_delivers_complete_reply() {
+    let fake = Fake::start(basic(|method, _| match method {
+        "prompt.cancel" => Some(Reply::Ok(json!({ "status": "terminal", "outcome": "cancelled" }))),
+        _ => None,
+    }))
+    .await;
+    let mut b = bench(&fake);
+    b.link.watch(Some(SID)).await.expect("watch");
+
+    // 1. Announced turn finishes completely (with deltas + tool call + usage + persisted) BEFORE subscribe.
+    fake.event("session.usage", 1, Some("fast-1"), json!({ "prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12, "provider": "provider-a" }));
+    fake.event("message.start", 2, Some("fast-1"), json!({ "display_kind": "process_complete", "display_text": "Done" }));
+    assert_eq!(b.next().await.0, "iris://session-turn");
+    fake.event("message.delta", 3, Some("fast-1"), json!({ "text": "Quick " }));
+    fake.event("message.delta", 4, Some("fast-1"), json!({ "text": "reply." }));
+    fake.event("session.usage", 5, Some("fast-1"), json!({ "prompt_tokens": 40, "completion_tokens": 12, "total_tokens": 52, "provider": "provider-a" }));
+    fake.event("message.complete", 6, Some("fast-1"), json!({
+        "text": "Quick reply.",
+        "status": "complete",
+        "persisted_turn": { "id": 1 },
+        "usage": { "model": "model-fast" }
+    }));
+    settle().await;
+    assert_eq!(b.link.host.lock().runs.get("fast-1").unwrap().held.len(), 0);
+
+    // Client subscribes right after completion (e.g. slow link): receives complete terminal payload.
+    b.link.subscribe("adm_fast-1", false).await.expect("late subscribe");
+    let (_, ev) = b.next().await;
+    assert_eq!(ev["runId"], "adm_fast-1");
+    assert_eq!(ev["frame"]["id"], "6");
+    let done = &ev["frame"]["json"];
+    assert_eq!(done["event"], "message.complete");
+    assert_eq!(done["status"], "completed");
+    assert_eq!(done["output"], "Quick reply.");
+    assert_eq!(done["persisted"], true);
+    assert_eq!(done["usage"]["input_tokens"], 30);
+    assert_eq!(done["usage"]["output_tokens"], 10);
+    assert_eq!(done["runtime"], json!({ "model": "model-fast", "provider": "provider-a" }));
+    // Repeat subscribe does not emit a duplicate terminal frame.
+    b.link.subscribe("adm_fast-1", false).await.expect("second subscribe");
+    b.quiet().await;
+
+    // 2. Completed unfollowed turn whose message.complete omits text still preserves streamed delta text.
+    fake.event("message.start", 10, Some("delta-only"), json!({ "display_kind": "process_complete", "display_text": "Delta only" }));
+    assert_eq!(b.next().await.0, "iris://session-turn");
+    fake.event("message.delta", 11, Some("delta-only"), json!({ "text": "Part 1 " }));
+    fake.event("message.delta", 12, Some("delta-only"), json!({ "text": "Part 2" }));
+    fake.event("message.complete", 13, Some("delta-only"), json!({ "status": "complete" }));
+    settle().await;
+    assert_eq!(b.link.host.lock().runs.get("delta-only").unwrap().held.len(), 0);
+    // Reconnect/catch_up subscribe right after completion delivers assembled output cleanly.
+    b.link.subscribe("adm_delta-only", true).await.expect("subscribe delta-only");
+    let done2 = b.next_frame().await;
+    assert_eq!(done2["event"], "message.complete");
+    assert_eq!(done2["status"], "completed");
+    assert_eq!(done2["output"], "Part 1 Part 2");
+    assert_eq!(b.link.get_run("adm_delta-only").await.unwrap()["output"], "Part 1 Part 2");
+    b.quiet().await;
+
+    // 3. Failed unfollowed turn delivers failed terminal frame with error on subscribe.
+    fake.event("message.start", 20, Some("fail-1"), json!({ "display_kind": "process_complete", "display_text": "Fail" }));
+    assert_eq!(b.next().await.0, "iris://session-turn");
+    fake.event("error", 21, Some("fail-1"), json!({ "message": "model error" }));
+    settle().await;
+    b.link.subscribe("adm_fail-1", false).await.expect("subscribe fail");
+    let (_, fail_ev) = b.next().await;
+    assert_eq!(fail_ev["frame"]["id"], "21");
+    assert_eq!(fail_ev["frame"]["json"]["status"], "failed");
+    assert_eq!(fail_ev["frame"]["json"]["error"], "model error");
+
+    // 4. Queued turn cancelled before subscribe delivers cancelled terminal frame on subscribe.
+    let (run_cancel, _) = b.link.send_turn(SID, "Cancel me", Vec::new(), None, "sub-cancel").await.expect("send");
+    b.link.stop(&run_cancel).await.expect("stop queued");
+    b.link.subscribe(&run_cancel, false).await.expect("subscribe cancelled");
+    let cancelled = b.next_frame().await;
+    assert_eq!(cancelled["event"], "message.complete");
+    assert_eq!(cancelled["status"], "cancelled");
+}
