@@ -165,7 +165,7 @@ Only assistant replies are Markdown. A user bubble is plain text (`white-space: 
   - A block is finished when two complete lines follow it, and a paragraph also needs a blank line after it: until then Markdown can still join them (a table header, for example).
   - HTML that is left open keeps everything after it in one piece until it is closed. A reply with a link definition (`[name]: address`), a tag such as `<body>` or very deep nesting is rendered whole on each update.
   - A long list or table is one block and is drawn again as a whole while it grows.
-  - An open code block is highlighted from its last lines on. The lines before them are set aside where the highlighter has nothing open (no comment, string or embedded language) and the result is the same with and without the cut.
+  - An open code block is highlighted from its last lines on, with its highlighted HTML sanitized by DOMPurify (`sanitizeCodeHtml` in `replyHtml.ts`) before insertion. The lines before them are set aside where the highlighter has nothing open (no comment, string or embedded language) and the result is the same with and without the cut. If incremental state or open-code DOM ever diverges or throws, `ReplyStream` and `ReplyMarkdown` fall back cleanly to a full `renderMarkdown` pass.
 - **Clicks (`ReplyMarkdown.svelte`):** an artifact link opens the file in the Artifacts tab (`openInArtifacts`); a previewable image opens the preview dialog.
 
 ## Inline media in replies

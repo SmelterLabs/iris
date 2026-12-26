@@ -109,3 +109,135 @@ describe('a reply that is still being written', () => {
     }
   });
 });
+
+const FORBIDDEN_ELEMENTS = 'script, iframe, style, form, textarea, select, object, embed, base, meta, dialog';
+const SPOOFED_CONTROLS =
+  '.iris-code-block, .iris-code-copy, .iris-media-slot, .iris-artifact-link, [data-artifact-path], [data-reveal-path], [data-remote-media], [data-media-preview-url], [data-iris-slot]';
+
+function assertSafeDom(html: string, allowRealCodeBlocks = false): void {
+  const root = document.createElement('div');
+  root.innerHTML = html;
+  expect(root.querySelector(FORBIDDEN_ELEMENTS)).toBeNull();
+  for (const el of root.querySelectorAll('*')) {
+    if (el.tagName === 'INPUT') {
+      expect(el.getAttribute('type')).toBe('checkbox');
+      expect(el.hasAttribute('disabled')).toBe(true);
+    }
+    for (const attr of el.attributes) {
+      expect(attr.name.toLowerCase()).not.toMatch(/^on/);
+      if (attr.name === 'href' || attr.name === 'src') {
+        expect(attr.value.trim().toLowerCase()).not.toMatch(/^(?:javascript|vbscript):|data:text\/html/);
+      }
+    }
+  }
+  if (!allowRealCodeBlocks) {
+    expect(root.querySelector(SPOOFED_CONTROLS)).toBeNull();
+  }
+}
+
+describe('adversarial XSS and chunk-boundary sanitization parity', () => {
+  const ADVERSARIAL: Record<string, { reply: string; hasRealCode?: boolean }> = {
+    'split script tags across blocks and mid-tag': {
+      reply:
+        'Before\n\n<script>xss(1)</script>\n\nInline <script>\n\nxss(2)\n\n</script>\n\nAfter <ScRiPt src="https://evil.example/x.js"></ScRiPt>\n\nEnd',
+    },
+    'split img onerror and svg onload payloads': {
+      reply:
+        'Lead\n\n<img src=x onerror=xss(1)>\n\n<svg onload=xss(2)><script>xss(3)</script><desc><img src=y onerror=xss(4)></desc></svg>\n\nTail',
+    },
+    'javascript and mixed-case links across chunks': {
+      reply:
+        'Try [one](javascript:xss(1)) and [two](JaVaScRiPt:xss(2)).\n\n<a href="javascript:xss(3)" onclick="xss(4)">click</a>\n\n<a href="  java&#x09;script:xss(5)">tab</a>\n\nSafe',
+    },
+    'HTML comments hiding tags and unclosed comments': {
+      reply:
+        'Start\n\n<!-- <script>xss(1)</script> -->\n\n<!-- unclosed comment\n\n<img src=x onerror=xss(2)>\n\nStill text',
+    },
+    'unclosed style, iframe, textarea and template before later blocks': {
+      reply:
+        'One\n\n<style>body{display:none}\n\nTwo\n\n<iframe src="javascript:xss(1)">\n\nThree\n\n<template><img src=x onerror=xss(1)></template>\n\n```ts\nconst ok = 1;\n```\n\nDone',
+      hasRealCode: true,
+    },
+    'mXSS math and form nesting across blank lines': {
+      reply:
+        'Intro\n\n<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;img src=1 onerror=xss(1)&gt;"></table></mtext></math>\n\n<form><math><mtext></form><form><mglyph><style></math><img src=x onerror=xss(1)>\n\nAfter',
+    },
+    'raw HTML breakout inside open and nested fences': {
+      reply:
+        'Intro\n\n````md\n```html\n</pre></code><script>xss(1)</script>\n<img src=x onerror=xss(2)>\n<span class="iris-code-copy" onclick="xss(3)">fake</span>\n```\n````\n\n~~~html\n</pre></code><svg onload=xss(4)>\n~~~\n\n```html\n</pre></code><script>xss(5)</script>\n<img src=x onerror=xss(6)>',
+      hasRealCode: true,
+    },
+    'spoofed Iris controls split across block boundaries': {
+      reply:
+        'First\n\n<div class="iris-code-block"><button class="iris-code-copy" onclick="xss(1)">Copy</button></div>\n\n<span class="iris-media-slot" data-media-path="%2Fetc%2Fpasswd" data-iris-slot="0">x</span>\n\n<button data-remote-media="image" data-remote-url="https://evil.example/a.png">Load</button>',
+    },
+  };
+
+  it.each(Object.entries(ADVERSARIAL))('matches renderMarkdown and strips active markup at every step: %s', (_, { reply, hasRealCode }) => {
+    const stream = new ReplyStream();
+    for (let at = 1; at <= reply.length; at += 1) {
+      const prefix = reply.slice(0, at);
+      const drawn = joinPieces(stream.draw(prefix, true));
+      const whole = renderMarkdown(prefix, { cache: false });
+      if (drawn !== whole) expect({ prefix, drawn }).toEqual({ prefix, drawn: whole });
+      assertSafeDom(drawn, Boolean(hasRealCode));
+    }
+    const finalHtml = joinPieces(stream.draw(reply, false));
+    expect(finalHtml).toBe(renderMarkdown(reply));
+    assertSafeDom(finalHtml, Boolean(hasRealCode));
+  });
+
+  it('sanitizes raw HTML breakout payloads inside a long open fence across the line-split boundary', () => {
+    const hostileLine = (i: number) =>
+      `<!-- ${i} --></pre></code><script>xss(${i})</script><img src=x onerror=xss(${i})><span class="iris-code-copy" onclick="xss(${i})">row ${i}</span>\n`;
+    let code = '';
+    for (let i = 0; code.length < 3200; i += 1) code += hostileLine(i);
+    for (const lang of ['html', 'ts', '']) {
+      const reply = `Intro\n\n\`\`\`${lang}\n${code}`;
+      const stream = follow(reply, () => 173);
+      const pieces = stream.draw(reply, true);
+      const open = pieces.at(-1);
+      expect(open && typeof open !== 'string').toBe(true);
+      const joined = joinPieces(pieces);
+      expect(joined).toBe(renderMarkdown(reply, { cache: false }));
+      const root = document.createElement('div');
+      root.innerHTML = joined;
+      expect(root.querySelector('script, img, [onclick]')).toBeNull();
+      expect(root.querySelectorAll('.iris-code-copy')).toHaveLength(1);
+      expect(root.querySelector('code')!.textContent).toBe(code.trimEnd());
+    }
+  });
+
+  it('resets incremental state across streaming->static->streaming transitions and consecutive fences', () => {
+    const stream = new ReplyStream();
+    const longComment = `/* ${'x'.repeat(2500)} */\nconst a = 1;\n`;
+    const first = `Intro\n\n\`\`\`ts\n${longComment}`;
+    expect(joinPieces(stream.draw(first, true))).toBe(renderMarkdown(first, { cache: false }));
+    expect(joinPieces(stream.draw(first, false))).toBe(renderMarkdown(first));
+
+    const withSecond = `${first}\`\`\`\n\nMiddle\n\n\`\`\`ts\n${Array.from({ length: 120 }, (_, i) => `const value_${i} = ${i};`).join('\n')}`;
+    const pieces = stream.draw(withSecond, true);
+    expect(joinPieces(pieces)).toBe(renderMarkdown(withSecond, { cache: false }));
+    const open = pieces.at(-1);
+    if (!open || typeof open === 'string') throw new Error('Expected open second code block');
+    expect(open.lines.length).toBeGreaterThan(0);
+    expect(joinPieces(stream.draw(withSecond, false))).toBe(renderMarkdown(withSecond));
+  });
+
+  it('falls back to full renderMarkdown if incremental growth throws', () => {
+    const stream = new ReplyStream();
+    const text = '# Heading\n\n```ts\nconst x = 1;';
+    const internal = stream as unknown as { grow: (input: string) => unknown };
+    const origGrow = internal.grow.bind(stream);
+    internal.grow = () => {
+      throw new Error('simulated parse failure');
+    };
+    expect(stream.draw(text, true)).toEqual([renderMarkdown(text, { cache: false })]);
+    expect(stream.draw(text, false)).toEqual([renderMarkdown(text)]);
+
+    internal.grow = origGrow;
+    expect(joinPieces(stream.draw(`${text}\nconst y = 2;`, true))).toBe(
+      renderMarkdown(`${text}\nconst y = 2;`, { cache: false }),
+    );
+  });
+});

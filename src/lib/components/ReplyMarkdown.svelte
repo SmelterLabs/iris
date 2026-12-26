@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { isArtifactPreviewable, openInArtifacts } from '../artifacts';
   import {
     classifyMediaExtension,
@@ -8,7 +8,7 @@
     type InlineMediaResult,
   } from '../inlineMedia';
   import { openLocalMedia, resolveInlineMedia } from '../inlineMediaIpc';
-  import { ReplyStream } from '../markdown';
+  import { renderMarkdown, ReplyStream } from '../markdown';
   import { loadClickedMedia, showAllowedMedia } from '../remoteMedia.svelte';
   import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
 
@@ -44,35 +44,61 @@
   const mediaAgent = $derived(agentId);
   const isStreaming = $derived(streaming);
   const reply = new ReplyStream();
-  const pieces = $derived(reply.draw(plainText, isStreaming));
+  let fallbackText = $state<string | null>(null);
+  const pieces = $derived(
+    fallbackText === plainText
+      ? [renderMarkdown(plainText, { cache: !isStreaming })]
+      : reply.draw(plainText, isStreaming),
+  );
 
   // The code block that is being written: its finished lines stay, what follows them is replaced.
   let drawnCode: { body: Element; lines: string[]; count: number; nodes: number } | null = null;
+  function clearDrawnCode(): void {
+    if (drawnCode?.body.isConnected) drawnCode.body.replaceChildren();
+    drawnCode = null;
+  }
+  onDestroy(() => {
+    drawnCode = null;
+    previousSlots.clear();
+  });
   $effect(() => {
     const open = pieces.at(-1);
     void mediaAgent;
     if (!containerEl || !open || typeof open === 'string') {
-      if (drawnCode?.body.isConnected) drawnCode.body.replaceChildren();
-      drawnCode = null;
+      clearDrawnCode();
       return;
     }
-    const body = [...containerEl.querySelectorAll('.iris-code-block > pre > code')].at(-1);
+    const block = containerEl.lastElementChild;
+    const body = block?.matches('.iris-code-block') ? block.querySelector(':scope > pre > code') : null;
     if (!body) {
-      drawnCode = null;
+      clearDrawnCode();
+      reply.reset();
+      fallbackText = plainText;
       return;
     }
-    if (drawnCode?.body !== body || drawnCode.lines !== open.lines) {
-      if (drawnCode && drawnCode.body !== body && drawnCode.body.isConnected) drawnCode.body.replaceChildren();
-      body.replaceChildren();
-      drawnCode = { body, lines: open.lines, count: 0, nodes: 0 };
+    try {
+      if (
+        drawnCode?.body !== body ||
+        drawnCode.lines !== open.lines ||
+        drawnCode.count > open.lines.length ||
+        body.childNodes.length < drawnCode.nodes
+      ) {
+        if (drawnCode && drawnCode.body !== body && drawnCode.body.isConnected) drawnCode.body.replaceChildren();
+        body.replaceChildren();
+        drawnCode = { body, lines: open.lines, count: 0, nodes: 0 };
+      }
+      while (body.childNodes.length > drawnCode.nodes) body.lastChild!.remove();
+      if (drawnCode.count < open.lines.length) {
+        body.insertAdjacentHTML('beforeend', open.lines.slice(drawnCode.count).join(''));
+        drawnCode.count = open.lines.length;
+        drawnCode.nodes = body.childNodes.length;
+      }
+      if (open.rest) body.insertAdjacentHTML('beforeend', open.rest);
+    } catch {
+      clearDrawnCode();
+      reply.reset();
+      fallbackText = plainText;
     }
-    while (body.childNodes.length > drawnCode.nodes) body.lastChild!.remove();
-    if (drawnCode.count < open.lines.length) {
-      body.insertAdjacentHTML('beforeend', open.lines.slice(drawnCode.count).join(''));
-      drawnCode.count = open.lines.length;
-      drawnCode.nodes = body.childNodes.length;
-    }
-    body.insertAdjacentHTML('beforeend', open.rest);
   });
 
   // {@html} replaces a fence once when the block it is in is finished, and on every delta while

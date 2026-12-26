@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { inlineMediaCache, type InlineMediaResult } from '../inlineMedia';
 import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
+import { codeBlockText } from '../codeBlock';
 import { renderMarkdown, ReplyStream } from '../markdown';
 import ReplyMarkdown from './ReplyMarkdown.svelte';
 
@@ -549,5 +550,143 @@ describe('ReplyMarkdown', () => {
     chips[1].click();
     expect(openArtifact.mock.calls).toEqual([['agent-alpha', '/workspace/demo-app/report.pdf']]);
     expect(openFile.mock.calls).toEqual([['agent-alpha', '/workspace/demo-app/budget.xlsx']]);
+  });
+
+  it('never executes or injects raw HTML while streaming hostile open code blocks', () => {
+    const hostileLine = (i: number) =>
+      `</pre></code><script>window.__xss=${i}</script><img src=x onerror="window.__xss=${i}"><div class="iris-code-copy">${i}</div>`;
+    const code = Array.from({ length: 40 }, (_, i) => hostileLine(i)).join('\n');
+    const props = $state({ text: 'Intro\n\n```html\n', agentId: 'agent-alpha', streaming: true, onPreview: vi.fn() });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
+    flushSync();
+    const root = document.querySelector('.iris-md')!;
+    for (let at = 0; at < code.length; at += 150) {
+      props.text += code.slice(at, at + 150);
+      flushSync();
+      expect(root.querySelector('script, img, [onerror]')).toBeNull();
+      expect(root.querySelectorAll('.iris-code-copy')).toHaveLength(1);
+    }
+    props.streaming = false;
+    flushSync();
+    expect(codeBlockText(root.querySelector('.iris-code-block'))).toBe(code);
+    expect(root.innerHTML.replaceAll('<!---->', '')).toBe(renderMarkdown(props.text));
+  });
+
+  it('recovers cleanly if open-code DOM diverges, goes missing, or throws on insert', () => {
+    const longCode = Array.from({ length: 60 }, (_, i) => `export const n${i} = ${i};`).join('\n');
+    const props = $state({
+      text: `Lead\n\n\`\`\`ts\n${longCode}`,
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
+    flushSync();
+    const root = document.querySelector('.iris-md')!;
+    expect(codeBlockText(root.querySelector('.iris-code-block'))).toBe(longCode);
+
+    // 1. External truncation of childNodes inside the open <code> triggers clean rebuild.
+    const codeEl = root.querySelector('.iris-code-block > pre > code')!;
+    codeEl.replaceChildren();
+    props.text += '\nexport const next = 60;';
+    flushSync();
+    expect(codeBlockText(root.querySelector('.iris-code-block'))).toBe(`${longCode}\nexport const next = 60;`);
+
+    // 2. Missing open-code <code> element triggers fail-safe fallback to full renderMarkdown.
+    root.querySelector('.iris-code-block > pre > code')!.remove();
+    props.text += '\nexport const afterMissing = 61;';
+    flushSync();
+    expect(codeBlockText(root.querySelector('.iris-code-block'))).toBe(
+      `${longCode}\nexport const next = 60;\nexport const afterMissing = 61;`,
+    );
+
+    // 3. Throwing insertAdjacentHTML triggers fail-safe fallback without losing content.
+    props.text = 'Lead\n\n```ts\nconst fresh = 1;';
+    flushSync();
+    const freshCode = root.querySelector('.iris-code-block > pre > code')!;
+    const spy = vi.spyOn(freshCode, 'insertAdjacentHTML').mockImplementation(() => {
+      throw new Error('DOM write blocked');
+    });
+    props.text = 'Lead\n\n```ts\nconst fresh = 1;\nconst second = 2;';
+    flushSync();
+    spy.mockRestore();
+    expect(codeBlockText(root.querySelector('.iris-code-block'))).toBe('const fresh = 1;\nconst second = 2;');
+
+    // 4. Switching agentId mid-stream re-populates the new open-code element cleanly.
+    props.agentId = 'agent-beta';
+    props.text = 'Lead\n\n```ts\nconst switched = 3;';
+    flushSync();
+    expect(codeBlockText(root.querySelector('.iris-code-block'))).toBe('const switched = 3;');
+  });
+
+  it('keeps finalized copy blocks, mermaid fences, local media, remote media and links working while later blocks stream', async () => {
+    const openArtifact = vi.fn<(agentId: string, path: string) => void>();
+    const loadMedia = vi.fn(
+      async (_agentId: string, _path: string): Promise<InlineMediaResult> => ({
+        status: 'ok',
+        kind: 'image',
+        name: 'chart.png',
+        mime: 'image/png',
+        size: 12_000,
+        width: 320,
+        height: 200,
+        dataUrl: 'data:image/png;base64,CHART',
+        local: true,
+        openable: true,
+        reason: null,
+      }),
+    );
+    const finalized = [
+      'See [the plan](docs/plan.md) and [the site](https://example.com).',
+      '```ts\nconst first = 1;\n```',
+      '```mermaid\ngraph TD; A-->B;\n```',
+      'MEDIA:/workspace/demo-app/chart.png',
+      '![remote chart](https://example.com/chart.png)',
+    ].join('\n\n');
+    const props = $state({
+      text: `${finalized}\n\nTrailing paragraph\n\n\`\`\`ts\nconst live = 1;`,
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+      loadMedia,
+      openArtifact,
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
+    flushSync();
+    await flushMicrotasks();
+
+    const root = document.querySelector('.iris-md')!;
+    const firstBlock = root.querySelectorAll('.iris-code-block')[0];
+    const mermaidBlock = root.querySelectorAll('.iris-code-block')[1];
+    const hydratedImg = root.querySelector<HTMLImageElement>('button.iris-media-img-btn img');
+    expect(hydratedImg?.src).toBe('data:image/png;base64,CHART');
+
+    // Click the remote media button while the reply is still streaming.
+    root.querySelector<HTMLButtonElement>('[data-remote-media="image"]')?.click();
+    flushSync();
+    const remoteImg = root.querySelector<HTMLImageElement>('img[src="https://example.com/chart.png"]');
+    expect(remoteImg).not.toBeNull();
+
+    // Keep streaming more lines into the trailing open code block.
+    for (let i = 2; i <= 10; i += 1) {
+      props.text += `\nconst live${i} = ${i};`;
+      flushSync();
+    }
+
+    // Earlier finalized elements stayed in place and interactive.
+    expect(root.querySelectorAll('.iris-code-block')[0]).toBe(firstBlock);
+    expect(root.querySelectorAll('.iris-code-block')[1]).toBe(mermaidBlock);
+    expect(root.querySelector<HTMLImageElement>('button.iris-media-img-btn img')).toBe(hydratedImg);
+    expect(root.querySelector<HTMLImageElement>('img[src="https://example.com/chart.png"]')).toBe(remoteImg);
+    expect(codeBlockText(firstBlock)).toBe('const first = 1;');
+    expect(codeBlockText(mermaidBlock)).toBe('graph TD; A-->B;');
+    expect(codeBlockText(root.querySelectorAll('.iris-code-block')[2])).toContain('const live10 = 10;');
+    expect(loadMedia).toHaveBeenCalledTimes(1);
+
+    root.querySelector<HTMLElement>('[data-artifact-path] button')?.click();
+    expect(openArtifact).toHaveBeenCalledWith('agent-alpha', 'docs/plan.md');
+    const extLink = root.querySelector<HTMLAnchorElement>('a[href="https://example.com"]');
+    expect(extLink?.getAttribute('target')).toBe('_blank');
+    expect(extLink?.getAttribute('rel')).toBe('noopener noreferrer');
   });
 });

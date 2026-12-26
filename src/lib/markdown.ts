@@ -23,7 +23,7 @@ import {
   type InlineMediaKind,
 } from './inlineMedia';
 import { remoteAddress, remoteMediaButton, type RemoteMedia } from './remoteMedia.svelte';
-import { closedHtml, ReplySlots, sanitizeReplyHtml } from './replyHtml';
+import { closedHtml, ReplySlots, sanitizeCodeHtml, sanitizeReplyHtml } from './replyHtml';
 
 hljs.registerLanguage('bash', bash);
 hljs.registerLanguage('sh', bash);
@@ -149,7 +149,7 @@ function readFence(token: Tokens.Code): { lang: string; label: string; code: str
 function highlight(code: string, lang: string): { html: string; complete: boolean } {
   if (!lang || !hljs.getLanguage(lang)) return { html: escapeHtml(code), complete: true };
   const result = hljs.highlight(code, { language: lang, ignoreIllegals: true });
-  return { html: result.value, complete: !result._top?.parent };
+  return { html: sanitizeCodeHtml(result.value), complete: !result._top?.parent };
 }
 
 /** Copy and the menu read the code that is on screen (`codeBlock.ts`), so it is not repeated here. */
@@ -334,14 +334,24 @@ const OPEN_CODE_AHEAD = 600;
 
 /** Highlights a code block while it is written, starting each time after the lines it is done with. */
 class OpenCode {
+  private blockStart = -1;
   private lang = '';
   private done = '';
   private lines: string[] = [];
   private tryAt = OPEN_CODE_MAX;
 
-  draw(token: Tokens.Code): OpenCodeHtml {
+  reset(): void {
+    this.blockStart = -1;
+    this.lang = '';
+    this.done = '';
+    this.lines = [];
+    this.tryAt = OPEN_CODE_MAX;
+  }
+
+  draw(token: Tokens.Code, start: number): OpenCodeHtml {
     const { lang, label, code } = readFence(token);
-    if (lang !== this.lang || !code.startsWith(this.done)) {
+    if (start !== this.blockStart || lang !== this.lang || !code.startsWith(this.done)) {
+      this.blockStart = start;
       this.lang = lang;
       this.done = '';
       this.lines = [];
@@ -374,9 +384,12 @@ export function joinPieces(pieces: ReplyPiece[]): string {
   return pieces
     .map((piece) => {
       if (typeof piece === 'string') return piece;
+      if (typeof document === 'undefined') return piece.frame;
       const block = document.createElement('template');
       block.innerHTML = piece.frame;
-      block.content.querySelector('code')!.innerHTML = piece.lines.join('') + piece.rest;
+      const code = block.content.querySelector('code');
+      if (!code) return piece.frame;
+      code.innerHTML = piece.lines.join('') + piece.rest;
       return block.innerHTML;
     })
     .join('');
@@ -441,9 +454,21 @@ export class ReplyStream {
   private openCode = new OpenCode();
   private html: ReplyPiece[] = [];
 
+  /** Clears all incremental state so the next `draw` starts fresh. */
+  reset(): void {
+    this.restart();
+    this.html = [];
+  }
+
   /** The pieces for `text`. The same array comes back when none of them changed. */
   draw(text: string, streaming: boolean): ReplyPiece[] {
-    let html = streaming || this.source ? this.grow(text) : [];
+    let html: ReplyPiece[];
+    try {
+      html = streaming || this.source ? this.grow(text) : [];
+    } catch {
+      this.restart();
+      html = [renderMarkdown(text, { cache: !streaming })];
+    }
     if (!streaming) {
       // The finished reply is always the whole text rendered at once.
       const whole = renderMarkdown(text);
@@ -460,6 +485,7 @@ export class ReplyStream {
     this.source = '';
     this.pieces = [];
     this.settled = this.settledAt = this.openUntil = 0;
+    this.openCode.reset();
   }
 
   private grow(text: string): ReplyPiece[] {
@@ -480,6 +506,7 @@ export class ReplyStream {
     let end = this.settledAt;
     for (const [i, piece] of this.pieces.entries()) {
       if (i < this.settled) continue;
+      if (typeof piece.html !== 'string') break;
       end += piece.length;
       if (end > complete) break;
       if (piece.joins) continue;
@@ -496,6 +523,7 @@ export class ReplyStream {
     const pieces: Piece[] = [];
     let follows = this.pieces.slice(0, this.settled).some((piece) => piece.html);
     let end = this.settledAt;
+    let usedOpenCode = false;
     for (let at = 0; at < tokens.length; ) {
       const group: Token[] = [];
       const start = end;
@@ -517,10 +545,11 @@ export class ReplyStream {
 
       let piece = this.pieces[this.settled + pieces.length];
       const lastCode = at === tokens.length && group[0].type === 'code';
+      if (lastCode) usedOpenCode = true;
       if (lastCode || piece?.read !== read || typeof piece.html !== 'string') {
         slots = new ReplySlots();
         const html = lastCode
-          ? this.openCode.draw(group[0] as Tokens.Code)
+          ? this.openCode.draw(group[0] as Tokens.Code, start)
           : sanitizeReplyHtml(markedInstance.parser(group), slots, follows);
         if (html === null) return null;
         piece = { length: end - start, read, joins: group.at(-1)!.type === 'paragraph', html };
@@ -528,6 +557,7 @@ export class ReplyStream {
       pieces.push(piece);
       follows ||= piece.html !== '';
     }
+    if (!usedOpenCode) this.openCode.reset();
     return pieces;
   }
 }
