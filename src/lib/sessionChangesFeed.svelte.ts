@@ -5,7 +5,8 @@
  *
  * Git status is read when the tab is shown, on `refresh`, when a file-mutating tool finishes and
  * when a turn of the session finishes; there is no polling timer. A read that falls due while
- * the tab is hidden waits until it is shown again. For long sessions, older message pages are
+ * the tab is hidden waits until it is shown again, and one that falls due while another runs
+ * waits for its answer. For long sessions, older message pages are
  * scanned on demand, and raw message text is dropped as soon as its file changes are extracted.
  *
  * Call `createSessionChangesFeed` while a component initialises: it registers effects.
@@ -345,12 +346,14 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
 
   // Another session or folder starts over; the end of a turn or a completed mutating tool asks
   // for a fresh git list. Either is read now when the tab is on screen, and when shown otherwise.
+  // One reading runs at a time: what falls due meanwhile is read once, when it has answered.
   // Kept before the older-page backfill effect so a session change resets tokens/cache first.
   $effect(() => {
     const target = `${sessionKey}\n${folder ?? ''}`;
     const status = session?.status ?? null;
     const mutatingDone = completedEdits;
     const onScreen = active;
+    void loading;
     untrack(() => {
       if (target !== lastTarget) {
         lastTarget = target;
@@ -381,7 +384,7 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
       if (onScreen && !wasOnScreen && options.rereadWhenShown) stale = true;
       wasOnScreen = onScreen;
       lastStatus = status;
-      if (onScreen && stale) void refresh();
+      if (onScreen && stale && !loading) void refresh();
     });
   });
 
