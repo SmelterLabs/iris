@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { TITLE_FIELDS, mergeSessionList, withFields, type SessionListContext } from './sessionList';
+import {
+  MAX_TARGETED_SESSION_UPDATES,
+  TITLE_FIELDS,
+  isSessionNotFoundError,
+  mergeSessionList,
+  planSessionPush,
+  preserveSessionPlacement,
+  withFields,
+  type SessionListContext,
+} from './sessionList';
 import type { SessionSummary } from './types';
 
 function session(id: string, over: Partial<SessionSummary> = {}): SessionSummary {
@@ -131,5 +140,173 @@ describe('withFields', () => {
       titleOrigin: 'gateway',
       titleSource: 'user',
     });
+  });
+});
+
+describe('preserveSessionPlacement', () => {
+  it('keeps list placement when single-session lookup synthesizes a different gitRepoRoot for the same cwd', () => {
+    const previous = session('a', {
+      cwd: '/workspace/monorepo/packages/app',
+      gitRepoRoot: null,
+      projectName: 'app',
+      projectInferred: false,
+    });
+    const fresh = session('a', {
+      cwd: '/workspace/monorepo/packages/app',
+      gitRepoRoot: '/workspace/monorepo',
+      projectName: 'monorepo',
+      projectInferred: false,
+      messageCount: 7,
+    });
+    expect(preserveSessionPlacement(previous, fresh)).toMatchObject({
+      messageCount: 7,
+      cwd: '/workspace/monorepo/packages/app',
+      gitRepoRoot: null,
+      projectName: 'app',
+      projectInferred: false,
+    });
+  });
+
+  it('treats Windows slash and case differences in cwd as the same folder', () => {
+    const previous = session('a', {
+      cwd: 'C:\\dev\\repo\\sub',
+      gitRepoRoot: null,
+      projectName: 'sub',
+    });
+    const fresh = session('a', {
+      cwd: 'c:/dev/repo/sub/',
+      gitRepoRoot: 'C:/dev/repo',
+      projectName: 'repo',
+    });
+    expect(preserveSessionPlacement(previous, fresh)).toMatchObject({
+      gitRepoRoot: null,
+      projectName: 'sub',
+    });
+  });
+
+  it('adopts the fresh placement when cwd actually changed or was previously empty', () => {
+    const unassigned = session('a', { cwd: null, gitRepoRoot: null, projectName: 'Unassigned' });
+    const moved = session('a', {
+      cwd: '/workspace/new-proj',
+      gitRepoRoot: '/workspace/new-proj',
+      projectName: 'new-proj',
+    });
+    expect(preserveSessionPlacement(unassigned, moved)).toEqual(moved);
+
+    const oldDir = session('a', { cwd: '/workspace/old', gitRepoRoot: null, projectName: 'old' });
+    expect(preserveSessionPlacement(oldDir, moved)).toEqual(moved);
+  });
+
+  it('clears projectInferred once the gateway confirms the same cwd', () => {
+    const inferred = session('a', {
+      cwd: '/workspace/monorepo/sub',
+      gitRepoRoot: null,
+      projectName: 'sub',
+      projectInferred: true,
+    });
+    const confirmed = session('a', {
+      cwd: '/workspace/monorepo/sub',
+      gitRepoRoot: '/workspace/monorepo',
+      projectName: 'monorepo',
+      projectInferred: false,
+    });
+    expect(preserveSessionPlacement(inferred, confirmed)).toMatchObject({
+      projectName: 'sub',
+      gitRepoRoot: null,
+      projectInferred: false,
+    });
+  });
+
+  it('returns fresh as-is for brand-new sessions', () => {
+    const fresh = session('brand-new', { gitRepoRoot: '/workspace/demo-app' });
+    expect(preserveSessionPlacement(undefined, fresh)).toBe(fresh);
+  });
+});
+
+describe('planSessionPush', () => {
+  const agents = [
+    { id: 'agent-local-default', hostId: 'host-local', profile: null },
+    { id: 'agent-local-p1', hostId: 'host-local', profile: 'p1' },
+    { id: 'agent-remote-default', hostId: 'host-remote', profile: null },
+  ];
+  const existing = [
+    session('s1', { hostId: 'host-local', agentId: 'agent-local-default' }),
+    session('s2', { hostId: 'host-local', agentId: 'agent-local-p1' }),
+    session('s1', { hostId: 'host-remote', agentId: 'agent-remote-default' }),
+  ];
+
+  it('isolates updates by hostId and profile and ignores unconfigured profiles', () => {
+    const seq = new Map<string, number>();
+    const plan = planSessionPush(
+      {
+        hostId: 'host-local',
+        type: 'sessions.changed',
+        changes: [
+          { profile: 'default', seq: 1, session_ids: ['s1'], deleted_ids: [], full_refresh: false },
+          { profile: 'unconfigured', seq: 1, session_ids: ['sx'], full_refresh: false },
+        ],
+      },
+      { agents, sessions: existing, lastSeqByScope: seq },
+    );
+    expect(plan).toEqual({
+      kind: 'targeted',
+      updated: [{ agentId: 'agent-local-default', sessionId: 's1' }],
+      deletedKeys: [],
+    });
+    expect(seq.get('host-local:default')).toBe(1);
+  });
+
+  it('handles deletions and deduplicates overlapping updated/deleted ids', () => {
+    const seq = new Map<string, number>();
+    const plan = planSessionPush(
+      {
+        hostId: 'host-local',
+        type: 'sessions.changed',
+        changes: [
+          { profile: 'p1', seq: 1, session_ids: ['s-new', 's-gone'], deleted_ids: ['s-gone'] },
+        ],
+      },
+      { agents, sessions: existing, lastSeqByScope: seq },
+    );
+    expect(plan).toEqual({
+      kind: 'targeted',
+      updated: [{ agentId: 'agent-local-p1', sessionId: 's-new' }],
+      deletedKeys: ['agent-local-p1:s-gone'],
+    });
+  });
+
+  it('falls back to full refresh on reconnect, full_refresh, legacy payload, bulk updates, or seq gap', () => {
+    const seq = new Map<string, number>([['host-local:default', 5]]);
+    expect(planSessionPush({ hostId: 'host-local', type: 'host.reconnected' }, { agents, sessions: existing, lastSeqByScope: seq })).toEqual({ kind: 'full' });
+    expect(planSessionPush({ hostId: 'host-local', type: 'sessions.changed', fullRefresh: true, changes: [{ profile: 'default', seq: 6, session_ids: ['s1'] }] }, { agents, sessions: existing, lastSeqByScope: seq })).toEqual({ kind: 'full' });
+    expect(planSessionPush({ hostId: 'host-local', type: 'sessions.changed', changes: [{ profile: 'default', seq: 6, full_refresh: true }] }, { agents, sessions: existing, lastSeqByScope: seq })).toEqual({ kind: 'full' });
+    expect(planSessionPush({ hostId: 'host-local', type: 'sessions.changed' }, { agents, sessions: existing, lastSeqByScope: seq })).toEqual({ kind: 'full' });
+    // Bulk: > MAX_TARGETED_SESSION_UPDATES
+    const manyIds = Array.from({ length: MAX_TARGETED_SESSION_UPDATES + 1 }, (_, i) => `s-${i}`);
+    expect(planSessionPush({ hostId: 'host-local', type: 'sessions.changed', changes: [{ profile: 'default', seq: 6, session_ids: manyIds }] }, { agents, sessions: existing, lastSeqByScope: seq })).toEqual({ kind: 'full' });
+    // Sequence gap: 5 -> 7
+    expect(planSessionPush({ hostId: 'host-local', type: 'sessions.changed', changes: [{ profile: 'default', seq: 7, session_ids: ['s1'] }] }, { agents, sessions: existing, lastSeqByScope: seq })).toEqual({ kind: 'full' });
+    // Sequence duplicate: 5 -> 5 is skipped cleanly with zero fetches
+    expect(planSessionPush({ hostId: 'host-local', type: 'sessions.changed', changes: [{ profile: 'default', seq: 5, session_ids: ['s1'] }] }, { agents, sessions: existing, lastSeqByScope: seq })).toEqual({ kind: 'targeted', updated: [], deletedKeys: [] });
+  });
+
+  it('targets matching existing sessions on session.title and falls back when unknown', () => {
+    const seq = new Map<string, number>();
+    expect(planSessionPush({ hostId: 'host-local', type: 'session.title', sessionId: 's1', title: 'Renamed' }, { agents, sessions: existing, lastSeqByScope: seq })).toEqual({
+      kind: 'targeted',
+      updated: [{ agentId: 'agent-local-default', sessionId: 's1' }],
+      deletedKeys: [],
+    });
+    expect(planSessionPush({ hostId: 'host-local', type: 'session.title', sessionId: 'unknown' }, { agents, sessions: existing, lastSeqByScope: seq })).toEqual({ kind: 'full' });
+  });
+});
+
+describe('isSessionNotFoundError', () => {
+  it('matches 404 and session-gone errors without matching unrelated failures', () => {
+    expect(isSessionNotFoundError(new Error('gateway refused: Session not found (/api/sessions/s1)'))).toBe(true);
+    expect(isSessionNotFoundError('HTTP 404 (/api/sessions/s1)')).toBe(true);
+    expect(isSessionNotFoundError('Preview mode: that session no longer exists.')).toBe(true);
+    expect(isSessionNotFoundError('method not found: plugin.x')).toBe(false);
+    expect(isSessionNotFoundError('HTTP 503 Service Unavailable')).toBe(false);
   });
 });

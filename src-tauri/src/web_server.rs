@@ -901,7 +901,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             req_arg(&args, "agentId")?,
             req_arg(&args, "runId")?,
         )),
-        "list_pending_approvals" => map_cmd(super::list_pending_approvals(state).await),
+        "list_pending_approvals" => map_cmd(
+            super::list_pending_approvals(state, opt_arg(&args, "agentIds")?).await,
+        ),
         "respond_pending_approval" => map_cmd(
             super::respond_pending_approval(
                 state,

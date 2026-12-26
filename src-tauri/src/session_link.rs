@@ -2172,14 +2172,29 @@ impl HostLink {
             let sid = params
                 .get("session_id")
                 .and_then(Value::as_str)
-                .or_else(|| payload.get("session_id").and_then(Value::as_str));
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    payload
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                });
             let title = payload.get("title").and_then(Value::as_str);
-            out.push(Out::SessionsChanged(json!({
+            let mut ev = json!({
                 "hostId": self.host_id,
                 "type": kind,
                 "sessionId": sid,
                 "title": title,
-            })));
+            });
+            if let Some(obj) = ev.as_object_mut() {
+                if let Some(changes) = payload.get("changes").filter(|v| v.is_array()) {
+                    obj.insert("changes".to_string(), changes.clone());
+                }
+                if let Some(full) = payload.get("full_refresh").and_then(Value::as_bool) {
+                    obj.insert("fullRefresh".to_string(), Value::Bool(full));
+                }
+            }
+            out.push(Out::SessionsChanged(ev));
             return out;
         }
         if kind == "cron.changed" {

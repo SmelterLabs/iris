@@ -951,7 +951,7 @@ pub async fn capture_before_restart(
                 running_sessions::fetch_running_session_keys(&ctx.gateway, &api_only_cfg).await
             }
         },
-        native_gateway::list_pending_approvals_hybrid_with(&ctx.links, &ctx.gateway, None, &cfg),
+        native_gateway::list_pending_approvals_hybrid_with(&ctx.links, &ctx.gateway, None, &cfg, None),
     );
 
     for key in native_running.into_iter().chain(legacy_running.into_iter()) {

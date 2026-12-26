@@ -1946,12 +1946,14 @@ pub async fn set_provider_api_key_native(
 pub async fn list_pending_approvals_hybrid(
     state: &AppState,
     cfg: &IrisConfig,
+    agent_ids: Option<&[String]>,
 ) -> Vec<GatewayPendingApproval> {
     list_pending_approvals_hybrid_with(
         &state.links,
         &state.gateway,
         Some(&state.session_cache),
         cfg,
+        agent_ids,
     )
     .await
 }
@@ -1961,9 +1963,19 @@ pub(crate) async fn list_pending_approvals_hybrid_with(
     gateway: &crate::gateway::GatewayClient,
     session_cache: Option<&SessionCacheStore>,
     cfg: &IrisConfig,
+    agent_ids: Option<&[String]>,
 ) -> Vec<GatewayPendingApproval> {
+    let scope: Option<HashSet<&str>> =
+        agent_ids.map(|ids| ids.iter().map(String::as_str).collect());
+    if scope.as_ref().is_some_and(HashSet::is_empty) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    let futs = cfg.agents.iter().map(|agent| {
+    let futs = cfg
+        .agents
+        .iter()
+        .filter(|agent| scope.as_ref().is_none_or(|s| s.contains(agent.id.as_str())))
+        .map(|agent| {
         let agent_id = agent.id.clone();
         let host_id = agent.host_id.clone();
         async move {

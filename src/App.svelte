@@ -99,6 +99,7 @@
     subscribeRunEvents,
     takePendingDeepLink,
     watchSession,
+    type GatewayPushEvent,
   } from './lib/ipc';
   import {
     applySubagentEvent,
@@ -273,7 +274,16 @@
     titleRecordsToPersist,
     titleVariants,
   } from './lib/sessionTitles';
-  import { TITLE_FIELDS, mergeSessionList, withFields } from './lib/sessionList';
+  import {
+    MAX_TARGETED_SESSION_UPDATES,
+    TITLE_FIELDS,
+    isSessionNotFoundError,
+    mergeSessionList,
+    planSessionPush,
+    preserveSessionPlacement,
+    withFields,
+    type TargetedSessionRef,
+  } from './lib/sessionList';
   import {
     DEFAULT_STATUS_BAR_ACCOUNT_USAGE,
     mergeSessionMetrics,
@@ -291,6 +301,7 @@
   import { finalTurnRate, liveTurnRate } from './lib/turnTiming';
   import {
     canSendDirectly,
+    isInternalSessionSource,
     isOlderApiChat,
     parseProjectOrderMode,
     resolveProjectPathForSession,
@@ -888,6 +899,13 @@
   let unlistenCronChanged: UnlistenFn | null = null;
   let unlistenRestartResumeUpdated: UnlistenFn | null = null;
   let gatewayPushRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingFullGatewayRefresh = false;
+  const pendingChangedSessions = new Map<string, TargetedSessionRef>();
+  const pendingDeletedSessionKeys = new Set<string>();
+  const lastSessionChangeSeq = new Map<string, number>();
+  let fullRefreshGeneration = 0;
+  const latestTargetedSessionSeq = new Map<string, number>();
+  let targetedSessionSeq = 0;
   let unlistenStreamReconnect: (() => void) | null = null;
   /**
    * Agents whose conversations run over their gateway's own session connection (a gateway on
@@ -1486,7 +1504,9 @@
 
   function applyGatewaySummary(fresh: SessionSummary, revision: number) {
     const previous = rawSession(sessionKey(fresh));
-    if (previous) replaceSession(reviewGatewayTitle(previous, fresh, revision));
+    if (previous) {
+      replaceSession(reviewGatewayTitle(previous, preserveSessionPlacement(previous, fresh), revision));
+    }
   }
 
   const titleCapsAskedAt = new Map<string, number>();
@@ -2386,6 +2406,9 @@
         }
         remoteRunning = change.running;
         if (change.refresh && !loadingSessions) void refreshAll();
+        else if (change.running.size > 0 || gatewayApprovals.length > 0) {
+          void listApprovals().then(takeApprovals);
+        }
       } catch {
         // A hint only: the sidebar keeps what it last knew.
       }
@@ -2510,7 +2533,8 @@
   }
 
   /** The approvals the gateways list; null when they could not be read. */
-  const listApprovals = () => listPendingApprovals().catch(() => null);
+  const listApprovals = (agentIds?: readonly string[]) =>
+    listPendingApprovals(agentIds).catch(() => null);
 
   /** Take over a listing. When it could not be read, the last one stays. */
   function takeApprovals(items: GatewayPendingApproval[] | null) {
@@ -2518,16 +2542,165 @@
     if (items) setGatewayApprovals(items);
   }
 
-  function scheduleGatewayRefresh(delayMs = 250) {
+  /** Replace listed approvals for `agentIds` only, keeping other agents' approvals intact. */
+  function mergeAgentApprovals(
+    agentIds: readonly string[],
+    items: GatewayPendingApproval[] | null,
+  ) {
+    if (!items) return;
+    const scope = new Set(agentIds);
+    const kept = gatewayApprovals.filter((item) => !scope.has(item.agentId));
+    setGatewayApprovals([...kept, ...items]);
+  }
+
+  function clearPendingSessionChanges(resetSeq = false) {
+    pendingFullGatewayRefresh = false;
+    pendingChangedSessions.clear();
+    pendingDeletedSessionKeys.clear();
+    if (resetSeq) lastSessionChangeSeq.clear();
+  }
+
+  function forgetExternalSession(key: string) {
+    if (rawSession(key)) {
+      sessions = sessions.filter((item) => sessionKey(item) !== key);
+    }
+    readAloneKeys.delete(key);
+    createdHereAtMs.delete(key);
+    renamedAt.delete(key);
+    settleTitle(key);
+    setSeenMarkers(forgetSeenMarker(seenMarkers, key));
+    if (gatewayApprovals.some((item) => `${item.agentId}:${item.sessionId}` === key)) {
+      setGatewayApprovals(gatewayApprovals.filter((item) => `${item.agentId}:${item.sessionId}` !== key));
+    }
+    if (selectedSessionKey === key) selectedSessionKey = null;
+  }
+
+  function armGatewayRefreshTimer(delayMs: number) {
     if (gatewayPushRefreshTimer) clearTimeout(gatewayPushRefreshTimer);
     gatewayPushRefreshTimer = setTimeout(() => {
       gatewayPushRefreshTimer = null;
       if (loadingSessions) {
-        scheduleGatewayRefresh(300);
+        armGatewayRefreshTimer(300);
         return;
       }
-      void refreshAll();
+      if (pendingFullGatewayRefresh) {
+        clearPendingSessionChanges();
+        void refreshAll();
+        return;
+      }
+      void flushTargetedSessionChanges();
     }, delayMs);
+  }
+
+  function scheduleGatewayRefresh(delayMs = 250) {
+    pendingFullGatewayRefresh = true;
+    pendingChangedSessions.clear();
+    pendingDeletedSessionKeys.clear();
+    armGatewayRefreshTimer(delayMs);
+  }
+
+  function handleSessionsChanged(event: GatewayPushEvent) {
+    if (event?.type === 'host.reconnected') {
+      reconcileActiveRunsAfterReconnect();
+    }
+    if (!bootstrap || !firstLoadDone || pendingFullGatewayRefresh) {
+      scheduleGatewayRefresh(250);
+      return;
+    }
+    const plan = planSessionPush(event, {
+      agents: bootstrap.config.agents,
+      sessions,
+      lastSeqByScope: lastSessionChangeSeq,
+    });
+    if (plan.kind === 'full') {
+      scheduleGatewayRefresh(250);
+      return;
+    }
+    for (const ref of plan.updated) {
+      const key = `${ref.agentId}:${ref.sessionId}`;
+      pendingDeletedSessionKeys.delete(key);
+      pendingChangedSessions.set(key, ref);
+    }
+    for (const key of plan.deletedKeys) {
+      pendingChangedSessions.delete(key);
+      pendingDeletedSessionKeys.add(key);
+    }
+    if (pendingChangedSessions.size > MAX_TARGETED_SESSION_UPDATES) {
+      scheduleGatewayRefresh(250);
+      return;
+    }
+    if (pendingChangedSessions.size > 0 || pendingDeletedSessionKeys.size > 0) {
+      armGatewayRefreshTimer(250);
+    }
+  }
+
+  async function flushTargetedSessionChanges() {
+    const updated = [...pendingChangedSessions.values()];
+    const deleted = [...pendingDeletedSessionKeys];
+    pendingChangedSessions.clear();
+    pendingDeletedSessionKeys.clear();
+    for (const key of deleted) {
+      forgetExternalSession(key);
+    }
+    if (updated.length === 0) return;
+
+    const generation = fullRefreshGeneration;
+    const revision = titleRevision;
+    const seq = ++targetedSessionSeq;
+    for (const ref of updated) {
+      latestTargetedSessionSeq.set(`${ref.agentId}:${ref.sessionId}`, seq);
+    }
+    const approvalAgents = [...new Set(
+      updated
+        .filter((ref) => !hasLiveRun(`${ref.agentId}:${ref.sessionId}`))
+        .map((ref) => ref.agentId),
+    )];
+
+    const approvalsPromise = approvalAgents.length > 0 ? listApprovals(approvalAgents) : null;
+    const results = await Promise.allSettled(
+      updated.map((ref) => getSession(ref.agentId, ref.sessionId)),
+    );
+    if (generation !== fullRefreshGeneration) return;
+
+    let fallback = false;
+    for (let i = 0; i < updated.length; i += 1) {
+      const ref = updated[i];
+      const key = `${ref.agentId}:${ref.sessionId}`;
+      if (latestTargetedSessionSeq.get(key) !== seq) continue;
+      const outcome = results[i];
+      if (outcome.status === 'rejected') {
+        if (isSessionNotFoundError(outcome.reason)) {
+          forgetExternalSession(key);
+        } else {
+          fallback = true;
+        }
+        continue;
+      }
+      const fresh = outcome.value;
+      const previous = rawSession(key);
+      if (!previous && isInternalSessionSource(fresh.source)) continue;
+      const liveMerged = previous && hasLiveRun(key) ? mergeLiveSummary(previous, fresh) : fresh;
+      const placed = preserveSessionPlacement(previous, liveMerged);
+      replaceSession(reviewGatewayTitle(previous, placed, revision));
+      if (
+        key === selectedSessionKey &&
+        !activeRuns[key] &&
+        (!previous || placed.updatedAt > previous.updatedAt || placed.messageCount > previous.messageCount)
+      ) {
+        invalidateHistory(key);
+        refreshSelectedSessionMetrics();
+      }
+    }
+
+    if (approvalsPromise) {
+      const items = await approvalsPromise;
+      if (generation === fullRefreshGeneration) {
+        mergeAgentApprovals(approvalAgents, items);
+      }
+    }
+    if (fallback) {
+      scheduleGatewayRefresh(250);
+    }
   }
 
   /**
@@ -2576,6 +2749,9 @@
   }
 
   async function refreshAll() {
+    fullRefreshGeneration += 1;
+    latestTargetedSessionSeq.clear();
+    clearPendingSessionChanges(true);
     loadingSessions = true;
     actionError = null;
     void refreshSessionLinks();
@@ -3346,12 +3522,7 @@
       unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
       unlistenSessionTurns = await listenSessionTurns(handleSessionTurn);
       unlistenSubagentEvents = await listenSubagentEvents(handleSubagentEvent);
-      unlistenSessionsChanged = await listenSessionsChanged((event) => {
-        if (event?.type === 'host.reconnected') {
-          reconcileActiveRunsAfterReconnect();
-        }
-        scheduleGatewayRefresh(250);
-      });
+      unlistenSessionsChanged = await listenSessionsChanged(handleSessionsChanged);
       unlistenCronChanged = await listenCronChanged(readJobsSoon);
       unlistenHostLinkReady = await listenHostLinkReady(() => {
         void refreshSessionLinks();

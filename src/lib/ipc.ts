@@ -412,9 +412,14 @@ export async function approveRun(
   return invokeCommand<unknown>('approve_run', { agentId, runId, body });
 }
 
-export async function listPendingApprovals(): Promise<GatewayPendingApproval[]> {
+export async function listPendingApprovals(
+  agentIds?: readonly string[],
+): Promise<GatewayPendingApproval[]> {
   if (!isTauriRuntime()) return [];
-  return invokeCommand<GatewayPendingApproval[]>('list_pending_approvals');
+  return invokeCommand<GatewayPendingApproval[]>(
+    'list_pending_approvals',
+    agentIds ? { agentIds: [...agentIds] } : undefined,
+  );
 }
 
 export async function respondPendingApproval(
@@ -540,13 +545,24 @@ export async function listenSessionTurns(
   });
 }
 
+export interface SessionChangeDelta {
+  profile: string;
+  seq?: number;
+  session_ids?: string[] | null;
+  deleted_ids?: string[] | null;
+  full_refresh?: boolean;
+  tree_changed?: boolean;
+}
+
 export interface GatewayPushEvent {
   hostId: string;
   type?: string;
-  sessionId?: string;
-  title?: string;
+  sessionId?: string | null;
+  title?: string | null;
   reason?: string;
   kind?: string;
+  changes?: SessionChangeDelta[];
+  fullRefresh?: boolean;
 }
 
 /** Session list or title mutations pushed over a local host's shared gateway socket. */
