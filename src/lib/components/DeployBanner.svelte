@@ -35,6 +35,8 @@
   let localError = $state<string | null>(null);
 
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollInFlight = false;
+  let repollRequested = false;
   let destroyed = false;
   let wasRestartingGateway = false;
 
@@ -72,6 +74,12 @@
 
   async function pollStatus() {
     if (destroyed) return;
+    if (pollInFlight) {
+      repollRequested = true;
+      return;
+    }
+    clearPoll();
+    pollInFlight = true;
     try {
       const next = await getDeployStatus();
       // A restart ends when the gateway is healthy again, which may be after the busy phase.
@@ -86,13 +94,22 @@
     } catch {
       // Non-fatal: deploy status degrades silently if unavailable
     } finally {
-      scheduleNextPoll();
+      pollInFlight = false;
+      if (repollRequested && !destroyed && (typeof document === 'undefined' || !document.hidden)) {
+        repollRequested = false;
+        void pollStatus();
+      } else {
+        repollRequested = false;
+        scheduleNextPoll();
+      }
     }
   }
 
   function handleVisibilityOrFocus() {
     if (typeof document !== 'undefined' && !document.hidden) {
-      void pollStatus();
+      if (!pollInFlight) {
+        void pollStatus();
+      }
     } else {
       clearPoll();
     }

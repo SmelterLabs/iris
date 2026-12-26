@@ -4,6 +4,7 @@ use crate::restart_resume::{self, RestartResumeContext};
 use crate::session_link::SessionLinks;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::future::Future;
@@ -286,6 +287,111 @@ impl DeployRuntimeState {
     }
 }
 
+/// A cached file stamp is trusted only once its mtime is strictly older than the
+/// verification timestamp by at least this margin, preventing missed same-tick
+/// same-length overwrites (Git's "racy git" rule).
+const STAT_CACHE_RACY_MARGIN: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        }
+    }
+
+    fn is_clean_at(&self, verified_at: SystemTime) -> bool {
+        self.modified
+            .and_then(|mtime| verified_at.duration_since(mtime).ok())
+            .is_some_and(|age| age >= STAT_CACHE_RACY_MARGIN)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GitHeadKey {
+    repo_dir: PathBuf,
+    head_oid: String,
+    shallow_stamp: Option<FileStamp>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedRepoGit {
+    key: GitHeadKey,
+    verified_at: SystemTime,
+    shas: RepoShas,
+    commits_behind: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedRepoVersion {
+    path: PathBuf,
+    stamp: Option<FileStamp>,
+    verified_at: SystemTime,
+    version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProfilePluginFingerprint {
+    profile_home: PathBuf,
+    config_stamp: Option<FileStamp>,
+    installed_stamps: Option<Vec<Option<FileStamp>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PluginFingerprint {
+    src_dir: PathBuf,
+    hermes_home: PathBuf,
+    hermes_home_explicit: bool,
+    src_files: Vec<(String, FileStamp)>,
+    root_stamps: Vec<Option<FileStamp>>,
+    profiles: Vec<ProfilePluginFingerprint>,
+}
+
+impl PluginFingerprint {
+    fn all_stamps_clean_at(&self, verified_at: SystemTime) -> bool {
+        let stamp_ok = |s: &FileStamp| s.is_clean_at(verified_at);
+        let opt_ok = |s: &Option<FileStamp>| s.as_ref().is_none_or(stamp_ok);
+        self.src_files.iter().all(|(_, s)| stamp_ok(s))
+            && self.root_stamps.iter().all(opt_ok)
+            && self.profiles.iter().all(|p| {
+                opt_ok(&p.config_stamp)
+                    && p.installed_stamps
+                        .as_ref()
+                        .is_none_or(|v| v.iter().all(opt_ok))
+            })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedPluginInspect {
+    fingerprint: PluginFingerprint,
+    verified_at: SystemTime,
+    result: PluginInstall,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct InspectCacheStats {
+    git_calls: u64,
+    plugin_file_reads: u64,
+    cargo_toml_reads: u64,
+}
+
+#[derive(Debug, Default)]
+struct DeployInspectCache {
+    repo_git: Option<CachedRepoGit>,
+    repo_version: Option<CachedRepoVersion>,
+    plugin: Option<CachedPluginInspect>,
+    #[cfg(test)]
+    stats: InspectCacheStats,
+}
+
 pub struct DeployManager {
     stamps: BuildStamps,
     running_exe: Option<PathBuf>,
@@ -294,9 +400,9 @@ pub struct DeployManager {
     /// It must not be re-read later: once a rebuild moves the running executable aside,
     /// the original path names the freshly built binary instead of the running one.
     running_exe_mtime: Option<SystemTime>,
-    /// Commits-behind count and the checkout head it was counted against, so the count is
-    /// only recomputed when the head moves.
-    behind_cache: Mutex<Option<(String, Option<u32>)>>,
+    /// Cached repo git SHAs, Cargo.toml version and plugin comparison keyed by lightweight
+    /// on-disk metadata so idle polls avoid spawning git or re-reading unchanged files.
+    inspect_cache: Mutex<DeployInspectCache>,
     runtime: Mutex<DeployRuntimeState>,
 }
 
@@ -326,8 +432,14 @@ impl DeployManager {
             running_exe,
             process_started_at: SystemTime::now(),
             running_exe_mtime,
-            behind_cache: Mutex::new(None),
+            inspect_cache: Mutex::new(DeployInspectCache::default()),
             runtime: Mutex::new(DeployRuntimeState::default()),
+        }
+    }
+
+    fn clear_plugin_cache(&self) {
+        if let Ok(mut cache) = self.inspect_cache.lock() {
+            cache.plugin = None;
         }
     }
 
@@ -596,32 +708,78 @@ impl DeployManager {
         let repo_dir_clone = repo_dir.clone();
         let not_installable = PluginInstall::Absent { installable: false };
         let build_sha = stamps.build_sha.clone();
-        let cached_behind = self.behind_cache.lock().ok().and_then(|c| c.clone());
-        let (repo_shas, binary_newer_on_disk, plugin_install, behind, repo_head_version) =
-            tokio::task::spawn_blocking(move || {
-                let Some(ref dir) = repo_dir_clone else {
-                    return (RepoShas::default(), false, not_installable, None, None);
-                };
-                let shas = read_repo_shas(dir);
-                let newer_bin = is_release_binary_newer(dir, binary_baseline);
-                let plugin_install =
-                    inspect_installed_plugin(dir, hermes_home.as_deref(), hermes_home_explicit);
-                // Counting commits is one more git call, so it runs only when the head moved.
-                let behind = shas.head_sha.clone().map(|head| match cached_behind {
-                    Some((cached_head, count)) if cached_head == head => (head, count),
-                    _ => {
-                        let count = count_commits_behind(dir, &build_sha, &head);
-                        (head, count)
-                    }
-                });
-                let version = read_repo_version(dir);
-                (shas, newer_bin, plugin_install, behind, version)
-            })
-            .await
-            .unwrap_or_else(|_| (RepoShas::default(), false, not_installable, None, None));
-        let commits_behind = behind.as_ref().and_then(|(_, count)| *count);
-        if let Ok(mut cache) = self.behind_cache.lock() {
-            *cache = behind;
+        let (cached_git, cached_version, cached_plugin) = match self.inspect_cache.lock() {
+            Ok(c) => (c.repo_git.clone(), c.repo_version.clone(), c.plugin.clone()),
+            Err(_) => (None, None, None),
+        };
+        let (
+            repo_shas,
+            binary_newer_on_disk,
+            plugin_install,
+            commits_behind,
+            repo_head_version,
+            next_cache,
+        ) = tokio::task::spawn_blocking(move || {
+            let Some(ref dir) = repo_dir_clone else {
+                return (
+                    RepoShas::default(),
+                    false,
+                    not_installable,
+                    None,
+                    None,
+                    (None, None, None, 0u64, 0u64, 0u64),
+                );
+            };
+            let (shas, commits_behind, next_git, git_calls) =
+                inspect_repo_git_cached(dir, &build_sha, cached_git.as_ref());
+            let newer_bin = is_release_binary_newer(dir, binary_baseline);
+            let (plugin_install, next_plugin, plugin_reads) = inspect_installed_plugin_cached(
+                dir,
+                hermes_home.as_deref(),
+                hermes_home_explicit,
+                cached_plugin.as_ref(),
+            );
+            let (version, next_version, cargo_reads) =
+                read_repo_version_cached(dir, cached_version.as_ref());
+            (
+                shas,
+                newer_bin,
+                plugin_install,
+                commits_behind,
+                version,
+                (
+                    next_git,
+                    Some(next_version),
+                    next_plugin,
+                    git_calls,
+                    plugin_reads,
+                    cargo_reads,
+                ),
+            )
+        })
+        .await
+        .unwrap_or_else(|_| {
+            (
+                RepoShas::default(),
+                false,
+                not_installable,
+                None,
+                None,
+                (None, None, None, 0, 0, 0),
+            )
+        });
+        if let Ok(mut cache) = self.inspect_cache.lock() {
+            let (next_git, next_version, next_plugin, _git_calls, _plugin_reads, _cargo_reads) =
+                next_cache;
+            cache.repo_git = next_git;
+            cache.repo_version = next_version;
+            cache.plugin = next_plugin;
+            #[cfg(test)]
+            {
+                cache.stats.git_calls += _git_calls;
+                cache.stats.plugin_file_reads += _plugin_reads;
+                cache.stats.cargo_toml_reads += _cargo_reads;
+            }
         }
 
         let local_gateway_host_name = local_host.as_ref().map(|h| h.name.clone());
@@ -867,6 +1025,7 @@ impl DeployManager {
                 Ok(())
             })
             .await;
+            mgr.clear_plugin_cache();
             let sync_error = match synced {
                 Ok(Ok(())) => None,
                 Ok(Err(err)) => Some(err),
@@ -1415,20 +1574,232 @@ fn read_repo_shas(repo_dir: &Path) -> RepoShas {
     }
 }
 
-/// How many commits `head` has that the running build (`build_sha`) does not. `None` when the
-/// build is unstamped or git cannot answer (for example the build commit is not in the checkout).
-fn count_commits_behind(repo_dir: &Path, build_sha: &str, head: &str) -> Option<u32> {
-    let build_sha = build_sha.trim();
-    if !is_plain_sha(build_sha) || !is_plain_sha(head) {
+fn is_full_git_oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_safe_git_ref_path(target: &str) -> bool {
+    !target.is_empty()
+        && !target.starts_with('/')
+        && !target.starts_with('\\')
+        && !target.contains('\0')
+        && !target.contains('\\')
+        && target
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+}
+
+/// Locate `(git_dir, common_dir)` for a standard `.git/` directory, a worktree `.git`
+/// gitdir pointer file (with `commondir`), or a submodule. Returns `None` when `GIT_DIR`
+/// is overridden in the environment or the layout cannot be verified cleanly.
+fn resolve_git_dirs(repo_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    if std::env::var_os("GIT_DIR").is_some() {
         return None;
     }
-    if build_sha == head {
-        return Some(0);
+    let dot_git = repo_dir.join(".git");
+    let meta = fs::metadata(&dot_git).ok()?;
+    let git_dir = if meta.is_dir() {
+        dot_git
+    } else if meta.is_file() {
+        let raw = fs::read_to_string(&dot_git).ok()?;
+        let rest = raw.trim().strip_prefix("gitdir:")?.trim();
+        if rest.is_empty() {
+            return None;
+        }
+        let path = PathBuf::from(rest);
+        let resolved = if path.is_absolute() {
+            path
+        } else {
+            repo_dir.join(path)
+        };
+        if !resolved.is_dir() {
+            return None;
+        }
+        resolved
+    } else {
+        return None;
+    };
+
+    let commondir_path = git_dir.join("commondir");
+    let common_dir = match fs::read_to_string(&commondir_path) {
+        Ok(raw) => {
+            let rel = raw.trim();
+            if rel.is_empty() {
+                return None;
+            }
+            let path = PathBuf::from(rel);
+            let resolved = if path.is_absolute() {
+                path
+            } else {
+                git_dir.join(path)
+            };
+            if !resolved.is_dir() {
+                return None;
+            }
+            resolved
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+        Err(_) => return None,
+    };
+
+    Some((git_dir, common_dir))
+}
+
+fn lookup_packed_ref(common_dir: &Path, target_ref: &str) -> Option<String> {
+    let file = fs::File::open(common_dir.join("packed-refs")).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = reader.read_until(b'\n', &mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            continue;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('^') {
+            continue;
+        }
+        let Some((oid, name)) = trimmed.split_once(' ') else {
+            continue;
+        };
+        if name == target_ref && is_full_git_oid(oid) {
+            return Some(oid.to_ascii_lowercase());
+        }
     }
-    parse_commit_count(&run_git(
+    None
+}
+
+/// Resolve `HEAD` to its full commit OID directly from `.git` metadata (supporting
+/// detached HEAD, symbolic refs, worktrees, and `packed-refs`) without spawning `git`.
+/// Returns `None` for unborn branches, reftable repos, or unreadable refs so callers
+/// fall back cleanly to spawning `git`.
+fn resolve_git_head_oid(git_dir: &Path, common_dir: &Path) -> Option<String> {
+    let mut current = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    for _ in 0..8 {
+        let trimmed = current.trim();
+        if is_full_git_oid(trimmed) {
+            return Some(trimmed.to_ascii_lowercase());
+        }
+        let target = trimmed.strip_prefix("ref:")?.trim();
+        if !is_safe_git_ref_path(target) {
+            return None;
+        }
+        if git_dir != common_dir {
+            match fs::read_to_string(git_dir.join(target)) {
+                Ok(next) => {
+                    current = next;
+                    continue;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        match fs::read_to_string(common_dir.join(target)) {
+            Ok(next) => {
+                current = next;
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        return lookup_packed_ref(common_dir, target);
+    }
+    None
+}
+
+fn resolve_git_head_key(repo_dir: &Path) -> Option<GitHeadKey> {
+    let (git_dir, common_dir) = resolve_git_dirs(repo_dir)?;
+    let head_oid = resolve_git_head_oid(&git_dir, &common_dir)?;
+    let shallow_stamp = fs::metadata(common_dir.join("shallow"))
+        .ok()
+        .map(|m| FileStamp::from_metadata(&m));
+    Some(GitHeadKey {
+        repo_dir: repo_dir.to_path_buf(),
+        head_oid,
+        shallow_stamp,
+    })
+}
+
+/// Return `(RepoShas, commits_behind, next_cache, git_subprocesses_spawned)`.
+/// Reuses cached SHAs and commit distance with zero `git` subprocesses whenever `HEAD`
+/// (and any shallow boundary) resolves to the same commit OID as the last verified check.
+fn inspect_repo_git_cached(
+    repo_dir: &Path,
+    build_sha: &str,
+    cached: Option<&CachedRepoGit>,
+) -> (RepoShas, Option<u32>, Option<CachedRepoGit>, u64) {
+    let verified_at = SystemTime::now();
+    let head_key = resolve_git_head_key(repo_dir);
+    if let (Some(key), Some(entry)) = (&head_key, cached) {
+        let shallow_clean = entry
+            .key
+            .shallow_stamp
+            .as_ref()
+            .is_none_or(|s| s.is_clean_at(entry.verified_at));
+        if shallow_clean && entry.key == *key {
+            return (
+                entry.shas.clone(),
+                entry.commits_behind,
+                Some(entry.clone()),
+                0,
+            );
+        }
+    }
+
+    let shas = read_repo_shas(repo_dir);
+    let mut git_calls = 4u64;
+    let commits_behind = shas.head_sha.as_deref().and_then(|head| {
+        let (count, ran_git) = count_commits_behind_tracked(repo_dir, build_sha, head);
+        if ran_git {
+            git_calls += 1;
+        }
+        count
+    });
+
+    // Only cache when git's answer matches the OID we observed both before and after
+    // inspection, avoiding caching transient git failures or a commit that landed mid-check.
+    let head_key_after = head_key.as_ref().and_then(|_| resolve_git_head_key(repo_dir));
+    let next_cache = match (head_key, head_key_after, shas.head_sha.as_deref()) {
+        (Some(key), Some(after), Some(short))
+            if key == after && key.head_oid.starts_with(&short.to_ascii_lowercase()) =>
+        {
+            Some(CachedRepoGit {
+                key,
+                verified_at,
+                shas: shas.clone(),
+                commits_behind,
+            })
+        }
+        _ => None,
+    };
+
+    (shas, commits_behind, next_cache, git_calls)
+}
+
+/// How many commits `head` has that the running build (`build_sha`) does not. `None` when the
+/// build is unstamped or git cannot answer (for example the build commit is not in the checkout).
+fn count_commits_behind_tracked(repo_dir: &Path, build_sha: &str, head: &str) -> (Option<u32>, bool) {
+    let build_sha = build_sha.trim();
+    if !is_plain_sha(build_sha) || !is_plain_sha(head) {
+        return (None, false);
+    }
+    if build_sha == head {
+        return (Some(0), false);
+    }
+    let count = run_git(
         repo_dir,
         &["rev-list", "--count", &format!("{build_sha}..{head}")],
-    )?)
+    )
+    .and_then(|out| parse_commit_count(&out));
+    (count, true)
+}
+
+#[cfg(test)]
+fn count_commits_behind(repo_dir: &Path, build_sha: &str, head: &str) -> Option<u32> {
+    count_commits_behind_tracked(repo_dir, build_sha, head).0
 }
 
 /// A hexadecimal commit id; rejects `unstamped` and anything git could read as an option.
@@ -1440,10 +1811,39 @@ fn parse_commit_count(output: &str) -> Option<u32> {
     output.trim().parse::<u32>().ok()
 }
 
-/// The `version` of the `[package]` table in the checkout's `src-tauri/Cargo.toml`.
-fn read_repo_version(repo_dir: &Path) -> Option<String> {
-    let manifest = fs::read_to_string(repo_dir.join("src-tauri").join("Cargo.toml")).ok()?;
-    parse_package_version(&manifest)
+/// The `version` of the `[package]` table in the checkout's `src-tauri/Cargo.toml`,
+/// cached by file length and mtime (with the racy-window guard).
+fn read_repo_version_cached(
+    repo_dir: &Path,
+    cached: Option<&CachedRepoVersion>,
+) -> (Option<String>, CachedRepoVersion, u64) {
+    let path = repo_dir.join("src-tauri").join("Cargo.toml");
+    let verified_at = SystemTime::now();
+    let stamp = fs::metadata(&path).ok().map(|m| FileStamp::from_metadata(&m));
+    if let Some(entry) = cached {
+        let clean = entry
+            .stamp
+            .as_ref()
+            .is_none_or(|s| s.is_clean_at(entry.verified_at));
+        if clean && entry.path == path && entry.stamp == stamp {
+            return (entry.version.clone(), entry.clone(), 0);
+        }
+    }
+    let (version, reads) = if stamp.is_some() {
+        let parsed = fs::read_to_string(&path)
+            .ok()
+            .and_then(|manifest| parse_package_version(&manifest));
+        (parsed, 1)
+    } else {
+        (None, 0)
+    };
+    let next = CachedRepoVersion {
+        path,
+        stamp,
+        verified_at,
+        version: version.clone(),
+    };
+    (version, next, reads)
 }
 
 fn parse_package_version(manifest: &str) -> Option<String> {
@@ -1980,60 +2380,205 @@ fn plugin_sync_file_names(src_dir: &Path) -> Vec<String> {
     names
 }
 
-fn plugin_files_match(src_dir: &Path, dst_dir: &Path, file_names: &[String]) -> bool {
-    if !dst_dir.is_dir() {
-        return false;
-    }
-    for name in file_names {
-        let Ok(src_bytes) = fs::read(src_dir.join(name)) else {
+/// Metadata for a regular file entry (following symlinks to match `Path::is_file()` / `fs::read()`).
+fn dir_entry_regular_file_stamp(entry: &fs::DirEntry) -> Option<FileStamp> {
+    let meta = match entry.file_type().ok()? {
+        ft if ft.is_symlink() => fs::metadata(entry.path()).ok()?,
+        ft if ft.is_file() => entry.metadata().ok()?,
+        _ => return None,
+    };
+    meta.is_file().then(|| FileStamp::from_metadata(&meta))
+}
+
+/// Top-level non-hidden regular files in `dir` with their `(len, mtime)` stamps, sorted by name.
+fn read_dir_file_stamps(dir: &Path) -> Option<Vec<(String, FileStamp)>> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        match fs::read(dst_dir.join(name)) {
-            Ok(dst_bytes) if dst_bytes == src_bytes => {}
-            _ => return false,
+        if name.starts_with('.') {
+            continue;
+        }
+        if let Some(stamp) = dir_entry_regular_file_stamp(&entry) {
+            files.push((name, stamp));
         }
     }
-    true
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Some(files)
+}
+
+/// Stamps for files in `dst_dir` whose names appear in `src_files` (extra files like `.pyc`
+/// caches are ignored), aligned 1:1 with `src_files`.
+fn read_matching_file_stamps(
+    dst_dir: &Path,
+    src_files: &[(String, FileStamp)],
+) -> Option<Vec<Option<FileStamp>>> {
+    let entries = fs::read_dir(dst_dir).ok()?;
+    let mut stamps = vec![None; src_files.len()];
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Ok(idx) = src_files.binary_search_by(|(n, _)| n.as_str().cmp(name)) else {
+            continue;
+        };
+        if let Some(stamp) = dir_entry_regular_file_stamp(&entry) {
+            stamps[idx] = Some(stamp);
+        }
+    }
+    Some(stamps)
 }
 
 /// Compare the installed plugin with the checkout, byte for byte, over exactly the files a
 /// sync would copy, across the root Hermes home and every non-disabled named profile under
-/// `<hermes_home>/profiles/`. This is the source of truth for plugin staleness: it survives
-/// Iris relaunches and does not depend on which commit the running binary was built from.
+/// `<hermes_home>/profiles/`. Reuses the previous comparison when every relevant file's
+/// `(len, mtime)` and the profile list are unchanged and outside the racy-mtime window.
+fn inspect_installed_plugin_cached(
+    repo_dir: &Path,
+    hermes_home: Option<&Path>,
+    hermes_home_explicit: bool,
+    cached: Option<&CachedPluginInspect>,
+) -> (PluginInstall, Option<CachedPluginInspect>, u64) {
+    let src_dir = plugin_source_dir(repo_dir);
+    let Some(hermes_home) = hermes_home.filter(|_| src_dir.is_dir()) else {
+        return (PluginInstall::Absent { installable: false }, None, 0);
+    };
+    let dst_dir = installed_plugin_dir(hermes_home);
+    if !dst_dir.is_dir() {
+        return (
+            PluginInstall::Absent {
+                installable: hermes_home_explicit,
+            },
+            None,
+            0,
+        );
+    }
+
+    let verified_at = SystemTime::now();
+    let src_files = read_dir_file_stamps(&src_dir).unwrap_or_default();
+    let root_stamps = read_matching_file_stamps(&dst_dir, &src_files)
+        .unwrap_or_else(|| vec![None; src_files.len()]);
+    let profiles: Vec<ProfilePluginFingerprint> = named_profile_homes(hermes_home)
+        .into_iter()
+        .map(|profile_home| {
+            let config_stamp = fs::metadata(profile_home.join("config.yaml"))
+                .ok()
+                .map(|m| FileStamp::from_metadata(&m));
+            let installed_stamps =
+                read_matching_file_stamps(&installed_plugin_dir(&profile_home), &src_files);
+            ProfilePluginFingerprint {
+                profile_home,
+                config_stamp,
+                installed_stamps,
+            }
+        })
+        .collect();
+
+    let fingerprint = PluginFingerprint {
+        src_dir: src_dir.clone(),
+        hermes_home: hermes_home.to_path_buf(),
+        hermes_home_explicit,
+        src_files,
+        root_stamps,
+        profiles,
+    };
+
+    if let Some(entry) = cached {
+        if entry.fingerprint == fingerprint
+            && entry.fingerprint.all_stamps_clean_at(entry.verified_at)
+        {
+            return (entry.result, Some(entry.clone()), 0);
+        }
+    }
+
+    // Cache miss: compare lengths first and read each source file at most once across all copies.
+    let mut reads = 0u64;
+    let mut src_bytes_cache: Vec<Option<Vec<u8>>> = vec![None; fingerprint.src_files.len()];
+    let mut files_match =
+        |target_dir: &Path, target_stamps: &[Option<FileStamp>], reads: &mut u64| -> bool {
+            for (idx, ((name, src_stamp), dst_stamp)) in fingerprint
+                .src_files
+                .iter()
+                .zip(target_stamps.iter())
+                .enumerate()
+            {
+                let Some(dst_stamp) = dst_stamp else {
+                    return false;
+                };
+                if dst_stamp.len != src_stamp.len {
+                    return false;
+                }
+                if src_bytes_cache[idx].is_none() {
+                    *reads += 1;
+                    let Ok(bytes) = fs::read(src_dir.join(name)) else {
+                        continue;
+                    };
+                    src_bytes_cache[idx] = Some(bytes);
+                }
+                let Some(src_bytes) = src_bytes_cache[idx].as_deref() else {
+                    continue;
+                };
+                *reads += 1;
+                match fs::read(target_dir.join(name)) {
+                    Ok(dst_bytes) if dst_bytes == src_bytes => {}
+                    _ => return false,
+                }
+            }
+            true
+        };
+
+    let result = if !files_match(&dst_dir, &fingerprint.root_stamps, &mut reads) {
+        PluginInstall::Differs
+    } else {
+        let mut outcome = PluginInstall::Matches;
+        for profile in &fingerprint.profiles {
+            let state = if profile.config_stamp.is_some() {
+                reads += 1;
+                plugin_config_state_for_home(&profile.profile_home, BRIDGE_PLUGIN_NAME)
+            } else {
+                None
+            };
+            if state == Some(PluginConfigState::Disabled) {
+                continue;
+            }
+            let Some(ref installed_stamps) = profile.installed_stamps else {
+                outcome = PluginInstall::Differs;
+                break;
+            };
+            if !files_match(
+                &installed_plugin_dir(&profile.profile_home),
+                installed_stamps,
+                &mut reads,
+            ) {
+                outcome = PluginInstall::Differs;
+                break;
+            }
+            if state == Some(PluginConfigState::Unlisted) {
+                outcome = PluginInstall::Differs;
+                break;
+            }
+        }
+        outcome
+    };
+
+    let next = CachedPluginInspect {
+        fingerprint,
+        verified_at,
+        result,
+    };
+    (result, Some(next), reads)
+}
+
+#[cfg(test)]
 fn inspect_installed_plugin(
     repo_dir: &Path,
     hermes_home: Option<&Path>,
     hermes_home_explicit: bool,
 ) -> PluginInstall {
-    let src_dir = plugin_source_dir(repo_dir);
-    let Some(hermes_home) = hermes_home.filter(|_| src_dir.is_dir()) else {
-        return PluginInstall::Absent { installable: false };
-    };
-    let dst_dir = installed_plugin_dir(hermes_home);
-    if !dst_dir.is_dir() {
-        return PluginInstall::Absent {
-            installable: hermes_home_explicit,
-        };
-    }
-
-    let file_names = plugin_sync_file_names(&src_dir);
-    if !plugin_files_match(&src_dir, &dst_dir, &file_names) {
-        return PluginInstall::Differs;
-    }
-
-    for profile_home in named_profile_homes(hermes_home) {
-        let state = plugin_config_state_for_home(&profile_home, BRIDGE_PLUGIN_NAME);
-        if state == Some(PluginConfigState::Disabled) {
-            continue;
-        }
-        if !plugin_files_match(&src_dir, &installed_plugin_dir(&profile_home), &file_names) {
-            return PluginInstall::Differs;
-        }
-        if state == Some(PluginConfigState::Unlisted) {
-            return PluginInstall::Differs;
-        }
-    }
-    PluginInstall::Matches
+    inspect_installed_plugin_cached(repo_dir, hermes_home, hermes_home_explicit, None).0
 }
 
 /// Sync non-test top-level files of `plugins/iris-gateway-bridge/` to the Hermes plugins directory.
@@ -4020,5 +4565,451 @@ mod tests {
             .position(|arg| *arg == "--")
             .expect("cargo args separator");
         assert_eq!(&TAURI_BUILD_ARGS[separator + 1..], &["--bin", "iris"]);
+    }
+
+    fn git_in(repo: &Path, args: &[&str]) -> Option<String> {
+        let output = Command::new("git")
+            .current_dir(repo)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    /// Backdate a file's mtime past `STAT_CACHE_RACY_MARGIN` so tests exercise the clean
+    /// steady-state stat cache without sleeping.
+    fn age_file(path: &Path, secs: u64) {
+        let past = SystemTime::now() - Duration::from_secs(secs);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open for set_modified")
+            .set_modified(past)
+            .expect("set_modified");
+    }
+
+    fn age_tree_files(dir: &Path, secs: u64) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                age_tree_files(&path, secs);
+            } else if path.is_file() {
+                age_file(&path, secs);
+            }
+        }
+    }
+
+    fn config_with_local_home(home: &Path) -> IrisConfig {
+        let mut cfg = IrisConfig::default();
+        cfg.hosts.clear();
+        cfg.hosts.push(HostConfig {
+            id: "host-local".to_string(),
+            name: "Local".to_string(),
+            base_url: "http://127.0.0.1:8642".to_string(),
+            secret_ref: String::new(),
+            session_connection: crate::config::SessionConnection::default(),
+            hermes_home: Some(home.to_string_lossy().into_owned()),
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+        });
+        cfg
+    }
+
+    fn make_real_test_repo(root: &Path) -> Option<BuildStamps> {
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("src-tauri")).unwrap();
+        fs::create_dir_all(plugin_source_dir(root)).unwrap();
+        fs::write(root.join("src/app.ts"), "export const v = 1;\n").unwrap();
+        fs::write(root.join("index.html"), "<html></html>\n").unwrap();
+        fs::write(root.join("package.json"), "{\"name\":\"iris\"}\n").unwrap();
+        fs::write(root.join("vite.config.ts"), "export default {};\n").unwrap();
+        fs::write(
+            root.join("src-tauri/Cargo.toml"),
+            "[package]\nname = \"iris\"\nversion = \"0.21.0\"\n",
+        )
+        .unwrap();
+        fs::write(plugin_source_dir(root).join("__init__.py"), "VERSION = 1\n").unwrap();
+        fs::write(plugin_source_dir(root).join("plugin.yaml"), "name: iris-gateway-bridge\n").unwrap();
+
+        git_in(root, &["init", "--quiet", "-b", "main"])?;
+        git_in(root, &["add", "."])?;
+        git_in(root, &["commit", "--quiet", "-m", "initial"])?;
+
+        let head = git_in(root, &["rev-parse", "--short=12", "HEAD"])?;
+        Some(BuildStamps {
+            build_sha: head.clone(),
+            build_date: "2026-12-08T00:00:00Z".to_string(),
+            ui_source_sha: head.clone(),
+            rust_source_sha: head.clone(),
+            plugin_source_sha: head,
+            repo_dir: Some(root.to_path_buf()),
+        })
+    }
+
+    fn cache_stats(mgr: &DeployManager) -> InspectCacheStats {
+        mgr.inspect_cache.lock().unwrap().stats
+    }
+
+    #[tokio::test]
+    async fn idle_status_polls_spawn_zero_git_and_read_zero_unchanged_files() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let Some(stamps) = make_real_test_repo(&repo) else {
+            return;
+        };
+        let home = tmp.path().join("hermes-home");
+        let profile = home.join("profiles").join("work");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(
+            profile.join("config.yaml"),
+            "plugins:\n  enabled:\n    - iris-gateway-bridge\n",
+        )
+        .unwrap();
+        sync_plugin_to_hermes_home(&plugin_source_dir(&repo), &home).unwrap();
+        age_tree_files(&repo.join("plugins"), 30);
+        age_file(&repo.join("src-tauri/Cargo.toml"), 30);
+        age_tree_files(&home, 30);
+
+        let mgr = DeployManager::new(stamps);
+        let cfg = config_with_local_home(&home);
+
+        let first = mgr
+            .get_status_with_health(&cfg, Some(health(true, "ok", None)), 0)
+            .await;
+        assert!(first.repo_available);
+        assert!(!first.app_stale);
+        assert!(!first.plugin_stale);
+        assert_eq!(first.repo_head_version.as_deref(), Some("0.21.0"));
+        assert_eq!(first.commits_behind, Some(0));
+
+        let after_cold = cache_stats(&mgr);
+        assert_eq!(after_cold.git_calls, 4);
+        assert!(after_cold.plugin_file_reads > 0);
+        assert_eq!(after_cold.cargo_toml_reads, 1);
+
+        // 10 steady-state idle polls must spawn 0 git processes and read 0 unchanged files.
+        for _ in 0..10 {
+            let next = mgr
+                .get_status_with_health(&cfg, Some(health(true, "ok", None)), 0)
+                .await;
+            assert_eq!(next.repo_head_sha, first.repo_head_sha);
+            assert_eq!(next.repo_head_version, first.repo_head_version);
+            assert_eq!(next.commits_behind, Some(0));
+            assert!(!next.app_stale);
+            assert!(!next.plugin_stale);
+        }
+        let after_idle = cache_stats(&mgr);
+        assert_eq!(after_idle.git_calls, after_cold.git_calls, "idle polls must not spawn git");
+        assert_eq!(
+            after_idle.plugin_file_reads,
+            after_cold.plugin_file_reads,
+            "idle polls must not re-read unchanged plugin files"
+        );
+        assert_eq!(
+            after_idle.cargo_toml_reads,
+            after_cold.cargo_toml_reads,
+            "idle polls must not re-read unchanged Cargo.toml"
+        );
+    }
+
+    #[tokio::test]
+    async fn git_cache_invalidates_on_commit_amend_branch_switch_and_detached_head() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let Some(stamps) = make_real_test_repo(&repo) else {
+            return;
+        };
+        let mgr = DeployManager::new(stamps);
+        let cfg = IrisConfig::default();
+
+        let s0 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert!(!s0.app_stale);
+        let c0 = cache_stats(&mgr).git_calls;
+
+        // New UI-only commit invalidates immediately.
+        fs::write(repo.join("src/app.ts"), "export const v = 2;\n").unwrap();
+        git_in(&repo, &["add", "src/app.ts"]).unwrap();
+        git_in(&repo, &["commit", "--quiet", "-m", "ui update"]).unwrap();
+        let ui_sha = git_in(&repo, &["rev-parse", "--short=12", "HEAD"]).unwrap();
+
+        let s1 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert_eq!(s1.repo_head_sha.as_deref(), Some(ui_sha.as_str()));
+        assert!(s1.app_stale);
+        assert!(s1.ui_only_stale);
+        assert!(!s1.rust_stale);
+        assert_eq!(s1.commits_behind, Some(1));
+        let c1 = cache_stats(&mgr).git_calls;
+        assert!(c1 > c0);
+
+        // Repeat idle poll after commit uses 0 git calls.
+        let _ = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert_eq!(cache_stats(&mgr).git_calls, c1);
+
+        // Amending HEAD changes OID -> invalidates immediately.
+        fs::write(repo.join("src/app.ts"), "export const v = 3;\n").unwrap();
+        git_in(&repo, &["add", "src/app.ts"]).unwrap();
+        git_in(&repo, &["commit", "--quiet", "--amend", "-m", "ui update amended"]).unwrap();
+        let amended_sha = git_in(&repo, &["rev-parse", "--short=12", "HEAD"]).unwrap();
+        assert_ne!(amended_sha, ui_sha);
+        let s2 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert_eq!(s2.repo_head_sha.as_deref(), Some(amended_sha.as_str()));
+
+        // Branch switch with a Rust commit invalidates immediately.
+        git_in(&repo, &["checkout", "--quiet", "-b", "feat/rust-change"]).unwrap();
+        fs::write(repo.join("src-tauri/lib.rs"), "pub fn f() {}\n").unwrap();
+        git_in(&repo, &["add", "src-tauri/lib.rs"]).unwrap();
+        git_in(&repo, &["commit", "--quiet", "-m", "rust change"]).unwrap();
+        let branch_sha = git_in(&repo, &["rev-parse", "--short=12", "HEAD"]).unwrap();
+
+        let s3 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert_eq!(s3.repo_head_sha.as_deref(), Some(branch_sha.as_str()));
+        assert!(s3.rust_stale);
+        assert!(!s3.ui_only_stale);
+        assert_eq!(s3.commits_behind, Some(2));
+
+        // Detached HEAD at initial commit invalidates immediately and caches cleanly.
+        let initial_sha = s0.repo_head_sha.clone().unwrap();
+        git_in(&repo, &["checkout", "--quiet", "--detach", &initial_sha]).unwrap();
+        let s4 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert_eq!(s4.repo_head_sha.as_deref(), Some(initial_sha.as_str()));
+        assert!(!s4.app_stale);
+        assert_eq!(s4.commits_behind, Some(0));
+        let c4 = cache_stats(&mgr).git_calls;
+        let _ = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert_eq!(cache_stats(&mgr).git_calls, c4);
+    }
+
+    #[tokio::test]
+    async fn git_cache_supports_packed_refs_and_detects_commits_after_packing() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let Some(stamps) = make_real_test_repo(&repo) else {
+            return;
+        };
+        git_in(&repo, &["pack-refs", "--all"]).unwrap();
+        assert!(
+            !repo.join(".git/refs/heads/main").exists(),
+            "loose ref should be packed into packed-refs"
+        );
+        assert!(repo.join(".git/packed-refs").is_file());
+
+        let mgr = DeployManager::new(stamps);
+        let cfg = IrisConfig::default();
+        let s0 = mgr.get_status_with_health(&cfg, None, 0).await;
+        let c0 = cache_stats(&mgr).git_calls;
+        assert_eq!(c0, 4);
+
+        // Idle polls with only packed-refs spawn 0 git calls.
+        for _ in 0..3 {
+            let s = mgr.get_status_with_health(&cfg, None, 0).await;
+            assert_eq!(s.repo_head_sha, s0.repo_head_sha);
+        }
+        assert_eq!(cache_stats(&mgr).git_calls, c0);
+
+        // A new commit over a packed ref writes a loose ref and invalidates at once.
+        fs::write(repo.join("src/app.ts"), "export const v = 99;\n").unwrap();
+        git_in(&repo, &["add", "src/app.ts"]).unwrap();
+        git_in(&repo, &["commit", "--quiet", "-m", "after pack"]).unwrap();
+        let new_sha = git_in(&repo, &["rev-parse", "--short=12", "HEAD"]).unwrap();
+
+        let s1 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert_eq!(s1.repo_head_sha.as_deref(), Some(new_sha.as_str()));
+        assert!(s1.ui_only_stale);
+
+        // Repacking again keeps steady-state git calls at 0.
+        git_in(&repo, &["pack-refs", "--all"]).unwrap();
+        assert!(!repo.join(".git/refs/heads/main").exists());
+        let c1 = cache_stats(&mgr).git_calls;
+        let s2 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert_eq!(s2.repo_head_sha.as_deref(), Some(new_sha.as_str()));
+        assert_eq!(cache_stats(&mgr).git_calls, c1);
+    }
+
+    #[tokio::test]
+    async fn git_cache_supports_worktrees_with_gitdir_file_and_commondir() {
+        let tmp = tempdir().unwrap();
+        let main_repo = tmp.path().join("main-repo");
+        let Some(mut stamps) = make_real_test_repo(&main_repo) else {
+            return;
+        };
+        let wt = tmp.path().join("worktree-feat");
+        git_in(
+            &main_repo,
+            &["worktree", "add", "--quiet", "-b", "wt-branch", wt.to_str().unwrap()],
+        )
+        .unwrap();
+        assert!(wt.join(".git").is_file(), "worktree .git must be a gitdir pointer file");
+
+        stamps.repo_dir = Some(wt.clone());
+        let mgr = DeployManager::new(stamps);
+        let cfg = IrisConfig::default();
+
+        let s0 = mgr.get_status_with_health(&cfg, None, 0).await;
+        let c0 = cache_stats(&mgr).git_calls;
+        for _ in 0..3 {
+            let s = mgr.get_status_with_health(&cfg, None, 0).await;
+            assert_eq!(s.repo_head_sha, s0.repo_head_sha);
+        }
+        assert_eq!(cache_stats(&mgr).git_calls, c0, "worktree idle polls must spawn 0 git");
+
+        // Commit inside the worktree updates common_dir's refs/heads/wt-branch -> invalidates.
+        fs::write(wt.join("src-tauri/wt.rs"), "pub const WT: u32 = 1;\n").unwrap();
+        git_in(&wt, &["add", "src-tauri/wt.rs"]).unwrap();
+        git_in(&wt, &["commit", "--quiet", "-m", "worktree commit"]).unwrap();
+        let wt_sha = git_in(&wt, &["rev-parse", "--short=12", "HEAD"]).unwrap();
+
+        let s1 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert_eq!(s1.repo_head_sha.as_deref(), Some(wt_sha.as_str()));
+        assert!(s1.rust_stale);
+        assert_eq!(s1.commits_behind, Some(1));
+    }
+
+    #[tokio::test]
+    async fn binary_rebuild_and_cargo_version_edit_detect_with_zero_git_calls() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let Some(stamps) = make_real_test_repo(&repo) else {
+            return;
+        };
+        let bin = release_binary_path(&repo);
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "old-binary").unwrap();
+        age_file(&bin, 60);
+        age_file(&repo.join("src-tauri/Cargo.toml"), 60);
+
+        let mgr = DeployManager::with_running_exe(stamps, Some(bin.clone()));
+        let cfg = IrisConfig::default();
+
+        let s0 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert!(!s0.binary_newer_on_disk);
+        assert_eq!(s0.repo_head_version.as_deref(), Some("0.21.0"));
+        let c0 = cache_stats(&mgr);
+
+        // Simulate an in-place binary rebuild (fresh mtime) and a Cargo.toml version bump
+        // without touching git HEAD.
+        fs::write(&bin, "new-binary-contents").unwrap();
+        fs::write(
+            repo.join("src-tauri/Cargo.toml"),
+            "[package]\nname = \"iris\"\nversion = \"0.22.0\"\n",
+        )
+        .unwrap();
+
+        let s1 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert!(s1.binary_newer_on_disk);
+        assert!(s1.app_stale);
+        assert_eq!(s1.repo_head_version.as_deref(), Some("0.22.0"));
+        let c1 = cache_stats(&mgr);
+        assert_eq!(c1.git_calls, c0.git_calls, "binary/Cargo edits must not spawn git");
+        assert_eq!(c1.cargo_toml_reads, c0.cargo_toml_reads + 1);
+    }
+
+    #[tokio::test]
+    async fn plugin_cache_detects_edits_deletes_additions_profiles_and_racy_same_length_writes() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let Some(stamps) = make_real_test_repo(&repo) else {
+            return;
+        };
+        let home = tmp.path().join("hermes-home");
+        let alpha = home.join("profiles").join("alpha");
+        fs::create_dir_all(&alpha).unwrap();
+        fs::write(
+            alpha.join("config.yaml"),
+            "plugins:\n  enabled:\n    - iris-gateway-bridge\n",
+        )
+        .unwrap();
+        sync_plugin_to_hermes_home(&plugin_source_dir(&repo), &home).unwrap();
+        age_tree_files(&repo.join("plugins"), 30);
+        age_tree_files(&home, 30);
+
+        let mgr = DeployManager::new(stamps);
+        let cfg = config_with_local_home(&home);
+
+        // Initial verified check.
+        let s0 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert!(!s0.plugin_stale);
+        let r0 = cache_stats(&mgr).plugin_file_reads;
+
+        // Extra cache file in installed dir is ignored and keeps 0 plugin file reads.
+        fs::write(installed_plugin_dir(&home).join("extra.pyc"), "bytecode").unwrap();
+        let s1 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert!(!s1.plugin_stale);
+        assert_eq!(cache_stats(&mgr).plugin_file_reads, r0);
+
+        // Same-length edit to installed plugin file (fresh mtime) flips plugin_stale immediately.
+        let dst_init = installed_plugin_dir(&home).join("__init__.py");
+        fs::write(&dst_init, "VERSION = 2\n").unwrap();
+        let s2 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert!(s2.plugin_stale);
+
+        // Racy-window guard: immediately overwrite back to matching bytes with the SAME length
+        // within the same clock tick; must be re-read and detected as clean at once.
+        fs::write(&dst_init, "VERSION = 1\n").unwrap();
+        let s3 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert!(!s3.plugin_stale);
+
+        // Deleting an installed plugin file flips plugin_stale immediately.
+        fs::remove_file(installed_plugin_dir(&alpha).join("plugin.yaml")).unwrap();
+        let s4 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert!(s4.plugin_stale);
+
+        // Disabling the profile in config.yaml clears staleness immediately.
+        fs::write(
+            alpha.join("config.yaml"),
+            "plugins:\n  disabled:\n    - iris-gateway-bridge\n",
+        )
+        .unwrap();
+        let s5 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert!(!s5.plugin_stale);
+
+        // Adding a new source plugin file marks root stale immediately.
+        fs::write(plugin_source_dir(&repo).join("new_mod.py"), "X = 1\n").unwrap();
+        let s6 = mgr.get_status_with_health(&cfg, None, 0).await;
+        assert!(s6.plugin_stale);
+    }
+
+    #[tokio::test]
+    async fn non_git_dir_missing_files_and_standalone_build_degrade_cleanly() {
+        let tmp = tempdir().unwrap();
+
+        // Standalone/installed build (repo_dir = None): 0 git calls, 0 file reads.
+        let standalone = DeployManager::new(sample_stamps());
+        let status = standalone
+            .get_status_with_health(&IrisConfig::default(), None, 0)
+            .await;
+        assert!(!status.repo_available);
+        assert_eq!(status.repo_head_sha, None);
+        assert_eq!(cache_stats(&standalone), InspectCacheStats::default());
+
+        // Non-git directory and broken .git layouts return None from resolve_git_head_key.
+        let plain = tmp.path().join("not-a-repo");
+        fs::create_dir_all(&plain).unwrap();
+        assert_eq!(resolve_git_head_key(&plain), None);
+
+        fs::write(plain.join(".git"), "gitdir: ./does-not-exist\n").unwrap();
+        assert_eq!(resolve_git_head_key(&plain), None);
+
+        fs::remove_file(plain.join(".git")).unwrap();
+        fs::create_dir_all(plain.join(".git")).unwrap();
+        fs::write(plain.join(".git/HEAD"), "ref: ../escape\n").unwrap();
+        assert_eq!(resolve_git_head_key(&plain), None);
+
+        // Missing Cargo.toml and missing plugin dir degrade cleanly without panicking.
+        let mut stamps = sample_stamps();
+        stamps.repo_dir = Some(plain.clone());
+        let mgr = DeployManager::new(stamps);
+        let degraded = mgr.get_status_with_health(&IrisConfig::default(), None, 0).await;
+        assert!(degraded.repo_available);
+        assert_eq!(degraded.repo_head_sha, None);
+        assert_eq!(degraded.repo_head_version, None);
+        assert!(!degraded.plugin_stale);
     }
 }
