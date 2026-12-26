@@ -273,7 +273,7 @@
     titleRecordsToPersist,
     titleVariants,
   } from './lib/sessionTitles';
-  import { TITLE_FIELDS, mergeSessionList, withFields } from './lib/sessionList';
+  import { TITLE_FIELDS, mergeSessionList, sameSessionSummary, withFields } from './lib/sessionList';
   import {
     DEFAULT_STATUS_BAR_ACCOUNT_USAGE,
     mergeSessionMetrics,
@@ -436,7 +436,8 @@
   }
 
   let hostHealth = $state<HostHealthStatus[]>([]);
-  let sessions = $state<SessionSummary[]>([]);
+  // Replaced immutably via mergeSessionList/reconcileSessions; raw avoids deep-proxying thousands of rows.
+  let sessions = $state.raw<SessionSummary[]>([]);
   let fetchErrors = $state<AgentFetchError[]>([]);
   let loadingSessions = $state(false);
 
@@ -4070,6 +4071,7 @@
     const key = sessionKey(updated);
     const idx = sessions.findIndex((s) => sessionKey(s) === key);
     if (idx >= 0) {
+      if (sameSessionSummary(sessions[idx], updated)) return;
       sessions = [...sessions.slice(0, idx), updated, ...sessions.slice(idx + 1)];
     } else {
       sessions = [updated, ...sessions];
