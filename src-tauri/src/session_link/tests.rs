@@ -3096,3 +3096,68 @@ async fn a_chat_is_forked_at_a_message_and_a_refusal_says_what_to_do() {
     assert!(fork(10).await.unwrap_err().contains("may already exist"));
     server.abort();
 }
+
+#[tokio::test]
+async fn native_session_messages_drops_unused_columns_and_preserves_unknown_fields() {
+    let fake = Fake::start(basic(|_, _| None)).await;
+    let (origin, server) = plain_answers(json!({
+        "session_id": SID,
+        "pagination": { "has_more": true, "next_cursor": "41" },
+        "messages": [
+            {
+                "id": 42,
+                "session_id": SID,
+                "role": "assistant",
+                "content": "Done.",
+                "reasoning": "checked",
+                "future_column": "pass-through",
+                "codex_reasoning_items": "X".repeat(2048),
+                "reasoning_details": "Y".repeat(2048),
+                "api_content": [{"type": "text"}],
+                "codex_message_items": [{"id": "m1"}],
+                "platform_message_id": "p1",
+                "effect_disposition": "none",
+                "active": 1,
+                "compacted": 0,
+                "observed": 1
+            }
+        ]
+    }))
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_over(&dir, &fake, origin);
+    let cfg = state.snapshot_config().unwrap();
+
+    let page = crate::native_gateway::get_session_messages_native(
+        &state,
+        &cfg,
+        "alpha",
+        SID,
+        Some(200),
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(page["forkRevision"], "gateway");
+    assert_eq!(page["pagination"]["next_cursor"], "41");
+    let row = page["messages"][0].as_object().unwrap();
+    for dropped in [
+        "codex_reasoning_items",
+        "reasoning_details",
+        "api_content",
+        "codex_message_items",
+        "platform_message_id",
+        "effect_disposition",
+        "active",
+        "compacted",
+        "observed",
+    ] {
+        assert!(!row.contains_key(dropped), "{dropped} must be dropped on native route");
+    }
+    assert_eq!(row["content"], "Done.");
+    assert_eq!(row["reasoning"], "checked");
+    assert_eq!(row["future_column"], "pass-through");
+    server.abort();
+}
