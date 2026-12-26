@@ -400,7 +400,7 @@ Shows a remote browser or desktop the user runs themselves (noVNC, Kasm, a brows
   4. Otherwise `embedded`. `Content-Security-Policy-Report-Only` is not read.
 - **Sandbox window** (`sandboxes_open_window { sandboxId }`, desktop only, `async` because creating a window from a synchronous command deadlocks on Windows). It reads the address from config, never from the webview, and opens or focuses a `WebviewWindow` labelled `sandbox-<id>`. The window gets no Iris commands, because no capability file names it and `main_webview_only` refuses every webview but the main one.
 - **System browser** (`sandboxes_open_external { sandboxId }`) reads the address from config and passes it to the system handler as one argument. It exists because `open_external_url` accepts `https://` only, while local sandboxes are usually `http://localhost`.
-- **Web server:** list, edit and test are dispatched by `iris-web`. The two open commands are desktop only; in a browser, `sandboxesIpc.ts` opens a browser window instead. `readCommandError` turns the web transport's JSON error text back into `{ message, fields }`.
+- **Web server:** list, edit and test are dispatched by `iris-web`. The two open commands are desktop only; in a browser, `sandboxesIpc.ts` opens a browser window instead. `readCommandError` in `transport.ts` turns the web transport's JSON error text back into `{ message, fields }`; the hosts, agents and projects commands use it too.
 
 ### Sandbox frontend
 
@@ -459,7 +459,7 @@ Artifacts, Files and Changes read on the computer the agent runs on. For a host 
 - **The same rules on that computer:** absolute paths only, network paths refused, checks on the resolved path, the same refused folders and secret files, the same hidden names, the same git settings, and the gateway's own bearer check (a missing check answers 503 rather than serving unauthenticated). Unexpected errors answer 500 without the exception text.
 - **Plugin vs. local differences.** The plugin's git calls for Changes have a 30 s timeout (`git_timeout`, HTTP 504). The local Changes path has no time limit. The plugin does not special-case git's "dubious ownership" refusal; it reports it as a generic failure.
 - **Telling "no plugin" from "not found".** A 404, 405 or 501 without the plugin's error marker (`error.type == "iris_bridge_error"`) is `no_bridge`, and the tab explains the optional plugin. With the marker, a 404 is `missing`. A 401 is "The host rejected the access token." Transport failure is `unreachable`.
-- The plugin manifest ([`plugin.yaml`](../plugins/iris-gateway-bridge/plugin.yaml)) is at 0.11.1 and serves all routes above. Web pages over 2 MB and downloads need 0.11.0. The plugin README does not state the minimum version of the other routes.
+- The plugin manifest ([`plugin.yaml`](../plugins/iris-gateway-bridge/plugin.yaml)) is at 0.12.0 and serves all routes above. Web pages over 2 MB and downloads need 0.11.0. The plugin README does not state the minimum version of the other routes.
 
 ## Path safety shared by Artifacts, Files and Changes
 

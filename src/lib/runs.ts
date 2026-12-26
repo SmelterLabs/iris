@@ -241,6 +241,7 @@ function parseApproval(
     command: asString(data.command),
     description: asString(data.description) ?? asString(data.message),
     reason: asString(data.reason) ?? asString(data.category),
+    why: asString(data.why),
     choices: rawChoices.length > 0 ? rawChoices : ['once', 'session', 'deny'],
     timeoutSeconds,
     requestedAt: nowMs,
@@ -300,6 +301,7 @@ function keepApprovalClock(
   if (!previous || !fresh.requestId || previous.requestId !== fresh.requestId) return fresh;
   return {
     ...fresh,
+    why: fresh.why ?? previous.why ?? null,
     timeoutSeconds: fresh.timeoutSeconds ?? previous.timeoutSeconds ?? null,
     requestedAt: previous.requestedAt ?? fresh.requestedAt,
     expiresAt: previous.expiresAt ?? fresh.expiresAt,

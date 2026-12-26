@@ -131,6 +131,28 @@ it('opens only the separate fork, preserves the original and its draft, and neve
   expect(ipc.forkSession).not.toHaveBeenCalled();
 });
 
+it('a failed fork is retried as the same request until the transcript is loaded again', async () => {
+  const load = async () => {
+    messages.mockResolvedValueOnce({ ...saved('Source'), session_id: 'first', forkRevision: 'gateway' });
+    openMenu();
+    reload()!.click();
+    await settle();
+  };
+  const fork = async () => {
+    vi.mocked(ipc.forkThroughMessage).mockRejectedValueOnce(new Error('No answer'));
+    openMessageForkItem().click();
+    await settle();
+  };
+  await load();
+  await fork();
+  await fork();
+  await load();
+  await fork();
+  const [first, second, third] = vi.mocked(ipc.forkThroughMessage).mock.calls.map((call) => call[4]);
+  expect(second).toBe(first);
+  expect(third).not.toBe(first);
+});
+
 it('explains unsupported message forks without submitting or using the whole-session action', async () => {
   const item = openMessageForkItem();
   expect(item.getAttribute('aria-disabled')).toBe('true');

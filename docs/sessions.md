@@ -161,7 +161,7 @@ The gateway's session list has no running flag, so a turn started by another cli
 
 ## Session actions
 
-[**Fork from here**](conversation.md#forking-at-a-saved-message) copies a saved prefix rather than the entire session. Only that action uses the bridge revision and cutoff contract.
+[**Fork from here**](conversation.md#forking-at-a-saved-message) copies a saved prefix rather than the entire session. Only that action sends a cutoff.
 
 The actions menu opens from right-click, `Shift+F10` on the focused row or the row's **Session actions** button (focus moves into the menu when opened from the keyboard; `Esc` or `Tab` closes it). `sessionMenuItems` in `contextMenus/sidebar.ts` builds the items for all three. **Copy session link** copies `iris://session/<id>?agent=<agent>&host=<host>` ([deep links](#deep-links)) and is not offered for a pending session.
 

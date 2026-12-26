@@ -270,7 +270,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#forking-at-a-saved-message)
 
-- **Fork from here** — copy history through a saved bubble, preserving the original draft, agent and model. Requires an idle chat and bridge support.
+- **Fork from here** — copy history through a saved bubble, preserving the original draft, agent and model. Requires an idle chat and, over the HTTP API, bridge support.
 
 ## See message times
 

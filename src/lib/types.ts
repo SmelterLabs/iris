@@ -1101,6 +1101,8 @@ export interface RunApprovalRequest {
   command: string | null;
   description: string | null;
   reason: string | null;
+  /** Which rule of the gateway asked, and saved approvals that nearly covered it. */
+  why?: string | null;
   choices: string[];
   /** Seconds the gateway waits for an answer before it refuses the action; null when unknown. */
   timeoutSeconds?: number | null;

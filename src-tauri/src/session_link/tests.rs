@@ -275,12 +275,14 @@ fn events_are_translated_into_the_frames_the_interface_reads() {
     let sub = frame("subagent.complete", json!({ "subagent_id": "sa-1", "text": "done", "status": "completed" })).unwrap();
     assert_eq!(sub["summary"], "done");
 
-    let approval = frame("approval.request", json!({ "prompt_id": "p1", "execution_generation": 4, "command": "rm x", "choices": ["once", "deny"], "timeout_s": 300 })).unwrap();
+    let approval = frame("approval.request", json!({ "prompt_id": "p1", "execution_generation": 4, "command": "rm x", "why": "A saved rule nearly covers this.", "choices": ["once", "deny"], "timeout_s": 300 })).unwrap();
     assert_eq!(approval["request_id"], "p1");
     assert_eq!(approval["execution_generation"], 4);
     assert_eq!(approval["timeout_s"], 300.0);
+    assert_eq!(approval["why"], "A saved rule nearly covers this.");
     let untimed = frame("approval.request", json!({ "prompt_id": "p2", "command": "rm y" })).unwrap();
     assert!(untimed["timeout_s"].is_null());
+    assert!(untimed["why"].is_null());
     let question = frame("clarify.request", json!({ "prompt_id": "q1", "execution_generation": 4, "question": "Tea?", "choices": ["Tea", "Coffee"], "timeout_s": 90 })).unwrap();
     assert_eq!(question["event"], "clarify.request");
     assert_eq!(question["question"], "Tea?");
@@ -2979,4 +2981,118 @@ async fn send_turn_recovers_from_unknown_execution_refusal_by_resolving_and_retr
     assert_eq!(status, "started");
     assert_eq!(submit_calls.load(Ordering::SeqCst), 2);
     assert_eq!(resolved.load(Ordering::SeqCst), 1);
+}
+
+/// An app state whose agent `alpha` talks to `fake`, with plain requests answered by `origin`.
+fn state_over(dir: &tempfile::TempDir, fake: &Fake, origin: String) -> crate::AppState {
+    struct Dialer {
+        url: String,
+        origin: String,
+    }
+    impl HostDialer for Dialer {
+        fn dial_ws(&self) -> DialWsFuture {
+            let url = self.url.clone();
+            Box::pin(async move {
+                Ok(DialGrant {
+                    url,
+                    protocols: vec![PROTOCOL.to_string(), "hermes-ticket.test".to_string()],
+                    api_origin: None,
+                    instance_id: None,
+                    code_sha: None,
+                    probe_succeeded: true,
+                    multiplexed: true,
+                })
+            })
+        }
+        fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
+            let api_origin = self.origin.clone();
+            Box::pin(async move {
+                Ok(ticket_client::HttpTicketGrant { api_origin, ticket: "t-1".into(), expires_in: 30 })
+            })
+        }
+        fn probe_succeeded(&self) -> bool {
+            true
+        }
+        fn invalidate_channel(&self) {}
+    }
+
+    let mut state = crate::media_stream::tests::fixture(dir, &origin);
+    let url = fake.url.clone();
+    state.links = Arc::new(SessionLinks::with_dialer_factory(
+        EventEmitter::for_channel(state.web_events.clone()),
+        Arc::new(move |_, _| Arc::new(Dialer { url: url.clone(), origin: origin.clone() })),
+    ));
+    state
+}
+
+/// Answers every plain request with `answer`.
+async fn plain_answers(answer: Value) -> (String, tokio::task::JoinHandle<()>) {
+    let app = axum::Router::new().fallback(move || {
+        let answer = answer.clone();
+        async move { axum::Json(answer) }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    (origin, tokio::spawn(async move { let _ = axum::serve(listener, app).await; }))
+}
+
+#[tokio::test]
+async fn a_provider_key_is_saved_under_the_name_the_gateway_reads() {
+    let fake = Fake::start(basic(|method, params| {
+        (method == "model.save_key").then(|| {
+            if params["slug"] == "provider-a" {
+                Reply::Ok(json!({ "provider": { "slug": "provider-a", "authenticated": true } }))
+            } else {
+                Reply::Refuse(json!({ "reason": "slug and api_key are required" }))
+            }
+        })
+    }))
+    .await;
+    let (origin, server) = plain_answers(json!({})).await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_over(&dir, &fake, origin);
+    let cfg = state.snapshot_config().unwrap();
+    let stored = crate::native_gateway::set_provider_api_key_native(&state, &cfg, "alpha", "provider-a", "test-key").await;
+    // The gateway names no variable, and nothing else may pass for one.
+    assert_eq!(stored, Ok(Some(String::new())));
+    let sent = &fake.calls("model.save_key")[0];
+    assert_eq!((sent["slug"].as_str(), sent["api_key"].as_str()), (Some("provider-a"), Some("test-key")));
+    assert!(sent.get("provider").is_none());
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_chat_is_forked_at_a_message_and_a_refusal_says_what_to_do() {
+    let fake = Fake::start(basic(|method, params| {
+        (method == "session.mutate").then(|| match params["payload"]["through_message_id"].as_i64() {
+            Some(7) => Reply::Ok(json!({ "operation": "branch", "branched_session_id": "local-child" })),
+            Some(8) => Reply::Refuse(json!({ "reason": "session_busy" })),
+            Some(10) => Reply::Refuse(json!({ "reason": "admission_conflict" })),
+            _ => Reply::Refuse(json!({ "reason": "invalid_params" })),
+        })
+    }))
+    .await;
+    let (origin, server) = plain_answers(json!({
+        "session_id": SID, "messages": [], "forkRevision": "from the gateway",
+        "session": { "id": "local-child", "runtime_revision": 4, "runtime_generation": 2 },
+    }))
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_over(&dir, &fake, origin);
+    let cfg = state.snapshot_config().unwrap();
+
+    // The page says that a message of it can be chosen.
+    let page = crate::native_gateway::get_session_messages_native(&state, &cfg, "alpha", SID, None, None, None).await;
+    assert_eq!(page.unwrap().unwrap()["forkRevision"], "gateway");
+
+    let fork = |message| crate::native_gateway::fork_session_native(&state, &cfg, "alpha", SID, Some(message), Some("request-1"));
+    assert_eq!(fork(7).await.unwrap().unwrap().id, "local-child");
+    let sent = &fake.calls("session.mutate")[0];
+    assert_eq!((sent["operation"].as_str(), sent["request_id"].as_str()), (Some("branch"), Some("request-1")));
+    assert_eq!((sent["expected_revision"].as_i64(), sent["expected_generation"].as_i64()), (Some(4), Some(2)));
+
+    assert!(fork(8).await.unwrap_err().contains("Wait for this turn to finish"));
+    assert!(fork(9).await.unwrap_err().contains("Reload the transcript"));
+    assert!(fork(10).await.unwrap_err().contains("may already exist"));
+    server.abort();
 }
