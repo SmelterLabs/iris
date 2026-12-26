@@ -1,6 +1,6 @@
 <script lang="ts">
   import { agentColorStyle } from '../agentColor';
-  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
+  import { flushSync, onDestroy, tick, untrack, type Snippet } from 'svelte';
   import {
     addChips,
     applyUploadProgress,
@@ -148,6 +148,14 @@
     type SavedBoundary,
     type Turn,
   } from '../transcript';
+  import {
+    EARLY_MOUNT_THRESHOLD_PX,
+    anchoredScrollTop,
+    findWindowStartIndex,
+    initialWindowStart,
+    isFindInPageKey,
+    nextWindowStart,
+  } from '../turnWindow';
   import { describeSessionFolder, type FolderChoice } from '../sessionSetup';
   import type {
     ActiveRunState,
@@ -1731,6 +1739,9 @@
 
   function handleWindowKeydown(e: KeyboardEvent) {
     if (e.defaultPrevented) return;
+    if (hiddenTurnCount > 0 && isFindInPageKey(e)) {
+      flushTurnWindow();
+    }
     const openMenu = matchesShortcut(e, 'composer.openAttachMenu');
     // In a browser the screen Iris could capture is the server's.
     const screenshot = !openMenu && !inBrowser && matchesShortcut(e, 'composer.screenshot');
@@ -1963,6 +1974,7 @@
     for (let i = 0; i < maxPages; i += 1) {
       if (
         loadedSessionKey !== loadKey ||
+        hiddenTurnCount > 0 ||
         !hasMoreHistory ||
         !transcriptEl ||
         transcriptEl.clientHeight <= 0 ||
@@ -2131,6 +2143,9 @@
     }
     if (index === -1) index = findSearchHit(messages, target, true);
     const place = index === -1 ? null : placeOfMessage(messages, index, target);
+    cancelTurnBackfill();
+    turnWindowSession = viewKey;
+    turnWindowStartId = null;
     onMessageRevealed?.();
     if (!place) {
       revealProblem = olderHistoryError
@@ -2285,6 +2300,183 @@
     return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId)?.id ?? null, messages);
   });
   const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext, ephemeralTurns));
+  const hasTurns = $derived(turns.length > 0);
+
+  // Progressive turn mounting: render the newest turns for frame 1 on dense chats, then
+  // backfill older turns in idle/frame chunks while keeping the viewport anchored.
+  let turnWindowSession = $state<string | null>(null);
+  let turnWindowStartId = $state<string | null>(null);
+  let cancelBackfillHandle: (() => void) | null = null;
+  let backfillGen = 0;
+  let adjustingTurnWindow = false;
+
+  function cancelTurnBackfill() {
+    backfillGen += 1;
+    cancelBackfillHandle?.();
+    cancelBackfillHandle = null;
+  }
+
+  const renderedStartIndex = $derived.by(() => {
+    if (revealMessage !== null) return 0;
+    if (turnWindowSession === viewKey) {
+      return findWindowStartIndex(turns, turnWindowStartId);
+    }
+    return initialWindowStart(turns);
+  });
+  const renderedTurns = $derived(renderedStartIndex === 0 ? turns : turns.slice(renderedStartIndex));
+  const hiddenTurnCount = $derived(renderedStartIndex);
+
+  function scheduleBackfillStep(isFirstStep: boolean, run: () => void): () => void {
+    let raf1: number | null = null;
+    let raf2: number | null = null;
+    let idleId: number | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const scheduleIdle = () => {
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(
+          () => {
+            idleId = null;
+            run();
+          },
+          { timeout: 120 },
+        );
+      } else {
+        timerId = setTimeout(() => {
+          timerId = null;
+          run();
+        }, 16);
+      }
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      raf1 = window.requestAnimationFrame(() => {
+        raf1 = null;
+        if (isFirstStep) {
+          // Wait one extra frame so the first-paint slice commits before backfill begins.
+          raf2 = window.requestAnimationFrame(() => {
+            raf2 = null;
+            scheduleIdle();
+          });
+        } else {
+          scheduleIdle();
+        }
+      });
+    } else {
+      timerId = setTimeout(() => {
+        timerId = null;
+        run();
+      }, 16);
+    }
+    return () => {
+      if (raf1 !== null) window.cancelAnimationFrame(raf1);
+      if (raf2 !== null) window.cancelAnimationFrame(raf2);
+      if (idleId !== null && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId);
+      }
+      if (timerId !== null) clearTimeout(timerId);
+    };
+  }
+
+  function applyTurnWindowStart(nextStartId: string | null): number {
+    const scroller = transcriptEl;
+    const before = scroller
+      ? {
+          scrollHeight: scroller.scrollHeight,
+          scrollTop: scroller.scrollTop,
+          clientHeight: scroller.clientHeight,
+        }
+      : null;
+    const pinned = pinnedToBottom;
+    adjustingTurnWindow = true;
+    try {
+      flushSync(() => {
+        turnWindowSession = viewKey;
+        turnWindowStartId = nextStartId;
+      });
+      if (!scroller || !before) return 0;
+      const afterHeight = scroller.scrollHeight;
+      const nextTop = anchoredScrollTop(before, afterHeight, pinned);
+      if (nextTop !== null) {
+        scroller.scrollTop = nextTop;
+      }
+      return afterHeight - before.scrollHeight;
+    } finally {
+      adjustingTurnWindow = false;
+    }
+  }
+
+  function mountOlderTurnChunk(): number {
+    const currentStart = renderedStartIndex;
+    if (currentStart <= 0) return 0;
+    const nextStart = nextWindowStart(turns, currentStart);
+    const nextId = nextStart === 0 ? null : turns[nextStart].id;
+    if (nextId === null) cancelTurnBackfill();
+    return applyTurnWindowStart(nextId);
+  }
+
+  function flushTurnWindow() {
+    cancelTurnBackfill();
+    if (renderedStartIndex > 0) {
+      applyTurnWindowStart(null);
+    } else {
+      turnWindowSession = viewKey;
+      turnWindowStartId = null;
+    }
+  }
+
+  $effect(() => {
+    const key = viewKey;
+    untrack(() => {
+      if (turnWindowSession !== key) {
+        cancelTurnBackfill();
+        turnWindowSession = null;
+        turnWindowStartId = null;
+      }
+    });
+    return () => {
+      cancelTurnBackfill();
+    };
+  });
+
+  $effect(() => {
+    const key = viewKey;
+    const loading = loadingHistory;
+    const reveal = revealMessage;
+    const currentStart = renderedStartIndex;
+    const ready = hasTurns;
+    if (reveal !== null) {
+      untrack(() => {
+        cancelTurnBackfill();
+        turnWindowSession = key;
+        turnWindowStartId = null;
+      });
+      return;
+    }
+    if (loading || !ready) return;
+    if (currentStart === 0) {
+      untrack(() => {
+        cancelTurnBackfill();
+        turnWindowSession = key;
+        turnWindowStartId = null;
+      });
+      return;
+    }
+    const startId = untrack(() => turns[currentStart].id);
+    const isFirstStep = untrack(() => turnWindowSession !== key);
+    untrack(() => {
+      turnWindowSession = key;
+      turnWindowStartId = startId;
+    });
+    const gen = ++backfillGen;
+    cancelBackfillHandle?.();
+    cancelBackfillHandle = scheduleBackfillStep(isFirstStep, () => {
+      cancelBackfillHandle = null;
+      if (gen !== backfillGen || viewKey !== key) return;
+      mountOlderTurnChunk();
+    });
+    return () => {
+      cancelTurnBackfill();
+    };
+  });
   /**
    * Nothing has been said in this chat: the message box is larger and stands in the middle,
    * with the saved requests and ideas under it. The first message, shown at once, ends that.
@@ -2474,12 +2666,22 @@
   }
 
   function handleTranscriptScroll() {
-    if (!transcriptEl) return;
+    if (!transcriptEl || adjustingTurnWindow) return;
     pinnedToBottom = isNearScrollEnd(
       transcriptEl.scrollHeight,
       transcriptEl.scrollTop,
       transcriptEl.clientHeight,
     );
+    if (hiddenTurnCount > 0) {
+      const earlyThreshold = Math.max(EARLY_MOUNT_THRESHOLD_PX, transcriptEl.clientHeight);
+      let mounted = 0;
+      while (hiddenTurnCount > 0 && transcriptEl.scrollTop <= earlyThreshold && mounted < 4) {
+        const grew = mountOlderTurnChunk();
+        mounted += 1;
+        if (grew <= 0) break;
+      }
+      if (hiddenTurnCount > 0) return;
+    }
     if (
       hasMoreHistory &&
       !loadingOlderHistory &&
@@ -3281,7 +3483,7 @@
       <!-- A turn is: the user's bubble, an unboxed activity stream, the reply bubble. Stored
            turns and the turn in progress are the same structure and render the same way. -->
       <div class="iris-chat-column space-y-4" data-zoom-anchors>
-        {#if hasMoreHistory || loadingOlderHistory || olderHistoryError}
+        {#if hiddenTurnCount === 0 && (hasMoreHistory || loadingOlderHistory || olderHistoryError)}
           <div class="flex items-center justify-center py-1" data-older-history-bar>
             {#if loadingOlderHistory}
               <span class="text-scaled-[11px] iris-muted">Loading earlier messages…</span>
@@ -3308,7 +3510,7 @@
           </div>
         {/if}
         {@render spokenRows(spokenByTurn.get(null))}
-        {#each turns as turn, turnIndex (turn.id)}
+        {#each renderedTurns as turn, turnIndex (turn.id)}
           {@const tail = tailBlock(turn)}
           <div class="space-y-2.5" data-turn={turn.id} data-turn-outcome={turn.outcome}>
             {#each turn.blocks as block, blockIndex (block.id)}
@@ -3433,7 +3635,7 @@
                     ? block.tokenCount
                     : isLastReplyInTurn && turn === liveTurn
                       ? usageTotalTokens(activeRun?.usage)
-                      : !turn.ephemeral && isLastReplyInTurn && turnIndex === turns.length - 1
+                      : !turn.ephemeral && isLastReplyInTurn && turnIndex === renderedTurns.length - 1
                         ? (usageTotalTokens(lastUsage) ??
                           (sessionMetrics?.bridgeAvailable &&
                           sessionMetrics.source !== 'none' &&
