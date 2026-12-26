@@ -58,10 +58,14 @@
     /** Called once when a drag, key press, preset or reset settles on a new width. */
     onWidthChange: (width: number) => void;
     onTabChange: (tab: RightRailTabId) => void;
+    /** The tab already shown in the first pane was clicked: the user means to keep it. */
+    onTabReselect?: ((tab: RightRailTabId) => void) | null;
     onSplitChange?: ((split: boolean) => void) | null;
     onSecondaryTabChange?: ((tab: RightRailTabId) => void) | null;
     /** Close one of the two split panes while keeping the other pane open. */
     onClosePane?: ((pane: 'primary' | 'secondary') => void) | null;
+    /** The user closed a tab that was open behind the one in view of the first pane. */
+    onCloseTab?: ((tab: RightRailTabId) => void) | null;
     onMaximizedChange?: ((maximized: boolean) => void) | null;
     onClose: () => void;
   }
@@ -79,9 +83,11 @@
     unloadedTabs = [],
     onWidthChange,
     onTabChange,
+    onTabReselect = null,
     onSplitChange = null,
     onSecondaryTabChange = null,
     onClosePane = null,
+    onCloseTab = null,
     onMaximizedChange = null,
     onClose,
   }: Props = $props();
@@ -265,6 +271,7 @@
         closeTab: () => {
           if (pane === 'primary') {
             visited = visited.filter((item) => item !== id);
+            onCloseTab?.(id);
           } else {
             visitedSecondary = visitedSecondary.filter((item) => item !== id);
           }
@@ -571,6 +578,8 @@
               if (!selected) {
                 if (pane === 'primary') onTabChange(item.id);
                 else onSecondaryTabChange?.(item.id);
+              } else if (pane === 'primary') {
+                onTabReselect?.(item.id);
               }
             }}
             onkeydown={(e) => handleTabKeydown(paneKey, pane, e)}

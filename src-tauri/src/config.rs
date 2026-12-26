@@ -185,6 +185,10 @@ pub struct SandboxConfig {
     /// starts one, Iris shows this sandbox in the right rail. Empty: never opened that way.
     #[serde(default)]
     pub agent_tools: Vec<String>,
+    /// Names (or parts of names) of the agent tools that give this sandbox back. When an
+    /// agent's call of one succeeds, Iris closes the Sandbox tab it opened for that agent.
+    #[serde(default)]
+    pub release_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2648,6 +2652,7 @@ mod tests {
                 description: Some("Persistent browser with saved logins".to_string()),
                 display_mode: SandboxDisplayMode::Embedded,
                 agent_tools: vec!["remote_browser".to_string()],
+                release_tools: vec!["remote_release".to_string()],
             },
             SandboxConfig {
                 id: "sandbox-local".to_string(),
@@ -2656,6 +2661,7 @@ mod tests {
                 description: None,
                 display_mode: SandboxDisplayMode::Window,
                 agent_tools: Vec::new(),
+                release_tools: Vec::new(),
             },
         ];
         save_config(&path, &cfg).expect("save config");
@@ -2666,6 +2672,7 @@ mod tests {
         assert_eq!(raw["sandboxes"][0]["displayMode"], "embedded");
         assert_eq!(raw["sandboxes"][1]["displayMode"], "window");
         assert_eq!(raw["sandboxes"][0]["agentTools"][0], "remote_browser");
+        assert_eq!(raw["sandboxes"][0]["releaseTools"][0], "remote_release");
         assert_eq!(raw["sandboxes"][1]["description"], Value::Null);
         assert_eq!(load_or_init_config(&path).expect("reload"), cfg);
 
@@ -2697,6 +2704,14 @@ mod tests {
         .expect("parse sandbox without a display mode");
         assert_eq!(minimal.display_mode, SandboxDisplayMode::Embedded);
         assert!(minimal.agent_tools.is_empty());
+        let before_release: SandboxConfig = serde_json::from_str(
+            r#"{"id":"sandbox-main","name":"Workstation Sandbox","url":"https://sandbox.example.com/",
+                "displayMode":"window","agentTools":["remote_browser"]}"#,
+        )
+        .expect("parse sandbox written before release tools existed");
+        assert_eq!(before_release.agent_tools, vec!["remote_browser"]);
+        assert_eq!(before_release.display_mode, SandboxDisplayMode::Window);
+        assert!(before_release.release_tools.is_empty());
     }
 
     #[test]

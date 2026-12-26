@@ -85,6 +85,9 @@ pub struct SandboxInput {
     /// Unset keeps the saved list when editing, and means none for a new sandbox.
     #[serde(default)]
     pub agent_tools: Option<Vec<String>>,
+    /// Unset keeps the saved list when editing, and means none for a new sandbox.
+    #[serde(default)]
+    pub release_tools: Option<Vec<String>>,
 }
 
 fn push_field(errors: &mut Vec<FieldError>, field: &str, message: impl Into<String>) {
@@ -130,11 +133,36 @@ fn clean_name(
     name
 }
 
+/// A list of tool names, trimmed, without blanks or repeats. None when none was sent.
+fn clean_tools(
+    field: &str,
+    raw: Option<&Vec<String>>,
+    errors: &mut Vec<FieldError>,
+) -> Option<Vec<String>> {
+    let mut clean: Vec<String> = Vec::new();
+    for tool in raw?.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+        if !clean.iter().any(|seen| seen.eq_ignore_ascii_case(tool)) {
+            clean.push(tool.to_string());
+        }
+    }
+    if clean.len() > MAX_AGENT_TOOLS {
+        push_field(errors, field, format!("List at most {MAX_AGENT_TOOLS} tool names."));
+    } else if clean.iter().any(|t| t.chars().count() > MAX_AGENT_TOOL_CHARS) {
+        push_field(
+            errors,
+            field,
+            format!("Use tool names of at most {MAX_AGENT_TOOL_CHARS} characters."),
+        );
+    }
+    Some(clean)
+}
+
 struct CleanSandbox {
     name: String,
     url: String,
     description: Option<String>,
     agent_tools: Option<Vec<String>>,
+    release_tools: Option<Vec<String>>,
 }
 
 fn clean_input(
@@ -167,30 +195,8 @@ fn clean_input(
             format!("Use a description of at most {MAX_DESCRIPTION_CHARS} characters."),
         );
     }
-    let agent_tools = input.agent_tools.as_ref().map(|tools| {
-        let mut clean: Vec<String> = Vec::new();
-        for tool in tools.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
-            if !clean.iter().any(|seen| seen.eq_ignore_ascii_case(tool)) {
-                clean.push(tool.to_string());
-            }
-        }
-        clean
-    });
-    if let Some(tools) = &agent_tools {
-        if tools.len() > MAX_AGENT_TOOLS {
-            push_field(
-                &mut errors,
-                "agentTools",
-                format!("List at most {MAX_AGENT_TOOLS} tool names."),
-            );
-        } else if tools.iter().any(|t| t.chars().count() > MAX_AGENT_TOOL_CHARS) {
-            push_field(
-                &mut errors,
-                "agentTools",
-                format!("Use tool names of at most {MAX_AGENT_TOOL_CHARS} characters."),
-            );
-        }
-    }
+    let agent_tools = clean_tools("agentTools", input.agent_tools.as_ref(), &mut errors);
+    let release_tools = clean_tools("releaseTools", input.release_tools.as_ref(), &mut errors);
     if !errors.is_empty() {
         return Err(fields_error(errors));
     }
@@ -199,6 +205,7 @@ fn clean_input(
         url,
         description,
         agent_tools,
+        release_tools,
     })
 }
 
@@ -223,6 +230,7 @@ pub fn create_sandbox(cfg: &mut IrisConfig, input: &SandboxInput) -> Result<Stri
         description: clean.description,
         display_mode: input.display_mode.unwrap_or_default(),
         agent_tools: clean.agent_tools.unwrap_or_default(),
+        release_tools: clean.release_tools.unwrap_or_default(),
     });
     Ok(id)
 }
@@ -250,6 +258,9 @@ pub fn update_sandbox(
     }
     if let Some(tools) = clean.agent_tools {
         sandbox.agent_tools = tools;
+    }
+    if let Some(tools) = clean.release_tools {
+        sandbox.release_tools = tools;
     }
     Ok(())
 }
@@ -858,6 +869,7 @@ mod tests {
             description: None,
             display_mode: None,
             agent_tools: None,
+            release_tools: None,
         }
     }
 
@@ -927,10 +939,12 @@ mod tests {
                     "Remote_Browser".to_string(),
                     "remote_computer".to_string(),
                 ]),
+                release_tools: Some(vec![" remote_release ".to_string(), "REMOTE_RELEASE".to_string()]),
             },
         )
         .expect("create");
         // Trimmed, without blanks or repeats.
+        assert_eq!(cfg.sandboxes[0].release_tools, vec!["remote_release"]);
         assert_eq!(cfg.sandboxes[0].agent_tools, vec!["remote_browser", "remote_computer"]);
         assert_eq!(id, "workstation-sandbox");
         assert_eq!(cfg.sandboxes[0].name, "Workstation Sandbox");
@@ -948,6 +962,7 @@ mod tests {
         assert_eq!(cfg.sandboxes[1].display_mode, SandboxDisplayMode::Embedded);
         assert_eq!(cfg.sandboxes[1].description, None);
         assert!(cfg.sandboxes[1].agent_tools.is_empty());
+        assert!(cfg.sandboxes[1].release_tools.is_empty());
 
         // Editing keeps the id, and keeps the display mode when none is sent.
         update_sandbox(&mut cfg, &id, &input("Workstation", "https://sandbox.example.com/desk/"))
@@ -965,6 +980,14 @@ mod tests {
         };
         update_sandbox(&mut cfg, &id, &cleared).expect("clear the agent tools");
         assert!(cfg.sandboxes[0].agent_tools.is_empty());
+        // The release tools follow the same rule, each list on its own.
+        assert_eq!(cfg.sandboxes[0].release_tools, vec!["remote_release"]);
+        let cleared = SandboxInput {
+            release_tools: Some(Vec::new()),
+            ..input("Workstation", "https://sandbox.example.com/desk/")
+        };
+        update_sandbox(&mut cfg, &id, &cleared).expect("clear the release tools");
+        assert!(cfg.sandboxes[0].release_tools.is_empty());
 
         rename_sandbox(&mut cfg, &id, "  Main desk ").expect("rename");
         assert_eq!(cfg.sandboxes[0].name, "Main desk");
@@ -1004,6 +1027,16 @@ mod tests {
             ..input("Second", TARGET)
         };
         assert_eq!(create_sandbox(&mut cfg, &too_long).unwrap_err().fields[0].field, "agentTools");
+        for release_tools in [
+            (0..=MAX_AGENT_TOOLS).map(|n| format!("tool_{n}")).collect(),
+            vec!["t".repeat(MAX_AGENT_TOOL_CHARS + 1)],
+        ] {
+            let bad = SandboxInput {
+                release_tools: Some(release_tools),
+                ..input("Second", TARGET)
+            };
+            assert_eq!(create_sandbox(&mut cfg, &bad).unwrap_err().fields[0].field, "releaseTools");
+        }
 
         // Its own name is not a duplicate when editing; a script address is refused in Rust
         // whatever the form let through.

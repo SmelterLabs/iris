@@ -13,10 +13,12 @@ import {
   SANDBOX_TAB,
   initialRailState,
   selectSandbox,
+  followAgentCalls,
   selectedSandboxId,
   setRail,
   shownRail,
   usesSandbox,
+  type SandboxCall,
 } from '../sandboxSessions';
 import {
   showSandbox,
@@ -120,6 +122,7 @@ beforeEach(() => {
         description: input.description,
         displayMode: input.displayMode ?? 'embedded',
         agentTools: input.agentTools ?? [],
+        releaseTools: input.releaseTools ?? [],
       },
     ];
     return [...store];
@@ -134,6 +137,7 @@ beforeEach(() => {
             description: input.description,
             displayMode: input.displayMode ?? s.displayMode,
             agentTools: input.agentTools ?? s.agentTools,
+            releaseTools: input.releaseTools ?? s.releaseTools,
           }
         : s,
     );
@@ -275,6 +279,7 @@ describe('Sandbox tab with no sandbox configured', () => {
       description: 'Kasm browser workspace',
       displayMode: 'embedded',
       agentTools: [],
+      releaseTools: [],
     });
     // The setup is gone and the saved sandbox is on screen, tested again before its frame.
     expect(q('[data-sandbox-setup]')).toBeNull();
@@ -556,6 +561,7 @@ describe('Sandbox tab across chat sessions', () => {
       bodies: { browser: async () => ({ default: SandboxBrowserTab }) },
       onWidthChange: () => {},
       onTabChange: (next: RightRailTabId) => rail.set(true, next),
+      onTabReselect: (next: RightRailTabId) => rail.set(true, next),
       onClose: () => rail.set(false),
     });
     const apply = () => {
@@ -578,6 +584,13 @@ describe('Sandbox tab across chat sessions', () => {
       set(nextOpen: boolean, nextTab: RightRailTabId | null = null) {
         state = setRail(state, key, nextOpen, nextTab);
         apply();
+      },
+      /** What `advanceRun` does with the steps of the agent of a session. */
+      agent(session: string, runId: string, call: SandboxCall) {
+        const followed = followAgentCalls(state, session, runId, session === key, [call]);
+        state = followed.state;
+        apply();
+        if (followed.show) showSandbox(followed.show, { onlyIfMounted: true });
       },
       async show(session: string) {
         key = session;
@@ -686,6 +699,53 @@ describe('Sandbox tab across chat sessions', () => {
     expect(frame()).toBeNull();
   });
 
+  const USE = (sandboxId: string): SandboxCall => ({ kind: 'use', sandboxId });
+  const RELEASE: SandboxCall = { kind: 'release', sandboxIds: [MAIN.id, SECOND.id] };
+
+  it('closes the tab an agent opened when that agent gives the sandbox back', async () => {
+    store = [MAIN, SECOND];
+    const rail = await renderRail(true, 'files');
+    rail.agent(A, 'run-1', USE(MAIN.id));
+    await settle();
+    expect(frame()!.getAttribute('src')).toBe(MAIN.url);
+
+    // The next reply uses the other sandbox: the mounted tab switches, and stays the agent's.
+    rail.agent(A, 'run-2', USE(SECOND.id));
+    await settle();
+    expect(frame()!.getAttribute('src')).toBe(SECOND.url);
+
+    rail.agent(A, 'run-2', RELEASE);
+    await settle();
+    expect(selectedTab()).toBe('right-rail-tab-files');
+    expect(q('[data-sandbox-tab]')).toBeNull();
+    expect(frame()).toBeNull();
+  });
+
+  it('keeps the tab an agent opened once the user has clicked it', async () => {
+    store = [MAIN];
+    const rail = await renderRail();
+    rail.agent(A, 'run-1', USE(MAIN.id));
+    await settle();
+    const shown = frame();
+    tabEl('browser').click();
+    await settle();
+    rail.agent(A, 'run-1', RELEASE);
+    await settle();
+    expect(shown).not.toBeNull();
+    expect(frame()).toBe(shown);
+  });
+
+  it('is gone on coming back when the agent gave the sandbox back meanwhile', async () => {
+    store = [MAIN];
+    const rail = await renderRail();
+    rail.agent(A, 'run-1', USE(MAIN.id));
+    await rail.show(B);
+    rail.agent(A, 'run-1', RELEASE);
+    await rail.show(A);
+    expect(railEl()).toBeNull();
+    expect(frame()).toBeNull();
+  });
+
   it('reopens from the toolbar button on the Sandbox, for the session on screen only', async () => {
     store = [MAIN];
     const rail = await renderRail();
@@ -749,6 +809,7 @@ describe('Settings → Sandboxes', () => {
       description: 'Browser in Docker on this computer',
       displayMode: 'embedded',
       agentTools: [],
+      releaseTools: [],
     });
     expect(q('[data-sandbox-setup]')).toBeNull();
     expect(text(q('[data-sandbox-name]', row('local-docker-browser')))).toBe('Local Docker Browser');
@@ -786,6 +847,7 @@ describe('Settings → Sandboxes', () => {
       description: null,
       displayMode: 'window',
       agentTools: [],
+      releaseTools: [],
     });
     expect(q('[data-sandbox-form]')).toBeNull();
     expect(text(row(MAIN.id))).toContain('https://sandbox.example.com/desk/');
@@ -795,18 +857,24 @@ describe('Settings → Sandboxes', () => {
   });
 
   it('saves the agent tools typed into the form and shows them when editing again', async () => {
-    store = [{ ...MAIN, agentTools: ['remote_browser'] }];
+    store = [{ ...MAIN, agentTools: ['remote_browser'], releaseTools: ['remote_release'] }];
     await renderSection();
     buttonByText('Edit').click();
     flushSync();
     const tools = field(`settings-sandbox-${MAIN.id}`, 'agent-tools');
     expect(tools!.value).toBe('remote_browser');
     type(tools, 'remote_browser, remote_computer');
+    const release = field(`settings-sandbox-${MAIN.id}`, 'release-tools');
+    expect(release!.value).toBe('remote_release');
+    type(release, 'remote_release, remote_done');
     q('[data-sandbox-save]')!.click();
     await settle();
     expect(ipc.updateSandbox).toHaveBeenCalledWith(
       MAIN.id,
-      expect.objectContaining({ agentTools: ['remote_browser', 'remote_computer'] }),
+      expect.objectContaining({
+        agentTools: ['remote_browser', 'remote_computer'],
+        releaseTools: ['remote_release', 'remote_done'],
+      }),
     );
   });
 

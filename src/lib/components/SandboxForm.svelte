@@ -17,7 +17,7 @@
 
   /**
    * The form of one browser sandbox: name, address, description, the connection test and
-   * where the sandbox is shown, and the agent tools that open it. Used by the guided setup
+   * where the sandbox is shown, and the agent tools that open and close it. Used by the guided setup
    * and by Settings → Sandboxes.
    *
    * Saving always follows a connection test of the address in the form. A sandbox that
@@ -237,6 +237,26 @@
       aria-describedby={errors.agentTools ? `${idPrefix}-agent-tools-error` : undefined}
       bind:value={form.agentTools}
       oninput={() => clearError('agentTools')}
+    />
+  </WorkspaceField>
+
+  <WorkspaceField
+    label="Close when an agent uses these tools (optional)"
+    forId="{idPrefix}-release-tools"
+    error={errors.releaseTools}
+    hint="The tools an agent calls when it is done with this sandbox, written the same way. When one succeeds, the Sandbox tab that opened for that agent closes. A tab you opened yourself stays open."
+  >
+    <input
+      id="{idPrefix}-release-tools"
+      type="text"
+      spellcheck="false"
+      autocomplete="off"
+      class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
+      placeholder="remote_release"
+      aria-invalid={errors.releaseTools ? 'true' : undefined}
+      aria-describedby={errors.releaseTools ? `${idPrefix}-release-tools-error` : undefined}
+      bind:value={form.releaseTools}
+      oninput={() => clearError('releaseTools')}
     />
   </WorkspaceField>
 

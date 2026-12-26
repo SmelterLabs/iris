@@ -339,6 +339,11 @@ export interface SandboxConfig {
    * starts one, the right rail opens on this sandbox. Missing in older config files.
    */
   agentTools?: string[];
+  /**
+   * Names (or parts of names) of the agent tools that give this sandbox back. When a call of
+   * one succeeds, the Sandbox tab opened for that agent closes. Missing in older config files.
+   */
+  releaseTools?: string[];
 }
 
 export interface IrisConfig {

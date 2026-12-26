@@ -88,9 +88,12 @@
   let unlisten: (() => void) | null = null;
   let destroyed = false;
 
-  /** An agent started using a sandbox: show it, connected. */
+  /**
+   * An agent started using a sandbox: show it, connected. An app that keeps the selection per
+   * session has recorded it already; reporting it again would count as the user's own choice.
+   */
   const stopShowRequests = onShowSandbox((id) => {
-    select(id);
+    if (!context.sandboxSelection) select(id);
     if (!connected) void connect();
   });
 

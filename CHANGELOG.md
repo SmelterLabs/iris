@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **The Sandbox tab closes when the agent is done:** A Sandbox tab that an agent's tool opened now closes when the agent gives the sandbox back, also in a chat you are not looking at, so the chat no longer shows what another job does there. Name the tool in **Settings → Sandboxes → Edit → Close when an agent uses these tools**. Without it, the tab closes after the agent's next reply that does not use the sandbox. A tab you opened yourself stays; click **Sandbox** at the top of the rail to keep one an agent opened.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

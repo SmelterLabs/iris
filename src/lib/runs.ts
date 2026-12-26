@@ -619,6 +619,18 @@ export function noteMissedPart(run: ActiveRunState, nowMs: number = Date.now()):
 }
 
 /**
+ * Whether every step of the run so far reached this window: it was followed from its start,
+ * and nothing was lost on the way or left out for its size.
+ */
+export function sawWholeRun(run: ActiveRunState): boolean {
+  return (
+    !run.joined &&
+    (run.liveSize ?? 0) <= LIVE_RUN_LIMIT &&
+    !run.parts.some((part) => part.kind === 'note' && part.text === MISSED_PART)
+  );
+}
+
+/**
  * Makes sure the final answer reported by the gateway is present in the timeline.
  * Streamed text normally already contains it; a run that streamed nothing (or was
  * resumed after a dropped stream) gets it as its last text part.

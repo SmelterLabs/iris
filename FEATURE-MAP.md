@@ -540,6 +540,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Open per chat session** — The Sandbox tab is open only in the sessions it was opened in, each with its own selected sandbox; other sessions do not load it, and the state is not kept across restarts.
 - **Keep connected** — Optionally keeps the frame loaded across tab switches for the current run of Iris.
 - **Open for agent tools** — Matching tool names open the rail on the sandbox once per reply in the chat on screen.
+- **Close when the agent is done** — A tab an agent opened closes when one of the sandbox's release tools succeeds, or after a later reply that did not use the sandbox, on or off screen; a tab the user opened or took over stays.
 - **Manage sandboxes** — Settings → Sandboxes adds, tests, renames, edits and removes entries.
 
 ## Remote workspace access
