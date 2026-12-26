@@ -303,7 +303,7 @@ Two parts: the files changed during the open session (**This session**, default)
 
 **Rule: the tab only reads the repository.** It runs `rev-parse`, `symbolic-ref`, `config --list`, `hash-object`, `ls-files`, `status` and `diff`, and nothing that stages, commits, checks out or writes. Do not add a write action to these commands; a tab that changes the repository needs its own design.
 
-**Rule: no timer.** Git status is read when the tab is first shown, on **Refresh**, when a file-mutating tool finishes during a live run (`completedMutatingToolCount`), and when a turn of the session finishes (`turnJustFinished`: the status was working and no longer is). A read that falls due while another tab is on screen is marked stale and runs when the tab is shown again. A change of session or folder clears the list and in-flight diff requests.
+**Rule: no timer.** Git status is read when the tab is first shown, on **Refresh**, when a file-mutating tool finishes during a live run (`completedMutatingToolCount`), and when a turn of the session finishes (`turnJustFinished`: the status was working and no longer is). A read that falls due while another tab is on screen is marked stale and runs when the tab is shown again. One reading runs at a time, because one costs several git processes: a read that falls due meanwhile is marked stale too, and one more runs when the first has answered, so the last reading always starts after the last edit. **Refresh** and another chat do not wait. A change of session or folder clears the list and in-flight diff requests.
 
 ### Scope toggle (`This session` vs `Repo`) and session file extraction
 

@@ -156,3 +156,97 @@ describe('while a reply streams', () => {
     expect(t.reads.map((read) => read.cwd)).toEqual(['/workspace/demo-app', '/workspace/docs-site']);
   });
 });
+
+describe('while git is being read', () => {
+  /** Ten edits that all end while the first reading of the open tab still runs. */
+  async function burst() {
+    const t = open();
+    for (let i = 0; i < 10; i += 1) {
+      t.startEdit(`src/f${i}.ts`);
+      t.endEdit(`src/f${i}.ts`);
+    }
+    await t.settle();
+    return t;
+  }
+
+  it('reads once more for ten edits, after the last of them, and shows each edit at once', async () => {
+    const t = await burst();
+    expect(t.reads).toHaveLength(1);
+    expect(t.rows()).toHaveLength(10);
+
+    t.reads[0].answer(listing('src/f0.ts'));
+    await t.settle();
+    expect(t.reads).toHaveLength(2);
+    expect(t.feed.loading).toBe(true);
+    // The answer of the first reading is shown meanwhile.
+    expect(t.rows().slice(0, 2)).toEqual(['src/f0.ts git', 'src/f1.ts no current change']);
+
+    t.reads[1].answer(listing(...Array.from({ length: 10 }, (_, i) => `src/f${i}.ts`)));
+    await t.settle();
+    expect(t.rows()).toEqual(Array.from({ length: 10 }, (_, i) => `src/f${i}.ts git`));
+    expect(t.feed.loading).toBe(false);
+    expect(t.reads).toHaveLength(2);
+  });
+
+  it('reads again at the end of the turn, also after a reading that failed', async () => {
+    const t = open();
+    t.startEdit('src/a.ts');
+    t.event({ event: 'run.completed', output: 'Done' });
+    t.reads[0].fail();
+    await t.settle();
+    expect(t.reads).toHaveLength(2);
+    t.reads[1].answer(listing('src/a.ts'));
+    await t.settle();
+    expect(t.feed.changes?.status).toBe('ok');
+    expect(t.reads).toHaveLength(2);
+  });
+
+  it('keeps the second reading until the tab is shown again', async () => {
+    const t = await burst();
+    t.chat.active = false;
+    flushSync();
+    t.reads[0].answer(listing());
+    await t.settle();
+    expect(t.reads).toHaveLength(1);
+    t.chat.active = true;
+    flushSync();
+    expect(t.reads).toHaveLength(2);
+  });
+
+  it('asks for another chat at once and never shows the files of the one before', async () => {
+    const t = await burst();
+    t.chat.run = null;
+    t.chat.session = { ...SESSION, id: 'session-2', cwd: '/workspace/docs-site' };
+    flushSync();
+    expect(t.reads.map((read) => read.cwd)).toEqual(['/workspace/demo-app', '/workspace/docs-site']);
+
+    t.reads[0].answer(listing('src/f0.ts'));
+    await t.settle();
+    expect(t.feed.changes).toBeNull();
+    expect(t.feed.loading).toBe(true);
+    t.reads[1].answer({ ...listing('intro.md'), root: '/workspace/docs-site' });
+    await t.settle();
+    expect(t.feed.changes?.root).toBe('/workspace/docs-site');
+    expect(t.reads).toHaveLength(2);
+  });
+
+  it('still reads at once on Refresh, and only the later answer counts', async () => {
+    const t = await burst();
+    void t.feed.refresh();
+    expect(t.reads).toHaveLength(2);
+    t.reads[1].answer(listing('src/f1.ts'));
+    await t.settle();
+    t.reads[0].answer(listing('src/f0.ts'));
+    await t.settle();
+    expect(t.feed.changes?.files.map((file) => file.path)).toEqual(['src/f1.ts']);
+    expect(t.reads).toHaveLength(2);
+  });
+
+  it('reads nothing more once the tab is closed', async () => {
+    const t = await burst();
+    stop();
+    t.reads[0].answer(listing());
+    await t.settle();
+    expect(t.reads).toHaveLength(1);
+  });
+});
