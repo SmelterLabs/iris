@@ -10,7 +10,7 @@ use futures_util::future::join_all;
 use futures_util::StreamExt;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{params_from_iter, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -788,9 +788,10 @@ impl GatewayClient {
     ) -> Result<NormalizedSession, GatewayError> {
         let (agent, host, _) = self.resolve_agent(cfg, agent_id)?;
         let mut raw = serde_json::from_value::<RawSession>(raw_value)?.admit()?;
-        let local_meta = read_local_session_metadata(host, agent);
-        if let Some(meta) = local_meta.get(&raw.id) {
-            apply_local_meta(&mut raw, meta);
+        if needs_local_meta(&raw) {
+            if let Some(meta) = read_local_session_metadata_for_id(host, agent, &raw.id) {
+                apply_local_meta(&mut raw, &meta);
+            }
         }
         let from_fallback = self.apply_cached_cwd(&agent.id, &mut raw);
         Ok(self.finish_session(raw, agent, cfg, from_fallback))
@@ -813,7 +814,12 @@ impl GatewayClient {
             let live_ids: HashSet<&str> = raw_list.iter().map(|s| s.id.as_str()).collect();
             self.prune_orphan_session_cwds(&agent.id, &live_ids);
         }
-        let local_meta = read_local_session_metadata(host, agent);
+        let missing_ids: Vec<&str> = raw_list
+            .iter()
+            .filter(|s| needs_local_meta(s))
+            .map(|s| s.id.as_str())
+            .collect();
+        let local_meta = read_local_session_metadata_for_ids(host, agent, &missing_ids);
         Ok(raw_list
             .into_iter()
             .map(|mut s| {
@@ -1214,7 +1220,13 @@ impl GatewayClient {
             let live_ids: HashSet<&str> = raw.data.iter().map(|s| s.id.as_str()).collect();
             self.prune_orphan_session_cwds(&agent.id, &live_ids);
         }
-        let local_meta = read_local_session_metadata(host, agent);
+        let missing_ids: Vec<&str> = raw
+            .data
+            .iter()
+            .filter(|s| needs_local_meta(s))
+            .map(|s| s.id.as_str())
+            .collect();
+        let local_meta = read_local_session_metadata_for_ids(host, agent, &missing_ids);
         let sessions = raw
             .data
             .into_iter()
@@ -1345,8 +1357,10 @@ impl GatewayClient {
         let req = self.authed_request(&self.http, Method::GET, &url, host)?;
         let env: RawSessionEnvelope = Self::send_json(req).await?;
         let mut raw = env.session.admit()?;
-        if let Some(meta) = read_local_session_metadata_for_id(host, agent, &raw.id) {
-            apply_local_meta(&mut raw, &meta);
+        if needs_local_meta(&raw) {
+            if let Some(meta) = read_local_session_metadata_for_id(host, agent, &raw.id) {
+                apply_local_meta(&mut raw, &meta);
+            }
         }
         let from_fallback = self.apply_cached_cwd(&agent.id, &mut raw);
         Ok(self.finish_session(raw, agent, cfg, from_fallback))
@@ -1377,8 +1391,10 @@ impl GatewayClient {
             .json(&payload);
         let env: RawSessionEnvelope = Self::send_json(req).await?;
         let mut raw = env.session.admit()?;
-        if let Some(meta) = read_local_session_metadata_for_id(host, agent, &raw.id) {
-            apply_local_meta(&mut raw, &meta);
+        if needs_local_meta(&raw) {
+            if let Some(meta) = read_local_session_metadata_for_id(host, agent, &raw.id) {
+                apply_local_meta(&mut raw, &meta);
+            }
         }
         let from_fallback = self.apply_cached_cwd(&agent.id, &mut raw);
         Ok(self.finish_session(raw, agent, cfg, from_fallback))
@@ -2228,6 +2244,25 @@ struct LocalSessionMeta {
     last_activity_at: Option<f64>,
 }
 
+/// True when at least one field that `apply_local_meta` can backfill is missing on `raw`.
+fn needs_local_meta(raw: &RawSession) -> bool {
+    raw.cwd.as_deref().map(str::trim).unwrap_or("").is_empty()
+        || raw
+            .git_branch
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        || raw
+            .git_repo_root
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        || raw.billing_provider.is_none()
+        || raw.last_activity_at.is_none()
+}
+
 fn apply_local_meta(raw: &mut RawSession, meta: &LocalSessionMeta) {
     if raw.cwd.as_deref().map(str::trim).unwrap_or("").is_empty() {
         raw.cwd = meta.cwd.clone();
@@ -2258,6 +2293,45 @@ fn apply_local_meta(raw: &mut RawSession, meta: &LocalSessionMeta) {
     }
 }
 
+/// Bound variable count per `WHERE id IN (...)` query well below SQLite's default 999 limit.
+const LOCAL_META_QUERY_CHUNK: usize = 500;
+
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LocalMetaQueryStats {
+    db_opens: usize,
+    queries: usize,
+    rows_read: usize,
+    fullscan_steps: i64,
+    vm_steps: i64,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static LOCAL_META_STATS: std::cell::Cell<LocalMetaQueryStats> =
+        const { std::cell::Cell::new(LocalMetaQueryStats {
+            db_opens: 0,
+            queries: 0,
+            rows_read: 0,
+            fullscan_steps: 0,
+            vm_steps: 0,
+        }) };
+}
+
+#[cfg(test)]
+fn record_local_meta_stmt(stmt: &rusqlite::Statement<'_>, rows_read: usize) {
+    let fullscan = i64::from(stmt.get_status(rusqlite::StatementStatus::FullscanStep));
+    let vm = i64::from(stmt.get_status(rusqlite::StatementStatus::VmStep));
+    LOCAL_META_STATS.with(|cell| {
+        let mut s = cell.get();
+        s.queries += 1;
+        s.rows_read += rows_read;
+        s.fullscan_steps += fullscan;
+        s.vm_steps += vm;
+        cell.set(s);
+    });
+}
+
 fn local_state_db_path(host: &HostConfig, agent: &AgentConfig) -> Option<PathBuf> {
     let home = host
         .hermes_home
@@ -2278,6 +2352,12 @@ fn local_state_db_path(host: &HostConfig, agent: &AgentConfig) -> Option<PathBuf
 
 fn open_local_state_db_readonly(host: &HostConfig, agent: &AgentConfig) -> Option<Connection> {
     let db_path = local_state_db_path(host, agent)?;
+    #[cfg(test)]
+    LOCAL_META_STATS.with(|cell| {
+        let mut s = cell.get();
+        s.db_opens += 1;
+        cell.set(s);
+    });
     let conn = Connection::open_with_flags(
         &db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -2288,46 +2368,72 @@ fn open_local_state_db_readonly(host: &HostConfig, agent: &AgentConfig) -> Optio
 }
 
 /// Reads real session workspace metadata (`cwd`, `git_branch`, `git_repo_root`, `billing_provider`,
-/// `last_activity_at`) directly from a local Hermes `state.db` in read-only mode whenever `:8642`
-/// omits those columns (for example before `iris-gateway-bridge` is loaded).
-fn read_local_session_metadata(
+/// `last_activity_at`) directly from a local Hermes `state.db` in read-only mode for only the
+/// requested session IDs (chunked primary-key lookups, never a full `sessions` table scan).
+fn read_local_session_metadata_for_ids(
     host: &HostConfig,
     agent: &AgentConfig,
+    session_ids: &[&str],
 ) -> HashMap<String, LocalSessionMeta> {
     let mut map = HashMap::new();
+    if session_ids.is_empty() {
+        return map;
+    }
     let Some(conn) = open_local_state_db_readonly(host, agent) else {
         return map;
     };
 
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT id, cwd, git_branch, git_repo_root, billing_provider, last_activity_at FROM sessions",
-    ) else {
-        return map;
-    };
+    let mut unique_ids: Vec<&str> = session_ids.to_vec();
+    unique_ids.sort_unstable();
+    unique_ids.dedup();
+    map.reserve(unique_ids.len());
 
-    let Ok(rows) = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            LocalSessionMeta {
-                cwd: row.get::<_, Option<String>>(1).ok().flatten(),
-                git_branch: row.get::<_, Option<String>>(2).ok().flatten(),
-                git_repo_root: row.get::<_, Option<String>>(3).ok().flatten(),
-                billing_provider: row.get::<_, Option<String>>(4).ok().flatten(),
-                last_activity_at: row.get::<_, Option<f64>>(5).ok().flatten(),
-            },
-        ))
-    }) else {
-        return map;
-    };
+    for chunk in unique_ids.chunks(LOCAL_META_QUERY_CHUNK) {
+        let mut sql = String::with_capacity(110 + chunk.len() * 2);
+        sql.push_str(
+            "SELECT id, cwd, git_branch, git_repo_root, billing_provider, last_activity_at FROM sessions WHERE id IN (",
+        );
+        for i in 0..chunk.len() {
+            if i > 0 {
+                sql.push(',');
+            }
+            sql.push('?');
+        }
+        sql.push(')');
 
-    for item in rows.flatten() {
-        map.insert(item.0, item.1);
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return map;
+        };
+
+        #[cfg(test)]
+        let before_len = map.len();
+        {
+            let Ok(rows) = stmt.query_map(params_from_iter(chunk.iter().copied()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    LocalSessionMeta {
+                        cwd: row.get::<_, Option<String>>(1).ok().flatten(),
+                        git_branch: row.get::<_, Option<String>>(2).ok().flatten(),
+                        git_repo_root: row.get::<_, Option<String>>(3).ok().flatten(),
+                        billing_provider: row.get::<_, Option<String>>(4).ok().flatten(),
+                        last_activity_at: row.get::<_, Option<f64>>(5).ok().flatten(),
+                    },
+                ))
+            }) else {
+                return map;
+            };
+
+            for item in rows.flatten() {
+                map.insert(item.0, item.1);
+            }
+        }
+        #[cfg(test)]
+        record_local_meta_stmt(&stmt, map.len() - before_len);
     }
     map
 }
 
-/// Single-row read-only lookup for `get_session` and `patch_session` so per-session actions
-/// never scan the full `sessions` table.
+/// Single-row read-only lookup for per-session actions so they never scan the full `sessions` table.
 fn read_local_session_metadata_for_id(
     host: &HostConfig,
     agent: &AgentConfig,
@@ -2339,16 +2445,20 @@ fn read_local_session_metadata_for_id(
             "SELECT cwd, git_branch, git_repo_root, billing_provider, last_activity_at FROM sessions WHERE id = ?1",
         )
         .ok()?;
-    stmt.query_row([session_id], |row| {
-        Ok(LocalSessionMeta {
-            cwd: row.get::<_, Option<String>>(0).ok().flatten(),
-            git_branch: row.get::<_, Option<String>>(1).ok().flatten(),
-            git_repo_root: row.get::<_, Option<String>>(2).ok().flatten(),
-            billing_provider: row.get::<_, Option<String>>(3).ok().flatten(),
-            last_activity_at: row.get::<_, Option<f64>>(4).ok().flatten(),
+    let found = stmt
+        .query_row([session_id], |row| {
+            Ok(LocalSessionMeta {
+                cwd: row.get::<_, Option<String>>(0).ok().flatten(),
+                git_branch: row.get::<_, Option<String>>(1).ok().flatten(),
+                git_repo_root: row.get::<_, Option<String>>(2).ok().flatten(),
+                billing_provider: row.get::<_, Option<String>>(3).ok().flatten(),
+                last_activity_at: row.get::<_, Option<f64>>(4).ok().flatten(),
+            })
         })
-    })
-    .ok()
+        .ok();
+    #[cfg(test)]
+    record_local_meta_stmt(&stmt, usize::from(found.is_some()));
+    found
 }
 
 fn load_session_cwds(path: &Path) -> BTreeMap<String, BTreeMap<String, String>> {
@@ -4377,5 +4487,508 @@ mod platform_issue_tests {
         let issues = platform_issues(Some(&serde_json::Value::Object(map)));
         assert_eq!(issues.len(), 8);
         assert!(issues.iter().all(|i| i.chars().count() < 160));
+    }
+}
+
+#[cfg(test)]
+mod local_state_db_tests {
+    use super::*;
+    use crate::config::{AgentConfig, HostConfig, IrisConfig, ProjectConfig};
+    use crate::secrets::MemorySecretStore;
+    use serde_json::json;
+    use std::path::Path;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn reset_stats() {
+        LOCAL_META_STATS.with(|cell| cell.set(LocalMetaQueryStats::default()));
+    }
+
+    fn take_stats() -> LocalMetaQueryStats {
+        LOCAL_META_STATS.with(|cell| cell.replace(LocalMetaQueryStats::default()))
+    }
+
+    fn seed_state_db(path: &Path, count: usize, prefix: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let mut conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                cwd TEXT,
+                git_branch TEXT,
+                git_repo_root TEXT,
+                billing_provider TEXT,
+                last_activity_at REAL
+            );",
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO sessions (id, cwd, git_branch, git_repo_root, billing_provider, last_activity_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )
+                .unwrap();
+            for i in 0..count {
+                let id = format!("sess-{i:04}");
+                let cwd = format!("/workspace/{prefix}-{i:04}");
+                let branch = format!("{prefix}-branch-{i}");
+                let repo = format!("/workspace/{prefix}-repo-{i:04}");
+                let provider = format!("{prefix}-provider");
+                let activity = 1_700_000_000.0 + i as f64;
+                stmt.execute(rusqlite::params![id, cwd, branch, repo, provider, activity])
+                    .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+
+    fn config_with_home(base_url: String, home: &Path) -> IrisConfig {
+        IrisConfig {
+            version: 1,
+            hosts: vec![HostConfig {
+                id: "host-local".to_string(),
+                name: "Local".to_string(),
+                base_url,
+                secret_ref: "iris:host:local".to_string(),
+                hermes_home: Some(home.display().to_string()),
+                gateway_restart_command: None,
+                gateway_restart_timeout_secs: None,
+                session_connection: crate::config::SessionConnection::Auto,
+            }],
+            agents: vec![
+                AgentConfig {
+                    id: "agent-root".to_string(),
+                    host_id: "host-local".to_string(),
+                    profile: None,
+                    name: "Alpha".to_string(),
+                    color: "#6366f1".to_string(),
+                    default_project: None,
+                },
+                AgentConfig {
+                    id: "agent-worker".to_string(),
+                    host_id: "host-local".to_string(),
+                    profile: Some("worker".to_string()),
+                    name: "Beta".to_string(),
+                    color: "#10b981".to_string(),
+                    default_project: None,
+                },
+            ],
+            projects: vec![ProjectConfig {
+                id: "demo-app".to_string(),
+                name: "Demo App".to_string(),
+                path: "/workspace/demo-app".to_string(),
+                default_agent_id: None,
+            }],
+            sandboxes: Vec::new(),
+            ui: Default::default(),
+            agent_settings: Default::default(),
+            web_access: Default::default(),
+        }
+    }
+
+    fn client() -> GatewayClient {
+        let secrets = Arc::new(MemorySecretStore::new().with_secret("iris:host:local", "tok-123"));
+        GatewayClient::new(secrets)
+    }
+
+    fn incomplete_row(id: &str) -> Value {
+        json!({ "id": id, "source": "local", "started_at": 1_699_999_000.0, "title": "Test" })
+    }
+
+    fn complete_row(id: &str) -> Value {
+        json!({
+            "id": id,
+            "source": "local",
+            "started_at": 1_699_999_000.0,
+            "title": "Test",
+            "cwd": "/workspace/from-gateway",
+            "git_branch": "gw-branch",
+            "git_repo_root": "/workspace/from-gateway",
+            "billing_provider": "gw-provider",
+            "last_activity_at": 1_750_000_000.0,
+        })
+    }
+
+    #[test]
+    fn single_session_lookup_uses_primary_key_without_table_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_state_db(&dir.path().join("state.db"), 2_000, "root");
+        let cfg = config_with_home("http://127.0.0.1:1".to_string(), dir.path());
+        let c = client();
+
+        reset_stats();
+        let s = c
+            .normalize_native_session(&cfg, "agent-root", incomplete_row("sess-1234"))
+            .unwrap();
+        let stats = take_stats();
+
+        assert_eq!(s.cwd.as_deref(), Some("/workspace/root-1234"));
+        assert_eq!(s.git_branch.as_deref(), Some("root-branch-1234"));
+        assert_eq!(s.git_repo_root.as_deref(), Some("/workspace/root-repo-1234"));
+        assert_eq!(s.provider.as_deref(), Some("root-provider"));
+        assert_eq!(s.updated_at, 1_700_001_234);
+        assert_eq!(stats.db_opens, 1);
+        assert_eq!(stats.queries, 1);
+        assert_eq!(stats.rows_read, 1, "must fetch only the single requested row");
+        assert_eq!(stats.fullscan_steps, 0, "must never full-scan sessions");
+        assert!(stats.vm_steps > 0 && stats.vm_steps < 200, "expected O(log N) PK lookup, got {} vm steps", stats.vm_steps);
+    }
+
+    #[test]
+    fn complete_session_skips_state_db_entirely() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_state_db(&dir.path().join("state.db"), 2_000, "root");
+        let cfg = config_with_home("http://127.0.0.1:1".to_string(), dir.path());
+        let c = client();
+
+        reset_stats();
+        let single = c
+            .normalize_native_session(&cfg, "agent-root", complete_row("sess-0005"))
+            .unwrap();
+        let single_stats = take_stats();
+        assert_eq!(single.cwd.as_deref(), Some("/workspace/from-gateway"));
+        assert_eq!(single.provider.as_deref(), Some("gw-provider"));
+        assert_eq!(single_stats, LocalMetaQueryStats::default());
+
+        let rows: Vec<Value> = (0..20).map(|i| complete_row(&format!("sess-{i:04}"))).collect();
+        reset_stats();
+        let list = c
+            .normalize_native_sessions(&cfg, "agent-root", rows, false)
+            .unwrap();
+        let list_stats = take_stats();
+        assert_eq!(list.len(), 20);
+        assert!(list.iter().all(|s| s.cwd.as_deref() == Some("/workspace/from-gateway")));
+        assert_eq!(list_stats, LocalMetaQueryStats::default());
+    }
+
+    #[test]
+    fn batch_session_lookup_queries_only_missing_ids_in_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_state_db(&dir.path().join("state.db"), 2_000, "root");
+        let cfg = config_with_home("http://127.0.0.1:1".to_string(), dir.path());
+        let c = client();
+
+        // 5 missing + 15 complete -> queries only the 5 missing IDs, zero full-scan steps.
+        let mut mixed = Vec::new();
+        for i in 0..20 {
+            let id = format!("sess-{i:04}");
+            if i < 5 {
+                mixed.push(incomplete_row(&id));
+            } else {
+                mixed.push(complete_row(&id));
+            }
+        }
+        reset_stats();
+        let list = c
+            .normalize_native_sessions(&cfg, "agent-root", mixed, false)
+            .unwrap();
+        let stats = take_stats();
+        assert_eq!(list.len(), 20);
+        assert_eq!(list[0].cwd.as_deref(), Some("/workspace/root-0000"));
+        assert_eq!(list[4].cwd.as_deref(), Some("/workspace/root-0004"));
+        assert_eq!(list[5].cwd.as_deref(), Some("/workspace/from-gateway"));
+        assert_eq!(stats.db_opens, 1);
+        assert_eq!(stats.queries, 1);
+        assert_eq!(stats.rows_read, 5);
+        assert_eq!(stats.fullscan_steps, 0);
+
+        // 620 unique missing IDs + duplicates -> splits cleanly across LOCAL_META_QUERY_CHUNK (500).
+        let mut many: Vec<Value> = (0..620)
+            .map(|i| incomplete_row(&format!("sess-{i:04}")))
+            .collect();
+        many.push(incomplete_row("sess-0000"));
+        many.push(incomplete_row("sess-0619"));
+        reset_stats();
+        let chunked = c
+            .normalize_native_sessions(&cfg, "agent-root", many, false)
+            .unwrap();
+        let stats = take_stats();
+        assert_eq!(chunked.len(), 622);
+        assert_eq!(chunked[0].cwd.as_deref(), Some("/workspace/root-0000"));
+        assert_eq!(chunked[619].cwd.as_deref(), Some("/workspace/root-0619"));
+        assert_eq!(chunked[621].cwd.as_deref(), Some("/workspace/root-0619"));
+        assert_eq!(stats.db_opens, 1);
+        assert_eq!(stats.queries, 2);
+        assert_eq!(stats.rows_read, 620);
+        assert_eq!(stats.fullscan_steps, 0);
+
+        // Empty batch does not open state.db.
+        reset_stats();
+        let empty = c
+            .normalize_native_sessions(&cfg, "agent-root", Vec::new(), false)
+            .unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(take_stats(), LocalMetaQueryStats::default());
+    }
+
+    #[tokio::test]
+    async fn legacy_http_paths_use_keyed_lookup_and_skip_complete_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_state_db(&dir.path().join("state.db"), 2_000, "root");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first = req.lines().next().unwrap_or("");
+                let body = if first.starts_with("GET /api/sessions?") || first.starts_with("GET /api/sessions ") {
+                    let mut rows = Vec::new();
+                    for i in 0..20 {
+                        let id = format!("sess-{i:04}");
+                        rows.push(if i < 5 { incomplete_row(&id) } else { complete_row(&id) });
+                    }
+                    json!({ "data": rows, "limit": 100, "offset": 0, "has_more": false }).to_string()
+                } else if first.contains("/api/sessions/sess-0005") {
+                    json!({ "session": incomplete_row("sess-0005") }).to_string()
+                } else if first.contains("/api/sessions/sess-0006") {
+                    json!({ "session": complete_row("sess-0006") }).to_string()
+                } else {
+                    json!({ "session": incomplete_row("sess-0007") }).to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let cfg = config_with_home(format!("http://{addr}"), dir.path());
+        let c = client();
+
+        reset_stats();
+        let page = c
+            .list_sessions(&cfg, "agent-root", &SessionListQuery::default())
+            .await
+            .unwrap();
+        let list_stats = take_stats();
+        assert_eq!(page.sessions.len(), 20);
+        assert_eq!(page.sessions[0].cwd.as_deref(), Some("/workspace/root-0000"));
+        assert_eq!(page.sessions[5].cwd.as_deref(), Some("/workspace/from-gateway"));
+        assert_eq!(list_stats.db_opens, 1);
+        assert_eq!(list_stats.rows_read, 5);
+        assert_eq!(list_stats.fullscan_steps, 0);
+
+        reset_stats();
+        let got_incomplete = c.get_session(&cfg, "agent-root", "sess-0005").await.unwrap();
+        let got_inc_stats = take_stats();
+        assert_eq!(got_incomplete.cwd.as_deref(), Some("/workspace/root-0005"));
+        assert_eq!(got_inc_stats.db_opens, 1);
+        assert_eq!(got_inc_stats.rows_read, 1);
+        assert_eq!(got_inc_stats.fullscan_steps, 0);
+
+        reset_stats();
+        let got_complete = c.get_session(&cfg, "agent-root", "sess-0006").await.unwrap();
+        let got_cmp_stats = take_stats();
+        assert_eq!(got_complete.cwd.as_deref(), Some("/workspace/from-gateway"));
+        assert_eq!(got_cmp_stats, LocalMetaQueryStats::default());
+
+        let patch = PatchSessionRequest { title: None, pinned: Some(true), archived: None };
+        reset_stats();
+        let patched = c.patch_session(&cfg, "agent-root", "sess-0007", &patch).await.unwrap();
+        let patch_stats = take_stats();
+        assert_eq!(patched.cwd.as_deref(), Some("/workspace/root-0007"));
+        assert_eq!(patch_stats.db_opens, 1);
+        assert_eq!(patch_stats.rows_read, 1);
+        assert_eq!(patch_stats.fullscan_steps, 0);
+
+        reset_stats();
+        let patched_complete = c.patch_session(&cfg, "agent-root", "sess-0006", &patch).await.unwrap();
+        let patch_cmp_stats = take_stats();
+        assert_eq!(patched_complete.cwd.as_deref(), Some("/workspace/from-gateway"));
+        assert_eq!(patch_cmp_stats, LocalMetaQueryStats::default());
+
+        server.abort();
+    }
+
+    #[test]
+    fn missing_id_in_state_db_degrades_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_state_db(&dir.path().join("state.db"), 200, "root");
+        let cfg = config_with_home("http://127.0.0.1:1".to_string(), dir.path());
+        let c = client();
+
+        reset_stats();
+        let missing = c
+            .normalize_native_session(&cfg, "agent-root", incomplete_row("sess-does-not-exist"))
+            .unwrap();
+        let stats = take_stats();
+        assert_eq!(missing.cwd, None);
+        assert_eq!(missing.provider, None);
+        assert_eq!(stats.db_opens, 1);
+        assert_eq!(stats.rows_read, 0);
+        assert_eq!(stats.fullscan_steps, 0);
+
+        reset_stats();
+        let batch = c
+            .normalize_native_sessions(
+                &cfg,
+                "agent-root",
+                vec![incomplete_row("sess-0002"), incomplete_row("sess-absent")],
+                false,
+            )
+            .unwrap();
+        let stats = take_stats();
+        assert_eq!(batch[0].cwd.as_deref(), Some("/workspace/root-0002"));
+        assert_eq!(batch[1].cwd, None);
+        assert_eq!(stats.rows_read, 1);
+        assert_eq!(stats.fullscan_steps, 0);
+    }
+
+    #[test]
+    fn corrupted_schemaless_and_missing_state_db_degrade_cleanly() {
+        let c = client();
+
+        // 1. Missing state.db file -> no open attempt, clean fallback.
+        let missing_dir = tempfile::tempdir().unwrap();
+        let cfg_missing = config_with_home("http://127.0.0.1:1".to_string(), missing_dir.path());
+        reset_stats();
+        let s = c
+            .normalize_native_session(&cfg_missing, "agent-root", incomplete_row("sess-0001"))
+            .unwrap();
+        assert_eq!(s.cwd, None);
+        assert_eq!(take_stats(), LocalMetaQueryStats::default());
+
+        // 2. Corrupted bytes in state.db -> fail open for single and batch.
+        let corrupt_dir = tempfile::tempdir().unwrap();
+        std::fs::write(corrupt_dir.path().join("state.db"), b"not a sqlite database!!!").unwrap();
+        let cfg_corrupt = config_with_home("http://127.0.0.1:1".to_string(), corrupt_dir.path());
+        let s = c
+            .normalize_native_session(&cfg_corrupt, "agent-root", incomplete_row("sess-0001"))
+            .unwrap();
+        assert_eq!(s.cwd, None);
+        let list = c
+            .normalize_native_sessions(&cfg_corrupt, "agent-root", vec![incomplete_row("sess-0001")], false)
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].cwd, None);
+
+        // 3. Valid SQLite DB missing the sessions table -> fail open.
+        let empty_db_dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(empty_db_dir.path().join("state.db")).unwrap();
+        conn.execute_batch("CREATE TABLE other (x INTEGER);").unwrap();
+        drop(conn);
+        let cfg_empty = config_with_home("http://127.0.0.1:1".to_string(), empty_db_dir.path());
+        let s = c
+            .normalize_native_session(&cfg_empty, "agent-root", incomplete_row("sess-0001"))
+            .unwrap();
+        assert_eq!(s.cwd, None);
+        let list = c
+            .normalize_native_sessions(&cfg_empty, "agent-root", vec![incomplete_row("sess-0001")], false)
+            .unwrap();
+        assert_eq!(list[0].cwd, None);
+    }
+
+    #[test]
+    fn locked_state_db_degrades_cleanly_and_complete_rows_never_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.db");
+        seed_state_db(&db_path, 50, "root");
+        let cfg = config_with_home("http://127.0.0.1:1".to_string(), dir.path());
+        let c = client();
+
+        // Hold an exclusive write lock on state.db from another connection.
+        let locker = Connection::open(&db_path).unwrap();
+        locker.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;").unwrap();
+        locker
+            .execute(
+                "UPDATE sessions SET cwd = '/workspace/locked' WHERE id = 'sess-0000'",
+                [],
+            )
+            .unwrap();
+
+        // Complete rows skip state.db entirely and never hit the lock.
+        reset_stats();
+        let complete = c
+            .normalize_native_session(&cfg, "agent-root", complete_row("sess-0000"))
+            .unwrap();
+        assert_eq!(complete.cwd.as_deref(), Some("/workspace/from-gateway"));
+        assert_eq!(take_stats(), LocalMetaQueryStats::default());
+
+        // Incomplete rows time out cleanly and return without error.
+        let single = c
+            .normalize_native_session(&cfg, "agent-root", incomplete_row("sess-0000"))
+            .unwrap();
+        assert_eq!(single.cwd, None);
+        let batch = c
+            .normalize_native_sessions(&cfg, "agent-root", vec![incomplete_row("sess-0000")], false)
+            .unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].cwd, None);
+
+        locker.execute_batch("ROLLBACK;").unwrap();
+        drop(locker);
+    }
+
+    #[test]
+    fn multi_agent_profiles_read_isolated_state_dbs() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_state_db(&dir.path().join("state.db"), 100, "root");
+        seed_state_db(&dir.path().join("profiles").join("worker").join("state.db"), 100, "worker");
+        let cfg = config_with_home("http://127.0.0.1:1".to_string(), dir.path());
+        let c = client();
+
+        // Same session ID in two profiles must resolve strictly from each agent's own state.db.
+        reset_stats();
+        let root_one = c
+            .normalize_native_session(&cfg, "agent-root", incomplete_row("sess-0042"))
+            .unwrap();
+        let worker_one = c
+            .normalize_native_session(&cfg, "agent-worker", incomplete_row("sess-0042"))
+            .unwrap();
+        let stats = take_stats();
+        assert_eq!(root_one.cwd.as_deref(), Some("/workspace/root-0042"));
+        assert_eq!(root_one.provider.as_deref(), Some("root-provider"));
+        assert_eq!(worker_one.cwd.as_deref(), Some("/workspace/worker-0042"));
+        assert_eq!(worker_one.provider.as_deref(), Some("worker-provider"));
+        assert_eq!(stats.rows_read, 2);
+        assert_eq!(stats.fullscan_steps, 0);
+
+        reset_stats();
+        let root_batch = c
+            .normalize_native_sessions(&cfg, "agent-root", vec![incomplete_row("sess-0007")], false)
+            .unwrap();
+        let worker_batch = c
+            .normalize_native_sessions(&cfg, "agent-worker", vec![incomplete_row("sess-0007")], false)
+            .unwrap();
+        let stats = take_stats();
+        assert_eq!(root_batch[0].cwd.as_deref(), Some("/workspace/root-0007"));
+        assert_eq!(worker_batch[0].cwd.as_deref(), Some("/workspace/worker-0007"));
+        assert_eq!(stats.rows_read, 2);
+        assert_eq!(stats.fullscan_steps, 0);
+    }
+
+    #[test]
+    fn whitespace_and_empty_string_precedence_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_state_db(&dir.path().join("state.db"), 10, "root");
+        let cfg = config_with_home("http://127.0.0.1:1".to_string(), dir.path());
+        let c = client();
+
+        // Whitespace cwd/git_branch/git_repo_root are treated as empty and backfilled;
+        // billing_provider: Some("") is preserved because apply_local_meta checks is_none().
+        let row = json!({
+            "id": "sess-0003",
+            "source": "local",
+            "started_at": 1_699_999_000.0,
+            "cwd": "   ",
+            "git_branch": " ",
+            "git_repo_root": "",
+            "billing_provider": "",
+            "last_activity_at": 1_750_000_000.0,
+        });
+        let s = c.normalize_native_session(&cfg, "agent-root", row).unwrap();
+        assert_eq!(s.cwd.as_deref(), Some("/workspace/root-0003"));
+        assert_eq!(s.git_branch.as_deref(), Some("root-branch-3"));
+        assert_eq!(s.git_repo_root.as_deref(), Some("/workspace/root-repo-0003"));
+        assert_eq!(s.provider.as_deref(), Some(""));
+        assert_eq!(s.updated_at, 1_750_000_000);
     }
 }
