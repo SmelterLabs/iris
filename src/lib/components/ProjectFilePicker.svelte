@@ -255,7 +255,7 @@
                 {#if isChosen}<SidebarIcon name="check" size={11} />{/if}
               </span>
               <SidebarIcon name={entry.kind === 'folder' ? 'folder' : 'file'} size={13} class="iris-dim" />
-              <span class="shrink-0 text-xs font-medium iris-ink">{entry.name}</span>
+              <span class="shrink-0 text-xs font-medium iris-ink compact:min-w-0 compact:shrink compact:truncate">{entry.name}</span>
               <span class="min-w-0 flex-1 truncate font-mono text-[10.5px] iris-dim">{entry.path}</span>
               {#if isAttached}
                 <span class="shrink-0 text-[10px] iris-dim">attached</span>
@@ -271,7 +271,7 @@
       </div>
 
       <div class="iris-hairline-t mt-2 flex items-center justify-between gap-3 pt-2.5">
-        <span class="min-w-0 truncate text-[10.5px] iris-dim">
+        <span class="min-w-0 truncate text-[10.5px] iris-dim compact:whitespace-normal">
           {viewport.compact ? 'Tap to choose.' : 'Up/Down to move · Enter to choose · Ctrl+Enter to attach.'} The agent opens these by path; nothing is copied.
         </span>
         <div class="flex shrink-0 items-center gap-2">

@@ -469,3 +469,21 @@ describe('the day and time picker', () => {
     expect(ipc.patchJob.mock.calls[1][2].schedule).toBe('2030-02-01T09:00:00+00:00');
   });
 });
+
+describe('filters on a phone', () => {
+  it('fold behind a button that says how many are in use', async () => {
+    const root = renderCrons();
+    await settle();
+    const toggle = root.querySelector<HTMLButtonElement>('[data-crons-filters]')!;
+    const state = root.querySelector<HTMLSelectElement>('select[aria-label="State"]')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(state.classList.contains('compact:hidden')).toBe(true);
+    toggle.click();
+    flushSync();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(state.classList.contains('compact:hidden')).toBe(false);
+    typeInto(state, 'paused');
+    expect(toggle.textContent?.trim()).toBe('Filters (1)');
+    expect(root.textContent).toContain('No matching scheduled jobs');
+  });
+});

@@ -21,7 +21,7 @@
   const text = $derived(localModelConfirmText(plan));
 </script>
 
-<section aria-label="Confirm local model action" class="space-y-2 text-xs {klass}">
+<section data-local-model-confirm aria-label="Confirm local model action" class="space-y-2 text-xs {klass}">
   <p class="font-medium iris-ink">{text.title}</p>
   {#if chat}
     <div class="flex flex-wrap items-center gap-1 iris-muted">Current chat model:

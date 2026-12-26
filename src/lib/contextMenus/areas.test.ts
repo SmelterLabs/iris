@@ -370,6 +370,20 @@ describe('a project header', () => {
     });
   });
 
+  it('moves the group from its menu where it cannot be dragged, but not past the ends', () => {
+    const moveUp = vi.fn();
+    const moveDown = vi.fn();
+    const at = (index: number) =>
+      projectMenuItems({ label: 'Demo App', project, canCollapseOthers: false }, { ...actions(), order: { index, count: 3, moveUp, moveDown } });
+    expect(labels(at(1)).slice(-4)).toEqual(['Move up', 'Move down', '—', 'Remove project']);
+    find(at(1), 'move-up')?.run?.();
+    find(at(1), 'move-down')?.run?.();
+    expect(moveUp).toHaveBeenCalledOnce();
+    expect(moveDown).toHaveBeenCalledOnce();
+    expect(find(at(0), 'move-up')?.disabled).toBe(true);
+    expect(find(at(2), 'move-down')?.disabled).toBe(true);
+  });
+
   it('leaves out what the list cannot do here', () => {
     const items = projectMenuItems(
       { label: 'Demo App', project, canCollapseOthers: false },

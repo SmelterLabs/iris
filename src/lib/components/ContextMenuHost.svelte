@@ -315,7 +315,7 @@
         {/if}
         {#if entry.disabled && entry.title}
           <!-- The reason, as the row's description: read with the row, not as part of its name. -->
-          <span id={describedBy(level, index)} class="sr-only" aria-hidden="true">{entry.title}</span>
+          <span id={describedBy(level, index)} class="sr-only iris-context-why" class:iris-context-why-said={entry.label.includes(entry.title)} aria-hidden="true">{entry.title}</span>
         {/if}
       </button>
     {/if}

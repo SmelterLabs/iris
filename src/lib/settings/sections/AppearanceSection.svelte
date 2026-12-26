@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { viewport } from '../../compactViewport.svelte';
   import { CHAT_WIDTH_OPTIONS, chatWidthOption } from '../../chatWidth';
   import { MENU_TRANSPARENCY_OPTIONS, menuTransparencyOption } from '../../menuGlass';
   import { detectPlatform, formatChord, shortcutKeys, type ShortcutId } from '../../shortcuts';
@@ -67,7 +68,7 @@
 
 <SettingRow
   label="Chat text size"
-  description="Size of the transcript and the message box, {sizeRange}. Hold {modifier} and turn the mouse wheel over the chat to change it there. The chat width stays the same."
+  description="Size of the transcript and the message box, {sizeRange}.{viewport.compact ? '' : ` Hold ${modifier} and turn the mouse wheel over the chat to change it there.`} The chat width stays the same."
 >
   <TextSizeControl
     label="Chat text size"
@@ -78,7 +79,7 @@
 
 <SettingRow
   label="Sidebar text size"
-  description="Size of the session list, {sizeRange}, separate from the chat. Hold {modifier} and turn the mouse wheel over the sidebar. {sizeKeys} make whichever of the two you last pointed at larger, smaller or 100% again."
+  description="Size of the session list, {sizeRange}, separate from the chat.{viewport.compact ? '' : ` Hold ${modifier} and turn the mouse wheel over the sidebar. ${sizeKeys} make whichever of the two you last pointed at larger, smaller or 100% again.`}"
 >
   <TextSizeControl
     label="Sidebar text size"
@@ -101,7 +102,7 @@
 
 <SettingRow
   label="Show message timestamps"
-  description="A small time under each of your messages (when it was sent) and at the top of each reply (when it was finished). Hover a time, or reach it with the keyboard, for the full date and time."
+  description="A small time under each of your messages (when it was sent) and at the top of each reply (when it was finished).{viewport.compact ? '' : ' Hover a time, or reach it with the keyboard, for the full date and time.'}"
 >
   <ChoiceGroup
     label="Show message timestamps"
@@ -113,7 +114,7 @@
 
 <SettingRow
   label="Show message usage"
-  description="A compact token usage pill on replies with reported token counts. Click it to inspect context and usage details."
+  description="A compact token usage pill on replies with reported token counts. {viewport.compact ? 'Tap' : 'Click'} it to inspect context and usage details."
 >
   <ChoiceGroup
     label="Show message usage"
@@ -147,6 +148,8 @@
   />
 </SettingRow>
 
+<!-- A phone has no status bar: its readings are the Status page. -->
+{#if !viewport.compact}
 <SettingRow
   label="Status bar"
   description="The line along the bottom of the window with the session's context usage, prompt cache state and tokens per second, and the Iris version. A phone has no room for it."
@@ -182,5 +185,6 @@
     onChange={(choice) => onUiChange({ statusBarAccountUsage: choice === 'show' })}
   />
 </SettingRow>
+{/if}
 
 <AlertSettings muted={ui.mutedAlerts} onChange={(mutedAlerts) => onUiChange({ mutedAlerts })} />

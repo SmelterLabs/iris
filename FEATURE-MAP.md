@@ -39,9 +39,10 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Resize sidebar** — drag, keyboard or double-click the edge; width remembered and clamped to the window.
 - **Hide sidebar** — top-bar button or Ctrl+B; remembered across restarts.
 - **Narrow-window drawer** — in a phone-sized window (narrower than 768 pixels, or shorter than 500) the sidebar slides over the chat and closes on selection; the host pills and Accounts sit at its foot.
-- **Phone layout** — one column with thumb-sized controls: a top bar of Sessions, Schedules, New session and Settings; full-width replies; a message box that is one line until tapped, then has its setup controls on their own line; **Stop** always in reach while an agent works, with **Send when done** and **Steer** once there is something to send; background tasks counted beside the chat title; large **Deny** and **Approve Once** buttons side by side; no status bar. [Details](USER-GUIDE.md#on-a-phone)
+- **Phone layout** — one column with thumb-sized controls: a top bar of Sessions, Schedules, New session and Settings; full-width replies; a message box that is one line until tapped, then has its setup controls on their own line; **Stop** always in reach while an agent works, with **Send when done** and **Steer** once there is something to send; background tasks counted beside the chat title; large **Deny** and **Approve Once** buttons side by side; **Settings → Status** in place of the status bar; Settings as a list of pages; dialogs that end above the keyboard. [Details](USER-GUIDE.md#on-a-phone)
 - **Offline banner** — names agents whose sessions could not load, with Retry.
 - **Pull to refresh** — on touch screens, pull the list down from the top.
+- **Chat title on a phone** — a tap shows all of it with the agent, host, project, folder and branch. [Details](USER-GUIDE.md#on-a-phone)
 
 ## Hosts and agents
 
@@ -108,6 +109,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](TECHNICAL-GUIDE.md#interface-contracts)
 
 - **One Iris menu** — right-click shows the actions of what was clicked in a glass menu; the webview's own menu never appears in the desktop app.
+- **Touch** — a long press opens the same menus; messages, sessions and project headings also have a **⋮** button. [Details](USER-GUIDE.md#on-a-phone)
 - **Keyboard** — Shift+F10 or the context-menu key opens it; arrows, Home, End, Enter and Esc operate it.
 - **Messages and selections** — copy a message as text or Markdown, quote into the reply, save a sent message as a request, fork from a message, ask about a selection in a new session.
 - **Code, links, pictures and attachments** — Copy code; open a link in your browser, or copy it; preview or copy a picture.
@@ -469,7 +471,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Resize the rail** — Drag, keyboard or double-click the left edge, from 320 px wide to a minimum of 480 px of chat beside the sidebar when space allows; `Esc` cancels a drag.
 - **Normal and Wide presets** — One button toggles between the default 420 px and half the window.
 - **Room for the chat in small windows** — Where the sidebar, the chat and the rail do not all fit, the sidebar closes while the rail is open, slides over the chat when asked for, and returns when the rail closes.
-- **Overlay in narrow windows** — In a phone-sized window the rail covers the workspace, cannot be resized, and names the open tab.
+- **Overlay in narrow windows** — In a phone-sized window the rail covers the workspace, cannot be resized, and names every tab.
 - **Remembered rail state** — Open state, width, tab, split state and secondary tab are saved in `ui` and restored at launch; the Sandbox tab is per session and never starts open.
 
 ## Artifacts

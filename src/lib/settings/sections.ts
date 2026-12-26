@@ -28,7 +28,8 @@ export interface SettingsSection {
   label: string;
   /** One line shown under the heading. */
   summary: string;
-  component: Component<SettingsSectionProps>;
+  /** Null for a page the app itself draws (`STATUS_SECTION`). */
+  component: Component<SettingsSectionProps> | null;
 }
 
 /**
@@ -42,6 +43,18 @@ const WEB_ACCESS_SECTION: SettingsSection = {
   summary: 'Use this Iris from a phone, tablet or another browser, and choose which devices may.',
   // Reads and writes through its own commands; the shared section props are unused.
   component: WebAccessSection as unknown as Component<SettingsSectionProps>,
+};
+
+/**
+ * What the status bar shows, for a window too small for the bar. `App.svelte` hands the page's
+ * content to `SettingsView`, which lists the section first while the window is compact.
+ */
+export const STATUS_SECTION: SettingsSection = {
+  id: 'status',
+  group: 'Iris',
+  label: 'Status',
+  summary: 'Gateways, updates, GPUs, account usage and the figures of the open chat.',
+  component: null,
 };
 
 /**
@@ -147,6 +160,11 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
 ];
 
 export const SETTINGS_SECTIONS = listSettingsSections(isTauriRuntime());
+
+/** The sections to list and to search. `status`: the window is too small for a status bar. */
+export function settingsSections(status: boolean): readonly SettingsSection[] {
+  return status ? [STATUS_SECTION, ...SETTINGS_SECTIONS] : SETTINGS_SECTIONS;
+}
 
 export const DEFAULT_SETTINGS_SECTION_ID = SETTINGS_SECTIONS[0].id;
 

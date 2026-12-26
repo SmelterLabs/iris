@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { viewport } from '../../compactViewport.svelte';
   import { onMount } from 'svelte';
   import {
     getAccountPool,
@@ -224,6 +225,16 @@
     }
   }
 
+  /** The way to change the order without dragging. */
+  function moveAccount(agentId: string, provider: string, accounts: ProviderAccountPool['accounts'], id: string, step: 1 | -1) {
+    const ids = accounts.map((account) => account.id);
+    const from = ids.indexOf(id);
+    const to = from + step;
+    if (busyKey || from < 0 || to < 0 || to >= ids.length) return;
+    [ids[from], ids[to]] = [ids[to], ids[from]];
+    void applyOrder(agentId, provider, ids);
+  }
+
   function orderedAccountsFor(
     agentId: string,
     provider: string,
@@ -343,7 +354,7 @@
                 </div>
 
                 <div class="space-y-1" data-account-pool-list>
-                  {#each orderedAccountsFor(rep.agentId, group.provider, group.accounts) as account (account.id)}
+                  {#each orderedAccountsFor(rep.agentId, group.provider, group.accounts) as account, index (account.id)}
                     {@const rowKey = `${rep.agentId}:${group.provider}:${account.id}`}
                     {@const isBusy =
                       busyKey === rowKey ||
@@ -357,10 +368,23 @@
                     <div
                       data-account-row-id={account.id}
                       role="listitem"
-                      class="iris-card-subtle flex items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-xs transition-all {isDraggingThis
+                      class="iris-card-subtle flex items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-xs transition-all max-md:flex-wrap {isDraggingThis
                         ? 'opacity-80 ring-1 ring-indigo-400/80 shadow-md'
                         : ''}"
                     >
+                      {#if viewport.compact}
+                        {#each [{ step: -1, label: 'Move up', sign: '↑' }, { step: 1, label: 'Move down', sign: '↓' }] as const as move (move.step)}
+                          <button
+                            type="button"
+                            class="iris-control disabled:opacity-40 {move.step === 1 ? '-ml-1' : ''}"
+                            aria-label="{move.label}: {account.label}"
+                            disabled={isEditing || Boolean(busyKey) || (move.step === -1 ? index === 0 : index === group.accounts.length - 1)}
+                            onclick={() => moveAccount(rep.agentId, group.provider, group.accounts, account.id, move.step)}
+                          >
+                            {move.sign}
+                          </button>
+                        {/each}
+                      {:else}
                       <button
                         type="button"
                         class="cursor-grab touch-none select-none rounded px-1 py-1 text-sm leading-none iris-muted hover:iris-text active:cursor-grabbing disabled:opacity-40"
@@ -372,6 +396,7 @@
                       >
                         ⋮⋮
                       </button>
+                      {/if}
                       <div class="min-w-0 flex-1">
                         {#if isEditing}
                           <input
@@ -391,7 +416,7 @@
                             }}
                           />
                         {:else}
-                          <div class="truncate font-medium iris-text">{account.label}</div>
+                          <div class="truncate font-medium iris-text max-md:whitespace-normal max-md:[overflow-wrap:anywhere]">{account.label}</div>
                         {/if}
                         <div class="mt-0.5 text-[11px] iris-muted">
                           Priority {account.priority}
@@ -400,7 +425,7 @@
                           {/if}
                         </div>
                       </div>
-                      <div class="flex shrink-0 items-center gap-1.5">
+                      <div class="flex shrink-0 items-center gap-1.5 max-md:w-full max-md:justify-end">
                         {#if isEditing}
                           <button
                             type="button"

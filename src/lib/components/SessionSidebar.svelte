@@ -3,6 +3,7 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import { flip } from 'svelte/animate';
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
+  import { viewport } from '../compactViewport.svelte';
   import { menuTarget, openContextMenu, type MenuEntry } from '../contextMenu.svelte';
   import { copyText } from '../contextMenus/clipboard';
   import { agentChipMenuItems, projectMenuItems, sessionLink, sessionMenuItems } from '../contextMenus/sidebar';
@@ -570,7 +571,8 @@
   function handleHeaderPointerDown(e: PointerEvent, key: string, label: string) {
     // Only a group of the main list can be moved: a row of the "other projects" drawer
     // has no place among the groups on screen.
-    if (!reorderEnabled || e.button !== 0 || !reorderableKeys.includes(key)) return;
+    // A finger on the list scrolls it; the menu of the heading moves the group instead.
+    if (!reorderEnabled || e.button !== 0 || e.pointerType === 'touch' || !reorderableKeys.includes(key)) return;
     if ((e.target as HTMLElement).closest('[data-no-drag]')) return;
 
     endActiveDrag?.();
@@ -677,17 +679,10 @@
     endActiveDrag = () => finish(false, true);
   }
 
-  async function handleHeaderKeydown(e: KeyboardEvent, key: string, label: string) {
-    const up = matchesShortcut(e, 'sidebar.moveProjectUp');
-    if (!reorderEnabled || (!up && !matchesShortcut(e, 'sidebar.moveProjectDown'))) return;
-    if (!reorderableKeys.includes(key)) return;
-    e.preventDefault();
-    e.stopPropagation();
-
-    const from = reorderableKeys.indexOf(key);
-    const to = from + (up ? -1 : 1);
-    if (!commitMove(key, label, to)) {
-      reorderAnnouncement = `${label} is already ${up ? 'first' : 'last'}.`;
+  /** Move a group one place, and keep the focus on its header. */
+  async function stepProject(key: string, label: string, by: -1 | 1) {
+    if (!commitMove(key, label, reorderableKeys.indexOf(key) + by)) {
+      reorderAnnouncement = `${label} is already ${by < 0 ? 'first' : 'last'}.`;
       return;
     }
     // Moving the group's DOM node can drop focus; put it back on the same header.
@@ -699,6 +694,15 @@
         break;
       }
     }
+  }
+
+  async function handleHeaderKeydown(e: KeyboardEvent, key: string, label: string) {
+    const up = matchesShortcut(e, 'sidebar.moveProjectUp');
+    if (!reorderEnabled || (!up && !matchesShortcut(e, 'sidebar.moveProjectDown'))) return;
+    if (!reorderableKeys.includes(key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    await stepProject(key, label, up ? -1 : 1);
   }
 
   // ---- Agent chip order: the same pointer drag, sideways along the chip row ----
@@ -1159,6 +1163,16 @@
         changeFolder:
           project && onChangeProjectFolder ? () => onChangeProjectFolder(project) : null,
         openInFiles: project && onOpenProjectInFiles ? () => onOpenProjectInFiles(project) : null,
+        // A finger cannot drag a heading, so on a touch screen the menu moves it.
+        order:
+          viewport.touch && reorderEnabled && reorderableKeys.includes(group.key)
+            ? {
+                index: reorderableKeys.indexOf(group.key),
+                count: reorderableKeys.length,
+                moveUp: () => stepProject(group.key, group.label, -1),
+                moveDown: () => stepProject(group.key, group.label, 1),
+              }
+            : null,
         collapseOthers: () =>
           onCollapsedGroupsChange(
             setCollapsedGroups(setCollapsedGroups(collapsedGroups, others, true), [own], false),
@@ -1332,6 +1346,7 @@
   <div class="group/section flex shrink-0 items-center justify-between gap-1 pb-1 pl-2 pr-1 pt-1.5">
     <button
       type="button"
+      data-section-toggle
       class="iris-focus-ring group/label flex min-w-0 items-center gap-1 rounded-sm text-left"
       aria-expanded={open}
       onclick={() => toggleSection(id)}
@@ -1351,7 +1366,7 @@
 {#snippet sessionsHeaderActions()}
   <button
     type="button"
-    class="iris-focus-ring iris-wash-hover grid size-6 place-items-center rounded-md iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/section:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100"
+    class="iris-focus-ring iris-wash-hover grid size-6 place-items-center rounded-md iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/section:opacity-100 pointer-coarse:size-[44px] pointer-coarse:opacity-100"
     aria-label={groupBy === 'project' ? 'New project' : 'New session'}
     title={groupBy === 'project' ? 'New project' : 'New session (Ctrl+N)'}
     onclick={() => {
@@ -1487,13 +1502,29 @@
       <button
         type="button"
         data-no-drag
-        class="iris-focus-ring iris-wash-hover grid size-5 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100"
+        class="iris-focus-ring iris-wash-hover grid size-5 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100 pointer-coarse:size-[44px] pointer-coarse:opacity-100"
         aria-label="New session in {group.label}"
         title="New session in {group.label}"
         onclick={() => quickNewForGroup(group)}
       >
         <SidebarIcon name="plus" size={12} />
       </button>
+      {#if viewport.touch}
+        <button
+          type="button"
+          data-no-drag
+          data-group-actions={group.key}
+          class="iris-focus-ring iris-wash-hover grid size-[44px] place-items-center rounded iris-dim"
+          aria-label="Actions for {group.label}"
+          aria-haspopup="menu"
+          onclick={(e) => {
+            const box = e.currentTarget.getBoundingClientRect();
+            openContextMenu({ x: box.left, y: box.bottom + 4, label: `${group.label} actions`, items: groupMenu(group) });
+          }}
+        >
+          <SidebarIcon name="kebab" />
+        </button>
+      {/if}
     </div>
   </div>
 {/snippet}
@@ -1504,6 +1535,7 @@
   <div class="group/hdr flex select-none items-center gap-2 pb-0.5 pl-2 pr-1 pt-2">
     <button
       type="button"
+      data-section-toggle
       class="iris-focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left"
       aria-expanded={!collapsed}
       aria-label="{collapsed ? 'Show' : 'Hide'} {group.label} sessions{hasHiddenUnread(group)
@@ -1526,7 +1558,7 @@
     {#if groupBy === 'updated'}
       <button
         type="button"
-        class="iris-focus-ring iris-wash-hover grid size-5 shrink-0 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100"
+        class="iris-focus-ring iris-wash-hover grid size-5 shrink-0 place-items-center rounded iris-dim opacity-0 transition-opacity focus-visible:opacity-100 group-hover/hdr:opacity-100 pointer-coarse:size-[44px] pointer-coarse:opacity-100"
         aria-label="New session"
         title="New session"
         onclick={() => onNewSession({ preferredAgentId: agentFilter ?? undefined })}
@@ -1596,7 +1628,7 @@
         {#if search}
           <button
             type="button"
-            class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded px-1 text-xs iris-dim hover:opacity-100"
+            class="iris-search-clear absolute right-1.5 top-1/2 -translate-y-1/2 rounded px-1 text-xs iris-dim hover:opacity-100"
             onclick={() => (search = '')}
             aria-label="Clear search"
             title="Clear search"
@@ -1621,7 +1653,7 @@
       <div class="contents" bind:this={chipRowEl}>
       <button
         type="button"
-        class="shrink-0 px-2.5 py-0.5 {agentFilter === null
+        class="iris-tap shrink-0 px-2.5 py-0.5 {agentFilter === null
           ? 'iris-pill-active font-medium'
           : 'iris-pill'}"
         aria-pressed={agentFilter === null}
@@ -1647,7 +1679,7 @@
           {@const chipText = agentChipLabel(a.name, group.hostName, chipLayout.showHosts, unreadCount)}
           <button
             type="button"
-            class="relative inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-0.5 {agentFilter ===
+            class="iris-tap relative inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-2.5 py-0.5 {agentFilter ===
             a.id
               ? 'iris-pill-active font-medium'
               : 'iris-pill'} {chipDrag?.id === a.id ? 'opacity-60' : ''}"
@@ -1750,6 +1782,18 @@
         </button>
       {/if}
     {:else}
+      {#if viewport.compact && onSearchMessages}
+        <!-- A phone has no Ctrl+K. -->
+        <button
+          type="button"
+          class="iris-row iris-focus-ring mt-1 flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs"
+          data-search-everything
+          onclick={() => onSearchMessages('')}
+        >
+          <SidebarIcon name="search" size={12} class="shrink-0" />
+          <span class="min-w-0 truncate">Search messages, settings and actions</span>
+        </button>
+      {/if}
       <!-- PINNED -->
       {@render sectionHeader(PINNED_SECTION_ID, 'Pinned')}
       {#if !collapsedSet.has(PINNED_SECTION_ID)}
@@ -1761,7 +1805,7 @@
               <span class="grid size-3.5 shrink-0 place-items-center opacity-70">
                 <SidebarIcon name="pin" size={12} />
               </span>
-              <span class="truncate">Shift-click a session to pin</span>
+              <span class="truncate">{viewport.touch ? 'Pin a session from its menu' : 'Shift-click a session to pin'}</span>
             </div>
           {/each}
         </div>

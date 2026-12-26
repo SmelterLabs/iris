@@ -10,6 +10,7 @@ import { CHECK_SESSION } from '../../dev/chatWidthFixtures';
 import { chipFromHostPath } from '../attachments';
 import { getHostCapabilities } from '../attachmentsIpc';
 import { backgroundTaskApi } from '../backgroundTasks';
+import { getSessionMessages } from '../ipc';
 import { createInitialRunState } from '../runs';
 import type { ActiveRunState, BackgroundTask, ChatAttachment, RunApprovalRequest } from '../types';
 import ApprovalCard from './ApprovalCard.svelte';
@@ -285,6 +286,66 @@ describe('the background tasks of a phone', () => {
     await renderChat();
     expect(q('[data-task-pane]')).not.toBeNull();
     expect(q('[data-header-tasks]')).toBeNull();
+  });
+});
+
+describe('the title', () => {
+  it('opens the full title and what the pills say, and closes them again', async () => {
+    await renderChat();
+    const title = q('[data-header-title]')!;
+    expect(title.getAttribute('aria-expanded')).toBe('false');
+    expect(q('[data-header-details]')).toBeNull();
+    title.click();
+    flushSync();
+    expect(title.getAttribute('aria-expanded')).toBe('true');
+    const details = q('[data-header-details]')!.textContent!;
+    for (const part of [SESSION.title, SESSION.agentName, 'Host', '/workspace/demo-app']) expect(details).toContain(part);
+    title.click();
+    flushSync();
+    expect(q('[data-header-details]')).toBeNull();
+  });
+
+  it('is plain text in a larger window, with the running state in words', async () => {
+    await renderChat(runningTurn());
+    expect(q('[data-header-running]')?.getAttribute('aria-label')).toBe('Streaming');
+    setWindow(1280, 800);
+    expect(q('[data-header-title]')).toBeNull();
+    expect(q('[data-header-running]')).toBeNull();
+    expect(q('[data-chat-header-row]')!.textContent).toContain('Streaming');
+  });
+});
+
+describe('the actions of a message', () => {
+  it('have a button under a finger only', async () => {
+    await renderChat();
+    expect(q('[data-message-more]')).toBeNull();
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: coarse)', addEventListener() {}, removeEventListener() {},
+    }));
+    await renderChat();
+    const more = q('[data-message-more="user"]')!;
+    expect(more.getAttribute('aria-label')).toBe('Message actions');
+    expect(more.closest('[data-block-id]')).not.toBeNull();
+  });
+
+  it('keep their button on a message that is only a picture, while there is something in the menu', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: coarse)', addEventListener() {}, removeEventListener() {},
+    }));
+    vi.mocked(getSessionMessages).mockResolvedValueOnce([
+      { id: 1, role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }] },
+    ] as never);
+    const { props } = await renderChat(null, [], { showTimestamps: false, onForkMessage: vi.fn(async () => {}) });
+    const bubble = q('[data-block="user"]')!;
+    expect(bubble.querySelector('img')).not.toBeNull();
+    expect(bubble.querySelector('[data-message-more]')).not.toBeNull();
+    // The line stands under the bubble, which keeps the room for it.
+    expect(bubble.classList.contains('iris-bubble-meta')).toBe(true);
+
+    Object.assign(props, { onForkMessage: undefined });
+    flushSync();
+    expect(bubble.querySelector('[data-message-more]')).toBeNull();
+    expect(bubble.classList.contains('iris-bubble-meta')).toBe(false);
   });
 });
 

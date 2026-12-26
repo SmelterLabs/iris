@@ -2,6 +2,7 @@ import { mount } from 'svelte';
 import './app.css';
 import App from './App.svelte';
 import { installContextMenu, registerMenuArea } from './lib/contextMenu.svelte';
+import { followKeyboardInset } from './lib/keyboardInset';
 import { editableArea, selectionArea } from './lib/contextMenus/editable';
 
 const target = document.getElementById('app');
@@ -13,5 +14,7 @@ if (!target) {
 installContextMenu();
 registerMenuArea(editableArea);
 registerMenuArea(selectionArea);
+
+followKeyboardInset();
 
 mount(App, { target });

@@ -142,7 +142,7 @@
               </button>
               <button
                 type="button"
-                class="iris-focus-ring absolute right-1 grid size-5 place-items-center rounded-full iris-muted opacity-0 focus-visible:opacity-100 group-hover/request:opacity-100 pointer-coarse:static pointer-coarse:size-10 pointer-coarse:opacity-100"
+                class="iris-focus-ring absolute right-1 grid size-5 place-items-center rounded-full iris-muted opacity-0 focus-visible:opacity-100 group-hover/request:opacity-100 pointer-coarse:static pointer-coarse:size-11 pointer-coarse:opacity-100"
                 aria-label={`Actions for ${requestLabel(request)}`}
                 aria-haspopup="menu"
                 title="Rename, move or remove"
@@ -162,7 +162,7 @@
         Ideas
         <button
           type="button"
-          class="iris-focus-ring ml-1.5 rounded px-1 iris-accent-ink hover:underline pointer-coarse:py-2"
+          class="iris-focus-ring ml-1.5 rounded px-1 iris-accent-ink hover:underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           aria-label="Hide ideas"
           title="Turn the ideas off. Settings → New session defaults turns them back on."
           onclick={onHideIdeas}

@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { viewport } from '../compactViewport.svelte';
+  import { openMenuOf, selectionTouching } from '../contextMenu.svelte';
   import { copyText as writeClipboardText } from '../contextMenus/clipboard';
+  import SidebarIcon from './SidebarIcon.svelte';
   import {
     formatFullMessageTime,
     formatMessageTime,
@@ -26,9 +29,15 @@
     name?: string | null;
     /** Message text copied by the Copy button; empty/null hides the button. */
     copyText?: string | null;
+    /** The message's menu has something in it: show its button, where there is no right-click. */
+    menu?: boolean;
   }
 
-  let { atMs, nowMs, side, name = null, copyText = null }: Props = $props();
+  let { atMs, nowMs, side, name = null, copyText = null, menu = false }: Props = $props();
+
+  /** What was selected in the message when the menu button was pressed. */
+  let selected = '';
+  const message = (button: HTMLElement) => button.closest<HTMLElement>('[data-block-id]');
 
   const COPY_FEEDBACK_MS = 1600;
   let copied = $state(false);
@@ -83,7 +92,7 @@
   });
 </script>
 
-{#if name || atMs !== null || canCopy}
+{#if name || atMs !== null || canCopy || (menu && viewport.touch)}
   <div class="iris-msg-meta iris-msg-meta-{side}" data-message-meta={side}>
     {#if name}
       <span class="iris-msg-name" title={name} data-message-name>{name}</span>
@@ -146,6 +155,26 @@
         {#if side === 'user' || copied}
           <span>{copied ? 'Copied' : 'Copy'}</span>
         {/if}
+      </button>
+    {/if}
+    {#if menu && viewport.touch}
+      <button
+        type="button"
+        class="iris-msg-copy iris-msg-more iris-focus-ring iris-wash-hover"
+        aria-label="Message actions"
+        aria-haspopup="menu"
+        data-message-more={side}
+        onpointerdown={(event) => {
+          const target = message(event.currentTarget);
+          selected = target ? selectionTouching(target) : '';
+        }}
+        onclick={(event) => {
+          const target = message(event.currentTarget);
+          if (target) openMenuOf(target, event.currentTarget, selected);
+          selected = '';
+        }}
+      >
+        <SidebarIcon name="kebab" size={14} />
       </button>
     {/if}
   </div>

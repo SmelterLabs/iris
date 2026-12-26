@@ -5,6 +5,7 @@
     resetAccountPoolCooldowns,
     setAccountPoolPriority,
   } from '../ipc';
+  import { viewport } from '../compactViewport.svelte';
   import { clampPopupPosition, portal } from '../menuKeys';
   import { describeProvider } from '../modelDisplay';
   import type { AccountPoolSnapshot, ProviderAccountPool } from '../types';
@@ -155,7 +156,7 @@
   <div class="relative shrink-0" bind:this={rootEl}>
     <button
       type="button"
-      class="iris-pill inline-flex h-6 items-center gap-1.5 px-2.5 text-[11px] compact:h-9"
+      class="iris-pill inline-flex h-6 items-center gap-1.5 px-2.5 text-[11px] iris-tap compact:h-9"
       aria-haspopup="menu"
       aria-expanded={open}
       title={pillTooltip}
@@ -170,7 +171,8 @@
       <div
         use:portal
         bind:this={menuEl}
-        class="iris-float fixed z-[60] w-80 p-3"
+        class="iris-float fixed z-[60] w-80 max-w-[calc(100vw-16px)] p-3"
+        data-accounts-menu
         style="left: {menuPos.x}px; top: {menuPos.y}px;"
         role="menu"
         aria-label="Switch accounts"
@@ -179,7 +181,7 @@
           <div>
             <div class="text-xs font-semibold iris-ink">Accounts</div>
             <div class="text-[11px] iris-muted">
-              {snapshot?.hostName ? `${snapshot.hostName} · ` : ''}Click an account to use it first
+              {snapshot?.hostName ? `${snapshot.hostName} · ` : ''}{viewport.touch ? 'Tap' : 'Click'} an account to use it first
             </div>
           </div>
           <button
@@ -242,8 +244,8 @@
                       disabled={Boolean(switchingId)}
                       onclick={() => handleSelectAccount(group.provider, account.id)}
                     >
-                      <span class="min-w-0 flex-1 truncate">{account.label}</span>
-                      <span class="flex shrink-0 items-center gap-1.5 text-[10px]">
+                      <span class="min-w-0 flex-1 truncate compact:min-w-24 compact:whitespace-normal compact:text-left">{account.label}</span>
+                      <span class="flex shrink-0 items-center compact:min-w-0 compact:shrink compact:text-left gap-1.5 text-[10px]">
                         {#if account.status !== 'ready'}
                           <span class="iris-tint-warn rounded px-1.5 py-0.5">
                             {account.statusDetail ?? account.status}

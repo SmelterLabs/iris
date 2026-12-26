@@ -18,6 +18,7 @@
   import type { SettingsSection } from '../settings/sections';
   import { searchSettings, type SettingsSearchResult } from '../settings/settingsSearch';
   import { matchesShortcut } from '../shortcuts';
+  import { viewport } from '../compactViewport.svelte';
   import type { AgentConfig, HostConfig, SessionSummary } from '../types';
   import SidebarIcon from './SidebarIcon.svelte';
 
@@ -48,7 +49,8 @@
   let query = $state(untrack(() => initialQuery));
   let outcomes = $state.raw<ReadonlyMap<string, AgentOutcome>>(new Map());
   // The pages of Settings are a part of the app of their own, loaded when first needed.
-  let sections = $state.raw<readonly SettingsSection[]>([]);
+  let settingsPages = $state.raw<typeof import('../settings/sections') | null>(null);
+  const sections = $derived<readonly SettingsSection[]>(settingsPages?.settingsSections(viewport.compact) ?? []);
   let inputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
 
@@ -86,7 +88,7 @@
     const returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     inputEl?.focus();
     inputEl?.select();
-    void import('../settings/sections').then((m) => (sections = m.SETTINGS_SECTIONS));
+    void import('../settings/sections').then((m) => (settingsPages = m));
     // A page that finishes loading underneath, such as Settings, may ask for the focus.
     const takeBack = (e: FocusEvent) => {
       if (e.target !== inputEl) inputEl?.focus();
@@ -218,7 +220,7 @@
 {#snippet plainRow(key: string, icon: 'sliders' | 'chevron', label: string, detail: string, open: () => void)}
   {#snippet body()}
     <SidebarIcon name={icon} size={14} class="shrink-0 iris-dim" />
-    <span class="min-w-0 flex-1 truncate text-[13px] iris-ink">{label}</span>
+    <span class="min-w-0 flex-1 truncate text-[13px] iris-ink compact:whitespace-normal">{label}</span>
     <span class="max-w-[45%] shrink-0 truncate text-[11px] iris-dim">{detail}</span>
   {/snippet}
   {@render row(key, open, body)}
@@ -298,7 +300,7 @@
         <div role="group" aria-labelledby="search-group-actions">
           {@render heading('actions', 'Actions')}
           {#each foundActions as action (action.key)}
-            {@render plainRow(action.key, 'chevron', action.label, action.keys, action.run)}
+            {@render plainRow(action.key, 'chevron', action.label, viewport.touch ? '' : action.keys, action.run)}
           {/each}
         </div>
       {/if}

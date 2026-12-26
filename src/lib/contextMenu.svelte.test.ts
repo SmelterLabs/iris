@@ -6,6 +6,7 @@
 import { flushSync, tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  LONG_PRESS_MS,
   MENU_PROBLEM_MS,
   _resetContextMenuForTest,
   closeContextMenu,
@@ -14,6 +15,7 @@ import {
   menuTarget,
   normalizeMenu,
   openContextMenu,
+  openMenuOf,
   registerMenuArea,
   reportMenuProblem,
   resolveMenu,
@@ -81,6 +83,101 @@ afterEach(() => {
   _resetContextMenuForTest();
   document.body.innerHTML = '';
   vi.restoreAllMocks();
+});
+
+describe('a long press', () => {
+  function touch(type: string, target: Element, init: PointerEventInit = {}) {
+    // jsdom has no PointerEvent of its own in every version, so the fields are set by hand.
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 40, clientY: 60, ...init });
+    Object.defineProperties(event, {
+      pointerType: { value: init.pointerType ?? 'touch' },
+      isPrimary: { value: init.isPrimary ?? true },
+    });
+    target.dispatchEvent(event);
+  }
+  const plain = () => document.getElementById('plain')!;
+  const wait = (ms: number) => {
+    vi.advanceTimersByTime(ms);
+    flushSync();
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    registerMenuArea({ id: 'box', selector: '#box', items: entries });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('opens the menu, and lifting the finger is not a tap on what was held', () => {
+    const tapped = vi.fn();
+    plain().addEventListener('click', tapped);
+    touch('pointerdown', plain());
+    wait(LONG_PRESS_MS - 1);
+    expect(menu()).toBeNull();
+    wait(1);
+    expect(menu()).not.toBeNull();
+    expect(menu()!.style.left).toBe('40px');
+
+    touch('pointerup', plain());
+    plain().click();
+    expect(tapped).not.toHaveBeenCalled();
+    expect(menu()).not.toBeNull();
+    // The next tap counts again.
+    touch('pointerdown', plain());
+    touch('pointerup', plain());
+    plain().click();
+    expect(tapped).toHaveBeenCalledOnce();
+  });
+
+  it('opens one menu where the browser reports the press as a right-click itself', () => {
+    touch('pointerdown', plain());
+    rightClick(plain());
+    const first = contextMenuState.open;
+    expect(first).not.toBeNull();
+    wait(LONG_PRESS_MS);
+    expect(contextMenuState.open).toBe(first);
+  });
+
+  it.each([
+    ['the finger moves', () => touch('pointermove', plain(), { clientX: 60 })],
+    ['the finger lifts', () => touch('pointerup', plain())],
+    ['the browser takes the touch to scroll', () => touch('pointercancel', plain())],
+  ])('does nothing when %s', (_what, happen) => {
+    touch('pointerdown', plain());
+    wait(LONG_PRESS_MS / 2);
+    happen();
+    wait(LONG_PRESS_MS);
+    expect(menu()).toBeNull();
+  });
+
+  it('leaves a mouse, text that can be selected and links to what they do already', () => {
+    touch('pointerdown', plain(), { pointerType: 'mouse' });
+    wait(LONG_PRESS_MS);
+    touch('pointerdown', document.getElementById('text')!);
+    wait(LONG_PRESS_MS);
+    box.insertAdjacentHTML('beforeend', '<a id="link" href="#x">Link</a>');
+    touch('pointerdown', document.getElementById('link')!);
+    wait(LONG_PRESS_MS);
+    expect(menu()).toBeNull();
+  });
+});
+
+describe('openMenuOf', () => {
+  it('shows from a button what a right-click on the element offers, in a browser too', async () => {
+    _resetContextMenuForTest({ desktop: false });
+    const items = vi.fn((_context: { selection: string; asked: boolean }) => entries());
+    registerMenuArea({ id: 'text', selector: '#text', desktopOnly: true, items });
+    const text = document.getElementById('text')!;
+    const button = document.getElementById('plain')!;
+
+    expect(openMenuOf(text, button, 'Some')).toBe(true);
+    await settle();
+    expect(labels()).toContain('Rename');
+    expect(items.mock.calls[0][0]).toMatchObject({ selection: 'Some', asked: true });
+    key('Escape');
+    await settle();
+    expect(document.activeElement).toBe(button);
+    expect(openMenuOf(box, button)).toBe(false);
+  });
 });
 
 describe('what a right-click shows', () => {

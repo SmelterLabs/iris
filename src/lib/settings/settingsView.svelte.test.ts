@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** Settings as a person uses it: the headings, the search box and what a result opens. */
-import { flushSync, mount, tick, unmount } from 'svelte';
+import { createRawSnippet, flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SidebarViewMenu from '../components/SidebarViewMenu.svelte';
 import SettingsView from './SettingsView.svelte';
@@ -20,7 +20,14 @@ const ui = {
   agentSettings: { defaultModel: null, fallbackModels: [], agents: [] },
 };
 
-function open(sectionId = 'appearance', overrides: Partial<typeof ui> = {}) {
+function setWindow(width: number, height: number) {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
+  window.dispatchEvent(new Event('resize'));
+  flushSync();
+}
+
+function open(sectionId = 'appearance', overrides: Partial<typeof ui> = {}, extra: Record<string, unknown> = {}) {
   const onUiChange = vi.fn();
   const props = $state({
     sectionId,
@@ -31,6 +38,7 @@ function open(sectionId = 'appearance', overrides: Partial<typeof ui> = {}) {
     onSectionChange: (id: string) => (props.sectionId = id),
     onUiChange,
     onClose,
+    ...extra,
   });
   mounted.push(mount(SettingsView, { target: document.body, props: props as never }));
   flushSync();
@@ -63,6 +71,7 @@ afterEach(async () => {
   window.removeEventListener('keydown', closeOnEscape);
   for (const app of mounted.splice(0)) await unmount(app);
   document.body.innerHTML = '';
+  setWindow(1024, 768);
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -105,14 +114,17 @@ describe('Settings view', () => {
   });
 
   it('opens a clicked result, and on a narrow window shows the pages again', async () => {
-    vi.stubGlobal('matchMedia', () => ({ matches: true }));
-    open();
+    setWindow(390, 844);
+    open('appearance', {}, { pageRequest: 0 });
     type('menu transparency');
     document.querySelector<HTMLElement>('[data-settings-result]')!.click();
     for (let i = 0; i < 5; i += 1) await tick();
+    expect(marked()?.textContent).toContain('Menu transparency');
+    expect(document.querySelector('[data-settings-list]')).toBeNull();
+    document.querySelector<HTMLElement>('[data-settings-back]')!.click();
+    flushSync();
     expect(box().value).toBe('');
     expect(document.querySelector('[data-settings-nav="appearance"]')).not.toBeNull();
-    expect(marked()?.textContent).toContain('Menu transparency');
   });
 
   it('keeps focus in the search box when a result is clicked', async () => {
@@ -205,5 +217,56 @@ describe('words for grouping and ordering', () => {
     expect(group.querySelector('[aria-checked="true"]')!.textContent!.trim()).toBe('Off');
     group.querySelector<HTMLElement>('[data-choice="asc"]')!.click();
     expect(onUiChange).toHaveBeenCalledWith({ orderDirection: 'asc' });
+  });
+});
+
+describe('Settings on a phone', () => {
+  const list = () => document.querySelector('[data-settings-list]');
+  const page = () => document.querySelector('[data-settings-page]');
+  const status = createRawSnippet(() => ({ render: () => '<div data-status-test>Readings</div>' }));
+
+  it('opens on the list of pages, and on the page itself when one was asked for', () => {
+    setWindow(390, 844);
+    open('appearance', {}, { pageRequest: 0 });
+    expect(list()).not.toBeNull();
+    expect(page()).toBeNull();
+    document.querySelector<HTMLElement>('[data-settings-nav="sidebar"]')!.click();
+    flushSync();
+    expect(list()).toBeNull();
+    expect(title()).toBe('Sidebar');
+  });
+
+  it('goes straight to a page something else in Iris asked for', () => {
+    setWindow(390, 844);
+    open('about', {}, { pageRequest: 1 });
+    expect(list()).toBeNull();
+    expect(title()).toBe('About');
+  });
+
+  it('shows the list beside the page on its side, and on a desktop', () => {
+    for (const [width, height] of [[844, 390], [1280, 800]]) {
+      setWindow(width, height);
+      open();
+      expect(list()).not.toBeNull();
+      expect(page()).not.toBeNull();
+      expect(document.querySelector('[data-settings-back]')).toBeNull();
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('has the readings of the status bar as its first page, and says there that an update waits', () => {
+    setWindow(390, 844);
+    open('appearance', {}, { pageRequest: 0, status, updateAvailable: true });
+    const first = document.querySelector<HTMLElement>('[data-settings-nav]')!;
+    expect(first.dataset.settingsNav).toBe('status');
+    expect(first.querySelector('[data-settings-update]')).not.toBeNull();
+    first.click();
+    flushSync();
+    expect(document.querySelector('[data-status-test]')?.textContent).toBe('Readings');
+  });
+
+  it('has no Status page where the status bar itself is shown', () => {
+    open();
+    expect(document.querySelector('[data-settings-nav="status"]')).toBeNull();
   });
 });

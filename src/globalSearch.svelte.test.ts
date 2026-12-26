@@ -115,6 +115,35 @@ it('opens a setting on its page and marks it', async () => {
   expect(query('[data-setting-found]')!.textContent).toContain('Menu transparency');
 });
 
+it('finds the Status page on a phone, in place of the settings of a status bar it does not have', async () => {
+  const width = window.innerWidth;
+  const setWidth = (value: number) => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value });
+    window.dispatchEvent(new Event('resize'));
+    flushSync();
+  };
+  const settings = () => rows().filter((key) => /^(page|setting):/.test(key ?? ''));
+  try {
+    press('k', { ctrlKey: true });
+    await vi.dynamicImportSettled();
+    await type('gpu');
+    expect(settings()).toContain('setting:appearance:Status bar GPU status');
+    expect(settings()).not.toContain('page:status');
+
+    setWidth(384);
+    expect(settings()).toContain('page:status');
+    expect(settings()).not.toContain('setting:appearance:Status bar GPU status');
+
+    query('[data-search-result="page:status"]')!.click();
+    await settle();
+    await vi.dynamicImportSettled();
+    await settle();
+    expect(query('.iris-settings-surface h1')!.textContent).toBe('Status');
+  } finally {
+    setWidth(width);
+  }
+});
+
 it('finds a line in an old reply, reads back to it and shows that message', async () => {
   answer({ hits: [flashHit] });
   const page = (first: number, rows: object[], cursor: string | null) => ({

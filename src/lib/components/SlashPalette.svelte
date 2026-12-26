@@ -15,6 +15,7 @@
 
 <div
   class="iris-float absolute bottom-full left-0 right-0 z-30 mb-1.5 in-data-[palette-side=below]:bottom-auto in-data-[palette-side=below]:top-full in-data-[palette-side=below]:mb-0 in-data-[palette-side=below]:mt-1.5 max-h-[min(16rem,var(--iris-palette-max-h,16rem))] overflow-y-auto p-1.5"
+  data-slash-palette
 >
   <div class="mb-1 flex items-center justify-between px-2 py-0.5 text-scaled-[10px] uppercase tracking-wider iris-dim">
     <span>Commands &amp; Agent Skills</span>

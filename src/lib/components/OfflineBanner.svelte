@@ -44,7 +44,7 @@
 </script>
 
 {#if errors.length > 0}
-  <div class="iris-tint-warn shrink-0 px-2.5 py-1 text-scaled-[11px]">
+  <div class="iris-tint-warn shrink-0 px-2.5 py-1 text-scaled-[11px]" data-phone-ui>
     <div class="flex items-center justify-between gap-2">
       <span class="truncate">
         {errors.length} offline ({errors.map((e) => e.agentName).join(', ')})

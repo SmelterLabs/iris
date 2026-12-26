@@ -208,7 +208,7 @@ Sending the first message creates the session with what is shown. **After that, 
 
 Under the message box of a new chat you find your saved requests and three ideas. **A click only puts the text in the box; nothing is sent until you send it.** Text you typed yourself stays, and the request is added below it; another click swaps the request.
 
-- **Save a request:** in the desktop app, right-click a message you sent, select **Save request**, then **this project only** or **Every project**. Iris asks each time. Only the text is saved, up to 20,000 characters, without attachments. The **Saved** row appears once there is something in it. In a browser the message keeps the browser's own menu, so save requests in the desktop app; they show up in both.
+- **Save a request:** in the desktop app, right-click a message you sent (on a phone or tablet, tap **⋮** under it), select **Save request**, then **this project only** or **Every project**. Iris asks each time. Only the text is saved, up to 20,000 characters, without attachments. The **Saved** row appears once there is something in it. In a browser on a computer the message keeps the browser's own menu, so save requests in the desktop app or on a phone; they show up everywhere.
 - **Rename, reorder or remove:** open the **⋮** menu on a saved request. A new name changes only the label, not the text. Removing asks first.
 - **Ideas:** **Hide** turns them off. To see them again, turn on **Settings → New session defaults → Ideas in a new chat**.
 
@@ -1249,15 +1249,23 @@ A device is paired per browser. If you pair in one browser and install from anot
 In a phone-sized window Iris is one column, with controls sized for a thumb.
 
 - **Top bar:** the sidebar button, **Sessions** and **Schedules**, **+** for a new session, and Settings. A session waiting for you shows as a count beside the tabs; tap it to go there, or to see the list when there are several.
-- **Sessions:** tap the sidebar button to open the session drawer. The host pills and **Accounts** are at its foot.
+- **Sessions:** tap the sidebar button to open the session drawer. The host pills and **Accounts** are at its foot. **Search messages, settings and actions** near the top is what `Ctrl+K` opens on a computer.
+- **Menus:** what a right-click offers on a computer opens with a long press: on a session, a project heading, an agent chip, a code block's top bar or the model button. Sessions, project headings and messages also have a **⋮** button. A choice that is not available says why under its name.
+- **Moving a project:** open the **⋮** menu of its heading and choose **Move up** or **Move down**.
+- **Chat title:** tap it to read the whole title with the agent, host, project, folder and branch. Tap again to close. The small pulsing dot beside it means that the agent is working, or needs your approval when it is amber.
+- **Messages:** **⋮** beside **Copy** holds **Quote in reply**, **Copy as Markdown**, **Save request** and **Fork from here**. Select some words first to quote only those, or to ask about them in a new session. Tap the time of a message for its full date.
 - **Chat:** replies and the message box take the full width. A wide table or code block scrolls sideways inside the message.
 - **Message box:** in a chat it is one line that names the folder and the model. Tap it, or the arrow, to write: the agent, folder and model buttons come back above **Send**; the agent and folder names shorten so that the model stays in view. Tap the chat to make it one line again. It stays open while it holds a message and while an agent works.
 - **While an agent works:** **Stop** is the red square at the right end of the message box, always in the same place. Once you type or attach something, **When done** (**Send when done**) and **Steer** appear beside it. At a large chat text size these buttons stop growing where they would no longer fit.
+- **What the agent did:** tap a line to see its details. A long tool name is shortened so that you still see what it did and how long it took.
 - **Background tasks:** their number stands beside the chat's title. Tap it to open the list and again to close it.
 - **Approvals:** **Deny** and **Approve Once** stand side by side in large buttons, with **Always Allow** and **Allow Session** below them.
 - **Photos and files:** tap **+**, then **Upload photos or images** to take a picture or choose one, or **Upload files** for anything else.
-- **Workspace rail:** opens over the whole chat. Tap **×** to return.
-- **No status bar:** the version and updates are in **Settings → About**; the ring beside **Send** shows the context window.
+- **Workspace rail:** opens over the whole chat, with the name of every tab; swipe the row of tabs sideways for the rest. Tap **×** to return. In **Files**, the **⋮** at the end of a row opens its actions.
+- **Settings:** opens on the list of pages. Tap a page to open it and the arrow at its top left to return to the list. Pages about a mouse or the status bar leave out what a phone does not have. In **Accounts**, **↑** and **↓** change which account is used first.
+- **Status:** a phone has no status bar. **Settings → Status** shows the same and more: every gateway and whether it is online, the figures of the open chat, the GPUs (**Details** lists each one and the loaded models), account usage, and the versions. When an update is ready, a dot on the gear in the top bar says so, and **Update available** stands on that page and beside **Status** in the list.
+- **Schedules:** the host, agent and state filters are behind **Filters**, which shows how many are in use.
+- **Dialogs** end above the keyboard and scroll inside themselves; the main buttons of longer forms stay in view.
 - **On its side:** a phone held sideways keeps the same single column. The message box is one line there also while an agent works, with **Stop** at its end, and the approval buttons are in one row. When an approval or a waiting message leaves too little height, the area scrolls: **Stop** stays in view and you swipe down for the rest.
 
 ### What's different in the browser

@@ -107,7 +107,8 @@
         : shownWidth,
   );
   const paneWidth = $derived(isSplit ? Math.floor(effectiveRailWidth / 2) : effectiveRailWidth);
-  const showLabels = $derived(rightRailShowsLabels(paneWidth));
+  // Over the whole phone the strip scrolls, so every tab can carry its name.
+  const showLabels = $derived(overlay || rightRailShowsLabels(paneWidth));
   const nextPreset = $derived(nextRightRailPreset(shownWidth, viewportWidth, reservedWidth));
   const splitShortcut = shortcutLabel('app.splitRightRail');
 
@@ -395,12 +396,19 @@
       if (nameFits[paneKey] !== fits) nameFits[paneKey] = fits;
     }
 
+    /** The strip of a phone scrolls sideways: the open tab is brought into it. */
+    function reveal() {
+      if (strip.scrollWidth <= strip.clientWidth) return;
+      strip.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+    }
+
     function watch() {
       observer?.disconnect();
       observer?.observe(strip);
       const name = strip.querySelector('[data-tab-name]');
       if (name) observer?.observe(name);
       measure();
+      reveal();
     }
 
     watch();

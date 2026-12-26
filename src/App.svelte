@@ -278,6 +278,7 @@
     mergeSessionMetrics,
     parseHiddenStatusItems,
     parseStatusBarAccountUsage,
+    updateAvailable as appUpdateAvailable,
     summarizeAccountUsage,
     toSessionMetricsView,
     type ProviderUsageSummary,
@@ -781,6 +782,8 @@
   // The Settings view is mounted only while open; the last section is remembered.
   let settingsOpen = $state(false);
   let settingsSectionId = $state('appearance');
+  /** Counts requests for one page since Settings was opened; 0 while nobody asked for one. */
+  let settingsPageRequest = $state(0);
   const settingsShortcut = shortcutLabel('app.openSettings');
   let focusBeforeSettings: HTMLElement | null = null;
 
@@ -788,6 +791,7 @@
   function setSettingsOpen(open: boolean) {
     if (open === settingsOpen || (open && !bootstrap)) return;
     if (open) {
+      settingsPageRequest = 0;
       focusBeforeSettings =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
       settingsOpen = true;
@@ -3614,6 +3618,8 @@
   }
 
   const isMobileViewport = $derived(viewport.compact);
+  /** A larger window says it in the status bar, which a phone does not have. */
+  const updateOnGear = $derived(isMobileViewport && appUpdateAvailable(deployStatus, updateCheck));
   let mobileDrawerOpen = $state(false);
   let windowWidth = $state(0);
   const railBesideChat = $derived(shownRightRail.open && !rightRailMaximized && !isMobileViewport);
@@ -3836,6 +3842,7 @@
   function openSettingsSection(sectionId: string) {
     settingsSectionId = sectionId;
     setSettingsOpen(true);
+    settingsPageRequest += 1;
   }
 
   function toggleRightRail() {
@@ -5088,14 +5095,14 @@
 
 <div class="flex h-full w-full flex-col overflow-clip bg-transparent pb-[env(safe-area-inset-bottom)] iris-text">
   <!-- Top Header Bar -->
-  <header class="iris-topbar flex h-11 shrink-0 items-center justify-between gap-2 px-2.5 compact:h-12 compact:pl-[max(0.625rem,env(safe-area-inset-left))] compact:pr-[max(0.625rem,env(safe-area-inset-right))] sm:px-3">
+  <header class="iris-topbar flex h-11 shrink-0 items-center justify-between gap-2 px-2.5 compact:gap-1 compact:h-12 compact:pl-[max(0.625rem,env(safe-area-inset-left))] compact:pr-[max(0.625rem,env(safe-area-inset-right))] sm:px-3">
     <!-- In a compact window this side gives way (and clips) before the actions on the right
          do, so New session and Settings are always in reach. -->
-    <div class="flex min-w-0 shrink-0 items-center gap-2 compact:shrink compact:overflow-hidden sm:gap-3">
+    <div class="flex min-w-0 shrink-0 items-center gap-2 compact:shrink compact:gap-[5px] sm:gap-3">
       <div class="flex shrink-0 items-center gap-2">
         <button
           type="button"
-          class="iris-wash-hover -ml-1 flex h-7 w-7 items-center justify-center rounded-md iris-dim compact:h-10 compact:w-10"
+          class="iris-wash-hover iris-tap -ml-1 flex h-7 w-7 items-center justify-center rounded-md iris-dim compact:ml-0 compact:h-9 compact:w-9"
           onclick={toggleSidebar}
           aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'}
           aria-expanded={!sidebarHidden}
@@ -5134,9 +5141,9 @@
         {/if}
       </div>
 
-      <nav class="flex shrink-0 items-center gap-1 text-xs sm:ml-2">
+      <nav class="flex shrink-0 items-center gap-1 compact:min-w-0 compact:shrink text-xs sm:ml-2">
         <button
-          class="iris-tab rounded-md px-2.5 py-1 compact:py-2.5 compact:text-[13px] {activeView === 'sessions' ? 'iris-tab-active' : ''}"
+          class="iris-tab rounded-md px-2.5 py-1 compact:min-h-11 compact:min-w-11 compact:truncate compact:px-2 compact:text-[13px] {activeView === 'sessions' ? 'iris-tab-active' : ''}"
           onclick={() => {
             setSettingsOpen(false);
             activeView = 'sessions';
@@ -5145,7 +5152,7 @@
           Sessions
         </button>
         <button
-          class="iris-tab rounded-md px-2.5 py-1 compact:py-2.5 compact:text-[13px] {activeView === 'crons' ? 'iris-tab-active' : ''}"
+          class="iris-tab rounded-md px-2.5 py-1 compact:min-h-11 compact:min-w-11 compact:truncate compact:px-2 compact:text-[13px] {activeView === 'crons' ? 'iris-tab-active' : ''}"
           onclick={() => {
             setSettingsOpen(false);
             activeView = 'crons';
@@ -5159,7 +5166,7 @@
         <button
           type="button"
           bind:this={waitingCountEl}
-          class="iris-tint-warn inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90 compact:px-3 compact:py-2 compact:text-xs"
+          class="iris-tint-warn inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition hover:opacity-90 iris-tap compact:h-9 compact:min-w-9 compact:justify-center compact:px-2.5 compact:text-xs"
           aria-label={waitingForUserLabel}
           aria-haspopup={waitingForUserCount > 1 ? 'dialog' : undefined}
           aria-expanded={waitingForUserCount > 1 ? waitingListOpen : undefined}
@@ -5174,18 +5181,18 @@
     <!-- Live Host Health Strip, on the left after the view tabs. The host pills scroll inside
          their own slot when the window is narrow; All, Accounts and Settings keep their place,
          and the actions on the right always stand clear of the hosts. -->
-    <div class="flex min-w-0 flex-1 items-center pl-1 text-[11px] sm:pl-3" data-topbar-hosts>
+    <div class="flex min-w-0 flex-1 items-center pl-1 text-[11px] compact:pl-0 sm:pl-3" data-topbar-hosts>
       {#if !isMobileViewport}
         {@render hostStrip()}
       {/if}
     </div>
 
-    <div class="ml-2 flex shrink-0 items-center gap-1.5 text-[11px] sm:ml-5" data-topbar-actions>
+    <div class="ml-2 flex shrink-0 items-center gap-1.5 text-[11px] compact:ml-1 compact:gap-[9px] sm:ml-5" data-topbar-actions>
       {#if isMobileViewport}
         <!-- A phone has no room for the hosts and accounts here; they are in the drawer. -->
         <button
           type="button"
-          class="iris-pill inline-flex h-10 w-10 shrink-0 items-center justify-center"
+          class="iris-pill iris-tap inline-flex h-9 w-9 shrink-0 items-center justify-center"
           disabled={!bootstrap}
           aria-label="New session"
           data-topbar-new-session
@@ -5204,11 +5211,11 @@
 
       <button
         type="button"
-        class="inline-flex h-6 w-6 shrink-0 items-center justify-center compact:h-10 compact:w-10 {settingsOpen
+        class="iris-tap relative inline-flex h-6 w-6 shrink-0 items-center justify-center compact:h-9 compact:w-9 {settingsOpen
           ? 'iris-pill-active'
           : 'iris-pill'}"
         disabled={!bootstrap}
-        aria-label="Settings"
+        aria-label={updateOnGear ? 'Settings, update available' : 'Settings'}
         aria-pressed={settingsOpen}
         title="Settings ({settingsShortcut})"
         onclick={() => setSettingsOpen(!settingsOpen)}
@@ -5228,6 +5235,13 @@
             d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
           />
         </svg>
+        {#if updateOnGear}
+          <span
+            class="pointer-events-none absolute right-0 top-0 h-2.5 w-2.5 rounded-full"
+            style="background: var(--accent);"
+            data-topbar-update
+          ></span>
+        {/if}
       </button>
     </div>
   </header>
@@ -5264,9 +5278,9 @@
   />
 
   {#if actionError}
-    <div class="iris-tint-err flex items-center justify-between px-3 py-1.5 text-xs">
-      <span>{actionError}</span>
-      <button class="iris-wash-hover rounded px-1.5" onclick={() => (actionError = null)}>×</button>
+    <div class="iris-tint-err flex items-center justify-between px-3 py-1.5 text-xs" data-phone-ui>
+      <span class="min-w-0 [overflow-wrap:anywhere]">{actionError}</span>
+      <button class="iris-wash-hover shrink-0 rounded px-1.5" aria-label="Dismiss" onclick={() => (actionError = null)}>×</button>
     </div>
   {/if}
 
@@ -5286,8 +5300,9 @@
       onWidthChange={handleSidebarWidthChange}
     >
     {#snippet drawerFooter()}
-      <div class="iris-hairline-t flex min-w-0 items-center gap-2 px-2.5 py-2 text-[11px]" data-drawer-footer>
-        <div class="flex min-w-0 flex-1 items-center">
+      <div class="iris-hairline-t flex min-w-0 flex-wrap items-center gap-x-2 gap-y-[5px] px-2.5 py-2 text-[11px]" data-drawer-footer>
+        <!-- A line of their own: beside the accounts there is room for one host. -->
+        <div class="flex min-w-0 basis-full items-center">
           {@render hostStrip()}
         </div>
         {@render accountSwitcher()}
@@ -5693,6 +5708,9 @@
           onClose={() => setSettingsOpen(false)}
           reveal={settingReveal}
           onRevealed={() => (settingReveal = null)}
+          pageRequest={settingsPageRequest}
+          updateAvailable={appUpdateAvailable(deployStatus, updateCheck)}
+          status={isMobileViewport ? phoneStatus : undefined}
         />
       {/await}
     {/if}
@@ -5712,13 +5730,22 @@
   {/if}
 
   <!-- Status bar: below the sidebar, the chat and any side panel, across the whole window.
-       A phone has no room for it: the version and updates are in Settings, About. -->
-  {#if statusBarVisible && bootstrap && !isMobileViewport}
-    {@const barSession =
-      !settingsOpen && activeView === 'sessions' ? selectedSession : null}
+       A phone has no room for it: what it shows is a page of Settings there. -->
+  {#if statusBarVisible && !isMobileViewport}
+    {@render statusBar(!settingsOpen && activeView === 'sessions' ? selectedSession : null, false)}
+  {/if}
+</div>
+
+{#snippet phoneStatus()}
+  {@render statusBar(selectedSession, true)}
+{/snippet}
+
+{#snippet statusBar(barSession: SessionSummary | null, asPage: boolean)}
+  {#if bootstrap}
     {@const barKey = barSession ? sessionKey(barSession) : null}
     <StatusBar
       {density}
+      {asPage}
       sessionActive={barSession !== null}
       metrics={barKey ? (metricsBySession[barKey] ?? null) : null}
       runUsage={barKey ? (activeRuns[barKey]?.usage ?? null) : null}
@@ -5753,9 +5780,11 @@
       gpuFocused={windowFocused}
       gpuAgents={bootstrap.config.agents}
       gpuAgentId={barSession?.agentId ?? null}
+      hostStates={hostHealth}
+      onOpenSection={openSettingsSection}
     />
   {/if}
-</div>
+{/snippet}
 
 <UpdateDialog
   open={updateDialogOpen}
@@ -5774,10 +5803,7 @@
   onUpdateStarted={() => {
     deployRevealRequest += 1;
   }}
-  onOpenSettingsAbout={() => {
-    settingsSectionId = 'about';
-    setSettingsOpen(true);
-  }}
+  onOpenSettingsAbout={() => openSettingsSection('about')}
 />
 
 <DownloadToast />
