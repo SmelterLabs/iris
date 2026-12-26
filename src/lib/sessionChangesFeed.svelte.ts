@@ -71,6 +71,10 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
   const sessionKey = $derived(artifactSessionKey(session));
   const folder = $derived(changesFolder(session));
   const activeRun = $derived(context.activeRun ?? null);
+  // Every streamed piece of a reply replaces the run and the session. What the lists below are
+  // worked out from stays the same until it changes: the calls of the run, and the folder.
+  const toolCalls = $derived(activeRun?.toolCalls);
+  const sessionCwd = $derived(session?.cwd?.trim() || null);
   const hostSuppliesHistory = $derived('sessionHistoryFiles' in context);
 
   let changes = $state.raw<SessionChanges | null>(null);
@@ -111,7 +115,7 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
     }
   });
 
-  const sessionBaseDir = $derived(session?.cwd?.trim() || folder);
+  const sessionBaseDir = $derived(sessionCwd || folder);
 
   const persistedHistory = $derived.by((): ExtractedSessionFiles | null => {
     if (!hostSuppliesHistory) {
@@ -153,14 +157,13 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
   });
 
   const liveTouched = $derived(
-    extractSessionFilesFromRun(activeRun, sessionBaseDir, persistedHistory?.callIds),
+    extractSessionFilesFromRun(toolCalls && { toolCalls }, sessionBaseDir, persistedHistory?.callIds),
   );
+  const completedEdits = $derived(completedMutatingToolCount(toolCalls && { toolCalls }));
   const sessionTouched = $derived(
     mergeSessionTouchedFiles(persistedHistory?.files ?? [], liveTouched, sessionBaseDir),
   );
-  const sessionRows = $derived(
-    reconcileSessionChanges(sessionTouched, changes, session?.cwd?.trim() || null),
-  );
+  const sessionRows = $derived(reconcileSessionChanges(sessionTouched, changes, sessionCwd));
   const historyTruncated = $derived(hostSuppliesHistory ? backfillTruncated : standaloneTruncated);
   const sessionHistoryKnown = $derived(
     !session ||
@@ -346,7 +349,7 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
   $effect(() => {
     const target = `${sessionKey}\n${folder ?? ''}`;
     const status = session?.status ?? null;
-    const mutatingDone = completedMutatingToolCount(activeRun);
+    const mutatingDone = completedEdits;
     const onScreen = active;
     untrack(() => {
       if (target !== lastTarget) {

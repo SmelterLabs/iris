@@ -268,6 +268,37 @@ describe('durable run SSE reducer', () => {
   });
 });
 
+describe('the tool calls of a run', () => {
+  it('stay the same list until a call starts or ends', () => {
+    let state = createInitialRunState({ runId: 'run_1', agentId: 'agent-alpha', sessionId: 'session-1', userText: 'Go' });
+    let seq = 0;
+    const apply = (event: Record<string, unknown>) =>
+      (state = applyRunStreamPayload(state, framePayload('run_1', (seq += 1), event), 1000 + seq));
+    apply({ event: 'tool.started', tool: 'patch', preview: 'a.ts', tool_call_id: 'tc_1' });
+
+    // The Changes and Environment tabs work out their list of files anew when this list is replaced.
+    const calls = state.toolCalls;
+    for (const event of [
+      { event: 'message.delta', delta: 'word ' },
+      { event: 'reasoning.delta', delta: 'thought ' },
+      { event: 'reasoning.available', text: 'Thought.' },
+      { event: 'message.interim', text: 'Still at it.' },
+      { event: 'approval.request', request_id: 'p_1', command: 'ls' },
+      { event: 'approval.settled', request_id: 'p_1' },
+    ]) {
+      const before = state;
+      expect(apply(event)).not.toBe(before);
+      expect(state.toolCalls, event.event).toBe(calls);
+    }
+
+    apply({ event: 'tool.completed', tool: 'patch', tool_call_id: 'tc_1' });
+    expect(state.toolCalls).not.toBe(calls);
+    const ended = state.toolCalls;
+    apply({ event: 'run.completed', output: 'Done' });
+    expect(state.toolCalls).toBe(ended);
+  });
+});
+
 describe('answered approvals', () => {
   function waitingRun(requestId: string | null) {
     const run = createInitialRunState({ runId: 'run_1', agentId: 'agent-alpha', sessionId: 'session-1', userText: 'hello' });
