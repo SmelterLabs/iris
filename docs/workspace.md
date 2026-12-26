@@ -506,7 +506,7 @@ Run the project gates listed under [Verification](../TECHNICAL-GUIDE.md#verifica
 
 What an agent's calls do to the Sandbox tab is unit-tested from run events on (`sandboxSessions.test.ts`), and with the real rail and tab in `sandboxSurfaces.svelte.test.ts`. The few lines in `App.svelte` that connect the two (`advanceRun`, `applyRailState`: saving, maximized, session on screen) have no automated test.
 
-**By hand.** Start a test window with `IRIS_ALLOW_MULTI_INSTANCE=1`, a scratch `IRIS_CONFIG_PATH`, and (to inspect without the mouse) `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` plus a scratch `WEBVIEW2_USER_DATA_FOLDER`. Then:
+**By hand.** Start a test window with `IRIS_ALLOW_MULTI_INSTANCE=1`, `IRIS_WEB_ACCESS_LOCAL_ONLY=1`, a scratch `IRIS_CONFIG_PATH`, and (to inspect without the mouse) `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port>` plus a scratch `WEBVIEW2_USER_DATA_FOLDER`. Then:
 
 - **Artifacts:** one file of each format, a self-contained page close to 25 MB (preview and source), a missing file, an oversized file, an archive and a `.env`, for a local agent and for a remote one with and without the plugin. Use each button that opens or saves a file. Click **Download** with a real pointer: WebView2 asks before a second download that no click started, so scripted clicks stall there.
 - **Files:** a session in a repository with changes. Try the tree, the filter, both toggles, every row action and a session switch.
