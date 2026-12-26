@@ -35,7 +35,7 @@
     storeHeldMessage,
     type HeldMessage,
   } from './lib/heldMessages';
-  import { sandboxForTool, showSandbox, type SandboxConfig } from './lib/sandboxes';
+  import { showSandbox, type SandboxConfig } from './lib/sandboxes';
   import { listSandboxes, listenSandboxesChanged } from './lib/sandboxesIpc';
   import RailToggleButton from './lib/components/RailToggleButton.svelte';
   import SearchDialog from './lib/components/SearchDialog.svelte';
@@ -115,6 +115,7 @@
     applyPolledRunStatus,
     applyRunStreamPayload,
     noteMissedPart,
+    sawWholeRun,
     buildApprovalResponseBody,
     clearAnsweredQuestion,
     couldAllowQueued,
@@ -338,9 +339,13 @@
   import {
     NO_SESSION_KEY,
     SANDBOX_TAB,
+    closeSandboxByHand,
+    endReply,
+    followAgentCalls,
     forgetSandboxUse,
     initialRailState,
     moveSandboxUse,
+    sandboxCallsBetween,
     selectSandbox,
     selectedSandboxId,
     setRail,
@@ -959,8 +964,6 @@
   let unlistenSandboxes: (() => void) | null = null;
   const NO_TABS: readonly RightRailTabId[] = [];
   const SANDBOX_ONLY: readonly RightRailTabId[] = [SANDBOX_TAB];
-  /** The run the Sandbox tab was last opened for: once per reply, so closing the rail sticks. */
-  let sandboxShownForRun: string | null = null;
   // Sessions with a turn in progress that this window is not streaming (see remoteRunning.ts).
   let remoteRunning = $state<ReadonlySet<string>>(new Set());
   let remoteRunningTimer: ReturnType<typeof setTimeout> | null = null;
@@ -3243,24 +3246,16 @@
     const request = waitingRequest(next);
     if (request && request !== waitingRequest(prev)) notifyApprovalNeeded(next);
 
-    // The agent on screen started a tool that works in a sandbox: show that sandbox.
-    if (
-      next.toolCalls.length > prev.toolCalls.length &&
-      key === selectedSessionKey &&
-      activeView === 'sessions' &&
-      sandboxShownForRun !== next.runId
-    ) {
-      const call = next.toolCalls[next.toolCalls.length - 1];
-      const sandbox = sandboxForTool(agentSandboxes, call.tool, call.preview);
-      if (sandbox) {
-        sandboxShownForRun = next.runId;
-        setRightRailOpen(true, SANDBOX_TAB);
-        railState = selectSandbox(railState, key, sandbox.id);
-        // A mounted tab switches and reconnects now. One that is still loading reads the
-        // selection just recorded for this session, so nothing is left waiting for a mount
-        // that could happen in another session.
-        showSandbox(sandbox.id, { onlyIfMounted: true });
-      }
+    // The agent started working in a sandbox (shown for the chat on screen), or gave one back.
+    const sandboxCalls = sandboxCallsBetween(agentSandboxes, prev.toolCalls, next.toolCalls);
+    if (sandboxCalls.length > 0) {
+      const onScreen = Boolean(bootstrap) && key === railKey;
+      const followed = followAgentCalls(railState, key, next.runId, onScreen, sandboxCalls);
+      applyRailState(followed.state);
+      // A mounted tab switches and reconnects now. One that is still loading reads the
+      // selection just recorded for this session, so nothing is left waiting for a mount
+      // that could happen in another session.
+      if (followed.show) showSandbox(followed.show, { onlyIfMounted: true });
     }
 
     // A finished tool means a model call has completed, so the context size has moved.
@@ -3284,6 +3279,9 @@
     }
 
     if (!wasTerminal && isRunTerminal(next.status)) {
+      // Only here, where the events told how the run ended. Of a run whose end had to be asked
+      // for, steps may be missing, and one of them may have used the sandbox.
+      if (sawWholeRun(next)) applyRailState(endReply(railState, key, next.runId));
       void finalizeCompletedRun(key, next);
       return;
     }
@@ -3658,11 +3656,35 @@
     const shown = shownRightRail;
     const nextTab = tab ?? shown.tab;
     if (!open && rightRailMaximized) rightRailMaximized = false;
-    if (open === shown.open && nextTab === shown.tab) return;
+    // Choosing the Sandbox tab that an agent opened changes nothing on screen, but makes it the user's.
+    if (open === shown.open && nextTab === shown.tab && nextTab !== SANDBOX_TAB) return;
+    applyRailState(
+      open
+        ? setRail(railState, railKey, true, nextTab)
+        : closeSandboxByHand(railState, railKey, liveRunId(railKey), true),
+    );
+  }
+
+  /** Take over a new state of the rail, with everything that follows from it. */
+  function applyRailState(next: RailState) {
     const before = railState;
-    railState = setRail(before, railKey, open, nextTab);
+    if (next === before) return;
+    railState = next;
+    // A rail that closed by itself must not come back maximized.
+    if (rightRailMaximized && !shownRail(next, railKey).open) rightRailMaximized = false;
     // Only the window-wide pair is saved; the Sandbox tab's sessions are not.
-    if (railState.open !== before.open || railState.tab !== before.tab) void persistUiQuietly();
+    if (next.open !== before.open || next.tab !== before.tab) void persistUiQuietly();
+  }
+
+  /** The run in progress in a session, or null. */
+  function liveRunId(key: string): string | null {
+    const run = activeRuns[key];
+    return run && !isRunTerminal(run.status) ? run.runId : null;
+  }
+
+  /** The user closed the Sandbox tab, but not the rail: its pane, or the tab behind another. */
+  function handleCloseRailTab(tab: RightRailTabId) {
+    if (tab === SANDBOX_TAB) applyRailState(closeSandboxByHand(railState, railKey, liveRunId(railKey)));
   }
 
   function handleRightRailSplitChange(next: boolean) {
@@ -3688,6 +3710,7 @@
         previousPrimary !== keptTab ? previousPrimary : defaultSecondaryRightRailTab(keptTab);
       if (keptTab !== previousPrimary) {
         setRightRailOpen(true, keptTab);
+        handleCloseRailTab(previousPrimary);
       }
       if (bootstrap && railState.open === before.open && railState.tab === before.tab) {
         void persistUiQuietly();
@@ -5646,9 +5669,11 @@
       }}
       onWidthChange={handleRightRailWidthChange}
       onTabChange={(tab) => setRightRailOpen(true, tab)}
+      onTabReselect={(tab) => setRightRailOpen(true, tab)}
       onSplitChange={handleRightRailSplitChange}
       onSecondaryTabChange={handleRightRailSecondaryTabChange}
       onClosePane={handleCloseRightRailPane}
+      onCloseTab={handleCloseRailTab}
       onMaximizedChange={(next) => (rightRailMaximized = next)}
       onClose={closeRightRail}
     />

@@ -1004,10 +1004,12 @@ The footer shows the address and **Keep connected when I switch tabs**. It is on
 
 The Sandbox tab is open per chat session:
 
-- **Opened where you use it:** clicking **Sandbox** opens it for the session on screen only. A session where an agent's tool opened it counts the same way. So does opening the rail with the panel button or `Ctrl+Shift+R` when the Sandbox was the tab you used last.
+- **Opened where you use it:** clicking **Sandbox** opens it for the session on screen only. So does opening the rail with the panel button or `Ctrl+Shift+R` when the Sandbox was the tab you used last.
 - **Other sessions do not show it:** when you switch to a session that does not have it open, the sandbox is unloaded. The rail is closed there, unless you had it open on another tab (Files, for example) before you clicked **Sandbox**: that tab is shared by all sessions, so it is what the other session shows. New sessions start without the Sandbox.
 - **It comes back:** switching back to a session that has it open shows the Sandbox tab again with the sandbox you had selected there. The sandbox is loaded again at that moment; because it runs where it is hosted, its pages and sign-ins are as you left them. Each session remembers its own selected sandbox.
 - **Another tab in the same session:** looking at Files or another tab in that session keeps the sandbox loaded behind it, as **Keep connected when I switch tabs** says. Come back to that session later and click **Sandbox** to see it again.
+- **Yours or the agent's:** a Sandbox tab that you opened stays until you close it. One that [an agent's tool opened](#open-the-sandbox-when-an-agent-starts-using-it) closes by itself when the agent is done. To keep such a tab, click **Sandbox** at the top of the rail, or choose a sandbox in its list: from then on it is yours.
+- **A live view, whoever is using it:** the tab shows the sandbox itself, not only what this chat's agent does there. When several agents or jobs share a sandbox, you see whichever is using it now.
 - **Closing ends it:** closing the rail in a session closes the Sandbox for that session and unloads it. Other sessions that have the Sandbox in front keep it.
 - **Not kept across restarts:** after you quit and reopen Iris, no session has the Sandbox open. Click **Sandbox** again where you need it.
 - **Dedicated windows are separate:** a sandbox opened in its own window stays open whichever session you look at.
@@ -1016,9 +1018,19 @@ The Sandbox tab is open per chat session:
 
 1. **Settings → Sandboxes → Edit** on the sandbox.
 2. In **Open when an agent uses these tools (optional)**, enter tool names separated by commas. Part of a name is enough: `remote_browser` covers every tool with `remote_browser` in its name. Case and punctuation do not matter.
-3. Click **Save changes**.
+3. In **Close when an agent uses these tools (optional)**, enter the tool the agent calls when it is done with the sandbox, `remote_release` for example, in the same way.
+4. Click **Save changes**.
 
-When the agent in the chat you are looking at starts one of those tools, the rail opens on the **Sandbox** tab with that sandbox selected and connected. This happens once per reply: if you close the rail, it stays closed until the agent's next reply uses the sandbox again. Chats you are not looking at never open it, and it opens for that chat only: other chats keep the rail as it was. A sandbox set to its own window shows its **Open in dedicated window** button; Iris never opens a window by itself. Leave the field empty to open the sandbox only yourself.
+When the agent in the chat you are looking at starts one of those tools, the rail opens on the **Sandbox** tab with that sandbox selected and connected. This happens once per reply: if you close the rail, it stays closed until the agent's next reply uses the sandbox again. Chats you are not looking at never open it, and it opens for that chat only: other chats keep the rail as it was. A sandbox set to its own window shows its **Open in dedicated window** button; Iris never opens a window by itself. Leave the first field empty to open the sandbox only yourself.
+
+The tab that opened for an agent closes again, also in a chat you are not looking at:
+
+- **When the agent gives the sandbox back:** one of the tools in the second field has succeeded. If the tool fails, the tab stays. If the agent uses the sandbox again in the same reply, the tab opens again, unless you had closed it yourself. A tool that matches both fields only closes.
+- **When the agent forgets to:** a later reply in that chat has ended without using the sandbox. The tab stays at the end of the reply that used it, because the agent may be waiting for you to sign in or look at something there. With the second field empty, this is the only rule.
+
+The rail then returns to what the other chats show: closed, or open on another tab. If you were looking at another tab, only the sandbox behind it is unloaded.
+
+**If an agent never gives the sandbox back, another job can start using it, and you see that job's work in this chat until a later reply closes the tab.** The same goes when Iris cannot tell that the sandbox was given back: a gateway that runs several tools in one call names only the first of them, and when the connection was lost during a reply, Iris waits for the next one.
 
 #### Managing sandboxes (Settings → Sandboxes)
 
@@ -1037,7 +1049,8 @@ Sandboxes are saved in the `sandboxes` list of your config file:
     "url": "https://sandbox.example.com/",
     "description": "Persistent browser with saved logins",
     "displayMode": "embedded",
-    "agentTools": ["remote_browser"]
+    "agentTools": ["remote_browser"],
+    "releaseTools": ["remote_release"]
   }
 ]
 ```

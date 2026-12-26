@@ -16,6 +16,7 @@ import {
   reachabilityOf,
   safeSandboxUrl,
   sandboxForTool,
+  sandboxesReleasedBy,
   sandboxFormFrom,
   sandboxTemplate,
   sandboxUrlError,
@@ -116,14 +117,18 @@ describe('sandbox form', () => {
         description: 'd'.repeat(MAX_SANDBOX_DESCRIPTION_CHARS + 1),
         displayMode: 'embedded',
         agentTools: Array.from({ length: 21 }, (_, n) => `tool_${n}`).join(', '),
+        releaseTools: Array.from({ length: 21 }, (_, n) => `tool_${n}`).join(', '),
       },
       [],
       null,
     );
-    expect(Object.keys(errors).sort()).toEqual(['agentTools', 'description', 'name', 'url']);
+    expect(Object.keys(errors).sort()).toEqual(['agentTools', 'description', 'name', 'releaseTools', 'url']);
     expect(
       validateSandboxForm({ ...sandboxFormFrom(MAIN), agentTools: 't'.repeat(101) }, [], null),
     ).toEqual({ agentTools: 'Use tool names of at most 100 characters.' });
+    expect(
+      validateSandboxForm({ ...sandboxFormFrom(MAIN), releaseTools: 't'.repeat(101) }, [], null),
+    ).toEqual({ releaseTools: 'Use tool names of at most 100 characters.' });
   });
 
   it('refuses a name another sandbox uses, but not its own', () => {
@@ -142,6 +147,7 @@ describe('sandbox form', () => {
         description: '   ',
         displayMode: 'window',
         agentTools: ' remote_browser,\n remote_computer , ,Remote_Browser',
+        releaseTools: 'remote_release, ,REMOTE_RELEASE\nremote_done',
       }),
     ).toEqual({
       name: 'Workstation Sandbox',
@@ -149,6 +155,7 @@ describe('sandbox form', () => {
       description: null,
       displayMode: 'window',
       agentTools: ['remote_browser', 'remote_computer'],
+      releaseTools: ['remote_release', 'remote_done'],
     });
     expect(sandboxFormFrom(LOCAL)).toEqual({
       name: 'Local Docker Browser',
@@ -156,6 +163,7 @@ describe('sandbox form', () => {
       description: '',
       displayMode: 'window',
       agentTools: '',
+      releaseTools: '',
     });
     expect(
       sandboxFormFrom({ ...MAIN, agentTools: ['remote_browser', 'remote_computer'] }).agentTools,
@@ -185,6 +193,21 @@ describe('the sandbox an agent tool works in', () => {
     expect(sandboxForTool([MAIN, LOCAL], 'mcp__sandbox__remote_browser_click', '')).toBeNull();
     expect(sandboxForTool([{ ...MAIN, agentTools: ['', ' _ '] }], 'anything', '')).toBeNull();
     expect(sandboxForTool([], 'mcp__sandbox__remote_browser_click', '')).toBeNull();
+  });
+
+  it('tells the tools that give a sandbox back from those that work in it', () => {
+    const desk: SandboxConfig = { ...DESKTOP, releaseTools: ['remote_browser_release'] };
+    const released = (tool: string, preview = '') => sandboxesReleasedBy([OTHER, desk], tool, preview);
+    expect(released('mcp__sandbox__remote_browser_release')).toEqual([desk]);
+    expect(released('mcp__sandbox__remote_browser_click')).toEqual([]);
+    expect(released('terminal', 'remote_browser_release')).toEqual([]);
+    expect(sandboxForTool([desk], 'mcp__sandbox__remote_browser_release', '')).toBeNull();
+    // The wrapper names its first tool and the number of others.
+    expect(released('tool_call', 'Sandbox \u00b7 remote browser release +2')).toEqual([desk]);
+    expect(released('tool_call', 'Sandbox \u00b7 remote browser click +1')).toEqual([]);
+    // One release tool can serve several sandboxes.
+    const twin: SandboxConfig = { ...OTHER, releaseTools: ['release'] };
+    expect(sandboxesReleasedBy([twin, desk], 'remote_browser_release', '')).toEqual([twin, desk]);
   });
 });
 

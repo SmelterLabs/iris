@@ -2254,6 +2254,7 @@ const handlers: Record<string, Handler> = {
       description: str(req.description),
       displayMode: req.displayMode === 'window' ? 'window' : 'embedded',
       agentTools: Array.isArray(req.agentTools) ? req.agentTools.map(String) : [],
+      releaseTools: Array.isArray(req.releaseTools) ? req.releaseTools.map(String) : [],
     };
     return sandboxesChanged([...list, created]);
   },
@@ -2270,6 +2271,7 @@ const handlers: Record<string, Handler> = {
               displayMode:
                 req.displayMode === 'window' || req.displayMode === 'embedded' ? req.displayMode : s.displayMode,
               agentTools: Array.isArray(req.agentTools) ? req.agentTools.map(String) : s.agentTools,
+              releaseTools: Array.isArray(req.releaseTools) ? req.releaseTools.map(String) : s.releaseTools,
             }
           : s,
       ),

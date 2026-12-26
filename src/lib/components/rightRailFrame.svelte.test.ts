@@ -44,6 +44,8 @@ function render(
     reservedWidth: number;
     bodies: RightRailTabBodies;
     unloadedTabs: RightRailTabId[];
+    onTabReselect: (tab: RightRailTabId) => void;
+    onCloseTab: (tab: RightRailTabId) => void;
   }> = {},
 ) {
   const calls: Calls = { widths: [], tabs: [], secondaryTabs: [], splits: [], maximizes: [], closes: 0 };
@@ -211,11 +213,16 @@ describe('tab strip', () => {
     expect(shownPanels().map((panel) => panel.id)).toEqual(['right-rail-panel-browser']);
   });
 
-  it('does not report a click on the tab that is already shown', () => {
-    const { calls } = render({ tab: 'files' });
+  it('reports a click on the tab that is already shown as that, not as a change', () => {
+    const kept: RightRailTabId[] = [];
+    const { calls } = render({ tab: 'files', onTabReselect: (id: RightRailTabId) => kept.push(id) });
     tab('files').click();
     flushSync();
     expect(calls.tabs).toEqual([]);
+    expect(kept).toEqual(['files']);
+    tab('browser').click();
+    flushSync();
+    expect(kept).toEqual(['files']);
   });
 
   it('moves with the arrow keys, Home and End, wrapping at the ends', () => {
@@ -588,7 +595,12 @@ describe('right-click on a tab', () => {
   });
 
   it('closes a tab left open behind the one in view, and keeps the rail and the shown tab', async () => {
-    const { props, calls } = render({ tab: 'files', bodies: { files: fixture, terminal: fixture } });
+    const closed: RightRailTabId[] = [];
+    const { props, calls } = render({
+      tab: 'files',
+      bodies: { files: fixture, terminal: fixture },
+      onCloseTab: (id: RightRailTabId) => closed.push(id),
+    });
     await settle();
     props.tab = 'terminal';
     flushSync();
@@ -601,6 +613,7 @@ describe('right-click on a tab', () => {
     await settle();
     expect(fixtureCounts()).toEqual({ mounts: 2, unmounts: 1 });
     expect(calls.closes).toBe(0);
+    expect(closed).toEqual(['files']);
     expect(props.tab).toBe('terminal');
     expect(shownPanels()).toHaveLength(1);
 
