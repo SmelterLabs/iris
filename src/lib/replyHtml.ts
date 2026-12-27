@@ -108,6 +108,50 @@ const HTML_NS = 'http://www.w3.org/1999/xhtml';
 /** The slots of the text being sanitized; the hook below has no other way to see them. */
 let current: ReplySlots | null = null;
 let purifier: ReturnType<typeof DOMPurify> | null = null;
+let codeSanitizer: ReturnType<typeof DOMPurify> | null = null;
+
+const CODE_CLASS = /^(?!iris-)[a-z0-9_-]+$/i;
+const CODE_CONFIG: Config = {
+  ALLOWED_TAGS: ['span'],
+  ALLOWED_ATTR: ['class'],
+  ALLOW_DATA_ATTR: false,
+};
+
+function codePurifier() {
+  if (codeSanitizer) return codeSanitizer;
+  codeSanitizer = DOMPurify(window);
+  codeSanitizer.addHook('uponSanitizeAttribute', (_node, data) => {
+    if (data.attrName !== 'class') {
+      data.keepAttr = false;
+      return;
+    }
+    const safe = data.attrValue
+      .split(/\s+/)
+      .filter((token) => CODE_CLASS.test(token))
+      .join(' ');
+    data.attrValue = safe;
+    if (!safe) data.keepAttr = false;
+  });
+  return codeSanitizer;
+}
+
+/**
+ * Sanitizes syntax-highlighted code HTML before it enters a code block (either through a slot or
+ * imperatively while an open fence streams). Only `<span class="...">` tokens without Iris control
+ * classes survive; any other tag or attribute is removed by DOMPurify.
+ */
+export function sanitizeCodeHtml(html: string): string {
+  if (!html.includes('<')) return html;
+  if (typeof window === 'undefined') {
+    return html
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
+  }
+  return codePurifier().sanitize(html, CODE_CONFIG) as string;
+}
 
 /** An instance of its own: Mermaid sanitizes with the shared one, which these rules would break. */
 function replyPurifier() {
@@ -239,17 +283,19 @@ function fillSlots(root: Element, slots: ReplySlots): void {
 
 /**
  * Sanitizes the HTML the Markdown renderer wrote for a text and puts its controls in place. Null
- * when the text is nested too deeply to be drawn as written.
+ * when the text is nested too deeply to be drawn as written. `follows` is for HTML that comes after
+ * other HTML in the same document, which is read differently from the start of one.
  */
-export function sanitizeReplyHtml(html: string, slots: ReplySlots): string | null {
+export function sanitizeReplyHtml(html: string, slots: ReplySlots, follows = false): string | null {
   current = slots;
   let root: Element;
   try {
-    root = replyPurifier().sanitize(html, CONFIG) as unknown as Element;
+    root = replyPurifier().sanitize(follows ? `<p>.</p>${html}` : html, CONFIG) as unknown as Element;
   } finally {
     current = null;
   }
   if (!root) return '';
+  if (follows) root.firstElementChild!.remove();
   if (tooDeep(root)) return null;
   flattenShifts(root);
   openLinksOutside(root);

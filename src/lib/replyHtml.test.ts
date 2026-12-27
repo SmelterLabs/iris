@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { codeBlockText } from './codeBlock';
 import { renderMarkdown } from './markdown';
-import { plainStyle } from './replyHtml';
+import { plainStyle, sanitizeCodeHtml } from './replyHtml';
 
 function draw(markdown: string): HTMLElement {
   const root = document.createElement('div');
@@ -174,4 +174,26 @@ describe('pictures, audio and video from the web', () => {
 it('shows text nested too deeply as it was written', () => {
   const source = `${'<div>'.repeat(150)}deep`;
   expect(draw(source).textContent).toBe(source);
+});
+
+describe('sanitizeCodeHtml', () => {
+  it('keeps only safe highlight spans and strips raw tags, handlers and Iris control classes', () => {
+    const hostile =
+      '</pre></code><script>xss(1)</script><img src=x onerror=xss(1)>' +
+      '<span class="hljs-keyword iris-code-copy" onclick="xss(1)" data-copy-code="x">const</span> ' +
+      '<span class="language-xml hljs-tag">&lt;div&gt;</span>';
+    const clean = sanitizeCodeHtml(hostile);
+    const root = document.createElement('div');
+    root.innerHTML = clean;
+    expect(root.querySelector('script, img, [onclick], [data-copy-code], .iris-code-copy')).toBeNull();
+    expect(root.querySelector('span.hljs-keyword')?.textContent).toBe('const');
+    expect(root.querySelector('span.language-xml.hljs-tag')?.textContent).toBe('<div>');
+    expect(clean).not.toContain('xss(1)');
+    expect(clean).not.toContain('iris-code-copy');
+  });
+
+  it('passes through already-escaped plain text without tags untouched', () => {
+    const plain = '&lt;/pre&gt;&lt;/code&gt;&lt;script&gt;xss(1)&lt;/script&gt;';
+    expect(sanitizeCodeHtml(plain)).toBe(plain);
+  });
 });
