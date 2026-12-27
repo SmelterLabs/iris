@@ -54,21 +54,29 @@ export function attachesFromBrowser(): boolean {
 
 /** Largest file the server takes from a browser (`MAX_DEVICE_UPLOAD_BYTES` in `web_server.rs`). */
 export const MAX_DEVICE_UPLOAD_BYTES = 256 * 1024 * 1024;
+/**
+ * How many device files upload at once from a browser. Four keeps multi-file drops fast over
+ * high-latency links without exhausting HTTP/1.1's six per-origin sockets (the event stream and
+ * interactive commands share the same origin).
+ */
+const DEVICE_UPLOAD_CONCURRENCY = 4;
 
 /**
- * Send files of the browser's device to the server to be staged, one after another, keeping
- * going after one fails. The answer has the shape of `stagePaths`, so the caller treats files
- * from a phone and files picked in the desktop app alike.
+ * Send files of the browser's device to the server to be staged, up to four at a time, keeping
+ * going after one fails and preserving input order. The answer has the shape of `stagePaths`,
+ * so the caller treats files from a phone and files picked in the desktop app alike.
  */
 export async function uploadDeviceFiles(files: readonly File[], source: string): Promise<StageOutcome> {
   if (!attachesFromBrowser()) throw new Error(NEEDS_APP);
   const outcome: StageOutcome = { attachments: [], folders: [], errors: [] };
-  const fail = (file: File, code: string, message: string) =>
-    outcome.errors.push({ name: file.name, path: null, code, message });
-  for (const file of files) {
+  if (files.length === 0) return outcome;
+  type UploadResult = { attachment: StagedAttachment } | { error: StageError };
+  const fail = (file: File, code: string, message: string): UploadResult => ({
+    error: { name: file.name, path: null, code, message },
+  });
+  const uploadOne = async (file: File): Promise<UploadResult> => {
     if (file.size > MAX_DEVICE_UPLOAD_BYTES) {
-      fail(file, 'too_large', `"${file.name}" is too large to attach from this device (over 256 MB).`);
-      continue;
+      return fail(file, 'too_large', `"${file.name}" is too large to attach from this device (over 256 MB).`);
     }
     try {
       const query = new URLSearchParams({ name: file.name || 'attachment', source });
@@ -79,18 +87,38 @@ export async function uploadDeviceFiles(files: readonly File[], source: string):
       });
       const body: unknown = await resp.json().catch(() => null);
       if (resp.ok && body && typeof body === 'object' && 'id' in body) {
-        outcome.attachments.push(body as StagedAttachment);
-      } else {
-        const message =
-          body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string'
-            ? (body as { error: string }).error
-            : `"${file.name}" could not be sent to Iris (${resp.status}).`;
-        fail(file, 'upload_failed', message);
+        return { attachment: body as StagedAttachment };
       }
+      const message =
+        body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string'
+          ? (body as { error: string }).error
+          : `"${file.name}" could not be sent to Iris (${resp.status}).`;
+      return fail(file, 'upload_failed', message);
     } catch {
       // A folder dropped on the page arrives as a file that cannot be read.
-      fail(file, 'upload_failed', `"${file.name}" could not be sent to Iris. Check the connection and try again.`);
+      return fail(file, 'upload_failed', `"${file.name}" could not be sent to Iris. Check the connection and try again.`);
     }
+  };
+  if (files.length === 1) {
+    const result = await uploadOne(files[0]);
+    if ('attachment' in result) outcome.attachments.push(result.attachment);
+    else outcome.errors.push(result.error);
+    return outcome;
+  }
+  const results = new Array<UploadResult>(files.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(DEVICE_UPLOAD_CONCURRENCY, files.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < files.length) {
+        const index = nextIndex++;
+        results[index] = await uploadOne(files[index]);
+      }
+    }),
+  );
+  for (const result of results) {
+    if ('attachment' in result) outcome.attachments.push(result.attachment);
+    else outcome.errors.push(result.error);
   }
   return outcome;
 }
