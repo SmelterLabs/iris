@@ -978,6 +978,12 @@ impl GatewayClient {
     }
 
     fn resolve_token(&self, host: &HostConfig) -> Result<String, GatewayError> {
+        if let Some(token) = self.secrets.get_secret(&host.secret_ref)? {
+            return Ok(token);
+        }
+        // Cold error path only: re-check once after invalidating in case an external process
+        // wrote the token while absence was cached.
+        self.secrets.invalidate(&host.secret_ref);
         self.secrets
             .get_secret(&host.secret_ref)?
             .ok_or_else(|| GatewayError::MissingSecret {
@@ -1011,6 +1017,94 @@ impl GatewayClient {
         Ok(client
             .request(method, url)
             .header(AUTHORIZATION, format!("Bearer {token}")))
+    }
+
+    /// Invalidates the cached credential for `secret_ref` after an HTTP 401 and reloads it
+    /// from the backing store. Returns `Some(new_token)` only when a different non-empty
+    /// token is present so callers retry at most once on external token rotation.
+    fn refresh_secret_after_401(
+        &self,
+        secret_ref: &str,
+        used_token: Option<&str>,
+    ) -> Option<String> {
+        self.secrets.invalidate(secret_ref);
+        let fresh = self
+            .secrets
+            .get_secret(secret_ref)
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())?;
+        if used_token == Some(fresh.as_str()) {
+            None
+        } else {
+            Some(fresh)
+        }
+    }
+
+    fn build_retry_after_401(
+        &self,
+        client: &Client,
+        host: &HostConfig,
+        retry_req: Option<RequestBuilder>,
+    ) -> Option<RequestBuilder> {
+        let mut built = match retry_req.and_then(|r| r.build().ok()) {
+            Some(req) => req,
+            None => {
+                self.secrets.invalidate(&host.secret_ref);
+                return None;
+            }
+        };
+        let used_token = built
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::to_string);
+        let fresh = self.refresh_secret_after_401(&host.secret_ref, used_token.as_deref())?;
+        let header_val =
+            reqwest::header::HeaderValue::from_str(&format!("Bearer {fresh}")).ok()?;
+        built.headers_mut().insert(AUTHORIZATION, header_val);
+        Some(RequestBuilder::from_parts(client.clone(), built))
+    }
+
+    async fn send_authed_json<T: serde::de::DeserializeOwned>(
+        &self,
+        client: &Client,
+        host: &HostConfig,
+        req: RequestBuilder,
+    ) -> Result<T, GatewayError> {
+        let retry_req = req.try_clone();
+        match Self::send_json(req).await {
+            Err(GatewayError::Api { status: 401, message }) => {
+                if let Some(refreshed) = self.build_retry_after_401(client, host, retry_req) {
+                    return Self::send_json(refreshed).await;
+                }
+                Err(GatewayError::Api { status: 401, message })
+            }
+            other => other,
+        }
+    }
+
+    async fn retry_health_after_401(
+        &self,
+        base: &str,
+        host: &HostConfig,
+        used_token: Option<&str>,
+        resp: reqwest::Response,
+    ) -> (reqwest::Response, bool) {
+        if let Some(fresh) = self.refresh_secret_after_401(&host.secret_ref, used_token) {
+            let retry_url = format!("{base}/health/detailed");
+            let retry_req = self
+                .http
+                .get(&retry_url)
+                .timeout(Duration::from_secs(8))
+                .header(AUTHORIZATION, format!("Bearer {fresh}"));
+            if let Ok(retry_resp) = retry_req.send().await {
+                return (retry_resp, true);
+            }
+        }
+        let has_secret = self.secrets.has_secret(&host.secret_ref).unwrap_or(false);
+        (resp, has_secret)
     }
 
     async fn send_json<T: serde::de::DeserializeOwned>(
@@ -1054,17 +1148,20 @@ impl GatewayClient {
         };
 
         let base = host.base_url.trim_end_matches('/');
-        let has_secret = self.secrets.has_secret(&host.secret_ref).unwrap_or(false);
+        let token_opt = self
+            .secrets
+            .get_secret(&host.secret_ref)
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty());
+        let has_secret = token_opt.is_some();
         let started = Instant::now();
 
         // Try /health/detailed when a bearer token is configured; fall back to unauthenticated /health.
-        let (url, token_opt) = if has_secret {
-            (
-                format!("{base}/health/detailed"),
-                self.secrets.get_secret(&host.secret_ref).ok().flatten(),
-            )
+        let url = if has_secret {
+            format!("{base}/health/detailed")
         } else {
-            (format!("{base}/health"), None)
+            format!("{base}/health")
         };
 
         let mut req = self.http.get(&url);
@@ -1074,6 +1171,12 @@ impl GatewayClient {
 
         match req.send().await {
             Ok(resp) => {
+                let (resp, has_secret) = if resp.status() == StatusCode::UNAUTHORIZED {
+                    self.retry_health_after_401(base, host, token_opt.as_deref(), resp)
+                        .await
+                } else {
+                    (resp, has_secret)
+                };
                 let status_code = resp.status();
                 let latency_ms = started.elapsed().as_millis() as u64;
                 if status_code.is_success() {
@@ -1198,7 +1301,7 @@ impl GatewayClient {
             req = req.query(&params);
         }
 
-        let mut raw: RawSessionList = Self::send_json(req).await?;
+        let mut raw: RawSessionList = self.send_authed_json(&self.http, host, req).await?;
         let most = query.limit.unwrap_or(0) as usize + MAX_EXTRA_SESSIONS;
         if raw.data.len() > most {
             raw.data.truncate(most);
@@ -1303,7 +1406,7 @@ impl GatewayClient {
             .authed_request(&self.http, Method::POST, &url, host)?
             .header(CONTENT_TYPE, "application/json")
             .json(&payload);
-        let mut env: RawSessionEnvelope = Self::send_json(req).await?;
+        let mut env: RawSessionEnvelope = self.send_authed_json(&self.http, host, req).await?;
         env.session = env.session.admit()?;
         let mut from_fallback = false;
         if let Some(cwd) = effective_cwd {
@@ -1343,7 +1446,7 @@ impl GatewayClient {
         let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/api/sessions/{}", session_segment(session_id)?);
         let req = self.authed_request(&self.http, Method::GET, &url, host)?;
-        let env: RawSessionEnvelope = Self::send_json(req).await?;
+        let env: RawSessionEnvelope = self.send_authed_json(&self.http, host, req).await?;
         let mut raw = env.session.admit()?;
         if let Some(meta) = read_local_session_metadata_for_id(host, agent, &raw.id) {
             apply_local_meta(&mut raw, &meta);
@@ -1375,7 +1478,7 @@ impl GatewayClient {
             .authed_request(&self.http, Method::PATCH, &url, host)?
             .header(CONTENT_TYPE, "application/json")
             .json(&payload);
-        let env: RawSessionEnvelope = Self::send_json(req).await?;
+        let env: RawSessionEnvelope = self.send_authed_json(&self.http, host, req).await?;
         let mut raw = env.session.admit()?;
         if let Some(meta) = read_local_session_metadata_for_id(host, agent, &raw.id) {
             apply_local_meta(&mut raw, &meta);
@@ -1396,6 +1499,9 @@ impl GatewayClient {
         let resp = req.send().await?;
         let status = resp.status();
         if !status.is_success() {
+            if status == StatusCode::UNAUTHORIZED {
+                self.secrets.invalidate(&host.secret_ref);
+            }
             let bytes = read_error_body(resp, ERROR_BODY_DEADLINE).await;
             return Err(GatewayError::Api {
                 status: status.as_u16(),
@@ -1419,7 +1525,7 @@ impl GatewayClient {
             .authed_request(&self.http, Method::POST, &url, host)?
             .header(CONTENT_TYPE, "application/json")
             .json(&serde_json::json!({}));
-        let env: RawSessionEnvelope = Self::send_json(req).await?;
+        let env: RawSessionEnvelope = self.send_authed_json(&self.http, host, req).await?;
         Ok(self.finish_fork(env.session.admit()?, agent, cfg, session_id))
     }
 
@@ -1449,7 +1555,7 @@ impl GatewayClient {
             .json(&serde_json::json!({
                 "message_id": message_id, "revision": revision, "request_id": request_id
             }));
-        let reply: MessageFork = match Self::send_json(req).await {
+        let reply: MessageFork = match self.send_authed_json(&self.http, host, req).await {
             Err(GatewayError::Api { status: 404 | 405, .. }) => {
                 return Err(GatewayError::Http(
                     "Fork from here is unavailable on this gateway. Use /fork for the entire chat.".into(),
@@ -1530,7 +1636,13 @@ impl GatewayClient {
         req = req.query(&params).header(FORK_REVISION, "1");
         let response = req.send().await?;
         let revision = response.headers().get(FORK_REVISION).cloned();
-        let mut page: Value = Self::read_json(response, MAX_MESSAGES_BYTES).await?;
+        let mut page: Value = match Self::read_json(response, MAX_MESSAGES_BYTES).await {
+            Err(GatewayError::Api { status: 401, message }) => {
+                self.secrets.invalidate(&host.secret_ref);
+                return Err(GatewayError::Api { status: 401, message });
+            }
+            other => other?,
+        };
         if let Some(obj) = page.as_object_mut() {
             obj.remove("forkRevision");
             if let Some(value) = revision.as_ref().and_then(|v| v.to_str().ok()) {
@@ -1548,7 +1660,7 @@ impl GatewayClient {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/v1/skills");
         let req = self.authed_request(&self.http, Method::GET, &url, host)?;
-        let raw: RawSkillsList = Self::send_json(req).await?;
+        let raw: RawSkillsList = self.send_authed_json(&self.http, host, req).await?;
         Ok(raw
             .data
             .into_iter()
@@ -1586,7 +1698,7 @@ impl GatewayClient {
         if refresh {
             req = req.timeout(Duration::from_secs(90));
         }
-        Self::parse_model_options_value(Self::send_json(req).await?)
+        Self::parse_model_options_value(self.send_authed_json(&self.http, host, req).await?)
     }
 
     /// One JSON call against an agent's base URL, for optional gateway extensions whose payloads
@@ -1607,7 +1719,7 @@ impl GatewayClient {
                 .header(CONTENT_TYPE, "application/json")
                 .json(payload);
         }
-        Self::send_json(req).await
+        self.send_authed_json(&self.http, host, req).await
     }
 
     /// Configuration requests must not follow redirects to another destination.
@@ -1625,7 +1737,7 @@ impl GatewayClient {
         let (_, host, base) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base}/api/iris/model/custom-endpoints");
         let req = self.authed_request(client, Method::POST, &url, host)?.json(body);
-        Self::send_json(req).await
+        self.send_authed_json(client, host, req).await
     }
 
     /// One GET against a host's own base URL (no profile prefix), for optional gateway extensions
@@ -1651,6 +1763,9 @@ impl GatewayClient {
             .await?;
         let status = resp.status().as_u16();
         let bytes = read_body(resp, MAX_ANSWER_BYTES).await?;
+        if status == 401 {
+            self.secrets.invalidate(&host.secret_ref);
+        }
         Ok((status, parse_json(&bytes, MAX_ANSWER_BYTES).unwrap_or(Value::Null)))
     }
 
@@ -1675,6 +1790,9 @@ impl GatewayClient {
             .await?;
         let status = resp.status().as_u16();
         let bytes = read_body(resp, MAX_ANSWER_BYTES).await?;
+        if status == 401 {
+            self.secrets.invalidate(&host.secret_ref);
+        }
         Ok((status, parse_json(&bytes, MAX_ANSWER_BYTES).unwrap_or(Value::Null)))
     }
 
@@ -1733,6 +1851,9 @@ impl GatewayClient {
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(|s| s.split(';').next().unwrap_or(s).trim().to_string());
+        if status == 401 {
+            self.secrets.invalidate(&host.secret_ref);
+        }
         if let Some(len) = resp.content_length() {
             if len as usize > max_bytes {
                 return Err(GatewayError::Api {
@@ -1775,7 +1896,11 @@ impl GatewayClient {
             .send()
             .await?;
         let status = resp.status().as_u16();
-        Ok((status, read_upload_answer(resp, UPLOAD_ANSWER_DEADLINE).await?))
+        let answer = read_upload_answer(resp, UPLOAD_ANSWER_DEADLINE).await?;
+        if status == 401 {
+            self.secrets.invalidate(&host.secret_ref);
+        }
+        Ok((status, answer))
     }
 
     /// Keeps a model choice for a session without telling the gateway over HTTP: a session
@@ -1799,7 +1924,7 @@ impl GatewayClient {
             .authed_request(&self.http, Method::POST, &url, host)?
             .header(CONTENT_TYPE, "application/json")
             .json(body);
-        let ack: Value = Self::send_json(req).await?;
+        let ack: Value = self.send_authed_json(&self.http, host, req).await?;
         // The gateway has accepted the model. Runs do not read that record, so the choice is
         // kept here and sent with each of them (`start_run`).
         if let Some(choice) = SessionModelChoice::from_request_body(body) {
@@ -1816,7 +1941,7 @@ impl GatewayClient {
         let (agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/api/jobs");
         let req = self.authed_request(&self.http, Method::GET, &url, host)?;
-        let raw: RawJobsResponse = Self::send_json(req).await?;
+        let raw: RawJobsResponse = self.send_authed_json(&self.http, host, req).await?;
         Ok(raw.jobs.into_iter().map(|j| j.into_record(agent)).collect())
     }
 
@@ -1869,7 +1994,7 @@ impl GatewayClient {
                 .header(CONTENT_TYPE, "application/json")
                 .json(payload);
         }
-        Self::send_json(req).await
+        self.send_authed_json(&self.http, host, req).await
     }
 
     // --- Durable Runs (/v1/runs) & SSE ---
@@ -1895,7 +2020,7 @@ impl GatewayClient {
         if let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) {
             req = req.header("Idempotency-Key", key.trim());
         }
-        Self::send_json(req.json(body.as_ref())).await
+        self.send_authed_json(&self.stream_http, host, req.json(body.as_ref())).await
     }
 
     pub async fn get_run(
@@ -1907,7 +2032,7 @@ impl GatewayClient {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/v1/runs/{}", run_segment(run_id)?);
         let req = self.authed_request(&self.http, Method::GET, &url, host)?;
-        Self::send_json(req).await
+        self.send_authed_json(&self.http, host, req).await
     }
 
     pub async fn control_run(
@@ -1925,7 +2050,7 @@ impl GatewayClient {
             .timeout(Duration::from_secs(45))
             .header(CONTENT_TYPE, "application/json")
             .json(body);
-        Self::send_json(req).await
+        self.send_authed_json(&self.stream_http, host, req).await
     }
 
     pub(crate) async fn list_agent_pending_approvals(
@@ -1983,7 +2108,9 @@ impl GatewayClient {
                 let Ok(req) = self.authed_request(&self.http, Method::GET, &url, host) else {
                     return Vec::new();
                 };
-                let Ok(env) = Self::send_json::<RawApprovalsEnvelope>(
+                let Ok(env) = self.send_authed_json::<RawApprovalsEnvelope>(
+                    &self.http,
+                    host,
                     req.timeout(Duration::from_secs(4)),
                 )
                 .await
@@ -2036,7 +2163,7 @@ impl GatewayClient {
             .timeout(Duration::from_secs(45))
             .header(CONTENT_TYPE, "application/json")
             .json(&payload);
-        Self::send_json(req).await
+        self.send_authed_json(&self.stream_http, host, req).await
     }
 
     /// Streams SSE frames from `GET /v1/runs/{run_id}/events` until the server closes the stream
@@ -2072,6 +2199,9 @@ impl GatewayClient {
             .map_err(|_| GatewayError::Stream("the gateway did not answer in time".to_string()))??;
         let status = resp.status();
         if !status.is_success() {
+            if status == StatusCode::UNAUTHORIZED {
+                self.secrets.invalidate(&host.secret_ref);
+            }
             let bytes = read_error_body(resp, ERROR_BODY_DEADLINE).await;
             return Err(GatewayError::Api {
                 status: status.as_u16(),
@@ -2990,6 +3120,134 @@ mod tests {
                 .and_then(|v| v["event"].as_str()),
             Some("run.completed")
         );
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn host_health_performs_single_secret_lookup_per_call() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingStore {
+            inner: MemorySecretStore,
+            gets: AtomicUsize,
+        }
+        impl SecretStore for CountingStore {
+            fn get_secret(&self, secret_ref: &str) -> Result<Option<String>, SecretError> {
+                self.gets.fetch_add(1, Ordering::SeqCst);
+                self.inner.get_secret(secret_ref)
+            }
+            fn set_secret(&self, secret_ref: &str, value: &str) -> Result<(), SecretError> {
+                self.inner.set_secret(secret_ref, value)
+            }
+            fn delete_secret(&self, secret_ref: &str) -> Result<(), SecretError> {
+                self.inner.delete_secret(secret_ref)
+            }
+        }
+
+        let (base_url, handle) = spawn_mock_gateway("test-secret").await;
+        let cfg = test_config(base_url);
+        let store = Arc::new(CountingStore {
+            inner: MemorySecretStore::new().with_secret("iris:host:local", "test-secret"),
+            gets: AtomicUsize::new(0),
+        });
+        let client = GatewayClient::new(store.clone());
+
+        let health = client.host_health(&cfg, "host-local").await;
+        assert!(health.online);
+        assert!(health.has_secret);
+        assert_eq!(
+            store.gets.load(Ordering::SeqCst),
+            1,
+            "host_health must resolve the host secret once, not twice"
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn external_secret_rotation_recovers_via_401_invalidation_and_single_retry() {
+        use crate::secrets::FileSecretStore;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        let secrets_path = dir.path().join("secrets.json");
+        let store = Arc::new(FileSecretStore::beside_config(&config_path));
+        store.set_secret("iris:host:local", "old-token").unwrap();
+
+        // Mock gateway that only accepts `new-token` and counts total HTTP requests.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits_srv = Arc::clone(&hits_srv);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                    let auth_ok = req
+                        .lines()
+                        .any(|l| l.eq_ignore_ascii_case("authorization: bearer new-token"));
+                    let (status, body) = if !auth_ok {
+                        ("401 Unauthorized", r#"{"error":{"message":"Unauthorized"}}"#)
+                    } else if path == "/health/detailed" {
+                        ("200 OK", r#"{"status":"ok","version":"0.24.0","gateway_state":"running"}"#)
+                    } else {
+                        ("200 OK", r#"{"object":"list","data":[{"name":"demo","description":"Demo"}]}"#)
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let cfg = test_config(format!("http://{addr}"));
+        let client = GatewayClient::new(store.clone());
+
+        // 1. External rotation before host_health: cache holds `old-token`, disk has `new-token`.
+        std::fs::write(&secrets_path, r#"{"iris:host:local": "new-token"}"#).unwrap();
+        let health = client.host_health(&cfg, "host-local").await;
+        assert!(health.online && health.status == "ok" && health.has_secret);
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "401 then one retry with rotated token");
+
+        // 2. Subsequent authenticated call uses refreshed cache directly (1 request).
+        let skills = client.list_skills(&cfg, "agent-root").await.expect("skills");
+        assert_eq!(skills.len(), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+        // 3. External rotation before authed JSON call (`list_skills`): stale cache -> 401 -> retry -> 200.
+        store.set_secret("iris:host:local", "stale-token").unwrap();
+        std::fs::write(&secrets_path, r#"{"iris:host:local": "new-token"}"#).unwrap();
+        let skills2 = client.list_skills(&cfg, "agent-root").await.expect("skills after 401 retry");
+        assert_eq!(skills2.len(), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 5);
+
+        // 4. Genuinely wrong token (not changed externally): must NOT retry redundantly.
+        store.set_secret("iris:host:local", "still-wrong").unwrap();
+        let err = client.list_skills(&cfg, "agent-root").await.unwrap_err();
+        assert!(matches!(err, GatewayError::Api { status: 401, .. }));
+        assert_eq!(hits.load(Ordering::SeqCst), 6, "unchanged bad token must not trigger a retry");
+
+        // 5. External addition after cached absence (`None`): resolve_token recovers on first call.
+        store.delete_secret("iris:host:local").unwrap();
+        assert_eq!(store.get_secret("iris:host:local").unwrap(), None);
+        std::fs::write(&secrets_path, r#"{"iris:host:local": "new-token"}"#).unwrap();
+        let skills3 = client.list_skills(&cfg, "agent-root").await.expect("recover from cached None");
+        assert_eq!(skills3.len(), 1);
 
         handle.abort();
     }
