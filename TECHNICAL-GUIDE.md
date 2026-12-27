@@ -369,6 +369,10 @@ Checks: `pnpm exec vitest run src/lib/voice` and `cargo test --manifest-path src
 | Version seems wrong | Compare the app stamp, running binary, checkout, selected channel, served assets and separate Hermes version. Inspect build errors before retrying; do not reset a dirty checkout. |
 | Settings disappear | Check the active config path and OS account, file permissions, migration and other writers. Check secret availability separately. |
 
+## Session speed
+
+The composer uses `supportsFast` in `modelPicker.ts`: an explicit per-model `fast_mode` capability wins, otherwise mirror the Hermes priority route gate, not the reasoning levels. Fast is optional on drafts and saved choices. Absence inherits gateway behavior; false explicitly selects normal. HTTP runs use `model_options.fast`. Native sessions use `config.set` with `key: service_tier`, session ID and optional profile, requiring a session-scoped priority/normal acknowledgement. A model override alone cannot convey speed, so do not silently submit after a failed speed change. The check mark represents a request, not proof of provider capacity or billing.
+
 ## Verification
 
 ```sh

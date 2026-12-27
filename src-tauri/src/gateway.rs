@@ -187,6 +187,8 @@ pub struct NormalizedSession {
     /// model. `None` for a session Iris sends no level for; the gateway reports none itself.
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub fast: Option<bool>,
     pub status: String,
     pub pinned: bool,
     pub archived: bool,
@@ -757,6 +759,7 @@ impl GatewayClient {
         };
         if let Some(choice) = choice {
             session.reasoning_effort = choice.reasoning_effort();
+            session.fast = choice.fast();
             session.model = Some(choice.model);
             // The gateway's provider is the one that billed the last turn, which need not be
             // the one that serves the chosen model, so it is never kept beside the choice.
@@ -2495,6 +2498,7 @@ fn normalize_session(
         model: raw.model,
         provider: raw.billing_provider,
         reasoning_effort: None,
+        fast: None,
         status,
         pinned: raw.pinned,
         archived: raw.archived,
@@ -4215,7 +4219,7 @@ mod tests {
                 &serde_json::json!({
                     "provider": "provider-alpha",
                     "model": "alpha-small",
-                    "model_options": { "reasoning_effort": "high" },
+                    "model_options": { "reasoning_effort": "high", "fast": true },
                 }),
             )
             .await
@@ -4228,6 +4232,7 @@ mod tests {
             assert_eq!(sent["model"], "alpha-small");
             assert_eq!(sent["provider"], "provider-alpha");
             assert_eq!(sent["model_options"]["reasoning_effort"], "high");
+            assert_eq!(sent["model_options"]["fast"], true);
             assert_eq!(sent["input"], "Hi");
         }
 
@@ -4238,6 +4243,7 @@ mod tests {
         assert_eq!(fetched.provider.as_deref(), Some("provider-alpha"));
         // And the reasoning effort its runs are sent with.
         assert_eq!(fetched.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(fetched.fast, Some(true));
         let listed = client
             .list_sessions(&cfg, "agent-root", &SessionListQuery::default())
             .await

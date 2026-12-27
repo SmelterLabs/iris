@@ -29,6 +29,7 @@ OUT_PATH = REPO_ROOT / "src-tauri" / "src" / "gateway_contract.rs"
 # Each entry is (method_name, is_canonical_method, required_param_fields_iris_sends).
 IRIS_METHODS: list[tuple[str, bool, list[str]]] = [
     ("runtime.describe", True, []),
+    ("config.set", True, ["session_id", "key", "value", "profile"]),
     ("client.capabilities", False, ["server_requests", "client"]),
     ("client.hello", True, ["capabilities", "watermarks"]),
     ("session.create", True, ["request_id", "source", "cwd", "model", "provider", "title", "reasoning", "client", "profile"]),

@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 pub const CONTRACT_TITLE: &str = "Hermes TUI/Desktop gateway";
 pub const CONTRACT_OPENRPC_VERSION: &str = "1.3.2";
 pub const CONTRACT_VERSION: &str = "1";
-pub const CONTRACT_SHA256: &str = "1f7df263a6201532c515ee638068fe93860f89f980840c30b1f5039cb89081a9";
-pub const SURFACE_FINGERPRINT: &str = "3489665cda97f49bdc81f180a93a24ec9938b167d7b62775ba612270cf1ff8a8";
+pub const CONTRACT_SHA256: &str = "0611953bacfb05cdcae22104a5450f59d4592505efc51ad930842f3a85cf9c7b";
+pub const SURFACE_FINGERPRINT: &str = "2ea2bea585976c03a993ef2741996084173eea03a2b0b9345a088fc2fbf4da71";
 
 pub const REQUIRED_CAPABILITIES: &[&str] = &[
     "durable-admission-v1",
@@ -77,6 +77,8 @@ pub const GATEWAY_EVENT_TYPES: &[&str] = &[
     "preview.restart.complete",
     "preview.restart.progress",
     "projects.changed",
+    "prompt.suggestion",
+    "provider.auth.changed",
     "reaction",
     "reasoning.available",
     "reasoning.delta",
@@ -124,6 +126,7 @@ pub struct ContractMethodSpec {
 
 pub const IRIS_CONTRACT_METHODS: &[ContractMethodSpec] = &[
     ContractMethodSpec { method: "runtime.describe", canonical: true, required_fields: &[] },
+    ContractMethodSpec { method: "config.set", canonical: true, required_fields: &["key", "profile", "session_id", "value"] },
     ContractMethodSpec { method: "client.capabilities", canonical: false, required_fields: &["client", "server_requests"] },
     ContractMethodSpec { method: "client.hello", canonical: true, required_fields: &["capabilities", "watermarks"] },
     ContractMethodSpec { method: "session.create", canonical: true, required_fields: &["client", "cwd", "model", "profile", "provider", "reasoning", "request_id", "source", "title"] },
@@ -278,6 +281,8 @@ pub struct SessionCreateParams {
     pub client_env: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<ClientIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cols: Option<i64>,
 }
 
 /// Generated from OpenRPC schema `CanonicalResumeParams`.
@@ -325,6 +330,8 @@ pub struct PromptSubmitParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupt_admission_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finite: Option<bool>,
@@ -347,13 +354,19 @@ pub struct PromptSubmitParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_author: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_resume: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_override: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clarify_batch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observe_computer: Option<bool>,
 }
 
 /// Generated from OpenRPC schema `CanonicalApprovalParams`.
@@ -369,6 +382,8 @@ pub struct ApprovalRespondParams {
     pub prompt_id: String,
     #[serde(default)]
     pub choice: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<i64>>,
 }
 
 /// Generated from OpenRPC schema `ClarifyRespondParams`.
@@ -399,6 +414,8 @@ pub struct SessionSteerParams {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_aside: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<Value>>,
 }
 
 /// Generated from OpenRPC schema `CanonicalInterruptParams`.
@@ -419,8 +436,14 @@ pub struct SessionInterruptParams {
 pub struct PromptCancelParams {
     #[serde(default)]
     pub session_id: String,
-    #[serde(default)]
-    pub admission_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
 }

@@ -79,6 +79,7 @@ export function withPendingFolder(
 export function withPendingAgent(pending: PendingSession, agent: AgentConfig): PendingSession {
   if (agent.id === pending.agentId) return pending;
   let next: PendingSession = { ...pending, agentId: agent.id };
+  delete next.fast;
   if (pending.folderAuto) next = withPendingFolder(next, null, agent);
   if (!pending.modelChosen) next = withPendingModel(next, null, false);
   return next;
@@ -86,7 +87,7 @@ export function withPendingAgent(pending: PendingSession, agent: AgentConfig): P
 
 function withPendingModel(
   pending: PendingSession,
-  model: (FavoriteModel & { reasoningEffort?: string }) | null,
+  model: (FavoriteModel & { reasoningEffort?: string; fast?: boolean }) | null,
   chosen: boolean,
 ): PendingSession {
   const request = { ...pending.request };
@@ -100,6 +101,8 @@ function withPendingModel(
   const next: PendingSession = { ...pending, request, modelChosen: chosen };
   if (model?.reasoningEffort) next.reasoningEffort = model.reasoningEffort;
   else delete next.reasoningEffort;
+  if (model?.fast !== undefined) next.fast = model.fast;
+  else delete next.fast;
   return next;
 }
 
@@ -120,7 +123,7 @@ export function startingEffort(
 /** The user picked a model, or (`null`) the agent's own default. Either is their decision. */
 export function withChosenModel(
   pending: PendingSession,
-  model: (FavoriteModel & { reasoningEffort?: string }) | null,
+  model: (FavoriteModel & { reasoningEffort?: string; fast?: boolean }) | null,
 ): PendingSession {
   return withPendingModel(pending, model, true);
 }

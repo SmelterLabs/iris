@@ -53,6 +53,10 @@ impl SessionModelChoice {
         })
     }
 
+    pub fn fast(&self) -> Option<bool> {
+        self.model_options.as_ref()?.get("fast")?.as_bool()
+    }
+
     /// The reasoning effort the choice is sent with, when it carries one.
     pub fn reasoning_effort(&self) -> Option<String> {
         self.model_options

@@ -66,7 +66,7 @@
     type ChatMenuActions,
   } from '../contextMenus/chat';
   import { sameModel } from '../agentModels';
-  import { isFavorite, resolvePickerEffort } from '../modelPicker';
+  import { isFavorite, resolvePickerEffort, supportsFast } from '../modelPicker';
   import { canSaveFiles, codeFileName, saveTextAsFile } from '../saveFile';
   import { fileExplorerBackend } from '../fileExplorerIpc';
   import { appendBlockToDraft, isLocalBaseUrl } from '../terminal';
@@ -767,6 +767,10 @@
   const pickerProvider = $derived(
     fallbackMarker ? session.provider : (activeRun?.servedProvider ?? session.provider),
   );
+  const speedModel = $derived(pickerModel ?? (session.localOnly ? modelOptions?.model : null));
+  const speedProvider = $derived(pickerProvider ?? (session.localOnly ? modelOptions?.provider : null));
+  const canChooseSpeed = $derived(speedModel && speedProvider && !fallbackMarker &&
+    supportsFast(modelOptions?.providers.find((p) => p.slug === speedProvider), speedModel));
   const fallbackSentence = $derived.by(() => {
     if (!fallbackMarker) return null;
     const primary = modelAccessibleName(fallbackMarker.primary.model, {
@@ -4049,6 +4053,23 @@
               onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
               onSelect={handleModelSelection}
             />
+            {#if canChooseSpeed}
+              <button
+                type="button"
+                class="iris-control shrink-0 px-2 py-1 text-scaled-[11px] compact:py-2"
+                class:iris-control-active={session.fast === true}
+                aria-label="Fast mode"
+                aria-pressed={session.fast === true}
+                title="Fast mode for this session. May cost more or use your limits faster."
+                disabled={savingModel || isRunning}
+                onclick={() => {
+                  if (!speedProvider || !speedModel) return;
+                  void handleModelSelection({ provider: speedProvider, model: speedModel,
+                    reasoningEffort: reasoningEffort ?? undefined, fast: !session.fast,
+                  }).catch((err) => { composerError = err instanceof Error ? err.message : String(err); });
+                }}
+              >{session.fast ? '✓ Fast' : 'Fast'}</button>
+            {/if}
             {/if}
           </div>
 
