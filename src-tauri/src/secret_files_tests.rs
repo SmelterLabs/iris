@@ -172,6 +172,7 @@ fn the_file_a_home_links_to_is_refused_where_it_really_is() {
 
 #[test]
 fn the_keys_of_iris_are_refused_and_a_project_keeps_its_own_file() {
+    let _lock = ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempdir().unwrap();
     let folder = dir.path().join("iris-config");
     let project = write(&dir.path().join("demo-app/secrets.json"), r#"{"stage": "demo"}"#);
@@ -246,3 +247,282 @@ fn any_file_can_be_attached_but_those_that_open_iris() {
     }
     assert!(read_attached(&write(&dir.path().join("demo-app/secrets.json"), "{}")).is_ok());
 }
+
+static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+struct EnvGuard {
+    saved: Vec<(&'static str, Option<OsString>)>,
+}
+
+impl EnvGuard {
+    fn capture(keys: &[&'static str]) -> Self {
+        let saved = keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
+        Self { saved }
+    }
+
+    fn set(&self, key: &str, value: impl AsRef<std::ffi::OsStr>) {
+        std::env::set_var(key, value);
+    }
+
+    fn remove(&self, key: &str) {
+        std::env::remove_var(key);
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in &self.saved {
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+        clear_roots_cache();
+    }
+}
+
+#[test]
+fn stat_validated_cache_reuses_roots_without_rescanning_while_checking_every_target() {
+    let _lock = ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempdir().unwrap();
+    let home = dir.path().join("hermes-home");
+    for idx in 0..7 {
+        let prof = home.join("profiles").join(format!("agent-{idx}"));
+        write(&prof.join("config.yaml"), "model: demo");
+        write(&prof.join("SOUL.md"), "# Agent");
+    }
+    let notes = write(&dir.path().join("demo-app/notes.md"), "hello");
+    clear_roots_cache();
+
+    // Newly created directories (< 100 ms old) must bypass the cache via the racy-clean guard.
+    reset_cache_counters();
+    assert!(SecretRule::new_cached_with(&[home.clone()], &[]).refuses(&home.join("profiles/agent-0/config.yaml")));
+    assert!(SecretRule::new_cached_with(&[home.clone()], &[]).refuses(&home.join("profiles/agent-1/config.yaml")));
+    let racy_counts = cache_counters();
+    assert_eq!(racy_counts.snapshot_rebuilds, 2, "freshly created dirs must not be cached");
+    assert!(racy_counts.profiles_read_dir >= 2);
+
+    // Wait past the 100 ms racy-clean window so steady-state folders become cacheable.
+    std::thread::sleep(Duration::from_millis(140));
+
+    // First call after settling populates the cache.
+    clear_roots_cache();
+    reset_cache_counters();
+    assert!(SecretRule::new_cached_with(&[home.clone()], &[]).refuses(&home.join("profiles/agent-0/config.yaml")));
+    let warm_counts = cache_counters();
+    assert_eq!(warm_counts.snapshot_rebuilds, 1);
+    assert!(warm_counts.profiles_read_dir >= 1);
+    assert!(warm_counts.root_canonicalize >= 1);
+
+    // Subsequent calls reuse the stat-validated snapshot with zero read_dir and zero root canonicalize,
+    // while still executing every per-target refuses() check 1-for-1.
+    reset_cache_counters();
+    for idx in 0..20 {
+        let mut rule = SecretRule::new_cached_with(&[home.clone()], &[]);
+        let secret = home.join("profiles").join(format!("agent-{}", idx % 7)).join("config.yaml");
+        let shown = home.join("profiles").join(format!("agent-{}", idx % 7)).join("SOUL.md");
+        assert!(rule.refuses(&secret));
+        assert!(!rule.refuses(&shown));
+        assert!(!rule.refuses(&notes));
+    }
+    let hit_counts = cache_counters();
+    assert_eq!(hit_counts.snapshot_rebuilds, 0, "warm cache must not rebuild");
+    assert_eq!(hit_counts.profiles_read_dir, 0, "warm cache must not re-read profiles/");
+    assert_eq!(hit_counts.root_canonicalize, 0, "warm cache must not re-canonicalize roots");
+    assert_eq!(hit_counts.target_checks, 60, "every target check must still run");
+}
+
+#[test]
+fn cache_invalidates_with_zero_staleness_on_rapid_profiles_env_links_and_dynamic_markers() {
+    let _lock = ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let env = EnvGuard::capture(&[
+        "HERMES_HOME",
+        "LOCALAPPDATA",
+        "HOME",
+        "USERPROFILE",
+        "IRIS_CONFIG_PATH",
+    ]);
+    let dir = tempdir().unwrap();
+    let home_a = dir.path().join("home-a");
+    let home_b = dir.path().join("home-b");
+    let empty_local = dir.path().join("empty-local");
+    write(&home_a.join("profiles/agent-alpha/config.yaml"), "demo");
+    write(&home_b.join("config.yaml"), "demo");
+    let outside_a = dir.path().join("outside-a");
+    let outside_b = dir.path().join("outside-b");
+    write(&outside_a.join("config.yaml"), "demo");
+    write(&outside_b.join("config.yaml"), "demo");
+    let iris_dir_a = dir.path().join("iris-a");
+    let iris_dir_b = dir.path().join("iris-b");
+    write(&iris_dir_a.join("secrets.json"), "{}");
+    write(&iris_dir_b.join("secrets.json"), "{}");
+
+    std::thread::sleep(Duration::from_millis(140));
+
+    // 1. Warm cache on home_a.
+    env.set("HERMES_HOME", &home_a);
+    env.set("LOCALAPPDATA", &empty_local);
+    env.set("IRIS_CONFIG_PATH", iris_dir_a.join("config.json"));
+    clear_roots_cache();
+    assert!(SecretRule::new().refuses(&home_a.join("profiles/agent-alpha/config.yaml")));
+    assert!(!SecretRule::new().refuses(&home_b.join("config.yaml")));
+    assert!(!SecretRule::new().refuses(&outside_a.join("config.yaml")));
+    assert!(SecretRule::new().refuses(&iris_dir_a.join("secrets.json")));
+    assert!(!SecretRule::new().refuses(&iris_dir_b.join("secrets.json")));
+
+    // 2. New profile + linked profile + <1 ms rapid second profile inside same mtime tick.
+    let beta_env = write(&home_a.join("profiles/agent-beta/.env"), "TOKEN=invented");
+    let beta_cfg = write(&home_a.join("profiles/agent-beta/config.yaml"), "demo");
+    link_folder(&outside_a, &home_a.join("profiles").join("linked-a"));
+    assert!(SecretRule::new().refuses(&beta_env), "new profile .env blocked immediately");
+    assert!(SecretRule::new().refuses(&beta_cfg), "new profile config.yaml blocked immediately");
+    assert!(SecretRule::new().refuses(&outside_a.join("config.yaml")), "first linked profile blocked immediately");
+
+    // Immediately (< 1 ms later, same NTFS mtime tick) add a second linked profile.
+    link_folder(&outside_b, &home_a.join("profiles").join("linked-b"));
+    assert!(
+        SecretRule::new().refuses(&outside_b.join("config.yaml")),
+        "second rapid profile inside same mtime tick must be blocked immediately via racy-clean guard"
+    );
+
+    // 3. Env var switches reflect immediately.
+    env.set("HERMES_HOME", &home_b);
+    assert!(SecretRule::new().refuses(&home_b.join("config.yaml")));
+    env.set("IRIS_CONFIG_PATH", iris_dir_b.join("config.json"));
+    assert!(SecretRule::new().refuses(&iris_dir_b.join("secrets.json")));
+    env.remove("HERMES_HOME");
+    let local_hermes = dir.path().join("alt-local");
+    write(&local_hermes.join("hermes/config.yaml"), "demo");
+    env.set("LOCALAPPDATA", &local_hermes);
+    assert!(SecretRule::new().refuses(&local_hermes.join("hermes/config.yaml")));
+    #[cfg(unix)]
+    {
+        let alt_home = dir.path().join("alt-home");
+        write(&alt_home.join(".hermes/config.yaml"), "demo");
+        env.set("HOME", &alt_home);
+        assert!(SecretRule::new().refuses(&alt_home.join(".hermes/config.yaml")));
+    }
+
+    // 4. Symlink/junction from workspace to .ssh/id_rsa, .env, or profile secret -> blocked immediately.
+    env.set("HERMES_HOME", &home_a);
+    env.set("LOCALAPPDATA", &empty_local);
+    let workspace = dir.path().join("demo-workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let ssh_dir = dir.path().join(".ssh");
+    write(&ssh_dir.join("id_rsa"), "invented-key");
+    link_folder(&ssh_dir, &workspace.join("ssh-link"));
+    assert!(matches!(
+        open_checked(&workspace.join("ssh-link/id_rsa"), &mut SecretRule::new()),
+        Err(OpenError::Secret)
+    ));
+    link_folder(&home_a.join("profiles").join("agent-alpha"), &workspace.join("profile-link"));
+    assert!(matches!(
+        open_checked(&workspace.join("profile-link/config.yaml"), &mut SecretRule::new()),
+        Err(OpenError::Secret)
+    ));
+
+    // 5. Dynamic SOUL.md + state.db marker in an arbitrary workspace dir -> blocked immediately.
+    let dyn_dir = dir.path().join("arbitrary-dir");
+    let dyn_cfg = write(&dyn_dir.join("config.yaml"), "demo");
+    assert!(!SecretRule::new().refuses(&dyn_cfg));
+    write(&dyn_dir.join(HERMES_HOME_FILE), "# Agent");
+    write(&dyn_dir.join(HERMES_HOME_COMPANIONS[0]), "");
+    assert!(SecretRule::new().refuses(&dyn_cfg), "dynamic SOUL.md + state.db must never be cached across calls");
+}
+
+#[test]
+fn cache_is_thread_safe_under_16_thread_concurrent_stress() {
+    let _lock = ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempdir().unwrap();
+    let home = dir.path().join("hermes-concurrent");
+    for idx in 0..7 {
+        write(&home.join("profiles").join(format!("agent-{idx}")).join("config.yaml"), "demo");
+    }
+    let allowed = write(&dir.path().join("demo-app/notes.md"), "public");
+    let secret = home.join("profiles/agent-0/config.yaml");
+    let late_outside = dir.path().join("late-outside");
+    let late_cfg = write(&late_outside.join("config.yaml"), "secret");
+    let late_link = home.join("profiles").join("late-linked");
+
+    std::thread::sleep(Duration::from_millis(140));
+    clear_roots_cache();
+    // Warm cache before spawning threads.
+    assert!(SecretRule::new_cached_with(&[home.clone()], &[]).refuses(&secret));
+    assert!(!SecretRule::new_cached_with(&[home.clone()], &[]).refuses(&allowed));
+
+    let linked_created = std::sync::atomic::AtomicBool::new(false);
+    let errors = Mutex::new(Vec::<String>::new());
+    std::thread::scope(|s| {
+        let (home, allowed, secret, late_cfg, late_outside, late_link, linked_created, errors) = (
+            &home,
+            &allowed,
+            &secret,
+            &late_cfg,
+            &late_outside,
+            &late_link,
+            &linked_created,
+            &errors,
+        );
+        for tid in 0..16usize {
+            s.spawn(move || {
+                for step in 0..40 {
+                    if tid == 0 && step == 15 {
+                        link_folder(late_outside, late_link);
+                        linked_created.store(true, Ordering::Release);
+                    }
+                    let saw_created = linked_created.load(Ordering::Acquire);
+                    let mut rule = SecretRule::new_cached_with(std::slice::from_ref(home), &[]);
+                    if rule.refuses(allowed) {
+                        errors.lock().unwrap().push(format!("t{tid} s{step}: allowed file refused"));
+                    }
+                    if !rule.refuses(secret) {
+                        errors.lock().unwrap().push(format!("t{tid} s{step}: secret file allowed"));
+                    }
+                    if saw_created && !rule.refuses(late_cfg) {
+                        errors.lock().unwrap().push(format!("t{tid} s{step}: late linked profile allowed after creation"));
+                    }
+                }
+            });
+        }
+    });
+    let errors = errors.into_inner().unwrap();
+    assert!(errors.is_empty(), "concurrent errors: {errors:?}");
+}
+
+#[test]
+fn cache_invalidates_when_missing_profiles_dir_appears_or_junction_repoints() {
+    let _lock = ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempdir().unwrap();
+    let home = dir.path().join("hermes-empty");
+    fs::create_dir_all(&home).unwrap();
+    let target_a = dir.path().join("target-a");
+    let target_b = dir.path().join("target-b");
+    let cfg_a = write(&target_a.join("config.yaml"), "demo-a");
+    let cfg_b = write(&target_b.join("config.yaml"), "demo-b");
+
+    std::thread::sleep(Duration::from_millis(140));
+    clear_roots_cache();
+
+    // Warm cache while profiles/ does not yet exist.
+    assert!(!SecretRule::new_cached_with(&[home.clone()], &[]).refuses(&cfg_a));
+    assert!(!SecretRule::new_cached_with(&[home.clone()], &[]).refuses(&cfg_b));
+
+    // Creating profiles/ and adding a junction invalidates immediately.
+    let profiles = home.join("profiles");
+    fs::create_dir_all(&profiles).unwrap();
+    let link = profiles.join("swap-agent");
+    link_folder(&target_a, &link);
+    assert!(SecretRule::new_cached_with(&[home.clone()], &[]).refuses(&cfg_a), "newly created profiles/ junction must block immediately");
+    assert!(!SecretRule::new_cached_with(&[home.clone()], &[]).refuses(&cfg_b));
+
+    // Wait past racy-clean window so the junction snapshot is cached, then repoint the junction.
+    std::thread::sleep(Duration::from_millis(140));
+    assert!(SecretRule::new_cached_with(&[home.clone()], &[]).refuses(&cfg_a));
+    #[cfg(windows)]
+    fs::remove_dir(&link).unwrap();
+    #[cfg(unix)]
+    fs::remove_file(&link).unwrap();
+    link_folder(&target_b, &link);
+    assert!(SecretRule::new_cached_with(&[home.clone()], &[]).refuses(&cfg_b), "repointed profile junction must block new target immediately");
+}
+
