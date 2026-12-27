@@ -3,6 +3,8 @@
 
   /** How many stored rows of a worker's transcript one read asks for. */
   export const COMPARE_TRANSCRIPT_PAGE = 200;
+  /** Transcript rows longer than this render a bounded preview until expanded. */
+  export const COMPARE_ROW_PREVIEW_LIMIT = 2_000;
 </script>
 
 <script lang="ts">
@@ -89,6 +91,7 @@
   let loadingIds = $state<Record<string, boolean>>({});
   let earlierLoading = $state<Record<string, boolean>>({});
   let earlierError = $state<Record<string, string>>({});
+  let expandedRows = $state<Record<string, boolean>>({});
   /** The column whose Copy last ran, and how it went. */
   let copyResult = $state<{ id: string; ok: boolean } | null>(null);
   /** What the polite live region last announced. */
@@ -102,6 +105,15 @@
    */
   const requested = new Set<string>();
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastRunScope = '';
+
+  $effect(() => {
+    const scope = `${agentId}\0${sessionId}`;
+    if (lastRunScope && lastRunScope !== scope) {
+      expandedRows = {};
+    }
+    lastRunScope = scope;
+  });
 
   // Columns open on the requested workers first, then the rest of the roster. A worker
   // that leaves the roster loses its column, and the view never drops below two columns
@@ -235,6 +247,35 @@
     return typeof msg.content === 'string' ? msg.content : '';
   }
 
+  /** Cut `text` at the preview limit without splitting a UTF-16 surrogate pair. */
+  function rowPreview(text: string): string {
+    let end = COMPARE_ROW_PREVIEW_LIMIT;
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      end -= 1;
+    }
+    return `${text.slice(0, end)}…`;
+  }
+
+  function formatMessageSize(length: number): string {
+    if (length >= 1024 * 1024) return `${(length / (1024 * 1024)).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(length / 1024))} KB`;
+  }
+
+  function rowKey(subagentId: string, msg: PersistedMessage, index: number): string {
+    return `${subagentId}:${msg.id ?? `row-${index}`}`;
+  }
+
+  function toggleRow(key: string) {
+    if (expandedRows[key]) {
+      const next = { ...expandedRows };
+      delete next[key];
+      expandedRows = next;
+    } else {
+      expandedRows = { ...expandedRows, [key]: true };
+    }
+  }
+
   /** What the worker actually wrote: its last reply, or its summary. Null when neither exists. */
   function answerOf(worker: SubagentState): string | null {
     const msgs = transcripts[worker.subagentId];
@@ -286,6 +327,9 @@
   }
 
   function selectView(mode: ViewMode, focus = false) {
+    if (mode !== viewMode && viewMode === 'transcript' && Object.keys(expandedRows).length > 0) {
+      expandedRows = {};
+    }
     viewMode = mode;
     if (focus) panelEl?.querySelector<HTMLElement>(`[data-compare-tab="${mode}"]`)?.focus();
   }
@@ -603,11 +647,27 @@
                 {#each msgs as msg, i (msg.id ?? `row-${i}`)}
                   {@const text = messageText(msg)}
                   {#if text}
+                    {@const oversized = text.length > COMPARE_ROW_PREVIEW_LIMIT}
+                    {@const key = oversized ? rowKey(id, msg, i) : ''}
+                    {@const expanded = oversized && !!expandedRows[key]}
                     <div class="iris-card-subtle rounded-lg p-2.5" data-compare-row>
                       <div class="mb-1 text-scaled-[10px] font-semibold uppercase tracking-wider iris-dim">
                         {msg.role}
                       </div>
-                      <div class="whitespace-pre-wrap break-words">{text}</div>
+                      <div class="whitespace-pre-wrap break-words" data-compare-row-body>{oversized && !expanded
+                          ? rowPreview(text)
+                          : text}</div>
+                      {#if oversized}
+                        <button
+                          type="button"
+                          class="iris-control iris-focus-ring mt-2 px-2 py-0.5 text-scaled-[11px]"
+                          aria-expanded={expanded}
+                          data-compare-row-toggle
+                          onclick={() => toggleRow(key)}
+                        >
+                          {expanded ? 'Collapse' : `Show full message (${formatMessageSize(text.length)})`}
+                        </button>
+                      {/if}
                     </div>
                   {/if}
                 {/each}
@@ -700,6 +760,15 @@
   .iris-compare-chip-unit,
   .iris-compare-chip-sep {
     color: var(--text-dim);
+  }
+
+  [data-compare-scroll] {
+    contain: layout style;
+  }
+
+  [data-compare-row] {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 120px;
   }
 
   .iris-compare-copy-failed,
