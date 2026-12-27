@@ -287,6 +287,7 @@
     planSessionPush,
     preserveSessionPlacement,
     sameSessions,
+    sameSessionSummary,
     withFields,
     type TargetedSessionRef,
   } from './lib/sessionList';
@@ -455,8 +456,8 @@
   }
 
   let hostHealth = $state<HostHealthStatus[]>([]);
-  // `$state.raw` only reacts to reference replacement; `readonly` rejects in-place mutation at compile time.
-  let sessions = $state.raw<readonly Readonly<SessionSummary>[]>([]);
+  // Replaced immutably via mergeSessionList/reconcileSessions; raw avoids deep-proxying thousands of rows.
+  let sessions = $state.raw<SessionSummary[]>([]);
   let fetchErrors = $state<AgentFetchError[]>([]);
   let loadingSessions = $state(false);
 
@@ -4609,6 +4610,7 @@
     const key = sessionKey(updated);
     const idx = sessions.findIndex((s) => sessionKey(s) === key);
     if (idx >= 0) {
+      if (sameSessionSummary(sessions[idx], updated)) return;
       sessions = [...sessions.slice(0, idx), updated, ...sessions.slice(idx + 1)];
     } else {
       sessions = [updated, ...sessions];
