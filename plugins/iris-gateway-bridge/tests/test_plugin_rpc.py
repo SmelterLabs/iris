@@ -345,3 +345,365 @@ def test_subagents_list_rpc_reads_lineage_and_merges_compression_segments(tmp_pa
 
     with pytest.raises(ValueError):
         plugin_rpc.rpc_subagents_list({})
+
+
+def _create_subagents_schema(conn, *, with_parent_index: bool = True, parent_index_name: str = "idx_sessions_parent") -> None:
+    conn.executescript(
+        """
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            source TEXT,
+            model TEXT,
+            model_config TEXT,
+            title TEXT,
+            started_at REAL,
+            ended_at REAL,
+            end_reason TEXT,
+            parent_session_id TEXT,
+            message_count INTEGER DEFAULT 0,
+            tool_call_count INTEGER DEFAULT 0,
+            input_tokens INTEGER DEFAULT 0,
+            output_tokens INTEGER DEFAULT 0
+        );
+        CREATE TABLE messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT,
+            role TEXT,
+            content TEXT
+        );
+        CREATE INDEX idx_sessions_source ON sessions(source);
+        CREATE INDEX idx_sessions_source_id ON sessions(source, id);
+        CREATE INDEX idx_messages_session_id ON messages(session_id, id);
+        """
+    )
+    if with_parent_index:
+        conn.execute(f"CREATE INDEX {parent_index_name} ON sessions(parent_session_id)")
+
+
+def test_subagents_list_uses_parent_index_recursive_cte_and_avoids_full_scan(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    _create_subagents_schema(conn, with_parent_index=True)
+
+    # Parent with zero children and a compressed parent with nested grandchildren.
+    conn.execute(
+        "INSERT INTO sessions VALUES ('p-zero', 'api_server', 'model-p', '{}', 'Zero', 10.0, NULL, NULL, NULL, 1, 0, 0, 0)"
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('p-comp-1', 'api_server', 'model-p', '{}', 'Comp', 20.0, 30.0, 'compression', NULL, 2, 0, 0, 0)"
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('p-comp-2', 'api_server', 'model-p', '{}', 'Comp', 31.0, NULL, NULL, 'p-comp-1', 2, 0, 0, 0)"
+    )
+    # Subagent 1: compressed across 2 segments, spawns grandchild and great-grandchild.
+    conn.execute(
+        "INSERT INTO sessions VALUES ('sub-c1', 'subagent', 'model-a', ?, 'Child 1', 21.0, 25.0, 'compression', 'p-comp-1', 3, 2, 100, 40)",
+        (json.dumps({"_delegate_from": "p-comp-1", "_subagent_id": "sa-1", "provider": "prov-a"}),),
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('sub-c1-seg2', 'subagent', 'model-a', ?, 'Child 1', 26.0, 29.0, 'completed', 'sub-c1', 2, 3, 50, 20)",
+        (json.dumps({"_subagent_id": "sa-1", "provider": "prov-a"}),),
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('sub-gc1', 'subagent', 'model-b', ?, 'Grandchild', 27.0, 28.0, 'completed', 'sub-c1-seg2', 1, 1, 30, 10)",
+        (json.dumps({"_delegate_from": "sub-c1-seg2", "_subagent_id": "sa-gc1", "provider": "prov-b"}),),
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('sub-ggc1', 'subagent', 'model-c', ?, 'Great-grandchild', 27.5, 27.9, 'completed', 'sub-gc1', 1, 1, 10, 5)",
+        (json.dumps({"_delegate_from": "sub-gc1", "_subagent_id": "sa-ggc1"}),),
+    )
+    # Subagent 2: direct child of compressed parent segment 2.
+    conn.execute(
+        "INSERT INTO sessions VALUES ('sub-c2', 'subagent', 'model-a', ?, 'Child 2', 35.0, 36.0, 'completed', 'p-comp-2', 1, 1, 20, 10)",
+        (json.dumps({"_delegate_from": "p-comp-2", "_subagent_id": "sa-2"}),),
+    )
+    # 200 unrelated subagents that must never be fetched or JSON-parsed.
+    bulk = [
+        (
+            f"other-sub-{i}",
+            "subagent",
+            "model-x",
+            json.dumps({"_delegate_from": f"other-p-{i // 5}", "_subagent_id": f"other-sa-{i}"}),
+            f"Other {i}",
+            100.0 + i,
+            101.0 + i,
+            "completed",
+            f"other-p-{i // 5}",
+            1,
+            1,
+            10,
+            10,
+        )
+        for i in range(200)
+    ]
+    conn.executemany("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", bulk)
+    conn.commit()
+    conn.close()
+
+    # Capture exact SQL statements and count json.loads calls during real RPC execution.
+    traced_sql: list[str] = []
+    json_calls = 0
+    orig_connect = plugin_rpc.sqlite3.connect
+    orig_loads = plugin_rpc.json.loads
+
+    def tracing_connect(*args, **kwargs):
+        c = orig_connect(*args, **kwargs)
+        c.set_trace_callback(traced_sql.append)
+        return c
+
+    def counting_loads(*args, **kwargs):
+        nonlocal json_calls
+        json_calls += 1
+        return orig_loads(*args, **kwargs)
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(plugin_rpc.sqlite3, "connect", tracing_connect)
+    monkeypatch.setattr(plugin_rpc.json, "loads", counting_loads)
+
+    # 0-child chat must not scan or JSON-parse any of the 200 unrelated subagents.
+    zero_res = plugin_rpc.rpc_subagents_list({"session_id": "p-zero"})
+    assert zero_res["subagents"] == []
+    assert json_calls == 0
+
+    # Verify EXPLAIN QUERY PLAN on the exact WITH RECURSIVE SQL executed.
+    cte_sqls = [s for s in traced_sql if s.lstrip().upper().startswith("WITH RECURSIVE")]
+    assert len(cte_sqls) == 1
+    plan_conn = orig_connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        plan_lines = [row[3] for row in plan_conn.execute("EXPLAIN QUERY PLAN " + cte_sqls[0]).fetchall()]
+    finally:
+        plan_conn.close()
+    assert any("SEARCH sessions USING INDEX idx_sessions_parent (parent_session_id=?)" in line for line in plan_lines), plan_lines
+    assert any("SEARCH s USING INDEX idx_sessions_parent (parent_session_id=?)" in line for line in plan_lines), plan_lines
+    assert not any("idx_sessions_source" in line for line in plan_lines), plan_lines
+
+    # Compressed parent + nested grandchild + great-grandchild: exact parity and bounded JSON parses.
+    json_calls = 0
+    nested_res = plugin_rpc.rpc_subagents_list({"session_id": "p-comp-2"})
+    subs = nested_res["subagents"]
+    assert [s["subagent_id"] for s in subs] == ["sa-1", "sa-gc1", "sa-ggc1", "sa-2"]
+    assert [(s["subagent_id"], s["parent_id"]) for s in subs] == [
+        ("sa-1", None),
+        ("sa-gc1", "sa-1"),
+        ("sa-ggc1", "sa-gc1"),
+        ("sa-2", None),
+    ]
+    assert subs[0]["child_session_id"] == "sub-c1-seg2"
+    assert subs[0]["tool_count"] == 5
+    assert subs[0]["input_tokens"] == 150
+    assert subs[0]["output_tokens"] == 60
+    # Only p-comp-2 (lineage check) + 5 matched subagent rows should be JSON-parsed, never the 200 unrelated rows.
+    assert json_calls <= 6
+
+    # Exact field-by-field parity against the unindexed full-scan fallback.
+    drop_conn = orig_connect(db_path)
+    drop_conn.execute("DROP INDEX idx_sessions_parent")
+    drop_conn.commit()
+    drop_conn.close()
+    fallback_res = plugin_rpc.rpc_subagents_list({"session_id": "p-comp-2"})
+    assert nested_res == fallback_res
+
+
+def test_subagents_list_terminates_on_parent_cycles(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    _create_subagents_schema(conn, with_parent_index=True)
+
+    # Self-parent cycle (A -> A).
+    conn.execute(
+        "INSERT INTO sessions VALUES ('self-a', 'subagent', 'm', ?, 'Self', 10.0, 11.0, 'completed', 'self-a', 1, 1, 10, 5)",
+        (json.dumps({"_delegate_from": "self-a", "_subagent_id": "sa-self"}),),
+    )
+    # 2-node cycle (A -> B -> A).
+    conn.execute(
+        "INSERT INTO sessions VALUES ('cyc-a', 'subagent', 'm', ?, 'A', 20.0, 21.0, 'completed', 'cyc-b', 1, 1, 10, 5)",
+        (json.dumps({"_delegate_from": "cyc-b", "_subagent_id": "sa-a"}),),
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('cyc-b', 'subagent', 'm', ?, 'B', 22.0, 23.0, 'completed', 'cyc-a', 1, 1, 10, 5)",
+        (json.dumps({"_delegate_from": "cyc-a", "_subagent_id": "sa-b"}),),
+    )
+    # 2-node cycle with NULL nullable columns (verifies UNION NULL deduplication).
+    conn.execute(
+        "INSERT INTO sessions VALUES ('null-a', 'subagent', NULL, NULL, NULL, NULL, NULL, NULL, 'null-b', NULL, NULL, NULL, NULL)"
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('null-b', 'subagent', NULL, NULL, NULL, NULL, NULL, NULL, 'null-a', NULL, NULL, NULL, NULL)"
+    )
+    # 3-node cycle through a non-subagent root.
+    conn.execute(
+        "INSERT INTO sessions VALUES ('root-3', 'local', 'm', '{}', 'Root', 1.0, NULL, NULL, 'cyc3-b', 1, 0, 0, 0)"
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('cyc3-a', 'subagent', 'm', ?, 'A3', 2.0, 3.0, 'completed', 'root-3', 1, 0, 0, 0)",
+        (json.dumps({"_delegate_from": "root-3", "_subagent_id": "sa-3a"}),),
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('cyc3-b', 'subagent', 'm', ?, 'B3', 4.0, 5.0, 'completed', 'cyc3-a', 1, 0, 0, 0)",
+        (json.dumps({"_delegate_from": "cyc3-a", "_subagent_id": "sa-3b"}),),
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    self_subs = plugin_rpc.rpc_subagents_list({"session_id": "self-a"})["subagents"]
+    assert [s["subagent_id"] for s in self_subs] == ["sa-self"]
+    assert self_subs[0]["parent_id"] is None
+
+    cyc_subs = plugin_rpc.rpc_subagents_list({"session_id": "cyc-a"})["subagents"]
+    assert [s["subagent_id"] for s in cyc_subs] == ["sa-a", "sa-b"]
+
+    null_subs = plugin_rpc.rpc_subagents_list({"session_id": "null-a"})["subagents"]
+    assert [s["subagent_id"] for s in null_subs] == ["null-a"]
+
+    cyc3_subs = plugin_rpc.rpc_subagents_list({"session_id": "root-3"})["subagents"]
+    assert [s["subagent_id"] for s in cyc3_subs] == ["sa-3a", "sa-3b"]
+
+
+def test_subagents_list_deep_nesting_subagent_root_mixed_sources_and_malformed_json(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    _create_subagents_schema(conn, with_parent_index=True)
+
+    # 10-level deep subagent chain.
+    conn.execute(
+        "INSERT INTO sessions VALUES ('deep-root', 'local', 'm', '{}', 'Deep', 1.0, NULL, NULL, NULL, 1, 0, 0, 0)"
+    )
+    prev = "deep-root"
+    for lvl in range(1, 11):
+        sid = f"deep-s{lvl}"
+        conn.execute(
+            "INSERT INTO sessions VALUES (?, 'subagent', 'm', ?, ?, ?, ?, 'completed', ?, 1, 1, 10, 5)",
+            (sid, json.dumps({"_delegate_from": prev, "_subagent_id": f"sa-{lvl}"}), f"Lvl {lvl}", 10.0 + lvl, 20.0 + lvl, prev),
+        )
+        prev = sid
+
+    # Mixed non-subagent row breaks subagent traversal.
+    conn.execute(
+        "INSERT INTO sessions VALUES ('mix-root', 'local', 'm', '{}', 'Mix', 100.0, NULL, NULL, NULL, 1, 0, 0, 0)"
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('mix-s1', 'subagent', 'm', ?, 'S1', 101.0, 102.0, 'completed', 'mix-root', 1, 0, 0, 0)",
+        (json.dumps({"_delegate_from": "mix-root", "_subagent_id": "mix-sa1"}),),
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('mix-mid', 'local', 'm', '{}', 'Mid', 103.0, 104.0, 'completed', 'mix-s1', 1, 0, 0, 0)"
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('mix-s2', 'subagent', 'm', ?, 'S2', 105.0, 106.0, 'completed', 'mix-mid', 1, 0, 0, 0)",
+        (json.dumps({"_delegate_from": "mix-mid", "_subagent_id": "mix-sa2"}),),
+    )
+
+    # Malformed/NULL model_config JSON rows.
+    conn.execute(
+        "INSERT INTO sessions VALUES ('bad-root', 'local', 'm', '{broken', 'Bad', 200.0, NULL, NULL, NULL, 1, 0, 0, 0)"
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('bad-c1', 'subagent', 'm', '{not-json', 'C1', 201.0, 202.0, 'completed', 'bad-root', 1, 0, 0, 0)"
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('bad-c2', 'subagent', 'm', NULL, 'C2', 203.0, 204.0, 'completed', 'bad-root', 1, 0, 0, 0)"
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('bad-c3', 'subagent', 'm', '[1,2,3]', 'C3', 205.0, 206.0, 'completed', 'bad-root', 1, 0, 0, 0)"
+    )
+
+    # Orphan child pointing at a non-existent session_id.
+    conn.execute(
+        "INSERT INTO sessions VALUES ('orphan-c', 'subagent', 'm', ?, 'Orphan', 300.0, 301.0, 'completed', 'ghost-root', 1, 0, 0, 0)",
+        (json.dumps({"_delegate_from": "ghost-root", "_subagent_id": "sa-orphan"}),),
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    deep = plugin_rpc.rpc_subagents_list({"session_id": "deep-root"})["subagents"]
+    assert [s["subagent_id"] for s in deep] == [f"sa-{i}" for i in range(1, 11)]
+    assert [s["parent_id"] for s in deep] == [None] + [f"sa-{i}" for i in range(1, 10)]
+
+    # Subagent-as-root preserves both itself, its descendants, and its direct parent_id.
+    mid = plugin_rpc.rpc_subagents_list({"session_id": "deep-s5"})["subagents"]
+    assert [s["subagent_id"] for s in mid] == [f"sa-{i}" for i in range(5, 11)]
+    assert mid[0]["parent_id"] == "sa-4"
+    assert mid[1]["parent_id"] == "sa-5"
+
+    mix = plugin_rpc.rpc_subagents_list({"session_id": "mix-root"})["subagents"]
+    assert [s["subagent_id"] for s in mix] == ["mix-sa1"]
+
+    assert plugin_rpc.rpc_subagents_list({"session_id": "bad-root"})["subagents"] == []
+    assert plugin_rpc.rpc_subagents_list({"session_id": "does-not-exist"})["subagents"] == []
+    orphan = plugin_rpc.rpc_subagents_list({"session_id": "ghost-root"})["subagents"]
+    assert [s["subagent_id"] for s in orphan] == ["sa-orphan"]
+
+
+def test_subagents_list_resilient_to_missing_parent_index_and_older_schema(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+
+    plugin_rpc, _, _ = _load_plugin_pkg()
+
+    # 1. Database without idx_sessions_parent falls back cleanly to single scan.
+    noindex_dir = tmp_path / "noindex"
+    noindex_dir.mkdir()
+    conn = sqlite3.connect(noindex_dir / "state.db")
+    _create_subagents_schema(conn, with_parent_index=False)
+    conn.execute(
+        "INSERT INTO sessions VALUES ('r1', 'local', 'm', '{}', 'R1', 1.0, NULL, NULL, NULL, 1, 0, 0, 0)"
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('c1', 'subagent', 'm', ?, 'C1', 2.0, 3.0, 'completed', 'r1', 1, 1, 10, 5)",
+        (json.dumps({"_delegate_from": "r1", "_subagent_id": "sa-1"}),),
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('gc1', 'subagent', 'm', ?, 'GC1', 4.0, 5.0, 'completed', 'c1', 1, 1, 10, 5)",
+        (json.dumps({"_delegate_from": "c1", "_subagent_id": "sa-gc1"}),),
+    )
+    conn.commit()
+    conn.close()
+
+    traced_sql: list[str] = []
+    orig_connect = plugin_rpc.sqlite3.connect
+
+    def tracing_connect(*args, **kwargs):
+        c = orig_connect(*args, **kwargs)
+        c.set_trace_callback(traced_sql.append)
+        return c
+
+    monkeypatch.setenv("HERMES_HOME", str(noindex_dir))
+    monkeypatch.setattr(plugin_rpc.sqlite3, "connect", tracing_connect)
+    res = plugin_rpc.rpc_subagents_list({"session_id": "r1"})
+    assert [s["subagent_id"] for s in res["subagents"]] == ["sa-1", "sa-gc1"]
+    assert not any(s.lstrip().upper().startswith("WITH RECURSIVE") for s in traced_sql)
+
+    # 2. Older schema missing parent_session_id column returns empty list without crashing.
+    old_dir = tmp_path / "old_schema"
+    old_dir.mkdir()
+    conn = sqlite3.connect(old_dir / "state.db")
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, title TEXT)")
+    conn.execute("INSERT INTO sessions VALUES ('r1', 'local', 'Old')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("HERMES_HOME", str(old_dir))
+    assert plugin_rpc.rpc_subagents_list({"session_id": "r1"})["subagents"] == []
+
+    # 3. Empty database without sessions table returns empty list without crashing.
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    conn = sqlite3.connect(empty_dir / "state.db")
+    conn.execute("CREATE TABLE other (id INTEGER)")
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("HERMES_HOME", str(empty_dir))
+    assert plugin_rpc.rpc_subagents_list({"session_id": "r1"})["subagents"] == []
