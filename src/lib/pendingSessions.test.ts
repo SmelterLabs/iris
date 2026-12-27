@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CLEANUP_CONCURRENCY,
   UNTITLED_SESSION_TITLE,
   agentsDoneAfterCleanup,
   buildPendingSummary,
@@ -541,6 +542,217 @@ describe('cleanupEmptySessions', () => {
     });
     expect(deleteSession).not.toHaveBeenCalled();
     expect(result.removed).toEqual([ref('gone')]);
+  });
+
+  it('runs multiple sessions concurrently up to CLEANUP_CONCURRENCY', async () => {
+    const refs = Array.from({ length: 15 }, (_, i) => ref(`sess-${i}`));
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const pendingLoads: Array<() => void> = [];
+    const deleteSession = vi.fn(async () => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+    });
+
+    const run = cleanupEmptySessions(refs, {
+      loadMessages: async () => {
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        await new Promise<void>((resolve) => pendingLoads.push(resolve));
+        inFlight -= 1;
+        return { data: [] };
+      },
+      deleteSession,
+    });
+
+    // Wait until the initial worker batch is in flight, then drain wave by wave.
+    await Promise.resolve();
+    expect(pendingLoads).toHaveLength(CLEANUP_CONCURRENCY);
+    while (pendingLoads.length > 0) {
+      const batch = pendingLoads.splice(0, pendingLoads.length);
+      for (const release of batch) release();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    }
+
+    const result = await run;
+    expect(peakInFlight).toBe(CLEANUP_CONCURRENCY);
+    expect(peakInFlight).toBeGreaterThan(1);
+    expect(deleteSession).toHaveBeenCalledTimes(15);
+    expect(result.removed).toEqual(refs);
+    expect(result.kept).toEqual([]);
+    expect(result.unresolved).toEqual([]);
+  });
+
+  it('does not let one hung/failing session block healthy sessions on the same agent', async () => {
+    const refs = Array.from({ length: 20 }, (_, i) => ref(`sess-${i}`));
+    let rejectHung!: (err: Error) => void;
+    const deleted: string[] = [];
+
+    const run = cleanupEmptySessions(refs, {
+      loadMessages: async (_agent, id) => {
+        if (id === 'sess-0') {
+          return await new Promise((_, reject) => {
+            rejectHung = reject;
+          });
+        }
+        await Promise.resolve();
+        return { data: [] };
+      },
+      deleteSession: async (_agent, id) => {
+        await Promise.resolve();
+        deleted.push(id);
+      },
+    });
+
+    // All 19 healthy sessions must finish deleting while sess-0 is still hung.
+    for (let i = 0; i < 100 && deleted.length < 19; i++) {
+      await Promise.resolve();
+    }
+    expect(deleted).toHaveLength(19);
+    expect(deleted).not.toContain('sess-0');
+
+    rejectHung(new Error('HTTP request failed: timed out'));
+    const result = await run;
+    expect(result.removed).toEqual(refs.slice(1));
+    expect(result.unresolved).toEqual([refs[0]]);
+    expect(result.kept).toEqual([]);
+  });
+
+  it('spreads active slots across agents so a hung agent cannot starve a healthy one', async () => {
+    const slowRefs = Array.from({ length: 10 }, (_, i) => ref(`slow-${i}`, 'agent-slow'));
+    const fastRefs = Array.from({ length: 10 }, (_, i) => ref(`fast-${i}`, 'agent-fast'));
+    const slowRejects: Array<(err: Error) => void> = [];
+    const deleted: string[] = [];
+
+    const run = cleanupEmptySessions([...slowRefs, ...fastRefs], {
+      loadMessages: async (agentId) => {
+        if (agentId === 'agent-slow') {
+          return await new Promise((_, reject) => {
+            slowRejects.push(reject);
+          });
+        }
+        await Promise.resolve();
+        return { data: [] };
+      },
+      deleteSession: async (agentId, id) => {
+        await Promise.resolve();
+        deleted.push(`${agentId}:${id}`);
+      },
+    });
+
+    // All 10 healthy agent-fast sessions finish while every agent-slow request is still hung.
+    for (let i = 0; i < 100 && deleted.length < 10; i++) {
+      await Promise.resolve();
+    }
+    expect(deleted).toHaveLength(10);
+    expect(deleted.every((k) => k.startsWith('agent-fast:'))).toBe(true);
+
+    // Drain all agent-slow requests with offline errors.
+    while (slowRejects.length > 0) {
+      const batch = slowRejects.splice(0, slowRejects.length);
+      for (const rej of batch) rej(new Error('HTTP request failed: connection refused'));
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    }
+
+    const result = await run;
+    expect(result.removed).toEqual(fastRefs);
+    expect(result.unresolved).toEqual(slowRefs);
+    expect(
+      agentsDoneAfterCleanup({
+        agentIds: ['agent-slow', 'agent-fast'],
+        previouslyDone: [],
+        failedAgentIds: new Set(),
+        unresolved: result.unresolved,
+      }),
+    ).toEqual(['agent-fast']);
+  });
+
+  it('preserves input order and leaves non-empty or ineligible sessions untouched when responses settle out of order', async () => {
+    const refs = [
+      ref('empty-first'),
+      ref('non-empty'),
+      ref('unknown-shape'),
+      ref('gone-on-load'),
+      ref('gone-on-delete'),
+      ref('became-active'),
+      ref('delete-fails'),
+      ref('empty-last'),
+    ];
+    const resolvers = new Map<string, () => void>();
+    const deleted: string[] = [];
+    let activeEligible = true;
+
+    const run = cleanupEmptySessions(refs, {
+      loadMessages: async (_agent, id) => {
+        await new Promise<void>((resolve) => resolvers.set(id, resolve));
+        if (id === 'gone-on-load') throw new Error('gateway returned HTTP 404: not found');
+        if (id === 'non-empty') return { data: [{ role: 'user', content: 'keep me' }] };
+        if (id === 'unknown-shape') return { unexpected: true };
+        return { data: [] };
+      },
+      stillEligible: (r) => (r.sessionId === 'became-active' ? activeEligible : true),
+      deleteSession: async (_agent, id) => {
+        deleted.push(id);
+        if (id === 'gone-on-delete') throw new Error('gateway returned HTTP 404: already gone');
+        if (id === 'delete-fails') throw new Error('gateway returned HTTP 500: boom');
+      },
+    });
+
+    // Resolve in reverse order so later refs complete before earlier ones.
+    let settled = 0;
+    for (let round = 0; round < 20 && settled < refs.length; round++) {
+      await Promise.resolve();
+      const ready = [...resolvers.keys()].reverse();
+      for (const id of ready) {
+        if (id === 'became-active') activeEligible = false;
+        const release = resolvers.get(id)!;
+        resolvers.delete(id);
+        settled += 1;
+        release();
+        for (let t = 0; t < 4; t++) await Promise.resolve();
+      }
+    }
+
+    const result = await run;
+    expect(deleted).not.toContain('non-empty');
+    expect(deleted).not.toContain('unknown-shape');
+    expect(deleted).not.toContain('gone-on-load');
+    expect(deleted).not.toContain('became-active');
+    expect(result.removed).toEqual([
+      ref('empty-first'),
+      ref('gone-on-load'),
+      ref('gone-on-delete'),
+      ref('empty-last'),
+    ]);
+    expect(result.kept).toEqual([ref('non-empty')]);
+    expect(result.unresolved).toEqual([
+      ref('unknown-shape'),
+      ref('became-active'),
+      ref('delete-fails'),
+    ]);
+  });
+
+  it('handles empty input and isolated concurrent invocations', async () => {
+    const loadMessages = vi.fn(async () => ({ data: [] }));
+    const deleteSession = vi.fn(async () => {});
+    expect(await cleanupEmptySessions([], { loadMessages, deleteSession })).toEqual({
+      removed: [],
+      kept: [],
+      unresolved: [],
+    });
+    expect(loadMessages).not.toHaveBeenCalled();
+
+    const refsA = Array.from({ length: 8 }, (_, i) => ref(`a-${i}`, 'agent-alpha'));
+    const refsB = Array.from({ length: 8 }, (_, i) => ref(`b-${i}`, 'agent-beta'));
+    const [resA, resB] = await Promise.all([
+      cleanupEmptySessions(refsA, { loadMessages, deleteSession }),
+      cleanupEmptySessions(refsB, { loadMessages, deleteSession }),
+    ]);
+    expect(resA.removed).toEqual(refsA);
+    expect(resB.removed).toEqual(refsB);
+    expect(deleteSession).toHaveBeenCalledTimes(16);
   });
 });
 

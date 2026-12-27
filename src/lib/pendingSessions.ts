@@ -414,38 +414,89 @@ export function isSessionGoneError(err: unknown): boolean {
   return /\bHTTP 404\b/.test(text);
 }
 
+/** Maximum number of leftover sessions verified or deleted in flight at once. */
+export const CLEANUP_CONCURRENCY = 6;
+
 /**
  * Delete each referenced session, but only after its message history was loaded and found
  * empty. A session whose history cannot be loaded is left alone and reported as unresolved.
- * Never throws.
+ * Runs up to `CLEANUP_CONCURRENCY` sessions in parallel, spreading active slots across
+ * agents so a slow or hung agent cannot starve healthy ones, while preserving input order
+ * in the returned lists. Never throws.
  */
 export async function cleanupEmptySessions(
   refs: readonly SessionRef[],
   deps: CleanupDeps,
 ): Promise<CleanupResult> {
   const result: CleanupResult = { removed: [], kept: [], unresolved: [] };
-  for (const ref of refs) {
-    let count: number | null;
-    try {
-      count = countMessagesInResponse(await deps.loadMessages(ref.agentId, ref.sessionId));
-    } catch (err) {
-      (isSessionGoneError(err) ? result.removed : result.unresolved).push(ref);
-      continue;
+  if (refs.length === 0) return result;
+
+  type Outcome = 'removed' | 'kept' | 'unresolved';
+  type AgentQueue = { indices: number[]; next: number; inFlight: number };
+
+  const outcomes = new Array<Outcome>(refs.length);
+  const queues = new Map<string, AgentQueue>();
+  for (let i = 0; i < refs.length; i++) {
+    const agentId = refs[i].agentId;
+    let queue = queues.get(agentId);
+    if (!queue) {
+      queue = { indices: [], next: 0, inFlight: 0 };
+      queues.set(agentId, queue);
     }
-    if (count === null) {
-      result.unresolved.push(ref);
-    } else if (count > 0) {
-      result.kept.push(ref);
-    } else if (deps.stillEligible && !deps.stillEligible(ref)) {
-      result.unresolved.push(ref);
-    } else {
-      try {
-        await deps.deleteSession(ref.agentId, ref.sessionId);
-        result.removed.push(ref);
-      } catch (err) {
-        (isSessionGoneError(err) ? result.removed : result.unresolved).push(ref);
+    queue.indices.push(i);
+  }
+
+  const takeNext = (): { idx: number; queue: AgentQueue } | null => {
+    let best: AgentQueue | null = null;
+    for (const queue of queues.values()) {
+      if (queue.next >= queue.indices.length) continue;
+      if (!best || queue.inFlight < best.inFlight) {
+        best = queue;
+        if (queue.inFlight === 0) break;
       }
     }
+    if (!best) return null;
+    const idx = best.indices[best.next++];
+    best.inFlight += 1;
+    return { idx, queue: best };
+  };
+
+  const workerCount = Math.min(CLEANUP_CONCURRENCY, refs.length);
+  const runWorker = async () => {
+    for (let job = takeNext(); job !== null; job = takeNext()) {
+      const ref = refs[job.idx];
+      try {
+        let count: number | null;
+        try {
+          count = countMessagesInResponse(await deps.loadMessages(ref.agentId, ref.sessionId));
+        } catch (err) {
+          outcomes[job.idx] = isSessionGoneError(err) ? 'removed' : 'unresolved';
+          continue;
+        }
+        if (count === null) {
+          outcomes[job.idx] = 'unresolved';
+        } else if (count > 0) {
+          outcomes[job.idx] = 'kept';
+        } else if (deps.stillEligible && !deps.stillEligible(ref)) {
+          outcomes[job.idx] = 'unresolved';
+        } else {
+          try {
+            await deps.deleteSession(ref.agentId, ref.sessionId);
+            outcomes[job.idx] = 'removed';
+          } catch (err) {
+            outcomes[job.idx] = isSessionGoneError(err) ? 'removed' : 'unresolved';
+          }
+        }
+      } finally {
+        job.queue.inFlight -= 1;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, runWorker));
+
+  for (let i = 0; i < refs.length; i++) {
+    result[outcomes[i]].push(refs[i]);
   }
   return result;
 }
