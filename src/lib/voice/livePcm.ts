@@ -2,6 +2,11 @@
 /** PCM16 helpers shared by the WebSocket live voice engines (Gemini Live, Grok Voice). */
 
 export function base64FromBytes(bytes: Uint8Array): string {
+  const native = bytes as Uint8Array & { toBase64?: () => string }
+  if (typeof native.toBase64 === 'function') {
+    return native.toBase64()
+  }
+
   let binary = ''
   const step = 0x8000
 
@@ -14,6 +19,13 @@ export function base64FromBytes(bytes: Uint8Array): string {
 }
 
 export function bytesFromBase64(b64: string): Uint8Array {
+  const native = Uint8Array as typeof Uint8Array & {
+    fromBase64?: (value: string) => Uint8Array<ArrayBuffer>
+  }
+  if (typeof native.fromBase64 === 'function') {
+    return native.fromBase64(b64)
+  }
+
   const binary = atob(b64)
   const out = new Uint8Array(binary.length)
 

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_HIGHLIGHT_CHARS,
   MAX_SOURCE_CHARS,
+  base64ToObjectUrl,
   countLines,
   findMermaidBlocks,
   highlightSource,
@@ -82,6 +83,125 @@ describe('highlightSource', () => {
     // A file at the limit of the other text formats is shown whole.
     const whole = highlightSource('x'.repeat(MAX_SOURCE_CHARS), 'text');
     expect(whole).toMatchObject({ shortened: false, html: 'x'.repeat(MAX_SOURCE_CHARS) });
+  });
+});
+
+describe('base64ToObjectUrl', () => {
+  type NativeBase64Ctor = typeof Uint8Array & {
+    fromBase64?: (value: string) => Uint8Array<ArrayBuffer>;
+  };
+  const ctor = Uint8Array as NativeBase64Ctor;
+  const origFromBase64 = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64');
+
+  function setFromBase64(fn: NativeBase64Ctor['fromBase64']): void {
+    Object.defineProperty(Uint8Array, 'fromBase64', {
+      value: fn,
+      configurable: true,
+      writable: true,
+    });
+  }
+
+  function referenceDecode(b64: string): Uint8Array<ArrayBuffer> {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  async function decodeViaObjectUrl(base64: string, mime: string): Promise<{ bytes: Uint8Array; type: string; url: string }> {
+    let captured: Blob | null = null;
+    const spy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
+      captured = obj as Blob;
+      return 'blob:test-artifact';
+    });
+    try {
+      const url = base64ToObjectUrl(base64, mime);
+      expect(captured).toBeInstanceOf(Blob);
+      const bytes = new Uint8Array(await captured!.arrayBuffer());
+      return { bytes, type: captured!.type, url };
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (origFromBase64) {
+      Object.defineProperty(Uint8Array, 'fromBase64', origFromBase64);
+    } else {
+      delete ctor.fromBase64;
+    }
+  });
+
+  it('uses Uint8Array.fromBase64 without calling atob when available', async () => {
+    const expected = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
+    const fromSpy = vi.fn(() => expected);
+    setFromBase64(fromSpy);
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+
+    const result = await decodeViaObjectUrl('JVBERg==', 'application/pdf');
+
+    expect(fromSpy).toHaveBeenCalledTimes(1);
+    expect(fromSpy).toHaveBeenCalledWith('JVBERg==');
+    expect(atobSpy).toHaveBeenCalledTimes(0);
+    expect(result.url).toBe('blob:test-artifact');
+    expect(result.type).toBe('application/pdf');
+    expect(result.bytes).toEqual(expected);
+  });
+
+  it('falls back to atob when Uint8Array.fromBase64 is unavailable', async () => {
+    setFromBase64(undefined);
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+
+    const result = await decodeViaObjectUrl('JVBERg==', 'application/pdf');
+
+    expect(atobSpy).toHaveBeenCalledTimes(1);
+    expect(result.type).toBe('application/pdf');
+    expect(result.bytes).toEqual(new Uint8Array([0x25, 0x50, 0x44, 0x46]));
+  });
+
+  it('produces byte-for-byte identical Blobs on native and fallback paths across edge cases', async () => {
+    const all256 = Uint8Array.from({ length: 256 }, (_, i) => i);
+    const all256B64 = btoa(String.fromCharCode(...all256));
+    const cases: Array<[string, string, Uint8Array]> = [
+      ['empty', '', new Uint8Array(0)],
+      ['1-byte padded', 'AA==', new Uint8Array([0])],
+      ['1-byte unpadded', 'AA', new Uint8Array([0])],
+      ['2-byte padded', 'AQI=', new Uint8Array([1, 2])],
+      ['2-byte unpadded', 'AQI', new Uint8Array([1, 2])],
+      ['3-byte', 'AQID', new Uint8Array([1, 2, 3])],
+      ['whitespace-wrapped', '  AQ\r\nID\t \f', new Uint8Array([1, 2, 3])],
+      ['all 256 byte values', all256B64, all256],
+    ];
+
+    for (const [_label, input, expected] of cases) {
+      setFromBase64(undefined);
+      const fallback = await decodeViaObjectUrl(input, 'image/png');
+      expect(fallback.bytes).toEqual(expected);
+      expect(fallback.type).toBe('image/png');
+
+      setFromBase64((value) => referenceDecode(value));
+      const native = await decodeViaObjectUrl(input, 'image/png');
+      expect(native.bytes).toEqual(expected);
+      expect(native.bytes).toEqual(fallback.bytes);
+      expect(native.type).toBe('image/png');
+    }
+  });
+
+  it('throws on invalid base64 on both native and fallback paths', () => {
+    const invalid = ['A', 'AQ!D', 'A=AA', 'AA===', 'AA='];
+
+    setFromBase64(undefined);
+    for (const bad of invalid) {
+      expect(() => base64ToObjectUrl(bad, 'application/pdf')).toThrow();
+    }
+
+    setFromBase64(() => {
+      throw new SyntaxError('invalid base64');
+    });
+    for (const bad of invalid) {
+      expect(() => base64ToObjectUrl(bad, 'application/pdf')).toThrow();
+    }
   });
 });
 

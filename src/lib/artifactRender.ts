@@ -124,9 +124,17 @@ export function highlightSource(source: string, language: string): HighlightedSo
 
 /** An object URL for bytes sent as base64. The caller revokes it when the view goes away. */
 export function base64ToObjectUrl(base64: string, mime: string): string {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  const native = Uint8Array as typeof Uint8Array & {
+    fromBase64?: (value: string) => Uint8Array<ArrayBuffer>;
+  };
+  let bytes: Uint8Array<ArrayBuffer>;
+  if (typeof native.fromBase64 === 'function') {
+    bytes = native.fromBase64(base64);
+  } else {
+    const binary = atob(base64);
+    bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  }
   return URL.createObjectURL(new Blob([bytes], { type: mime }));
 }
 
