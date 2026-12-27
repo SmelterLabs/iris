@@ -13,6 +13,7 @@
     renderMarkdown,
     ReplyStream,
     StreamingListBlockquote,
+    StreamingTable,
   } from '../markdown';
   import { loadClickedMedia, showAllowedMedia } from '../remoteMedia.svelte';
   import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
@@ -44,6 +45,7 @@
 
   let containerEl = $state<HTMLDivElement | null>(null);
   let streamContainerEl = $state<HTMLElement | null>(null);
+  let tableBodyEl = $state<HTMLTableSectionElement | null>(null);
   // Props can be getters over a new session summary or turn on every refresh.
   // Only changes to their primitive values should render the text or restart slot observation.
   const plainText = $derived(text);
@@ -51,18 +53,31 @@
   const isStreaming = $derived(streaming);
   const reply = new ReplyStream();
   const listQuoteStream = new StreamingListBlockquote();
+  const tableStream = new StreamingTable();
   let fallbackText = $state<string | null>(null);
+  const activeTable = $derived(
+    isStreaming ? tableStream.update(plainText) : (tableStream.reset(), null),
+  );
+  const tablePrefixHtml = $derived(activeTable?.prefixHtml ?? '');
+  const tableHeadRowHtml = $derived(activeTable?.headRowHtml ?? '');
   const activeStream = $derived(
-    isStreaming ? listQuoteStream.update(plainText) : (listQuoteStream.reset(), null),
+    isStreaming && !activeTable ? listQuoteStream.update(plainText) : (listQuoteStream.reset(), null),
   );
   const streamPrefixHtml = $derived(activeStream?.prefixHtml ?? '');
   const streamTag = $derived(activeStream?.tag ?? null);
   const pieces = $derived(
-    activeStream
+    activeTable || activeStream
       ? []
       : fallbackText === plainText
         ? [renderMarkdown(plainText, { cache: !isStreaming, streaming: isStreaming })]
         : reply.draw(plainText, isStreaming),
+  );
+  const domSwapKey = $derived(
+    activeTable
+      ? `table:${activeTable.id}`
+      : activeStream
+        ? `stream:${activeStream.id}`
+        : pieces,
   );
 
   // The code block that is being written: its finished lines stay, what follows them is replaced.
@@ -121,7 +136,7 @@
   $effect.pre(() => {
     const root = containerEl;
     if (!isStreaming || !root?.closest('[data-transcript-scroll] [data-block="reply"]')) return;
-    const drawn = activeStream ? `stream:${activeStream.id}` : pieces;
+    const key = domSwapKey;
     const selector = '.iris-code-block > pre';
     const positions = Array.from(root.querySelectorAll<HTMLElement>(selector), (body, index) => ({
       index,
@@ -131,7 +146,7 @@
     })).filter(({ top, left, focused }) => top || left || focused);
     if (!positions.length) return;
     void tick().then(() => {
-      if (!root.isConnected || drawn !== (activeStream ? `stream:${activeStream.id}` : pieces)) return;
+      if (!root.isConnected || key !== domSwapKey) return;
       const bodies = root.querySelectorAll<HTMLElement>(selector);
       for (const { index, top, left, focused } of positions) {
         const body = bodies[index];
@@ -364,11 +379,14 @@
     chunks: number;
     settledNodes: number;
   } | null = null;
+  let drawnTable: { body: HTMLTableSectionElement; id: number; chunks: number; hasPending: boolean } | null = null;
   let previousSlots = new Map<string, HTMLElement[]>();
 
   onDestroy(() => {
     drawnStream = null;
     listQuoteStream.reset();
+    drawnTable = null;
+    tableStream.reset();
   });
 
   // Append only newly completed <li> or blockquote <p> chunks into the mounted streaming
@@ -404,13 +422,50 @@
     }
   });
 
+  // Append only newly completed <tr> chunks into the mounted streaming <tbody> so
+  // earlier rows keep their DOM identity and layout instead of rebuilding the table.
+  $effect(() => {
+    const table = activeTable;
+    const tbody = tableBodyEl;
+    if (!table || !tbody) {
+      drawnTable = null;
+      return;
+    }
+    if (
+      !drawnTable ||
+      drawnTable.body !== tbody ||
+      drawnTable.id !== table.id ||
+      drawnTable.chunks > table.completedRows.length
+    ) {
+      tbody.replaceChildren();
+      drawnTable = { body: tbody, id: table.id, chunks: 0, hasPending: false };
+    }
+    if (drawnTable.hasPending) {
+      tbody.lastElementChild?.remove();
+      drawnTable.hasPending = false;
+    }
+    if (drawnTable.chunks < table.completedRows.length) {
+      const added = table.completedRows.slice(drawnTable.chunks).join('');
+      if (added) tbody.insertAdjacentHTML('beforeend', added);
+      drawnTable.chunks = table.completedRows.length;
+    }
+    if (table.pendingRowHtml) {
+      tbody.insertAdjacentHTML('beforeend', table.pendingRowHtml);
+      drawnTable.hasPending = true;
+    }
+  });
+
   // Files from the web that the user loaded stay loaded when the text is drawn again.
   const remoteMediaTrigger = $derived(
-    activeStream
-      ? activeStream.remoteMediaVersion > 0
-        ? `stream:${activeStream.id}:${activeStream.remoteMediaVersion}`
+    activeTable
+      ? activeTable.remoteMediaVersion > 0
+        ? `table:${activeTable.id}:${activeTable.remoteMediaVersion}`
         : ''
-      : pieces,
+      : activeStream
+        ? activeStream.remoteMediaVersion > 0
+          ? `stream:${activeStream.id}:${activeStream.remoteMediaVersion}`
+          : ''
+        : pieces,
   );
   $effect(() => {
     const trigger = remoteMediaTrigger;
@@ -420,11 +475,13 @@
   });
 
   const mediaSlotTrigger = $derived(
-    activeStream
-      ? activeStream.hasMediaSlots
-        ? `stream:${activeStream.id}:${activeStream.revision}`
-        : `stream:${activeStream.id}`
-      : pieces,
+    activeTable
+      ? `table:${activeTable.id}:${activeTable.mediaVersion}`
+      : activeStream
+        ? activeStream.hasMediaSlots
+          ? `stream:${activeStream.id}:${activeStream.revision}`
+          : `stream:${activeStream.id}`
+        : pieces,
   );
 
   // Colour deferred code blocks (beyond the per-message synchronous highlight budget) as they near view.
@@ -613,7 +670,15 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div bind:this={containerEl} class="iris-md" onclick={handleClick}>
   {#key mediaAgent}
-    {#if streamTag}
+    {#if activeTable}
+      {@html tablePrefixHtml}
+      <div class="iris-table-wrap">
+        <table>
+          <thead>{@html tableHeadRowHtml}</thead>
+          <tbody bind:this={tableBodyEl}></tbody>
+        </table>
+      </div>
+    {:else if streamTag}
       {#if streamPrefixHtml}{@html streamPrefixHtml}{/if}{#if streamTag === 'ul'}<ul bind:this={streamContainerEl}></ul>{:else if streamTag === 'ol'}<ol bind:this={streamContainerEl}></ol>{:else}<blockquote bind:this={streamContainerEl}></blockquote>{/if}
     {:else}
       {#each pieces as html, index (index)}{@html typeof html === 'string' ? html : html.frame}{/each}

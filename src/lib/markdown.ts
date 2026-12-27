@@ -1229,3 +1229,418 @@ export class StreamingListBlockquote {
     return true;
   }
 }
+
+/** Sanitized state of an active trailing GFM table rendered incrementally by row while streaming. */
+export interface StreamingTableView {
+  /** Monotonic identifier that changes whenever a new table session latches. */
+  readonly id: number;
+  /** Sanitized HTML for all Markdown preceding the active table (constant while latched). */
+  readonly prefixHtml: string;
+  /** Sanitized `<tr>...</tr>` HTML for `<thead>` (constant while latched). */
+  readonly headRowHtml: string;
+  /** Sanitized `<tr>...</tr>` HTML chunks for completed newline-terminated body rows (append-only). */
+  readonly completedRows: readonly string[];
+  /** Sanitized `<tr>...</tr>` HTML for the trailing unterminated partial row, or empty string. */
+  readonly pendingRowHtml: string;
+  /** Bumps when new HTML introduces or uncovers an `.iris-media-slot`. */
+  readonly mediaVersion: number;
+  /** Bumps when new HTML introduces a `[data-remote-media]` button. */
+  readonly remoteMediaVersion: number;
+}
+
+const TABLE_ALIGN_LINE = /^ {0,3}(?:\| *)?:?-+:? *(?:\| *:?-+:? *)*(?:\| *)?$/;
+const TABLE_ALIGN_DELIM = /[:|]/;
+const LINK_DEF_LINE = /^ {0,3}\[[^\]]+\]:/;
+const BLANK_LINE = /^[ \t]*$/;
+
+function hasHtmlToken(tokens: readonly Token[]): boolean {
+  for (const token of tokens) {
+    if (token.type === 'html') return true;
+    if ('tokens' in token && Array.isArray(token.tokens) && hasHtmlToken(token.tokens)) return true;
+    if (token.type === 'list') {
+      for (const item of (token as Tokens.List).items) {
+        if (hasHtmlToken(item.tokens)) return true;
+      }
+    } else if (token.type === 'table') {
+      const tbl = token as Tokens.Table;
+      for (const cell of tbl.header) {
+        if (hasHtmlToken(cell.tokens)) return true;
+      }
+      for (const row of tbl.rows) {
+        for (const cell of row) {
+          if (hasHtmlToken(cell.tokens)) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function hasLinkDefLine(chunk: string): boolean {
+  if (!chunk.includes(']:')) return false;
+  for (const line of chunk.split('\n')) {
+    if (LINK_DEF_LINE.test(line)) return true;
+  }
+  return false;
+}
+
+function countNewlines(text: string): number {
+  let count = 0;
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) count += 1;
+  return count;
+}
+
+function extractTableParts(
+  sanitizedHtml: string,
+  expectedRows: number,
+): { headRowHtml: string; bodyRowsHtml: string } | null {
+  const template = document.createElement('template');
+  template.innerHTML = sanitizedHtml;
+  const wrap = template.content.firstElementChild;
+  if (
+    template.content.childNodes.length !== 1 ||
+    !wrap ||
+    !wrap.matches('div.iris-table-wrap') ||
+    wrap.childNodes.length !== 1 ||
+    wrap.firstElementChild?.tagName !== 'TABLE'
+  ) {
+    return null;
+  }
+  const table = wrap.firstElementChild;
+  const thead = table.querySelector(':scope > thead');
+  const tbody = table.querySelector(':scope > tbody');
+  if (
+    table.childNodes.length !== 2 ||
+    table.children[0] !== thead ||
+    table.children[1] !== tbody ||
+    !thead ||
+    !tbody ||
+    tbody.children.length !== expectedRows
+  ) {
+    return null;
+  }
+  for (const child of tbody.children) {
+    if (child.tagName !== 'TR') return null;
+  }
+  return { headRowHtml: thead.innerHTML, bodyRowsHtml: tbody.innerHTML };
+}
+
+function renderIncrementalRows(syntheticHead: string, rowsText: string, expectedRows: number): string | null {
+  const miniTokens = markedInstance.lexer(syntheticHead + rowsText);
+  if (Object.keys(miniTokens.links).length > 0) return null;
+  if (miniTokens.length !== 1 || miniTokens[0].type !== 'table') return null;
+  const tableToken = miniTokens[0] as Tokens.Table;
+  if (tableToken.rows.length !== expectedRows) return null;
+  slots = new ReplySlots();
+  const sanitized = sanitizeReplyHtml(markedInstance.parser(miniTokens), slots);
+  if (sanitized === null) return null;
+  const parts = extractTableParts(sanitized, expectedRows);
+  return parts ? parts.bodyRowsHtml : null;
+}
+
+const CR = '\x0d';
+
+function stripTrailingCr(line: string): string {
+  return line.endsWith(CR) ? line.slice(0, -1) : line;
+}
+
+function normalizeChunk(chunk: string): string {
+  const visible = showControls(chunk);
+  return visible.includes(CR) ? visible.replace(/\x0d\n?/g, '\n') : visible;
+}
+
+/**
+ * Cheaply checks whether newly completed lines since `afterNewline` include a GFM
+ * table alignment row preceded by a non-blank header and followed by at least one
+ * completed body row.
+ */
+function hasTrailingTableCandidate(source: string, afterNewline: number, lastNl: number): boolean {
+  if (lastNl <= 0 || lastNl === afterNewline) return false;
+  const prevNl = source.lastIndexOf('\n', lastNl - 1);
+  if (prevNl < 0) return false;
+  if (BLANK_LINE.test(stripTrailingCr(source.slice(prevNl + 1, lastNl)))) return false;
+
+  let scanFrom = 0;
+  if (afterNewline > 0) {
+    const lineBefore = source.lastIndexOf('\n', afterNewline - 1);
+    scanFrom = lineBefore >= 0 ? lineBefore + 1 : 0;
+  }
+
+  let pos = scanFrom;
+  while (pos <= prevNl) {
+    const end = source.indexOf('\n', pos);
+    if (end < 0 || end > prevNl) break;
+    const line = stripTrailingCr(source.slice(pos, end));
+    if (pos > 0 && TABLE_ALIGN_DELIM.test(line) && TABLE_ALIGN_LINE.test(line)) {
+      const headStart = source.lastIndexOf('\n', pos - 2) + 1;
+      if (stripTrailingCr(source.slice(headStart, pos - 1)).trim().length > 0) return true;
+    }
+    pos = end + 1;
+  }
+  return false;
+}
+
+interface LatchedTable {
+  id: number;
+  prefixHtml: string;
+  headRowHtml: string;
+  syntheticHead: string;
+  rawCompletedEnd: number;
+  completedRows: string[];
+  pendingRowHtml: string;
+  mediaVersion: number;
+  remoteMediaVersion: number;
+  trailingMediaSlot: boolean;
+  lastRawSource: string;
+  view: StreamingTableView;
+}
+
+/**
+ * Tracks an active trailing GFM table while a reply streams so each newly completed
+ * row is lexed, parsed, and DOMPurify-sanitized once instead of re-rendering the
+ * entire table on every delta. Fails closed (returns `null`) on table close,
+ * non-append edits, link reference definitions, prefix raw HTML, or structural
+ * sanitization mismatches so `ReplyMarkdown` falls back cleanly to `renderMarkdown`.
+ */
+export class StreamingTable {
+  private nextId = 0;
+  private state: LatchedTable | null = null;
+  private lastRawSource = '';
+  private lastCheckedNewline = -1;
+
+  reset(): void {
+    this.state = null;
+    this.lastRawSource = '';
+    this.lastCheckedNewline = -1;
+  }
+
+  update(source: string): StreamingTableView | null {
+    if (!source || typeof window === 'undefined') {
+      this.reset();
+      return null;
+    }
+    if (this.state) return this.advance(source);
+
+    const prevSource = this.lastRawSource;
+    const isAppend = source.startsWith(prevSource);
+    if (isAppend && source.indexOf('\n', prevSource.length) < 0) {
+      this.lastRawSource = source;
+      return null;
+    }
+    const prevChecked = isAppend ? this.lastCheckedNewline : -1;
+    this.lastRawSource = source;
+    if (source.endsWith(CR)) return null;
+    const lastNl = source.lastIndexOf('\n');
+    if (!hasTrailingTableCandidate(source, prevChecked, lastNl)) {
+      this.lastCheckedNewline = lastNl;
+      return null;
+    }
+    const latched = this.latch(source, lastNl);
+    if (!latched) {
+      this.lastCheckedNewline = lastNl;
+      return null;
+    }
+    this.state = latched;
+    return latched.view;
+  }
+
+  private failClosed(source: string): void {
+    this.state = null;
+    this.lastRawSource = source;
+    this.lastCheckedNewline = source.lastIndexOf('\n');
+  }
+
+  private latch(source: string, lastRawNl: number): LatchedTable | null {
+    if (source.endsWith(CR)) return null;
+    const rawCompletedEnd = lastRawNl + 1;
+    const normCompleted = normalizeChunk(source.slice(0, rawCompletedEnd));
+    const pendingRaw = normalizeChunk(source.slice(rawCompletedEnd));
+    if (pendingRaw.includes('\n')) return null;
+    const normalized = normCompleted + pendingRaw;
+
+    const tokens = markedInstance.lexer(normalized);
+    if (Object.keys(tokens.links).length > 0 || tokens.length === 0) return null;
+    const last = tokens[tokens.length - 1];
+    if (last.type !== 'table') return null;
+    const tbl = last as Tokens.Table;
+    if (tbl.header.length === 0 || tbl.rows.length === 0) return null;
+
+    const prefixTokens = tokens.slice(0, -1);
+    if (hasHtmlToken(prefixTokens)) return null;
+
+    let tableStart = 0;
+    for (const token of prefixTokens) tableStart += token.raw.length;
+    if (tableStart + tbl.raw.length !== normalized.length) return null;
+
+    const headerEnd = normalized.indexOf('\n', tableStart);
+    const alignEnd = headerEnd >= 0 ? normalized.indexOf('\n', headerEnd + 1) : -1;
+    const bodyStart = alignEnd + 1;
+    const completedEnd = normCompleted.length;
+    if (headerEnd < 0 || alignEnd < 0 || completedEnd <= bodyStart) return null;
+
+    const completedBody = normalized.slice(bodyStart, completedEnd);
+    if (hasLinkDefLine(completedBody) || (pendingRaw && hasLinkDefLine(pendingRaw))) return null;
+
+    const completedRowCount = countNewlines(completedBody);
+    const hasPending = !BLANK_LINE.test(pendingRaw);
+    if (tbl.rows.length !== completedRowCount + (hasPending ? 1 : 0)) return null;
+
+    let prefixHtml = '';
+    if (prefixTokens.length > 0) {
+      slots = new ReplySlots();
+      const sanitizedPrefix = sanitizeReplyHtml(markedInstance.parser(prefixTokens), slots);
+      if (sanitizedPrefix === null) return null;
+      prefixHtml = sanitizedPrefix;
+    }
+
+    const dummyHeader = `| ${'a | '.repeat(tbl.header.length).trimEnd()}`;
+    const dummyAlign = `| ${tbl.align
+      .map((a) => (a === 'left' ? ':---' : a === 'right' ? '---:' : a === 'center' ? ':---:' : '---'))
+      .join(' | ')} |`;
+    const syntheticHead = `${dummyHeader}\n${dummyAlign}\n`;
+
+    const headAndCompleted: Tokens.Table = hasPending ? { ...tbl, rows: tbl.rows.slice(0, completedRowCount) } : tbl;
+    slots = new ReplySlots();
+    const sanitizedTable = sanitizeReplyHtml(markedInstance.parser([headAndCompleted]), slots);
+    if (sanitizedTable === null) return null;
+    const parts = extractTableParts(sanitizedTable, completedRowCount);
+    if (!parts) return null;
+
+    let pendingRowHtml = '';
+    if (hasPending) {
+      const pending = renderIncrementalRows(syntheticHead, pendingRaw, 1);
+      if (pending === null) return null;
+      pendingRowHtml = pending;
+    }
+
+    const bodyHasMedia = parts.bodyRowsHtml.includes('iris-media-slot');
+    const pendingHasMedia = pendingRowHtml.includes('iris-media-slot');
+    const mediaVersion =
+      prefixHtml.includes('iris-media-slot') ||
+      parts.headRowHtml.includes('iris-media-slot') ||
+      bodyHasMedia ||
+      pendingHasMedia
+        ? 1
+        : 0;
+    const remoteMediaVersion =
+      prefixHtml.includes('data-remote-media') ||
+      parts.headRowHtml.includes('data-remote-media') ||
+      parts.bodyRowsHtml.includes('data-remote-media') ||
+      pendingRowHtml.includes('data-remote-media')
+        ? 1
+        : 0;
+
+    const id = ++this.nextId;
+    const completedRows = [parts.bodyRowsHtml];
+    const view: StreamingTableView = {
+      id,
+      prefixHtml,
+      headRowHtml: parts.headRowHtml,
+      completedRows,
+      pendingRowHtml,
+      mediaVersion,
+      remoteMediaVersion,
+    };
+    return {
+      id,
+      prefixHtml,
+      headRowHtml: parts.headRowHtml,
+      syntheticHead,
+      rawCompletedEnd,
+      completedRows,
+      pendingRowHtml,
+      mediaVersion,
+      remoteMediaVersion,
+      trailingMediaSlot: pendingHasMedia || (!hasPending && bodyHasMedia),
+      lastRawSource: source,
+      view,
+    };
+  }
+
+  private advance(source: string): StreamingTableView | null {
+    const state = this.state!;
+    if (source === state.lastRawSource) return state.view;
+    if (!source.startsWith(state.lastRawSource)) {
+      this.failClosed(source);
+      return null;
+    }
+
+    const rawTail = source.slice(state.rawCompletedEnd);
+    let splitAt = rawTail.lastIndexOf('\n');
+    if (rawTail.length > 1) {
+      const lastCr = rawTail.lastIndexOf(CR, rawTail.length - 2);
+      if (lastCr > splitAt) splitAt = lastCr;
+    }
+    let addedChunk = '';
+    let nextPendingHtml = '';
+    let hasPending = false;
+
+    if (splitAt >= 0) {
+      const newlyCompleted = normalizeChunk(rawTail.slice(0, splitAt + 1));
+      const nextPendingRaw = normalizeChunk(rawTail.slice(splitAt + 1));
+      if (hasLinkDefLine(newlyCompleted) || (nextPendingRaw && hasLinkDefLine(nextPendingRaw))) {
+        this.failClosed(source);
+        return null;
+      }
+      const expectedNewRows = countNewlines(newlyCompleted);
+      const chunkHtml = renderIncrementalRows(state.syntheticHead, newlyCompleted, expectedNewRows);
+      if (chunkHtml === null) {
+        this.failClosed(source);
+        return null;
+      }
+      addedChunk = chunkHtml;
+      hasPending = !BLANK_LINE.test(nextPendingRaw);
+      if (hasPending) {
+        const pending = renderIncrementalRows(state.syntheticHead, nextPendingRaw, 1);
+        if (pending === null) {
+          this.failClosed(source);
+          return null;
+        }
+        nextPendingHtml = pending;
+      }
+      state.completedRows.push(chunkHtml);
+      state.rawCompletedEnd += splitAt + 1;
+    } else {
+      const normTail = normalizeChunk(rawTail);
+      hasPending = !BLANK_LINE.test(normTail);
+      if (hasPending) {
+        if (hasLinkDefLine(normTail)) {
+          this.failClosed(source);
+          return null;
+        }
+        const pending = renderIncrementalRows(state.syntheticHead, normTail, 1);
+        if (pending === null) {
+          this.failClosed(source);
+          return null;
+        }
+        nextPendingHtml = pending;
+      }
+    }
+
+    const addedHasMedia = addedChunk.includes('iris-media-slot');
+    const pendingHasMedia = nextPendingHtml.includes('iris-media-slot');
+    if (addedHasMedia || pendingHasMedia || (state.trailingMediaSlot && (addedChunk !== '' || nextPendingHtml !== ''))) {
+      state.mediaVersion += 1;
+    }
+    if (addedChunk !== '' || nextPendingHtml !== '') {
+      state.trailingMediaSlot = pendingHasMedia || (!hasPending && addedHasMedia);
+    }
+
+    if (addedChunk.includes('data-remote-media') || nextPendingHtml.includes('data-remote-media')) {
+      state.remoteMediaVersion += 1;
+    }
+
+    state.pendingRowHtml = nextPendingHtml;
+    state.lastRawSource = source;
+    state.view = {
+      id: state.id,
+      prefixHtml: state.prefixHtml,
+      headRowHtml: state.headRowHtml,
+      completedRows: state.completedRows,
+      pendingRowHtml: state.pendingRowHtml,
+      mediaVersion: state.mediaVersion,
+      remoteMediaVersion: state.remoteMediaVersion,
+    };
+    return state.view;
+  }
+}
