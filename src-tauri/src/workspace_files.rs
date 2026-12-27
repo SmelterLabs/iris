@@ -1575,8 +1575,17 @@ pub fn collect_local_changes(cwd: Option<&str>) -> SessionChanges {
     };
     let limits = Limits::new(GIT_CHANGES_TIME);
     let listed = SealedRepo::open(&folder, &limits).and_then(|repo| {
-        let status = repo.status(&repo.top, &["--untracked-files=all"], MAX_GIT_LIST_BYTES)?;
-        let numstat = repo.diff(&["--numstat", "-z"], &[], MAX_GIT_LIST_BYTES)?;
+        let (status, numstat, branch) = std::thread::scope(|scope| {
+            let status =
+                scope.spawn(|| repo.status(&repo.top, &["--untracked-files=all"], MAX_GIT_LIST_BYTES));
+            let numstat = scope.spawn(|| repo.diff(&["--numstat", "-z"], &[], MAX_GIT_LIST_BYTES));
+            let branch = repo.branch();
+            let status = status.join().unwrap_or(Err(GitFailure::Failed));
+            let numstat = numstat.join().unwrap_or(Err(GitFailure::Failed));
+            (status, numstat, branch)
+        });
+        let status = status?;
+        let numstat = numstat?;
         let entries = parse_porcelain(&complete_entries(&status));
         let stats = parse_numstat(&complete_entries(&numstat));
         let untracked_lines = entries
@@ -1589,7 +1598,7 @@ pub fn collect_local_changes(cwd: Option<&str>) -> SessionChanges {
         Ok(SessionChanges {
             status: "ok".to_string(),
             root: Some(display_path(&repo.top)),
-            branch: repo.branch(),
+            branch,
             files,
             truncated: cut || status.truncated,
             local: true,
