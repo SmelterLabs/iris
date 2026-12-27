@@ -267,7 +267,7 @@ pub struct SkillInfo {
     pub category: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelProviderOption {
     pub slug: String,
@@ -302,7 +302,7 @@ pub struct ModelProviderOption {
     pub total_models: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOptionsResponse {
     pub model: Option<String>,

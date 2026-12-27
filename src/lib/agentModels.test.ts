@@ -434,6 +434,95 @@ describe('model lists across hosts', () => {
       'duplicate',
     ]);
   });
+
+  it('deduplicates shared catalog references and merges multi-host providers with exact parity', () => {
+    const hostA: ModelOptionsResponse = {
+      model: 'm1',
+      provider: 'p1',
+      providers: [
+        {
+          slug: 'p1',
+          name: 'P1',
+          isCurrent: true,
+          isUserDefined: false,
+          authenticated: false,
+          models: ['m1', 'm2'],
+          featuredModels: ['m1'],
+          totalModels: 2,
+        },
+        {
+          slug: 'custom:ep',
+          name: 'Custom EP',
+          isCurrent: false,
+          isUserDefined: true,
+          authenticated: true,
+          models: [],
+          featuredModels: ['c1'],
+          endpointAgentIds: ['agent-a'],
+        },
+      ],
+    };
+    const hostB: ModelOptionsResponse = {
+      model: 'm3',
+      provider: 'p1',
+      providers: [
+        {
+          slug: 'p1',
+          name: 'P1',
+          isCurrent: false,
+          isUserDefined: false,
+          authenticated: true,
+          models: ['m2', 'm3'],
+          featuredModels: ['m3'],
+          totalModels: 2,
+        },
+        {
+          slug: 'custom:ep',
+          name: 'Custom EP',
+          isCurrent: false,
+          isUserDefined: false,
+          authenticated: null,
+          models: ['c2'],
+          featuredModels: ['c2'],
+          endpointAgentIds: ['agent-b'],
+        },
+      ],
+    };
+
+    const sharedResult = mergeModelOptions([hostA, hostA, hostA, hostB, hostB])!;
+    const distinctResult = mergeModelOptions([
+      structuredClone(hostA),
+      structuredClone(hostA),
+      structuredClone(hostB),
+    ])!;
+    expect(sharedResult).toEqual(distinctResult);
+    expect(sharedResult.model).toBeNull();
+    expect(sharedResult.provider).toBeNull();
+    expect(sharedResult.providers[0]).toMatchObject({
+      slug: 'p1',
+      isCurrent: false,
+      authenticated: true,
+      models: ['m1', 'm2', 'm3'],
+      featuredModels: ['m1', 'm3'],
+      totalModels: 3,
+    });
+    expect(sharedResult.providers[1]).toMatchObject({
+      slug: 'custom:ep',
+      isCurrent: false,
+      isUserDefined: true,
+      authenticated: true,
+      models: ['c1', 'c2'],
+      featuredModels: ['c1', 'c2'],
+      endpointAgentIds: ['agent-a', 'agent-b'],
+      totalModels: 2,
+    });
+
+    // Single-reference repeated catalog stays clean without mutating the input.
+    const singleShared = mergeModelOptions([hostA, hostA, null])!;
+    expect(singleShared.providers[0].isCurrent).toBe(false);
+    expect(hostA.providers[0].isCurrent).toBe(true);
+    expect(singleShared.providers[1].models).toEqual(['c1']);
+  });
 });
 
 describe('the chain stored on a gateway', () => {

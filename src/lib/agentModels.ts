@@ -658,39 +658,81 @@ export function walkFallbackChain(
 export function mergeModelOptions(
   list: ReadonlyArray<ModelOptionsResponse | null | undefined>,
 ): ModelOptionsResponse | null {
-  const known = list.filter((o): o is ModelOptionsResponse => Boolean(o));
-  if (known.length === 0) return null;
-  const bySlug = new Map<string, ModelOptionsResponse['providers'][number]>();
-  for (const options of known) {
+  type Provider = ModelOptionsResponse['providers'][number];
+  interface Accum {
+    base: Provider;
+    merged: boolean;
+    models: Set<string>;
+    featured: Set<string> | null;
+    endpointAgentIds: Set<string> | null;
+    authenticated: Provider['authenticated'];
+    isUserDefined: boolean;
+  }
+  let hasAny = false;
+  const seenOptions = new Set<ModelOptionsResponse>();
+  const bySlug = new Map<string, Accum>();
+  for (const options of list) {
+    if (!options) continue;
+    hasAny = true;
+    if (seenOptions.has(options)) continue;
+    seenOptions.add(options);
     for (const provider of options.providers) {
+      const pool = provider.models.length > 0 ? provider.models : provider.featuredModels;
       const existing = bySlug.get(provider.slug);
       if (!existing) {
         bySlug.set(provider.slug, {
-          ...provider,
-          isCurrent: false,
-          models: providerModels(provider),
-          featuredModels: [...provider.featuredModels],
+          base: provider,
+          merged: false,
+          models: new Set(pool),
+          featured: null,
+          endpointAgentIds: provider.endpointAgentIds ? new Set(provider.endpointAgentIds) : null,
+          authenticated: provider.authenticated,
+          isUserDefined: provider.isUserDefined,
         });
         continue;
       }
-      const models = [...new Set([...existing.models, ...providerModels(provider)])];
-      bySlug.set(provider.slug, {
-        ...existing,
-        ...(existing.endpointAgentIds || provider.endpointAgentIds ? {
-          endpointAgentIds: [...new Set([...(existing.endpointAgentIds ?? []), ...(provider.endpointAgentIds ?? [])])],
-        } : {}),
-        authenticated:
-          existing.authenticated === true || provider.authenticated === true
-            ? true
-            : (existing.authenticated ?? provider.authenticated),
-        isUserDefined: existing.isUserDefined || provider.isUserDefined,
+      if (!existing.merged) {
+        existing.merged = true;
+        existing.featured = new Set(existing.base.featuredModels);
+      }
+      for (const m of pool) existing.models.add(m);
+      for (const m of provider.featuredModels) existing.featured!.add(m);
+      if (provider.endpointAgentIds) {
+        if (!existing.endpointAgentIds) existing.endpointAgentIds = new Set();
+        for (const id of provider.endpointAgentIds) existing.endpointAgentIds.add(id);
+      }
+      existing.authenticated =
+        existing.authenticated === true || provider.authenticated === true
+          ? true
+          : (existing.authenticated ?? provider.authenticated);
+      existing.isUserDefined = existing.isUserDefined || provider.isUserDefined;
+    }
+  }
+  if (!hasAny) return null;
+  const providers: Provider[] = [];
+  for (const acc of bySlug.values()) {
+    const models = [...acc.models];
+    if (!acc.merged) {
+      providers.push({
+        ...acc.base,
+        isCurrent: false,
         models,
-        featuredModels: [...new Set([...existing.featuredModels, ...provider.featuredModels])],
+        featuredModels: [...acc.base.featuredModels],
+      });
+    } else {
+      providers.push({
+        ...acc.base,
+        ...(acc.endpointAgentIds ? { endpointAgentIds: [...acc.endpointAgentIds] } : {}),
+        isCurrent: false,
+        authenticated: acc.authenticated,
+        isUserDefined: acc.isUserDefined,
+        models,
+        featuredModels: [...acc.featured!],
         totalModels: models.length,
       });
     }
   }
-  return { model: null, provider: null, providers: [...bySlug.values()] };
+  return { model: null, provider: null, providers };
 }
 
 /**

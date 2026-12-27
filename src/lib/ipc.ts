@@ -7,6 +7,8 @@ import {
 } from './transport';
 import type {
   AccountPoolSnapshot,
+  AgentModelsBundleItem,
+  AgentModelsBundleResponse,
   AgentSettings,
   AllJobsResponse,
   AllSessionsResponse,
@@ -325,9 +327,69 @@ export async function getModelOptions(agentId: string): Promise<ModelOptionsResp
 }
 
 function withEndpointProfile(options: ModelOptionsResponse, agentId: string): ModelOptionsResponse {
+  if (!options.providers.some((provider) => provider.isUserDefined)) return options;
   return { ...options, providers: options.providers.map((provider) =>
     provider.isUserDefined ? { ...provider, endpointAgentIds: [agentId] } : provider
   ) };
+}
+
+function isUnknownCommandError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /unknown command|command .* not found/i.test(msg);
+}
+
+/**
+ * Load all read-only Settings -> Agent models state for a batch of agents (typically one host)
+ * in a single IPC call. Falls back to the five per-agent commands if an older backend does not
+ * recognize `get_agent_models_bundle`.
+ */
+export async function getAgentModelsBundle(agentIds: string[]): Promise<AgentModelsBundleItem[]> {
+  if (agentIds.length === 0) return [];
+  try {
+    const bundle = await invokeCommand<AgentModelsBundleResponse>('get_agent_models_bundle', {
+      agentIds,
+    });
+    const catalogs = Array.isArray(bundle?.catalogs) ? bundle.catalogs : [];
+    const rows = Array.isArray(bundle?.agents) ? bundle.agents : [];
+    return rows.map((entry) => {
+      const rawOptions =
+        entry.modelOptions ??
+        (typeof entry.modelOptionsIndex === 'number' ? catalogs[entry.modelOptionsIndex] ?? null : null);
+      return {
+        agentId: entry.agentId,
+        modelOptions: rawOptions ? withEndpointProfile(rawOptions, entry.agentId) : null,
+        modelOptionsError: entry.modelOptionsError ?? null,
+        fallbackChain: entry.fallbackChain ?? null,
+        delegationDefaults: entry.delegationDefaults ?? null,
+        toolRoutes: entry.toolRoutes ?? null,
+        delegationRouting: entry.delegationRouting ?? null,
+      };
+    });
+  } catch (err) {
+    if (!isUnknownCommandError(err)) throw err;
+    return Promise.all(
+      agentIds.map(async (agentId): Promise<AgentModelsBundleItem> => {
+        const [modelRes, chainRes, delegationRes, routesRes, routingRes] = await Promise.all([
+          getModelOptions(agentId)
+            .then((options) => ({ options, error: null as string | null }))
+            .catch((e) => ({ options: null, error: e instanceof Error ? e.message : String(e) })),
+          getAgentFallbackChain(agentId).catch(() => null),
+          getAgentDelegationDefaults(agentId).catch(() => null),
+          getAgentToolRoutes(agentId).catch(() => null),
+          getDelegationRouting(agentId).catch(() => null),
+        ]);
+        return {
+          agentId,
+          modelOptions: modelRes.options,
+          modelOptionsError: modelRes.error,
+          fallbackChain: chainRes,
+          delegationDefaults: delegationRes,
+          toolRoutes: routesRes,
+          delegationRouting: routingRes,
+        };
+      }),
+    );
+  }
 }
 
 export function customEndpoints(agentId: string, request: CustomEndpointRequest): Promise<CustomEndpointReply> {

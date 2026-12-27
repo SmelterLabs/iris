@@ -1845,6 +1845,39 @@ const handlers: Record<string, Handler> = {
     const mode = selected === 'auto' ? (engines['gpt-live'].available ? 'gpt-live' : 'chained') : selected;
     return { ok: true, selected, mode, greeting: true, ...engines[mode as keyof typeof engines], engines };
   },
+  get_agent_models_bundle: ({ agentIds }) => {
+    const ids = Array.isArray(agentIds) ? agentIds.map(String) : [];
+    const catalogs: unknown[] = [];
+    const catalogKeys: string[] = [];
+    const agents = ids.map((id) => {
+      let modelOptionsIndex: number | null = null;
+      let modelOptionsError: string | null = null;
+      try {
+        const opts = previewOptionsFor(id);
+        const key = JSON.stringify(opts);
+        const existing = catalogKeys.indexOf(key);
+        if (existing >= 0) {
+          modelOptionsIndex = existing;
+        } else {
+          catalogs.push(opts);
+          catalogKeys.push(key);
+          modelOptionsIndex = catalogs.length - 1;
+        }
+      } catch (err) {
+        modelOptionsError = err instanceof Error ? err.message : String(err);
+      }
+      return {
+        agentId: id,
+        modelOptionsIndex,
+        modelOptionsError,
+        fallbackChain: handlers.get_agent_fallback_chain({ agentId: id }),
+        delegationDefaults: handlers.get_agent_delegation_defaults({ agentId: id }),
+        toolRoutes: handlers.get_agent_tool_routes({ agentId: id }),
+        delegationRouting: handlers.get_delegation_routing({ agentId: id }),
+      };
+    });
+    return { catalogs, agents };
+  },
   get_agent_fallback_chain: ({ agentId }) => ({
     bridgeAvailable: true,
     writable: true,

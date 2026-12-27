@@ -17,9 +17,10 @@ use crate::config::{
     ComputerUseRouteConfig, FavoriteModel, IrisConfig, ReasoningEffort, SubagentModelConfig,
     MAX_FALLBACK_MODELS, MAX_TOOL_ROUTE_SCOPES,
 };
-use crate::gateway::{GatewayClient, GatewayError};
+use crate::gateway::{GatewayClient, GatewayError, ModelOptionsResponse};
 use crate::provider_auth::{is_bridge_absent, validate_path_id};
 use crate::AppState;
+use futures_util::stream::{self, StreamExt};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -32,6 +33,10 @@ const DEFAULT_EXIT_AFTER_NON_MATCHING_ROUNDS: u32 = 3;
 /// A hand-written host chain can be longer than the chain Iris writes; it is shown, not edited.
 const MAX_READ_ENTRIES: usize = 32;
 const MAX_EVENTS: usize = 64;
+/// Bounded per-batch concurrency for `get_agent_models_bundle` so a host group finishes in one
+/// wave without flooding a single gateway.
+const BUNDLE_AGENT_CONCURRENCY: usize = 8;
+const MAX_BUNDLE_AGENTS: usize = 256;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -160,6 +165,73 @@ pub struct ModelSwitchEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub reason: Option<String>,
+}
+
+/// All read-only model/routing data Settings -> Agent models loads for one agent.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentModelsBundleEntry {
+    pub agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_options_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_options_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_chain: Option<GatewayFallbackChain>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegation_defaults: Option<GatewayDelegationDefaults>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_routes: Option<GatewayToolRoutes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegation_routing: Option<Value>,
+}
+
+/// Host-batched payload returned by `get_agent_models_bundle`. Identical `ModelOptionsResponse`
+/// values across agents in the batch are stored once in `catalogs` and referenced by index;
+/// any profile with distinct models or custom endpoints keeps its own catalog entry.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentModelsBundle {
+    pub catalogs: Vec<ModelOptionsResponse>,
+    pub agents: Vec<AgentModelsBundleEntry>,
+}
+
+struct RawAgentModelsBundleItem {
+    agent_id: String,
+    model_options: Result<ModelOptionsResponse, String>,
+    fallback_chain: Option<GatewayFallbackChain>,
+    delegation_defaults: Option<GatewayDelegationDefaults>,
+    tool_routes: Option<GatewayToolRoutes>,
+    delegation_routing: Option<Value>,
+}
+
+fn pack_agent_models_bundle(items: Vec<RawAgentModelsBundleItem>) -> AgentModelsBundle {
+    let mut catalogs: Vec<ModelOptionsResponse> = Vec::new();
+    let mut agents = Vec::with_capacity(items.len());
+    for item in items {
+        let (model_options_index, model_options_error) = match item.model_options {
+            Ok(opts) => {
+                let idx = if let Some(pos) = catalogs.iter().position(|existing| existing == &opts) {
+                    pos
+                } else {
+                    catalogs.push(opts);
+                    catalogs.len() - 1
+                };
+                (Some(idx), None)
+            }
+            Err(err) => (None, Some(err)),
+        };
+        agents.push(AgentModelsBundleEntry {
+            agent_id: item.agent_id,
+            model_options_index,
+            model_options_error,
+            fallback_chain: item.fallback_chain,
+            delegation_defaults: item.delegation_defaults,
+            tool_routes: item.tool_routes,
+            delegation_routing: item.delegation_routing,
+        });
+    }
+    AgentModelsBundle { catalogs, agents }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -620,20 +692,45 @@ pub async fn fetch_model_events(
     }
 }
 
+async fn read_model_options_for_agent(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+) -> Result<ModelOptionsResponse, String> {
+    if let Some(opts) =
+        crate::native_gateway::get_model_options_native(state, cfg, agent_id, false).await?
+    {
+        return Ok(opts);
+    }
+    state
+        .gateway
+        .get_model_options(cfg, agent_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn read_fallback_chain_for_agent(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+) -> Result<GatewayFallbackChain, String> {
+    if let Some(chain) =
+        crate::native_gateway::get_fallback_chain_native(state, cfg, agent_id).await?
+    {
+        return Ok(chain);
+    }
+    fetch_fallback_chain(&state.gateway, cfg, agent_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_agent_fallback_chain(
     state: State<'_, AppState>,
     agent_id: String,
 ) -> Result<GatewayFallbackChain, String> {
     let cfg = state.snapshot_config()?;
-    if let Some(chain) =
-        crate::native_gateway::get_fallback_chain_native(&state, &cfg, &agent_id).await?
-    {
-        return Ok(chain);
-    }
-    fetch_fallback_chain(&state.gateway, &cfg, &agent_id)
-        .await
-        .map_err(|e| e.to_string())
+    read_fallback_chain_for_agent(&state, &cfg, &agent_id).await
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -686,20 +783,28 @@ pub async fn store_delegation_defaults(
     }
 }
 
+async fn read_delegation_defaults_for_agent(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+) -> Result<GatewayDelegationDefaults, String> {
+    if let Some(defaults) =
+        crate::native_gateway::get_delegation_defaults_native(state, cfg, agent_id).await?
+    {
+        return Ok(defaults);
+    }
+    fetch_delegation_defaults(&state.gateway, cfg, agent_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_agent_delegation_defaults(
     state: State<'_, AppState>,
     agent_id: String,
 ) -> Result<GatewayDelegationDefaults, String> {
     let cfg = state.snapshot_config()?;
-    if let Some(defaults) =
-        crate::native_gateway::get_delegation_defaults_native(&state, &cfg, &agent_id).await?
-    {
-        return Ok(defaults);
-    }
-    fetch_delegation_defaults(&state.gateway, &cfg, &agent_id)
-        .await
-        .map_err(|e| e.to_string())
+    read_delegation_defaults_for_agent(&state, &cfg, &agent_id).await
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -753,20 +858,28 @@ pub async fn store_tool_routes(
     }
 }
 
+async fn read_tool_routes_for_agent(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+) -> Result<GatewayToolRoutes, String> {
+    if let Some(routes) =
+        crate::native_gateway::get_tool_routes_native(state, cfg, agent_id).await?
+    {
+        return Ok(routes);
+    }
+    fetch_tool_routes(&state.gateway, cfg, agent_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_agent_tool_routes(
     state: State<'_, AppState>,
     agent_id: String,
 ) -> Result<GatewayToolRoutes, String> {
     let cfg = state.snapshot_config()?;
-    if let Some(routes) =
-        crate::native_gateway::get_tool_routes_native(&state, &cfg, &agent_id).await?
-    {
-        return Ok(routes);
-    }
-    fetch_tool_routes(&state.gateway, &cfg, &agent_id)
-        .await
-        .map_err(|e| e.to_string())
+    read_tool_routes_for_agent(&state, &cfg, &agent_id).await
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -790,6 +903,67 @@ pub async fn set_agent_tool_routes(
     store_tool_routes(&state.gateway, &cfg, &agent_id, cleaned.as_ref())
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Load all Settings -> Agent models read-only state for a batch of agents (typically one host)
+/// in a single IPC round-trip with bounded concurrency, preserving per-profile isolation.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn get_agent_models_bundle(
+    state: State<'_, AppState>,
+    agent_ids: Vec<String>,
+) -> Result<AgentModelsBundle, String> {
+    let mut unique_ids: Vec<String> = Vec::with_capacity(agent_ids.len());
+    for raw in agent_ids {
+        let id = raw.trim();
+        if id.is_empty() || unique_ids.iter().any(|existing| existing == id) {
+            continue;
+        }
+        unique_ids.push(id.to_string());
+        if unique_ids.len() >= MAX_BUNDLE_AGENTS {
+            break;
+        }
+    }
+    if unique_ids.is_empty() {
+        return Ok(AgentModelsBundle {
+            catalogs: Vec::new(),
+            agents: Vec::new(),
+        });
+    }
+    let cfg = state.snapshot_config()?;
+    let state_ref = &*state;
+    let cfg_ref = &cfg;
+    let mut indexed: Vec<(usize, RawAgentModelsBundleItem)> =
+        stream::iter(unique_ids.into_iter().enumerate())
+            .map(|(idx, agent_id)| async move {
+                let (model_options, fallback_chain, delegation_defaults, tool_routes, delegation_routing) =
+                    tokio::join!(
+                        read_model_options_for_agent(state_ref, cfg_ref, &agent_id),
+                        read_fallback_chain_for_agent(state_ref, cfg_ref, &agent_id),
+                        read_delegation_defaults_for_agent(state_ref, cfg_ref, &agent_id),
+                        read_tool_routes_for_agent(state_ref, cfg_ref, &agent_id),
+                        crate::native_gateway::get_delegation_routing_native(
+                            state_ref, cfg_ref, &agent_id,
+                        ),
+                    );
+                (
+                    idx,
+                    RawAgentModelsBundleItem {
+                        agent_id,
+                        model_options,
+                        fallback_chain: fallback_chain.ok(),
+                        delegation_defaults: delegation_defaults.ok(),
+                        tool_routes: tool_routes.ok(),
+                        delegation_routing: delegation_routing.ok(),
+                    },
+                )
+            })
+            .buffer_unordered(BUNDLE_AGENT_CONCURRENCY)
+            .collect()
+            .await;
+    indexed.sort_by_key(|(idx, _)| *idx);
+    Ok(pack_agent_models_bundle(
+        indexed.into_iter().map(|(_, item)| item).collect(),
+    ))
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1174,5 +1348,91 @@ mod tests {
         assert_eq!(events.events[1].route, None);
         assert_eq!(events.events[1].action, None);
         assert_eq!(events.events[1].effort, None);
+    }
+
+    fn sample_options(model: &str, provider_slug: &str, models: &[&str]) -> ModelOptionsResponse {
+        ModelOptionsResponse {
+            model: Some(model.to_string()),
+            provider: Some(provider_slug.to_string()),
+            providers: vec![crate::gateway::ModelProviderOption {
+                slug: provider_slug.to_string(),
+                name: provider_slug.to_string(),
+                api_url: None,
+                aliases: vec![],
+                is_current: true,
+                is_user_defined: false,
+                authenticated: Some(true),
+                models: models.iter().map(|m| (*m).to_string()).collect(),
+                featured_models: vec![],
+                capabilities: None,
+                auth_type: None,
+                key_env: None,
+                warning: None,
+                total_models: Some(models.len() as u64),
+            }],
+        }
+    }
+
+    #[test]
+    fn pack_bundle_deduplicates_identical_catalogs_and_keeps_distinct_profiles_isolated() {
+        let shared = sample_options("alpha-small", "provider-alpha", &["alpha-small", "alpha-large"]);
+        let distinct = sample_options("beta-one", "provider-beta", &["beta-one"]);
+        let bundle = pack_agent_models_bundle(vec![
+            RawAgentModelsBundleItem {
+                agent_id: "agent-a".to_string(),
+                model_options: Ok(shared.clone()),
+                fallback_chain: Some(GatewayFallbackChain {
+                    bridge_available: true,
+                    writable: true,
+                    chain: vec![],
+                }),
+                delegation_defaults: None,
+                tool_routes: None,
+                delegation_routing: None,
+            },
+            RawAgentModelsBundleItem {
+                agent_id: "agent-b".to_string(),
+                model_options: Ok(shared.clone()),
+                fallback_chain: None,
+                delegation_defaults: None,
+                tool_routes: None,
+                delegation_routing: None,
+            },
+            RawAgentModelsBundleItem {
+                agent_id: "agent-c".to_string(),
+                model_options: Ok(distinct.clone()),
+                fallback_chain: None,
+                delegation_defaults: None,
+                tool_routes: None,
+                delegation_routing: None,
+            },
+            RawAgentModelsBundleItem {
+                agent_id: "agent-offline".to_string(),
+                model_options: Err("Gateway is offline.".to_string()),
+                fallback_chain: None,
+                delegation_defaults: None,
+                tool_routes: None,
+                delegation_routing: None,
+            },
+        ]);
+
+        assert_eq!(bundle.catalogs.len(), 2);
+        assert_eq!(bundle.catalogs[0], shared);
+        assert_eq!(bundle.catalogs[1], distinct);
+        assert_eq!(bundle.agents.len(), 4);
+        assert_eq!(bundle.agents[0].agent_id, "agent-a");
+        assert_eq!(bundle.agents[0].model_options_index, Some(0));
+        assert_eq!(bundle.agents[0].model_options_error, None);
+        assert!(bundle.agents[0].fallback_chain.is_some());
+        assert_eq!(bundle.agents[1].agent_id, "agent-b");
+        assert_eq!(bundle.agents[1].model_options_index, Some(0));
+        assert_eq!(bundle.agents[2].agent_id, "agent-c");
+        assert_eq!(bundle.agents[2].model_options_index, Some(1));
+        assert_eq!(bundle.agents[3].agent_id, "agent-offline");
+        assert_eq!(bundle.agents[3].model_options_index, None);
+        assert_eq!(
+            bundle.agents[3].model_options_error.as_deref(),
+            Some("Gateway is offline.")
+        );
     }
 }

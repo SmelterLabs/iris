@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import ModelLabel from '../../components/ModelLabel.svelte';
   import ModelPicker from '../../components/ModelPicker.svelte';
   import {
@@ -32,6 +32,7 @@
   import {
     getAgentDelegationDefaults,
     getAgentFallbackChain,
+    getAgentModelsBundle,
     getAgentToolRoutes,
     getHostsHealth,
     getModelOptions,
@@ -178,14 +179,6 @@
     }
   }
 
-  async function readDelegation(agentId: string): Promise<DelegationRoutingResponse | null> {
-    try {
-      return await getDelegationRouting(agentId);
-    } catch {
-      return null;
-    }
-  }
-
   async function handleChangeDelegationBackend(agentId: string, backend: string) {
     savingDelegation = { ...savingDelegation, [agentId]: true };
     delegationError = { ...delegationError, [agentId]: null };
@@ -213,47 +206,121 @@
   }
 
   // The picker and the profile are independent. Neither reads nor recovery ever issue a PUT.
-  async function loadAgent(agentId: string) {
-    if (busy) return;
-    const seq = (requestSeq.get(agentId) ?? 0) + 1;
-    requestSeq.set(agentId, seq);
-    models[agentId] = { ...stateOf(agentId), loading: true };
-    const pushError = hostChainOf(agentId).pushError;
-    const subPushError = hostDelegationOf(agentId).pushError;
-    const cuPushError = hostToolRoutesOf(agentId).pushError;
-    hostChains[agentId] = { ...UNKNOWN_HOST_CHAIN, pushError };
-    hostDelegations[agentId] = { ...UNKNOWN_HOST_DELEGATION, pushError: subPushError };
-    setHostToolRoutes(agentId, { ...UNKNOWN_HOST_TOOL_ROUTES, pushError: cuPushError });
-    await Promise.all([
-      readModels(agentId).then((result) => {
-        if (requestSeq.get(agentId) === seq) models[agentId] = result;
-      }),
-      readChain(agentId).then((result) => {
-        if (requestSeq.get(agentId) === seq) hostChains[agentId] = { ...result, pushError };
-      }),
-      readDelegationDefaults(agentId).then((result) => {
-        if (requestSeq.get(agentId) === seq) {
-          hostDelegations[agentId] = { ...result, pushError: subPushError };
+  // Each host group is loaded in a single batched RPC so an unreachable host cannot stall healthy
+  // hosts and all agents on a host commit synchronously in one reactive pass.
+  async function loadAgentBatch(batchIds: string[]) {
+    if (busy || batchIds.length === 0) return;
+    const meta = new Map<
+      string,
+      { seq: number; pushError: string | null; subPushError: string | null; cuPushError: string | null }
+    >();
+    for (const agentId of batchIds) {
+      const seq = (requestSeq.get(agentId) ?? 0) + 1;
+      requestSeq.set(agentId, seq);
+      const pushError = hostChainOf(agentId).pushError;
+      const subPushError = hostDelegationOf(agentId).pushError;
+      const cuPushError = hostToolRoutesOf(agentId).pushError;
+      meta.set(agentId, { seq, pushError, subPushError, cuPushError });
+      models[agentId] = { ...stateOf(agentId), loading: true };
+      hostChains[agentId] = { ...UNKNOWN_HOST_CHAIN, pushError };
+      hostDelegations[agentId] = { ...UNKNOWN_HOST_DELEGATION, pushError: subPushError };
+      setHostToolRoutes(agentId, { ...UNKNOWN_HOST_TOOL_ROUTES, pushError: cuPushError });
+    }
+    try {
+      const entries = await getAgentModelsBundle(batchIds);
+      if (closed) return;
+      const byId = new Map(entries.map((entry) => [entry.agentId, entry]));
+      for (const agentId of batchIds) {
+        const saved = meta.get(agentId)!;
+        if (requestSeq.get(agentId) !== saved.seq) continue;
+        const entry = byId.get(agentId);
+        if (!entry) {
+          models[agentId] = {
+            options: null,
+            loading: false,
+            error: 'Models could not be loaded: Missing response.',
+          };
+          hostChains[agentId] = { ...UNKNOWN_HOST_CHAIN, status: 'unavailable', pushError: saved.pushError };
+          hostDelegations[agentId] = {
+            ...UNKNOWN_HOST_DELEGATION,
+            status: 'unavailable',
+            pushError: saved.subPushError,
+          };
+          setHostToolRoutes(agentId, {
+            ...UNKNOWN_HOST_TOOL_ROUTES,
+            status: 'unavailable',
+            pushError: saved.cuPushError,
+          });
+          continue;
         }
-      }),
-      readToolRoutes(agentId).then((result) => {
-        if (requestSeq.get(agentId) === seq) {
-          setHostToolRoutes(agentId, { ...result, pushError: cuPushError });
-        }
-      }),
-      readDelegation(agentId).then((result) => {
-        if (requestSeq.get(agentId) === seq && result) delegationByAgent[agentId] = result;
-      }),
-    ]);
+        models[agentId] = entry.modelOptions
+          ? { options: entry.modelOptions, loading: false, error: null }
+          : {
+              options: null,
+              loading: false,
+              error: `Models could not be loaded: ${entry.modelOptionsError ?? 'Unavailable'}`,
+            };
+        hostChains[agentId] = entry.fallbackChain
+          ? { ...hostResult(entry.fallbackChain), pushError: saved.pushError }
+          : { ...UNKNOWN_HOST_CHAIN, status: 'unavailable', pushError: saved.pushError };
+        hostDelegations[agentId] = entry.delegationDefaults
+          ? { ...hostDelegationResult(entry.delegationDefaults), pushError: saved.subPushError }
+          : {
+              ...UNKNOWN_HOST_DELEGATION,
+              status: 'unavailable',
+              pushError: saved.subPushError,
+            };
+        setHostToolRoutes(
+          agentId,
+          entry.toolRoutes
+            ? { ...hostToolRoutesResult(entry.toolRoutes), pushError: saved.cuPushError }
+            : {
+                ...UNKNOWN_HOST_TOOL_ROUTES,
+                status: 'unavailable',
+                pushError: saved.cuPushError,
+              },
+        );
+        if (entry.delegationRouting) delegationByAgent[agentId] = entry.delegationRouting;
+      }
+    } catch (err) {
+      if (closed) return;
+      const reason = err instanceof Error ? err.message : String(err);
+      for (const agentId of batchIds) {
+        const saved = meta.get(agentId)!;
+        if (requestSeq.get(agentId) !== saved.seq) continue;
+        models[agentId] = { options: null, loading: false, error: `Models could not be loaded: ${reason}` };
+        hostChains[agentId] = { ...UNKNOWN_HOST_CHAIN, status: 'unavailable', pushError: saved.pushError };
+        hostDelegations[agentId] = {
+          ...UNKNOWN_HOST_DELEGATION,
+          status: 'unavailable',
+          pushError: saved.subPushError,
+        };
+        setHostToolRoutes(agentId, {
+          ...UNKNOWN_HOST_TOOL_ROUTES,
+          status: 'unavailable',
+          pushError: saved.cuPushError,
+        });
+      }
+    }
   }
 
-  // One request per agent when the page is shown, and again when the roster changes.
+  async function loadAgentsByHost(agents: readonly AgentConfig[]) {
+    if (busy || agents.length === 0) return;
+    const byHost = new Map<string, string[]>();
+    for (const agent of agents) {
+      const list = byHost.get(agent.hostId);
+      if (list) list.push(agent.id);
+      else byHost.set(agent.hostId, [agent.id]);
+    }
+    await Promise.all([...byHost.values()].map((ids) => loadAgentBatch(ids)));
+  }
+
+  // One batched request per host when the page is shown, and again when the roster changes.
   const agentIds = $derived(config.agents.map((a) => a.id).join('\u0000'));
   $effect(() => {
     void agentIds;
-    for (const agent of config.agents) {
-      if (!models[agent.id]) void loadAgent(agent.id);
-    }
+    const pending = untrack(() => config.agents.filter((agent) => !models[agent.id]));
+    if (pending.length > 0) void loadAgentsByHost(pending);
   });
 
   /**
@@ -272,10 +339,10 @@
     if (busy || !failed.length) return;
     try {
       const health = await getHostsHealth();
+      if (closed) return;
       const online = new Set(health.filter((h) => h.online).map((h) => h.hostId));
-      for (const agent of failed) {
-        if (online.has(agent.hostId)) void loadAgent(agent.id);
-      }
+      const toRetry = failed.filter((agent) => online.has(agent.hostId));
+      if (toRetry.length > 0) void loadAgentsByHost(toRetry);
     } catch {
       // The next tick tries again.
     }
@@ -357,7 +424,7 @@
   }
 
   function reloadAll() {
-    for (const agent of config.agents) void loadAgent(agent.id);
+    void loadAgentsByHost(config.agents);
   }
 
   async function apply(patch: Parameters<Props['onUiChange']>[0]): Promise<boolean> {
@@ -1000,7 +1067,7 @@
         loading={state.loading}
         loadError={state.error}
         {favorites}
-        onRefresh={() => void loadAgent(agent.id)}
+        onRefresh={() => void loadAgentBatch([agent.id])}
         onToggleFavorite={handleToggleFavorite}
         onSettingsChange={save}
         {busy}
