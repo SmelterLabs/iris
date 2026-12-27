@@ -1174,7 +1174,7 @@ pub async fn probe_connection(
     let token = token.map(str::trim).filter(|t| !t.is_empty());
     let started = Instant::now();
 
-    let basic = match client.get(format!("{base}/health")).send().await {
+    let basic = match crate::loopback::send(client.get(format!("{base}/health"))).await {
         Ok(resp) => resp,
         Err(err) => {
             return ConnectionTestResult::new(
@@ -1230,7 +1230,7 @@ pub async fn probe_connection(
     if let Some(tok) = token {
         detailed_req = detailed_req.header(AUTHORIZATION, format!("Bearer {tok}"));
     }
-    let detailed = match detailed_req.send().await {
+    let detailed = match crate::loopback::send(detailed_req).await {
         Ok(resp) => resp,
         Err(err) => {
             return finish(
@@ -1279,11 +1279,12 @@ pub async fn probe_connection(
                 status,
             );
         };
-        let sessions = client
-            .get(format!("{base}/api/sessions?limit=1"))
-            .header(AUTHORIZATION, format!("Bearer {tok}"))
-            .send()
-            .await;
+        let sessions = crate::loopback::send(
+            client
+                .get(format!("{base}/api/sessions?limit=1"))
+                .header(AUTHORIZATION, format!("Bearer {tok}")),
+        )
+        .await;
         return match sessions {
             Ok(resp) if is_auth_failure(resp.status()) => finish(
                 ConnectionOutcome::TokenRejected,
@@ -1389,7 +1390,7 @@ async fn test_connection(
 /// Follows no redirects, like the clients of `GatewayClient`, so an address that Iris could not
 /// use afterwards is not reported as healthy.
 fn probe_client() -> Client {
-    Client::builder()
+    crate::loopback::configure_client(Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(8))

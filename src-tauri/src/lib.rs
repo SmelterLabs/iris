@@ -24,6 +24,7 @@ pub mod gpu;
 pub mod gateway_contract;
 pub mod inline_media;
 mod local_links;
+mod loopback;
 mod media_stream;
 #[cfg(feature = "web")]
 mod missed_events;
