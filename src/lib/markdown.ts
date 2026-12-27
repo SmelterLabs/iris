@@ -68,6 +68,54 @@ interface IrisMediaToken extends Tokens.Generic {
   kind: InlineMediaKind;
 }
 
+const MEDIA_START_RE = /[`"'*_]{0,2}MEDIA:/i;
+const MEDIA_GLOBAL_RE = /MEDIA:/gi;
+
+/**
+ * Per-Lexer inline `MEDIA:` scan tier:
+ * - `0`: no `MEDIA:` (any case) in the lexer's inline queue -> O(1) skip
+ * - `1`: every match is exact uppercase `'MEDIA:'` -> SIMD `indexOf` + wrapper backtrack
+ * - `2`: contains mixed-case `media:` or empty queue (e.g. `lexInline`) -> regex fallback
+ */
+type MediaScanMode = 0 | 1 | 2;
+const mediaScanModes = new WeakMap<object, MediaScanMode>();
+
+function classifyMediaText(text: string): MediaScanMode {
+  let pos = 0;
+  MEDIA_GLOBAL_RE.lastIndex = 0;
+  let match = MEDIA_GLOBAL_RE.exec(text);
+  if (!match) return 0;
+  do {
+    pos = MEDIA_GLOBAL_RE.lastIndex;
+    if (match[0] !== 'MEDIA:') {
+      MEDIA_GLOBAL_RE.lastIndex = 0;
+      return 2;
+    }
+    MEDIA_GLOBAL_RE.lastIndex = pos;
+  } while ((match = MEDIA_GLOBAL_RE.exec(text)) !== null);
+  return 1;
+}
+
+function getMediaScanMode(lexer: { inlineQueue: { src: string }[] }): MediaScanMode {
+  const cached = mediaScanModes.get(lexer);
+  if (cached !== undefined) return cached;
+  const queue = lexer.inlineQueue;
+  let mode: MediaScanMode = queue.length > 0 ? 0 : 2;
+  for (let i = 0; i < queue.length; i++) {
+    const entryMode = classifyMediaText(queue[i].src);
+    if (entryMode > mode) {
+      mode = entryMode;
+      if (mode === 2) break;
+    }
+  }
+  mediaScanModes.set(lexer, mode);
+  return mode;
+}
+
+function isMediaWrapperCode(code: number): boolean {
+  return code === 96 || code === 34 || code === 39 || code === 42 || code === 95;
+}
+
 function renderMediaSlot(path: string, kind: InlineMediaKind, alt = ''): string {
   const name = mediaBasename(path);
   const encodedPath = encodeURIComponent(path);
@@ -233,10 +281,34 @@ const markedInstance = new Marked({
       name: 'irisMedia',
       level: 'inline',
       start(src: string) {
-        const match = /[`"'*_]{0,2}MEDIA:/i.exec(src);
+        const mode = getMediaScanMode(this.lexer);
+        if (mode === 0) return undefined;
+        if (mode === 1) {
+          let idx = src.indexOf('MEDIA:');
+          if (idx < 0) return undefined;
+          if (idx > 0 && isMediaWrapperCode(src.charCodeAt(idx - 1))) {
+            idx -= 1;
+            if (idx > 0 && isMediaWrapperCode(src.charCodeAt(idx - 1))) idx -= 1;
+          }
+          return idx;
+        }
+        const match = MEDIA_START_RE.exec(src);
         return match ? match.index : undefined;
       },
       tokenizer(src: string): IrisMediaToken | undefined {
+        const mode = getMediaScanMode(this.lexer);
+        if (mode === 0) return undefined;
+        let offset = 0;
+        if (isMediaWrapperCode(src.charCodeAt(0))) {
+          offset = 1;
+          if (isMediaWrapperCode(src.charCodeAt(1))) offset = 2;
+        }
+        if (mode === 1) {
+          if (!src.startsWith('MEDIA:', offset)) return undefined;
+        } else {
+          const ch = src.charCodeAt(offset);
+          if (ch !== 77 && ch !== 109) return undefined;
+        }
         const parsed = parseMediaDirectiveAt(src);
         if (!parsed) return undefined;
         return {
