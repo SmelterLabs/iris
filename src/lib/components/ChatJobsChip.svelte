@@ -10,8 +10,8 @@
     summarizeChatJobs,
     type ChatJobStatus,
   } from '../chatJobs';
-  import { listAgentJobs, listenCronChanged } from '../ipc';
-  import { onEventsMissed } from '../transport';
+  import { listAgentJobs, listenCronChanged, type GatewayPushEvent } from '../ipc';
+  import { hasBackendRuntime, listenEvent, onEventsMissed } from '../transport';
   import { portal } from '../menuKeys';
   import { computePopoverPlacement, POPOVER_EDGE_GAP } from '../modelPicker';
   import type { JobRecord } from '../types';
@@ -57,27 +57,74 @@
 
   // --- Reading -------------------------------------------------------------------------------
 
+  const MAX_CACHED_AGENTS = 32;
+  const jobsByAgent = new Map<string, JobRecord[]>();
+  let cacheEpoch = 0;
+  function agentCacheKey(hid: string, aid: string): string {
+    return `${hid}\0${aid}`;
+  }
+  function storeAgentJobs(key: string, all: JobRecord[], expectedEpoch: number) {
+    if (expectedEpoch !== cacheEpoch) return;
+    jobsByAgent.delete(key);
+    jobsByAgent.set(key, all);
+    if (jobsByAgent.size > MAX_CACHED_AGENTS) {
+      const oldest = jobsByAgent.keys().next().value;
+      if (oldest !== undefined) jobsByAgent.delete(oldest);
+    }
+  }
+  function evictHostJobs(targetHostId?: string) {
+    cacheEpoch += 1;
+    if (!targetHostId) {
+      jobsByAgent.clear();
+      return;
+    }
+    const prefix = `${targetHostId}\0`;
+    for (const key of [...jobsByAgent.keys()]) {
+      if (key.startsWith(prefix)) jobsByAgent.delete(key);
+    }
+  }
+
   let reading = false;
   let queued = false;
+  let queuedForce = false;
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** Bumped when the chat changes, so a read for the previous chat is dropped. */
   let generation = 0;
 
-  async function refresh() {
+  async function refresh(force = false) {
     if (disposed || !sessionId) return;
+    const chat = { hostId, agentId, id: sessionId };
+    const cacheKey = agentCacheKey(chat.hostId, chat.agentId);
+    if (!force) {
+      const cached = jobsByAgent.get(cacheKey);
+      if (cached !== undefined) {
+        clearTimeout(timer);
+        nowMs = Date.now();
+        jobs = jobsForChat(cached, chat);
+        const delay = nextReadDelay(jobs, nowMs);
+        if (delay !== null) timer = setTimeout(() => void refresh(true), delay);
+        return;
+      }
+    }
     if (reading) {
       queued = true;
+      queuedForce = queuedForce || force;
       return;
     }
     clearTimeout(timer);
     reading = true;
     const mine = generation;
-    const chat = { agentId, id: sessionId };
+    const fetchEpoch = cacheEpoch;
     try {
       const all = await (load ?? listAgentJobs)(chat.agentId);
-      if (disposed || mine !== generation) return;
-      jobs = jobsForChat(all, chat);
+      if (disposed) return;
+      storeAgentJobs(cacheKey, all, fetchEpoch);
+      if (mine === generation) {
+        jobs = jobsForChat(all, chat);
+      } else if (hostId === chat.hostId && agentId === chat.agentId && sessionId) {
+        jobs = jobsForChat(all, { agentId, id: sessionId });
+      }
     } catch {
       // Keep what was shown: a host that cannot list jobs right now is not a chat without them.
     } finally {
@@ -85,18 +132,21 @@
       nowMs = Date.now();
       if (!disposed) {
         if (queued) {
+          const nextForce = queuedForce;
           queued = false;
-          void refresh();
+          queuedForce = false;
+          void refresh(nextForce);
         } else {
           const delay = nextReadDelay(jobs, nowMs);
-          if (delay !== null) timer = setTimeout(() => void refresh(), delay);
+          if (delay !== null) timer = setTimeout(() => void refresh(true), delay);
         }
       }
     }
   }
 
-  // A new chat starts from nothing and reads at once.
+  // Switching chats on the same agent filters the cached agent job list; switching agents fetches.
   $effect(() => {
+    void hostId;
     void agentId;
     void sessionId;
     untrack(() => {
@@ -104,7 +154,7 @@
       clearTimeout(timer);
       jobs = [];
       open = false;
-      void refresh();
+      void refresh(false);
     });
   });
 
@@ -113,7 +163,7 @@
   $effect(() => {
     const active = turnActive;
     untrack(() => {
-      if (wasActive && !active) void refresh();
+      if (wasActive && !active) void refresh(true);
       wasActive = active;
     });
   });
@@ -123,40 +173,64 @@
     untrack(() => {
       if (done !== lastToolsDone) {
         lastToolsDone = done;
-        void refresh();
+        void refresh(true);
       }
     });
   });
 
   $effect(() => {
-    const onFocus = () => void refresh();
+    const onFocus = () => void refresh(true);
     window.addEventListener('focus', onFocus);
-    const stopMissed = onEventsMissed(() => void refresh());
-    let unlisten: (() => void) | null = null;
+    const stopMissed = onEventsMissed(() => {
+      evictHostJobs();
+      void refresh(true);
+    });
+    const unlisteners: Array<() => void> = [];
     let pushTimer: ReturnType<typeof setTimeout> | undefined;
-    void Promise.resolve()
-      .then(() =>
+    const register = (promise: Promise<unknown>) => {
+      void promise
+        .then((fn) => {
+          if (typeof fn !== 'function') return;
+          if (disposed) (fn as () => void)();
+          else unlisteners.push(fn as () => void);
+        })
+        .catch(() => {
+          // Without push events the chip still reads on focus, turn end and job tool calls.
+        });
+    };
+    register(
+      Promise.resolve().then(() =>
         listenCronChanged((event) => {
+          evictHostJobs(event.hostId);
           if (event.hostId !== untrack(() => hostId)) return;
           clearTimeout(pushTimer);
-          pushTimer = setTimeout(() => void refresh(), 250);
+          pushTimer = setTimeout(() => void refresh(true), 250);
         }),
-      )
-      .then((fn) => {
-        if (typeof fn !== 'function') return;
-        if (disposed) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {
-        // Without push events the chip still reads on focus, turn end and job tool calls.
-      });
+      ),
+    );
+    if (hasBackendRuntime()) {
+      register(
+        listenEvent<GatewayPushEvent>('iris://host-link-ready', ({ payload }) => {
+          evictHostJobs(payload?.hostId);
+          if (!payload?.hostId || payload.hostId === untrack(() => hostId)) {
+            void refresh(true);
+          }
+        }),
+      );
+      register(
+        listenEvent('iris://config-changed', () => {
+          evictHostJobs();
+          void refresh(true);
+        }),
+      );
+    }
     return () => {
       disposed = true;
       clearTimeout(timer);
       clearTimeout(pushTimer);
       window.removeEventListener('focus', onFocus);
       stopMissed();
-      unlisten?.();
+      for (const stop of unlisteners) stop();
     };
   });
 

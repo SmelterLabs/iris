@@ -94,7 +94,12 @@ beforeEach(() => {
   vi.mocked(ipc.listPendingApprovals).mockResolvedValue([]);
   vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [], errors: [] });
   vi.mocked(ipc.listAgentJobs).mockResolvedValue([]);
-  vi.mocked(onEventsMissed).mockImplementation((fn) => { missEvents = fn; return () => {}; });
+  const missedListeners = new Set<() => void>();
+  vi.mocked(onEventsMissed).mockImplementation((fn) => {
+    missedListeners.add(fn);
+    return () => missedListeners.delete(fn);
+  });
+  missEvents = () => missedListeners.forEach((fn) => fn());
 });
 
 afterEach(async () => {

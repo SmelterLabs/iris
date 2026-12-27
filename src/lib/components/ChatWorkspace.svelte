@@ -72,7 +72,9 @@
   import { appendBlockToDraft, isLocalBaseUrl } from '../terminal';
   import { getDelegationRouting, setDelegationBackend } from '../delegationIpc';
   import { highlightRanges, rangesOf } from '../findInPage';
-  import { getSessionMessages } from '../ipc';
+  import { getSessionMessages, type GatewayPushEvent } from '../ipc';
+  import { TranscriptCache, type TranscriptFingerprint } from '../transcriptCache';
+  import { hasBackendRuntime, listenEvent, onEventsMissed } from '../transport';
   import { findSearchHit, markedPhrase, placeOfMessage, type MessageTarget } from '../messageSearch';
   import {
     extractModelMentions,
@@ -1010,29 +1012,60 @@
     }
   }
 
-  // What the agent's host can do. Asked again whenever the menu opens, so installing the
-  // bridge plugin on a host shows up without a restart, and with the session list, so an answer
-  // lost with the connection is made up for.
-  const capsByAgent = new Map<string, HostCapabilities>();
-  function refreshCaps(agentId: string) {
+  const currentHostId = $derived(session.hostId);
+  const currentAgentId = $derived(session.agentId);
+  /** Bumped on reconnect or host/agent config change so agent-scoped caches reload. */
+  let agentMetaRevision = $state(0);
+
+  function agentCacheKey(hostId: string, agentId: string): string {
+    return `${hostId}\0${agentId}`;
+  }
+
+  // What the agent's host can do. Keyed by agent + host so same-agent chat switches reuse it;
+  // asked again whenever the menu opens so installing the bridge plugin shows up without a restart.
+  const capsByAgent = new Map<string, { hostId: string; caps: HostCapabilities }>();
+  const routingByAgent = new Map<string, DelegationRoutingResponse>();
+
+  function invalidateAgentCaches(targetHostId?: string) {
+    if (targetHostId) {
+      const prefix = `${targetHostId}\0`;
+      for (const [agentId, entry] of [...capsByAgent.entries()]) {
+        if (entry.hostId === targetHostId) capsByAgent.delete(agentId);
+      }
+      for (const key of [...routingByAgent.keys()]) {
+        if (key.startsWith(prefix)) routingByAgent.delete(key);
+      }
+    } else {
+      capsByAgent.clear();
+      routingByAgent.clear();
+    }
+    if (!targetHostId || untrack(() => currentHostId) === targetHostId) {
+      agentMetaRevision += 1;
+    }
+  }
+
+  function refreshCaps(hostId: string, agentId: string) {
+    const rev = untrack(() => agentMetaRevision);
     getHostCapabilities(agentId)
       .then((found) => {
-        capsByAgent.set(agentId, found);
-        if (session.agentId === agentId) caps = found;
+        if (untrack(() => agentMetaRevision) === rev) capsByAgent.set(agentId, { hostId, caps: found });
+        if (currentHostId === hostId && currentAgentId === agentId) caps = found;
       })
       .catch(() => {
         // Unknown capabilities leave the host-dependent entries out.
       });
   }
   $effect(() => {
-    void shownSessionId;
-    void settledSession;
-    const agentId = shownAgentId;
-    caps = capsByAgent.get(agentId) ?? null;
-    refreshCaps(agentId);
+    const hostId = currentHostId;
+    const agentId = currentAgentId;
+    void agentMetaRevision;
+    const entry = capsByAgent.get(agentId);
+    const hit = entry && entry.hostId === hostId ? entry.caps : null;
+    caps = hit;
+    if (!hit) untrack(() => refreshCaps(hostId, agentId));
   });
   $effect(() => {
-    if (attachMenuOpen) untrack(() => refreshCaps(session.agentId));
+    if (attachMenuOpen) untrack(() => refreshCaps(currentHostId, currentAgentId));
   });
 
   // Whether the model accepts pictures, asked only while pictures are attached.
@@ -1116,7 +1149,7 @@
     const chips = attachments;
     // `caps` is the signal; the per-agent map is read so a stale value never applies to a new agent.
     if (!caps) return;
-    const hostCaps = capsByAgent.get(agentId);
+    const hostCaps = capsByAgent.get(agentId)?.caps;
     if (!hostCaps) return;
     const waiting = chips.filter((chip) => chip.status === 'ready' && needsUpload(chip, agentId, hostCaps));
     if (waiting.length === 0) return;
@@ -1132,7 +1165,7 @@
 
   /** Add chips to a session, apply the rules, and start the uploads a remote host needs. */
   function addToSession(key: string, agentId: string, incoming: ChatAttachment[], problems: Rejection[] = []) {
-    const hostCaps = capsByAgent.get(agentId) ?? null;
+    const hostCaps = capsByAgent.get(agentId)?.caps ?? null;
     let added: ChatAttachment[] = [];
     let rejected: Rejection[] = [];
     onAttachmentsPatch(key, (chips) => {
@@ -1162,7 +1195,7 @@
   ) {
     const incoming = outcome.attachments.map((staged) => ({ ...chipFromStaged(staged), source }));
     const problems: Rejection[] = outcome.errors.map((e) => ({ name: e.name, message: e.message }));
-    const local = capsByAgent.get(agentId)?.local ?? false;
+    const local = capsByAgent.get(agentId)?.caps.local ?? false;
     for (const folder of outcome.folders) {
       // A folder is never copied: the agent is pointed at it, which needs it on the same computer.
       if (local) incoming.push(chipFromHostPath(folder, true, source));
@@ -1632,12 +1665,19 @@
   });
 
   $effect(() => {
-    void shownSessionId;
-    void settledSession;
-    const agentId = shownAgentId;
+    const hostId = currentHostId;
+    const agentId = currentAgentId;
+    const rev = agentMetaRevision;
+    const key = agentCacheKey(hostId, agentId);
+    const cached = routingByAgent.get(key);
+    if (cached) {
+      delegationRouting = cached;
+      return;
+    }
     let cancelled = false;
     getDelegationRouting(agentId)
       .then((res) => {
+        if (untrack(() => agentMetaRevision) === rev) routingByAgent.set(key, res);
         if (!cancelled) delegationRouting = res;
       })
       .catch(() => {
@@ -1657,7 +1697,9 @@
     composerError = null;
     try {
       await setDelegationBackend(session.agentId, 'iris_models');
-      delegationRouting = await getDelegationRouting(session.agentId);
+      const refreshed = await getDelegationRouting(session.agentId);
+      routingByAgent.set(agentCacheKey(session.hostId, session.agentId), refreshed);
+      delegationRouting = refreshed;
       if (turns.length > 0) {
         routingEnabledMidSession = true;
       }
@@ -1672,6 +1714,7 @@
     if (applyingModelRoutingNow || isRunning) return;
     applyingModelRoutingNow = true;
     composerError = null;
+    transcriptCache.deleteSession(session.hostId, session.agentId, session.id);
     try {
       await onSend('/delegation iris_models --now', []);
       routingEnabledMidSession = false;
@@ -2083,6 +2126,7 @@
       return false;
     }
     const seq = ++olderLoadSeq;
+    const fetchEpoch = transcriptCache.epoch;
     loadingOlderHistory = true;
     olderHistoryError = null;
     try {
@@ -2123,6 +2167,24 @@
       nextHistoryCursor = nextCursor;
       hasMoreHistory = nextCursor !== null && page.hasMore && older.length > 0;
       if (older.length > 0) {
+        if (!isSessionLiveForCache()) {
+          const fp = currentFingerprint(untrack(() => currentHostId), aid, sid, untrack(() => historyVersion));
+          const existing = transcriptCache.get(fp);
+          if (existing) {
+            transcriptCache.set(
+              existing.fingerprint,
+              {
+                items: messages,
+                nextCursor: nextHistoryCursor,
+                hasMore: hasMoreHistory,
+                olderPagesLoaded,
+                forkRevision,
+                loadedAtMs: historyLoadedAtMs ?? existing.loadedAtMs,
+              },
+              fetchEpoch,
+            );
+          }
+        }
         onOlderHistoryLoaded?.({
           sessionKey: loadKey,
           messages,
@@ -2172,18 +2234,194 @@
     }
   }
 
+  const transcriptCache = new TranscriptCache();
+
+  function currentFingerprint(
+    hostId: string,
+    agentId: string,
+    sessionId: string,
+    version: number,
+  ): TranscriptFingerprint {
+    return untrack(() => ({
+      hostId,
+      agentId,
+      sessionId,
+      updatedAt: session.updatedAt,
+      messageCount: session.messageCount,
+      preview: session.preview,
+      historyVersion: version,
+    }));
+  }
+
+  function isSessionLiveForCache(): boolean {
+    return untrack(
+      () =>
+        sending ||
+        isRunning ||
+        activeRun !== null ||
+        externalApproval !== null ||
+        session.status === 'running' ||
+        session.status === 'needs_approval',
+    );
+  }
+
+  // Invalidate cached transcripts and agent metadata on reconnects, push mutations, config changes,
+  // or returning to a backgrounded tab so stale history is never served.
+  $effect(() => {
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    const stopMissed = onEventsMissed(() => {
+      transcriptCache.clear();
+      invalidateAgentCaches();
+    });
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        transcriptCache.clear();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const register = (promise: Promise<() => void>) => {
+      void promise
+        .then((stop) => {
+          if (disposed) stop();
+          else unlisteners.push(stop);
+        })
+        .catch(() => {});
+    };
+    if (hasBackendRuntime()) {
+      register(
+        listenEvent<GatewayPushEvent>('iris://sessions-changed', ({ payload }) => {
+          if (payload?.type === 'host.reconnected') {
+            if (payload.hostId) {
+              transcriptCache.deleteByHost(payload.hostId);
+              invalidateAgentCaches(payload.hostId);
+            } else {
+              transcriptCache.clear();
+              invalidateAgentCaches();
+            }
+            return;
+          }
+          if (payload?.sessionId && payload?.hostId) {
+            transcriptCache.deleteBySessionId(payload.hostId, payload.sessionId);
+          } else if (payload?.hostId) {
+            transcriptCache.deleteByHost(payload.hostId);
+          } else {
+            transcriptCache.clear();
+          }
+        }),
+      );
+      register(
+        listenEvent<GatewayPushEvent>('iris://host-link-ready', ({ payload }) => {
+          if (payload?.hostId) {
+            transcriptCache.deleteByHost(payload.hostId);
+            invalidateAgentCaches(payload.hostId);
+          } else {
+            transcriptCache.clear();
+            invalidateAgentCaches();
+          }
+        }),
+      );
+      register(
+        listenEvent('iris://config-changed', () => {
+          transcriptCache.clear();
+          invalidateAgentCaches();
+        }),
+      );
+    }
+    return () => {
+      disposed = true;
+      stopMissed();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      for (const stop of unlisteners) stop();
+    };
+  });
+
+  // Purge any cached snapshot immediately if the open session starts running or needs approval.
+  $effect(() => {
+    if (
+      sending ||
+      isRunning ||
+      activeRun !== null ||
+      externalApproval !== null ||
+      session.status === 'running' ||
+      session.status === 'needs_approval'
+    ) {
+      transcriptCache.deleteSession(session.hostId, session.agentId, session.id);
+    }
+  });
+
   // Load persisted messages whenever session or historyVersion changes
   $effect(() => {
+    const hid = currentHostId;
     const aid = shownAgentId;
     const sid = shownSessionId;
     const _ver = historyVersion;
     const loadKey = `${aid}:${sid}`;
+    const isSameSessionReload = loadedSessionKey === loadKey;
     forkError = null;
     forkRevision = null;
     // A fork asked for after a reload is a new one, not a retry.
     retryFork = null;
+    // A new session that has not been created on the gateway yet has no history to load.
+    if (historyLocalOnly) {
+      messages = [];
+      loadedSessionKey = null;
+      nextHistoryCursor = null;
+      hasMoreHistory = false;
+      loadingOlderHistory = false;
+      olderHistoryError = null;
+      olderPagesLoaded = false;
+      olderLoadSeq += 1;
+      loadingHistory = false;
+      historyError = null;
+      return;
+    }
+    const fp = currentFingerprint(hid, aid, sid, _ver);
+    const sessionLive = isSessionLiveForCache();
+    if (!isSameSessionReload && !sessionLive) {
+      const cached = transcriptCache.get(fp);
+      if (cached) {
+        messages = cached.items;
+        nextHistoryCursor = cached.nextCursor;
+        hasMoreHistory = cached.hasMore;
+        loadingOlderHistory = false;
+        olderHistoryError = null;
+        olderPagesLoaded = cached.olderPagesLoaded;
+        olderLoadSeq += 1;
+        forkRevision = cached.forkRevision;
+        loadedSessionKey = loadKey;
+        historyLoadedAtMs = cached.loadedAtMs;
+        loadingHistory = false;
+        historyError = null;
+        pinnedToBottom = true;
+        const loadedMessages = cached.items;
+        const loadedTurns = untrack(() => historyTurns);
+        onHistoryLoaded?.({
+          sessionKey: loadKey,
+          messages: loadedMessages,
+          historyTurns: loadedTurns,
+          anchorId: null,
+          anchorTurnCount: null,
+          hasMore: cached.hasMore,
+          nextCursor: cached.nextCursor,
+        });
+        let cancelled = false;
+        tick().then(() => {
+          if (cancelled) return;
+          scrollToBottom(false);
+          if (hasMoreHistory) {
+            void fillViewportWithOlderHistory(loadKey, MAX_INITIAL_AUTO_FILL_PAGES);
+          }
+        });
+        return () => {
+          cancelled = true;
+        };
+      }
+    } else {
+      transcriptCache.deleteSession(hid, aid, sid);
+    }
     // Keep the last good transcript during a reload, never across sessions.
-    if (loadedSessionKey !== loadKey || historyLocalOnly) {
+    if (!isSameSessionReload) {
       messages = [];
       loadedSessionKey = null;
       nextHistoryCursor = null;
@@ -2193,13 +2431,8 @@
       olderPagesLoaded = false;
       olderLoadSeq += 1;
     }
-    // A new session that has not been created on the gateway yet has no history to load.
-    if (historyLocalOnly) {
-      loadingHistory = false;
-      historyError = null;
-      return;
-    }
     let cancelled = false;
+    const fetchEpoch = transcriptCache.epoch;
     loadingHistory = true;
     historyError = null;
 
@@ -2248,9 +2481,24 @@
         // Opening a session starts at its end. Reloading the session in view (after a
         // turn, or from the session menu) keeps the reading position.
         loadedSessionKey = loadKey;
-        historyLoadedAtMs = Date.now();
+        const loadedAt = Date.now();
+        historyLoadedAtMs = loadedAt;
         if (firstLoad) pinnedToBottom = true;
         const loadedMessages = messages;
+        if (!sessionLive && !isSessionLiveForCache()) {
+          transcriptCache.set(
+            fp,
+            {
+              items: loadedMessages,
+              nextCursor: nextHistoryCursor,
+              hasMore: hasMoreHistory,
+              olderPagesLoaded,
+              forkRevision,
+              loadedAtMs: loadedAt,
+            },
+            fetchEpoch,
+          );
+        }
         const loadedTurns = buildHistoryTurns(loadedMessages);
         const currentRun = untrack(() => activeRun);
         let runAnchor: SendAnchor | null = null;
@@ -3221,6 +3469,7 @@
     }
 
     const originKey = `${session.agentId}:${session.id}`;
+    transcriptCache.deleteSession(session.hostId, session.agentId, session.id);
     sending = true;
     const currentAttachments = [...attachments];
     pendingSend = {
