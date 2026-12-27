@@ -230,6 +230,65 @@ export function pendingRecordsToPersist(
   return records;
 }
 
+const EMPTY_PENDING_RECORDS: PendingSessionRecord[] = [];
+
+/**
+ * Memoizes `pendingRecordsToPersist` by the pending sessions and only their own drafts and
+ * attachment lists, so edits to drafts or attachments of non-pending chats return the same
+ * array reference and skip persistence work.
+ */
+export function createPendingRecordsSelector(): {
+  empty: () => PendingSessionRecord[];
+  select: (
+    pending: readonly PendingSession[],
+    drafts: Record<string, string>,
+    attachments: Record<string, readonly ChatAttachment[]>,
+  ) => PendingSessionRecord[];
+} {
+  let lastPending: PendingSession[] | null = null;
+  let lastDrafts: (string | undefined)[] = [];
+  let lastAttachments: (readonly ChatAttachment[] | undefined)[] = [];
+  let lastRecords: PendingSessionRecord[] = EMPTY_PENDING_RECORDS;
+
+  return {
+    empty() {
+      lastPending = null;
+      lastDrafts = [];
+      lastAttachments = [];
+      lastRecords = EMPTY_PENDING_RECORDS;
+      return EMPTY_PENDING_RECORDS;
+    },
+    select(pending, drafts, attachments) {
+      if (pending.length === 0) return this.empty();
+      if (
+        lastPending !== null &&
+        lastPending.length === pending.length &&
+        pending.every((p, i) => {
+          if (lastPending![i] !== p) return false;
+          const key = sessionKeyOf(p);
+          return lastDrafts[i] === drafts[key] && lastAttachments[i] === attachments[key];
+        })
+      ) {
+        return lastRecords;
+      }
+      const nextPending = pending.slice();
+      const nextDrafts = new Array<string | undefined>(pending.length);
+      const nextAttachments = new Array<readonly ChatAttachment[] | undefined>(pending.length);
+      for (let i = 0; i < pending.length; i += 1) {
+        const key = sessionKeyOf(pending[i]);
+        nextDrafts[i] = drafts[key];
+        nextAttachments[i] = attachments[key];
+      }
+      const records = pendingRecordsToPersist(pending, drafts, attachments);
+      lastPending = nextPending;
+      lastDrafts = nextDrafts;
+      lastAttachments = nextAttachments;
+      lastRecords = records.length === 0 ? EMPTY_PENDING_RECORDS : records;
+      return lastRecords;
+    },
+  };
+}
+
 function cleanString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
