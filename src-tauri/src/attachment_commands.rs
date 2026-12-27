@@ -16,6 +16,7 @@ use crate::attachments::{
 use crate::deploy::is_local_base_url;
 use crate::project_files::{self, ProjectFilesOutcome};
 use crate::AppState;
+use futures_util::{stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -30,6 +31,9 @@ use tokio::task::AbortHandle;
 
 /// Largest pasted or dropped text accepted as an attachment.
 const MAX_STAGED_TEXT_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum steer pictures uploaded concurrently over HTTP/1.1 to the bridge upload route,
+/// matching standard per-host HTTP/1.1 connection pool limits.
+const MAX_CONCURRENT_HTTP_IMAGE_UPLOADS: usize = 6;
 /// Time the desktop gets to repaint after Iris hides itself for a capture.
 #[cfg(feature = "desktop")]
 const HIDE_SETTLE: Duration = Duration::from_millis(350);
@@ -648,8 +652,7 @@ pub async fn steer_text_with_attachments(
     // The text alone already too long: refuse before anything is put on the host.
     steer_text_with_pictures(&input_text, &[])?;
 
-    let mut pictures: Vec<(String, String, String)> = Vec::with_capacity(images.len());
-    if crate::session_link::session_uses_link(&cfg, agent_id) {
+    let pictures: Vec<(String, String, String)> = if crate::session_link::session_uses_link(&cfg, agent_id) {
         let link = state.links.link(&cfg, agent_id).ok_or_else(|| {
             crate::session_link::format_native_unavailable_error("host transport unavailable")
         })?;
@@ -667,16 +670,31 @@ pub async fn steer_text_with_attachments(
             }
             other => other.to_string(),
         })?;
-        for (image, (path, mime)) in images.iter().zip(stored) {
-            pictures.push((image.name.clone(), mime, path));
-        }
-    } else {
-        for image in images {
+        images.into_iter().zip(stored).map(|(image, (path, mime))| (image.name, mime, path)).collect()
+    } else if images.len() <= 1 {
+        let mut uploaded = Vec::with_capacity(images.len());
+        if let Some(image) = images.into_iter().next() {
             let file_name = picture_file_name(&image.name, &image.mime);
             let path = attachment_host::upload_picture(&state.gateway, &cfg, agent_id, &file_name, image.bytes).await?;
-            pictures.push((image.name, image.mime, path));
+            uploaded.push((image.name, image.mime, path));
         }
-    }
+        uploaded
+    } else {
+        let gateway = &state.gateway;
+        let cfg = &cfg;
+        let futs: Vec<_> = images
+            .into_iter()
+            .map(|image| async move {
+                let file_name = picture_file_name(&image.name, &image.mime);
+                let path = attachment_host::upload_picture(gateway, cfg, agent_id, &file_name, image.bytes).await?;
+                Ok::<_, String>((image.name, image.mime, path))
+            })
+            .collect();
+        stream::iter(futs)
+            .buffered(MAX_CONCURRENT_HTTP_IMAGE_UPLOADS)
+            .try_collect()
+            .await?
+    };
     let text = steer_text_with_pictures(&input_text, &pictures)?;
     Ok((text, staged, on_this_computer))
 }
@@ -1004,5 +1022,214 @@ mod tests {
         let path = on_disk.display().to_string();
         assert!(stored_images(&cache, &[path.clone()], false)[0].thumbnail.is_none());
         assert!(stored_images(&cache, &[path], true)[0].thumbnail.is_some());
+    }
+
+    fn http_steer_fixture(base_url: &str, count: usize) -> (tempfile::TempDir, AppState, AttachmentState, SteerBody) {
+        let dir = tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        let config = serde_json::json!({
+            "version": 1, "projects": [],
+            "hosts": [{ "id": "host-remote", "name": "Remote", "baseUrl": base_url,
+                        "secretRef": "iris:host:host-remote", "sessionConnection": "api" }],
+            "agents": [{ "id": "agent-alpha", "hostId": "host-remote", "profile": null, "name": "Alpha", "color": "#6366f1" }],
+        });
+        std::fs::write(&config_path, config.to_string()).unwrap();
+        let state = AppState::load_headless(Some(config_path.clone())).unwrap();
+        state.gateway.secret_store().set_secret("iris:host:host-remote", "test-secret-123456").unwrap();
+        let attachments = AttachmentState::beside_config(&config_path);
+        let png = tiny_png();
+        let mut items = Vec::with_capacity(count);
+        for i in 0..count {
+            let staged = attachments.store.stage_bytes(&format!("pic-{i}.png"), &png, "upload").unwrap();
+            items.push(SendItem::Staged { id: staged.id });
+        }
+        let body = SteerBody { input: "Review these".to_string(), items, cwd: None };
+        (dir, state, attachments, body)
+    }
+
+    #[tokio::test]
+    async fn http_steer_uploads_pictures_concurrently_bounded_in_input_order() {
+        use axum::extract::{Query, State as AxumState};
+        use axum::http::StatusCode;
+        use axum::routing::put;
+        use axum::{Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Clone)]
+        struct MockUpload {
+            calls: Arc<AtomicUsize>,
+            in_flight: Arc<AtomicUsize>,
+            peak: Arc<AtomicUsize>,
+            wave_barrier: Arc<tokio::sync::Barrier>,
+            reverse_gates: Arc<Vec<tokio::sync::Notify>>,
+            use_barrier: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        async fn upload_handler(
+            AxumState(st): AxumState<MockUpload>,
+            Query(q): Query<HashMap<String, String>>,
+            body: axum::body::Bytes,
+        ) -> (StatusCode, Json<Value>) {
+            let name = q.get("name").cloned().unwrap_or_else(|| "pic.png".to_string());
+            let call_idx = st.calls.fetch_add(1, Ordering::SeqCst);
+            let active = st.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            st.peak.fetch_max(active, Ordering::SeqCst);
+            if st.use_barrier.load(Ordering::SeqCst) && call_idx < MAX_CONCURRENT_HTTP_IMAGE_UPLOADS {
+                tokio::time::timeout(std::time::Duration::from_secs(3), st.wave_barrier.wait())
+                    .await
+                    .expect("first HTTP upload wave must run concurrently");
+                let idx: usize = name
+                    .trim_start_matches("pic-")
+                    .trim_end_matches(".png")
+                    .parse()
+                    .expect("index");
+                if idx < MAX_CONCURRENT_HTTP_IMAGE_UPLOADS - 1 {
+                    st.reverse_gates[idx].notified().await;
+                }
+                if idx > 0 {
+                    st.reverse_gates[idx - 1].notify_one();
+                }
+            }
+            st.in_flight.fetch_sub(1, Ordering::SeqCst);
+            (
+                StatusCode::CREATED,
+                Json(serde_json::json!({
+                    "path": format!("/srv/hermes/cache/iris-pictures/{name}"),
+                    "name": name,
+                    "size": body.len(),
+                })),
+            )
+        }
+
+        let st = MockUpload {
+            calls: Arc::new(AtomicUsize::new(0)),
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            peak: Arc::new(AtomicUsize::new(0)),
+            wave_barrier: Arc::new(tokio::sync::Barrier::new(MAX_CONCURRENT_HTTP_IMAGE_UPLOADS)),
+            reverse_gates: Arc::new((0..MAX_CONCURRENT_HTTP_IMAGE_UPLOADS).map(|_| tokio::sync::Notify::new()).collect()),
+            use_barrier: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let app = Router::new().route("/api/iris/attachments/uploads", put(upload_handler)).with_state(st.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+
+        // Single-image fast path: exactly 1 upload, peak concurrency 1.
+        {
+            let (_dir, state, attachments, body) = http_steer_fixture(&base_url, 1);
+            let (text, _, _) = steer_text_with_attachments(&state, &attachments, "agent-alpha", "run-1", body)
+                .await
+                .expect("single http steer");
+            assert!(text.contains("- picture \"pic-0.png\" (image/png): /srv/hermes/cache/iris-pictures/pic-0.png"));
+            assert_eq!(st.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(st.peak.load(Ordering::SeqCst), 1);
+        }
+
+        // 10 pictures: wave 1 fills all 6 concurrent HTTP slots and replies in reversed order;
+        // final steer text still preserves exact input order pic-0..pic-9 and respects bound 6.
+        st.calls.store(0, Ordering::SeqCst);
+        st.peak.store(0, Ordering::SeqCst);
+        st.use_barrier.store(true, Ordering::SeqCst);
+        let (_dir, state, attachments, body) = http_steer_fixture(&base_url, 10);
+        let (text, _, _) = steer_text_with_attachments(&state, &attachments, "agent-alpha", "run-1", body)
+            .await
+            .expect("10-picture http steer");
+        assert_eq!(st.calls.load(Ordering::SeqCst), 10);
+        assert_eq!(st.peak.load(Ordering::SeqCst), MAX_CONCURRENT_HTTP_IMAGE_UPLOADS);
+        let mut cursor = 0usize;
+        for i in 0..10 {
+            let needle = format!("- picture \"pic-{i}.png\" (image/png): /srv/hermes/cache/iris-pictures/pic-{i}.png");
+            let found = text[cursor..].find(&needle).unwrap_or_else(|| panic!("missing {needle} in order: {text}"));
+            cursor += found + needle.len();
+        }
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn http_steer_propagates_mid_batch_upload_error_and_stops_queued_tail() {
+        use axum::extract::{Query, State as AxumState};
+        use axum::http::StatusCode;
+        use axum::routing::put;
+        use axum::{Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Clone)]
+        struct FailState {
+            calls: Arc<AtomicUsize>,
+            barrier: Arc<tokio::sync::Barrier>,
+        }
+
+        async fn fail_handler(
+            AxumState(st): AxumState<FailState>,
+            Query(q): Query<HashMap<String, String>>,
+            body: axum::body::Bytes,
+        ) -> (StatusCode, Json<Value>) {
+            let name = q.get("name").cloned().unwrap_or_default();
+            let idx = st.calls.fetch_add(1, Ordering::SeqCst);
+            if idx < MAX_CONCURRENT_HTTP_IMAGE_UPLOADS {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(3), st.barrier.wait()).await;
+            }
+            if name == "pic-3.png" || name == "pic-4.png" {
+                return (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    Json(serde_json::json!({
+                        "error": { "message": "too big", "type": "iris_bridge_error", "code": "too_large" }
+                    })),
+                );
+            }
+            (
+                StatusCode::CREATED,
+                Json(serde_json::json!({
+                    "path": format!("/srv/hermes/cache/iris-pictures/{name}"),
+                    "name": name,
+                    "size": body.len(),
+                })),
+            )
+        }
+
+        let st = FailState {
+            calls: Arc::new(AtomicUsize::new(0)),
+            barrier: Arc::new(tokio::sync::Barrier::new(MAX_CONCURRENT_HTTP_IMAGE_UPLOADS)),
+        };
+        let app = Router::new().route("/api/iris/attachments/uploads", put(fail_handler)).with_state(st.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+
+        let (_dir, state, attachments, body) = http_steer_fixture(&base_url, 10);
+        let err = steer_text_with_attachments(&state, &attachments, "agent-alpha", "run-1", body)
+            .await
+            .expect_err("mid-batch upload failure must error");
+        assert!(err.contains("pic-3.png"), "expected first failing image pic-3.png, got: {err}");
+        assert!(
+            st.calls.load(Ordering::SeqCst) < 10,
+            "queued tail pictures must not all be dispatched after mid-batch failure"
+        );
+        srv.abort();
+
+        // Dropped HTTP connection mid-batch returns a clean host error without hanging.
+        let drop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let drop_url = format!("http://{}", drop_listener.local_addr().unwrap());
+        let drop_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = drop_listener.accept().await else { return };
+                tokio::spawn(async move {
+                    use tokio::io::AsyncReadExt;
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    drop(sock);
+                });
+            }
+        });
+        let (_dir2, state2, attachments2, body2) = http_steer_fixture(&drop_url, 6);
+        let drop_err = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            steer_text_with_attachments(&state2, &attachments2, "agent-alpha", "run-2", body2),
+        )
+        .await
+        .expect("must not hang on dropped HTTP connection")
+        .expect_err("dropped HTTP upload must error");
+        assert!(drop_err.contains("did not answer"), "unexpected drop error: {drop_err}");
+        drop_srv.abort();
     }
 }

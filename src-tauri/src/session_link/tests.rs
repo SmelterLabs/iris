@@ -3096,3 +3096,342 @@ async fn a_chat_is_forked_at_a_message_and_a_refusal_says_what_to_do() {
     assert!(fork(10).await.unwrap_err().contains("may already exist"));
     server.abort();
 }
+
+/// Scripted multiplexed WebSocket gateway for deterministic concurrent `image.attach_bytes` tests.
+struct ConcurrentImageGateway {
+    url: String,
+    calls: Arc<AtomicUsize>,
+    peak_in_flight: Arc<AtomicUsize>,
+    prompt_submits: Arc<Mutex<Vec<Value>>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl ConcurrentImageGateway {
+    async fn start<F, Fut>(on_image: F) -> Self
+    where
+        F: Fn(String, usize) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Option<Result<Value, Value>>> + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("ws://{}/api/ws", listener.local_addr().expect("addr"));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak_in_flight = Arc::new(AtomicUsize::new(0));
+        let prompt_submits = Arc::new(Mutex::new(Vec::new()));
+        let on_image = Arc::new(on_image);
+
+        let calls_ref = Arc::clone(&calls);
+        let in_flight_ref = Arc::clone(&in_flight);
+        let peak_ref = Arc::clone(&peak_in_flight);
+        let submits_ref = Arc::clone(&prompt_submits);
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { return };
+                let calls_ref = Arc::clone(&calls_ref);
+                let in_flight_ref = Arc::clone(&in_flight_ref);
+                let peak_ref = Arc::clone(&peak_ref);
+                let submits_ref = Arc::clone(&submits_ref);
+                let on_image = Arc::clone(&on_image);
+                tokio::spawn(async move {
+                    let accept = tokio_tungstenite::accept_hdr_async(stream, |_req: &Request, mut resp: Response| {
+                        resp.headers_mut()
+                            .insert("Sec-WebSocket-Protocol", PROTOCOL.parse().expect("header"));
+                        Ok(resp)
+                    });
+                    let Ok(socket) = accept.await else { return };
+                    let (sink, mut source) = socket.split();
+                    let sink = Arc::new(tokio::sync::Mutex::new(sink));
+                    let (close_tx, mut close_rx) = oneshot::channel::<()>();
+                    let close_tx = Arc::new(Mutex::new(Some(close_tx)));
+                    loop {
+                        tokio::select! {
+                            _ = &mut close_rx => {
+                                let _ = sink.lock().await.close().await;
+                                return;
+                            }
+                            incoming = source.next() => {
+                                let Some(Ok(Message::Text(text))) = incoming else { return };
+                                let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                                let Some(method) = frame.get("method").and_then(Value::as_str).map(str::to_string) else { continue };
+                                let id = frame.get("id").cloned().unwrap_or(Value::Null);
+                                let params = frame.get("params").cloned().unwrap_or(Value::Null);
+                                let sink = Arc::clone(&sink);
+                                let calls_ref = Arc::clone(&calls_ref);
+                                let in_flight_ref = Arc::clone(&in_flight_ref);
+                                let peak_ref = Arc::clone(&peak_ref);
+                                let submits_ref = Arc::clone(&submits_ref);
+                                let on_image = Arc::clone(&on_image);
+                                let close_tx = Arc::clone(&close_tx);
+                                tokio::spawn(async move {
+                                    match method.as_str() {
+                                        "runtime.describe" => {
+                                            let resp = json!({
+                                                "jsonrpc": "2.0", "id": id,
+                                                "result": {
+                                                    "capabilities": ["durable-admission-v1", "event-replay-v1", "client-identity-v1"],
+                                                    "session_create": { "sources": ["cli", "tui"], "parameters": ["cwd", "title"] }
+                                                }
+                                            });
+                                            let _ = sink.lock().await.send(Message::text(resp.to_string())).await;
+                                        }
+                                        "session.create" | "session.resume" => {
+                                            let resp = json!({ "jsonrpc": "2.0", "id": id, "result": snapshot(json!({})) });
+                                            let _ = sink.lock().await.send(Message::text(resp.to_string())).await;
+                                        }
+                                        "session.stats" => {
+                                            let resp = json!({ "jsonrpc": "2.0", "id": id, "result": {} });
+                                            let _ = sink.lock().await.send(Message::text(resp.to_string())).await;
+                                        }
+                                        "prompt.submit" => {
+                                            submits_ref.lock().unwrap().push(params);
+                                            let resp = json!({ "jsonrpc": "2.0", "id": id, "result": { "admission_id": "a1", "status": "queued" } });
+                                            let _ = sink.lock().await.send(Message::text(resp.to_string())).await;
+                                        }
+                                        "image.attach_bytes" => {
+                                            let name = params.get("filename").and_then(Value::as_str).unwrap_or("img.png").to_string();
+                                            let call_idx = calls_ref.fetch_add(1, Ordering::SeqCst);
+                                            let active = in_flight_ref.fetch_add(1, Ordering::SeqCst) + 1;
+                                            peak_ref.fetch_max(active, Ordering::SeqCst);
+                                            let outcome = on_image(name, call_idx).await;
+                                            in_flight_ref.fetch_sub(1, Ordering::SeqCst);
+                                            match outcome {
+                                                Some(Ok(result)) => {
+                                                    let resp = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                                                    let _ = sink.lock().await.send(Message::text(resp.to_string())).await;
+                                                }
+                                                Some(Err(err_data)) => {
+                                                    let resp = json!({
+                                                        "jsonrpc": "2.0", "id": id,
+                                                        "error": { "code": 4001, "message": err_data["reason"], "data": err_data }
+                                                    });
+                                                    let _ = sink.lock().await.send(Message::text(resp.to_string())).await;
+                                                }
+                                                None => {
+                                                    if let Some(tx) = close_tx.lock().unwrap().take() {
+                                                        let _ = tx.send(());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        _ => {
+                                            let resp = json!({ "jsonrpc": "2.0", "id": id, "result": {} });
+                                            let _ = sink.lock().await.send(Message::text(resp.to_string())).await;
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        Self { url, calls, peak_in_flight, prompt_submits, handle }
+    }
+
+    fn link(&self) -> Arc<AgentLink> {
+        let url = self.url.clone();
+        let (tx, _rx) = broadcast::channel(64);
+        let attach: AttachFn = Arc::new(move |_| {
+            let url = url.clone();
+            Box::pin(async move {
+                Ok(AttachGrant { url, protocols: vec![PROTOCOL.to_string(), "ticket.t".to_string()] })
+            })
+        });
+        Arc::new(AgentLink::new(
+            "agent-alpha",
+            AttachTarget { profile: None, hermes_home: None },
+            EventEmitter::for_channel(tx),
+            attach,
+        ))
+    }
+}
+
+#[tokio::test]
+async fn send_turn_stages_images_concurrently_bounded_and_preserves_input_order() {
+    // 12 images (> MAX_CONCURRENT_IMAGE_STAGES = 10): first wave of 10 must all be in flight
+    // simultaneously (fails deterministically on serial staging), reply in strictly reversed
+    // order within the first wave, and still appear in exact input order in prompt.submit.
+    let wave_barrier = Arc::new(tokio::sync::Barrier::new(MAX_CONCURRENT_IMAGE_STAGES));
+    let reverse_gates: Arc<Vec<tokio::sync::Notify>> =
+        Arc::new((0..MAX_CONCURRENT_IMAGE_STAGES).map(|_| tokio::sync::Notify::new()).collect());
+    let gw = ConcurrentImageGateway::start({
+        let wave_barrier = Arc::clone(&wave_barrier);
+        let reverse_gates = Arc::clone(&reverse_gates);
+        move |name, call_idx| {
+            let wave_barrier = Arc::clone(&wave_barrier);
+            let reverse_gates = Arc::clone(&reverse_gates);
+            async move {
+                if call_idx < MAX_CONCURRENT_IMAGE_STAGES {
+                    // All 10 slots of wave 1 must arrive concurrently.
+                    tokio::time::timeout(Duration::from_secs(3), wave_barrier.wait())
+                        .await
+                        .expect("first wave of image stages must run concurrently");
+                    let idx: usize = name
+                        .trim_start_matches("img-")
+                        .trim_end_matches(".png")
+                        .parse()
+                        .expect("index");
+                    if idx < MAX_CONCURRENT_IMAGE_STAGES - 1 {
+                        // Wait for the higher-indexed image to finish first (reversed order).
+                        reverse_gates[idx].notified().await;
+                    }
+                    if idx > 0 {
+                        reverse_gates[idx - 1].notify_one();
+                    }
+                }
+                Some(Ok(json!({
+                    "attached": true,
+                    "path": format!("/cache/images/{name}"),
+                    "mime": "image/png",
+                })))
+            }
+        }
+    })
+    .await;
+
+    let link = gw.link();
+    let images: Vec<OutgoingImage> = (0..12)
+        .map(|i| OutgoingImage { name: format!("img-{i}.png"), mime: "image/png".into(), bytes: vec![i as u8; 8] })
+        .collect();
+    link.send_turn(SID, "Inspect all", images, None, "sub-par-1").await.expect("send_turn");
+
+    assert_eq!(gw.calls.load(Ordering::SeqCst), 12);
+    assert_eq!(gw.peak_in_flight.load(Ordering::SeqCst), MAX_CONCURRENT_IMAGE_STAGES);
+    let expected: Vec<Value> = (0..12)
+        .map(|i| json!({ "path": format!("/cache/images/img-{i}.png"), "mime": "image/png" }))
+        .collect();
+    assert_eq!(gw.prompt_submits.lock().unwrap()[0]["attachments"], Value::Array(expected));
+    gw.handle.abort();
+}
+
+#[tokio::test]
+async fn stage_steer_images_supports_single_fast_path_and_concurrent_reversed_batch() {
+    let barrier = Arc::new(tokio::sync::Barrier::new(5));
+    let gates: Arc<Vec<tokio::sync::Notify>> = Arc::new((0..5).map(|_| tokio::sync::Notify::new()).collect());
+    let gw = ConcurrentImageGateway::start({
+        let barrier = Arc::clone(&barrier);
+        let gates = Arc::clone(&gates);
+        move |name, _| {
+            let barrier = Arc::clone(&barrier);
+            let gates = Arc::clone(&gates);
+            async move {
+                if name != "solo.png" {
+                    tokio::time::timeout(Duration::from_secs(3), barrier.wait())
+                        .await
+                        .expect("steer images must stage concurrently");
+                    let idx: usize = name
+                        .trim_start_matches("steer-")
+                        .trim_end_matches(".png")
+                        .parse()
+                        .expect("index");
+                    if idx < 4 {
+                        gates[idx].notified().await;
+                    }
+                    if idx > 0 {
+                        gates[idx - 1].notify_one();
+                    }
+                }
+                Some(Ok(json!({
+                    "attached": true,
+                    "path": format!("/cache/images/{name}"),
+                    "mime": "image/png",
+                })))
+            }
+        }
+    })
+    .await;
+
+    let link = gw.link();
+    let (run_id, _) = link.send_turn(SID, "Start", Vec::new(), None, "sub-start").await.expect("send");
+
+    // Single-image fast path: exactly 1 call, peak concurrency 1.
+    let solo = OutgoingImage { name: "solo.png".into(), mime: "image/png".into(), bytes: vec![1, 2, 3] };
+    let one = link.stage_steer_images(&run_id, &[solo]).await.expect("single steer image");
+    assert_eq!(one, vec![("/cache/images/solo.png".to_string(), "image/png".to_string())]);
+    assert_eq!(gw.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(gw.peak_in_flight.load(Ordering::SeqCst), 1);
+
+    // Multi-image batch: all 5 stage concurrently and return in exact input order.
+    let batch: Vec<OutgoingImage> = (0..5)
+        .map(|i| OutgoingImage { name: format!("steer-{i}.png"), mime: "image/png".into(), bytes: vec![i as u8; 8] })
+        .collect();
+    let staged = link.stage_steer_images(&run_id, &batch).await.expect("batch steer images");
+    let expected: Vec<(String, String)> = (0..5)
+        .map(|i| (format!("/cache/images/steer-{i}.png"), "image/png".to_string()))
+        .collect();
+    assert_eq!(staged, expected);
+    assert_eq!(gw.calls.load(Ordering::SeqCst), 6);
+    assert_eq!(gw.peak_in_flight.load(Ordering::SeqCst), 5);
+    gw.handle.abort();
+}
+
+#[tokio::test]
+async fn image_staging_propagates_mid_batch_error_and_disconnect_without_submitting() {
+    // Mid-batch error: img-3 fails (img-4 also fails); exact first input-order error surfaces
+    // and prompt.submit is never sent.
+    let gw = ConcurrentImageGateway::start(|name, _| async move {
+        if name == "img-3.png" || name == "img-4.png" {
+            Some(Err(json!({ "reason": format!("rejected {name}") })))
+        } else {
+            Some(Ok(json!({
+                "attached": true,
+                "path": format!("/cache/images/{name}"),
+                "mime": "image/png",
+            })))
+        }
+    })
+    .await;
+    let link = gw.link();
+    let (run_id, _) = link.send_turn(SID, "Start", Vec::new(), None, "sub-0").await.expect("start");
+    gw.prompt_submits.lock().unwrap().clear();
+
+    let batch = || -> Vec<OutgoingImage> {
+        (0..6)
+            .map(|i| OutgoingImage { name: format!("img-{i}.png"), mime: "image/png".into(), bytes: vec![i as u8; 4] })
+            .collect()
+    };
+    let send_err = link.send_turn(SID, "Fail", batch(), None, "sub-err").await.expect_err("send_turn err");
+    assert!(send_err.to_string().contains("rejected img-3.png"), "unexpected error: {send_err}");
+    assert!(gw.prompt_submits.lock().unwrap().is_empty(), "prompt.submit must not run after image error");
+
+    let steer_err = link.stage_steer_images(&run_id, &batch()).await.expect_err("steer err");
+    assert!(steer_err.to_string().contains("rejected img-3.png"), "unexpected error: {steer_err}");
+    gw.handle.abort();
+
+    // Dropped connection mid-batch: all in-flight waiters wake cleanly with Closed.
+    let drop_barrier = Arc::new(tokio::sync::Barrier::new(5));
+    let drop_gw = ConcurrentImageGateway::start({
+        let drop_barrier = Arc::clone(&drop_barrier);
+        move |_, call_idx| {
+            let drop_barrier = Arc::clone(&drop_barrier);
+            async move {
+                tokio::time::timeout(Duration::from_secs(3), drop_barrier.wait())
+                    .await
+                    .expect("all 5 image calls must reach server before drop");
+                if call_idx == 0 {
+                    None
+                } else {
+                    std::future::pending().await
+                }
+            }
+        }
+    })
+    .await;
+    let drop_link = drop_gw.link();
+    drop_link.send_turn(SID, "Warm", Vec::new(), None, "sub-w").await.expect("warm");
+    drop_gw.prompt_submits.lock().unwrap().clear();
+    let imgs: Vec<OutgoingImage> = (0..5)
+        .map(|i| OutgoingImage { name: format!("drop-{i}.png"), mime: "image/png".into(), bytes: vec![1; 4] })
+        .collect();
+    let drop_err = tokio::time::timeout(
+        Duration::from_secs(5),
+        drop_link.send_turn(SID, "Drop", imgs, None, "sub-drop"),
+    )
+    .await
+    .expect("must not hang on dropped connection")
+    .expect_err("expected closed error");
+    assert!(matches!(drop_err, LinkError::Closed), "expected Closed, got {drop_err:?}");
+    assert!(drop_gw.prompt_submits.lock().unwrap().is_empty());
+    drop_gw.handle.abort();
+}

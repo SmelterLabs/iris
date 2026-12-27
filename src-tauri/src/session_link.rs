@@ -34,7 +34,7 @@ use crate::gateway_contract::{
 };
 use crate::{EventEmitter, RunStreamPayload};
 use base64::Engine as _;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{stream, SinkExt, StreamExt, TryStreamExt};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -1243,6 +1243,35 @@ async fn stage_image(
         .ok_or_else(|| LinkError::Other(format!("The gateway did not take the picture \"{}\".", image.name)))?;
     let mime = staged.get("mime").and_then(Value::as_str).unwrap_or(image.mime.as_str());
     Ok((path.to_string(), mime.to_string()))
+}
+
+/// Maximum pictures staged concurrently over the multiplexed session WebSocket. Matches
+/// `attachment_send::MAX_IMAGES_PER_MESSAGE` so a full batch completes in one round trip while
+/// keeping in-flight frames bounded even for direct callers.
+const MAX_CONCURRENT_IMAGE_STAGES: usize = 10;
+
+/// Stage zero or more pictures on the gateway's host in input order, bounding concurrent
+/// `image.attach_bytes` calls over the shared session WebSocket.
+async fn stage_images<'a>(
+    conn: &'a Arc<Conn>,
+    profile: Option<&'a str>,
+    session_id: &'a str,
+    images: &'a [OutgoingImage],
+) -> Result<Vec<(String, String)>, LinkError> {
+    match images {
+        [] => Ok(Vec::new()),
+        [only] => Ok(vec![stage_image(conn, profile, session_id, only).await?]),
+        many => {
+            let futs: Vec<_> = many
+                .iter()
+                .map(|image| stage_image(conn, profile, session_id, image))
+                .collect();
+            stream::iter(futs)
+                .buffered(MAX_CONCURRENT_IMAGE_STAGES)
+                .try_collect()
+                .await
+        }
+    }
 }
 
 /// Reads the text of a `steer_run` command that carries no attachments: the trimmed `input`.
@@ -3438,11 +3467,11 @@ impl HostLink {
             }
         }
 
-        let mut attachments: Vec<Value> = Vec::new();
-        for image in &images {
-            let (path, mime) = stage_image(&conn, profile, session_id, image).await?;
-            attachments.push(json!({ "path": path, "mime": mime }));
-        }
+        let attachments: Vec<Value> = stage_images(&conn, profile, session_id, &images)
+            .await?
+            .into_iter()
+            .map(|(path, mime)| json!({ "path": path, "mime": mime }))
+            .collect();
 
         if self
             .lock()
@@ -4071,11 +4100,7 @@ impl HostLink {
     ) -> Result<Vec<(String, String)>, LinkError> {
         let (_, session_id) = self.run_session(run_id)?;
         let conn = self.connection().await?;
-        let mut staged = Vec::with_capacity(images.len());
-        for image in images {
-            staged.push(stage_image(&conn, profile, &session_id, image).await?);
-        }
-        Ok(staged)
+        stage_images(&conn, profile, &session_id, images).await
     }
 
     async fn steer(
