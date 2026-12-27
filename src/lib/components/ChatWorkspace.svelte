@@ -137,6 +137,7 @@
     describeTurnAnnouncement,
     findLiveTurnInHistory,
     highestMessageId,
+    historyTurnTimes,
     isOwnRun,
     liveMatchContext,
     liveTurnId,
@@ -2480,10 +2481,11 @@
         // The pictures stay shown as named placeholders.
       });
   });
+  const historyTurnStarts = $derived(historyTurnTimes(messages));
   const liveContext = $derived.by((): LiveMatchContext | null => {
     if (!activeRun) return null;
     if (!anchorByRun.has(activeRun.runId)) rememberRunAnchor(activeRun.runId, anchorFor(activeRun));
-    return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId)?.id ?? null, messages);
+    return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId)?.id ?? null, messages, historyTurnStarts);
   });
   const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext, ephemeralTurns));
   const hasTurns = $derived(turns.length > 0);
