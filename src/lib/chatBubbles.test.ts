@@ -179,6 +179,14 @@ describe('bubble stylesheet contract', () => {
     const css = await readSource('../app.css');
     const reply = '[data-transcript-scroll] [data-block="reply"]';
     expect(rule(css, '[data-chat-stage]')).toMatch(/container-type:\s*size;/);
+    expect(rule(css, '[data-transcript-scroll]')).toMatch(/contain:\s*layout\s+style;/);
+    const turn = rule(css, '[data-transcript-scroll] [data-turn]');
+    expect(turn).toMatch(/content-visibility:\s*auto;/);
+    expect(turn).toMatch(/contain-intrinsic-block-size:\s*auto\s+\d+px;/);
+    expect(turn).toMatch(/overflow-clip-margin:\s*\d+px;/);
+    const exempt = rule(css, '[data-transcript-scroll] [data-turn]:focus-within');
+    expect(exempt).toMatch(/content-visibility:\s*visible;/);
+    expect(css).toMatch(/\[data-transcript-scroll\]\s+\[data-turn\]:nth-last-child\(-n\s*\+\s*\d+\)/);
     const block = rule(css, `${reply} .iris-code-block`);
     expect(block).toMatch(/max-height:\s*50cqh;/);
     expect(block).toMatch(/display:\s*flex;/);
