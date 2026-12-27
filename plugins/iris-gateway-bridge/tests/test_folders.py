@@ -4,7 +4,10 @@ import asyncio
 import importlib
 import json
 import os
+import stat
 import sys
+import threading
+import time
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -242,3 +245,209 @@ def test_install_routes_skips_when_the_adapter_layout_changed():
 
     assert fd.install_routes(NoTable) is False
     assert fd.install_routes(None) is False
+
+
+# --------------------------------------------------------------------------- Windows drive roots cache
+
+
+@pytest.fixture
+def clean_roots_cache():
+    fd.clear_roots_cache()
+    yield
+    fd.clear_roots_cache()
+
+
+def _drive_mask(*letters: str) -> int:
+    mask = 0
+    for letter in letters:
+        mask |= 1 << (ord(letter.upper()) - ord("A"))
+    return mask
+
+
+def test_filesystem_roots_filters_by_bitmask_and_caches_within_ttl(monkeypatch, clean_roots_cache):
+    monkeypatch.setattr(fd.os, "name", "nt")
+    monkeypatch.setattr(fd, "_kernel32_handle", None)
+    monkeypatch.setattr(fd, "_windows_logical_drives_mask", lambda: _drive_mask("C", "D", "E", "F"))
+    now = [100.0]
+    monkeypatch.setattr(fd.time, "monotonic", lambda: now[0])
+
+    probed: list[str] = []
+
+    def fake_isdir(path: str) -> bool:
+        probed.append(path)
+        return path in {"C:\\", "D:\\"}
+
+    monkeypatch.setattr(fd.os.path, "isdir", fake_isdir)
+
+    first = fd.filesystem_roots()
+    assert first == ["C:\\", "D:\\"]
+    # Only assigned drive letters in the bitmask are probed (4 instead of 26).
+    assert probed == ["C:\\", "D:\\", "E:\\", "F:\\"]
+
+    # Caller mutation cannot corrupt cached roots.
+    first.append("Z:\\")
+
+    # Steady-state calls within TTL perform zero isdir probes.
+    now[0] = 109.5
+    assert fd.filesystem_roots() == ["C:\\", "D:\\"]
+    assert len(probed) == 4
+
+    # Once TTL expires, roots are re-probed (e.g. media inserted into an existing slot).
+    now[0] = 100.0 + fd._WINDOWS_ROOTS_TTL_SECONDS
+    assert fd.filesystem_roots() == ["C:\\", "D:\\"]
+    assert len(probed) == 8
+
+
+def test_filesystem_roots_invalidates_immediately_when_bitmask_changes(monkeypatch, clean_roots_cache):
+    monkeypatch.setattr(fd.os, "name", "nt")
+    monkeypatch.setattr(fd, "_kernel32_handle", None)
+    mask = [_drive_mask("C", "D")]
+    ready = {"C:\\", "D:\\"}
+    now = [200.0]
+    monkeypatch.setattr(fd, "_windows_logical_drives_mask", lambda: mask[0])
+    monkeypatch.setattr(fd.time, "monotonic", lambda: now[0])
+
+    probed: list[str] = []
+
+    def fake_isdir(path: str) -> bool:
+        probed.append(path)
+        return path in ready
+
+    monkeypatch.setattr(fd.os.path, "isdir", fake_isdir)
+
+    assert fd.filesystem_roots() == ["C:\\", "D:\\"]
+    assert len(probed) == 2
+
+    # Plugging in a USB drive changes the bitmask and invalidates immediately before TTL.
+    now[0] = 201.0
+    mask[0] = _drive_mask("C", "D", "G")
+    ready.add("G:\\")
+    assert fd.filesystem_roots() == ["C:\\", "D:\\", "G:\\"]
+    assert len(probed) == 5
+
+    # Unplugging removes it immediately too.
+    now[0] = 202.0
+    mask[0] = _drive_mask("C", "D")
+    ready.discard("G:\\")
+    assert fd.filesystem_roots() == ["C:\\", "D:\\"]
+    assert len(probed) == 7
+
+
+def test_describe_folder_refreshes_roots_when_navigating_to_uncached_drive(monkeypatch, clean_roots_cache):
+    monkeypatch.setattr(fd.os, "name", "nt")
+    monkeypatch.setattr(fd, "_kernel32_handle", None)
+    # E: is an already-assigned removable slot whose bit stays set before and after media insert.
+    monkeypatch.setattr(fd, "_windows_logical_drives_mask", lambda: _drive_mask("C", "D", "E"))
+    now = [300.0]
+    monkeypatch.setattr(fd.time, "monotonic", lambda: now[0])
+    ready = {"C:\\", "D:\\"}
+    probed: list[str] = []
+
+    def fake_isdir(path: str) -> bool:
+        probed.append(path)
+        return path in ready
+
+    monkeypatch.setattr(fd.os.path, "isdir", fake_isdir)
+    monkeypatch.setattr(fd, "clean_path", lambda raw, _home=None: raw)
+    monkeypatch.setattr(fd, "check", lambda _path: None)
+    monkeypatch.setattr(fd.os, "stat", lambda _path: SimpleNamespace(st_mode=stat.S_IFDIR))
+    monkeypatch.setattr(fd, "git_info", lambda _path: {"is_repo": False, "is_root": False, "branch": None})
+
+    # Warm cache while E:\ has no media.
+    assert fd.filesystem_roots() == ["C:\\", "D:\\"]
+    assert len(probed) == 3
+
+    # Navigating to a UNC share does not spuriously invalidate the drive-letter cache.
+    unc_payload = fd.describe_folder("\\\\fileserver\\projects", with_entries=False, home="C:\\Users\\demo")
+    assert unc_payload["roots"] == ["C:\\", "D:\\"]
+    assert len(probed) == 3
+
+    # Media is inserted into E:\ within TTL and the user navigates directly into E:\photos.
+    now[0] = 302.0
+    ready.add("E:\\")
+    payload = fd.describe_folder("e:\\photos", with_entries=False, home="C:\\Users\\demo")
+    assert payload["roots"] == ["C:\\", "D:\\", "E:\\"]
+    assert len(probed) == 6
+
+    # Follow-up navigation on E:\ hits the refreshed cache with zero probes.
+    now[0] = 303.0
+    payload2 = fd.describe_folder("E:\\photos\\2026", with_entries=False, home="C:\\Users\\demo")
+    assert payload2["roots"] == ["C:\\", "D:\\", "E:\\"]
+    assert len(probed) == 6
+
+
+def test_filesystem_roots_falls_back_when_win32_call_fails(monkeypatch, clean_roots_cache):
+    monkeypatch.setattr(fd.os, "name", "nt")
+    monkeypatch.setattr(fd, "_kernel32_handle", None)
+
+    probed: list[str] = []
+
+    def fake_isdir(path: str) -> bool:
+        probed.append(path)
+        return path in {"C:\\", "Z:\\"}
+
+    monkeypatch.setattr(fd.os.path, "isdir", fake_isdir)
+
+    # Case 1: GetLogicalDrives returns 0 (Win32 error sentinel).
+    monkeypatch.setattr(fd, "_kernel32", lambda: SimpleNamespace(GetLogicalDrives=lambda: 0))
+    assert fd.filesystem_roots() == ["C:\\", "Z:\\"]
+    assert len(probed) == 26
+
+    # Case 2: Win32 lookup raises OSError.
+    probed.clear()
+
+    def boom():
+        raise OSError("kernel32 unavailable")
+
+    monkeypatch.setattr(fd, "_kernel32", boom)
+    assert fd.filesystem_roots() == ["C:\\", "Z:\\"]
+    assert len(probed) == 26
+
+
+def test_filesystem_roots_posix_returns_slash_without_probing(monkeypatch, clean_roots_cache):
+    monkeypatch.setattr(fd.os, "name", "posix")
+    monkeypatch.setattr(fd, "_windows_logical_drives_mask", lambda: pytest.fail("should not query Win32 on POSIX"))
+    monkeypatch.setattr(fd.os.path, "isdir", lambda _p: pytest.fail("should not probe drives on POSIX"))
+    assert fd.filesystem_roots() == ["/"]
+
+
+def test_filesystem_roots_serializes_concurrent_cold_probes(monkeypatch, clean_roots_cache):
+    monkeypatch.setattr(fd.os, "name", "nt")
+    monkeypatch.setattr(fd, "_kernel32_handle", None)
+    monkeypatch.setattr(fd, "_windows_logical_drives_mask", lambda: _drive_mask("C", "D", "E", "F"))
+
+    probe_count = 0
+    count_lock = threading.Lock()
+
+    def slow_isdir(path: str) -> bool:
+        nonlocal probe_count
+        with count_lock:
+            probe_count += 1
+        if path in {"E:\\", "F:\\"}:
+            time.sleep(0.015)
+            return False
+        return path in {"C:\\", "D:\\"}
+
+    monkeypatch.setattr(fd.os.path, "isdir", slow_isdir)
+
+    barrier = threading.Barrier(12)
+    results: list[list[str]] = []
+    errors: list[BaseException] = []
+
+    def worker():
+        try:
+            barrier.wait()
+            results.append(fd.filesystem_roots())
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(12)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert not errors
+    assert results == [["C:\\", "D:\\"]] * 12
+    # Exactly one cold probe across all 12 concurrent callers (4 drives, not 12 * 4 or 12 * 26).
+    assert probe_count == 4
