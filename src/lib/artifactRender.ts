@@ -53,9 +53,18 @@ export const MAX_HIGHLIGHT_CHARS = 400_000;
 export const MAX_SOURCE_CHARS = 2 * 1024 * 1024;
 /** A run of base64 characters at least this long is embedded data, not something to read. */
 const MIN_DATA_CHARS = 1024;
-const IS_DATA_CHAR = Array.from({ length: 128 }, (_, code) =>
-  /[A-Za-z0-9+/=]/.test(String.fromCharCode(code)),
-);
+/** Leading characters kept from each elided embedded-data run so its prefix stays readable. */
+const DATA_PREFIX_CHARS = 32;
+const IS_DATA_CHAR = new Uint8Array(128);
+for (let code = 48; code <= 57; code += 1) IS_DATA_CHAR[code] = 1;
+for (let code = 65; code <= 90; code += 1) IS_DATA_CHAR[code] = 1;
+for (let code = 97; code <= 122; code += 1) IS_DATA_CHAR[code] = 1;
+IS_DATA_CHAR[43] = 1; // +
+IS_DATA_CHAR[47] = 1; // /
+IS_DATA_CHAR[61] = 1; // =
+/** Single-character negated class (no quantifier or backtracking) to find the end of a confirmed run. */
+const NON_DATA_CHAR_RE = /[^A-Za-z0-9+/=]/g;
+const TRUNCATED_NOTICE = '\n… [the rest of this file is not shown]';
 
 function escapeHtml(raw: string): string {
   return raw.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -85,23 +94,79 @@ export function countLines(source: string): number {
 /**
  * The readable part of a large self-contained page: each long run of base64 (a picture, a
  * font) becomes a note of its size, on the line it was on, and what is still too long is cut.
+ *
+ * Probes every `MIN_DATA_CHARS` characters so non-data text is skipped in O(limit / 1024) probes,
+ * and stops as soon as the emitted text reaches `maxChars` instead of scanning the whole file.
  */
-function shortenSource(source: string): string {
-  let text = '';
+export function shortenSource(source: string, maxChars = MAX_SOURCE_CHARS): string {
+  const len = source.length;
+  const parts: string[] = [];
+  let outLen = 0;
   let copied = 0;
-  let runStart = 0;
-  for (let i = 0; i <= source.length; i += 1) {
-    if (IS_DATA_CHAR[source.charCodeAt(i)]) continue;
-    if (i - runStart >= MIN_DATA_CHARS) {
-      const size = formatMediaSize(i - runStart);
-      text += `${source.slice(copied, runStart + 32)}… [${size} of embedded data not shown] …`;
-      copied = i;
+  let pos = 0;
+
+  while (pos < len) {
+    const cut = copied + (maxChars - outLen);
+    // Any run starting at or after `cut - DATA_PREFIX_CHARS` keeps at least `cut - copied`
+    // verbatim characters before its note, so output up to `maxChars` is already determined.
+    if (pos >= cut - DATA_PREFIX_CHARS) break;
+    const probe = pos + MIN_DATA_CHARS - 1;
+    if (probe >= len) break;
+    const code = source.charCodeAt(probe);
+    if (code >= 128 || IS_DATA_CHAR[code] === 0) {
+      pos = probe + 1;
+      continue;
     }
-    runStart = i + 1;
+
+    let runStart = probe;
+    while (runStart > pos) {
+      const prev = source.charCodeAt(runStart - 1);
+      if (prev >= 128 || IS_DATA_CHAR[prev] === 0) break;
+      runStart -= 1;
+    }
+    if (runStart >= cut - DATA_PREFIX_CHARS) break;
+
+    const needEnd = runStart + MIN_DATA_CHARS;
+    const checkEnd = needEnd < len ? needEnd : len;
+    let runEnd = probe + 1;
+    while (runEnd < checkEnd) {
+      const next = source.charCodeAt(runEnd);
+      if (next >= 128 || IS_DATA_CHAR[next] === 0) break;
+      runEnd += 1;
+    }
+
+    if (runEnd === needEnd) {
+      if (runEnd < len) {
+        NON_DATA_CHAR_RE.lastIndex = runEnd;
+        const match = NON_DATA_CHAR_RE.exec(source);
+        runEnd = match ? match.index : len;
+      }
+      const prefixEnd = runStart + DATA_PREFIX_CHARS;
+      const placeholder = `… [${formatMediaSize(runEnd - runStart)} of embedded data not shown] …`;
+      parts.push(source.slice(copied, prefixEnd));
+      outLen += prefixEnd - copied;
+      if (outLen + placeholder.length > maxChars) {
+        parts.push(placeholder.slice(0, maxChars - outLen));
+        return `${parts.join('')}${TRUNCATED_NOTICE}`;
+      }
+      parts.push(placeholder);
+      outLen += placeholder.length;
+      copied = runEnd;
+    }
+    pos = runEnd + 1;
   }
-  text += source.slice(copied);
-  if (text.length <= MAX_SOURCE_CHARS) return text;
-  return `${text.slice(0, MAX_SOURCE_CHARS)}\n… [the rest of this file is not shown]`;
+
+  const cut = copied + (maxChars - outLen);
+  if (len <= cut) {
+    if (parts.length === 0) return source;
+    parts.push(source.slice(copied));
+    return parts.join('');
+  }
+  if (parts.length === 0) {
+    return `${source.slice(0, cut)}${TRUNCATED_NOTICE}`;
+  }
+  parts.push(source.slice(copied, cut));
+  return `${parts.join('')}${TRUNCATED_NOTICE}`;
 }
 
 export function highlightSource(source: string, language: string): HighlightedSource {
