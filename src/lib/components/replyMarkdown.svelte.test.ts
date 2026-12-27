@@ -2,6 +2,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { inlineMediaCache, type InlineMediaResult } from '../inlineMedia';
+import { renderMarkdown } from '../markdown';
 import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
 import ReplyMarkdown from './ReplyMarkdown.svelte';
 
@@ -461,5 +462,239 @@ describe('ReplyMarkdown', () => {
     chips[1].click();
     expect(openArtifact.mock.calls).toEqual([['agent-alpha', '/workspace/demo-app/report.pdf']]);
     expect(openFile.mock.calls).toEqual([['agent-alpha', '/workspace/demo-app/budget.xlsx']]);
+  });
+
+  it('appends streaming list items incrementally, keeps earlier <li> DOM identity, and matches settled HTML', () => {
+    const props = $state({
+      text: '### Checklist\n\n- **Item 1**: ok\n- **Item 2**: ok\n',
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
+    flushSync();
+
+    const root = document.querySelector<HTMLElement>('.iris-md')!;
+    const headingBefore = root.querySelector('h3');
+    const listBefore = root.querySelector('ul');
+    const firstLiBefore = root.querySelector('ul > li');
+    expect(firstLiBefore?.textContent).toContain('Item 1');
+
+    let insertedLiCount = 0;
+    const countLi = (records: MutationRecord[]) => {
+      for (const rec of records) {
+        for (const node of rec.addedNodes) {
+          if (node instanceof HTMLElement) {
+            if (node.tagName === 'LI') insertedLiCount += 1;
+            insertedLiCount += node.querySelectorAll('li').length;
+          }
+        }
+      }
+    };
+    const observer = new MutationObserver(countLi);
+    observer.observe(root, { childList: true, subtree: true });
+
+    for (let i = 3; i <= 100; i += 2) {
+      props.text += `- **Item ${i}**: ok\n- **Item ${i + 1}**: ok\n`;
+      flushSync();
+      countLi(observer.takeRecords());
+    }
+    observer.disconnect();
+
+    expect(root.querySelector('h3')).toBe(headingBefore);
+    expect(root.querySelector('ul')).toBe(listBefore);
+    expect(root.querySelector('ul > li')).toBe(firstLiBefore);
+    expect(root.querySelectorAll('ul > li')).toHaveLength(100);
+    // Without incremental rendering, 49 ticks re-insert 4+6+...+100 = 2,548 <li> nodes.
+    expect(insertedLiCount).toBeGreaterThanOrEqual(98);
+    expect(insertedLiCount).toBeLessThan(180);
+
+    // Settling renders exact canonical HTML matching renderMarkdown.
+    props.streaming = false;
+    flushSync();
+    expect(root.innerHTML.replace(/<!--.*?-->/g, '')).toBe(renderMarkdown(props.text));
+  });
+
+  it('preserves <ol>, GFM task checkboxes, and blockquote <p> DOM identity across streaming', () => {
+    const orderedProps = $state({
+      text: '1. Step one\n2. Step two\n',
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props: orderedProps });
+    flushSync();
+    const ol = document.querySelector('ol')!;
+    const firstOlLi = ol.querySelector('li')!;
+    orderedProps.text += '3. Step three\n4. Step four';
+    flushSync();
+    expect(document.querySelector('ol')).toBe(ol);
+    expect(document.querySelector('ol > li')).toBe(firstOlLi);
+    expect(document.querySelectorAll('ol > li')).toHaveLength(4);
+    orderedProps.streaming = false;
+    flushSync();
+    expect(document.querySelector('.iris-md')!.innerHTML.replace(/<!--.*?-->/g, '')).toBe(
+      renderMarkdown(orderedProps.text),
+    );
+    unmount(mounted);
+    mounted = null;
+    document.body.innerHTML = '';
+
+    // Ordered list with start != 1 fails closed and stays byte-identical to renderMarkdown.
+    const startProps = $state({
+      text: '5. Step five\n6. Step six\n',
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props: startProps });
+    flushSync();
+    expect(document.querySelector('.iris-md')!.innerHTML.replace(/<!--.*?-->/g, '')).toBe(
+      renderMarkdown(startProps.text, { cache: false }),
+    );
+    unmount(mounted);
+    mounted = null;
+    document.body.innerHTML = '';
+
+    // GFM task list preserves earlier <li> checkbox identity while streaming.
+    const taskProps = $state({
+      text: '- [x] Done task\n- [ ] Pending task\n',
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props: taskProps });
+    flushSync();
+    const firstTaskLi = document.querySelector('ul > li')!;
+    taskProps.text += '- [x] Third task\n- [ ] Fourth task';
+    flushSync();
+    expect(document.querySelector('ul > li')).toBe(firstTaskLi);
+    expect(document.querySelectorAll('ul > li > input[type=checkbox][disabled]')).toHaveLength(4);
+    taskProps.streaming = false;
+    flushSync();
+    expect(document.querySelector('.iris-md')!.innerHTML.replace(/<!--.*?-->/g, '')).toBe(
+      renderMarkdown(taskProps.text),
+    );
+    unmount(mounted);
+    mounted = null;
+    document.body.innerHTML = '';
+
+    const quoteProps = $state({
+      text: '> Para 1\n>\n> Para 2\n>\n',
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props: quoteProps });
+    flushSync();
+    const root = document.querySelector<HTMLElement>('.iris-md')!;
+    const bq = root.querySelector('blockquote')!;
+    const firstP = bq.querySelector('p')!;
+    let insertedP = 0;
+    const countP = (records: MutationRecord[]) => {
+      for (const rec of records) {
+        for (const node of rec.addedNodes) {
+          if (node instanceof HTMLElement) {
+            if (node.tagName === 'P') insertedP += 1;
+            insertedP += node.querySelectorAll('p').length;
+          }
+        }
+      }
+    };
+    const observer = new MutationObserver(countP);
+    observer.observe(root, { childList: true, subtree: true });
+    for (let i = 3; i <= 80; i += 2) {
+      quoteProps.text += `> Para ${i}\n>\n> Para ${i + 1}\n>\n`;
+      flushSync();
+      countP(observer.takeRecords());
+    }
+    observer.disconnect();
+    expect(root.querySelector('blockquote')).toBe(bq);
+    expect(root.querySelector('blockquote > p')).toBe(firstP);
+    expect(root.querySelectorAll('blockquote > p')).toHaveLength(80);
+    expect(insertedP).toBeGreaterThanOrEqual(78);
+    expect(insertedP).toBeLessThan(130);
+    quoteProps.streaming = false;
+    flushSync();
+    expect(root.innerHTML.replace(/<!--.*?-->/g, '')).toBe(renderMarkdown(quoteProps.text));
+  });
+
+  it('falls back cleanly on tight-to-loose, nested sub-lists, late link defs, XSS, and non-append edits', () => {
+    const props = $state({
+      text: '- [ref link][r]\n- Second item\n',
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
+    flushSync();
+    const root = document.querySelector<HTMLElement>('.iris-md')!;
+    expect(root.querySelectorAll('ul > li')).toHaveLength(2);
+    expect(root.querySelector('ul > li > p')).toBeNull();
+
+    // Blank line + item switches tight list -> loose list (<p>-wrapped).
+    props.text += '\n- Third item\n';
+    flushSync();
+    expect(root.querySelectorAll('ul > li > p')).toHaveLength(3);
+    expect(root.innerHTML.replace(/<!--.*?-->/g, '')).toBe(renderMarkdown(props.text, { cache: false }));
+
+    // Late link definition resolves reference in item 1.
+    props.text += '\n[r]: https://example.com/late';
+    flushSync();
+    const link = root.querySelector<HTMLAnchorElement>('a[href="https://example.com/late"]');
+    expect(link?.textContent).toBe('ref link');
+    expect(root.innerHTML.replace(/<!--.*?-->/g, '')).toBe(renderMarkdown(props.text, { cache: false }));
+
+    // Non-append edit + XSS payloads stay sanitized identically to renderMarkdown.
+    props.text = '- [x] Task\n- <img src=x onerror=xss(1)>\n- [bad](javascript:xss(1))';
+    flushSync();
+    expect(root.querySelector('[onerror]')).toBeNull();
+    expect(root.querySelector('a[href^="javascript:"]')).toBeNull();
+    expect(root.querySelectorAll('input[type=checkbox][disabled]')).toHaveLength(1);
+    expect(root.innerHTML.replace(/<!--.*?-->/g, '')).toBe(renderMarkdown(props.text, { cache: false }));
+  });
+
+  it('defers trailing MEDIA: inside a streaming list, hydrates once followed, and retains node on settle', async () => {
+    const loadMedia = vi.fn(
+      async (_agentId: string, _path: string): Promise<InlineMediaResult> => ({
+        status: 'ok',
+        kind: 'image',
+        name: 'item.png',
+        mime: 'image/png',
+        size: 120,
+        width: 10,
+        height: 10,
+        dataUrl: 'data:image/png;base64,AA==',
+        local: true,
+        openable: true,
+        reason: null,
+      }),
+    );
+    const props = $state({
+      text: '- Item 1\n- MEDIA:/tmp/item.png',
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+      loadMedia,
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
+    flushSync();
+    await flushMicrotasks();
+    expect(loadMedia).not.toHaveBeenCalled();
+
+    // Appending the next item makes item 2 non-trailing -> hydrates immediately.
+    props.text += '\n- Item 3';
+    flushSync();
+    await flushMicrotasks();
+    expect(loadMedia).toHaveBeenCalledTimes(1);
+    const img = document.querySelector<HTMLImageElement>('button.iris-media-img-btn img');
+    expect(img?.src).toBe('data:image/png;base64,AA==');
+
+    // Settling transfers the hydrated node without re-fetching.
+    props.streaming = false;
+    flushSync();
+    await flushMicrotasks();
+    expect(loadMedia).toHaveBeenCalledTimes(1);
+    expect(document.querySelector<HTMLImageElement>('button.iris-media-img-btn img')).toBe(img);
   });
 });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { renderMarkdown } from './markdown';
+import { renderMarkdown, StreamingListBlockquote, type StreamingListBlockquoteSnapshot } from './markdown';
 
 describe('renderMarkdown', () => {
   it('renders GFM tables inside a scrollable wrapper and highlights fenced code blocks', () => {
@@ -118,5 +118,221 @@ describe('renderMarkdown', () => {
     const after = renderMarkdown('[`a/b.ts`](https://example.com/x) then `src/c.ts`', { cache: false });
     expect(after.match(/data-artifact-path=/g)).toHaveLength(1);
     expect(after).toContain(`data-artifact-path="${encodeURIComponent('src/c.ts')}"`);
+  });
+});
+
+function assembleSnapshotHtml(snap: StreamingListBlockquoteSnapshot): string {
+  return `${snap.prefixHtml}<${snap.tag}>${snap.completedItems.join('')}${snap.pendingHtml}</${snap.tag}>\n`;
+}
+
+describe('StreamingListBlockquote', () => {
+  it('matches renderMarkdown byte-for-byte across bullet, ordered, task, and blockquote streams', () => {
+    const cases: Array<{ name: string; chunks: string[]; expectedTag: 'ul' | 'ol' | 'blockquote' }> = [
+      {
+        name: 'bullet list with prefix and generics in code spans',
+        chunks: [
+          '### Audit\n\n',
+          '- **Item 1**: Checked `Map<string, number>` at [docs](https://example.com/1)\n',
+          '- **Item 2**: Checked `src/lib/markdown.ts:10` and `a < b`\n-',
+          ' ',
+          '**Item 3**: _Done_\n- **Item 4**: Final',
+        ],
+        expectedTag: 'ul',
+      },
+      {
+        name: 'ordered list with mid-token digit boundary',
+        chunks: [
+          'Intro\n\n1. First step\n2. Second step\n',
+          '3',
+          '.',
+          ' ',
+          'Third step\n4. Fourth step',
+        ],
+        expectedTag: 'ol',
+      },
+      {
+        name: 'ordered list with paren delimiter',
+        chunks: ['1) One\n2) Two\n', '3) Three\n4) Four'],
+        expectedTag: 'ol',
+      },
+      {
+        name: 'GFM task list with mid-token checkbox boundary',
+        chunks: [
+          '- [x] Done item\n- [',
+          ' ',
+          '] ',
+          'Open item\n- [X] Checked upper\n- Plain item',
+        ],
+        expectedTag: 'ul',
+      },
+      {
+        name: 'multi-paragraph blockquote with multi-line paragraph and trailing >',
+        chunks: [
+          '### Notes\n\n> **Note 1**: First paragraph\n>\n',
+          '> **Note 2**: Line one\n>',
+          ' Line two\n>\n>',
+          '\n> **Note 3**: Final note',
+        ],
+        expectedTag: 'blockquote',
+      },
+    ];
+
+    for (const tc of cases) {
+      const stream = new StreamingListBlockquote();
+      let text = '';
+      let activated = false;
+      for (const chunk of tc.chunks) {
+        text += chunk;
+        const snap = stream.update(text);
+        if (snap) {
+          activated = true;
+          expect(snap.tag, tc.name).toBe(tc.expectedTag);
+          expect(assembleSnapshotHtml(snap), `${tc.name} @ ${JSON.stringify(text)}`).toBe(
+            renderMarkdown(text, { cache: false }),
+          );
+        }
+      }
+      expect(activated, tc.name).toBe(true);
+    }
+  });
+
+  it('returns null for normal prose paragraphs without entering incremental mode', () => {
+    const stream = new StreamingListBlockquote();
+    let text = '';
+    for (let i = 1; i <= 20; i += 1) {
+      text += `Paragraph ${i} with **bold** and \`code_${i}\`.\n\n`;
+      expect(stream.update(text)).toBeNull();
+    }
+  });
+
+  it('fails closed on tight-to-loose, nesting, continuations, fences, raw HTML, defs, thematic breaks, and non-append edits', () => {
+    const failAfterValid: Array<[string, string, string]> = [
+      ['tight to loose', '- a\n- b\n', '\n- c'],
+      ['nested sub-list', '- a\n- b\n', '  - sub'],
+      ['multi-line continuation', '- a\n- b\n', '  continued'],
+      ['ordered multi-line continuation', '1. a\n2. b\n', '3 continued\n'],
+      ['bullet marker switch', '- a\n- b\n', '* c'],
+      ['ordered delimiter switch', '1. a\n2. b\n', '3) c'],
+      ['thematic break', '- a\n- b\n', '- - -'],
+      ['fenced code inside list', '- a\n- b\n', '- ```js'],
+      ['raw HTML in list item', '- a\n- b\n', '- <img src=x onerror=xss(1)>'],
+      ['unclosed HTML in list item', '- a\n- b\n', '- <b>open'],
+      ['late link ref def', '- [a][r]\n- [b][r]\n', '\n[r]: https://example.com'],
+      ['blockquote fenced code', '> p1\n>\n> p2\n>\n', '> ```ts\n> const x = 1'],
+      ['blockquote nested quote', '> p1\n>\n> p2\n>\n', '> > nested'],
+      ['blockquote list', '> p1\n>\n> p2\n>\n', '> - item'],
+      ['blockquote setext heading', '> p1\n>\n> p2\n', '> ---'],
+      ['blockquote raw HTML', '> p1\n>\n> p2\n>\n', '> <div>open'],
+      ['blockquote link def', '> p1\n>\n> [a][r]\n>\n', '> [r]: https://example.com'],
+      ['blockquote closing blank line', '> p1\n>\n> p2\n', '\nAfter quote'],
+    ];
+
+    for (const [label, initial, trigger] of failAfterValid) {
+      const stream = new StreamingListBlockquote();
+      expect(stream.update(initial), `${label}: initial active`).not.toBeNull();
+      expect(stream.update(initial + trigger), `${label}: fail closed`).toBeNull();
+    }
+
+    // Non-append prefix edit fails closed.
+    const editStream = new StreamingListBlockquote();
+    expect(editStream.update('- a\n- b\n- c')).not.toBeNull();
+    expect(editStream.update('- A\n- b\n- c')).toBeNull();
+
+    // Unsafe or non-standard states never enter incremental mode (fail closed).
+    for (const unsafe of [
+      '[r]: https://example.com\n\n- [a][r]\n- [b][r]',
+      '[^1]: footnote\n\n- a\n- b',
+      '<div>open\n\n- a\n- b',
+      '```md\n- a\n- b',
+      'Intro\n5. a\n6. b',
+      '3. Third\n4. Fourth',
+      '0) Zero\n1) One',
+    ]) {
+      const s = new StreamingListBlockquote();
+      expect(s.update(unsafe), unsafe).toBeNull();
+    }
+  });
+
+  it('sanitizes javascript: URLs and remote media through DOMPurify inside incremental chunks', () => {
+    const stream = new StreamingListBlockquote();
+    const md = [
+      '- [bad](javascript:xss(1))',
+      '- ![pic](https://example.com/a.png)',
+      '- Safe item',
+    ].join('\n');
+    const snap = stream.update(md);
+    expect(snap).not.toBeNull();
+    const html = assembleSnapshotHtml(snap!);
+    expect(html).toBe(renderMarkdown(md, { cache: false }));
+    expect(html).not.toContain('javascript:');
+    expect(html).toContain('data-remote-media="image"');
+    expect(snap!.remoteMediaVersion).toBeGreaterThan(0);
+  });
+
+  it('re-activates cleanly for multiple lists and blockquotes in one reply', () => {
+    const stream = new StreamingListBlockquote();
+    let text = '### List 1\n\n- a\n- b\n';
+    const s1 = stream.update(text);
+    expect(s1?.tag).toBe('ul');
+
+    text += '\n### List 2\n\n';
+    expect(stream.update(text)).toBeNull();
+
+    text += '1. one\n2. two\n';
+    const s2 = stream.update(text);
+    expect(s2?.tag).toBe('ol');
+    expect(s2!.id).toBeGreaterThan(s1!.id);
+    expect(assembleSnapshotHtml(s2!)).toBe(renderMarkdown(text, { cache: false }));
+
+    text += '\n### Quote\n\n';
+    expect(stream.update(text)).toBeNull();
+
+    text += '> First\n>\n> Second';
+    const s3 = stream.update(text);
+    expect(s3?.tag).toBe('blockquote');
+    expect(s3!.id).toBeGreaterThan(s2!.id);
+    expect(assembleSnapshotHtml(s3!)).toBe(renderMarkdown(text, { cache: false }));
+  });
+
+  it('parses O(N) list items and blockquote paragraphs across a 200-item stream instead of O(N^2)', () => {
+    const listStream = new StreamingListBlockquote();
+    let listText = '### Audit\n\n';
+    let renderedLiCount = 0;
+    let prevCompletedChunks = 0;
+    for (let tick = 0; tick < 50; tick += 1) {
+      for (let j = 0; j < 4; j += 1) {
+        const n = tick * 4 + j + 1;
+        listText += `- **Item ${n}**: Checked \`src/mod_${n}.ts\`\n`;
+      }
+      const snap = listStream.update(listText);
+      expect(snap).not.toBeNull();
+      for (let c = prevCompletedChunks; c < snap!.completedItems.length; c += 1) {
+        renderedLiCount += snap!.completedItems[c].match(/<li>/g)?.length ?? 0;
+      }
+      prevCompletedChunks = snap!.completedItems.length;
+      renderedLiCount += snap!.pendingHtml.match(/<li>/g)?.length ?? 0;
+    }
+    // Full re-render over 50 ticks of 4 items parses 4+8+...+200 = 5,100 <li> items.
+    // Incremental rendering parses only newly completed items plus the single pending tail (~249).
+    expect(renderedLiCount).toBeLessThan(300);
+
+    const quoteStream = new StreamingListBlockquote();
+    let quoteText = '### Notes\n\n';
+    let renderedPCount = 0;
+    let prevQuoteChunks = 0;
+    for (let tick = 0; tick < 50; tick += 1) {
+      for (let j = 0; j < 4; j += 1) {
+        const n = tick * 4 + j + 1;
+        quoteText += `> **Note ${n}**: Active handles \`${n}\`\n>\n`;
+      }
+      const snap = quoteStream.update(quoteText);
+      expect(snap).not.toBeNull();
+      for (let c = prevQuoteChunks; c < snap!.completedItems.length; c += 1) {
+        renderedPCount += snap!.completedItems[c].match(/<p>/g)?.length ?? 0;
+      }
+      prevQuoteChunks = snap!.completedItems.length;
+      renderedPCount += snap!.pendingHtml.match(/<p>/g)?.length ?? 0;
+    }
+    expect(renderedPCount).toBeLessThan(300);
   });
 });
