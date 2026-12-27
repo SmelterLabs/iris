@@ -4,10 +4,12 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import * as ipc from './lib/ipc';
-import type { AppBootstrap, GatewayPendingApproval, SessionSummary } from './lib/types';
+import * as workspaceIpc from './lib/settings/workspaceIpc';
+import type { AppBootstrap, GatewayPendingApproval, IrisConfig, SessionSummary } from './lib/types';
 
 vi.mock('./lib/ipc', { spy: true });
 vi.mock('./lib/attachmentsIpc', { spy: true });
+vi.mock('./lib/settings/workspaceIpc', { spy: true });
 
 const bootstrap: AppBootstrap = {
   appVersion: '0.5.0',
@@ -80,8 +82,19 @@ const approval = (agentId: string, hostId: string, sessionId: string, requestId:
 
 let app: ReturnType<typeof mount>;
 let pushSessionsChanged: (event: ipc.GatewayPushEvent) => void;
+let pushConfigChanged: (config: IrisConfig) => void;
 let store: Map<string, SessionSummary>;
 let approvalsByAgent: Map<string, GatewayPendingApproval[]>;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 async function settle(ms = 0) {
   await vi.advanceTimersByTimeAsync(ms);
@@ -131,6 +144,10 @@ beforeEach(async () => {
   vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [], errors: [] });
   vi.mocked(ipc.listenSessionsChanged).mockImplementation(async (fn) => {
     pushSessionsChanged = fn;
+    return () => {};
+  });
+  vi.mocked(workspaceIpc.listenConfigChanged).mockImplementation(async (fn) => {
+    pushConfigChanged = fn;
     return () => {};
   });
 
@@ -293,4 +310,387 @@ it('falls back to a full refresh on bulk changes, full_refresh, legacy payload, 
   pushSessionsChanged({ hostId: 'host-local', type: 'host.reconnected' });
   await settle(300);
   expect(ipc.listAllSessions).toHaveBeenCalledTimes(5);
+});
+
+it('isolates sequence tracking per host across multi-host pushes without clobbering', async () => {
+  store.set(
+    'agent-alpha:s-other',
+    makeSession({ id: 's-other', title: 'Local v1', titleSource: 'user', updatedAt: 500, messageCount: 5 }),
+  );
+  store.set(
+    'agent-remote:s-rem',
+    makeSession({
+      id: 's-rem',
+      title: 'Remote v1',
+      titleSource: 'user',
+      hostId: 'host-remote',
+      agentId: 'agent-remote',
+      agentName: 'Remote',
+      updatedAt: 510,
+      messageCount: 5,
+    }),
+  );
+
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 500, session_ids: ['s-other'] }],
+  });
+  pushSessionsChanged({
+    hostId: 'host-remote',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 1, session_ids: ['s-rem'] }],
+  });
+  await settle(300);
+
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(0);
+  expect(sidebarTitles().join(' | ')).toContain('Local v1');
+  expect(sidebarTitles().join(' | ')).toContain('Remote v1');
+
+  store.set(
+    'agent-alpha:s-other',
+    makeSession({ id: 's-other', title: 'Local v2', titleSource: 'user', updatedAt: 520, messageCount: 6 }),
+  );
+  store.set(
+    'agent-remote:s-rem',
+    makeSession({
+      id: 's-rem',
+      title: 'Remote v2',
+      titleSource: 'user',
+      hostId: 'host-remote',
+      agentId: 'agent-remote',
+      agentName: 'Remote',
+      updatedAt: 530,
+      messageCount: 6,
+    }),
+  );
+
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 501, session_ids: ['s-other'] }],
+  });
+  pushSessionsChanged({
+    hostId: 'host-remote',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 2, session_ids: ['s-rem'] }],
+  });
+  await settle(300);
+
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(0);
+  expect(sidebarTitles().join(' | ')).toContain('Local v2');
+  expect(sidebarTitles().join(' | ')).toContain('Remote v2');
+});
+
+it('recovers cleanly from a gateway restart seq reset (500 -> 1) and resumes targeted updates', async () => {
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 500, session_ids: ['s-other'] }],
+  });
+  await settle(300);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(0);
+
+  // Gateway restarted without reconnect frame: seq resets from 500 -> 1.
+  store.set(
+    'agent-alpha:s-other',
+    makeSession({ id: 's-other', title: 'After Restart', titleSource: 'user', updatedAt: 600, messageCount: 7 }),
+  );
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 1, session_ids: ['s-other'] }],
+  });
+  await settle(300);
+
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(1);
+  expect(sidebarTitles().join(' | ')).toContain('After Restart');
+
+  // Subsequent seq 2 resumes targeted updates with zero additional full refreshes.
+  store.set(
+    'agent-alpha:s-other',
+    makeSession({ id: 's-other', title: 'Targeted Post-Restart', titleSource: 'user', updatedAt: 650, messageCount: 8 }),
+  );
+  vi.mocked(ipc.getSession).mockClear();
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 2, session_ids: ['s-other'] }],
+  });
+  await settle(300);
+
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(1);
+  expect(ipc.getSession).toHaveBeenCalledTimes(1);
+  expect(sidebarTitles().join(' | ')).toContain('Targeted Post-Restart');
+});
+
+it('discards stale targeted fetches resolving after refreshAll while preserving changes that arrive mid-refreshAll', async () => {
+  const staleSession = deferred<SessionSummary>();
+  const staleApprovals = deferred<GatewayPendingApproval[]>();
+  vi.mocked(ipc.getSession).mockImplementationOnce(() => staleSession.promise);
+  vi.mocked(ipc.listPendingApprovals).mockImplementationOnce(() => staleApprovals.promise);
+
+  // Start targeted fetch (seq 10) that hangs.
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 10, session_ids: ['s-other'] }],
+  });
+  await settle(300);
+  expect(ipc.getSession).toHaveBeenCalledTimes(1);
+
+  // Meanwhile refreshAll runs and completes with fresher session & empty approvals.
+  store.set(
+    'agent-alpha:s-other',
+    makeSession({ id: 's-other', title: 'Fresh From Full', titleSource: 'user', updatedAt: 800, messageCount: 9 }),
+  );
+  approvalsByAgent.set('agent-alpha', []);
+  pushSessionsChanged({ hostId: 'host-local', type: 'host.reconnected' });
+  await settle(300);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(1);
+  expect(sidebarTitles().join(' | ')).toContain('Fresh From Full');
+
+  // Now the older hanging targeted fetch resolves late with stale title & stale approval.
+  staleSession.resolve(
+    makeSession({ id: 's-other', title: 'Stale Targeted', titleSource: 'user', updatedAt: 700, messageCount: 5 }),
+  );
+  staleApprovals.resolve([approval('agent-alpha', 'host-local', 's-other', 'req-stale')]);
+  await settle(50);
+
+  expect(sidebarTitles().join(' | ')).toContain('Fresh From Full');
+  expect(sidebarTitles().join(' | ')).not.toContain('Stale Targeted');
+  expect(document.body.textContent).toContain('1 Approval Pending');
+
+  // Part B: a change arriving WHILE refreshAll is in flight must not be lost.
+  const inFlightFull = deferred<{ sessions: SessionSummary[]; errors: [] }>();
+  const snapshotBefore = [...store.values()].map((s) => ({ ...s }));
+  vi.mocked(ipc.listAllSessions).mockImplementationOnce(() => inFlightFull.promise);
+  vi.mocked(ipc.getSession).mockClear();
+
+  pushSessionsChanged({ hostId: 'host-local', type: 'host.reconnected' });
+  await settle(300);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(2);
+
+  // Session updates while refreshAll is still awaiting listAllSessions.
+  store.set(
+    'agent-alpha:s-other',
+    makeSession({ id: 's-other', title: 'Changed Mid-Refresh', titleSource: 'user', updatedAt: 900, messageCount: 10 }),
+  );
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 1, session_ids: ['s-other'] }],
+  });
+  // Complete the older in-flight refreshAll snapshot.
+  inFlightFull.resolve({ sessions: snapshotBefore, errors: [] });
+  await settle(600);
+
+  expect(ipc.getSession).toHaveBeenCalledWith('agent-alpha', 's-other');
+  expect(sidebarTitles().join(' | ')).toContain('Changed Mid-Refresh');
+});
+
+it('falls back to a full refresh when a targeted getSession fails with a non-404 error', async () => {
+  store.set(
+    'agent-beta:s-beta',
+    makeSession({ id: 's-beta', title: 'Beta Updated', titleSource: 'user', agentId: 'agent-beta', agentName: 'Beta', updatedAt: 600 }),
+  );
+  store.set(
+    'agent-alpha:s-other',
+    makeSession({ id: 's-other', title: 'Recovered Via Full', titleSource: 'user', updatedAt: 610 }),
+  );
+  vi.mocked(ipc.getSession).mockImplementation(async (agentId, sessionId) => {
+    if (agentId === 'agent-alpha' && sessionId === 's-other') {
+      throw new Error('HTTP 503 Service Unavailable');
+    }
+    const found = store.get(`${agentId}:${sessionId}`);
+    if (!found) throw new Error('404');
+    return found;
+  });
+
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [
+      { profile: 'default', seq: 1, session_ids: ['s-other'] },
+      { profile: 'p1', seq: 1, session_ids: ['s-beta'] },
+    ],
+  });
+  await settle(600);
+
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(1);
+  const titles = sidebarTitles().join(' | ');
+  expect(titles).toContain('Beta Updated');
+  expect(titles).toContain('Recovered Via Full');
+});
+
+it('shows and clears non-live cron approvals promptly and ignores out-of-order stale approval responses', async () => {
+  store.set(
+    'agent-alpha:s-cron',
+    makeSession({ id: 's-cron', title: 'Nightly Cron', source: 'cron', updatedAt: 700, messageCount: 2 }),
+  );
+  approvalsByAgent.set('agent-alpha', [approval('agent-alpha', 'host-local', 's-cron', 'req-cron')]);
+
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 1, session_ids: ['s-cron'] }],
+  });
+  await settle(300);
+  expect(document.body.textContent).toContain('2 Approvals Pending');
+
+  // Overlap two targeted approval fetches for agent-alpha: #1 hangs with stale approval, #2 resolves fast with [].
+  const slowApproval = deferred<GatewayPendingApproval[]>();
+  vi.mocked(ipc.listPendingApprovals).mockImplementationOnce(() => slowApproval.promise);
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 2, session_ids: ['s-cron'] }],
+  });
+  await settle(300);
+
+  // Approval resolves on gateway before slow #1 finishes.
+  approvalsByAgent.set('agent-alpha', []);
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 3, session_ids: ['s-cron'] }],
+  });
+  await settle(300);
+  expect(document.body.textContent).toContain('1 Approval Pending');
+
+  // Late stale response #1 must NOT resurrect the resolved approval.
+  slowApproval.resolve([approval('agent-alpha', 'host-local', 's-cron', 'req-cron')]);
+  await settle(50);
+  expect(document.body.textContent).toContain('1 Approval Pending');
+});
+
+it('isolates per-agent approval fetch failures without wiping siblings and reconciles on the next poll tick', async () => {
+  // Seed approvals on alpha, beta, and remote (3 total).
+  approvalsByAgent.set('agent-alpha', [approval('agent-alpha', 'host-local', 's-other', 'req-alpha')]);
+  approvalsByAgent.set('agent-beta', [approval('agent-beta', 'host-local', 's-beta', 'req-beta')]);
+  pushSessionsChanged({ hostId: 'host-local', type: 'host.reconnected' });
+  await settle(300);
+  expect(document.body.textContent).toContain('3 Approvals Pending');
+
+  // Now beta resolves its approval, while alpha's scoped approval fetch fails transiently.
+  approvalsByAgent.set('agent-beta', []);
+  vi.mocked(ipc.listPendingApprovals).mockImplementation(async (agentIds) => {
+    if (agentIds?.includes('agent-alpha')) throw new Error('gateway timeout');
+    if (!agentIds) return [...approvalsByAgent.values()].flat();
+    return agentIds.flatMap((id) => approvalsByAgent.get(id) ?? []);
+  });
+
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [
+      { profile: 'default', seq: 1, session_ids: ['s-other'] },
+      { profile: 'p1', seq: 1, session_ids: ['s-beta'] },
+    ],
+  });
+  await settle(300);
+
+  // Beta cleared immediately; alpha (failed) and remote (untouched sibling) both stay intact.
+  expect(document.body.textContent).toContain('2 Approvals Pending');
+
+  // Next remoteRunning poll reconciles once alpha recovers and clears its resolved approval.
+  approvalsByAgent.set('agent-alpha', []);
+  vi.mocked(ipc.listPendingApprovals).mockImplementation(async (agentIds) => {
+    if (!agentIds) return [...approvalsByAgent.values()].flat();
+    return agentIds.flatMap((id) => approvalsByAgent.get(id) ?? []);
+  });
+  await settle(16_000);
+  expect(document.body.textContent).toContain('1 Approval Pending');
+});
+
+it('prevents an in-flight getSession from resurrecting a session deleted by deleted_ids', async () => {
+  const slowFetch = deferred<SessionSummary>();
+  vi.mocked(ipc.getSession).mockImplementationOnce(() => slowFetch.promise);
+
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 1, session_ids: ['s-other'] }],
+  });
+  await settle(300);
+
+  // Before slowFetch resolves, the session is deleted.
+  store.delete('agent-alpha:s-other');
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 2, deleted_ids: ['s-other'] }],
+  });
+  await settle(300);
+  expect(sidebarTitles().join(' | ')).not.toContain('Other Chat');
+
+  // Slow fetch from seq 1 resolves late and must not resurrect the deleted session.
+  slowFetch.resolve(makeSession({ id: 's-other', title: 'Zombie Chat', updatedAt: 999 }));
+  await settle(50);
+  expect(sidebarTitles().join(' | ')).not.toContain('Zombie Chat');
+  expect(sidebarTitles().join(' | ')).not.toContain('Other Chat');
+});
+
+it('cleans up pending debounce timers, seqs, sessions, and approvals when config-changed removes a host', async () => {
+  // Queue a targeted update for host-remote, but remove host-remote before the 250ms debounce fires.
+  pushSessionsChanged({
+    hostId: 'host-remote',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 1, session_ids: ['s-rem'] }],
+  });
+  await settle(100);
+
+  store.delete('agent-remote:s-rem');
+  approvalsByAgent.delete('agent-remote');
+  const reducedConfig: IrisConfig = {
+    ...bootstrap.config,
+    hosts: bootstrap.config.hosts.filter((h) => h.id !== 'host-remote'),
+    agents: bootstrap.config.agents.filter((a) => a.hostId !== 'host-remote'),
+  };
+  pushConfigChanged(reducedConfig);
+  await settle(400);
+
+  expect(ipc.getSession).not.toHaveBeenCalledWith('agent-remote', 's-rem');
+  expect(sidebarTitles().join(' | ')).not.toContain('Remote Chat');
+  expect(document.body.textContent).not.toContain('Approval Pending');
+
+  // Subsequent stray events for the removed host must be complete no-ops.
+  vi.mocked(ipc.listAllSessions).mockClear();
+  vi.mocked(ipc.getSession).mockClear();
+  pushSessionsChanged({
+    hostId: 'host-remote',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 2, session_ids: ['s-rem'] }],
+  });
+  pushSessionsChanged({ hostId: 'host-remote', type: 'host.reconnected' });
+  await settle(300);
+
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(0);
+  expect(ipc.getSession).toHaveBeenCalledTimes(0);
+});
+
+it('moves a session to its new project when cwd actually changes on a targeted refresh', async () => {
+  store.set(
+    'agent-alpha:s-other',
+    makeSession({
+      id: 's-other',
+      title: 'Moved Chat',
+      titleSource: 'user',
+      cwd: '/workspace/other-project',
+      gitRepoRoot: '/workspace/other-project',
+      projectName: 'other-project',
+      updatedAt: 550,
+      messageCount: 5,
+    }),
+  );
+  pushSessionsChanged({
+    hostId: 'host-local',
+    type: 'sessions.changed',
+    changes: [{ profile: 'default', seq: 1, session_ids: ['s-other'] }],
+  });
+  await settle(300);
+
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(0);
+  expect(document.body.textContent).toContain('other-project');
+  expect(sidebarTitles().join(' | ')).toContain('Moved Chat');
 });

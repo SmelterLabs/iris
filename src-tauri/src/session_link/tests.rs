@@ -3217,3 +3217,114 @@ async fn list_pending_approvals_scoped_to_agent_ids_queries_only_requested_agent
     assert_eq!(all.len(), 2);
     assert_eq!(fake.calls("plugin.iris-gateway-bridge.approvals").len(), 3);
 }
+
+#[tokio::test]
+async fn list_pending_approvals_scoped_propagates_rpc_errors_while_unscoped_stays_best_effort() {
+    let fake = Fake::start(basic(|method, params| {
+        (method == "plugin.iris-gateway-bridge.approvals").then(|| {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("default");
+            if profile == "default" {
+                Reply::Refuse(json!({ "code": -32000, "message": "gateway busy" }))
+            } else {
+                Reply::Ok(json!({
+                    "approvals": [{
+                        "session_id": "sess-p1",
+                        "request_id": "req-p1",
+                        "execution_generation": 1,
+                        "tool": "terminal",
+                        "command": "ls",
+                        "choices": ["once", "deny"]
+                    }]
+                }))
+            }
+        })
+    }))
+    .await;
+    let (tx, _rx) = broadcast::channel(64);
+    let links = SessionLinks::with_attach(EventEmitter::for_channel(tx), fake.attach());
+    let cfg = two_agent_local_config();
+    let host = links.host_link(&cfg, "host-local").expect("host link");
+    host.ensure_connected().await.expect("connect");
+    let gw = crate::gateway::GatewayClient::new(
+        Arc::new(crate::secrets::MemorySecretStore::default()),
+    );
+
+    // Scoped call for failing agent returns Err instead of silently returning [] (which would wipe badges).
+    let failed = crate::native_gateway::list_pending_approvals_hybrid_checked_with(
+        &links,
+        &gw,
+        None,
+        &cfg,
+        Some(&["agent-alpha".to_string()]),
+    )
+    .await;
+    assert!(failed.is_err(), "scoped approval RPC error must propagate");
+
+    // Scoped call for healthy sibling still succeeds independently.
+    let sibling = crate::native_gateway::list_pending_approvals_hybrid_checked_with(
+        &links,
+        &gw,
+        None,
+        &cfg,
+        Some(&["agent-beta".to_string()]),
+    )
+    .await
+    .expect("healthy sibling succeeds");
+    assert_eq!(sibling.len(), 1);
+    assert_eq!(sibling[0].agent_id, "agent-beta");
+
+    // Unscoped full poll stays best-effort so one failing agent does not hide sibling approvals.
+    let all = crate::native_gateway::list_pending_approvals_hybrid_checked_with(
+        &links, &gw, None, &cfg, None,
+    )
+    .await
+    .expect("unscoped poll is best-effort");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].agent_id, "agent-beta");
+}
+
+#[tokio::test]
+async fn list_pending_approvals_scoped_falls_back_to_ws_when_bridge_absent() {
+    let fake = Fake::start(basic(|method, params| match method {
+        "plugin.iris-gateway-bridge.approvals" => {
+            Some(Reply::Refuse(json!({ "code": -32601, "message": "method not found" })))
+        }
+        "session.list" => Some(Reply::Ok(json!({
+            "sessions": [{ "session_id": "s-live" }]
+        }))),
+        "approval.pending" => {
+            let sid = params.get("session_id").and_then(Value::as_str).unwrap_or("");
+            Some(Reply::Ok(json!({
+                "approvals": [{
+                    "request_id": format!("req-{sid}"),
+                    "execution_generation": 2,
+                    "tool": "terminal",
+                    "command": "pwd",
+                    "choices": ["once", "deny"]
+                }]
+            })))
+        }
+        _ => None,
+    }))
+    .await;
+    let (tx, _rx) = broadcast::channel(64);
+    let links = SessionLinks::with_attach(EventEmitter::for_channel(tx), fake.attach());
+    let cfg = two_agent_local_config();
+    let host = links.host_link(&cfg, "host-local").expect("host link");
+    host.ensure_connected().await.expect("connect");
+    let gw = crate::gateway::GatewayClient::new(
+        Arc::new(crate::secrets::MemorySecretStore::default()),
+    );
+
+    let ws = crate::native_gateway::list_pending_approvals_hybrid_checked_with(
+        &links,
+        &gw,
+        None,
+        &cfg,
+        Some(&["agent-alpha".to_string()]),
+    )
+    .await
+    .expect("method_not_found falls back to WS");
+    assert_eq!(ws.len(), 1);
+    assert_eq!(ws[0].request_id, "req-s-live");
+}

@@ -254,6 +254,140 @@ describe('planSessionPush', () => {
       deletedKeys: [],
     });
     expect(seq.get('host-local:default')).toBe(1);
+    expect(seq.has('host-local:unconfigured')).toBe(false);
+
+    // Later gaps or full_refresh on an unconfigured profile do not force a full refresh.
+    expect(
+      planSessionPush(
+        {
+          hostId: 'host-local',
+          type: 'sessions.changed',
+          changes: [{ profile: 'unconfigured', seq: 99, full_refresh: true }],
+        },
+        { agents, sessions: existing, lastSeqByScope: seq },
+      ),
+    ).toEqual({ kind: 'targeted', updated: [], deletedKeys: [] });
+  });
+
+  it('tracks seq independently per host so multi-host pushes never clobber each other', () => {
+    const seq = new Map<string, number>();
+    expect(
+      planSessionPush(
+        {
+          hostId: 'host-local',
+          type: 'sessions.changed',
+          changes: [{ profile: 'default', seq: 500, session_ids: ['s1'] }],
+        },
+        { agents, sessions: existing, lastSeqByScope: seq },
+      ),
+    ).toEqual({
+      kind: 'targeted',
+      updated: [{ agentId: 'agent-local-default', sessionId: 's1' }],
+      deletedKeys: [],
+    });
+    expect(
+      planSessionPush(
+        {
+          hostId: 'host-remote',
+          type: 'sessions.changed',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s1'] }],
+        },
+        { agents, sessions: existing, lastSeqByScope: seq },
+      ),
+    ).toEqual({
+      kind: 'targeted',
+      updated: [{ agentId: 'agent-remote-default', sessionId: 's1' }],
+      deletedKeys: [],
+    });
+    expect(
+      planSessionPush(
+        {
+          hostId: 'host-local',
+          type: 'sessions.changed',
+          changes: [{ profile: 'default', seq: 501, session_ids: ['s1'] }],
+        },
+        { agents, sessions: existing, lastSeqByScope: seq },
+      ),
+    ).toEqual({
+      kind: 'targeted',
+      updated: [{ agentId: 'agent-local-default', sessionId: 's1' }],
+      deletedKeys: [],
+    });
+    expect(
+      planSessionPush(
+        {
+          hostId: 'host-remote',
+          type: 'sessions.changed',
+          changes: [{ profile: 'default', seq: 2, session_ids: ['s1'] }],
+        },
+        { agents, sessions: existing, lastSeqByScope: seq },
+      ),
+    ).toEqual({
+      kind: 'targeted',
+      updated: [{ agentId: 'agent-remote-default', sessionId: 's1' }],
+      deletedKeys: [],
+    });
+    expect(seq.get('host-local:default')).toBe(501);
+    expect(seq.get('host-remote:default')).toBe(2);
+  });
+
+  it('triggers full refresh on gateway restart seq reset (500 -> 1) without mutating seq map', () => {
+    const seq = new Map<string, number>([['host-local:default', 500]]);
+    expect(
+      planSessionPush(
+        {
+          hostId: 'host-local',
+          type: 'sessions.changed',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s1'] }],
+        },
+        { agents, sessions: existing, lastSeqByScope: seq },
+      ),
+    ).toEqual({ kind: 'full' });
+    expect(seq.get('host-local:default')).toBe(500);
+  });
+
+  it('handles sequential deltas for the same profile in one event and ignores removed hosts', () => {
+    const seq = new Map<string, number>([['host-local:default', 4]]);
+    expect(
+      planSessionPush(
+        {
+          hostId: 'host-local',
+          type: 'sessions.changed',
+          changes: [
+            { profile: 'default', seq: 5, session_ids: ['s1'] },
+            { profile: 'default', seq: 6, session_ids: ['s2'] },
+          ],
+        },
+        { agents, sessions: existing, lastSeqByScope: seq },
+      ),
+    ).toEqual({
+      kind: 'targeted',
+      updated: [
+        { agentId: 'agent-local-default', sessionId: 's1' },
+        { agentId: 'agent-local-default', sessionId: 's2' },
+      ],
+      deletedKeys: [],
+    });
+    expect(seq.get('host-local:default')).toBe(6);
+
+    // Removed / unknown host never triggers a refresh or pollutes lastSeqByScope.
+    expect(
+      planSessionPush(
+        { hostId: 'host-removed', type: 'host.reconnected' },
+        { agents, sessions: existing, lastSeqByScope: seq },
+      ),
+    ).toEqual({ kind: 'targeted', updated: [], deletedKeys: [] });
+    expect(
+      planSessionPush(
+        {
+          hostId: 'host-removed',
+          type: 'sessions.changed',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s9'] }],
+        },
+        { agents, sessions: existing, lastSeqByScope: seq },
+      ),
+    ).toEqual({ kind: 'targeted', updated: [], deletedKeys: [] });
+    expect(seq.has('host-removed:default')).toBe(false);
   });
 
   it('handles deletions and deduplicates overlapping updated/deleted ids', () => {

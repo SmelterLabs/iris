@@ -1943,12 +1943,12 @@ pub async fn set_provider_api_key_native(
 // Gap #1: Gateway-wide pending approvals (`plugin-rpc-v1` + WS `approval.pending`)
 // ---------------------------------------------------------------------------------------
 
-pub async fn list_pending_approvals_hybrid(
+pub async fn list_pending_approvals_hybrid_checked(
     state: &AppState,
     cfg: &IrisConfig,
     agent_ids: Option<&[String]>,
-) -> Vec<GatewayPendingApproval> {
-    list_pending_approvals_hybrid_with(
+) -> Result<Vec<GatewayPendingApproval>, String> {
+    list_pending_approvals_hybrid_checked_with(
         &state.links,
         &state.gateway,
         Some(&state.session_cache),
@@ -1965,75 +1965,92 @@ pub(crate) async fn list_pending_approvals_hybrid_with(
     cfg: &IrisConfig,
     agent_ids: Option<&[String]>,
 ) -> Vec<GatewayPendingApproval> {
+    list_pending_approvals_hybrid_checked_with(links, gateway, session_cache, cfg, agent_ids)
+        .await
+        .unwrap_or_default()
+}
+
+pub(crate) async fn list_pending_approvals_hybrid_checked_with(
+    links: &crate::session_link::SessionLinks,
+    gateway: &crate::gateway::GatewayClient,
+    session_cache: Option<&SessionCacheStore>,
+    cfg: &IrisConfig,
+    agent_ids: Option<&[String]>,
+) -> Result<Vec<GatewayPendingApproval>, String> {
     let scope: Option<HashSet<&str>> =
         agent_ids.map(|ids| ids.iter().map(String::as_str).collect());
     if scope.as_ref().is_some_and(HashSet::is_empty) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
+    let strict = scope.is_some();
     let mut out = Vec::new();
     let futs = cfg
         .agents
         .iter()
         .filter(|agent| scope.as_ref().is_none_or(|s| s.contains(agent.id.as_str())))
         .map(|agent| {
-        let agent_id = agent.id.clone();
-        let host_id = agent.host_id.clone();
-        async move {
-            if let Some((host_link, profile)) = links.host_link_for_agent(cfg, &agent_id) {
-                let (link_state, _, _, _) = host_link.host_status();
-                if !host_link.is_connected()
-                    && matches!(link_state.as_str(), "idle" | "connecting")
-                    && session_cache.is_some_and(|c| c.get_host(&host_id).is_some())
-                {
-                    return Vec::new();
-                }
-                // Try `plugin.iris-gateway-bridge.approvals` first (covers cron/messaging too).
-                return match host_link
-                    .rpc_call(
-                        profile.as_deref(),
-                        &bridge_method("approvals"),
-                        json!({}),
-                        Duration::from_secs(4),
-                    )
-                    .await
-                {
-                    Ok(val) => parse_pending_approvals(&agent_id, &host_id, &val),
-                    Err(err) if is_method_not_found(&err) => {
-                        // Native WS fallback: inspect live sessions via `session.list(scope="live")`
-                        // -> `approval.pending` for each running session.
-                        collect_ws_pending_approvals(
-                            &host_link,
+            let agent_id = agent.id.clone();
+            let host_id = agent.host_id.clone();
+            async move {
+                if let Some((host_link, profile)) = links.host_link_for_agent(cfg, &agent_id) {
+                    let (link_state, _, _, _) = host_link.host_status();
+                    if !host_link.is_connected()
+                        && matches!(link_state.as_str(), "idle" | "connecting")
+                        && session_cache.is_some_and(|c| c.get_host(&host_id).is_some())
+                    {
+                        return Err(format!("host {host_id} session link is not connected"));
+                    }
+                    // Try `plugin.iris-gateway-bridge.approvals` first (covers cron/messaging too).
+                    return match host_link
+                        .rpc_call(
                             profile.as_deref(),
-                            &agent_id,
-                            &host_id,
+                            &bridge_method("approvals"),
+                            json!({}),
+                            Duration::from_secs(4),
                         )
                         .await
-                    }
-                    Err(_) => Vec::new(),
-                };
+                    {
+                        Ok(val) => Ok(parse_pending_approvals(&agent_id, &host_id, &val)),
+                        Err(err) if is_method_not_found(&err) => {
+                            // Native WS fallback: inspect live sessions via `session.list(scope="live")`
+                            // -> `approval.pending` for each running session.
+                            collect_ws_pending_approvals_checked(
+                                &host_link,
+                                profile.as_deref(),
+                                &agent_id,
+                                &host_id,
+                            )
+                            .await
+                        }
+                        Err(err) => Err(map_native_err(err)),
+                    };
+                }
+                // Explicit LegacyHttpApi host (remote or switched to older mode): use `:8642` bridge route.
+                gateway
+                    .list_agent_pending_approvals_checked(cfg, &agent_id)
+                    .await
             }
-            // Explicit LegacyHttpApi host (remote or switched to older mode): use `:8642` bridge route.
-            gateway
-                .list_agent_pending_approvals(cfg, &agent_id)
-                .await
+        });
+    for result in join_all(futs).await {
+        match result {
+            Ok(mut list) => out.append(&mut list),
+            Err(err) if strict => return Err(err),
+            Err(_) => {}
         }
-    });
-    for mut list in join_all(futs).await {
-        out.append(&mut list);
     }
-    out
+    Ok(out)
 }
 
-async fn collect_ws_pending_approvals(
+async fn collect_ws_pending_approvals_checked(
     host_link: &std::sync::Arc<HostLink>,
     profile: Option<&str>,
     agent_id: &str,
     host_id: &str,
-) -> Vec<GatewayPendingApproval> {
+) -> Result<Vec<GatewayPendingApproval>, String> {
     if !host_link.is_connected() {
-        return Vec::new();
+        return Err(format!("host {host_id} session link is not connected"));
     }
-    let Ok(list) = host_link
+    let list = host_link
         .rpc_call(
             profile,
             "session.list",
@@ -2041,9 +2058,7 @@ async fn collect_ws_pending_approvals(
             Duration::from_secs(4),
         )
         .await
-    else {
-        return Vec::new();
-    };
+        .map_err(map_native_err)?;
     let sids: Vec<String> = list
         .get("sessions")
         .and_then(Value::as_array)
@@ -2055,7 +2070,7 @@ async fn collect_ws_pending_approvals(
         .unwrap_or_default();
     let mut out = Vec::new();
     for sid in sids {
-        if let Ok(val) = host_link
+        match host_link
             .rpc_call(
                 profile,
                 "approval.pending",
@@ -2064,49 +2079,53 @@ async fn collect_ws_pending_approvals(
             )
             .await
         {
-            if let Some(items) = val.get("approvals").and_then(Value::as_array) {
-                for item in items {
-                    let Some(request_id) = item.get("request_id").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    out.push(GatewayPendingApproval {
-                        agent_id: agent_id.to_string(),
-                        host_id: host_id.to_string(),
-                        session_id: sid.clone(),
-                        run_id: None,
-                        request_id: request_id.to_string(),
-                        execution_generation: item
-                            .get("execution_generation")
-                            .and_then(Value::as_i64),
-                        tool: item.get("tool").and_then(Value::as_str).map(str::to_string),
-                        command: item
-                            .get("command")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        description: item
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        reason: item
-                            .get("reason")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        choices: item
-                            .get("choices")
-                            .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|c| c.as_str().map(str::to_string))
-                                    .collect()
-                            })
-                            .unwrap_or_else(|| vec!["once".into(), "session".into(), "deny".into()]),
-                        timeout_seconds: approval_timeout_seconds(item),
-                    });
+            Ok(val) => {
+                if let Some(items) = val.get("approvals").and_then(Value::as_array) {
+                    for item in items {
+                        let Some(request_id) = item.get("request_id").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        out.push(GatewayPendingApproval {
+                            agent_id: agent_id.to_string(),
+                            host_id: host_id.to_string(),
+                            session_id: sid.clone(),
+                            run_id: None,
+                            request_id: request_id.to_string(),
+                            execution_generation: item
+                                .get("execution_generation")
+                                .and_then(Value::as_i64),
+                            tool: item.get("tool").and_then(Value::as_str).map(str::to_string),
+                            command: item
+                                .get("command")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            description: item
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            reason: item
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            choices: item
+                                .get("choices")
+                                .and_then(Value::as_array)
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|c| c.as_str().map(str::to_string))
+                                        .collect()
+                                })
+                                .unwrap_or_else(|| vec!["once".into(), "session".into(), "deny".into()]),
+                            timeout_seconds: approval_timeout_seconds(item),
+                        });
+                    }
                 }
             }
+            Err(LinkError::Refused { .. }) => {}
+            Err(err) => return Err(map_native_err(err)),
         }
     }
-    out
+    Ok(out)
 }
 
 fn parse_pending_approvals(

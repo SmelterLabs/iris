@@ -126,7 +126,16 @@ export function planSessionPush(
   },
 ): SessionPushPlan {
   const maxUpdates = ctx.maxUpdates ?? MAX_TARGETED_SESSION_UPDATES;
-  if (!event || !event.hostId || event.type === 'host.reconnected' || event.fullRefresh) {
+  if (!event || !event.hostId) {
+    return { kind: 'full' };
+  }
+
+  const hostAgents = ctx.agents.filter((a) => a.hostId === event.hostId);
+  if (hostAgents.length === 0) {
+    return { kind: 'targeted', updated: [], deletedKeys: [] };
+  }
+
+  if (event.type === 'host.reconnected' || event.fullRefresh) {
     return { kind: 'full' };
   }
 
@@ -149,28 +158,30 @@ export function planSessionPush(
 
   const updated = new Map<string, TargetedSessionRef>();
   const deletedKeys = new Set<string>();
-  const seqUpdates: Array<[string, number]> = [];
+  const nextSeqByScope = new Map<string, number>();
 
   for (const delta of changes) {
-    if (!delta || delta.full_refresh) return { kind: 'full' };
+    if (!delta) return { kind: 'full' };
     const rawProfile = typeof delta.profile === 'string' ? delta.profile.trim() : '';
     if (!rawProfile) return { kind: 'full' };
     const profile = normalizeProfile(rawProfile);
+
+    const matchedAgents = hostAgents.filter((a) => normalizeProfile(a.profile) === profile);
+    if (matchedAgents.length === 0) continue;
+
+    if (delta.full_refresh) return { kind: 'full' };
     const scopeKey = `${event.hostId}:${profile}`;
 
     if (typeof delta.seq === 'number' && Number.isFinite(delta.seq)) {
-      const prev = ctx.lastSeqByScope.get(scopeKey);
+      const prev = nextSeqByScope.has(scopeKey)
+        ? nextSeqByScope.get(scopeKey)
+        : ctx.lastSeqByScope.get(scopeKey);
       if (prev !== undefined) {
         if (delta.seq === prev) continue;
         if (delta.seq < prev || delta.seq > prev + 1) return { kind: 'full' };
       }
-      seqUpdates.push([scopeKey, delta.seq]);
+      nextSeqByScope.set(scopeKey, delta.seq);
     }
-
-    const matchedAgents = ctx.agents.filter(
-      (a) => a.hostId === event.hostId && normalizeProfile(a.profile) === profile,
-    );
-    if (matchedAgents.length === 0) continue;
 
     for (const agent of matchedAgents) {
       for (const rawId of delta.session_ids ?? []) {
@@ -191,7 +202,7 @@ export function planSessionPush(
     }
   }
 
-  for (const [scopeKey, seq] of seqUpdates) {
+  for (const [scopeKey, seq] of nextSeqByScope) {
     ctx.lastSeqByScope.set(scopeKey, seq);
   }
 
