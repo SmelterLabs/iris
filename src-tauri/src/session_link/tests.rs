@@ -3096,3 +3096,694 @@ async fn a_chat_is_forked_at_a_message_and_a_refusal_says_what_to_do() {
     assert!(fork(10).await.unwrap_err().contains("may already exist"));
     server.abort();
 }
+
+/// Multiplexed async loopback WebSocket test server that dispatches each incoming JSON-RPC
+/// request onto its own task so tests can deterministically gate, overlap, or drop connections.
+struct AsyncFake {
+    url: String,
+    hangup_tx: broadcast::Sender<()>,
+}
+
+type AsyncHandler = Arc<
+    dyn Fn(usize, String, Value) -> Pin<Box<dyn Future<Output = Option<Reply>> + Send>>
+        + Send
+        + Sync,
+>;
+
+impl AsyncFake {
+    async fn start(handler: AsyncHandler) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("ws://{}/api/ws", listener.local_addr().expect("addr"));
+        let (hangup_tx, _) = broadcast::channel::<()>(16);
+        let hangup_tx_c = hangup_tx.clone();
+        let conn_seq = Arc::new(AtomicUsize::new(0));
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let conn_num = conn_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                let handler = Arc::clone(&handler);
+                let mut hrx = hangup_tx_c.subscribe();
+                tokio::spawn(async move {
+                    let accept = tokio_tungstenite::accept_hdr_async(
+                        stream,
+                        |_req: &Request, mut resp: Response| {
+                            resp.headers_mut().insert(
+                                "Sec-WebSocket-Protocol",
+                                PROTOCOL.parse().expect("header"),
+                            );
+                            Ok(resp)
+                        },
+                    );
+                    let Ok(socket) = accept.await else {
+                        return;
+                    };
+                    let (mut sink, mut rx) = socket.split();
+                    let (tx, mut out_rx) = mpsc::unbounded_channel::<Option<String>>();
+                    let close_conn = Arc::new(tokio::sync::Notify::new());
+                    let writer = tokio::spawn(async move {
+                        while let Some(msg) = out_rx.recv().await {
+                            match msg {
+                                Some(text) => {
+                                    if sink.send(Message::text(text)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                None => {
+                                    let _ = sink.close().await;
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                    loop {
+                        tokio::select! {
+                            incoming = rx.next() => {
+                                let Some(Ok(Message::Text(text))) = incoming else {
+                                    break;
+                                };
+                                let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+                                    continue;
+                                };
+                                let Some(method) = frame.get("method").and_then(Value::as_str).map(str::to_string) else {
+                                    continue;
+                                };
+                                let id = frame.get("id").cloned().unwrap_or(Value::Null);
+                                let params = frame.get("params").cloned().unwrap_or(Value::Null);
+                                let handler_c = Arc::clone(&handler);
+                                let tx_c = tx.clone();
+                                let close_c = Arc::clone(&close_conn);
+                                tokio::spawn(async move {
+                                    let reply = if method == "runtime.describe" {
+                                        Some(Reply::Ok(json!({
+                                            "capabilities": ["durable-admission-v1", "event-replay-v1", "client-identity-v1"],
+                                            "session_create": {
+                                                "sources": ["cli", "tui"],
+                                                "parameters": ["cwd", "title", "client", "model", "provider", "reasoning"],
+                                            }
+                                        })))
+                                    } else if method == "client.capabilities" || method == "gateway.ping" {
+                                        Some(Reply::Ok(json!({})))
+                                    } else {
+                                        handler_c(conn_num, method, params).await
+                                    };
+                                    match reply {
+                                        Some(Reply::Ok(result)) => {
+                                            let _ = tx_c.send(Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()));
+                                        }
+                                        Some(Reply::Refuse(data)) => {
+                                            let _ = tx_c.send(Some(json!({
+                                                "jsonrpc": "2.0",
+                                                "id": id,
+                                                "error": { "code": 4001, "message": data["reason"], "data": data }
+                                            }).to_string()));
+                                        }
+                                        Some(Reply::After(frames, result)) => {
+                                            for frame in frames {
+                                                let _ = tx_c.send(Some(frame.to_string()));
+                                            }
+                                            let _ = tx_c.send(Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()));
+                                        }
+                                        // Returning None instructs the server to drop this socket.
+                                        None => {
+                                            let _ = tx_c.send(None);
+                                            close_c.notify_one();
+                                        }
+                                    }
+                                });
+                            }
+                            _ = hrx.recv() => {
+                                let _ = tx.send(None);
+                                break;
+                            }
+                            _ = close_conn.notified() => {
+                                let _ = tx.send(None);
+                                break;
+                            }
+                        }
+                    }
+                    let _ = tx.send(None);
+                    writer.abort();
+                });
+            }
+        });
+        Self { url, hangup_tx }
+    }
+
+    fn host(&self) -> (Arc<HostLink>, broadcast::Receiver<WebEvent>) {
+        let (tx, rx) = broadcast::channel(512);
+        let url = self.url.clone();
+        let attach: AttachFn = Arc::new(move |_t: AttachTarget| {
+            let u = url.clone();
+            Box::pin(async move {
+                Ok(AttachGrant {
+                    url: u,
+                    protocols: vec![PROTOCOL.to_string(), "ticket.test".to_string()],
+                })
+            })
+        });
+        let link = AgentLink::new(
+            "agent-alpha",
+            AttachTarget { profile: None, hermes_home: None },
+            EventEmitter::for_channel(tx),
+            attach,
+        );
+        (Arc::clone(&link.host), rx)
+    }
+}
+
+fn record_peak(in_flight: &AtomicUsize, peak: &AtomicUsize) -> usize {
+    let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut prev = peak.load(Ordering::SeqCst);
+    while cur > prev {
+        match peak.compare_exchange_weak(prev, cur, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => break,
+            Err(actual) => prev = actual,
+        }
+    }
+    cur
+}
+
+#[tokio::test]
+async fn concurrent_attach_different_sessions_runs_in_parallel() {
+    let barrier = Arc::new(tokio::sync::Barrier::new(MAX_WATCHED));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+
+    let barrier_c = Arc::clone(&barrier);
+    let in_flight_c = Arc::clone(&in_flight);
+    let peak_c = Arc::clone(&peak);
+    let fake = AsyncFake::start(Arc::new(move |_conn, method, params| {
+        let barrier = Arc::clone(&barrier_c);
+        let in_flight = Arc::clone(&in_flight_c);
+        let peak = Arc::clone(&peak_c);
+        Box::pin(async move {
+            if method == "session.resume" {
+                let sid = params["session_id"].as_str().unwrap_or(SID).to_string();
+                record_peak(&in_flight, &peak);
+                // Barrier only completes when all MAX_WATCHED sessions are in flight together.
+                barrier.wait().await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                return Some(Reply::Ok(snapshot(json!({ "session_id": sid, "stored_session_id": sid }))));
+            }
+            Some(Reply::Ok(json!({})))
+        })
+    }))
+    .await;
+
+    let (host, _rx) = fake.host();
+    host.ensure_connected().await.unwrap();
+    let sids: Vec<String> = (0..MAX_WATCHED).map(|i| format!("par-sess-{i}")).collect();
+    let results = tokio::time::timeout(
+        Duration::from_secs(5),
+        futures_util::future::join_all(
+            sids.iter()
+                .map(|sid| host.attach_session_detailed("agent-alpha", None, sid, false)),
+        ),
+    )
+    .await
+    .expect("16 distinct session attaches must run concurrently without host-wide serialization");
+    assert!(results.iter().all(|r| r.is_ok()));
+    assert_eq!(peak.load(Ordering::SeqCst), MAX_WATCHED);
+    assert_eq!(host.ops.len(), 0);
+}
+
+#[tokio::test]
+async fn same_session_attach_and_set_model_stay_serialized() {
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let resume_calls = Arc::new(AtomicUsize::new(0));
+    let mutate_calls = Arc::new(AtomicUsize::new(0));
+    let hold_resume = Arc::new(AtomicBool::new(false));
+    let hold_mutate = Arc::new(AtomicBool::new(false));
+    let resume_entered = Arc::new(tokio::sync::Notify::new());
+    let resume_release = Arc::new(tokio::sync::Notify::new());
+    let mutate_entered = Arc::new(tokio::sync::Notify::new());
+    let mutate_release = Arc::new(tokio::sync::Notify::new());
+
+    let in_flight_c = Arc::clone(&in_flight);
+    let peak_c = Arc::clone(&peak);
+    let resume_calls_c = Arc::clone(&resume_calls);
+    let mutate_calls_c = Arc::clone(&mutate_calls);
+    let hold_resume_c = Arc::clone(&hold_resume);
+    let hold_mutate_c = Arc::clone(&hold_mutate);
+    let resume_entered_c = Arc::clone(&resume_entered);
+    let resume_release_c = Arc::clone(&resume_release);
+    let mutate_entered_c = Arc::clone(&mutate_entered);
+    let mutate_release_c = Arc::clone(&mutate_release);
+    let fake = AsyncFake::start(Arc::new(move |_conn, method, params| {
+        let in_flight = Arc::clone(&in_flight_c);
+        let peak = Arc::clone(&peak_c);
+        let resume_calls = Arc::clone(&resume_calls_c);
+        let mutate_calls = Arc::clone(&mutate_calls_c);
+        let hold_resume = Arc::clone(&hold_resume_c);
+        let hold_mutate = Arc::clone(&hold_mutate_c);
+        let resume_entered = Arc::clone(&resume_entered_c);
+        let resume_release = Arc::clone(&resume_release_c);
+        let mutate_entered = Arc::clone(&mutate_entered_c);
+        let mutate_release = Arc::clone(&mutate_release_c);
+        Box::pin(async move {
+            match method.as_str() {
+                "session.resume" => {
+                    let sid = params["session_id"].as_str().unwrap_or(SID).to_string();
+                    record_peak(&in_flight, &peak);
+                    resume_calls.fetch_add(1, Ordering::SeqCst);
+                    if hold_resume.swap(false, Ordering::SeqCst) {
+                        resume_entered.notify_one();
+                        resume_release.notified().await;
+                    }
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    Some(Reply::Ok(snapshot(json!({ "session_id": sid, "stored_session_id": sid }))))
+                }
+                "session.mutate" => {
+                    record_peak(&in_flight, &peak);
+                    mutate_calls.fetch_add(1, Ordering::SeqCst);
+                    if hold_mutate.swap(false, Ordering::SeqCst) {
+                        mutate_entered.notify_one();
+                        mutate_release.notified().await;
+                    }
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    Some(Reply::Ok(json!({ "revision": 4, "execution_generation": 1 })))
+                }
+                _ => Some(Reply::Ok(json!({}))),
+            }
+        })
+    }))
+    .await;
+
+    let (host, _rx) = fake.host();
+    host.attach_session("agent-alpha", None, SID).await.unwrap();
+
+    // Phase 1: hold `attach_session_detailed(force_resume=true)` in flight; `set_model` on the
+    // same session must wait for the per-session lock before issuing `session.mutate`.
+    hold_resume.store(true, Ordering::SeqCst);
+    let h1 = Arc::clone(&host);
+    let attach_task = tokio::spawn(async move {
+        h1.attach_session_detailed("agent-alpha", None, SID, true).await
+    });
+    tokio::time::timeout(Duration::from_secs(3), resume_entered.notified())
+        .await
+        .expect("resume entered");
+    let h2 = Arc::clone(&host);
+    let pick_b = ModelPick { model: "model-b".into(), provider: None, effort: None };
+    let mutate_task = tokio::spawn(async move {
+        h2.set_model("agent-alpha", None, SID, &pick_b).await
+    });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(mutate_calls.load(Ordering::SeqCst), 0, "set_model must wait for same-session attach");
+    resume_release.notify_one();
+    attach_task.await.unwrap().unwrap();
+    mutate_task.await.unwrap().unwrap();
+    assert_eq!(mutate_calls.load(Ordering::SeqCst), 1);
+
+    // Phase 2: hold `set_model` in flight; `attach_session_detailed(force_resume=true)` on the
+    // same session must wait before issuing `session.resume`.
+    let resumes_before = resume_calls.load(Ordering::SeqCst);
+    hold_mutate.store(true, Ordering::SeqCst);
+    let h3 = Arc::clone(&host);
+    let pick_c = ModelPick { model: "model-c".into(), provider: None, effort: None };
+    let mutate_task2 = tokio::spawn(async move {
+        h3.set_model("agent-alpha", None, SID, &pick_c).await
+    });
+    tokio::time::timeout(Duration::from_secs(3), mutate_entered.notified())
+        .await
+        .expect("mutate entered");
+    let h4 = Arc::clone(&host);
+    let attach_task2 = tokio::spawn(async move {
+        h4.attach_session_detailed("agent-alpha", None, SID, true).await
+    });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(
+        resume_calls.load(Ordering::SeqCst),
+        resumes_before,
+        "same-session attach must wait for in-flight set_model"
+    );
+    mutate_release.notify_one();
+    mutate_task2.await.unwrap().unwrap();
+    attach_task2.await.unwrap().unwrap();
+
+    assert_eq!(peak.load(Ordering::SeqCst), 1, "same-session ops must never overlap");
+    assert_eq!(host.ops.len(), 0);
+}
+
+#[tokio::test]
+async fn recover_reattaches_watched_sessions_concurrently_bounded_and_emits_reconnected_last() {
+    let barrier = Arc::new(tokio::sync::Barrier::new(RECOVER_CONCURRENCY));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let conn2_started = Arc::new(AtomicUsize::new(0));
+    let conn2_completed = Arc::new(AtomicUsize::new(0));
+    let last_entered = Arc::new(tokio::sync::Notify::new());
+    let last_release = Arc::new(tokio::sync::Notify::new());
+
+    let barrier_c = Arc::clone(&barrier);
+    let in_flight_c = Arc::clone(&in_flight);
+    let peak_c = Arc::clone(&peak);
+    let conn2_started_c = Arc::clone(&conn2_started);
+    let conn2_completed_c = Arc::clone(&conn2_completed);
+    let last_entered_c = Arc::clone(&last_entered);
+    let last_release_c = Arc::clone(&last_release);
+    let fake = AsyncFake::start(Arc::new(move |conn_num, method, params| {
+        let barrier = Arc::clone(&barrier_c);
+        let in_flight = Arc::clone(&in_flight_c);
+        let peak = Arc::clone(&peak_c);
+        let conn2_started = Arc::clone(&conn2_started_c);
+        let conn2_completed = Arc::clone(&conn2_completed_c);
+        let last_entered = Arc::clone(&last_entered_c);
+        let last_release = Arc::clone(&last_release_c);
+        Box::pin(async move {
+            if method == "session.resume" {
+                let sid = params["session_id"].as_str().unwrap_or(SID).to_string();
+                if conn_num == 2 {
+                    let idx = conn2_started.fetch_add(1, Ordering::SeqCst) + 1;
+                    record_peak(&in_flight, &peak);
+                    if idx <= RECOVER_CONCURRENCY {
+                        // First wave must fill all RECOVER_CONCURRENCY slots simultaneously.
+                        barrier.wait().await;
+                    } else if idx == MAX_WATCHED {
+                        // Hold the final resume until we verify host.reconnected has not fired yet.
+                        last_entered.notify_one();
+                        last_release.notified().await;
+                    }
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    conn2_completed.fetch_add(1, Ordering::SeqCst);
+                }
+                return Some(Reply::Ok(snapshot(json!({ "session_id": sid, "stored_session_id": sid }))));
+            }
+            Some(Reply::Ok(json!({})))
+        })
+    }))
+    .await;
+
+    let (host, mut rx) = fake.host();
+    let sids: Vec<String> = (0..MAX_WATCHED).map(|i| format!("rec-sess-{i}")).collect();
+    for sid in &sids {
+        host.watch("agent-alpha", None, Some(sid)).await.unwrap();
+    }
+    while rx.try_recv().is_ok() {}
+
+    let _ = fake.hangup_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), last_entered.notified())
+        .await
+        .expect("recover must reach 16th watched session with bounded concurrency");
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    while let Ok(ev) = rx.try_recv() {
+        assert!(
+            !(ev.event == "iris://sessions-changed" && ev.payload["type"] == "host.reconnected"),
+            "host.reconnected must not emit before all watched sessions finish re-attaching"
+        );
+    }
+
+    last_release.notify_one();
+    let mut saw_reconnected = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(rem, rx.recv()).await {
+            Ok(Ok(ev))
+                if ev.event == "iris://sessions-changed"
+                    && ev.payload["type"] == "host.reconnected" =>
+            {
+                saw_reconnected = true;
+                break;
+            }
+            Ok(Ok(_)) => continue,
+            _ => break,
+        }
+    }
+    assert!(saw_reconnected, "recover must emit host.reconnected after all watched sessions finish");
+    assert_eq!(conn2_completed.load(Ordering::SeqCst), MAX_WATCHED);
+    assert_eq!(
+        peak.load(Ordering::SeqCst),
+        RECOVER_CONCURRENCY,
+        "recover concurrency must reach and stay bounded by RECOVER_CONCURRENCY"
+    );
+    let conn_id = host.connection().await.unwrap().id;
+    {
+        let st = host.lock();
+        for sid in &sids {
+            assert_eq!(
+                st.sessions.get(&SessionKey::new("agent-alpha", sid)).map(|t| t.conn),
+                Some(conn_id)
+            );
+        }
+    }
+    assert_eq!(host.ops.len(), 0);
+}
+
+#[tokio::test]
+async fn mid_recover_disconnect_aborts_cleanly_without_stale_reconnected_or_leaked_locks() {
+    let conn2_resumes = Arc::new(AtomicUsize::new(0));
+    let conn3_resumes = Arc::new(AtomicUsize::new(0));
+    let conn2_resumes_c = Arc::clone(&conn2_resumes);
+    let conn3_resumes_c = Arc::clone(&conn3_resumes);
+
+    let fake = AsyncFake::start(Arc::new(move |conn_num, method, params| {
+        let conn2_resumes = Arc::clone(&conn2_resumes_c);
+        let conn3_resumes = Arc::clone(&conn3_resumes_c);
+        Box::pin(async move {
+            if method == "session.resume" {
+                let sid = params["session_id"].as_str().unwrap_or(SID).to_string();
+                if conn_num == 2 {
+                    let n = conn2_resumes.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 4 {
+                        // Drop the socket mid-recover while sibling resumes are in flight.
+                        return None;
+                    }
+                    // Park other conn #2 resumes so they are genuinely mid-flight when conn #2 drops.
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    return Some(Reply::Ok(snapshot(json!({ "session_id": sid, "stored_session_id": sid }))));
+                }
+                if conn_num >= 3 {
+                    conn3_resumes.fetch_add(1, Ordering::SeqCst);
+                }
+                return Some(Reply::Ok(snapshot(json!({ "session_id": sid, "stored_session_id": sid }))));
+            }
+            Some(Reply::Ok(json!({})))
+        })
+    }))
+    .await;
+
+    let (host, mut rx) = fake.host();
+    let sids: Vec<String> = (0..MAX_WATCHED).map(|i| format!("drop-rec-{i}")).collect();
+    for sid in &sids {
+        host.watch("agent-alpha", None, Some(sid)).await.unwrap();
+    }
+    while rx.try_recv().is_ok() {}
+
+    let _ = fake.hangup_tx.send(());
+    let mut reconnected_events = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        while let Ok(ev) = rx.try_recv() {
+            if ev.event == "iris://sessions-changed" && ev.payload["type"] == "host.reconnected" {
+                reconnected_events += 1;
+            }
+        }
+        if conn3_resumes.load(Ordering::SeqCst) >= MAX_WATCHED && reconnected_events >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    // Give any stray stale event a brief window to surface so we can reject duplicates.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    while let Ok(ev) = rx.try_recv() {
+        if ev.event == "iris://sessions-changed" && ev.payload["type"] == "host.reconnected" {
+            reconnected_events += 1;
+        }
+    }
+
+    assert_eq!(
+        reconnected_events,
+        1,
+        "dropped mid-recover socket must not emit a stale host.reconnected"
+    );
+    let live_conn = host.connection().await.unwrap().id;
+    {
+        let st = host.lock();
+        for sid in &sids {
+            assert_eq!(
+                st.sessions.get(&SessionKey::new("agent-alpha", sid)).map(|t| t.conn),
+                Some(live_conn)
+            );
+        }
+    }
+    assert_eq!(host.ops.len(), 0, "mid-recover disconnect must not leak per-session locks");
+}
+
+#[tokio::test]
+async fn slow_or_failing_session_does_not_block_healthy_siblings() {
+    let slow_mutate_entered = Arc::new(tokio::sync::Notify::new());
+    let slow_mutate_release = Arc::new(tokio::sync::Notify::new());
+    let slow_resume_entered = Arc::new(tokio::sync::Notify::new());
+    let slow_resume_release = Arc::new(tokio::sync::Notify::new());
+    let healthy_recovered = Arc::new(AtomicUsize::new(0));
+    let healthy_all_done = Arc::new(tokio::sync::Notify::new());
+
+    let sm_in = Arc::clone(&slow_mutate_entered);
+    let sm_rel = Arc::clone(&slow_mutate_release);
+    let sr_in = Arc::clone(&slow_resume_entered);
+    let sr_rel = Arc::clone(&slow_resume_release);
+    let hr = Arc::clone(&healthy_recovered);
+    let had = Arc::clone(&healthy_all_done);
+    let fake = AsyncFake::start(Arc::new(move |conn_num, method, params| {
+        let sm_in = Arc::clone(&sm_in);
+        let sm_rel = Arc::clone(&sm_rel);
+        let sr_in = Arc::clone(&sr_in);
+        let sr_rel = Arc::clone(&sr_rel);
+        let hr = Arc::clone(&hr);
+        let had = Arc::clone(&had);
+        Box::pin(async move {
+            let sid = params["session_id"].as_str().unwrap_or(SID).to_string();
+            match method.as_str() {
+                "session.mutate" if sid == "hol-slow" => {
+                    sm_in.notify_one();
+                    sm_rel.notified().await;
+                    Some(Reply::Ok(json!({ "revision": 3, "execution_generation": 1 })))
+                }
+                "session.resume" if conn_num == 2 && sid == "iso-0" => {
+                    Some(Reply::Refuse(json!({ "reason": "session_not_found" })))
+                }
+                "session.resume" if conn_num == 2 && sid == "iso-1" => {
+                    sr_in.notify_one();
+                    sr_rel.notified().await;
+                    Some(Reply::Ok(snapshot(json!({ "session_id": sid, "stored_session_id": sid }))))
+                }
+                "session.resume" => {
+                    if conn_num == 2 && sid.starts_with("iso-") && hr.fetch_add(1, Ordering::SeqCst) + 1 == MAX_WATCHED - 2 {
+                        had.notify_one();
+                    }
+                    Some(Reply::Ok(snapshot(json!({ "session_id": sid, "stored_session_id": sid }))))
+                }
+                _ => Some(Reply::Ok(json!({}))),
+            }
+        })
+    }))
+    .await;
+
+    let (host, mut rx) = fake.host();
+
+    // Part A: slow `set_model` on `hol-slow` must not block `attach_session` on `hol-healthy`.
+    host.attach_session("agent-alpha", None, "hol-slow").await.unwrap();
+    let host_slow = Arc::clone(&host);
+    let pick = ModelPick { model: "model-b".into(), provider: None, effort: None };
+    let slow_task = tokio::spawn(async move {
+        host_slow.set_model("agent-alpha", None, "hol-slow", &pick).await
+    });
+    tokio::time::timeout(Duration::from_secs(3), slow_mutate_entered.notified())
+        .await
+        .expect("slow set_model entered");
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        host.attach_session("agent-alpha", None, "hol-healthy"),
+    )
+    .await
+    .expect("healthy attach must finish while slow set_model on another session is blocked")
+    .unwrap();
+    slow_mutate_release.notify_one();
+    slow_task.await.unwrap().unwrap();
+
+    // Part B: during `recover()`, one refusing session (`iso-0`) and one hung session (`iso-1`)
+    // must not block the remaining 14 healthy siblings.
+    let sids: Vec<String> = (0..MAX_WATCHED).map(|i| format!("iso-{i}")).collect();
+    for sid in &sids {
+        host.watch("agent-alpha", None, Some(sid)).await.unwrap();
+    }
+    while rx.try_recv().is_ok() {}
+    let _ = fake.hangup_tx.send(());
+    tokio::time::timeout(Duration::from_secs(5), slow_resume_entered.notified())
+        .await
+        .expect("slow session entered recover");
+    tokio::time::timeout(Duration::from_secs(5), healthy_all_done.notified())
+        .await
+        .expect("all 14 healthy siblings must complete while iso-1 is blocked and iso-0 fails");
+    assert_eq!(healthy_recovered.load(Ordering::SeqCst), MAX_WATCHED - 2);
+
+    slow_resume_release.notify_one();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut saw_reconnected = false;
+    while Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(rem, rx.recv()).await {
+            Ok(Ok(ev))
+                if ev.event == "iris://sessions-changed"
+                    && ev.payload["type"] == "host.reconnected" =>
+            {
+                saw_reconnected = true;
+                break;
+            }
+            Ok(Ok(_)) => continue,
+            _ => break,
+        }
+    }
+    assert!(saw_reconnected);
+    let conn_id = host.connection().await.unwrap().id;
+    {
+        let st = host.lock();
+        for sid in &sids[1..] {
+            assert_eq!(
+                st.sessions.get(&SessionKey::new("agent-alpha", sid)).map(|t| t.conn),
+                Some(conn_id)
+            );
+        }
+    }
+    assert_eq!(host.ops.len(), 0);
+}
+
+#[tokio::test]
+async fn session_op_locks_prunes_entries_after_drop_and_cancellation() {
+    let table = SessionOpLocks::new();
+    for i in 0..500 {
+        let guard = table.lock(SessionKey::new("agent-alpha", &format!("k-{i}"))).await;
+        assert_eq!(table.len(), 1);
+        drop(guard);
+        assert_eq!(table.len(), 0);
+    }
+
+    // Cancellation case 1: waiter dropped while holder still holds the lock.
+    let k1 = SessionKey::new("agent-alpha", "cancel-waiter-first");
+    let holder = table.lock(k1.clone()).await;
+    {
+        let mut waiter = Box::pin(table.lock(k1.clone()));
+        assert!(tokio::time::timeout(Duration::from_millis(10), &mut waiter).await.is_err());
+        assert_eq!(table.len(), 1);
+        drop(waiter);
+    }
+    assert_eq!(table.len(), 1);
+    drop(holder);
+    assert_eq!(table.len(), 0);
+
+    // Cancellation case 2: holder dropped BEFORE a suspended waiter is dropped without re-polling.
+    let k2 = SessionKey::new("agent-alpha", "cancel-holder-first");
+    let holder = table.lock(k2.clone()).await;
+    let mut waiter = Box::pin(table.lock(k2.clone()));
+    assert!(tokio::time::timeout(Duration::from_millis(10), &mut waiter).await.is_err());
+    drop(holder);
+    drop(waiter);
+    assert_eq!(table.len(), 0);
+
+    // End-to-end: 500 distinct sessions attached on HostLink leave zero entries in ops map.
+    let fake = AsyncFake::start(Arc::new(|_conn, method, params| {
+        Box::pin(async move {
+            if method == "session.resume" {
+                let sid = params["session_id"].as_str().unwrap_or(SID).to_string();
+                return Some(Reply::Ok(snapshot(json!({ "session_id": sid, "stored_session_id": sid }))));
+            }
+            Some(Reply::Ok(json!({})))
+        })
+    }))
+    .await;
+    let (host, _rx) = fake.host();
+    host.ensure_connected().await.unwrap();
+    for batch in (0..500usize).collect::<Vec<_>>().chunks(25) {
+        let futs = batch.iter().map(|i| {
+            let sid = format!("prune-sess-{i}");
+            let host = Arc::clone(&host);
+            async move { host.attach_session("agent-alpha", None, &sid).await }
+        });
+        let res = futures_util::future::join_all(futs).await;
+        assert!(res.iter().all(|r| r.is_ok()));
+    }
+    assert_eq!(host.ops.len(), 0, "per-session lock table must have 0 leaked entries after 500 sessions");
+}
