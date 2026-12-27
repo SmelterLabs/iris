@@ -1,19 +1,19 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { flushSync, tick, untrack } from 'svelte';
   import { portal } from '../menuKeys';
   import {
     buildProviderGroups,
     computePopoverPlacement,
+    favoriteKey,
     findDisabledModel,
     initiallyExpanded,
     isActiveModel,
-    isFavorite,
     isProviderConnected,
     providerModelEfforts,
-    providerModels,
     resolveFavorites,
     resolvePickerEffort,
     resolvePickerSelection,
+    sortProviders,
     type ModelPickerSelection,
     type PickerDefaultOption,
     type PickerDisabledModel,
@@ -23,11 +23,20 @@
   } from '../modelPicker';
   import {
     describeProvider,
-    labelModelIds,
     labelModels,
     modelAccessibleName,
     modelMatchesSearch,
   } from '../modelDisplay';
+  import {
+    computeBrowseSectionLayout,
+    computeVirtualWindow,
+    createProviderCatalogCache,
+    DEFAULT_ROW_HEIGHT,
+    DEFAULT_VIEWPORT_HEIGHT,
+    scrollOffsetForItem,
+    VIRTUAL_ROW_THRESHOLD,
+    type VirtualWindow,
+  } from '../modelPickerWindow';
   import {
     DEFAULT_REASONING_EFFORT,
     effortInEffect,
@@ -137,16 +146,43 @@
     starred: boolean;
     /** A starred row outside Favorites keeps its star in view, as the sign that it is one. */
     showStar: boolean;
+    navId?: string;
   }
+
+  interface SearchMatch {
+    provider: ModelProviderOption | undefined;
+    providerSlug: string;
+    providerName: string;
+    model: string;
+    favoriteTag: string | null;
+    available: boolean;
+    starred: boolean;
+    connected: boolean;
+  }
+
+  interface NavStop {
+    id: string;
+    virtual?: { listKey: string; index: number };
+  }
+
+  const catalogCache = createProviderCatalogCache();
 
   let search = $state('');
   let expanded = $state<Set<string>>(new Set());
   let showUnconnected = $state(false);
   let panelEl = $state<HTMLDivElement | null>(null);
+  let listEl = $state<HTMLDivElement | null>(null);
   let searchEl = $state<HTMLInputElement | null>(null);
   let placement = $state<PopoverPlacement>(
     computePopoverPlacement(null, { width: 1024, height: 768 }, 'above'),
   );
+  let listScrollTop = $state(0);
+  let viewportHeight = $state(DEFAULT_VIEWPORT_HEIGHT);
+  let rowHeight = $state(DEFAULT_ROW_HEIGHT);
+  let headerHeight = $state(DEFAULT_ROW_HEIGHT);
+  let headingHeight = $state(24);
+  let defaultHeight = $state(DEFAULT_ROW_HEIGHT);
+  let pinnedRow = $state<{ listKey: string; index: number } | null>(null);
 
   const active = $derived(
     unset
@@ -156,10 +192,13 @@
   const noSelection = $derived(defaultOption !== null && !active.model);
   const query = $derived(search.trim().toLowerCase());
   const searching = $derived(query.length > 0);
-  const groups = $derived(buildProviderGroups(options, search, expanded, active));
+  const sortedProviders = $derived(options ? sortProviders(options.providers) : []);
+  const groups = $derived(buildProviderGroups(options, '', expanded, active));
   const connectedGroups = $derived(groups.filter((g) => g.connected));
   const otherGroups = $derived(groups.filter((g) => !g.connected));
   const providerBySlug = $derived(new Map((options?.providers ?? []).map((p) => [p.slug, p])));
+  const providerIndexBySlug = $derived(new Map(groups.map((g, i) => [g.provider.slug, i])));
+  const favoriteKeys = $derived(new Set(favorites.map(favoriteKey)));
   let endpointModels = $state<Record<string, string[]>>({});
   let localEntries = $state<LocalModelEntry[]>([]);
   let localLoading = $state(false);
@@ -266,48 +305,100 @@
   /**
    * While searching: every match in one list, favorites first, each row saying which
    * provider offers it. A favorite is listed once, in its place among the favorites.
+   * Provider disambiguation tags are resolved lazily from `catalogCache` for rendered rows.
    */
-  const searchRows = $derived.by(() => {
+  const searchMatches = $derived.by((): SearchMatch[] => {
     if (!searching) return [];
-    const withProvider = (row: Row, connected: boolean): Row => {
-      const offeredBy = connected ? row.providerName : `${row.providerName} · not connected`;
-      return {
-        ...row,
-        tag: row.tag && row.tag !== row.providerName ? `${row.tag} · ${offeredBy}` : offeredBy,
-        showStar: row.starred,
-      };
-    };
-    const rows = favoriteRows
-      .filter(
-        (row) =>
-          row.providerName.toLowerCase().includes(query) ||
-          modelMatchesSearch(row.model, query, { provider: row.providerSlug }),
-      )
-      .map((row) => withProvider(row, !row.provider || isProviderConnected(row.provider)));
-    for (const group of groups) {
-      // Labelled over the provider's whole list, so a search never changes a name.
-      const labels = labelModelIds(providerModels(group.provider), group.provider.slug);
-      for (const model of group.models) {
-        if (isFavorite(favorites, group.provider.slug, model)) continue;
-        rows.push(
-          withProvider(
-            {
-              provider: group.provider,
-              providerSlug: group.provider.slug,
-              providerName: group.provider.name,
-              model,
-              tag: labels.get(model)?.tag ?? null,
-              available: true,
-              starred: false,
-              showStar: false,
-            },
-            group.connected,
-          ),
-        );
+    const rows: SearchMatch[] = [];
+    for (const row of favoriteRows) {
+      if (
+        row.providerName.toLowerCase().includes(query) ||
+        modelMatchesSearch(row.model, query, { provider: row.providerSlug })
+      ) {
+        rows.push({
+          provider: row.provider,
+          providerSlug: row.providerSlug,
+          providerName: row.providerName,
+          model: row.model,
+          favoriteTag: row.tag,
+          available: row.available,
+          starred: true,
+          connected: !row.provider || isProviderConnected(row.provider),
+        });
+      }
+    }
+    for (const provider of sortedProviders) {
+      const matched = catalogCache.filterModels(provider, query);
+      if (matched.length === 0) continue;
+      const connected = isProviderConnected(provider);
+      for (const model of matched) {
+        if (favoriteKeys.has(favoriteKey({ provider: provider.slug, model }))) continue;
+        rows.push({
+          provider,
+          providerSlug: provider.slug,
+          providerName: provider.name,
+          model,
+          favoriteTag: null,
+          available: true,
+          starred: false,
+          connected,
+        });
       }
     }
     return rows;
   });
+
+  const needsVirtual = $derived(
+    searching
+      ? searchMatches.length > VIRTUAL_ROW_THRESHOLD
+      : favoriteRows.length > VIRTUAL_ROW_THRESHOLD ||
+        groups.some((g) => g.expanded && g.models.length > VIRTUAL_ROW_THRESHOLD),
+  );
+
+  const browseLayout = $derived.by(() =>
+    searching || !needsVirtual
+      ? { favoritesTop: 4, groupTops: new Map<string, number>() }
+      : computeBrowseSectionLayout(
+          defaultOption !== null,
+          favoriteRows.length,
+          connectedGroups,
+          showUnconnected,
+          otherGroups,
+          { rowHeight, headerHeight, headingHeight, defaultHeight },
+        ),
+  );
+
+  const searchWindow = $derived(
+    computeVirtualWindow(searchMatches.length, listScrollTop - 4, viewportHeight, rowHeight, {
+      pinnedIndex: pinnedRow?.listKey === 'search' ? pinnedRow.index : null,
+    }),
+  );
+
+  const favoritesWindow = $derived(
+    computeVirtualWindow(
+      favoriteRows.length,
+      listScrollTop - browseLayout.favoritesTop,
+      viewportHeight,
+      rowHeight,
+      { pinnedIndex: pinnedRow?.listKey === 'favorites' ? pinnedRow.index : null },
+    ),
+  );
+
+  function providerWindow(slug: string, count: number): VirtualWindow {
+    const top = browseLayout.groupTops.get(slug) ?? 0;
+    return computeVirtualWindow(count, listScrollTop - top, viewportHeight, rowHeight, {
+      pinnedIndex: pinnedRow?.listKey === `group:${slug}` ? pinnedRow.index : null,
+    });
+  }
+
+  function searchMatchTag(match: SearchMatch): string {
+    // Labelled over the provider's whole list (cached per provider), so a search never changes a name.
+    const baseTag = match.starred
+      ? match.favoriteTag
+      : (match.provider ? (catalogCache.getLabels(match.provider).get(match.model)?.tag ?? null) : null);
+    const offeredBy = match.connected ? match.providerName : `${match.providerName} · not connected`;
+    return baseTag && baseTag !== match.providerName ? `${baseTag} · ${offeredBy}` : offeredBy;
+  }
   /**
    * The level a click on a model row asks for, fitted to that model: the one in use, else
    * the one the user last chose, else the default level.
@@ -337,6 +428,67 @@
   );
   const listKnown = $derived(options !== null);
 
+  function activeScrollContainer(): HTMLElement | null {
+    if (!panelEl || !listEl) return listEl ?? panelEl;
+    // Matches `@media (max-height: 499.98px)` where `.iris-picker` scrolls as a whole.
+    return window.innerHeight < 500 ? panelEl : listEl;
+  }
+
+  function measureMetrics() {
+    if (!needsVirtual) return;
+    const container = activeScrollContainer();
+    if (container && container.clientHeight > 0 && Math.abs(container.clientHeight - viewportHeight) >= 1) {
+      viewportHeight = container.clientHeight;
+    }
+    const rowEl = panelEl?.querySelector<HTMLElement>('[data-picker-row]');
+    if (rowEl) {
+      const h = rowEl.getBoundingClientRect().height;
+      if (h > 0 && Math.abs(h - rowHeight) >= 1) rowHeight = h;
+    }
+    if (!searching) {
+      const provEl = panelEl?.querySelector<HTMLElement>('.iris-picker-provider');
+      if (provEl) {
+        const h = provEl.getBoundingClientRect().height;
+        if (h > 0 && Math.abs(h - headerHeight) >= 1) headerHeight = h;
+      }
+      const headingEl = panelEl?.querySelector<HTMLElement>('.iris-picker-heading');
+      if (headingEl) {
+        const h = headingEl.getBoundingClientRect().height;
+        if (h > 0 && Math.abs(h - headingHeight) >= 1) headingHeight = h;
+      }
+      const defEl = panelEl?.querySelector<HTMLElement>('[data-picker-default]');
+      if (defEl) {
+        const h = defEl.getBoundingClientRect().height;
+        if (h > 0 && Math.abs(h - defaultHeight) >= 1) defaultHeight = h;
+      }
+    }
+  }
+
+  function virtualRowBounds(listKey: string, index: number): { top: number; height: number } {
+    let base = 0;
+    if (listKey === 'favorites') {
+      base = browseLayout.favoritesTop;
+    } else if (listKey.startsWith('group:')) {
+      base = browseLayout.groupTops.get(listKey.slice(6)) ?? 0;
+    }
+    return { top: base + index * rowHeight, height: rowHeight };
+  }
+
+  function handleContainerScroll(e: Event) {
+    if (!needsVirtual) return;
+    const target = e.currentTarget as HTMLElement | null;
+    if (!target || target !== activeScrollContainer()) return;
+    const nextTop = target.scrollTop;
+    if (pinnedRow) pinnedRow = null;
+    const atBottom = target.scrollHeight > 0 && nextTop + target.clientHeight >= target.scrollHeight - 2;
+    if (nextTop === 0 || atBottom || Math.abs(nextTop - listScrollTop) >= rowHeight) {
+      listScrollTop = nextTop;
+    }
+    if (panelEl && document.activeElement === document.body) {
+      panelEl.focus({ preventScroll: true });
+    }
+  }
+
   /** Keep the popover inside the window: beside the trigger, flipped and clamped as needed. */
   function reposition() {
     placement = computePopoverPlacement(
@@ -346,28 +498,90 @@
     );
   }
 
+  $effect(() => {
+    if (options) catalogCache.prune(options.providers);
+  });
+
+  // Reset scroll position whenever the search query changes so matches start from the top.
+  $effect(() => {
+    void query;
+    untrack(() => {
+      pinnedRow = null;
+      listScrollTop = 0;
+      if (listEl) listEl.scrollTop = 0;
+      if (panelEl) panelEl.scrollTop = 0;
+    });
+  });
+
   // Every open starts with an empty search and the search box focused.
   $effect(() => {
     if (!open) return;
     untrack(() => {
       search = '';
+      pinnedRow = null;
+      listScrollTop = 0;
+      if (window.matchMedia?.('(pointer: coarse)').matches) {
+        rowHeight = 44;
+        headerHeight = 44;
+      } else {
+        rowHeight = DEFAULT_ROW_HEIGHT;
+        headerHeight = DEFAULT_ROW_HEIGHT;
+      }
       reposition();
     });
     void tick().then(() => searchEl?.focus());
+  });
+
+  $effect(() => {
+    if (!open || !needsVirtual || !listEl || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => measureMetrics());
+    ro.observe(listEl);
+    return () => ro.disconnect();
   });
 
   // Every open (and a model list that arrives while open) shows where the chosen model is:
   // its provider opened unless the model is among the favorites, everything else collapsed.
   $effect(() => {
     if (!open || !listKnown) return;
+    let activeTarget: { listKey: string; index: number } | null = null;
     untrack(() => {
       expanded = initiallyExpanded(options, active, favorites);
       const holder = [...expanded].map((slug) => providerBySlug.get(slug))[0];
       showUnconnected = holder !== undefined && !isProviderConnected(holder);
+      if (active.model) {
+        const favIdx = favoriteRows.findIndex(
+          (r) => r.available && isActiveModel(active, r.providerSlug, r.model),
+        );
+        if (favIdx >= 0 && favoriteRows.length > VIRTUAL_ROW_THRESHOLD) {
+          activeTarget = { listKey: 'favorites', index: favIdx };
+        } else if (holder) {
+          const models = catalogCache.getModels(holder);
+          const idx = models.indexOf(active.model);
+          if (idx >= 0 && models.length > VIRTUAL_ROW_THRESHOLD) {
+            activeTarget = { listKey: `group:${holder.slug}`, index: idx };
+          }
+        }
+      }
+      if (activeTarget) {
+        pinnedRow = activeTarget;
+      }
     });
-    void tick().then(() =>
-      panelEl?.querySelector('[data-current="true"]')?.scrollIntoView?.({ block: 'nearest' }),
-    );
+    void tick().then(() => {
+      if (!open || !panelEl) return;
+      measureMetrics();
+      if (activeTarget) {
+        const { top, height } = virtualRowBounds(activeTarget.listKey, activeTarget.index);
+        const container = activeScrollContainer();
+        if (container) {
+          const viewH = container.clientHeight || DEFAULT_VIEWPORT_HEIGHT;
+          const nextTop = scrollOffsetForItem(container.scrollTop, viewH, top, height);
+          container.scrollTop = nextTop;
+          listScrollTop = nextTop;
+        }
+        flushSync();
+      }
+      panelEl.querySelector('[data-current="true"]')?.scrollIntoView?.({ block: 'nearest' });
+    });
   });
 
   $effect(() => {
@@ -500,10 +714,107 @@
     return name === 'On' ? 'Reasoning on' : `${name} effort`;
   }
 
+  function isModelRowDisabled(
+    provider: ModelProviderOption | undefined,
+    providerSlug: string,
+    model: string,
+    available: boolean,
+  ): boolean {
+    const isActive = available && isActiveModel(active, providerSlug, model);
+    const blocked = isActive ? null : findDisabledModel(disabledModels, providerSlug, model);
+    const selectable = available && blocked === null;
+    return (
+      saving ||
+      localBusy ||
+      !!pending ||
+      !selectable ||
+      (!!localModelContext && !!provider?.isUserDefined && (localLoading || localListFailed))
+    );
+  }
+
+  function buildNavStops(): NavStop[] {
+    const stops: NavStop[] = [{ id: 'search' }];
+    const controlsLocked = saving || localBusy || !!pending;
+    if (defaultOption && !searching && !controlsLocked) {
+      stops.push({ id: 'default' });
+    }
+    if (searching) {
+      for (let i = 0; i < searchMatches.length; i += 1) {
+        const row = searchMatches[i];
+        if (!isModelRowDisabled(row.provider, row.providerSlug, row.model, row.available)) {
+          stops.push({ id: `s:${i}`, virtual: { listKey: 'search', index: i } });
+        }
+      }
+    } else {
+      if (favoriteRows.length > 0) {
+        for (let i = 0; i < favoriteRows.length; i += 1) {
+          const row = favoriteRows[i];
+          if (!isModelRowDisabled(row.provider, row.providerSlug, row.model, row.available)) {
+            stops.push({ id: `f:${i}`, virtual: { listKey: 'favorites', index: i } });
+          }
+        }
+      }
+      if (!options && !loading && loadError && onRefresh) {
+        stops.push({ id: 'retry' });
+      } else if (options && groups.length > 0) {
+        const pushGroup = (group: ProviderGroup) => {
+          const gIdx = providerIndexBySlug.get(group.provider.slug) ?? 0;
+          stops.push({ id: `p:${gIdx}` });
+          if (group.expanded) {
+            const listKey = `group:${group.provider.slug}`;
+            for (let i = 0; i < group.models.length; i += 1) {
+              const modelId = group.models[i];
+              if (!isModelRowDisabled(group.provider, group.provider.slug, modelId, true)) {
+                stops.push({ id: `g:${gIdx}:${i}`, virtual: { listKey, index: i } });
+              }
+            }
+          }
+        };
+        for (const group of connectedGroups) pushGroup(group);
+        if (otherGroups.length > 0) {
+          stops.push({ id: 'unconnected' });
+          if (showUnconnected) {
+            for (const group of otherGroups) pushGroup(group);
+          }
+        }
+      }
+    }
+    if (showReasoning && effort && effort.levels.length > 0 && !controlsLocked) {
+      stops.push({ id: 'effort' });
+    }
+    return stops;
+  }
+
+  function focusNavStop(stop: NavStop) {
+    if (stop.virtual) {
+      const { top, height } = virtualRowBounds(stop.virtual.listKey, stop.virtual.index);
+      const container = activeScrollContainer();
+      if (container) {
+        const viewH = container.clientHeight || DEFAULT_VIEWPORT_HEIGHT;
+        const nextTop = scrollOffsetForItem(container.scrollTop, viewH, top, height);
+        if (nextTop !== container.scrollTop || nextTop !== listScrollTop) {
+          container.scrollTop = nextTop;
+          listScrollTop = nextTop;
+        }
+      }
+      pinnedRow = { listKey: stop.virtual.listKey, index: stop.virtual.index };
+      flushSync();
+    }
+    const el = panelEl?.querySelector<HTMLElement>(`[data-nav-id="${stop.id}"]`);
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.scrollIntoView?.({ block: 'nearest' });
+    const container = activeScrollContainer();
+    if (container && container.scrollTop !== listScrollTop) {
+      listScrollTop = container.scrollTop;
+    }
+  }
+
   /**
-   * Up and Down walk the search box, the rows and the effort control in visual order. Right
-   * and Left move along the effort levels of the focused row or of the effort control. Enter
-   * in the search box picks the first match.
+   * Up and Down walk the search box, the rows and the effort control in visual order (including
+   * off-screen virtualized rows); Home and End jump to the first and last list item. Right and
+   * Left move along the effort levels of the focused row or of the effort control. Enter in the
+   * search box picks the first match.
    */
   function handlePanelKeydown(e: KeyboardEvent) {
     // A key that belongs to an input method composing text in the search box is not ours.
@@ -513,7 +824,15 @@
     if (target === searchEl) {
       if (searching && matchesShortcut(e, 'modelPicker.pickFirst')) {
         e.preventDefault();
-        panelEl.querySelector<HTMLElement>('[data-model-row]:not(:disabled)')?.click();
+        const first = searchMatches.find(
+          (m) => !isModelRowDisabled(m.provider, m.providerSlug, m.model, m.available),
+        );
+        if (first) {
+          const levels = showReasoning ? providerModelEfforts(first.provider, first.model).levels : [];
+          const wanted =
+            allowInheritEffort && reasoningEffort === null ? null : effortInEffect(levels, carried);
+          void pick(first.providerSlug, first.model, wanted);
+        }
         return;
       }
     } else {
@@ -540,18 +859,39 @@
       }
     }
 
+    const isHome =
+      target !== searchEl && e.key === 'Home' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+    const isEnd =
+      target !== searchEl && e.key === 'End' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
     const down = matchesShortcut(e, 'modelPicker.next');
-    if (!down && !matchesShortcut(e, 'modelPicker.previous')) return;
-    const stops = Array.from(panelEl.querySelectorAll<HTMLElement>('[data-nav]:not(:disabled)'));
+    const up = matchesShortcut(e, 'modelPicker.previous');
+    if (!down && !up && !isHome && !isEnd) return;
+    const stops = buildNavStops();
     if (stops.length === 0) return;
-    // From a level, the walk continues from the row or the control the level belongs to.
-    const from =
-      target.closest('[data-picker-row], [data-picker-effort]')?.querySelector<HTMLElement>('[data-nav]') ??
-      target;
-    const idx = stops.indexOf(from);
-    const nextIdx = down ? Math.min(stops.length - 1, idx + 1) : idx <= 0 ? 0 : idx - 1;
+    let nextIdx: number;
+    if (isHome) {
+      const firstListIdx = stops.findIndex((s) => s.id !== 'search');
+      nextIdx = firstListIdx !== -1 ? firstListIdx : 0;
+    } else if (isEnd) {
+      let lastListIdx = -1;
+      for (let i = stops.length - 1; i >= 0; i -= 1) {
+        if (stops[i].id !== 'effort') {
+          lastListIdx = i;
+          break;
+        }
+      }
+      nextIdx = lastListIdx !== -1 ? lastListIdx : stops.length - 1;
+    } else {
+      // From a level, the walk continues from the row or the control the level belongs to.
+      const from =
+        target.closest('[data-picker-row], [data-picker-effort]')?.querySelector<HTMLElement>('[data-nav]') ??
+        target;
+      const fromId = from.dataset.navId;
+      const idx = fromId ? stops.findIndex((s) => s.id === fromId) : -1;
+      nextIdx = down ? Math.min(stops.length - 1, idx + 1) : idx <= 0 ? 0 : idx - 1;
+    }
     e.preventDefault();
-    stops[nextIdx].focus();
+    focusNavStop(stops[nextIdx]);
   }
 </script>
 
@@ -573,6 +913,7 @@
     <button
       type="button"
       data-nav
+      data-nav-id={row.navId}
       data-model-row
       data-current={isActive}
       disabled={saving || localBusy || !!pending || !selectable || (!!localModelContext && !!row.provider?.isUserDefined && (localLoading || localListFailed))}
@@ -651,11 +992,13 @@
 
 {#snippet providerGroup(group: ProviderGroup)}
   {@const listId = `iris-model-group-${group.provider.slug}`}
-  {@const brand = describeProvider(group.provider.slug, providerModels(group.provider))}
+  {@const groupIndex = providerIndexBySlug.get(group.provider.slug) ?? 0}
+  {@const brand = describeProvider(group.provider.slug, catalogCache.getModels(group.provider))}
   <div data-picker-provider={group.provider.slug}>
     <button
       type="button"
       data-nav
+      data-nav-id={`p:${groupIndex}`}
       aria-expanded={group.expanded}
       aria-controls={listId}
       class="iris-picker-provider iris-wash-hover iris-focus-ring"
@@ -696,24 +1039,34 @@
     </button>
 
     {#if group.expanded}
-      {@const rowLabels = labelModelIds(providerModels(group.provider), group.provider.slug)}
+      {@const rowLabels = catalogCache.getLabels(group.provider)}
+      {@const win = providerWindow(group.provider.slug, group.models.length)}
       <div id={listId} class="iris-picker-models">
         {#if group.models.length === 0}
           <p class="px-2 py-1 text-[11px] iris-dim">This provider lists no models.</p>
+        {:else}
+          {#if win.topPad > 0}
+            <div aria-hidden="true" data-picker-spacer="top" style="height: {win.topPad}px"></div>
+          {/if}
+          {#each group.models.slice(win.start, win.end) as modelId, offset (modelId)}
+            {@const index = win.start + offset}
+            {@const starred = favoriteKeys.has(favoriteKey({ provider: group.provider.slug, model: modelId }))}
+            {@render modelRow({
+              provider: group.provider,
+              providerSlug: group.provider.slug,
+              providerName: group.provider.name,
+              model: modelId,
+              tag: rowLabels.get(modelId)?.tag ?? null,
+              available: true,
+              starred,
+              showStar: starred,
+              navId: `g:${groupIndex}:${index}`,
+            })}
+          {/each}
+          {#if win.bottomPad > 0}
+            <div aria-hidden="true" data-picker-spacer="bottom" style="height: {win.bottomPad}px"></div>
+          {/if}
         {/if}
-        {#each group.models as modelId (modelId)}
-          {@const starred = isFavorite(favorites, group.provider.slug, modelId)}
-          {@render modelRow({
-            provider: group.provider,
-            providerSlug: group.provider.slug,
-            providerName: group.provider.name,
-            model: modelId,
-            tag: rowLabels.get(modelId)?.tag ?? null,
-            available: true,
-            starred,
-            showStar: starred,
-          })}
-        {/each}
       </div>
     {/if}
   </div>
@@ -733,6 +1086,7 @@
       ? `bottom: ${placement.bottom}px`
       : `top: ${placement.top}px`}; width: {placement.width}px; max-height: {placement.maxHeight}px;"
     onkeydown={handlePanelKeydown}
+    onscroll={handleContainerScroll}
   >
     <!-- Read out, not shown: the trigger beside the popover already shows the choice. -->
     <h3 class="sr-only">{title}</h3>
@@ -765,6 +1119,7 @@
           bind:this={searchEl}
           bind:value={search}
           data-nav
+          data-nav-id="search"
           type="text"
           autocomplete="off"
           spellcheck="false"
@@ -822,12 +1177,13 @@
     {/if}
 
     <!-- Default choice, favorites and providers (scrolls internally) -->
-    <div class="iris-picker-list">
+    <div class="iris-picker-list" bind:this={listEl} onscroll={handleContainerScroll}>
       {#if defaultOption && !searching}
         <div class={noSelection ? 'iris-row-selected' : 'iris-row'}>
           <button
             type="button"
             data-nav
+            data-nav-id="default"
             data-picker-default
             data-current={noSelection}
             disabled={saving || localBusy || !!pending}
@@ -861,17 +1217,43 @@
       {/if}
 
       {#if searching}
+        {@const win = searchWindow}
         <section aria-label="Matches" data-picker-matches>
-          {#each searchRows as row (row.providerSlug + ':' + row.model)}
-            {@render modelRow(row)}
+          {#if win.topPad > 0}
+            <div aria-hidden="true" data-picker-spacer="top" style="height: {win.topPad}px"></div>
+          {/if}
+          {#each searchMatches.slice(win.start, win.end) as match, offset (match.providerSlug + ':' + match.model)}
+            {@const index = win.start + offset}
+            {@render modelRow({
+              provider: match.provider,
+              providerSlug: match.providerSlug,
+              providerName: match.providerName,
+              model: match.model,
+              tag: searchMatchTag(match),
+              available: match.available,
+              starred: match.starred,
+              showStar: match.starred,
+              navId: `s:${index}`,
+            })}
           {/each}
+          {#if win.bottomPad > 0}
+            <div aria-hidden="true" data-picker-spacer="bottom" style="height: {win.bottomPad}px"></div>
+          {/if}
         </section>
       {:else if favoriteRows.length > 0}
+        {@const win = favoritesWindow}
         <section aria-label="Favorites">
           <h4 class="iris-picker-heading">Favorites</h4>
-          {#each favoriteRows as row (row.providerSlug + ':' + row.model)}
-            {@render modelRow(row)}
+          {#if win.topPad > 0}
+            <div aria-hidden="true" data-picker-spacer="top" style="height: {win.topPad}px"></div>
+          {/if}
+          {#each favoriteRows.slice(win.start, win.end) as row, offset (row.providerSlug + ':' + row.model)}
+            {@const index = win.start + offset}
+            {@render modelRow({ ...row, navId: `f:${index}` })}
           {/each}
+          {#if win.bottomPad > 0}
+            <div aria-hidden="true" data-picker-spacer="bottom" style="height: {win.bottomPad}px"></div>
+          {/if}
         </section>
       {/if}
 
@@ -886,6 +1268,7 @@
             <button
               type="button"
               data-nav
+              data-nav-id="retry"
               class="iris-control iris-focus-ring px-2.5 py-1 text-[11px]"
               onclick={onRefresh}
             >
@@ -894,7 +1277,7 @@
           {/if}
         </div>
       {:else if searching}
-        {#if searchRows.length === 0}
+        {#if searchMatches.length === 0}
           <p class="p-4 text-center text-xs iris-dim">No matching models found.</p>
         {/if}
       {:else if groups.length === 0}
@@ -909,6 +1292,7 @@
             <button
               type="button"
               data-nav
+              data-nav-id="unconnected"
               data-picker-unconnected
               aria-expanded={showUnconnected}
               class="iris-picker-provider iris-wash-hover iris-focus-ring iris-muted"
@@ -958,6 +1342,7 @@
                 data-level="inherit"
                 data-effort="inherit"
                 data-nav={effortStop === 'inherit' ? '' : undefined}
+                data-nav-id={effortStop === 'inherit' ? 'effort' : undefined}
                 tabindex={effortStop === 'inherit' ? 0 : -1}
                 aria-pressed={effort.current === null}
                 disabled={saving || localBusy || !!pending}
@@ -973,6 +1358,7 @@
                 data-level={level}
                 data-effort={level}
                 data-nav={level === effortStop ? '' : undefined}
+                data-nav-id={level === effortStop ? 'effort' : undefined}
                 tabindex={level === effortStop ? 0 : -1}
                 aria-pressed={level === effort.current}
                 disabled={saving || localBusy || !!pending}
