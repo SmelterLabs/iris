@@ -286,37 +286,46 @@ export interface AnchoredSubagentBatches {
 }
 
 const BATCH_TIMESTAMP_SLACK_MS = 5_000;
+const DELEGATION_ID_KEY = '"delegation_id"';
 
-function turnDelegateTaskResults(turn: Turn): string[] {
-  const out: string[] = [];
-  for (const block of turn.blocks) {
-    if (block.kind !== 'activity') continue;
-    for (const item of block.items) {
-      if (item.kind === 'tool' && item.name === 'delegate_task' && item.result) {
-        out.push(item.result);
+interface DelegateTurnResults {
+  index: number;
+  results: string[];
+}
+
+function indexDelegationIds(
+  text: string,
+  turnIndex: number,
+  out: Map<string, number>,
+): boolean {
+  let found = false;
+  let pos = 0;
+  while ((pos = text.indexOf(DELEGATION_ID_KEY, pos)) !== -1) {
+    pos += DELEGATION_ID_KEY.length;
+    while (pos < text.length && text.charCodeAt(pos) <= 32) pos += 1;
+    if (pos >= text.length || text.charCodeAt(pos) !== 58) continue;
+    pos += 1;
+    while (pos < text.length && text.charCodeAt(pos) <= 32) pos += 1;
+    if (pos >= text.length || text.charCodeAt(pos) !== 34) continue;
+    const start = pos + 1;
+    let end = text.indexOf('"', start);
+    while (end > start && text.charCodeAt(end - 1) === 92) {
+      let slashes = 1;
+      while (end - 1 - slashes >= start && text.charCodeAt(end - 1 - slashes) === 92) {
+        slashes += 1;
       }
+      if ((slashes & 1) === 0) break;
+      end = text.indexOf('"', end + 1);
     }
-  }
-  return out;
-}
-
-function turnHasDelegateTask(turn: Turn): boolean {
-  for (const block of turn.blocks) {
-    if (block.kind !== 'activity') continue;
-    for (const item of block.items) {
-      if (item.kind === 'tool' && item.name === 'delegate_task') return true;
+    if (end === -1) break;
+    if (end > start) {
+      const id = text.slice(start, end);
+      if (!out.has(id)) out.set(id, turnIndex);
+      found = true;
     }
+    pos = end + 1;
   }
-  return false;
-}
-
-function turnStartMs(turn: Turn): number | null {
-  for (const block of turn.blocks) {
-    if ((block.kind === 'user' || block.kind === 'reply') && block.atMs !== null) {
-      return block.atMs;
-    }
-  }
-  return turn.startedAtMs;
+  return found;
 }
 
 function batchStartMs(batch: SubagentBatch): number | null {
@@ -355,26 +364,111 @@ export function anchorSubagentBatchesToTurns(
   if (batches.length === 0) return { byTurnId, unanchored };
   if (turns.length === 0) return { byTurnId, unanchored: [...batches] };
 
-  const resultsByTurn = turns.map(turnDelegateTaskResults);
-  const startsByTurn = turns.map(turnStartMs);
+  let anyDelegationId = false;
+  for (let i = 0; i < batches.length; i += 1) {
+    if (batches[i].delegationId) {
+      anyDelegationId = true;
+      break;
+    }
+  }
+
+  const turnByDelegationId = anyDelegationId ? new Map<string, number>() : null;
+  const delegateResultTurns: DelegateTurnResults[] = [];
+  const unindexedDelegateTurns: DelegateTurnResults[] = [];
+  const timedStarts: number[] = [];
+  const timedIndices: number[] = [];
   let earliestTurnStartMs: number | null = null;
   let lastDelegateTurnIndex = -1;
+  let monotonic = true;
+  let prevTimedStart = Number.NEGATIVE_INFINITY;
+
   for (let i = 0; i < turns.length; i += 1) {
-    const tStart = startsByTurn[i];
-    if (tStart !== null && (earliestTurnStartMs === null || tStart < earliestTurnStartMs)) {
-      earliestTurnStartMs = tStart;
+    const turn = turns[i];
+    let tStart: number | null = null;
+    let hasDelegate = false;
+    let turnResults: string[] | null = null;
+    let turnUnindexed: string[] | null = null;
+
+    for (const block of turn.blocks) {
+      if (
+        tStart === null &&
+        (block.kind === 'user' || block.kind === 'reply') &&
+        block.atMs !== null
+      ) {
+        tStart = block.atMs;
+      } else if (block.kind === 'activity') {
+        if (!anyDelegationId && hasDelegate) continue;
+        for (const item of block.items) {
+          if (item.kind === 'tool' && item.name === 'delegate_task') {
+            hasDelegate = true;
+            if (!anyDelegationId) break;
+            if (item.result) {
+              if (!turnResults) turnResults = [];
+              turnResults.push(item.result);
+              if (!indexDelegationIds(item.result, i, turnByDelegationId!)) {
+                if (!turnUnindexed) turnUnindexed = [];
+                turnUnindexed.push(item.result);
+              }
+            }
+          }
+        }
+      }
     }
-    if (turnHasDelegateTask(turns[i])) lastDelegateTurnIndex = i;
+
+    if (tStart === null) tStart = turn.startedAtMs;
+    if (tStart !== null) {
+      if (earliestTurnStartMs === null || tStart < earliestTurnStartMs) {
+        earliestTurnStartMs = tStart;
+      }
+      if (!(tStart >= prevTimedStart)) {
+        monotonic = false;
+      }
+      prevTimedStart = tStart;
+      timedStarts.push(tStart);
+      timedIndices.push(i);
+    }
+    if (hasDelegate) lastDelegateTurnIndex = i;
+    if (turnResults !== null) {
+      delegateResultTurns.push({ index: i, results: turnResults });
+    }
+    if (turnUnindexed !== null) {
+      unindexedDelegateTurns.push({ index: i, results: turnUnindexed });
+    }
   }
 
   for (const batch of batches) {
     let targetIndex = -1;
 
     if (batch.delegationId) {
-      for (let i = 0; i < turns.length; i += 1) {
-        if (resultsByTurn[i].some((res) => res.includes(batch.delegationId!))) {
-          targetIndex = i;
-          break;
+      const delegationId = batch.delegationId;
+      const indexed = turnByDelegationId!.get(delegationId);
+      if (indexed !== undefined) {
+        targetIndex = indexed;
+        for (let j = 0; j < unindexedDelegateTurns.length; j += 1) {
+          const entry = unindexedDelegateTurns[j];
+          if (entry.index >= indexed) break;
+          let matched = false;
+          for (let k = 0; k < entry.results.length; k += 1) {
+            if (entry.results[k].includes(delegationId)) {
+              matched = true;
+              break;
+            }
+          }
+          if (matched) {
+            targetIndex = entry.index;
+            break;
+          }
+        }
+      } else {
+        for (let j = 0; j < delegateResultTurns.length; j += 1) {
+          const entry = delegateResultTurns[j];
+          for (let k = 0; k < entry.results.length; k += 1) {
+            if (entry.results[k].includes(delegationId)) {
+              targetIndex = entry.index;
+              break;
+            }
+          }
+          if (targetIndex !== -1) break;
         }
       }
     }
@@ -382,14 +476,28 @@ export function anchorSubagentBatchesToTurns(
     if (targetIndex === -1) {
       const started = batchStartMs(batch);
       if (started !== null && earliestTurnStartMs !== null) {
-        if (started + BATCH_TIMESTAMP_SLACK_MS < earliestTurnStartMs) {
+        const limit = started + BATCH_TIMESTAMP_SLACK_MS;
+        if (limit < earliestTurnStartMs) {
           if (batchHasActive(batch)) unanchored.push(batch);
           continue;
         }
-        for (let i = 0; i < turns.length; i += 1) {
-          const tStart = startsByTurn[i];
-          if (tStart !== null && tStart <= started + BATCH_TIMESTAMP_SLACK_MS) {
-            targetIndex = i;
+        if (monotonic) {
+          let lo = 0;
+          let hi = timedStarts.length - 1;
+          while (lo <= hi) {
+            const mid = (lo + hi) >>> 1;
+            if (timedStarts[mid] <= limit) {
+              targetIndex = timedIndices[mid];
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+        } else {
+          for (let j = 0; j < timedStarts.length; j += 1) {
+            if (timedStarts[j] <= limit) {
+              targetIndex = timedIndices[j];
+            }
           }
         }
       }
