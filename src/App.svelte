@@ -189,12 +189,12 @@
     agentsDoneAfterCleanup,
     buildPendingSummary,
     cleanupEmptySessions,
+    createPendingRecordsSelector,
     hasComposerContent,
     isEmptyPendingSession,
     leaveSession,
     newPendingSessionId,
     parseLocalSessionState,
-    pendingRecordsToPersist,
     rekeyComposerState,
     removePendingSession,
     restorePendingSessions,
@@ -1082,21 +1082,30 @@
   }
 
   // What must survive a restart. An empty pending session is never part of it, which is
-  // what makes it disappear when the app closes.
+  // what makes it disappear when the app closes. Pending drafts and title records are
+  // derived separately so typing in an existing chat never rebuilds title records or
+  // serializes local session state.
+  const pendingRecordsSelector = createPendingRecordsSelector();
+  const persistedPendingSessions = $derived.by(() => {
+    if (pendingSessions.length === 0) return pendingRecordsSelector.empty();
+    return pendingRecordsSelector.select(pendingSessions, draftsBySession, attachmentsBySession);
+  });
+  const persistedTitleRecords = $derived(titleRecordsToPersist(titleRecords));
   const localSessionState = $derived<LocalSessionState>({
     version: 1,
-    pendingSessions: pendingRecordsToPersist(pendingSessions, draftsBySession, attachmentsBySession),
+    pendingSessions: persistedPendingSessions,
     orphanedSessions,
     leftoverCleanupAgents,
-    titleRecords: titleRecordsToPersist(titleRecords),
+    titleRecords: persistedTitleRecords,
     ...(usualEffort ? { usualReasoningEffort: usualEffort } : {}),
   });
   let savedLocalSessionState = '';
+  let lastFlushedLocalSessionState: LocalSessionState | null = null;
   let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   $effect(() => {
-    const serialized = JSON.stringify(localSessionState);
-    if (!localStateLoaded || serialized === savedLocalSessionState) return;
+    void localSessionState;
+    if (!localStateLoaded) return;
     if (localStateSaveTimer) clearTimeout(localStateSaveTimer);
     localStateSaveTimer = setTimeout(flushLocalSessionState, 250);
   });
@@ -1105,13 +1114,20 @@
     if (localStateSaveTimer) clearTimeout(localStateSaveTimer);
     localStateSaveTimer = null;
     if (!localStateLoaded) return;
-    const serialized = JSON.stringify(localSessionState);
+    const current = localSessionState;
+    if (current === lastFlushedLocalSessionState) return;
+    const snapshot = $state.snapshot(current) as LocalSessionState;
+    const serialized = JSON.stringify(snapshot);
+    lastFlushedLocalSessionState = current;
     if (serialized === savedLocalSessionState) return;
     const previous = savedLocalSessionState;
     savedLocalSessionState = serialized;
-    saveLocalSessionState(JSON.parse(serialized) as LocalSessionState).catch(() => {
+    saveLocalSessionState(snapshot).catch(() => {
       // Quiet by design. Forget that it was saved so the next change tries again.
-      if (savedLocalSessionState === serialized) savedLocalSessionState = previous;
+      if (savedLocalSessionState === serialized) {
+        savedLocalSessionState = previous;
+        lastFlushedLocalSessionState = null;
+      }
     });
   }
 
@@ -1124,6 +1140,7 @@
       // Start from an empty state.
     }
     savedLocalSessionState = JSON.stringify(stored);
+    lastFlushedLocalSessionState = null;
     const agentIds = new Set(config.agents.map((a) => a.id));
     const restored = restorePendingSessions(stored.pendingSessions, config.agents);
     pendingSessions = restored.pending;
