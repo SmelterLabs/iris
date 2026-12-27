@@ -6,9 +6,12 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  closeArtifact,
   failedPreview,
+  fileArtifactId,
   openInArtifacts,
   resetArtifacts,
+  selectArtifact,
   setArtifactSession,
   type FilePreview,
   type FilePreviewStatus,
@@ -746,5 +749,262 @@ describe('Pin', () => {
     props.context = { ...props.context, projectPins: null };
     await settle();
     expect(pinButton()).toBeNull();
+  });
+});
+
+describe('preview cache', () => {
+  it('reuses cached text previews across 10 pill switches with zero extra loader calls', async () => {
+    const files: Record<string, FilePreview> = {};
+    const names: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const isMd = i % 2 === 0;
+      const path = isMd ? `doc-${i}.md` : `mod-${i}.ts`;
+      names.push(path);
+      files[path] = ok(
+        `/workspace/demo-app/${path}`,
+        isMd ? `# Heading ${i}` : `export const val${i} = ${i};\n`,
+      );
+    }
+    const { load, calls } = loader(files);
+    render(load);
+    for (const path of names) {
+      open(path);
+      await settle();
+    }
+    expect(calls).toHaveLength(6);
+    const ids = names.map((p) => fileArtifactId('agent-alpha', p, '/workspace/demo-app'));
+
+    for (let s = 0; s < 10; s += 1) {
+      const idx = s % names.length;
+      selectArtifact(SESSION_KEY, ids[idx]);
+      await settle();
+      expect(document.querySelector('[data-artifact-title]')?.textContent?.trim()).toBe(names[idx]);
+      if (idx % 2 === 0) {
+        expect(view()?.querySelector('h1')?.textContent).toBe(`Heading ${idx}`);
+      } else {
+        expect(view()?.querySelector('.iris-artifact-source')?.textContent).toContain(`val${idx}`);
+      }
+    }
+    // Count-based win assertion: 10 switches across 6 warm pills issue 0 additional RPCs.
+    expect(calls).toHaveLength(6);
+  });
+
+  it('bypasses and refreshes the cache on Reload and on re-opening from chat', async () => {
+    const files: Record<string, FilePreview> = {
+      'notes.md': ok('/workspace/demo-app/notes.md', '# Version 1'),
+      'other.md': ok('/workspace/demo-app/other.md', '# Other'),
+    };
+    const { load, calls } = loader(files);
+    render(load);
+    open('notes.md');
+    await settle();
+    open('other.md');
+    await settle();
+    const notesId = fileArtifactId('agent-alpha', 'notes.md', '/workspace/demo-app');
+    const otherId = fileArtifactId('agent-alpha', 'other.md', '/workspace/demo-app');
+
+    // Pill switch hits cache.
+    selectArtifact(SESSION_KEY, notesId);
+    await settle();
+    expect(calls).toHaveLength(2);
+    expect(view()?.querySelector('h1')?.textContent).toBe('Version 1');
+
+    // Explicit Reload bypasses cache and updates it with v2.
+    files['notes.md'] = ok('/workspace/demo-app/notes.md', '# Version 2');
+    document.querySelector<HTMLButtonElement>('[data-artifact-reload]')?.click();
+    await settle();
+    expect(calls).toHaveLength(3);
+    expect(view()?.querySelector('h1')?.textContent).toBe('Version 2');
+
+    // Switching away and back serves cached v2 with no extra fetch.
+    selectArtifact(SESSION_KEY, otherId);
+    await settle();
+    selectArtifact(SESSION_KEY, notesId);
+    await settle();
+    expect(calls).toHaveLength(3);
+    expect(view()?.querySelector('h1')?.textContent).toBe('Version 2');
+
+    // Re-opening from chat creates a fresh shelf item and bypasses cache to load v3.
+    files['notes.md'] = ok('/workspace/demo-app/notes.md', '# Version 3');
+    open('notes.md');
+    await settle();
+    expect(calls).toHaveLength(4);
+    expect(view()?.querySelector('h1')?.textContent).toBe('Version 3');
+  });
+
+  it('invalidates cached previews when a turn finishes or a file-mutating tool completes', async () => {
+    const files: Record<string, FilePreview> = {
+      'notes.md': ok('/workspace/demo-app/notes.md', '# Before Turn'),
+      'other.md': ok('/workspace/demo-app/other.md', '# Other'),
+    };
+    const { load, calls } = loader(files);
+    const { props } = render(load, { session: { ...SESSION, status: 'idle' } as SessionSummary });
+    open('notes.md');
+    await settle();
+    open('other.md');
+    await settle();
+    const notesId = fileArtifactId('agent-alpha', 'notes.md', '/workspace/demo-app');
+    const otherId = fileArtifactId('agent-alpha', 'other.md', '/workspace/demo-app');
+    expect(calls).toHaveLength(2);
+
+    // Agent turn starts and finishes -> invalidates scope cache.
+    files['notes.md'] = ok('/workspace/demo-app/notes.md', '# After Turn');
+    props.context = { ...props.context, session: { ...SESSION, status: 'running' } as SessionSummary };
+    await settle();
+    props.context = { ...props.context, session: { ...SESSION, status: 'idle' } as SessionSummary };
+    await settle();
+
+    selectArtifact(SESSION_KEY, notesId);
+    await settle();
+    expect(calls).toHaveLength(3);
+    expect(view()?.querySelector('h1')?.textContent).toBe('After Turn');
+
+    // Live file-mutating tool completes -> invalidates scope cache.
+    files['notes.md'] = ok('/workspace/demo-app/notes.md', '# After Edit Tool');
+    props.context = {
+      ...props.context,
+      activeRun: {
+        runId: 'run-1',
+        status: 'running',
+        toolCalls: [
+          { id: 'tc-1', tool: 'write_file', status: 'completed', args: { path: 'notes.md' } },
+        ],
+      } as unknown as RightRailContext['activeRun'],
+    };
+    await settle();
+    selectArtifact(SESSION_KEY, otherId);
+    await settle();
+    selectArtifact(SESSION_KEY, notesId);
+    await settle();
+    expect(view()?.querySelector('h1')?.textContent).toBe('After Edit Tool');
+  });
+
+  it('evicts closed tabs, never caches errors or binary URLs, and isolates hosts/projects', async () => {
+    let failFlaky = true;
+    const calls: Array<{ agentId: string; path: string; base: string | null }> = [];
+    const load: ArtifactLoader = async (agentId, path, base) => {
+      calls.push({ agentId, path, base });
+      if (path === 'flaky.md') {
+        return failFlaky
+          ? failure('unreachable', path)
+          : ok(`${base}/flaky.md`, '# Recovered');
+      }
+      if (path === 'pic.png') return binary(`${base}/pic.png`, 'image/png');
+      if (agentId === 'agent-alpha') return ok(`${base}/${path}`, `# Alpha ${base}`);
+      return ok(`${base}/${path}`, `# Beta ${base}`);
+    };
+    const { props } = render(load);
+
+    // Error response is never cached; switching away and back retries and recovers.
+    open('flaky.md');
+    await settle();
+    expect(errorState()?.dataset.artifactError).toBe('unreachable');
+    open('notes.md');
+    await settle();
+    failFlaky = false;
+    selectArtifact(SESSION_KEY, fileArtifactId('agent-alpha', 'flaky.md', '/workspace/demo-app'));
+    await settle();
+    expect(view()?.querySelector('h1')?.textContent).toBe('Recovered');
+
+    // Binary images are never cached and revoke their object URLs when switching away.
+    open('pic.png');
+    await settle();
+    const firstBlob = objectUrls.at(-1)!;
+    selectArtifact(SESSION_KEY, fileArtifactId('agent-alpha', 'notes.md', '/workspace/demo-app'));
+    await settle();
+    expect(revoked).toContain(firstBlob);
+
+    // Closing a tab evicts its cached preview so re-opening fetches fresh.
+    const notesCallsBeforeClose = calls.filter((c) => c.path === 'notes.md').length;
+    closeArtifact(SESSION_KEY, fileArtifactId('agent-alpha', 'notes.md', '/workspace/demo-app'));
+    await settle();
+    open('notes.md');
+    await settle();
+    expect(calls.filter((c) => c.path === 'notes.md').length).toBe(notesCallsBeforeClose + 1);
+
+    // Multi-host / multi-project isolation for the same relative path 'notes.md'.
+    const hostBSession = {
+      id: 'session-b',
+      agentId: 'agent-beta',
+      hostId: 'host-remote',
+      cwd: '/workspace/other-app',
+    } as SessionSummary;
+    setArtifactSession({ sessionKey: 'agent-beta:session-b', agentId: 'agent-beta', cwd: '/workspace/other-app' });
+    props.context = { ...props.context, session: hostBSession, projectRoot: '/workspace/other-app' };
+    open('notes.md');
+    await settle();
+    expect(view()?.querySelector('h1')?.textContent).toBe('Beta /workspace/other-app');
+
+    // Switching back to Host A serves Host A's cached preview with zero collision or re-fetch.
+    const callsBeforeReturn = calls.length;
+    props.context = { ...props.context, session: SESSION, projectRoot: '/workspace/demo-app' };
+    await settle();
+    expect(view()?.querySelector('h1')?.textContent).toBe('Alpha /workspace/demo-app');
+    expect(calls.length).toBe(callsBeforeReturn);
+  });
+
+  it('bounds cache size with LRU eviction when 12 tabs are opened', async () => {
+    const files: Record<string, FilePreview> = {};
+    const names: string[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const path = `file-${i}.md`;
+      names.push(path);
+      files[path] = ok(`/workspace/demo-app/${path}`, `# File ${i}`);
+    }
+    const { load, calls } = loader(files);
+    render(load);
+    for (const path of names) {
+      open(path);
+      await settle();
+    }
+    expect(calls).toHaveLength(12);
+
+    // The 8 most recent tabs (4..11) are warm cache hits (0 RPCs).
+    for (let i = 4; i < 12; i += 1) {
+      selectArtifact(SESSION_KEY, fileArtifactId('agent-alpha', names[i], '/workspace/demo-app'));
+      await settle();
+    }
+    expect(calls).toHaveLength(12);
+
+    // An evicted oldest tab (0) re-fetches cleanly.
+    selectArtifact(SESSION_KEY, fileArtifactId('agent-alpha', names[0], '/workspace/demo-app'));
+    await settle();
+    expect(calls).toHaveLength(13);
+    expect(view()?.querySelector('h1')?.textContent).toBe('File 0');
+  });
+
+  it('does not cache an in-flight load that finishes after a turn completes', async () => {
+    let resolveFirst!: (preview: FilePreview) => void;
+    let notesReads = 0;
+    const load: ArtifactLoader = async (_agentId, path, base) => {
+      if (path === 'notes.md') {
+        notesReads += 1;
+        if (notesReads === 1) {
+          return await new Promise<FilePreview>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return ok(`${base}/notes.md`, '# Post-Turn Fresh');
+      }
+      return ok(`${base}/${path}`, '# Other');
+    };
+    const { props } = render(load, { session: { ...SESSION, status: 'running' } as SessionSummary });
+    open('notes.md');
+    flushSync();
+
+    // Agent turn finishes while the first read is still in flight.
+    props.context = { ...props.context, session: { ...SESSION, status: 'idle' } as SessionSummary };
+    await settle();
+
+    resolveFirst(ok('/workspace/demo-app/notes.md', '# Pre-Turn Stale'));
+    await settle();
+
+    // Switching away and back re-reads fresh content instead of reusing the pre-turn response.
+    open('other.md');
+    await settle();
+    selectArtifact(SESSION_KEY, fileArtifactId('agent-alpha', 'notes.md', '/workspace/demo-app'));
+    await settle();
+    expect(notesReads).toBe(2);
+    expect(view()?.querySelector('h1')?.textContent).toBe('Post-Turn Fresh');
   });
 });

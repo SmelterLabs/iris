@@ -25,12 +25,19 @@
     type HighlightedSource,
   } from '../artifactRender';
   import {
+    artifactPreviewCacheKey,
+    createArtifactPreviewCache,
+  } from '../artifactPreviewCache';
+  import {
     artifactFileActions,
     previewWorkspaceFile,
     type ArtifactFileActions,
     type ArtifactLoader,
   } from '../artifactsIpc';
+  import { turnJustFinished } from '../changes';
   import { isRemoteHttpUrl } from '../inlineMedia';
+  import { completedMutatingToolCount } from '../sessionChanges';
+  import type { SessionStatus } from '../types';
   import { codeBlockText } from '../codeBlock';
   import { parseFileDiff } from '../diffLines';
   import { clearComments, commentsFor, saveComment, startComment } from '../fileCommentStore.svelte';
@@ -55,8 +62,9 @@
    * The Artifacts tab of the right rail: a shelf of the files opened in the session on
    * screen, and a reader for the one that is selected.
    *
-   * Only the selected file's content is held. It is read when its pill is shown and dropped
-   * (with its object URL) when another one is, so a long shelf costs a list of names.
+   * Recently viewed text previews and their rendered HTML/source stay warm in a bounded LRU
+   * (`artifactPreviewCache.ts`) so switching pills skips re-fetching and re-highlighting; binary
+   * object URLs are still revoked immediately when switching away or closing.
    */
   interface Props extends RightRailTabProps {
     /** Reads a file. Replaced in tests. */
@@ -95,6 +103,8 @@
         text: string | null;
         /** Object URL of an image or a PDF. */
         url: string | null;
+        /** Cache key when this text preview is backed by `previewCache`. */
+        cacheKey: string | null;
       };
 
   const sessionKey = $derived(artifactSessionKey(context.session));
@@ -106,8 +116,22 @@
   // What the view was loaded for, so a tab switch does not read the file again. Opening an
   // artifact again puts a new item object on the shelf, which reads it again.
   let loadedItem: ArtifactItem | null = null;
-  let loadedRound = -1;
+  let loadedRound = 0;
   let loadToken = 0;
+  const previewCache = createArtifactPreviewCache();
+  const seenItemsById = new Map<string, ArtifactItem>();
+  let lastShelfSession = '';
+  let lastShelfItems: ArtifactItem[] = [];
+  let lastRunScope = '';
+  let lastSessionStatus: SessionStatus | null = null;
+  let lastMutatingTools = 0;
+
+  function cacheKeyFor(target: ArtifactItem): string {
+    return artifactPreviewCacheKey(target, {
+      hostId: context.session?.hostId ?? null,
+      projectRoot: context.projectRoot ?? context.session?.cwd ?? null,
+    });
+  }
 
   // Choices that belong to one artifact and survive switching away and back.
   let htmlSource = $state<Record<string, boolean>>({});
@@ -128,7 +152,7 @@
     documentUrls = [];
   }
 
-  async function show(target: ArtifactItem) {
+  async function show(target: ArtifactItem, forceReload = false) {
     const token = ++loadToken;
     releaseView();
     imageSize = null;
@@ -136,7 +160,7 @@
     fileActionError = '';
     commentProblem = null;
     if (target.text !== null) {
-      view = { phase: 'ready', id: target.id, preview: null, text: target.text, url: null };
+      view = { phase: 'ready', id: target.id, preview: null, text: target.text, url: null, cacheKey: null };
       return;
     }
     if (target.format.kind === 'unsupported') {
@@ -152,6 +176,31 @@
       };
       return;
     }
+    const binary = target.format.kind === 'image' || target.format.kind === 'pdf';
+    const cacheKey = binary ? null : cacheKeyFor(target);
+    const seenKey = `${sessionKey}\0${target.id}`;
+    const prevSeen = seenItemsById.get(seenKey);
+    const reopened = prevSeen !== undefined && prevSeen !== target;
+    seenItemsById.set(seenKey, target);
+    if (cacheKey) {
+      if (forceReload || reopened) {
+        previewCache.delete(cacheKey);
+      } else {
+        const cached = previewCache.get(cacheKey);
+        if (cached) {
+          view = {
+            phase: 'ready',
+            id: target.id,
+            preview: cached.preview,
+            text: cached.text,
+            url: null,
+            cacheKey,
+          };
+          return;
+        }
+      }
+    }
+    const cacheEpoch = previewCache.invalidationVersion;
     view = { phase: 'loading', id: target.id };
     let preview: FilePreview;
     try {
@@ -160,7 +209,6 @@
       preview = failedPreview('error', target, '');
     }
     if (token !== loadToken) return;
-    const binary = target.format.kind === 'image' || target.format.kind === 'pdf';
     // The kind comes from the name that was asked for and the type from the file that was read,
     // which can differ: `report.pdf#x.svg`, or a symlink `manual.pdf` to an SVG.
     const notPdf = target.format.kind === 'pdf' && preview.mime !== PDF_MIME;
@@ -168,18 +216,24 @@
       if (binary && preview.encoding === 'base64' && !notPdf) {
         try {
           const url = base64ToObjectUrl(preview.content, preview.mime ?? 'application/octet-stream');
-          view = { phase: 'ready', id: target.id, preview: { ...preview, content: null }, text: null, url };
+          view = { phase: 'ready', id: target.id, preview: { ...preview, content: null }, text: null, url, cacheKey: null };
           return;
         } catch {
           preview = failedPreview('error', target, 'This file could not be decoded.');
         }
       } else if (!binary && preview.encoding === 'text') {
+        const meta = { ...preview, content: null };
+        const stored =
+          cacheKey && previewCache.invalidationVersion === cacheEpoch
+            ? previewCache.set(cacheKey, meta, preview.content)
+            : false;
         view = {
           phase: 'ready',
           id: target.id,
-          preview: { ...preview, content: null },
+          preview: meta,
           text: preview.content,
           url: null,
+          cacheKey: stored ? cacheKey : null,
         };
         return;
       } else {
@@ -188,6 +242,7 @@
     } else if (preview.status === 'ok') {
       preview = failedPreview('error', target, '');
     }
+    if (cacheKey) previewCache.delete(cacheKey);
     view = { phase: 'failed', id: target.id, preview, problem: describePreviewProblem(preview) };
   }
 
@@ -200,19 +255,63 @@
         loadToken += 1;
         releaseView();
         loadedItem = null;
+        loadedRound = round;
         view = { phase: 'idle' };
       });
       return;
     }
     if (target === loadedItem && round === loadedRound) return;
+    const forceReload = round !== loadedRound;
     loadedItem = target;
     loadedRound = round;
-    untrack(() => void show(target));
+    untrack(() => void show(target, forceReload));
+  });
+
+  // Evict closed or shelf-dropped pills for the active session.
+  $effect(() => {
+    const key = sessionKey;
+    const items = shelf.items;
+    untrack(() => {
+      if (key === lastShelfSession) {
+        const currentIds = new Set(items.map((entry) => entry.id));
+        for (const prev of lastShelfItems) {
+          if (!currentIds.has(prev.id)) {
+            previewCache.delete(cacheKeyFor(prev));
+            seenItemsById.delete(`${key}\0${prev.id}`);
+          }
+        }
+      }
+      lastShelfSession = key;
+      lastShelfItems = items;
+    });
+  });
+
+  // Invalidate cached previews for this agent when a turn or file-mutating tool finishes.
+  $effect(() => {
+    const session = context.session;
+    const scope = session ? `${session.hostId}\0${session.agentId}\0${session.id}` : '';
+    const status = session?.status ?? null;
+    const mutating = completedMutatingToolCount(context.activeRun ?? null);
+    untrack(() => {
+      if (scope !== lastRunScope) {
+        lastRunScope = scope;
+        lastSessionStatus = status;
+        lastMutatingTools = mutating;
+        return;
+      }
+      if (session && (turnJustFinished(lastSessionStatus, status) || mutating > lastMutatingTools)) {
+        previewCache.invalidateScope(session.hostId, session.agentId);
+      }
+      lastSessionStatus = status;
+      lastMutatingTools = mutating;
+    });
   });
 
   onDestroy(() => {
     loadToken += 1;
     releaseView();
+    previewCache.clear();
+    seenItemsById.clear();
     clearTimeout(copyTimer);
   });
 
@@ -231,11 +330,18 @@
   );
   const source = $derived.by<HighlightedSource | null>(() => {
     if (!ready || !item || !showsSource || ready.text === null || diff) return null;
-    return highlightSource(ready.text, item.format.language);
+    return previewCache.getOrHighlightSource(
+      ready.cacheKey,
+      ready.text,
+      item.format.language,
+      highlightSource,
+    );
   });
   const documentHtml = $derived(
     ready && kind === 'markdown' && ready.text !== null
-      ? renderMarkdown(ready.text, { cache: false })
+      ? previewCache.getOrRenderMarkdown(ready.cacheKey, ready.text, (text) =>
+          renderMarkdown(text, { cache: false }),
+        )
       : '',
   );
   const shownPath = $derived(ready?.preview?.path || failed?.preview.path || item?.path || '');
@@ -332,7 +438,11 @@
       commentProblem = null;
       if (contentVersion(now.text) !== shown) {
         if (target.text !== null) replaceArtifactText(key, target.id, now.text);
-        else view = { ...ready, text: now.text };
+        else {
+          const cacheKey = cacheKeyFor(target);
+          const stored = ready.preview ? previewCache.set(cacheKey, ready.preview, now.text) : false;
+          view = { ...ready, text: now.text, cacheKey: stored ? cacheKey : null };
+        }
         return;
       }
     }

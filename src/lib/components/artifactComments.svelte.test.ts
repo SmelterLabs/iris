@@ -222,6 +222,12 @@ describe('a document', () => {
     send()!.click();
     await settle();
     expect(messages[0]).toMatch(/^Two comments on brief\.md \(the file has changed since I commented\):/);
+
+    // Switching away and back keeps the refreshed file content, not the stale cached version.
+    await openFile('notes.txt');
+    document.querySelector<HTMLButtonElement>('[data-artifact-pill="brief.md"] .iris-artifact-pill-name')!.click();
+    await settle();
+    expect(q('.iris-artifact-doc h1')?.textContent).toBe('Our launch brief');
   });
 
   it('warns once when the file cannot be read again', async () => {
