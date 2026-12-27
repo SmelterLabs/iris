@@ -12,7 +12,7 @@ use crate::web_auth::{DeviceAuth, PairedDevice};
 use crate::{account_pool, agent_models, folders, provider_auth, restart_resume, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, voice, workspace_settings, AppState, IrisState};
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State as AxumState};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, Extensions, HeaderMap, HeaderValue, StatusCode, Version};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -32,6 +32,8 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
+use tower_http::compression::predicate::{Predicate, SizeAbove};
+use tower_http::compression::{CompressionLayer, CompressionLevel};
 use tower_http::services::{ServeDir, ServeFile};
 
 #[cfg(feature = "desktop")]
@@ -119,7 +121,7 @@ pub fn build_router(
         .merge(ctx.app_state().media.router("/api/media/{token}"))
         .route("/api/health", get(handle_health))
         .route("/api/events", get(handle_events))
-        .route("/api/cmd/{name}", post(handle_command))
+        .route("/api/cmd/{name}", post(handle_command).layer(compression()))
         .route(UPLOAD_ROUTE, post(handle_attachment_upload))
         .with_state(ctx);
     let router = match frontend {
@@ -133,6 +135,41 @@ pub fn build_router(
             router.layer(axum::middleware::from_fn_with_state(own_names, crate::web_auth::open_guard))
         }
     }
+}
+
+/// Commands whose answers are never compressed. The first three can hand out a secret of their
+/// own: a voice key or token, a sign-in code. The length of a compressed answer can give away a
+/// secret that stands next to text someone else chose. The others answer with pictures, which
+/// are compressed already, or with the random address of one file.
+const UNCOMPRESSED_COMMANDS: [&str; 8] = [
+    "voice_live",
+    "start_provider_login",
+    "poll_provider_login",
+    "attachments_preview",
+    "sent_image_thumbnails",
+    "sent_image_preview",
+    "resolve_inline_media",
+    "download_workspace_file",
+];
+
+/// Marks the answer of one of the `UNCOMPRESSED_COMMANDS`.
+#[derive(Clone)]
+struct Uncompressed;
+
+/// Compresses text for a browser that accepts it. It goes only on the frontend's files and the
+/// commands, so the event stream, media, uploads and everything `web_auth` answers itself
+/// (pairing, sign-in) stay as they are. The highest levels would make the main script a fifth
+/// smaller still, but take about 2 s of processor time for it; level 4 takes about 30 ms.
+fn compression() -> CompressionLayer<impl Predicate> {
+    // An answer below 1 KB fits one packet either way.
+    CompressionLayer::new().quality(CompressionLevel::Precise(4)).compress_when(SizeAbove::new(1024).and(
+        |_: StatusCode, _: Version, headers: &HeaderMap, extensions: &Extensions| {
+            let kind = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
+            let text = kind.starts_with("text/")
+                || ["json", "javascript", "svg+xml"].iter().any(|format| kind.contains(format));
+            text && extensions.get::<Uncompressed>().is_none()
+        },
+    ))
 }
 
 fn frontend_router(frontend: Frontend) -> Router {
@@ -159,6 +196,7 @@ fn frontend_router(frontend: Frontend) -> Router {
         )),
     };
     files
+        .layer(compression())
         .layer(axum::middleware::from_fn(static_cache_headers))
         .layer(axum::middleware::map_response(forbid_framing))
 }
@@ -198,6 +236,10 @@ async fn static_cache_headers(
     if resp.status().is_success() || resp.status() == StatusCode::NOT_MODIFIED {
         resp.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+        // Said on the short answers without a body too (304, `HEAD`), so a cache in between
+        // never hands a compressed file to a client that cannot read it.
+        resp.headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     }
     resp
 }
@@ -272,7 +314,7 @@ async fn handle_command(
     body: Option<Json<Value>>,
 ) -> Response {
     let args = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
-    match dispatch_command(&ctx, &name, args, paired.is_some()).await {
+    let mut resp = match dispatch_command(&ctx, &name, args, paired.is_some()).await {
         Ok(val) => {
             let mut resp = Json(val).into_response();
             resp.headers_mut().insert(
@@ -282,7 +324,11 @@ async fn handle_command(
             resp
         }
         Err((status, message)) => (status, Json(json!({ "error": message }))).into_response(),
+    };
+    if UNCOMPRESSED_COMMANDS.contains(&name.as_str()) {
+        resp.extensions_mut().insert(Uncompressed);
     }
+    resp
 }
 
 /// Where a browser sends a file of its own device to attach (see `handle_attachment_upload`).
@@ -2211,6 +2257,119 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn command_answers_are_compressed_but_not_secrets_media_events_or_the_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let page: String = (0..2000).map(|n| format!("Line {n} of an invented page.\n")).collect();
+        std::fs::write(dir.path().join("page.md"), &page).unwrap();
+        let (addr, devices, _, _server) = start(&cfg_path, true).await;
+        let base = format!("http://{addr}");
+        let cookie = pair(&devices);
+        let (session, events) = devices.session_of(cookie.split_once('=').unwrap().1);
+        let client = reqwest::Client::new();
+        let accepting = |request: reqwest::RequestBuilder, encodings: &str| {
+            request
+                .header("cookie", &cookie)
+                .header(crate::web_auth::SESSION_HEADER, &session)
+                .header("accept-encoding", encodings)
+                .send()
+        };
+        let command = |name: &str, args: Value| client.post(format!("{base}/api/cmd/{name}")).json(&args);
+        let preview = || command("preview_workspace_file", json!({ "agentId": "local-root", "path": "page.md", "base": dir.path() }));
+
+        // A second router wrapped in DecompressionLayer verifies compressed answers round-trip.
+        let roundtrip_router = build_router(
+            WebContext::from_headless(
+                Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap()),
+                Arc::new(AttachmentState::beside_config(&cfg_path)),
+            ),
+            None,
+            None,
+            Vec::new(),
+        )
+        .layer(tower_http::decompression::DecompressionLayer::new());
+        let roundtrip_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let roundtrip_base = format!("http://{}", roundtrip_listener.local_addr().unwrap());
+        let roundtrip_server = tokio::spawn(async move {
+            let _ = axum::serve(roundtrip_listener, roundtrip_router).await;
+        });
+
+        // The win, by count, through the whole router with pairing on.
+        let plain = accepting(preview(), "identity").await.unwrap();
+        assert!(plain.headers().get("content-encoding").is_none());
+        let plain = plain.bytes().await.unwrap();
+        assert!(plain.len() > page.len());
+        for (accepted, sent) in [("gzip, deflate", "gzip"), ("gzip, deflate, br, zstd", "br")] {
+            let answer = accepting(preview(), accepted).await.unwrap();
+            assert_eq!(answer.headers()["content-encoding"], sent);
+            assert_eq!(answer.headers()["cache-control"], "no-store");
+            let bytes = answer.bytes().await.unwrap().len();
+            assert!(bytes * 6 < plain.len(), "{sent}: {bytes} of {}", plain.len());
+            let decoded = client
+                .post(format!("{roundtrip_base}/api/cmd/preview_workspace_file"))
+                .header("accept-encoding", sent)
+                .json(&json!({ "agentId": "local-root", "path": "page.md", "base": dir.path() }))
+                .send()
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            assert_eq!(decoded, plain, "{sent}");
+        }
+        roundtrip_server.abort();
+
+        let untouched = |answer: &reqwest::Response| answer.headers().get("content-encoding").is_none();
+        let both = "gzip, br";
+        // An answer of the list, here one long enough to be compressed otherwise.
+        let sent = client.post(format!("{base}{UPLOAD_ROUTE}?name=note.txt")).header("content-type", UPLOAD_CONTENT_TYPE).body(page.clone());
+        let sent = accepting(sent, both).await.unwrap();
+        assert!(untouched(&sent));
+        let id = sent.json::<Value>().await.unwrap()["id"].clone();
+        let shown = accepting(command("attachments_preview", json!({ "id": id })), both).await.unwrap();
+        assert!(untouched(&shown));
+        assert!(shown.bytes().await.unwrap().len() > 1024);
+
+        // Media keeps its ranges.
+        let offered = command("download_workspace_file", json!({ "agentId": "local-root", "path": "page.md", "base": dir.path() }));
+        let offered: Value = accepting(offered, both).await.unwrap().json().await.unwrap();
+        let media = client.get(format!("{base}{}", offered["url"].as_str().unwrap())).header("range", "bytes=0-1999");
+        let media = accepting(media, both).await.unwrap();
+        assert_eq!(media.status(), 206);
+        assert!(untouched(&media));
+        assert_eq!(media.bytes().await.unwrap(), page.as_bytes()[..2000]);
+
+        let stream = accepting(client.get(format!("{base}{events}")), both).await.unwrap();
+        assert_eq!(stream.status(), 200);
+        assert!(untouched(&stream));
+        // Emit a single small event while the stream stays open; it must arrive right away
+        // without waiting for a compression buffer to fill or the stream to close.
+        let saved = accepting(
+            command("save_ui_preferences", json!({ "ui": { "groupBy": "agent" }, "by": "sse-check" })),
+            both,
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.status(), 200);
+        let mut sse = stream.bytes_stream();
+        let mut parser = crate::gateway::SseParser::default();
+        let seen = read_events(&mut sse, &mut parser, |name, data| {
+            name == crate::UI_CHANGED_EVENT && data["by"] == "sse-check"
+        })
+        .await;
+        assert!(seen.iter().any(|(name, data)| name == crate::UI_CHANGED_EVENT && data["by"] == "sse-check"));
+
+        // What answers before a device is known, the long pairing page included.
+        for path in ["/", "/pair", "/api/health", crate::web_auth::DEVICE_ROUTE] {
+            let answer = client.get(format!("{base}{path}")).header("accept-encoding", both).send().await.unwrap();
+            assert!(untouched(&answer), "{path}");
+        }
+        let device = accepting(client.get(format!("{base}{}", crate::web_auth::DEVICE_ROUTE)), both).await.unwrap();
+        assert_eq!(device.status(), 200);
+        assert!(untouched(&device));
+    }
+
+    #[tokio::test]
     async fn an_upload_cut_short_by_removing_its_device_leaves_no_file_behind() {
         use tokio::io::AsyncReadExt;
         let dir = tempfile::tempdir().unwrap();
@@ -2517,6 +2676,124 @@ mod frontend_tests {
                 assert_eq!(sent("x-frame-options"), ["DENY"], "{source}: {method} {path}");
             }
             server.abort();
+        }
+    }
+
+    /// Every name on the list is a command, so renaming one does not quietly start compressing it.
+    #[test]
+    fn the_uncompressed_commands_exist() {
+        let source = include_str!("web_server.rs");
+        let dispatcher = &source[source.find("async fn dispatch_command").unwrap()..];
+        for command in UNCOMPRESSED_COMMANDS {
+            assert!(dispatcher.contains(&format!("\"{command}\" =>")), "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn files_of_text_are_compressed_for_who_accepts_it_and_nothing_else_changes() {
+        let script: String = (0..4000).map(|n| format!("export const value{n} = {n};\n")).collect();
+        let files = [
+            ("app.js", "text/javascript", script.clone()),
+            ("tiny.js", "text/javascript", "export {};".to_string()),
+            ("photo.png", "image/png", script.clone()),
+            ("face.woff2", "font/woff2", script.clone()),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("assets")).unwrap();
+        std::fs::write(dir.path().join("index.html"), "<!doctype html>app").unwrap();
+        for (name, _, body) in &files {
+            std::fs::write(dir.path().join("assets").join(name), body).unwrap();
+        }
+        let lookup = Arc::new(move |path: &str| {
+            let (_, mime_type, body) = files.iter().find(|(name, ..)| path == format!("/assets/{name}"))?;
+            Some(FrontendFile { bytes: body.clone().into(), mime_type: mime_type.to_string() })
+        });
+        let client = reqwest::Client::new();
+
+        for source in ["folder", "lookup"] {
+            let frontend = || match source {
+                "folder" => Frontend::Dir(dir.path().to_path_buf()),
+                _ => Frontend::Lookup(lookup.clone()),
+            };
+            let mut servers = Vec::new();
+            let mut handles = Vec::new();
+            // The second one reads its answers back, so what it sends is what a browser sees.
+            for router in [
+                frontend_router(frontend()),
+                frontend_router(frontend()).layer(tower_http::decompression::DecompressionLayer::new()),
+            ] {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                servers.push(format!("http://{}/assets", listener.local_addr().unwrap()));
+                handles.push(tokio::spawn(async move { let _ = axum::serve(listener, router).await; }));
+            }
+            let ask = |method: &str, name: &str, headers: &[(&str, &str)]| {
+                let mut request = client.request(method.parse().unwrap(), format!("{}/{name}", servers[0]));
+                for (header, value) in headers {
+                    request = request.header(*header, *value);
+                }
+                request.send()
+            };
+            let encoding = |answer: &reqwest::Response| {
+                answer.headers().get("content-encoding").map(|v| v.to_str().unwrap().to_string())
+            };
+
+            // The win, by count: the script arrives in less than a fifth of its bytes.
+            for (accepted, sent) in [("gzip, deflate", "gzip"), ("gzip, deflate, br, zstd", "br"), ("br;q=0, gzip", "gzip")] {
+                let answer = ask("GET", "app.js", &[("accept-encoding", accepted)]).await.unwrap();
+                assert_eq!(encoding(&answer).as_deref(), Some(sent), "{source}: {accepted}");
+                assert_eq!(answer.headers()["vary"], "accept-encoding", "{source}: {accepted}");
+                assert_eq!(answer.headers()["content-type"], "text/javascript", "{source}: {accepted}");
+                assert_eq!(answer.headers()["cache-control"], static_cache_control("/assets/app.js"));
+                // No browser may try to go on from the middle of a compressed file.
+                assert!(answer.headers().get("accept-ranges").is_none(), "{source}: {accepted}");
+                let bytes = answer.bytes().await.unwrap().len();
+                assert!(bytes * 5 < script.len(), "{source}: {accepted} {bytes} of {}", script.len());
+                let read = client.get(format!("{}/app.js", servers[1])).header("accept-encoding", sent);
+                assert!(read.send().await.unwrap().text().await.unwrap() == script, "{source}: {sent}");
+            }
+
+            // Who does not ask gets the file as it is, and so does everybody for the rest.
+            for (name, headers) in [
+                ("app.js", &[][..]),
+                ("app.js", &[("accept-encoding", "identity")][..]),
+                ("app.js", &[("accept-encoding", "gzip;q=0, br;q=0")][..]),
+                ("tiny.js", &[("accept-encoding", "gzip, br")][..]),
+                ("photo.png", &[("accept-encoding", "gzip, br")][..]),
+                ("face.woff2", &[("accept-encoding", "gzip, br")][..]),
+            ] {
+                let answer = ask("GET", name, headers).await.unwrap();
+                assert_eq!(encoding(&answer), None, "{source}: {name} {headers:?}");
+                assert_eq!(answer.headers()["vary"], "accept-encoding", "{source}: {name}");
+                let whole = if name == "tiny.js" { "export {};" } else { &script };
+                assert_eq!(answer.content_length(), Some(whole.len() as u64), "{source}: {name}");
+                assert!(answer.text().await.unwrap() == whole, "{source}: {name} {headers:?}");
+            }
+
+            let head = ask("HEAD", "app.js", &[("accept-encoding", "gzip, br")]).await.unwrap();
+            assert_eq!(head.status(), 200, "{source}");
+            assert_eq!(head.headers()["vary"], "accept-encoding", "{source}");
+            assert_eq!(head.bytes().await.unwrap().len(), 0, "{source}");
+
+            if source == "folder" {
+                let part = [("accept-encoding", "gzip, br"), ("range", "bytes=100-4099")];
+                let answer = ask("GET", "app.js", &part).await.unwrap();
+                assert_eq!(answer.status(), 206);
+                assert_eq!(encoding(&answer), None);
+                assert_eq!(answer.headers()["content-range"], format!("bytes 100-4099/{}", script.len()));
+                assert_eq!(answer.bytes().await.unwrap(), script.as_bytes()[100..4100]);
+
+                let first = ask("GET", "app.js", &[("accept-encoding", "gzip, br")]).await.unwrap();
+                let changed = first.headers()["last-modified"].to_str().unwrap();
+                let again = [("accept-encoding", "gzip, br"), ("if-modified-since", changed)];
+                let answer = ask("GET", "app.js", &again).await.unwrap();
+                assert_eq!(answer.status(), 304);
+                assert_eq!(encoding(&answer), None);
+                assert_eq!(answer.headers()["vary"], "accept-encoding");
+                assert_eq!(answer.bytes().await.unwrap().len(), 0);
+            }
+            for handle in handles {
+                handle.abort();
+            }
         }
     }
 
