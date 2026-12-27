@@ -254,7 +254,10 @@ impl DeviceAuth {
         if let Some(token) = headers.get(SESSION_HEADER).and_then(|v| v.to_str().ok()) {
             return position_of_secret(sessions().map(|s| s.token_hash.as_str()), token).is_some();
         }
-        let stream = request.uri().query().and_then(|query| query.strip_prefix("session="));
+        let stream = request
+            .uri()
+            .query()
+            .and_then(|query| query.split('&').find_map(|part| part.strip_prefix("session=")));
         if let (true, Some(token)) = (path == EVENTS_ROUTE, stream) {
             return position_of_secret(sessions().map(|s| s.stream_hash.as_str()), token).is_some();
         }

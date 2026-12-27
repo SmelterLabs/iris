@@ -24,10 +24,10 @@ use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::broadcast;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
@@ -85,8 +85,9 @@ impl WebContext {
         }
     }
 
-    fn subscribe_events(&self) -> broadcast::Receiver<crate::WebEvent> {
-        self.app_state().web_events.subscribe()
+    fn subscribe_events(&self, epoch: Option<&str>, after_seq: Option<u64>) -> crate::ReplaySubscription {
+        let state = self.app_state();
+        state.web_event_replay.subscribe(&state.web_events, epoch, after_seq)
     }
 }
 
@@ -229,16 +230,91 @@ async fn handle_health() -> impl IntoResponse {
     }))
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct EventsQuery {
+    after_seq: Option<String>,
+    epoch: Option<String>,
+}
+
+fn parse_event_cursor(
+    query: Option<&EventsQuery>,
+    headers: &HeaderMap,
+) -> (Option<String>, Option<u64>) {
+    // Browsers only attach `Last-Event-ID` when natively auto-reconnecting an existing
+    // EventSource, so it is strictly newer than any `?after_seq=` baked into that EventSource's
+    // original URL. Malformed headers fail closed instead of falling back to a stale query.
+    if let Some(raw) = headers.get("last-event-id") {
+        let Ok(raw) = raw.to_str() else {
+            return (None, None);
+        };
+        let Some((epoch, seq)) = raw.rsplit_once(':') else {
+            return (None, None);
+        };
+        let epoch = epoch.trim();
+        let Ok(seq) = seq.trim().parse::<u64>() else {
+            return (None, None);
+        };
+        if epoch.is_empty() {
+            return (None, None);
+        }
+        return (Some(epoch.to_string()), Some(seq));
+    }
+    if let Some(q) = query {
+        if q.epoch.is_some() || q.after_seq.is_some() {
+            let epoch = q.epoch.as_deref().filter(|s| !s.is_empty()).map(str::to_string);
+            let after_seq = q.after_seq.as_deref().and_then(|s| s.parse::<u64>().ok());
+            return (epoch, after_seq);
+        }
+    }
+    (None, None)
+}
+
 async fn handle_events(
     AxumState(ctx): AxumState<WebContext>,
+    query: Result<Query<EventsQuery>, axum::extract::rejection::QueryRejection>,
+    headers: HeaderMap,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let rx = ctx.subscribe_events();
-    let stream = BroadcastStream::new(rx).filter_map(|item| match item {
+    let (req_epoch, after_seq) = parse_event_cursor(query.as_ref().ok().map(|q| &q.0), &headers);
+    let sub = ctx.subscribe_events(req_epoch.as_deref(), after_seq);
+    let epoch = sub.epoch;
+    let snapshot_seq = sub.seq;
+    let mut initial_frames: Vec<Result<Event, Infallible>> = Vec::with_capacity(sub.replay.len() + 1);
+    for ev in sub.replay {
+        initial_frames.push(Ok(
+            Event::default()
+                .id(format!("{epoch}:{}", ev.seq))
+                .event(ev.event)
+                .data(ev.data.as_ref()),
+        ));
+    }
+    let sync_data = json!({
+        "epoch": &epoch,
+        "seq": snapshot_seq,
+        "caughtUp": sub.caught_up,
+    })
+    .to_string();
+    initial_frames.push(Ok(
+        Event::default()
+            .id(format!("{epoch}:{snapshot_seq}"))
+            .event(SYNC_EVENT)
+            .data(sync_data),
+    ));
+
+    let stream_seq = Arc::new(AtomicU64::new(snapshot_seq));
+    let live_epoch = epoch.clone();
+    let live_seq = Arc::clone(&stream_seq);
+    let stream = BroadcastStream::new(sub.rx).filter_map(move |item| match item {
         // Only takes up room in the channel (see `WebEvent`).
         Ok(ev) if ev.event.is_empty() => None,
+        Ok(ev) if ev.seq > 0 && ev.seq <= snapshot_seq => None,
         Ok(ev) => {
             let data = serde_json::to_string(&ev.payload).unwrap_or_else(|_| "null".to_string());
-            Some(Ok(Event::default().event(ev.event).data(data)))
+            let mut frame = Event::default().event(ev.event).data(data);
+            if ev.seq > 0 {
+                live_seq.store(ev.seq, Ordering::Release);
+                frame = frame.id(format!("{live_epoch}:{}", ev.seq));
+            }
+            Some(Ok(frame))
         }
         // This client was too slow and the oldest events are gone. Told here, between what it has
         // and what comes next, it can hold back the rest until it has asked for them.
@@ -249,17 +325,35 @@ async fn handle_events(
     // A named event on a timer, beside the comment keep-alive: a page cannot see comments, so
     // without this it has no way to tell a quiet stream from a dead one. A phone or tablet
     // kills the connection of a page in the background without the page being told.
-    let heartbeat = futures_util::stream::unfold((), |()| async {
-        tokio::time::sleep(HEARTBEAT_INTERVAL).await;
-        Some((Ok(Event::default().event(HEARTBEAT_EVENT).data("{}")), ()))
+    let hb_epoch = epoch;
+    let hb_seq = stream_seq;
+    let heartbeat = futures_util::stream::unfold((), move |()| {
+        let hb_epoch = hb_epoch.clone();
+        let hb_seq = Arc::clone(&hb_seq);
+        async move {
+            tokio::time::sleep(HEARTBEAT_INTERVAL).await;
+            let seq = hb_seq.load(Ordering::Acquire);
+            let data = json!({ "epoch": hb_epoch, "seq": seq }).to_string();
+            Some((
+                Ok(Event::default()
+                    .id(format!("{hb_epoch}:{seq}"))
+                    .event(HEARTBEAT_EVENT)
+                    .data(data)),
+                (),
+            ))
+        }
     });
-    Sse::new(futures_util::stream::select(stream, heartbeat)).keep_alive(
+    let initial = futures_util::stream::iter(initial_frames);
+    let tail = futures_util::stream::select(stream, heartbeat);
+    Sse::new(futures_util::StreamExt::chain(initial, tail)).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(20))
             .text("ping"),
     )
 }
 
+/// Name of the initial cursor-sync event of `/api/events`; the frontend's `SYNC_EVENT`.
+pub const SYNC_EVENT: &str = "iris://sync";
 /// Name of the timer event of `/api/events`; the frontend's `HEARTBEAT_EVENT`.
 pub const HEARTBEAT_EVENT: &str = "iris://heartbeat";
 /// The frontend treats 35 s without any event as a dead stream.
@@ -1477,6 +1571,7 @@ pub fn resolve_dist_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+    use tokio::sync::broadcast;
 
     #[tokio::test]
     async fn health_and_bootstrap_work_over_http() {
@@ -1911,6 +2006,205 @@ mod tests {
         assert_eq!(turns, json!([]));
         server.abort();
         gateway.abort();
+    }
+
+    #[test]
+    fn event_replay_ring_enforces_count_and_byte_caps_and_fails_closed() {
+        let (tx, _) = broadcast::channel(64);
+        let replay = crate::WebEventReplay::with_limits(4, 128);
+        let epoch = replay.epoch().to_string();
+
+        // Zero-gap at seq 0 before any events.
+        let sub0 = replay.subscribe(&tx, Some(&epoch), Some(0));
+        assert!(sub0.caught_up);
+        assert!(sub0.replay.is_empty());
+        assert_eq!(sub0.seq, 0);
+
+        // Emit 3 small events (all fit within 4 events and 128 bytes).
+        for n in 1..=3 {
+            replay.publish(&tx, "ev".into(), json!({ "n": n }), 0);
+        }
+        let sub_all = replay.subscribe(&tx, Some(&epoch), Some(0));
+        assert!(sub_all.caught_up);
+        assert_eq!(sub_all.seq, 3);
+        assert_eq!(sub_all.replay.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2, 3]);
+
+        // Emit 3 more events -> count cap (4) evicts seq 1 and 2; retained are [3, 4, 5, 6].
+        for n in 4..=6 {
+            replay.publish(&tx, "ev".into(), json!({ "n": n }), 0);
+        }
+        let sub_miss = replay.subscribe(&tx, Some(&epoch), Some(1));
+        assert!(!sub_miss.caught_up);
+        assert!(sub_miss.replay.is_empty());
+        let sub_edge = replay.subscribe(&tx, Some(&epoch), Some(2));
+        assert!(sub_edge.caught_up);
+        assert_eq!(sub_edge.replay.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3, 4, 5, 6]);
+
+        // Byte cap (128 B): emitting two 80-byte events evicts earlier entries.
+        let pad = "x".repeat(64);
+        replay.publish(&tx, "big".into(), json!({ "p": pad }), 0); // seq 7 (~77 B)
+        replay.publish(&tx, "big".into(), json!({ "p": pad }), 0); // seq 8 (~77 B) -> evicts through 7
+        let sub_byte_evicted = replay.subscribe(&tx, Some(&epoch), Some(6));
+        assert!(!sub_byte_evicted.caught_up);
+        let sub_byte_kept = replay.subscribe(&tx, Some(&epoch), Some(7));
+        assert!(sub_byte_kept.caught_up);
+        assert_eq!(sub_byte_kept.replay.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![8]);
+
+        // Single oversized event (> 128 B) clears ring and marks seq 9 evicted.
+        let huge = "y".repeat(200);
+        replay.publish(&tx, "huge".into(), json!({ "p": huge }), 0); // seq 9
+        let sub_before_huge = replay.subscribe(&tx, Some(&epoch), Some(8));
+        assert!(!sub_before_huge.caught_up);
+        // A client already at seq 9 still catches up with zero gap.
+        let sub_at_huge = replay.subscribe(&tx, Some(&epoch), Some(9));
+        assert!(sub_at_huge.caught_up);
+        assert!(sub_at_huge.replay.is_empty());
+
+        // Future seq or wrong epoch always fails closed.
+        assert!(!replay.subscribe(&tx, Some(&epoch), Some(10)).caught_up);
+        assert!(!replay.subscribe(&tx, Some("other-epoch"), Some(9)).caught_up);
+        assert!(!replay.subscribe(&tx, None, Some(9)).caught_up);
+        assert!(!replay.subscribe(&tx, Some(&epoch), None).caught_up);
+    }
+
+    #[tokio::test]
+    async fn events_endpoint_replays_small_gaps_and_fails_closed_on_epoch_overflow_or_bad_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(
+            WebContext::from_headless(Arc::clone(&app_state), att_state),
+            None,
+            None,
+            Vec::new(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let epoch = app_state.web_event_replay.epoch().to_string();
+
+        // 1. Fresh connection receives iris://sync with caughtUp=false and current (epoch, seq).
+        let mut stream = client.get(format!("{base}/api/events")).send().await.unwrap().bytes_stream();
+        let mut parser = crate::gateway::SseParser::default();
+        let first = read_events(&mut stream, &mut parser, |name, _| name == SYNC_EVENT).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].0, SYNC_EVENT);
+        assert_eq!(first[0].1, json!({ "epoch": epoch, "seq": 0, "caughtUp": false }));
+        drop(stream);
+
+        // 2. Zero-gap reconnect with matching epoch & seq=0 confirms caughtUp=true.
+        let mut stream = client
+            .get(format!("{base}/api/events?after_seq=0&epoch={epoch}"))
+            .send()
+            .await
+            .unwrap()
+            .bytes_stream();
+        let mut parser = crate::gateway::SseParser::default();
+        let sync0 = read_events(&mut stream, &mut parser, |name, _| name == SYNC_EVENT).await;
+        assert_eq!(sync0.len(), 1);
+        assert_eq!(sync0[0].1, json!({ "epoch": epoch, "seq": 0, "caughtUp": true }));
+        drop(stream);
+
+        // 3. Emit 10 events while disconnected -> reconnect replays exact 10 in order, then sync caughtUp=true, then live 11 without duplicates.
+        for n in 1..=10 {
+            app_state.emit_event("iris://test-item", &json!({ "n": n }));
+        }
+        let mut stream = client
+            .get(format!("{base}/api/events?after_seq=0&epoch={epoch}"))
+            .send()
+            .await
+            .unwrap()
+            .bytes_stream();
+        let mut parser = crate::gateway::SseParser::default();
+        let replayed = read_events(&mut stream, &mut parser, |name, _| name == SYNC_EVENT).await;
+        assert_eq!(replayed.len(), 11);
+        let nums: Vec<i64> = replayed[..10].iter().map(|(name, d)| {
+            assert_eq!(name, "iris://test-item");
+            d["n"].as_i64().unwrap()
+        }).collect();
+        assert_eq!(nums, (1..=10).collect::<Vec<_>>());
+        assert_eq!(replayed[10].0, SYNC_EVENT);
+        assert_eq!(replayed[10].1, json!({ "epoch": epoch, "seq": 10, "caughtUp": true }));
+        app_state.emit_event("iris://test-item", &json!({ "n": 11 }));
+        let live = read_events(&mut stream, &mut parser, |_, d| d["n"] == json!(11)).await;
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].1, json!({ "n": 11 }));
+        drop(stream);
+
+        // 4. Native EventSource Last-Event-ID (<epoch>:<seq>) replays missed events and overrides a stale URL query.
+        let mut stream = client
+            .get(format!("{base}/api/events?after_seq=0&epoch={epoch}"))
+            .header("last-event-id", format!("{epoch}:8"))
+            .send()
+            .await
+            .unwrap()
+            .bytes_stream();
+        let mut parser = crate::gateway::SseParser::default();
+        let via_header = read_events(&mut stream, &mut parser, |name, _| name == SYNC_EVENT).await;
+        let nums: Vec<i64> = via_header[..via_header.len() - 1]
+            .iter()
+            .map(|(_, d)| d["n"].as_i64().unwrap())
+            .collect();
+        assert_eq!(nums, vec![9, 10, 11]);
+        assert_eq!(via_header.last().unwrap().1["caughtUp"], json!(true));
+        drop(stream);
+
+        // 5. Epoch mismatch, future seq, invalid query params, and bare Last-Event-ID all fail closed (200 SSE + caughtUp=false).
+        for bad_url in [
+            format!("{base}/api/events?after_seq=11&epoch=wrong-boot"),
+            format!("{base}/api/events?after_seq=999&epoch={epoch}"),
+            format!("{base}/api/events?after_seq=notanumber&epoch={epoch}"),
+            format!("{base}/api/events?after_seq=-1&epoch={epoch}"),
+            format!("{base}/api/events?after_seq=11"),
+            format!("{base}/api/events?epoch={epoch}"),
+        ] {
+            let resp = client.get(&bad_url).send().await.unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::OK, "{bad_url}");
+            let mut stream = resp.bytes_stream();
+            let mut parser = crate::gateway::SseParser::default();
+            let evs = read_events(&mut stream, &mut parser, |name, _| name == SYNC_EVENT).await;
+            assert_eq!(evs.len(), 1, "{bad_url}");
+            assert_eq!(evs[0].1["caughtUp"], json!(false), "{bad_url}");
+        }
+
+        // 6. Count-cap ring overflow (>256 events) fails closed with caughtUp=false.
+        for n in 12..=300 {
+            app_state.emit_event("iris://test-item", &json!({ "n": n }));
+        }
+        let mut stream = client
+            .get(format!("{base}/api/events?after_seq=10&epoch={epoch}"))
+            .send()
+            .await
+            .unwrap()
+            .bytes_stream();
+        let mut parser = crate::gateway::SseParser::default();
+        let overflow = read_events(&mut stream, &mut parser, |name, _| name == SYNC_EVENT).await;
+        assert_eq!(overflow.len(), 1);
+        assert_eq!(overflow[0].1, json!({ "epoch": epoch, "seq": 300, "caughtUp": false }));
+        drop(stream);
+
+        // 7. Byte-cap ring overflow (>2 MiB) fails closed with caughtUp=false.
+        let big_chunk = "z".repeat(512 * 1024);
+        for k in 0..6 {
+            app_state.emit_event("iris://big-item", &json!({ "k": k, "blob": big_chunk }));
+        }
+        let mut stream = client
+            .get(format!("{base}/api/events?after_seq=300&epoch={epoch}"))
+            .send()
+            .await
+            .unwrap()
+            .bytes_stream();
+        let mut parser = crate::gateway::SseParser::default();
+        let byte_overflow = read_events(&mut stream, &mut parser, |name, _| name == SYNC_EVENT).await;
+        assert_eq!(byte_overflow.len(), 1);
+        assert_eq!(byte_overflow[0].1, json!({ "epoch": epoch, "seq": 306, "caughtUp": false }));
+        drop(stream);
+
+        server.abort();
     }
 
     #[tokio::test]
