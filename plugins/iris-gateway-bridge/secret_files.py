@@ -17,9 +17,11 @@ from __future__ import annotations
 import os
 import stat
 import sys
-from typing import Any, Iterator, Optional
+import threading
+import time
+from typing import Any, Iterator, NamedTuple, Optional
 
-from .local_links import check, is_file, realpath
+from .local_links import check, is_file, is_link, is_link_status, realpath
 
 # Every list is in lowercase, without the dot of an extension and with ``/`` between folders.
 
@@ -165,18 +167,49 @@ def _folders_above(path: str) -> Iterator[str]:
         path = above
 
 
-def _known_hermes_homes() -> list[str]:
-    """The Hermes homes of this account, and in each the homes of its named profiles."""
+_RACY_CLEAN_NS = 100_000_000  # 100 ms: wider than NTFS (15.6 ms) and Linux coarse mtime ticks
+_HERMES_CONSTANTS_MISSING = False
+_CACHE_LOCK = threading.Lock()
+_WIN_FINAL_PATH: Any = None
+
+
+class _RootsSnapshot(NamedTuple):
+    seed_key: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]
+    watches: tuple[tuple[str, Optional[tuple[int, ...]], Optional[str]], ...]
+    homes: frozenset[str]
+    linked: frozenset[str]
+    iris: frozenset[str]
+
+
+_ROOTS_CACHE: Optional[_RootsSnapshot] = None
+
+
+def _gateway_hermes_home() -> str:
+    global _HERMES_CONSTANTS_MISSING
+    mod = sys.modules.get("hermes_constants")
+    if mod is None:
+        if _HERMES_CONSTANTS_MISSING:
+            return ""
+        try:
+            import hermes_constants as mod  # type: ignore[import-not-found]
+        except Exception:  # outside a gateway, or a Hermes without it
+            _HERMES_CONSTANTS_MISSING = True
+            return ""
+    try:
+        return str(mod.get_hermes_home() or "")
+    except Exception:
+        return ""
+
+
+def _seed_hermes_homes() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Configured Hermes homes and the ``profiles`` folders to scan for named profiles."""
     named = [os.environ.get("HERMES_HOME", ""), os.path.join("~", ".hermes")]
     if local := os.environ.get("LOCALAPPDATA"):
         named.append(os.path.join(local, "hermes"))
-    try:
-        from hermes_constants import get_hermes_home
-
-        named.append(str(get_hermes_home() or ""))
-    except Exception:  # outside a gateway, or a Hermes without it
-        pass
-    homes: list[str] = []
+    if gw := _gateway_hermes_home():
+        named.append(gw)
+    seeds: list[str] = []
+    profile_dirs: list[str] = []
     for name in filter(None, map(str.strip, named)):
         home = os.path.abspath(os.path.expanduser(name))
         if _is_network_path(home):
@@ -184,9 +217,18 @@ def _known_hermes_homes() -> list[str]:
         # The gateway of a named profile runs in ``<main home>/profiles/<name>``.
         above, folder = os.path.split(os.path.dirname(home))
         main = above if folder.lower() == "profiles" else home
-        homes += [home, main]
+        seeds += [home, main]
+        profile_dirs.append(os.path.join(main, "profiles"))
+    return tuple(dict.fromkeys(seeds)), tuple(dict.fromkeys(profile_dirs))
+
+
+def _known_hermes_homes() -> list[str]:
+    """The Hermes homes of this account, and in each the homes of its named profiles."""
+    seeds, profile_dirs = _seed_hermes_homes()
+    homes = list(seeds)
+    for pdir in profile_dirs:
         try:
-            with os.scandir(os.path.join(main, "profiles")) as entries:
+            with os.scandir(pdir) as entries:
                 homes += [entry.path for entry in entries]
         except OSError:
             pass
@@ -252,22 +294,177 @@ def _file_holds_iris_keys(path: str) -> bool:
             return False
 
 
+def _stat_sig(st: os.stat_result) -> tuple[int, ...]:
+    return (
+        st.st_dev,
+        st.st_ino,
+        st.st_mode,
+        st.st_size,
+        st.st_nlink,
+        st.st_mtime_ns,
+        st.st_ctime_ns,
+        getattr(st, "st_reparse_tag", 0),
+    )
+
+
+def _snapshot_valid(snap: _RootsSnapshot) -> bool:
+    for path, expected_sig, expected_link in snap.watches:
+        try:
+            st = os.lstat(path)
+        except OSError:
+            if expected_sig is not None:
+                return False
+            continue
+        if expected_sig is None or _stat_sig(st) != expected_sig:
+            return False
+        if expected_link is not None:
+            try:
+                if os.readlink(path) != expected_link:
+                    return False
+            except OSError:
+                return False
+    return True
+
+
+def _build_roots_snapshot(
+    seed_homes: tuple[str, ...], profile_dirs: tuple[str, ...], iris_folders: tuple[str, ...]
+) -> tuple[_RootsSnapshot, bool]:
+    now_ns = time.time_ns()
+    watched: dict[str, tuple[Optional[tuple[int, ...]], Optional[str]]] = {}
+    racy = False
+
+    def watch(path: str) -> bool:
+        nonlocal racy
+        if path in watched:
+            return watched[path][0] is not None
+        try:
+            st = os.lstat(path)
+        except OSError:
+            watched[path] = (None, None)
+            return False
+        if st.st_mtime_ns > now_ns or (now_ns - st.st_mtime_ns) < _RACY_CLEAN_NS:
+            racy = True
+        link_target: Optional[str] = None
+        if is_link_status(st):
+            try:
+                link_target = os.readlink(path)
+            except OSError:
+                racy = True
+        watched[path] = (_stat_sig(st), link_target)
+        return True
+
+    home_keys: set[str] = set()
+    linked_keys: set[str] = set()
+    iris_keys: set[str] = set()
+    all_homes: list[str] = []
+
+    for home in seed_homes:
+        watch(home)
+        all_homes.append(home)
+        home_keys.add(_key(home))
+        if not _is_network_path(home):
+            try:
+                real = realpath(home)
+            except OSError:
+                pass
+            else:
+                home_keys.add(_key(real))
+                if real != home:
+                    watch(real)
+
+    for pdir in profile_dirs:
+        if not watch(pdir):
+            continue
+        try:
+            real_pdir: Optional[str] = realpath(pdir)
+        except OSError:
+            real_pdir = None
+        else:
+            if real_pdir != pdir:
+                watch(real_pdir)
+        try:
+            with os.scandir(pdir) as entries:
+                for entry in entries:
+                    epath = entry.path
+                    all_homes.append(epath)
+                    watch(epath)
+                    home_keys.add(_key(epath))
+                    if is_link(entry) or real_pdir is None:
+                        try:
+                            real = realpath(epath)
+                        except OSError:
+                            pass
+                        else:
+                            home_keys.add(_key(real))
+                            if real != epath:
+                                watch(real)
+                    else:
+                        home_keys.add(_key(os.path.join(real_pdir, entry.name)))
+        except OSError:
+            pass
+
+    for home in dict.fromkeys(all_homes):
+        if watched.get(home, (None, None))[0] is None:
+            continue
+        for name in HERMES_LINKED_FILES:
+            path = os.path.join(home, name)
+            if os.path.islink(path):
+                watch(path)
+                linked_keys |= _both_keys(path)
+
+    for folder in iris_folders:
+        watch(folder)
+        iris_keys.add(_key(folder))
+        if not _is_network_path(folder):
+            try:
+                real = realpath(folder)
+            except OSError:
+                pass
+            else:
+                iris_keys.add(_key(real))
+                if real != folder:
+                    watch(real)
+
+    snap = _RootsSnapshot(
+        seed_key=(seed_homes, profile_dirs, iris_folders),
+        watches=tuple((p, sig, lnk) for p, (sig, lnk) in watched.items()),
+        homes=frozenset(home_keys),
+        linked=frozenset(linked_keys),
+        iris=frozenset(iris_keys),
+    )
+    return snap, racy
+
+
+def _roots_snapshot() -> _RootsSnapshot:
+    global _ROOTS_CACHE
+    seed_homes, profile_dirs = _seed_hermes_homes()
+    iris_folders = tuple(dict.fromkeys(_iris_folders()))
+    seed_key = (seed_homes, profile_dirs, iris_folders)
+    snap = _ROOTS_CACHE
+    if snap is not None and snap.seed_key == seed_key and _snapshot_valid(snap):
+        return snap
+    with _CACHE_LOCK:
+        snap = _ROOTS_CACHE
+        if snap is not None and snap.seed_key == seed_key and _snapshot_valid(snap):
+            return snap
+        snap, racy = _build_roots_snapshot(seed_homes, profile_dirs, iris_folders)
+        _ROOTS_CACHE = None if racy else snap
+        return snap
+
+
 class SecretRule:
     """The rule for files on this computer, as its folders are now. Make one for each request."""
 
     def __init__(self) -> None:
-        homes = _known_hermes_homes()
-        self._linked: set[str] = set()
+        snap = _roots_snapshot()
+        self._linked: frozenset[str] = snap.linked
+        self._known_homes: frozenset[str] = snap.homes
         self._homes: dict[str, bool] = {}
-        for home in homes:
-            self._homes.update(dict.fromkeys(_both_keys(home), True))
-            for name in HERMES_LINKED_FILES:
-                path = os.path.join(home, name)
-                if os.path.islink(path):
-                    self._linked |= _both_keys(path)
-        self._iris = {key for folder in _iris_folders() for key in _both_keys(folder)}
+        self._iris: frozenset[str] = snap.iris
 
     def _is_hermes_home(self, folder: str, key: str) -> bool:
+        if key in self._known_homes:
+            return True
         known = self._homes.get(key)
         if known is None:
             known = key.rpartition("/")[2] == ".hermes" or (
@@ -301,7 +498,7 @@ class SecretRule:
         for folder in _folders_above(path):
             above = _key(folder)
             below = key[len(above) :].lstrip("/")
-            if above and below and self._is_hermes_home(folder, above) and _is_hermes_secret(below):
+            if above and below and _is_hermes_secret(below) and self._is_hermes_home(folder, above):
                 return True
         return False
 
@@ -319,16 +516,26 @@ def open_without_waiting(path: str) -> Any:
     return open(path, "rb", opener=opener)
 
 
+def _win_final_path() -> Any:
+    global _WIN_FINAL_PATH
+    if _WIN_FINAL_PATH is None:
+        import ctypes
+        from ctypes import wintypes
+
+        fn = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+        fn.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+        fn.restype = wintypes.DWORD
+        _WIN_FINAL_PATH = fn
+    return _WIN_FINAL_PATH
+
+
 def opened_path(handle: Any) -> str:
     """The path of an open file, as the system knows it. ``OSError`` when it cannot tell."""
     if os.name == "nt":
         import ctypes
         import msvcrt
-        from ctypes import wintypes
 
-        final_path = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
-        final_path.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
-        final_path.restype = wintypes.DWORD
+        final_path = _win_final_path()
         buffer = ctypes.create_unicode_buffer(32768)
         # With the drive letter, or without it for a volume that has none.
         for form in (0x0, 0x4):

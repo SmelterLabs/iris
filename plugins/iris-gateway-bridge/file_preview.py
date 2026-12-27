@@ -105,7 +105,7 @@ def _plain_path(raw: Any) -> Optional[str]:
     return text
 
 
-def resolve_target(raw_path: Any, raw_base: Any = None) -> tuple[str, str]:
+def resolve_target(raw_path: Any, raw_base: Any = None, rule: Optional[SecretRule] = None) -> tuple[str, str]:
     """Validate a requested path and return ``(resolved path, file name)``."""
     text = _plain_path(raw_path)
     if text is None or names_elsewhere(text):
@@ -129,7 +129,7 @@ def resolve_target(raw_path: Any, raw_base: Any = None) -> tuple[str, str]:
         raise PreviewError("This link leads to another computer, so Iris does not open it.", 403, "leads_away") from None
     except (OSError, ValueError):
         raise PreviewError("This is not a valid file path.", 400, "invalid_path") from None
-    if SecretRule().refuses(real):
+    if (rule or SecretRule()).refuses(real):
         raise _path_denied()
     return real, os.path.basename(real)
 
@@ -161,13 +161,13 @@ def _too_large(limit: int) -> PreviewError:
     )
 
 
-def _open_regular(real: str) -> Any:
+def _open_regular(real: str, rule: Optional[SecretRule] = None) -> Any:
     """Open a resolved path for reading; anything but a readable regular file is refused, and so is
     a file that usually holds keys when a link leads there by now."""
     if os.path.isdir(real):
         raise PreviewError("This path is a folder, not a file.", 400, "not_a_file")
     try:
-        return open_checked(real)[0]
+        return open_checked(real, rule)[0]
     except SecretFile:
         raise _path_denied() from None
     except NotAFile:
@@ -184,14 +184,16 @@ def _open_regular(real: str) -> Any:
 
 def download_target(raw_path: Any, raw_base: Any = None) -> tuple[Any, str]:
     """Validate and open a file that is to be saved. Returns ``(open file, file name)``."""
-    real, name = resolve_target(raw_path, raw_base)
-    return _open_regular(real), name
+    rule = SecretRule()
+    real, name = resolve_target(raw_path, raw_base, rule)
+    return _open_regular(real, rule), name
 
 
 def read_preview(raw_path: Any, raw_base: Any = None, requested_max: Any = None) -> tuple[bytes, str, str]:
     """Read one validated file. Returns ``(bytes, media type, file name)``."""
-    real, name = resolve_target(raw_path, raw_base)
-    handle = _open_regular(real)
+    rule = SecretRule()
+    real, name = resolve_target(raw_path, raw_base, rule)
+    handle = _open_regular(real, rule)
     try:
         limit, mime = limit_for(name, requested_max)
         if os.fstat(handle.fileno()).st_size > limit:
