@@ -136,7 +136,7 @@ Lets Iris act as one approval center for every turn that waits for a tool approv
 
 ## GPU Status Route
 
-`GET /api/iris/system/gpu` is a read-only, authenticated host-level route. The gateway uses the installed NVIDIA driver utility with a two-second timeout, running the probe off its event loop. The response is `{"gpus": [...]}`, with one object per supported device containing `index`, `name`, `utilization` (percent), `memoryUsedBytes`, `memoryTotalBytes`, and `temperature` (degrees Celsius or null). A missing driver, unavailable utility or unsupported readings produce an empty list. The route accepts no device selection or executable input.
+`GET /api/iris/system/gpu` is a read-only, authenticated host-level route. The gateway reads NVIDIA telemetry through a persistent NVML library handle (re-initializing automatically on driver errors), falling back to the installed `nvidia-smi` utility with a two-second timeout when NVML is unavailable and caching empty probes for five minutes on hosts without supported GPUs, running the probe off its event loop. The response is `{"gpus": [...]}`, with one object per supported device containing `index`, `name`, `utilization` (percent), `memoryUsedBytes`, `memoryTotalBytes`, and `temperature` (degrees Celsius or null). A missing driver, unavailable utility or unsupported readings produce an empty list. The route accepts no device selection or executable input.
 
 ## Session Metrics Route
 
