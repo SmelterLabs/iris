@@ -1,3 +1,4 @@
+import { cachedJobDateTimeFormat } from './jobSchedule';
 import { extractMessageParts } from './transcript';
 import type { JobRecord, JobRun, PersistedMessage } from './types';
 
@@ -96,20 +97,33 @@ export function popoverJobs(jobs: readonly JobRecord[], nowMs: number): JobRecor
  * A short local time: today `1:40 AM`, within six days `Thu 1:40 AM`, later `Dec 24, 1:40 AM`,
  * in another year `Dec 17, 2031, 1:40 AM` (so a date a year away never reads as today's).
  */
+const JOB_TIME_OPTIONS: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
+const JOB_WEEKDAY_OPTIONS: Intl.DateTimeFormatOptions = { weekday: 'short' };
+const JOB_MONTH_DAY_OPTIONS: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
+const JOB_MONTH_DAY_YEAR_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+};
+
 export function formatJobTime(iso: string | null | undefined, nowMs: number): string | null {
   const ms = timeOf(iso);
   if (ms === null) return null;
   const at = new Date(ms);
   const now = new Date(nowMs);
-  const time = at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const time = cachedJobDateTimeFormat(undefined, undefined, 'clock', JOB_TIME_OPTIONS).format(at);
   if (at.toDateString() === now.toDateString()) return time;
   const days = Math.abs(ms - nowMs) / 86_400_000;
-  if (days < 6) return `${at.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`;
-  const date = at.toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    ...(at.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
-  });
+  if (days < 6) {
+    return `${cachedJobDateTimeFormat(undefined, undefined, 'job-weekday', JOB_WEEKDAY_OPTIONS).format(at)} ${time}`;
+  }
+  const sameYear = at.getFullYear() === now.getFullYear();
+  const date = cachedJobDateTimeFormat(
+    undefined,
+    undefined,
+    sameYear ? 'job-month-day' : 'job-month-day-year',
+    sameYear ? JOB_MONTH_DAY_OPTIONS : JOB_MONTH_DAY_YEAR_OPTIONS,
+  ).format(at);
   return `${date}, ${time}`;
 }
 

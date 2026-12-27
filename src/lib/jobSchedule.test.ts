@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  _jobDateFormatterCacheSizeForTest,
+  _resetJobDateFormattersForTest,
   DEFAULT_PICK,
   describeJobSchedule,
   formatClock,
+  formatIsoShort,
+  MAX_JOB_DATE_FORMATTERS,
   nextRunOfPick,
   pickFromSchedule,
   scheduleFromPick,
@@ -128,5 +132,107 @@ describe('the picker', () => {
     expect(next({ mode: 'hours', hours: 4 }, 'Asia/Tokyo')).toBe(at(12, 0));
     expect(next({}, 'Nowhere/Land')).toBeNull();
     expect(next({ mode: 'custom', custom: '0 9 * * *' }, 'UTC')).toBeNull();
+  });
+});
+
+describe('cached Intl.DateTimeFormat reuse and parity', () => {
+  it('matches uncached toLocale* output across DST transitions, leap years, and invalid inputs', () => {
+    // formatClock parity across hours and minutes
+    for (const [h, m] of [
+      [0, 0],
+      [6, 5],
+      [12, 30],
+      [13, 45],
+      [23, 59],
+    ]) {
+      const expected = new Date(2000, 0, 1, h, m).toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+      expect(formatClock(h, m)).toBe(expected);
+    }
+
+    // formatIsoShort parity: null, empty, invalid, leap years, DST boundaries, year rollovers
+    expect(formatIsoShort(null)).toBe('—');
+    expect(formatIsoShort(undefined)).toBe('—');
+    expect(formatIsoShort('')).toBe('—');
+    expect(formatIsoShort('not-a-date')).toBe('not-a-date');
+    const samples = [
+      '2024-02-29T23:45:00Z',
+      '2028-02-29T00:15:00Z',
+      '2026-03-08T07:30:00Z',
+      '2026-03-08T08:30:00Z',
+      '2026-11-01T06:30:00Z',
+      '2026-11-01T07:30:00Z',
+      '2026-03-29T00:30:00Z',
+      '2026-12-31T23:59:59Z',
+      '2027-01-01T00:00:01Z',
+    ];
+    for (const iso of samples) {
+      const expected = new Date(iso).toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+      expect(formatIsoShort(iso)).toBe(expected);
+    }
+
+    // nextRunOfPick with invalid Date and blank/padded timezone
+    expect(nextRunOfPick(DEFAULT_PICK, new Date('not-a-date'), 'UTC')).toBeNull();
+    const dstNow = new Date('2026-03-08T07:30:00Z');
+    expect(nextRunOfPick(DEFAULT_PICK, dstNow, '  America/Chicago  ')).toBe(
+      nextRunOfPick(DEFAULT_PICK, dstNow, 'America/Chicago'),
+    );
+    expect(nextRunOfPick(DEFAULT_PICK, dstNow, '')).toBe(
+      nextRunOfPick(DEFAULT_PICK, dstNow, '   '),
+    );
+  });
+
+  it('constructs Intl.DateTimeFormat once per shape/timeZone across repeated formatting passes', () => {
+    _resetJobDateFormattersForTest();
+    const dtfSpy = vi.spyOn(Intl, 'DateTimeFormat');
+    try {
+      const now = new Date('2026-12-24T23:30:00Z');
+      const jobs = Array.from({ length: 50 }, (_, i) => cron(`${i % 60} ${i % 24} * * 1-5`));
+      const isos = Array.from({ length: 50 }, (_, i) => new Date(now.getTime() + i * 3_600_000).toISOString());
+      const zones = ['UTC', 'America/Chicago', 'Asia/Tokyo'];
+
+      for (let i = 0; i < 50; i += 1) {
+        describeJobSchedule(jobs[i]);
+        formatIsoShort(isos[i]);
+        nextRunOfPick(DEFAULT_PICK, now, zones[i % zones.length]);
+      }
+      // 1 clock + 1 iso-short + 3 next-parts zones + 1 next-day UTC = 6 constructions for 150 calls
+      expect(dtfSpy.mock.calls.length).toBe(6);
+
+      // Second pass over another 50 jobs creates zero additional formatters
+      const afterFirstPass = dtfSpy.mock.calls.length;
+      for (let i = 0; i < 50; i += 1) {
+        describeJobSchedule(jobs[i]);
+        formatIsoShort(isos[i]);
+        nextRunOfPick(DEFAULT_PICK, now, zones[i % zones.length]);
+      }
+      expect(dtfSpy.mock.calls.length).toBe(afterFirstPass);
+    } finally {
+      dtfSpy.mockRestore();
+    }
+  });
+
+  it('bounds the cache size across 100 distinct time zones and never caches invalid zones', () => {
+    _resetJobDateFormattersForTest();
+    const now = new Date('2026-12-24T23:30:00Z');
+    const zones = Intl.supportedValuesOf('timeZone').slice(0, 100);
+    for (const tz of zones) {
+      const res = nextRunOfPick(DEFAULT_PICK, now, tz);
+      expect(res).toBeTruthy();
+    }
+    expect(_jobDateFormatterCacheSizeForTest()).toBeLessThanOrEqual(MAX_JOB_DATE_FORMATTERS);
+
+    const sizeBeforeInvalid = _jobDateFormatterCacheSizeForTest();
+    for (const invalid of ['Nowhere/Land', 'Invalid/Zone', 'UTC+99', 'foo|bar']) {
+      expect(nextRunOfPick(DEFAULT_PICK, now, invalid)).toBeNull();
+    }
+    expect(_jobDateFormatterCacheSizeForTest()).toBe(sizeBeforeInvalid);
   });
 });

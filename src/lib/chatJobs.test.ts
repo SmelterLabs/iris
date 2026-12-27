@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { _resetJobDateFormattersForTest } from './jobSchedule';
 import {
   CHAT_JOBS_DUE_GRACE_MS,
   CHAT_JOBS_DUE_POLL_MS,
@@ -164,6 +165,61 @@ describe('formatJobTime', () => {
     expect(formatJobTime(nextYear, now)).toContain('2031');
     expect(formatJobTime(laterThisYear, now)).not.toContain('2030');
     expect(formatJobTime(null, now)).toBeNull();
+  });
+
+  it('matches uncached toLocale* output across today, weekday, same-year, other-year, DST, leap year, and invalid dates', () => {
+    const now = Date.parse('2026-06-15T14:00:00Z');
+    const cases = [
+      '2026-06-15T15:30:00Z', // today
+      '2026-06-18T09:15:00Z', // within 6 days
+      '2026-03-08T07:30:00Z', // US DST spring forward (same year, >6d)
+      '2026-11-01T06:30:00Z', // US DST fall back (same year, >6d)
+      '2024-02-29T23:45:00Z', // leap year (other year)
+      '2028-02-29T00:15:00Z', // leap year (other year)
+    ];
+    const nowDate = new Date(now);
+    for (const iso of cases) {
+      const at = new Date(iso);
+      const time = at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+      let expected: string;
+      if (at.toDateString() === nowDate.toDateString()) {
+        expected = time;
+      } else if (Math.abs(at.getTime() - now) / 86_400_000 < 6) {
+        expected = `${at.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`;
+      } else {
+        const date = at.toLocaleDateString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          ...(at.getFullYear() === nowDate.getFullYear() ? {} : { year: 'numeric' }),
+        });
+        expected = `${date}, ${time}`;
+      }
+      expect(formatJobTime(iso, now)).toBe(expected);
+    }
+    expect(formatJobTime(undefined, now)).toBeNull();
+    expect(formatJobTime('', now)).toBeNull();
+    expect(formatJobTime('not-a-date', now)).toBeNull();
+  });
+
+  it('reuses cached Intl.DateTimeFormat instances across 100 calls spanning all branches', () => {
+    _resetJobDateFormattersForTest();
+    const dtfSpy = vi.spyOn(Intl, 'DateTimeFormat');
+    try {
+      const now = Date.parse('2026-06-15T14:00:00Z');
+      const isos = Array.from({ length: 100 }, (_, i) => {
+        const offsetHours =
+          i % 4 === 0 ? 1 : i % 4 === 1 ? 48 : i % 4 === 2 ? -24 * 30 : 24 * 400;
+        return new Date(now + offsetHours * 3_600_000 + i * 60_000).toISOString();
+      });
+      for (const iso of isos) formatJobTime(iso, now);
+      // At most 4 formatters: time, weekday, month+day, month+day+year
+      expect(dtfSpy.mock.calls.length).toBeLessThanOrEqual(4);
+      const afterFirst = dtfSpy.mock.calls.length;
+      for (const iso of isos) formatJobTime(iso, now);
+      expect(dtfSpy.mock.calls.length).toBe(afterFirst);
+    } finally {
+      dtfSpy.mockRestore();
+    }
   });
 });
 

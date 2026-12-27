@@ -26,6 +26,7 @@
   import {
     DEFAULT_PICK,
     describeJobSchedule,
+    formatIsoShort,
     HOUR_STEPS,
     isOneTimeJob,
     nextRunOfPick,
@@ -130,18 +131,6 @@
       if (typeof tz === 'string' && tz.trim()) return tz.trim();
     }
     return '';
-  }
-
-  function formatIsoShort(iso: string | null): string {
-    if (!iso) return '—';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleString(undefined, {
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-    });
   }
 
   const visibleAgents = $derived(

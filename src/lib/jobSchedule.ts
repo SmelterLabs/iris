@@ -85,11 +85,80 @@ function parseInterval(text: string): number | null {
   return Number(match[1]) * (unit === 'd' ? 1440 : unit === 'h' ? 60 : 1) || null;
 }
 
+// Building an Intl.DateTimeFormat is far more expensive than using one, and schedule views
+// format every row with the same handful of shapes. The cache is bounded so arbitrary typed
+// time zones cannot grow memory without limit.
+export const MAX_JOB_DATE_FORMATTERS = 64;
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** @internal */
+export function _resetJobDateFormattersForTest(): void {
+  dateFormatters.clear();
+}
+
+/** @internal */
+export function _jobDateFormatterCacheSizeForTest(): number {
+  return dateFormatters.size;
+}
+
+/**
+ * Reuse an `Intl.DateTimeFormat` for a fixed shape (`locale`, `timeZone`, `options`).
+ * Invalid time zones throw `RangeError` before anything is cached.
+ */
+export function cachedJobDateTimeFormat(
+  locale: string | undefined,
+  timeZone: string | undefined,
+  shape: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  const key = `${locale ?? ''}\0${timeZone ?? ''}\0${shape}`;
+  const existing = dateFormatters.get(key);
+  if (existing) return existing;
+  const created = new Intl.DateTimeFormat(
+    locale,
+    timeZone === undefined ? options : { ...options, timeZone },
+  );
+  if (dateFormatters.size >= MAX_JOB_DATE_FORMATTERS) {
+    const oldest = dateFormatters.keys().next().value;
+    if (oldest !== undefined) dateFormatters.delete(oldest);
+  }
+  dateFormatters.set(key, created);
+  return created;
+}
+
+const CLOCK_OPTIONS: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
+const ISO_SHORT_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: 'short',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+};
+const NEXT_RUN_PARTS_OPTIONS: Intl.DateTimeFormatOptions = {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: 'numeric',
+  hourCycle: 'h23',
+};
+const NEXT_RUN_DAY_OPTIONS: Intl.DateTimeFormatOptions = {
+  weekday: 'long',
+  month: 'short',
+  day: 'numeric',
+};
+
 export function formatClock(hour: number, minute: number): string {
-  return new Date(2000, 0, 1, hour, minute).toLocaleTimeString(undefined, {
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+  return cachedJobDateTimeFormat(undefined, undefined, 'clock', CLOCK_OPTIONS).format(
+    new Date(2000, 0, 1, hour, minute),
+  );
+}
+
+/** Short local date and time for a job's next/last run; `—` when absent, raw string if unparseable. */
+export function formatIsoShort(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return cachedJobDateTimeFormat(undefined, undefined, 'iso-short', ISO_SHORT_OPTIONS).format(d);
 }
 
 function every(count: number, unit: string): string {
@@ -234,15 +303,12 @@ export function nextRunOfPick(pick: WhenPick, now: Date, timeZone: string): stri
   if (!times || times.kind === 'minutes') return null;
   let parts: Intl.DateTimeFormatPart[];
   try {
-    parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: timeZone.trim() || undefined,
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      hourCycle: 'h23',
-    }).formatToParts(now);
+    parts = cachedJobDateTimeFormat(
+      'en-US',
+      timeZone.trim() || undefined,
+      'next-parts',
+      NEXT_RUN_PARTS_OPTIONS,
+    ).formatToParts(now);
   } catch {
     return null;
   }
@@ -255,12 +321,7 @@ export function nextRunOfPick(pick: WhenPick, now: Date, timeZone: string): stri
     if (ahead === 0 && times.hour * 60 + times.minute <= nowMinutes) continue;
     const date = new Date(Date.UTC(part('year'), part('month') - 1, part('day') + ahead));
     if (!times.days.includes(date.getUTCDay())) continue;
-    return date.toLocaleDateString(undefined, {
-      timeZone: 'UTC',
-      weekday: 'long',
-      month: 'short',
-      day: 'numeric',
-    });
+    return cachedJobDateTimeFormat(undefined, 'UTC', 'next-day', NEXT_RUN_DAY_OPTIONS).format(date);
   }
   return null;
 }
