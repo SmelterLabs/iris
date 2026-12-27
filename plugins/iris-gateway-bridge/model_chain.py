@@ -407,12 +407,12 @@ async def handle_get_chain(adapter: Any, request: Any, access: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
     try:
-        chain = await asyncio.to_thread(access.read_chain)
+        payload = await asyncio.to_thread(lambda: _chain_payload(access, access.read_chain()))
     except Exception as exc:
         # The exception text is not forwarded: it can quote the contents of the config file.
         logger.warning("iris-gateway-bridge: fallback chain could not be read: %s", type(exc).__name__)
         return _error("The fallback chain could not be read.", 500, "chain_read_failed")
-    return _json(_chain_payload(access, chain))
+    return _json(payload)
 
 
 async def handle_put_chain(adapter: Any, request: Any, access: Any) -> Any:
@@ -426,18 +426,18 @@ async def handle_put_chain(adapter: Any, request: Any, access: Any) -> Any:
         requested = parse_requested_chain(body)
     except ChainError as exc:
         return _error(exc.message, exc.status, exc.code)
-    if not access.can_write():
+    if not await asyncio.to_thread(access.can_write):
         return _error("This Hermes version cannot store a fallback chain through the plugin.",
                       501, "chain_write_unavailable")
     try:
-        stored = await asyncio.to_thread(access.write_chain, requested)
+        payload = await asyncio.to_thread(lambda: _chain_payload(access, access.write_chain(requested)))
     except ChainError as exc:
         return _error(exc.message, exc.status, exc.code)
     except Exception as exc:
         logger.warning("iris-gateway-bridge: fallback chain could not be saved: %s", type(exc).__name__)
         return _error("The fallback chain could not be saved. The host's configuration may be "
                       "managed or read-only.", 409, "chain_write_failed")
-    return _json(_chain_payload(access, stored))
+    return _json(payload)
 
 
 async def handle_model_events(adapter: Any, request: Any, registry: ModelEventRegistry) -> Any:
