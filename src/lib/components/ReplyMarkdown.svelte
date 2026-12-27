@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { isArtifactPreviewable, openInArtifacts } from '../artifacts';
   import {
     classifyMediaExtension,
@@ -8,7 +8,7 @@
     type InlineMediaResult,
   } from '../inlineMedia';
   import { openLocalMedia, resolveInlineMedia } from '../inlineMediaIpc';
-  import { renderMarkdown } from '../markdown';
+  import { renderMarkdown, StreamingTable } from '../markdown';
   import { loadClickedMedia, showAllowedMedia } from '../remoteMedia.svelte';
   import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
 
@@ -38,14 +38,25 @@
   }: Props = $props();
 
   let containerEl = $state<HTMLDivElement | null>(null);
-  const renderedHtml = $derived(renderMarkdown(text, { cache: !streaming }));
+  let tableBodyEl = $state<HTMLTableSectionElement | null>(null);
+  // Props can be getters over a new session summary or turn on every refresh.
+  // Only changes to their primitive values should render the text or restart slot observation.
+  const plainText = $derived(text);
+  const mediaAgent = $derived(agentId);
+  const isStreaming = $derived(streaming);
+  const tableStream = new StreamingTable();
+  const activeTable = $derived(isStreaming ? tableStream.update(plainText) : (tableStream.reset(), null));
+  const tablePrefixHtml = $derived(activeTable?.prefixHtml ?? '');
+  const tableHeadRowHtml = $derived(activeTable?.headRowHtml ?? '');
+  const renderedHtml = $derived(activeTable ? '' : renderMarkdown(plainText, { cache: !isStreaming }));
+  const domSwapKey = $derived(activeTable ? `table:${activeTable.id}` : renderedHtml);
 
   // {@html} replaces even finished fences on every delta. Match them by order
   // within this append-only reply so reading and keyboard scrolling can continue.
   $effect.pre(() => {
     const root = containerEl;
-    if (!streaming || !root?.closest('[data-transcript-scroll] [data-block="reply"]')) return;
-    const html = renderedHtml;
+    if (!isStreaming || !root?.closest('[data-transcript-scroll] [data-block="reply"]')) return;
+    const key = domSwapKey;
     const selector = '.iris-code-block > pre';
     const positions = Array.from(root.querySelectorAll<HTMLElement>(selector), (body, index) => ({
       index,
@@ -55,7 +66,7 @@
     })).filter(({ top, left, focused }) => top || left || focused);
     if (!positions.length) return;
     void tick().then(() => {
-      if (!root.isConnected || html !== renderedHtml) return;
+      if (!root.isConnected || key !== domSwapKey) return;
       const bodies = root.querySelectorAll<HTMLElement>(selector);
       for (const { index, top, left, focused } of positions) {
         const body = bodies[index];
@@ -282,22 +293,70 @@
     slot.appendChild(fileEl);
   }
 
-  // Files from the web that the user loaded stay loaded when the text is drawn again.
-  $effect(() => {
-    void renderedHtml;
-    void mediaAgent;
-    if (containerEl) showAllowedMedia(containerEl);
+  let drawnTable: { body: HTMLTableSectionElement; id: number; chunks: number; hasPending: boolean } | null = null;
+  let previousSlots = new Map<string, HTMLElement[]>();
+
+  onDestroy(() => {
+    drawnTable = null;
+    tableStream.reset();
+    previousSlots.clear();
   });
 
-  // Props can be getters over a new session summary or turn on every refresh.
-  // Only changes to their primitive values should restart slot observation.
-  const mediaAgent = $derived(agentId);
-  const isStreaming = $derived(streaming);
-  let previousSlots = new Map<string, HTMLElement[]>();
+  // Append only newly completed <tr> chunks into the mounted streaming <tbody> so
+  // earlier rows keep their DOM identity and layout instead of rebuilding the table.
+  $effect(() => {
+    const table = activeTable;
+    const tbody = tableBodyEl;
+    if (!table || !tbody) {
+      drawnTable = null;
+      return;
+    }
+    if (
+      !drawnTable ||
+      drawnTable.body !== tbody ||
+      drawnTable.id !== table.id ||
+      drawnTable.chunks > table.completedRows.length
+    ) {
+      tbody.replaceChildren();
+      drawnTable = { body: tbody, id: table.id, chunks: 0, hasPending: false };
+    }
+    if (drawnTable.hasPending) {
+      tbody.lastElementChild?.remove();
+      drawnTable.hasPending = false;
+    }
+    if (drawnTable.chunks < table.completedRows.length) {
+      const added = table.completedRows.slice(drawnTable.chunks).join('');
+      if (added) tbody.insertAdjacentHTML('beforeend', added);
+      drawnTable.chunks = table.completedRows.length;
+    }
+    if (table.pendingRowHtml) {
+      tbody.insertAdjacentHTML('beforeend', table.pendingRowHtml);
+      drawnTable.hasPending = true;
+    }
+  });
+
+  // Files from the web that the user loaded stay loaded when the text is drawn again.
+  const remoteMediaTrigger = $derived(
+    activeTable
+      ? activeTable.remoteMediaVersion > 0
+        ? `${activeTable.id}:${activeTable.remoteMediaVersion}`
+        : ''
+      : renderedHtml,
+  );
+  $effect(() => {
+    const trigger = remoteMediaTrigger;
+    void mediaAgent;
+    if (!containerEl || !trigger) return;
+    showAllowedMedia(containerEl);
+  });
+
+  const mediaSlotTrigger = $derived(
+    activeTable ? `${activeTable.id}:${activeTable.mediaVersion}` : renderedHtml,
+  );
 
   $effect(() => {
     const root = containerEl;
-    const _html = renderedHtml;
+    void mediaSlotTrigger;
     const currentAgentId = mediaAgent;
     const streamingNow = isStreaming;
     if (!root) return;
@@ -453,6 +512,16 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div bind:this={containerEl} class="iris-md" onclick={handleClick}>
   {#key mediaAgent}
-    {@html renderedHtml}
+    {#if activeTable}
+      {@html tablePrefixHtml}
+      <div class="iris-table-wrap">
+        <table>
+          <thead>{@html tableHeadRowHtml}</thead>
+          <tbody bind:this={tableBodyEl}></tbody>
+        </table>
+      </div>
+    {:else}
+      {@html renderedHtml}
+    {/if}
   {/key}
 </div>

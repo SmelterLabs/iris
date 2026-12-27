@@ -462,4 +462,136 @@ describe('ReplyMarkdown', () => {
     expect(openArtifact.mock.calls).toEqual([['agent-alpha', '/workspace/demo-app/report.pdf']]);
     expect(openFile.mock.calls).toEqual([['agent-alpha', '/workspace/demo-app/budget.xlsx']]);
   });
+
+  it('appends streaming GFM table rows incrementally while preserving earlier <tr> DOM identity, scrollLeft, and final settled HTML parity', async () => {
+    const props = $state({
+      text: '### Metrics\n\n| Id | Label | Value |\n| :--- | :---: | ---: |\n| `r0` | **Row 0** | 0 |\n',
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+    });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(ReplyMarkdown, { target: host, props });
+    flushSync();
+
+    const wrap = host.querySelector<HTMLElement>('.iris-table-wrap')!;
+    const tbody = host.querySelector('tbody')!;
+    const firstRow = tbody.children[0]!;
+    expect(wrap).not.toBeNull();
+    expect(tbody.children).toHaveLength(1);
+    wrap.scrollLeft = 84;
+
+    let addedTrCount = 0;
+    const observer = new MutationObserver((records) => {
+      for (const rec of records) {
+        for (const node of rec.addedNodes) {
+          if (node instanceof HTMLElement) {
+            if (node.tagName === 'TR') addedTrCount += 1;
+            else addedTrCount += node.querySelectorAll('tr').length;
+          }
+        }
+      }
+    });
+    observer.observe(host, { childList: true, subtree: true });
+
+    // Stream 39 more rows, mixing partial mid-row deltas and completed lines.
+    let tenthRow: Element | null = null;
+    for (let r = 1; r < 40; r++) {
+      if (r % 5 === 0) {
+        props.text += `| \`r${r}\` | **Row ${r}`;
+        flushSync();
+        expect(tbody.children[0]).toBe(firstRow);
+        expect(tbody.children).toHaveLength(r + 1);
+        props.text += `** | ${r} |\n`;
+      } else {
+        props.text += `| \`r${r}\` | **Row ${r}** | ${r} |\n`;
+      }
+      flushSync();
+      expect(host.querySelector('tbody')).toBe(tbody);
+      expect(tbody.children[0]).toBe(firstRow);
+      expect(firstRow.isConnected).toBe(true);
+      expect(wrap.scrollLeft).toBe(84);
+      if (r === 10) tenthRow = tbody.children[10];
+      if (r > 10) expect(tbody.children[10]).toBe(tenthRow);
+    }
+
+    await flushMicrotasks();
+    observer.disconnect();
+    expect(tbody.children).toHaveLength(40);
+    // Linear O(N): 39 completed rows + 7 partial-row previews (vs 820+ quadratic rebuilds).
+    expect(addedTrCount).toBeLessThanOrEqual(50);
+
+    // Settling streaming=false renders the exact same final innerHTML as a fresh non-streaming mount.
+    const finalText = props.text;
+    props.streaming = false;
+    flushSync();
+    const settledHtml = host.querySelector('.iris-md')!.innerHTML;
+
+    const refHost = document.createElement('div');
+    document.body.appendChild(refHost);
+    const refMounted = mount(ReplyMarkdown, {
+      target: refHost,
+      props: { text: finalText, agentId: 'agent-alpha', streaming: false, onPreview: vi.fn() },
+    });
+    flushSync();
+    const refHtml = refHost.querySelector('.iris-md')!.innerHTML;
+    unmount(refMounted);
+    expect(settledHtml).toBe(refHtml);
+  });
+
+  it('hydrates MEDIA: slots and remote media in streaming tables, handles non-append fallback, and settles identically', async () => {
+    const loadMedia = vi.fn(
+      async (_agentId: string, path: string): Promise<InlineMediaResult> => ({
+        status: 'ok',
+        kind: 'image',
+        name: path.split('/').pop()!,
+        mime: 'image/png',
+        size: 128,
+        width: 10,
+        height: 10,
+        dataUrl: 'data:image/png;base64,AA==',
+        local: true,
+        openable: true,
+        reason: null,
+      }),
+    );
+    const props = $state({
+      text: '| Asset | Note |\n| --- | --- |\n| MEDIA:/tmp/cell-1.png | |\n',
+      agentId: 'agent-alpha',
+      streaming: true,
+      onPreview: vi.fn(),
+      loadMedia,
+    });
+    mounted = mount(ReplyMarkdown, { target: document.body, props });
+    flushSync();
+    await flushMicrotasks();
+    // Trailing MEDIA: slot in the last cell defers while nothing follows it.
+    expect(loadMedia).not.toHaveBeenCalled();
+
+    // Once a second row arrives, the earlier row's MEDIA: slot hydrates and stays mounted.
+    props.text += '| ![Remote](https://example.com/chart.png) | <img src=x onerror=xss(1)> |\n';
+    flushSync();
+    await flushMicrotasks();
+    expect(loadMedia).toHaveBeenCalledTimes(1);
+    expect(loadMedia).toHaveBeenCalledWith('agent-alpha', '/tmp/cell-1.png', 'inline');
+    const imgBtn = document.querySelector<HTMLElement>('button.iris-media-img-btn');
+    expect(imgBtn).not.toBeNull();
+    expect(document.querySelector('[data-remote-media]')?.textContent).toContain('Load image from example.com');
+    expect(document.body.innerHTML).not.toContain('onerror');
+
+    // Mid-stream non-append rewrite falls back cleanly without breaking rendering.
+    props.text = 'Rewritten prefix\n\n' + props.text + '\nDone.';
+    flushSync();
+    await flushMicrotasks();
+    expect(document.body.textContent).toContain('Rewritten prefix');
+    expect(document.body.textContent).toContain('Done.');
+    // Already-hydrated media slot is retained rather than re-fetched.
+    expect(loadMedia).toHaveBeenCalledTimes(1);
+
+    props.streaming = false;
+    flushSync();
+    await flushMicrotasks();
+    expect(document.querySelectorAll('tbody tr')).toHaveLength(2);
+  });
 });
