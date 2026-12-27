@@ -836,3 +836,291 @@ def test_label_honors_explicit_label_and_leading_comment_labels(bg):
     assert bg.describe(FakeRegistry([shebang]), shebang, now=NOW)["label"] == "#!/usr/bin/env bash"
     pragma = make_proc("proc_4", command="# noqa: E501\npython serve_showcase.py")
     assert bg.describe(FakeRegistry([pragma]), pragma, now=NOW)["label"] == "# noqa: E501"
+
+
+# ── batching, pre-filtering, and connection reuse ───────────────────────────────────────────
+
+
+def _track_sqlite_connects(monkeypatch):
+    real_connect = sqlite3.connect
+    stats = {"connects": 0, "open": 0, "queries": []}
+
+    class TrackedConnection:
+        def __init__(self, conn):
+            self._conn = conn
+            self._closed = False
+
+        def execute(self, sql, params=()):
+            stats["queries"].append((sql, tuple(params)))
+            return self._conn.execute(sql, params)
+
+        def close(self):
+            if not self._closed:
+                self._closed = True
+                stats["open"] -= 1
+                self._conn.close()
+
+    def wrapped(*args, **kwargs):
+        stats["connects"] += 1
+        stats["open"] += 1
+        return TrackedConnection(real_connect(*args, **kwargs))
+
+    monkeypatch.setattr(sqlite3, "connect", wrapped)
+    return stats
+
+
+def test_list_batches_state_db_lookups_to_one_connection_and_closes_it(bg, tmp_path, monkeypatch):
+    owned_ids = [f"sess-owned-{i:03d}" for i in range(25)]
+    db_path = make_state_db(tmp_path, [(sid, None, None) for sid in owned_ids])
+    procs = [
+        make_proc(f"proc_own_{i:03d}", session_key=sid, parent_session_id=sid, pid=5000 + i)
+        for i, sid in enumerate(owned_ids)
+    ] + [
+        make_proc(f"proc_for_{i:03d}", session_key=f"sess-foreign-{i}", parent_session_id=f"sess-foreign-{i}", pid=6000 + i)
+        for i in range(5)
+    ]
+    registry = FakeRegistry(procs)
+    stats = _track_sqlite_connects(monkeypatch)
+
+    scope = bg.ProfileScope(multiplexed=True, db_path=db_path)
+    result = bg.list_processes({}, registry=registry, scope=scope, now=NOW)
+
+    assert len(result["processes"]) == 25
+    assert all(p["id"].startswith("proc_own_") for p in result["processes"])
+    assert stats["connects"] == 1
+    assert stats["open"] == 0
+    assert len(stats["queries"]) == 1
+
+
+def test_list_prefilters_exited_and_wanted_session_before_opening_state_db(bg, tmp_path, monkeypatch):
+    rows = [
+        ("root-1", None, "compression"),
+        ("root-2", "root-1", "compression"),
+        ("root-3", "root-2", None),
+    ] + [(f"sess-{i:03d}", None, None) for i in range(50)]
+    db_path = make_state_db(tmp_path, rows)
+
+    active = [
+        make_proc("proc_root_old", session_key="root-1", parent_session_id="root-1", pid=5001),
+        make_proc("proc_root_cur", session_key="root-3", parent_session_id="root-3", pid=5002),
+        make_proc("proc_other_act", session_key="sess-000", parent_session_id="sess-000", pid=5003),
+    ]
+    exited = [
+        make_proc(f"proc_ex_{i:03d}", session_key=f"sess-{i:03d}", parent_session_id=f"sess-{i:03d}",
+                  pid=5100 + i, exited=True, exited_at=NOW - i, exit_code=0)
+        for i in range(1, 50)
+    ]
+    registry = FakeRegistry(active + exited)
+
+    # 1. include_exited=False only queries the 3 active sessions, never the 49 exited ones.
+    stats = _track_sqlite_connects(monkeypatch)
+    scope = bg.ProfileScope(multiplexed=True, db_path=db_path)
+    res = bg.list_processes({"include_exited": False}, registry=registry, scope=scope, now=NOW)
+    assert sorted(p["id"] for p in res["processes"]) == ["proc_other_act", "proc_root_cur", "proc_root_old"]
+    assert stats["connects"] == 1
+    assert stats["open"] == 0
+    assert len(stats["queries"]) == 1
+    assert set(stats["queries"][0][1]) == {"root-1", "root-3", "sess-000"}
+
+    # 2. include_exited=False with all active sessions live avoids opening state.db altogether.
+    stats = _track_sqlite_connects(monkeypatch)
+    live_scope = bg.ProfileScope(
+        multiplexed=True, db_path=db_path, live_session_ids=["root-1", "root-3", "sess-000"])
+    res_live = bg.list_processes({"include_exited": False}, registry=registry, scope=live_scope, now=NOW)
+    assert sorted(p["id"] for p in res_live["processes"]) == ["proc_other_act", "proc_root_cur", "proc_root_old"]
+    assert stats["connects"] == 0
+
+    # 3. include_exited=False with only exited processes opens 0 connections even with session_id.
+    stats = _track_sqlite_connects(monkeypatch)
+    only_exited = FakeRegistry(exited)
+    empty = bg.list_processes(
+        {"include_exited": False, "session_id": "root-3"},
+        registry=only_exited,
+        scope=bg.ProfileScope(multiplexed=True, db_path=db_path),
+        now=NOW,
+    )
+    assert empty["processes"] == []
+    assert stats["connects"] == 0
+
+    # 4. session_id filter uses 1 connection total and never queries unrelated sessions.
+    stats = _track_sqlite_connects(monkeypatch)
+    wanted = bg.list_processes(
+        {"session_id": "root-3"},
+        registry=registry,
+        scope=bg.ProfileScope(multiplexed=True, db_path=db_path),
+        now=NOW,
+    )
+    assert sorted(p["id"] for p in wanted["processes"]) == ["proc_root_cur", "proc_root_old"]
+    assert stats["connects"] == 1
+    assert stats["open"] == 0
+    queried_params = {p for _, params in stats["queries"] for p in params}
+    assert "sess-049" not in queried_params
+
+    # 5. Single-profile gateway (multiplexed=False) opens 0 connections when no session_id filter.
+    stats = _track_sqlite_connects(monkeypatch)
+    single = bg.list_processes({}, registry=registry, scope=bg.ProfileScope(multiplexed=False, db_path=db_path), now=NOW)
+    assert len(single["processes"]) == len(active) + len(exited)
+    assert stats["connects"] == 0
+
+
+def test_list_chunks_large_session_id_batches_over_500(bg, tmp_path, monkeypatch):
+    owned_ids = [f"sess-big-{i:04d}" for i in range(620)]
+    db_path = make_state_db(tmp_path, [(sid, None, None) for sid in owned_ids])
+    procs = [
+        make_proc(f"proc_big_{i:04d}", session_key=sid, parent_session_id=sid, pid=7000 + i)
+        for i, sid in enumerate(owned_ids)
+    ] + [
+        make_proc(f"proc_ext_{i:04d}", session_key=f"ext-{i}", parent_session_id=f"ext-{i}", pid=8000 + i)
+        for i in range(30)
+    ]
+    registry = FakeRegistry(procs)
+    monkeypatch.setattr(bg, "MAX_LISTED", 1000)
+    stats = _track_sqlite_connects(monkeypatch)
+
+    result = bg.list_processes({}, registry=registry, scope=bg.ProfileScope(multiplexed=True, db_path=db_path), now=NOW)
+
+    assert len(result["processes"]) == 620
+    assert all(p["id"].startswith("proc_big_") for p in result["processes"])
+    assert stats["connects"] == 1
+    assert stats["open"] == 0
+    # 650 distinct session IDs must be split into 2 chunks of <= 500 parameters.
+    assert len(stats["queries"]) == 2
+    assert all(len(params) <= bg._STORED_BATCH_SIZE for _, params in stats["queries"])
+
+
+def test_list_cross_profile_isolation_with_mixed_filters_and_dual_session_ids(bg, tmp_path, monkeypatch):
+    db_path = make_state_db(tmp_path, [("own-stored", None, None)])
+    procs = [
+        make_proc("proc_live_active", session_key="own-live", parent_session_id="unknown-parent", pid=5001),
+        make_proc("proc_stored_active", session_key="gw:key", parent_session_id="own-stored", pid=5002),
+        make_proc("proc_stored_exited", session_key="own-stored", parent_session_id="own-stored",
+                  pid=5003, exited=True, exited_at=NOW - 5, exit_code=0),
+        make_proc("proc_foreign_active", session_key="other-profile", parent_session_id="other-profile", pid=5004),
+        make_proc("proc_foreign_exited", session_key="other-profile", parent_session_id="other-profile",
+                  pid=5005, exited=True, exited_at=NOW - 10, exit_code=0),
+        make_proc("proc_empty_sids", session_key="", parent_session_id="", pid=5006),
+    ]
+    registry = FakeRegistry(procs)
+
+    # A process whose session_key is live should not touch state.db even when parent_session_id is unknown.
+    stats = _track_sqlite_connects(monkeypatch)
+    scope = bg.ProfileScope(multiplexed=True, db_path=db_path, live_session_ids=["own-live"])
+    assert scope.owns(procs[0]) is True
+    assert stats["connects"] == 0
+
+    # Full list excludes foreign and empty-session processes.
+    res_all = bg.list_processes({}, registry=registry, scope=bg.ProfileScope(
+        multiplexed=True, db_path=db_path, live_session_ids=["own-live"]), now=NOW)
+    assert sorted(p["id"] for p in res_all["processes"]) == [
+        "proc_live_active", "proc_stored_active", "proc_stored_exited",
+    ]
+
+    # include_exited=False excludes exited and foreign processes.
+    res_act = bg.list_processes({"include_exited": False}, registry=registry, scope=bg.ProfileScope(
+        multiplexed=True, db_path=db_path, live_session_ids=["own-live"]), now=NOW)
+    assert sorted(p["id"] for p in res_act["processes"]) == ["proc_live_active", "proc_stored_active"]
+
+    # Explicitly filtering by a foreign session_id still leaks nothing.
+    res_foreign = bg.list_processes({"session_id": "other-profile"}, registry=registry, scope=bg.ProfileScope(
+        multiplexed=True, db_path=db_path, live_session_ids=["own-live"]), now=NOW)
+    assert res_foreign["processes"] == []
+
+
+def test_list_handles_missing_corrupt_and_locked_state_db_gracefully(bg, tmp_path, monkeypatch):
+    locked_path = make_state_db(tmp_path, [("sess-1", None, None)])
+    procs = [
+        make_proc("proc_live", session_key="sess-live", parent_session_id="sess-live", pid=5001),
+        make_proc("proc_stored_1", session_key="sess-1", parent_session_id="sess-1", pid=5002),
+        make_proc("proc_stored_2", session_key="sess-2", parent_session_id="sess-2", pid=5003),
+    ]
+    registry = FakeRegistry(procs)
+
+    # 1. Missing DB: 0 connects, live process still shown.
+    stats = _track_sqlite_connects(monkeypatch)
+    res_missing = bg.list_processes(
+        {}, registry=registry,
+        scope=bg.ProfileScope(multiplexed=True, db_path=tmp_path / "missing.db", live_session_ids=["sess-live"]),
+        now=NOW,
+    )
+    assert [p["id"] for p in res_missing["processes"]] == ["proc_live"]
+    assert stats["connects"] == 0
+
+    # 2. Corrupt DB: at most 1 connect, closed cleanly, live process still shown.
+    corrupt_path = tmp_path / "corrupt.db"
+    corrupt_path.write_text("not a database", encoding="utf-8")
+    stats = _track_sqlite_connects(monkeypatch)
+    res_corrupt = bg.list_processes(
+        {}, registry=registry,
+        scope=bg.ProfileScope(multiplexed=True, db_path=corrupt_path, live_session_ids=["sess-live"]),
+        now=NOW,
+    )
+    assert [p["id"] for p in res_corrupt["processes"]] == ["proc_live"]
+    assert stats["connects"] == 1
+    assert stats["open"] == 0
+
+    # 3. Locked DB on execute: at most 1 connect, closed cleanly, degrades gracefully.
+    lock_stats = {"connects": 0, "open": 0}
+
+    class LockedConn:
+        def execute(self, *_a, **_kw):
+            raise sqlite3.OperationalError("database is locked")
+
+        def close(self):
+            lock_stats["open"] -= 1
+
+    def connect_locked(*_a, **_kw):
+        lock_stats["connects"] += 1
+        lock_stats["open"] += 1
+        return LockedConn()
+
+    monkeypatch.setattr(sqlite3, "connect", connect_locked)
+    res_locked = bg.list_processes(
+        {}, registry=registry,
+        scope=bg.ProfileScope(multiplexed=True, db_path=locked_path, live_session_ids=["sess-live"]),
+        now=NOW,
+    )
+    assert [p["id"] for p in res_locked["processes"]] == ["proc_live"]
+    assert lock_stats["connects"] == 1
+    assert lock_stats["open"] == 0
+
+    # 4. Locked DB on connect: at most 1 connect attempt, degrades gracefully.
+    attempts = [0]
+
+    def connect_fail(*_a, **_kw):
+        attempts[0] += 1
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(sqlite3, "connect", connect_fail)
+    res_unopenable = bg.list_processes(
+        {"session_id": "sess-live"}, registry=registry,
+        scope=bg.ProfileScope(multiplexed=True, db_path=locked_path, live_session_ids=["sess-live"]),
+        now=NOW,
+    )
+    assert [p["id"] for p in res_unopenable["processes"]] == ["proc_live"]
+    assert attempts[0] == 1
+
+
+def test_standalone_owns_and_lineage_close_connections_immediately(bg, tmp_path, monkeypatch):
+    db_path = make_state_db(tmp_path, [
+        ("root-1", None, "compression"),
+        ("root-2", "root-1", None),
+    ])
+    stats = _track_sqlite_connects(monkeypatch)
+    scope = bg.ProfileScope(multiplexed=True, db_path=db_path)
+
+    proc = make_proc("proc_dual", parent_session_id="unknown-a", session_key="root-2")
+    assert scope.owns(proc) is True
+    assert stats["connects"] == 1
+    assert stats["open"] == 0
+
+    assert scope.lineage("root-2") == frozenset({"root-1", "root-2"})
+    assert stats["connects"] == 2
+    assert stats["open"] == 0
+
+    # Reusing the same scope across multiple list_processes calls leaves no dangling handles.
+    registry = FakeRegistry([proc])
+    first = bg.list_processes({}, registry=registry, scope=scope, now=NOW)
+    second = bg.list_processes({"session_id": "root-2"}, registry=registry, scope=scope, now=NOW)
+    assert [p["id"] for p in first["processes"]] == ["proc_dual"]
+    assert [p["id"] for p in second["processes"]] == ["proc_dual"]
+    assert stats["open"] == 0
