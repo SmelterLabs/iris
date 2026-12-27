@@ -11,8 +11,15 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { artifactSessionKey, openInArtifacts } from '../artifacts';
+  import {
+    CHANGES_DEFAULT_ROW_HEIGHT,
+    CHANGES_DEFAULT_VIEWPORT_HEIGHT,
+    computeChangesListWindow,
+    nextChangeRowIndex,
+    scrollTopForChangeRow,
+  } from '../changesListWindow';
   import {
     NOTE_SAVE_DELAY_MS,
     NO_SESSION_NOTICE,
@@ -86,6 +93,8 @@
       diffToken += 1;
       opening = null;
       diffProblem = null;
+      scrollTop = 0;
+      if (listEl) listEl.scrollTop = 0;
     },
     onRefresh: () => {
       diffProblem = null;
@@ -105,6 +114,8 @@
     scope = next;
     rememberedScope = next;
     diffProblem = null;
+    scrollTop = 0;
+    if (listEl) listEl.scrollTop = 0;
   }
 
   // "View all" in the Environment tab means the session's files, whatever was shown here last.
@@ -126,6 +137,125 @@
 
   const showSessionSummary = $derived(Boolean(session && scope === 'session' && sessionRows.length > 0));
   const showRepoSummary = $derived(Boolean(session && scope === 'repo' && changes?.status === 'ok'));
+
+  // --- Virtual list windowing (lists <= 80 files bypass completely) ---
+
+  let listEl = $state<HTMLUListElement | null>(null);
+  let scrollTop = $state(0);
+  let viewportHeight = $state(0);
+  let rowHeight = $state(CHANGES_DEFAULT_ROW_HEIGHT);
+  let listPaddingTop = $state(0);
+
+  const sessionWindow = $derived(
+    computeChangesListWindow(sessionRows.length, scrollTop, viewportHeight, rowHeight, {
+      listPaddingTop,
+    }),
+  );
+  const visibleSessionRows = $derived(
+    sessionWindow.virtualized
+      ? sessionRows.slice(sessionWindow.start, sessionWindow.end)
+      : sessionRows,
+  );
+
+  const repoWindow = $derived(
+    computeChangesListWindow(repoFiles.length, scrollTop, viewportHeight, rowHeight, {
+      listPaddingTop,
+    }),
+  );
+  const visibleRepoFiles = $derived(
+    repoWindow.virtualized ? repoFiles.slice(repoWindow.start, repoWindow.end) : repoFiles,
+  );
+
+  const activeVirtualized = $derived(
+    scope === 'session' ? sessionWindow.virtualized : repoWindow.virtualized,
+  );
+
+  function measureListGeometry(el: HTMLUListElement) {
+    const nextViewport = el.clientHeight;
+    if (nextViewport > 0 && Math.abs(nextViewport - viewportHeight) >= 1) {
+      viewportHeight = nextViewport;
+    }
+    const padTop = Number.parseFloat(getComputedStyle(el).paddingTop);
+    if (Number.isFinite(padTop) && Math.abs(padTop - listPaddingTop) >= 0.5) {
+      listPaddingTop = padTop;
+    }
+    const sample = el.querySelector<HTMLElement>('.iris-change-row');
+    if (sample) {
+      const h = sample.getBoundingClientRect().height;
+      if (h > 0 && Math.abs(h - rowHeight) >= 0.5) {
+        rowHeight = h;
+      }
+    }
+  }
+
+  $effect(() => {
+    if (!active || !activeVirtualized || !listEl) return;
+    const el = listEl;
+    untrack(() => measureListGeometry(el));
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => measureListGeometry(el));
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  function handleListScroll() {
+    const el = listEl;
+    if (!el) return;
+    const next = el.scrollTop;
+    if (next === scrollTop) return;
+    const activeWin = scope === 'session' ? sessionWindow : repoWindow;
+    const count = scope === 'session' ? sessionRows.length : repoFiles.length;
+    const nextWin = computeChangesListWindow(count, next, viewportHeight, rowHeight, {
+      listPaddingTop,
+    });
+    if (nextWin.start !== activeWin.start || nextWin.end !== activeWin.end) {
+      scrollTop = next;
+    }
+  }
+
+  async function handleListKeydown(event: KeyboardEvent) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const el = listEl;
+    if (!el) return;
+    const button = event.currentTarget as HTMLButtonElement | null;
+    if (!button || !el.contains(button)) return;
+    const count = scope === 'session' ? sessionRows.length : repoFiles.length;
+    const currentIndex = Number(button.dataset.changeIndex);
+    if (!Number.isInteger(currentIndex)) return;
+    const vh = viewportHeight > 0 ? viewportHeight : el.clientHeight || CHANGES_DEFAULT_VIEWPORT_HEIGHT;
+    const pageSize = Math.max(1, Math.floor(vh / Math.max(1, rowHeight)));
+    const nextIndex = nextChangeRowIndex(currentIndex, count, event.key, pageSize);
+    if (nextIndex === null) return;
+    event.preventDefault();
+    if (nextIndex === currentIndex) return;
+    const activeWin = scope === 'session' ? sessionWindow : repoWindow;
+    if (activeWin.virtualized) {
+      const targetTop = scrollTopForChangeRow(
+        nextIndex,
+        count,
+        el.scrollTop,
+        vh,
+        rowHeight,
+        listPaddingTop,
+      );
+      if (targetTop !== null) {
+        el.scrollTop = targetTop;
+        scrollTop = targetTop;
+      } else if (nextIndex < activeWin.start || nextIndex >= activeWin.end) {
+        const fallbackTop = Math.max(0, Math.round(listPaddingTop + nextIndex * rowHeight));
+        el.scrollTop = fallbackTop;
+        scrollTop = fallbackTop;
+      }
+      await tick();
+    }
+    const nextButton = el.querySelector<HTMLButtonElement>(`[data-change-index="${nextIndex}"]`);
+    if (nextButton) {
+      nextButton.focus({ preventScroll: activeWin.virtualized });
+      if (!activeWin.virtualized) {
+        nextButton.scrollIntoView?.({ block: 'nearest' });
+      }
+    }
+  }
 
   // The tab's header in the rail offers Reload while this body is mounted.
   $effect(() =>
@@ -429,8 +559,21 @@
             <span class="font-mono">{splitChangePath(diffProblem.path).name}</span>: {diffProblem.message}
           </p>
         {/if}
-        <ul class="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5" data-changes-list>
-          {#each sessionRows as row (row.path)}
+        <ul
+          bind:this={listEl}
+          class="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5"
+          data-changes-list
+          onscroll={sessionWindow.virtualized ? handleListScroll : undefined}
+        >
+          {#if sessionWindow.virtualized && sessionWindow.topPad > 0}
+            <li
+              class="pointer-events-none"
+              aria-hidden="true"
+              data-changes-spacer="top"
+              style:height="{sessionWindow.topPad}px"
+            ></li>
+          {/if}
+          {#each visibleSessionRows as row, i (row.path)}
             {@const shown = splitChangePath(row.path)}
             {@const badge = row.source === 'git' ? changeBadge(row.gitFile.kind) : sessionFileBadge(row.action)}
             {@const editNote = row.editCount > 1 ? ` (${row.editCount} edits)` : ''}
@@ -446,10 +589,12 @@
                 class="iris-change-row"
                 title={rowTitle}
                 data-change-file={row.path}
+                data-change-index={sessionWindow.start + i}
                 data-change-kind={row.source === 'git' ? row.gitFile.kind : row.action}
                 data-change-source={row.source}
                 disabled={opening !== null}
                 onclick={() => void openSessionRow(row)}
+                onkeydown={handleListKeydown}
               >
                 <span class="iris-change-mark iris-change-mark-{badge.tone}" aria-hidden="true">
                   {badge.letter}
@@ -480,6 +625,14 @@
               </button>
             </li>
           {/each}
+          {#if sessionWindow.virtualized && sessionWindow.bottomPad > 0}
+            <li
+              class="pointer-events-none"
+              aria-hidden="true"
+              data-changes-spacer="bottom"
+              style:height="{sessionWindow.bottomPad}px"
+            ></li>
+          {/if}
           {#if historyTruncated}
             <li class="px-2.5 py-2 text-[11px] iris-dim" data-changes-history-truncated>
               Only files from the most recent {maxScannedMessagesLabel} messages are included.
@@ -543,8 +696,21 @@
           <span class="font-mono">{splitChangePath(diffProblem.path).name}</span>: {diffProblem.message}
         </p>
       {/if}
-      <ul class="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5" data-changes-list>
-        {#each repoFiles as file (file.path)}
+      <ul
+        bind:this={listEl}
+        class="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5"
+        data-changes-list
+        onscroll={repoWindow.virtualized ? handleListScroll : undefined}
+      >
+        {#if repoWindow.virtualized && repoWindow.topPad > 0}
+          <li
+            class="pointer-events-none"
+            aria-hidden="true"
+            data-changes-spacer="top"
+            style:height="{repoWindow.topPad}px"
+          ></li>
+        {/if}
+        {#each visibleRepoFiles as file, i (file.path)}
           {@const badge = changeBadge(file.kind)}
           {@const shown = splitChangePath(file.path)}
           <li>
@@ -553,10 +719,12 @@
               class="iris-change-row"
               title="{badge.label}: {file.oldPath ? `${file.oldPath} → ` : ''}{file.path}. Click to see the diff."
               data-change-file={file.path}
+              data-change-index={repoWindow.start + i}
               data-change-kind={file.kind}
               data-change-source="repo"
               disabled={opening !== null}
               onclick={() => void openDiff(file)}
+              onkeydown={handleListKeydown}
             >
               <span class="iris-change-mark iris-change-mark-{badge.tone}" aria-hidden="true">
                 {badge.letter}
@@ -579,6 +747,14 @@
             </button>
           </li>
         {/each}
+        {#if repoWindow.virtualized && repoWindow.bottomPad > 0}
+          <li
+            class="pointer-events-none"
+            aria-hidden="true"
+            data-changes-spacer="bottom"
+            style:height="{repoWindow.bottomPad}px"
+          ></li>
+        {/if}
         {#if changes.truncated}
           <li class="px-2.5 py-2 text-[11px] iris-dim" data-changes-truncated>
             Only the first {repoFiles.length} changed files are listed.
