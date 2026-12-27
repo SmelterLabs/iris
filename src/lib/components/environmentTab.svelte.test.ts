@@ -13,7 +13,9 @@ import type { ChangedFile } from '../changes';
 import type { ChangesApi } from '../changesIpc';
 import {
   ENVIRONMENT_SECTIONS,
+  MAX_RAW_PREVIEW_CHARS,
   parseHiddenEnvironmentSections,
+  rawMessagePreview,
   toggleHiddenEnvironmentSection,
 } from '../environmentTab';
 import type { DirListing } from '../fileExplorer';
@@ -23,6 +25,7 @@ import { toSessionMetricsView } from '../statusBar';
 import type { AgentConfig, PersistedMessage, ProjectPin, SessionSummary } from '../types';
 import ChangesTab, { _resetChangesScopeForTest } from './ChangesTab.svelte';
 import ContextUsageDetail from './ContextUsageDetail.svelte';
+import contextUsageDetailSource from './ContextUsageDetail.svelte?raw';
 import EnvironmentTab from './EnvironmentTab.svelte';
 
 const saveMock = vi.hoisted(() => ({ saveTextAsFile: vi.fn() }));
@@ -521,5 +524,149 @@ describe('ContextUsageDetail', () => {
     exportButton().click();
     await vi.waitFor(() => expect(exportStatus()).toBeNull());
     expect(saveMock.saveTextAsFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds rendered preview DOM characters on large messages while keeping stats and full export intact', async () => {
+    const hugeText = 'x'.repeat(100_000);
+    const emojiAtBoundary = `${'a'.repeat(MAX_RAW_PREVIEW_CHARS - 1)}🚀${'b'.repeat(200)}`;
+    const messages: PersistedMessage[] = Array.from({ length: 200 }, (_, i) => {
+      if (i === 0) return { id: 1, role: 'user', content: emojiAtBoundary, token_count: 250 };
+      if (i === 1) return { id: 2, role: 'assistant', content: null, token_count: 15 };
+      if (i === 2) return { id: 3, role: 'assistant', content: '', token_count: 0 };
+      return {
+        id: i + 1,
+        role: i % 2 ? 'tool' : 'user',
+        content: i % 2 ? hugeText : `Short prompt #${i + 1}`,
+        token_count: i % 2 ? 25_000 : 12,
+      };
+    });
+    const loadMessages = vi.fn().mockResolvedValue({
+      data: messages,
+      pagination: { has_more: false, next_cursor: null },
+    });
+    await showDetail(loadMessages);
+
+    document.querySelector<HTMLButtonElement>('[data-raw-messages-toggle]')!.click();
+    await settle();
+
+    const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-raw-message-card]'));
+    expect(cards).toHaveLength(200);
+    for (const card of cards) {
+      expect(card.classList.contains('raw-message-card')).toBe(true);
+      const body = card.querySelector('p')!.textContent ?? '';
+      expect(body.length).toBeLessThanOrEqual(MAX_RAW_PREVIEW_CHARS + 1);
+    }
+
+    // Total rendered preview text is bounded (~50 KB) instead of the 10 MB raw payload.
+    const totalDomChars = document.querySelector('[data-raw-messages-list]')!.textContent!.length;
+    expect(totalDomChars).toBeLessThan(120_000);
+
+    // Boundary emoji is not split into a lone surrogate, and empty/null messages keep fallback text.
+    const emojiText = cards[0].querySelector('p')!.textContent!;
+    expect(emojiText).toBe(`${'a'.repeat(MAX_RAW_PREVIEW_CHARS - 1)}…`);
+    expect(cards[1].querySelector('p')!.textContent?.trim()).toBe('(no text content)');
+    expect(cards[2].querySelector('p')!.textContent?.trim()).toBe('(no text content)');
+
+    // Stats grid keeps exact role counts and token metrics.
+    const statsText = document.querySelector('[data-usage-stats-grid]')!.textContent!;
+    expect(statsText).toContain('200 (99u / 2a)');
+    expect(statsText).toContain('84,640');
+
+    // Component stylesheet sets content-visibility: auto on raw message cards.
+    const cardStyleBlock = contextUsageDetailSource.match(/\.raw-message-card\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(cardStyleBlock).toContain('content-visibility: auto;');
+    expect(cardStyleBlock).toContain('contain-intrinsic-block-size: auto 76px;');
+
+    // Export session still writes full untruncated message payloads.
+    exportButton().click();
+    await vi.waitFor(() => expect(saveMock.saveTextAsFile).toHaveBeenCalledTimes(1));
+    const exported = JSON.parse(saveMock.saveTextAsFile.mock.calls[0][1]);
+    expect(exported.messages[3].content).toBe(hugeText);
+    expect(exported.messages[3].content.length).toBe(100_000);
+  });
+});
+
+describe('rawMessagePreview', () => {
+  function countLoneSurrogates(text: string): number {
+    let count = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+        if (next < 0xdc00 || next > 0xdfff) count += 1;
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        const prev = i > 0 ? text.charCodeAt(i - 1) : 0;
+        if (prev < 0xd800 || prev > 0xdbff) count += 1;
+      }
+    }
+    return count;
+  }
+
+  it('keeps short strings, arrays, objects, and empty values unchanged', () => {
+    expect(rawMessagePreview('Short message')).toBe('Short message');
+    expect(rawMessagePreview('x'.repeat(MAX_RAW_PREVIEW_CHARS))).toBe('x'.repeat(MAX_RAW_PREVIEW_CHARS));
+    expect(rawMessagePreview([{ text: 'Line 1' }, 'Line 2', { type: 'image' }])).toBe('Line 1\nLine 2');
+    expect(rawMessagePreview({ ok: true, count: 3 })).toBe('{"ok":true,"count":3}');
+    expect(rawMessagePreview(null)).toBe('');
+    expect(rawMessagePreview(undefined)).toBe('');
+    expect(rawMessagePreview('')).toBe('');
+  });
+
+  it('caps huge strings and unbroken tokens without splitting UTF-16 surrogate pairs', () => {
+    const huge = 'A'.repeat(100_000);
+    const capped = rawMessagePreview(huge);
+    expect(capped.length).toBe(MAX_RAW_PREVIEW_CHARS + 1);
+    expect(capped.endsWith('…')).toBe(true);
+
+    const straddling = `${'a'.repeat(MAX_RAW_PREVIEW_CHARS - 1)}🚀${'b'.repeat(500)}`;
+    const safe = rawMessagePreview(straddling);
+    expect(safe).toBe(`${'a'.repeat(MAX_RAW_PREVIEW_CHARS - 1)}…`);
+    expect(countLoneSurrogates(safe)).toBe(0);
+
+    const exactFit = `${'a'.repeat(MAX_RAW_PREVIEW_CHARS - 2)}🚀`;
+    expect(rawMessagePreview(exactFit)).toBe(exactFit);
+  });
+
+  it('stops scanning multimodal arrays and serializing objects once the preview cap is reached', () => {
+    let touchedTail = false;
+    const parts = [
+      { text: 'a'.repeat(MAX_RAW_PREVIEW_CHARS - 5) },
+      { text: 'bbbbbbbbbb' },
+      {
+        get text() {
+          touchedTail = true;
+          return 'should not be read';
+        },
+      },
+    ];
+    const arrayPreview = rawMessagePreview(parts);
+    expect(arrayPreview.length).toBe(MAX_RAW_PREVIEW_CHARS + 1);
+    expect(arrayPreview.endsWith('…')).toBe(true);
+    expect(touchedTail).toBe(false);
+
+    let touchedLateKey = false;
+    const hugeObj: Record<string, unknown> = { data: 'z'.repeat(100_000) };
+    Object.defineProperty(hugeObj, 'late', {
+      enumerable: true,
+      get() {
+        touchedLateKey = true;
+        return 'should not be serialized';
+      },
+    });
+    const objPreview = rawMessagePreview(hugeObj);
+    expect(objPreview.length).toBe(MAX_RAW_PREVIEW_CHARS + 1);
+    expect(objPreview.startsWith('{"data":"zzzz')).toBe(true);
+    expect(objPreview.endsWith('…')).toBe(true);
+    expect(touchedLateKey).toBe(false);
+  });
+
+  it('handles circular structures, BigInt, and non-positive caps safely', () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    expect(rawMessagePreview(circular)).toBe('[object Object]');
+    expect(rawMessagePreview(BigInt(12345))).toBe('12345');
+    expect(rawMessagePreview('hello', 0)).toBe('');
+    expect(rawMessagePreview('hello', -5)).toBe('');
+    expect(rawMessagePreview('hello world', 5)).toBe('hello…');
   });
 });

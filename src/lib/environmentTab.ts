@@ -142,25 +142,125 @@ export function buildSessionExportJson(input: {
   return JSON.stringify(payload, null, 2);
 }
 
-/** Extract readable plain text from a raw persisted message content field. */
-export function rawMessagePreview(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => {
-        if (typeof part === 'string') return part;
-        if (part && typeof part === 'object' && 'text' in part && typeof (part as { text?: unknown }).text === 'string') {
-          return (part as { text: string }).text;
+/**
+ * Maximum characters kept for a 3-line raw message preview card.
+ * Exceeds what 3 clamped lines can display while avoiding multi-megabyte DOM layout work.
+ */
+export const MAX_RAW_PREVIEW_CHARS = 480;
+
+function clipPreview(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  // Avoid splitting a UTF-16 surrogate pair at the truncation boundary.
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${text.slice(0, end)}…`;
+}
+
+function boundedJsonPreview(value: unknown, maxChars: number): string {
+  if (!Number.isFinite(maxChars)) return JSON.stringify(value) ?? '';
+  const limit = maxChars + 1;
+  let out = '';
+  const stack = new Set<object>();
+
+  const append = (chunk: string): boolean => {
+    out += chunk;
+    return out.length >= limit;
+  };
+
+  const write = (node: unknown): boolean => {
+    if (node !== null && typeof node === 'object') {
+      const toJson = (node as { toJSON?: unknown }).toJSON;
+      if (typeof toJson === 'function') {
+        node = (toJson as () => unknown).call(node);
+      }
+    }
+    if (node === null) return append('null');
+    const kind = typeof node;
+    if (kind === 'string') {
+      const text = node as string;
+      return append(JSON.stringify(text.length > limit ? text.slice(0, limit) : text));
+    }
+    if (kind === 'number') return append(Number.isFinite(node as number) ? String(node) : 'null');
+    if (kind === 'boolean') return append(node ? 'true' : 'false');
+    if (kind === 'bigint') throw new TypeError('Do not know how to serialize a BigInt');
+    if (kind !== 'object') return false;
+
+    const obj = node as object;
+    if (stack.has(obj)) throw new TypeError('Converting circular structure to JSON');
+    stack.add(obj);
+    try {
+      if (Array.isArray(obj)) {
+        if (append('[')) return true;
+        for (let i = 0; i < obj.length; i += 1) {
+          if (i > 0 && append(',')) return true;
+          const item = obj[i];
+          const itemKind = typeof item;
+          if (item === undefined || itemKind === 'function' || itemKind === 'symbol') {
+            if (append('null')) return true;
+          } else if (write(item)) {
+            return true;
+          }
         }
-        return '';
-      })
-      .filter(Boolean)
-      .join('\n');
+        return append(']');
+      }
+      if (append('{')) return true;
+      let first = true;
+      for (const key in obj) {
+        if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
+        const val = (obj as Record<string, unknown>)[key];
+        const valKind = typeof val;
+        if (val === undefined || valKind === 'function' || valKind === 'symbol') continue;
+        if (!first && append(',')) return true;
+        first = false;
+        const keyHead = key.length > limit ? key.slice(0, limit) : key;
+        if (append(`${JSON.stringify(keyHead)}:`)) return true;
+        if (write(val)) return true;
+      }
+      return append('}');
+    } finally {
+      stack.delete(obj);
+    }
+  };
+
+  write(value);
+  return clipPreview(out, maxChars);
+}
+
+/**
+ * Extract readable plain text from a raw persisted message content field,
+ * capped at `maxChars` characters (default `MAX_RAW_PREVIEW_CHARS`) for 3-line preview cards.
+ */
+export function rawMessagePreview(content: unknown, maxChars: number = MAX_RAW_PREVIEW_CHARS): string {
+  if (content === null || content === undefined || Number.isNaN(maxChars) || maxChars <= 0) return '';
+  const cap = Number.isFinite(maxChars) ? Math.floor(maxChars) : maxChars;
+  if (cap <= 0) return '';
+  if (typeof content === 'string') return clipPreview(content, cap);
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    let length = 0;
+    for (const part of content) {
+      const text =
+        typeof part === 'string'
+          ? part
+          : part && typeof part === 'object' && 'text' in part && typeof (part as { text?: unknown }).text === 'string'
+            ? (part as { text: string }).text
+            : '';
+      if (!text) continue;
+      const sep = parts.length > 0 ? 1 : 0;
+      if (length + sep + text.length > cap) {
+        const take = Math.max(1, cap - length - sep + 1);
+        parts.push(text.slice(0, take));
+        return clipPreview(parts.join('\n'), cap);
+      }
+      parts.push(text);
+      length += sep + text.length;
+    }
+    return parts.join('\n');
   }
-  if (content === null || content === undefined) return '';
   try {
-    return JSON.stringify(content);
+    return boundedJsonPreview(content, cap);
   } catch {
-    return String(content);
+    return clipPreview(String(content), cap);
   }
 }

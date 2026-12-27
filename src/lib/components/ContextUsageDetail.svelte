@@ -316,7 +316,7 @@
           {:else}
             {#each messages as msg, index (msg.id ?? index)}
               {@const preview = rawMessagePreview(msg.display_content ?? msg.content)}
-              <div class="rounded-md p-2" style="background: var(--glass-wash);">
+              <div class="raw-message-card rounded-md p-2" data-raw-message-card>
                 <div class="flex items-center justify-between gap-2 text-[10px]">
                   <span class="font-mono font-semibold uppercase iris-accent-ink">{msg.role}</span>
                   {#if typeof msg.token_count === 'number' && msg.token_count > 0}
@@ -334,3 +334,11 @@
     </div>
   </div>
 </div>
+
+<style>
+  .raw-message-card {
+    background: var(--glass-wash);
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 76px;
+  }
+</style>
