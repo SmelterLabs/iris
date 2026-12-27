@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import {
     INITIAL_BROWSER_STATE,
     applyListingOutcome,
     breadcrumbs,
     browserShortcuts,
+    cleanFolderPath,
     describeGit,
     isAbsoluteFolderPath,
     shouldRetryFromHome,
@@ -12,6 +13,12 @@
     type FolderHost,
   } from '../projectFolder';
   import { getFolderStartDir, listHostFolders } from '../projectFolderIpc';
+  import {
+    REMOTE_FOLDER_DEFAULT_ROW_HEIGHT,
+    REMOTE_FOLDER_DEFAULT_VIEWPORT_HEIGHT,
+    computeRemoteFolderWindow,
+    createRemoteFolderCache,
+  } from '../remoteFolderWindow';
   import SidebarIcon from './SidebarIcon.svelte';
 
   /**
@@ -34,27 +41,143 @@
   let view = $state<BrowserState>(INITIAL_BROWSER_STATE);
   let busy = $state(false);
   let showHidden = $state(false);
+  let listEl = $state<HTMLDivElement | null>(null);
+  let scrollTop = $state(0);
+  let viewportHeight = $state(REMOTE_FOLDER_DEFAULT_VIEWPORT_HEIGHT);
+  let rowHeight = $state(REMOTE_FOLDER_DEFAULT_ROW_HEIGHT);
   let requestSeq = 0;
+  let mountedHostId: string | null = null;
+
+  const listingCache = createRemoteFolderCache();
 
   const listing = $derived(view.listing);
+  const entries = $derived(listing?.entries ?? []);
+  const folderWindow = $derived(
+    computeRemoteFolderWindow(entries.length, scrollTop, viewportHeight, rowHeight),
+  );
+  const visibleEntries = $derived(
+    folderWindow.windowed ? entries.slice(folderWindow.start, folderWindow.end) : entries,
+  );
   const crumbs = $derived(listing ? breadcrumbs(listing.path, listing.separator) : []);
   const shortcuts = $derived(browserShortcuts(listing));
   const git = $derived(listing?.git.isRepo ? describeGit(listing.git) : null);
 
-  async function open(path: string, fallBackToHome = false) {
+  function resetScroll() {
+    scrollTop = 0;
+    if (listEl) listEl.scrollTop = 0;
+  }
+
+  function syncScrollForListing(prevPath: string | null, nextPath: string, nextCount: number, preservePosition: boolean) {
+    if (!preservePosition || prevPath !== nextPath) {
+      resetScroll();
+      return;
+    }
+    const maxScroll = Math.max(0, Math.round(nextCount * rowHeight - viewportHeight));
+    if (scrollTop > maxScroll) {
+      scrollTop = maxScroll;
+      if (listEl) listEl.scrollTop = maxScroll;
+    }
+  }
+
+  function handleListScroll() {
+    if (!listEl || !folderWindow.windowed) return;
+    const nextScrollTop = listEl.scrollTop;
+    const nextWindow = computeRemoteFolderWindow(entries.length, nextScrollTop, viewportHeight, rowHeight);
+    if (nextWindow.start !== folderWindow.start || nextWindow.end !== folderWindow.end) {
+      scrollTop = nextScrollTop;
+    }
+  }
+
+  function measureGeometry(container: HTMLDivElement) {
+    untrack(() => {
+      const ch = container.clientHeight;
+      if (ch > 0 && Math.abs(ch - viewportHeight) >= 1) viewportHeight = ch;
+      const firstRow = container.querySelector<HTMLElement>('[role="listitem"]');
+      if (firstRow) {
+        const rh = firstRow.getBoundingClientRect().height;
+        if (rh >= 16 && Math.abs(rh - rowHeight) >= 0.25) rowHeight = rh;
+      }
+    });
+  }
+
+  $effect(() => {
+    const container = listEl;
+    const active = folderWindow.windowed;
+    void listing;
+    if (!container || !active) return;
+    measureGeometry(container);
+    if (typeof ResizeObserver === 'undefined') return;
+    let observedRow = container.querySelector<HTMLElement>('[role="listitem"]');
+    const ro = new ResizeObserver(() => {
+      measureGeometry(container);
+      scrollTop = container.scrollTop;
+      const row = container.querySelector<HTMLElement>('[role="listitem"]');
+      if (row && row !== observedRow) {
+        if (observedRow) ro.unobserve(observedRow);
+        observedRow = row;
+        ro.observe(row);
+      }
+    });
+    ro.observe(container);
+    if (observedRow) ro.observe(observedRow);
+    return () => ro.disconnect();
+  });
+
+  $effect(() => {
+    const currentHostId = host.id;
+    untrack(() => {
+      if (mountedHostId === null || currentHostId === mountedHostId) return;
+      mountedHostId = currentHostId;
+      listingCache.clear();
+      view = INITIAL_BROWSER_STATE;
+      resetScroll();
+      void open(isAbsoluteFolderPath(startPath) ? startPath : '', true, true);
+    });
+  });
+
+  async function open(path: string, fallBackToHome = false, bypassCache = false) {
+    const targetHostId = host.id;
+    const targetHidden = showHidden;
+    const normPath = cleanFolderPath(path);
+    const prevPath = view.listing?.path ?? null;
+
+    if (!bypassCache && normPath) {
+      const cached = listingCache.get(targetHostId, normPath, targetHidden);
+      if (cached) {
+        requestSeq += 1;
+        busy = false;
+        view = applyListingOutcome(view, { status: 'ok', message: null, listing: cached }, host.name);
+        syncScrollForListing(prevPath, cached.path, cached.entries.length, false);
+        return;
+      }
+    }
+
     const seq = ++requestSeq;
     busy = true;
     try {
-      let outcome = await listHostFolders(host.id, path, showHidden);
+      let outcome = await listHostFolders(targetHostId, path, targetHidden);
       if (seq !== requestSeq) return;
       if (fallBackToHome && shouldRetryFromHome(path, outcome)) {
-        outcome = await listHostFolders(host.id, '', showHidden);
+        outcome = await listHostFolders(targetHostId, '', targetHidden);
         if (seq !== requestSeq) return;
+      }
+      if (outcome.status === 'ok' && outcome.listing) {
+        listingCache.set(targetHostId, outcome.listing.path, targetHidden, outcome.listing);
+        syncScrollForListing(
+          prevPath,
+          outcome.listing.path,
+          outcome.listing.entries.length,
+          bypassCache && prevPath === outcome.listing.path,
+        );
+      } else {
+        if (normPath) listingCache.invalidate(targetHostId, normPath, targetHidden);
+        if (outcome.status === 'no_bridge') listingCache.clear(targetHostId);
       }
       view = applyListingOutcome(view, outcome, host.name);
       if (view.phase === 'no_bridge') onUnavailable(view.error ?? '');
     } catch (err) {
       if (seq !== requestSeq) return;
+      if (normPath) listingCache.invalidate(targetHostId, normPath, targetHidden);
       view = applyListingOutcome(
         view,
         { status: 'unreachable', message: err instanceof Error ? err.message : String(err), listing: null },
@@ -66,19 +189,24 @@
   }
 
   onMount(() => {
+    mountedHostId = host.id;
+    const mountSeq = requestSeq;
     void (async () => {
       const wanted = isAbsoluteFolderPath(startPath)
         ? startPath
         : ((await getFolderStartDir(host.id).catch(() => null)) ?? '');
+      if (mountSeq !== requestSeq) return;
       await open(wanted, true);
     })();
     return () => {
       requestSeq += 1;
+      listingCache.clear();
     };
   });
 
   function toggleHidden() {
     showHidden = !showHidden;
+    resetScroll();
     void open(listing?.path ?? '');
   }
 </script>
@@ -113,7 +241,7 @@
           aria-current={index === crumbs.length - 1 ? 'location' : undefined}
           disabled={busy}
           title={crumb.path}
-          onclick={() => void open(crumb.path)}
+          onclick={() => void open(crumb.path, false, crumb.path === listing?.path)}
         >
           {crumb.label}
         </button>
@@ -131,7 +259,7 @@
           class="iris-pill px-2 py-0.5 text-[11px]"
           disabled={busy}
           title={place.path}
-          onclick={() => void open(place.path)}
+          onclick={() => void open(place.path, false, place.path === listing?.path)}
         >
           {place.label}
         </button>
@@ -147,7 +275,7 @@
     <div class="iris-tint-err flex items-start justify-between gap-2 px-3 py-2 text-[11px]" role="alert">
       <span class="[overflow-wrap:anywhere]">{view.error}</span>
       {#if view.phase === 'failed'}
-        <button type="button" class="shrink-0 underline hover:opacity-80" onclick={() => void open('')}>
+        <button type="button" class="shrink-0 underline hover:opacity-80" onclick={() => void open('', false, true)}>
           Try again
         </button>
       {/if}
@@ -155,7 +283,13 @@
   {/if}
 
   <!-- Sub-folders of the folder shown. Opening one goes a level down. -->
-  <div class="max-h-56 min-h-24 overflow-y-auto p-1" role="list" aria-label="Folders in {listing?.name ?? host.name}">
+  <div
+    bind:this={listEl}
+    class="max-h-56 min-h-24 overflow-y-auto p-1"
+    role="list"
+    aria-label="Folders in {listing?.name ?? host.name}"
+    onscroll={handleListScroll}
+  >
     {#if view.phase === 'loading'}
       <div class="space-y-px">
         {#each [1, 2, 3, 4] as _}
@@ -163,8 +297,15 @@
         {/each}
       </div>
     {:else if listing}
-      {#each listing.entries as entry (entry.path)}
-        <div role="listitem">
+      {#if folderWindow.windowed && folderWindow.topSpacerPx > 0}
+        <div aria-hidden="true" data-folder-spacer="top" style="height: {folderWindow.topSpacerPx}px"></div>
+      {/if}
+      {#each visibleEntries as entry, i (entry.path)}
+        <div
+          role="listitem"
+          aria-setsize={folderWindow.windowed ? entries.length : undefined}
+          aria-posinset={folderWindow.windowed ? folderWindow.start + i + 1 : undefined}
+        >
           <button
             type="button"
             class="iris-row iris-focus-ring flex min-h-[26px] w-full items-center gap-1.5 px-2 py-0.5 text-left disabled:opacity-60"
@@ -182,6 +323,9 @@
           {showHidden ? 'No folders in here.' : 'No folders in here. Hidden folders are not shown.'}
         </p>
       {/each}
+      {#if folderWindow.windowed && folderWindow.bottomSpacerPx > 0}
+        <div aria-hidden="true" data-folder-spacer="bottom" style="height: {folderWindow.bottomSpacerPx}px"></div>
+      {/if}
       {#if listing.truncated}
         <p class="px-2 py-1.5 text-[11px] iris-dim">
           Only the first {listing.entries.length} folders are listed. Open one of them, or enter the path
