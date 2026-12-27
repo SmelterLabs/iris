@@ -88,7 +88,7 @@ use secrets::OsSecretStore;
 use secrets::FileSecretStore;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -120,13 +120,165 @@ const WEB_EVENT_SLOTS: usize = 256;
 /// events, which push out older ones, so what waits for a slow reader stays within 64 MB, or
 /// within one event if that is larger.
 const WEB_EVENT_SLOT_BYTES: usize = 256 * 1024;
+/// Max events kept in the bounded SSE reconnect replay ring.
+pub const WEB_EVENT_REPLAY_MAX_EVENTS: usize = 256;
+/// Max total serialized bytes kept in the bounded SSE reconnect replay ring (2 MiB).
+pub const WEB_EVENT_REPLAY_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// One without a name is empty: it only takes up a slot, and readers pass over it.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebEvent {
+    pub seq: u64,
     pub event: String,
     pub payload: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReplayEvent {
+    pub seq: u64,
+    pub event: String,
+    pub data: Arc<str>,
+    bytes: usize,
+}
+
+#[derive(Debug)]
+struct ReplayState {
+    latest_seq: u64,
+    evicted_through_seq: u64,
+    total_bytes: usize,
+    ring: VecDeque<ReplayEvent>,
+}
+
+#[derive(Debug)]
+pub struct ReplaySubscription {
+    pub epoch: String,
+    pub seq: u64,
+    pub caught_up: bool,
+    pub replay: Vec<ReplayEvent>,
+    pub rx: broadcast::Receiver<WebEvent>,
+}
+
+/// Per-process monotonic sequence cursor and bounded replay ring for `/api/events`.
+///
+/// Both `publish` and `subscribe` take the same short mutex around the broadcast channel
+/// operation so no event can slip between the replay snapshot and the live receiver.
+pub struct WebEventReplay {
+    epoch: String,
+    max_events: usize,
+    max_bytes: usize,
+    state: Mutex<ReplayState>,
+}
+
+impl WebEventReplay {
+    pub fn new() -> Self {
+        Self::with_limits(WEB_EVENT_REPLAY_MAX_EVENTS, WEB_EVENT_REPLAY_MAX_BYTES)
+    }
+
+    pub fn with_limits(max_events: usize, max_bytes: usize) -> Self {
+        Self {
+            epoch: uuid::Uuid::new_v4().to_string(),
+            max_events,
+            max_bytes,
+            state: Mutex::new(ReplayState {
+                latest_seq: 0,
+                evicted_through_seq: 0,
+                total_bytes: 0,
+                ring: VecDeque::new(),
+            }),
+        }
+    }
+
+    pub fn epoch(&self) -> &str {
+        &self.epoch
+    }
+
+    pub fn publish(
+        &self,
+        web_tx: &broadcast::Sender<WebEvent>,
+        event: String,
+        payload: Value,
+        extra_slots: usize,
+    ) {
+        if event.is_empty() {
+            let _ = web_tx.send(WebEvent::default());
+            return;
+        }
+        let data: Arc<str> = serde_json::to_string(&payload)
+            .unwrap_or_else(|_| "null".to_string())
+            .into();
+        let bytes = event.len() + data.len();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = state.latest_seq + 1;
+        state.latest_seq = seq;
+        if bytes > self.max_bytes || self.max_events == 0 {
+            state.ring.clear();
+            state.total_bytes = 0;
+            state.evicted_through_seq = seq;
+        } else {
+            state.ring.push_back(ReplayEvent {
+                seq,
+                event: event.clone(),
+                data,
+                bytes,
+            });
+            state.total_bytes += bytes;
+            while state.ring.len() > self.max_events || state.total_bytes > self.max_bytes {
+                if let Some(old) = state.ring.pop_front() {
+                    state.total_bytes = state.total_bytes.saturating_sub(old.bytes);
+                    state.evicted_through_seq = old.seq;
+                } else {
+                    break;
+                }
+            }
+        }
+        let _ = web_tx.send(WebEvent { seq, event, payload });
+        for _ in 0..extra_slots {
+            let _ = web_tx.send(WebEvent::default());
+        }
+    }
+
+    pub fn subscribe(
+        &self,
+        web_tx: &broadcast::Sender<WebEvent>,
+        requested_epoch: Option<&str>,
+        after_seq: Option<u64>,
+    ) -> ReplaySubscription {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let rx = web_tx.subscribe();
+        let latest = state.latest_seq;
+        let (caught_up, replay) = match (requested_epoch, after_seq) {
+            (Some(ep), Some(after)) if ep == self.epoch && after <= latest => {
+                if after == latest {
+                    (true, Vec::new())
+                } else if after >= state.evicted_through_seq {
+                    let events = state
+                        .ring
+                        .iter()
+                        .filter(|entry| entry.seq > after)
+                        .cloned()
+                        .collect();
+                    (true, events)
+                } else {
+                    (false, Vec::new())
+                }
+            }
+            _ => (false, Vec::new()),
+        };
+        ReplaySubscription {
+            epoch: self.epoch.clone(),
+            seq: latest,
+            caught_up,
+            replay,
+            rx,
+        }
+    }
+}
+
+impl Default for WebEventReplay {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Roughly the memory a JSON value takes up.
@@ -146,6 +298,7 @@ fn json_memory(value: &Value) -> usize {
 #[derive(Clone)]
 pub struct EventEmitter {
     web_tx: broadcast::Sender<WebEvent>,
+    web_replay: Option<Arc<WebEventReplay>>,
     #[cfg(feature = "desktop")]
     app_handle: Arc<RwLock<Option<AppHandle>>>,
 }
@@ -155,6 +308,7 @@ impl EventEmitter {
     pub fn for_channel(web_tx: broadcast::Sender<WebEvent>) -> Self {
         Self {
             web_tx,
+            web_replay: None,
             #[cfg(feature = "desktop")]
             app_handle: Arc::new(RwLock::new(None)),
         }
@@ -163,12 +317,17 @@ impl EventEmitter {
     pub fn emit<T: Serialize>(&self, event: &str, payload: &T) {
         if let Ok(value) = serde_json::to_value(payload) {
             let extra_slots = (json_memory(&value) / WEB_EVENT_SLOT_BYTES).min(WEB_EVENT_SLOTS - 1);
-            let _ = self.web_tx.send(WebEvent {
-                event: event.to_string(),
-                payload: value,
-            });
-            for _ in 0..extra_slots {
-                let _ = self.web_tx.send(WebEvent::default());
+            if let Some(replay) = &self.web_replay {
+                replay.publish(&self.web_tx, event.to_string(), value, extra_slots);
+            } else {
+                let _ = self.web_tx.send(WebEvent {
+                    seq: 0,
+                    event: event.to_string(),
+                    payload: value,
+                });
+                for _ in 0..extra_slots {
+                    let _ = self.web_tx.send(WebEvent::default());
+                }
             }
         }
         #[cfg(feature = "desktop")]
@@ -194,6 +353,7 @@ pub struct AppState {
     pub active_streams: Arc<Mutex<HashMap<String, AbortHandle>>>,
     pub local_model_lock: Arc<tokio::sync::RwLock<()>>,
     pub web_events: broadcast::Sender<WebEvent>,
+    pub web_event_replay: Arc<WebEventReplay>,
     #[cfg(feature = "desktop")]
     pub app_handle: Arc<RwLock<Option<AppHandle>>>,
 }
@@ -215,9 +375,11 @@ impl AppState {
             session_models_path,
         ));
         let (web_events, _) = broadcast::channel(WEB_EVENT_SLOTS);
+        let web_event_replay = Arc::new(WebEventReplay::new());
         let app_handle = Arc::new(RwLock::new(None));
         let links = Arc::new(session_link::SessionLinks::new(EventEmitter {
             web_tx: web_events.clone(),
+            web_replay: Some(Arc::clone(&web_event_replay)),
             app_handle: Arc::clone(&app_handle),
         }));
         Ok(Self {
@@ -232,6 +394,7 @@ impl AppState {
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             local_model_lock: Default::default(),
             web_events,
+            web_event_replay,
             app_handle,
         })
     }
@@ -256,10 +419,12 @@ impl AppState {
             session_models_path,
         ));
         let (web_events, _) = broadcast::channel(WEB_EVENT_SLOTS);
+        let web_event_replay = Arc::new(WebEventReplay::new());
         #[cfg(feature = "desktop")]
         let app_handle = Arc::new(RwLock::new(None));
         let links = Arc::new(session_link::SessionLinks::new(EventEmitter {
             web_tx: web_events.clone(),
+            web_replay: Some(Arc::clone(&web_event_replay)),
             #[cfg(feature = "desktop")]
             app_handle: Arc::clone(&app_handle),
         }));
@@ -275,6 +440,7 @@ impl AppState {
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             local_model_lock: Default::default(),
             web_events,
+            web_event_replay,
             #[cfg(feature = "desktop")]
             app_handle,
         })
@@ -283,6 +449,7 @@ impl AppState {
     pub fn event_emitter(&self) -> EventEmitter {
         EventEmitter {
             web_tx: self.web_events.clone(),
+            web_replay: Some(Arc::clone(&self.web_event_replay)),
             #[cfg(feature = "desktop")]
             app_handle: Arc::clone(&self.app_handle),
         }

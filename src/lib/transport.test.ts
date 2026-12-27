@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAppBootstrap, listAllJobs, listAllSessions, listenRunEvents } from './ipc';
 import { _resetPreviewBackendForTest } from './preview/backend';
 import {
+  HEARTBEAT_EVENT,
+  HIDDEN_RECONNECT_MS,
+  STREAM_STALE_MS,
+  SYNC_EVENT,
+  SYNC_TIMEOUT_MS,
   _resetWebEventSourceForTest,
   _setReloadPageForTest,
   classifyHealthProbe,
@@ -19,6 +24,7 @@ import type { RunStreamPayload } from './types';
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
   url: string;
+  readyState = 1;
   closed = false;
   listeners = new Map<string, Array<(ev: Event) => void>>();
 
@@ -33,8 +39,8 @@ class FakeEventSource {
     this.listeners.set(type, list);
   }
 
-  emit(type: string, data: unknown) {
-    const ev = { data: JSON.stringify(data) } as unknown as Event;
+  emit(type: string, data: unknown = null, lastEventId = '') {
+    const ev = { data: JSON.stringify(data), lastEventId } as unknown as Event;
     for (const fn of this.listeners.get(type) ?? []) {
       fn(ev);
     }
@@ -42,6 +48,7 @@ class FakeEventSource {
 
   close() {
     this.closed = true;
+    this.readyState = 2;
   }
 }
 
@@ -828,6 +835,196 @@ describe('web HTTP/1.1 per-host command queue', () => {
     expect(net.active).toHaveLength(1);
     net.resolveAll();
     await Promise.all([p1, p2]);
+    unlisten();
+  });
+});
+
+describe('tab-return live-heartbeat check and SSE cursor replay', () => {
+  const originalEventSource = globalThis.EventSource;
+  const originalFetch = globalThis.fetch;
+
+  function setVisibility(state: 'hidden' | 'visible') {
+    Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+
+  const latest = () => FakeEventSource.instances[FakeEventSource.instances.length - 1];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+    globalThis.fetch = vi.fn(async () => healthyWeb()) as typeof fetch;
+    setVisibility('visible');
+  });
+
+  afterEach(() => {
+    _resetWebEventSourceForTest();
+    FakeEventSource.instances = [];
+    globalThis.EventSource = originalEventSource;
+    globalThis.fetch = originalFetch;
+    setVisibility('visible');
+    vi.useRealTimers();
+  });
+
+  it('keeps an OPEN stream when a heartbeat or real event arrived while hidden >= 5 s', async () => {
+    let missed = 0;
+    const stopMissed = onEventsMissed(() => { missed += 1; });
+    const received: unknown[] = [];
+    const unlisten = await listenEvent('iris://item', (ev) => received.push(ev.payload));
+    latest().emit('open');
+    latest().emit(SYNC_EVENT, { epoch: 'boot-1', seq: 4, caughtUp: false }, 'boot-1:4');
+
+    // Hidden for 12 s while desktop browser keeps receiving 10 s heartbeat.
+    setVisibility('hidden');
+    vi.advanceTimersByTime(6_000);
+    latest().emit(HEARTBEAT_EVENT, { epoch: 'boot-1', seq: 4 });
+    vi.advanceTimersByTime(6_000);
+    setVisibility('visible');
+
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(latest().closed).toBe(false);
+    expect(missed).toBe(0);
+
+    // Real event arriving while hidden also proves the socket stayed live.
+    setVisibility('hidden');
+    vi.advanceTimersByTime(3_000);
+    latest().emit('iris://item', { n: 5 }, 'boot-1:5');
+    vi.advanceTimersByTime(4_000);
+    setVisibility('visible');
+
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(received).toEqual([{ n: 5 }]);
+    expect(missed).toBe(0);
+
+    stopMissed();
+    unlisten();
+  });
+
+  it('reconnects a frozen/silent stream with after_seq & epoch, replays in order without duplicates, and suppresses onEventsMissed on caughtUp=true', async () => {
+    let missed = 0;
+    const stopMissed = onEventsMissed(() => { missed += 1; });
+    const received: number[] = [];
+    const unlisten = await listenEvent<{ n: number }>('iris://item', (ev) => received.push(ev.payload.n));
+    latest().emit('open');
+    latest().emit(SYNC_EVENT, { epoch: 'boot-1', seq: 2, caughtUp: false }, 'boot-1:2');
+    latest().emit('iris://item', { n: 3 }, 'boot-1:3');
+    expect(received).toEqual([3]);
+
+    // Mobile PWA suspends socket: hidden > 5 s with zero heartbeats.
+    setVisibility('hidden');
+    vi.setSystemTime(Date.now() + HIDDEN_RECONNECT_MS + 1_000);
+    setVisibility('visible');
+
+    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(FakeEventSource.instances[0].closed).toBe(true);
+    expect(latest().url).toBe('/api/events?after_seq=3&epoch=boot-1');
+
+    // Server replays seq 4..6 (plus a hypothetical duplicate seq 3) and confirms caughtUp=true.
+    latest().emit('open');
+    latest().emit('iris://item', { n: 3 }, 'boot-1:3');
+    latest().emit('iris://item', { n: 4 }, 'boot-1:4');
+    latest().emit('iris://item', { n: 5 }, 'boot-1:5');
+    latest().emit('iris://item', { n: 6 }, 'boot-1:6');
+    latest().emit(SYNC_EVENT, { epoch: 'boot-1', seq: 6, caughtUp: true }, 'boot-1:6');
+
+    expect(received).toEqual([3, 4, 5, 6]);
+    expect(missed).toBe(0);
+
+    // Waiting past SYNC_TIMEOUT_MS must not fire late missed notifications.
+    vi.advanceTimersByTime(SYNC_TIMEOUT_MS + 1_000);
+    expect(missed).toBe(0);
+
+    // Heartbeat cursor advances lastSeq over unlistened events.
+    latest().emit(HEARTBEAT_EVENT, { epoch: 'boot-1', seq: 12 });
+    setVisibility('hidden');
+    vi.setSystemTime(Date.now() + HIDDEN_RECONNECT_MS + 1_000);
+    setVisibility('visible');
+    expect(latest().url).toBe('/api/events?after_seq=12&epoch=boot-1');
+
+    stopMissed();
+    unlisten();
+  });
+
+  it('fails closed into onEventsMissed on caughtUp=false (epoch mismatch / overflow) and adopts the new cursor', async () => {
+    let missed = 0;
+    const stopMissed = onEventsMissed(() => { missed += 1; });
+    const unlisten = await listenEvent('iris://item', () => {});
+    latest().emit('open');
+    latest().emit(SYNC_EVENT, { epoch: 'boot-1', seq: 10, caughtUp: false }, 'boot-1:10');
+
+    setVisibility('hidden');
+    vi.setSystemTime(Date.now() + HIDDEN_RECONNECT_MS + 1_000);
+    setVisibility('visible');
+    expect(latest().url).toBe('/api/events?after_seq=10&epoch=boot-1');
+
+    // Server restarted -> new epoch boot-2, caughtUp=false.
+    latest().emit('open');
+    expect(missed).toBe(0);
+    latest().emit(SYNC_EVENT, { epoch: 'boot-2', seq: 0, caughtUp: false }, 'boot-2:0');
+    expect(missed).toBe(1);
+
+    // Next reconnect uses the adopted boot-2 cursor.
+    setVisibility('hidden');
+    vi.setSystemTime(Date.now() + HIDDEN_RECONNECT_MS + 1_000);
+    setVisibility('visible');
+    expect(latest().url).toBe('/api/events?after_seq=0&epoch=boot-2');
+
+    stopMissed();
+    unlisten();
+  });
+
+  it('fails closed into onEventsMissed when an older backend never sends iris://sync', async () => {
+    let missed = 0;
+    const stopMissed = onEventsMissed(() => { missed += 1; });
+    const unlisten = await listenEvent('iris://item', () => {});
+    latest().emit('open');
+    latest().emit(SYNC_EVENT, { epoch: 'boot-1', seq: 5, caughtUp: false }, 'boot-1:5');
+
+    // Case 1: Timeout waiting for iris://sync against a silent legacy server.
+    setVisibility('hidden');
+    vi.setSystemTime(Date.now() + HIDDEN_RECONNECT_MS + 1_000);
+    setVisibility('visible');
+    latest().emit('open');
+    expect(missed).toBe(0);
+    vi.advanceTimersByTime(SYNC_TIMEOUT_MS);
+    expect(missed).toBe(1);
+
+    // Case 2: Legacy server emits `{}` heartbeat without epoch/seq while awaiting sync.
+    latest().emit(SYNC_EVENT, { epoch: 'boot-1', seq: 5, caughtUp: false }, 'boot-1:5');
+    setVisibility('hidden');
+    vi.setSystemTime(Date.now() + HIDDEN_RECONNECT_MS + 1_000);
+    setVisibility('visible');
+    latest().emit('open');
+    latest().emit(HEARTBEAT_EVENT, {});
+    expect(missed).toBe(2);
+
+    stopMissed();
+    unlisten();
+  });
+
+  it('still reconnects when readyState is not OPEN or stream is older than STREAM_STALE_MS', async () => {
+    const unlisten = await listenEvent('iris://item', () => {});
+    latest().emit('open');
+    latest().emit(SYNC_EVENT, { epoch: 'boot-1', seq: 1, caughtUp: false }, 'boot-1:1');
+
+    // Socket received a heartbeat early in a long hide, then went dead past STREAM_STALE_MS.
+    setVisibility('hidden');
+    vi.setSystemTime(Date.now() + 2_000);
+    latest().emit(HEARTBEAT_EVENT, { epoch: 'boot-1', seq: 1 });
+    vi.setSystemTime(Date.now() + STREAM_STALE_MS + 1_000);
+    setVisibility('visible');
+    expect(FakeEventSource.instances).toHaveLength(2);
+
+    // Non-OPEN readyState (e.g. CONNECTING=0) always reconnects on return.
+    latest().emit('open');
+    latest().emit(SYNC_EVENT, { epoch: 'boot-1', seq: 1, caughtUp: true }, 'boot-1:1');
+    setVisibility('hidden');
+    vi.setSystemTime(Date.now() + 6_000);
+    latest().emit(HEARTBEAT_EVENT, { epoch: 'boot-1', seq: 1 });
+    latest().readyState = 0;
+    setVisibility('visible');
+    expect(FakeEventSource.instances).toHaveLength(3);
+
     unlisten();
   });
 });

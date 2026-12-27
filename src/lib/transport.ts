@@ -572,8 +572,8 @@ export function readCommandError(err: unknown): unknown {
 type EventHandler = (event: { payload: unknown }) => void;
 
 let sharedEventSource: EventSource | null = null;
-/** The address the stream was opened with. It belongs to one session of this page. */
-let streamUrl = '';
+/** The base stream address (without cursor params), for detecting a new sign-in session. */
+let streamBaseUrl = '';
 /** Whether the stream has ended, or was opened to replace one that did, and is not back yet. */
 let streamIsDown = false;
 const eventListeners = new Map<string, Set<EventHandler>>();
@@ -583,16 +583,70 @@ const attachedTypes = new Set<string>();
 export const HEARTBEAT_EVENT = 'iris://heartbeat';
 /** The server sends this event in place of those this page was too slow to receive. */
 export const EVENTS_MISSED_EVENT = 'iris://events-missed';
+/** The server sends this event after any replayed frames to confirm cursor catch-up. */
+export const SYNC_EVENT = 'iris://sync';
 /** With a heartbeat every 10 s, this long without any event means the stream is dead. */
 export const STREAM_STALE_MS = 35_000;
-/** Hidden for at least this long, the stream is replaced on return without asking. */
+/** Hidden for at least this long without a live heartbeat/event, the stream is replaced on return. */
 export const HIDDEN_RECONNECT_MS = 5_000;
 const WATCHDOG_INTERVAL_MS = 10_000;
+/** Fail-closed ceiling when waiting for `iris://sync` after a cursor reconnect opens. */
+export const SYNC_TIMEOUT_MS = 2_000;
 
 let lastEventAt = 0;
+let lastEpoch: string | null = null;
+let lastSeq = 0;
+let awaitingSync = false;
+let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let hiddenSince: number | null = null;
 let watchdog: ReturnType<typeof setInterval> | null = null;
 let lifecycleAttached = false;
+
+function parseJsonObject(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseEventId(lastEventId: string | undefined): { epoch: string; seq: number } | null {
+  if (!lastEventId) return null;
+  const sep = lastEventId.lastIndexOf(':');
+  if (sep <= 0) return null;
+  const epoch = lastEventId.slice(0, sep);
+  const seq = Number(lastEventId.slice(sep + 1));
+  if (!Number.isSafeInteger(seq) || seq < 0) return null;
+  return { epoch, seq };
+}
+
+function clearSyncWait(): void {
+  awaitingSync = false;
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+}
+
+function failClosedMissed(): void {
+  clearSyncWait();
+  if (!streamIsDown) return;
+  streamIsDown = false;
+  lastEpoch = null;
+  lastSeq = 0;
+  notifyMissed();
+}
+
+function buildEventStreamUrl(withCursor: boolean): string {
+  const base = eventStreamUrl();
+  if (!withCursor || lastEpoch === null) return base;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}after_seq=${lastSeq}&epoch=${encodeURIComponent(lastEpoch)}`;
+}
 
 function notifyMissed(): void {
   for (const fn of [...missedListeners]) {
@@ -619,23 +673,26 @@ async function askWhyEnded(es: EventSource): Promise<void> {
  * left alone.
  */
 function followNewSession(): boolean {
-  if (!sharedEventSource || !streamIsDown || streamUrl === eventStreamUrl()) return false;
+  if (!sharedEventSource || !streamIsDown || streamBaseUrl === eventStreamUrl()) return false;
   replaceEventSource();
   return true;
 }
 whenSignedIn(followNewSession);
 
 function openEventSource(replacement: boolean): EventSource {
-  streamUrl = eventStreamUrl();
-  const es = new EventSource(streamUrl);
+  streamBaseUrl = eventStreamUrl();
+  const url = buildEventStreamUrl(replacement);
+  const es = new EventSource(url);
   sharedEventSource = es;
   lastEventAt = Date.now();
-  // The browser reconnects an event stream by itself, but events sent while it was down are
-  // gone (the server keeps no replay). Tell the app, so it can ask for what it missed. A
-  // stream opened to replace a dead one counts as a reconnect from its first `open`.
+  // A stream opened to replace a dead or suspended one counts as a reconnect from its first
+  // `open`. When the server supports cursor replay (`iris://sync`), `caughtUp: true` proves
+  // zero gap (or complete in-ring replay); any mismatch, overflow, or older server fails closed
+  // into `notifyMissed()`.
   streamIsDown = replacement;
   es.addEventListener('error', () => {
     if (sharedEventSource !== es) return;
+    clearSyncWait();
     streamIsDown = true;
     if (followNewSession()) return;
     // The stream also ends when this device is removed on the computer, and is refused after
@@ -644,17 +701,65 @@ function openEventSource(replacement: boolean): EventSource {
     void askWhyEnded(es).catch(() => {});
   });
   es.addEventListener('open', () => {
+    if (sharedEventSource !== es) return;
     lastEventAt = Date.now();
     if (!streamIsDown) return;
+    if (lastEpoch !== null) {
+      awaitingSync = true;
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        if (sharedEventSource === es && awaitingSync) failClosedMissed();
+      }, SYNC_TIMEOUT_MS);
+      return;
+    }
     streamIsDown = false;
     notifyMissed();
   });
-  es.addEventListener(HEARTBEAT_EVENT, () => {
+  es.addEventListener(SYNC_EVENT, (ev: Event) => {
+    if (sharedEventSource !== es) return;
     lastEventAt = Date.now();
+    const msg = ev as MessageEvent<string>;
+    const data = parseJsonObject(msg.data);
+    const epoch = typeof data?.epoch === 'string' && data.epoch.length > 0 ? data.epoch : null;
+    const seq = typeof data?.seq === 'number' && Number.isSafeInteger(data.seq) && data.seq >= 0 ? data.seq : null;
+    const caughtUp = data?.caughtUp === true;
+    if (epoch && seq !== null) {
+      lastEpoch = epoch;
+      lastSeq = seq;
+    } else {
+      lastEpoch = null;
+      lastSeq = 0;
+    }
+    if (awaitingSync) {
+      clearSyncWait();
+      streamIsDown = false;
+      if (!caughtUp) notifyMissed();
+      return;
+    }
+    if (streamIsDown) {
+      streamIsDown = false;
+      if (!caughtUp) notifyMissed();
+    }
+  });
+  es.addEventListener(HEARTBEAT_EVENT, (ev: Event) => {
+    if (sharedEventSource !== es) return;
+    lastEventAt = Date.now();
+    const msg = ev as MessageEvent<string>;
+    const data = parseJsonObject(msg.data);
+    const epoch = typeof data?.epoch === 'string' && data.epoch.length > 0 ? data.epoch : null;
+    const seq = typeof data?.seq === 'number' && Number.isSafeInteger(data.seq) && data.seq >= 0 ? data.seq : null;
+    if (epoch && seq !== null && lastEpoch === epoch && seq > lastSeq) {
+      lastSeq = seq;
+    } else if (awaitingSync && (!epoch || seq === null)) {
+      failClosedMissed();
+    }
   });
   es.addEventListener(EVENTS_MISSED_EVENT, () => {
+    if (sharedEventSource !== es) return;
     lastEventAt = Date.now();
-    if (sharedEventSource === es) notifyMissed();
+    clearSyncWait();
+    streamIsDown = false;
+    notifyMissed();
   });
   for (const eventName of eventListeners.keys()) {
     attachEventType(es, eventName);
@@ -678,6 +783,7 @@ function ensureEventSource(): EventSource | null {
  */
 function replaceEventSource(): void {
   if (!sharedEventSource) return;
+  clearSyncWait();
   sharedEventSource.close();
   sharedEventSource = null;
   attachedTypes.clear();
@@ -688,13 +794,26 @@ function streamIsStale(now: number): boolean {
   return now - lastEventAt > STREAM_STALE_MS;
 }
 
+function streamIsOpen(es: EventSource): boolean {
+  return !streamIsDown && (typeof es.readyState !== 'number' || es.readyState === 1);
+}
+
 function handleReturn(): void {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   const now = Date.now();
-  const hiddenFor = hiddenSince === null ? 0 : now - hiddenSince;
+  const hiddenAt = hiddenSince;
+  const hiddenFor = hiddenAt === null ? 0 : now - hiddenAt;
   hiddenSince = null;
   if (!sharedEventSource) return;
-  if (hiddenFor >= HIDDEN_RECONNECT_MS || streamIsStale(now)) replaceEventSource();
+  if (streamIsStale(now) || !streamIsOpen(sharedEventSource)) {
+    replaceEventSource();
+    return;
+  }
+  if (hiddenFor >= HIDDEN_RECONNECT_MS) {
+    // If the live stream delivered a heartbeat or event while hidden, the socket stayed open.
+    if (hiddenAt !== null && lastEventAt > hiddenAt) return;
+    replaceEventSource();
+  }
 }
 
 function handleVisibility(): void {
@@ -768,7 +887,19 @@ function attachEventType(es: EventSource, eventName: string): void {
   if (attachedTypes.has(eventName)) return;
   attachedTypes.add(eventName);
   es.addEventListener(eventName, (ev: Event) => {
+    if (sharedEventSource !== es) return;
     const msg = ev as MessageEvent<string>;
+    lastEventAt = Date.now();
+    const id = parseEventId(msg.lastEventId);
+    if (id) {
+      if (lastEpoch === id.epoch && id.seq <= lastSeq) return;
+      if (lastEpoch === null || lastEpoch === id.epoch) {
+        lastEpoch = id.epoch;
+        lastSeq = id.seq;
+      }
+    } else if (awaitingSync) {
+      failClosedMissed();
+    }
     let payload: unknown = null;
     if (typeof msg.data === 'string' && msg.data.length > 0) {
       try {
@@ -794,8 +925,13 @@ function attachEventType(es: EventSource, eventName: string): void {
 
 function maybeCloseEventSource(): void {
   if (eventListeners.size > 0 || !sharedEventSource) return;
+  clearSyncWait();
   sharedEventSource.close();
   sharedEventSource = null;
+  streamBaseUrl = '';
+  streamIsDown = false;
+  lastEpoch = null;
+  lastSeq = 0;
   attachedTypes.clear();
   detachLifecycle();
 }
@@ -837,10 +973,16 @@ export async function listenEvent<T>(
 
 /** Test-only helper: tear down the shared EventSource and forget which backend answers. */
 export function _resetWebEventSourceForTest(): void {
+  clearSyncWait();
   if (sharedEventSource) {
     sharedEventSource.close();
     sharedEventSource = null;
   }
+  streamBaseUrl = '';
+  streamIsDown = false;
+  lastEventAt = 0;
+  lastEpoch = null;
+  lastSeq = 0;
   eventListeners.clear();
   attachedTypes.clear();
   missedListeners.clear();
