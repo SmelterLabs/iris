@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { appendRunSteer, applyRunStreamPayload, createInitialRunState } from './runs';
 import {
   ACTIVITY_DETAIL_LIMIT,
@@ -18,6 +18,7 @@ import {
   formatToolArgs,
   formatToolResult,
   highestMessageId,
+  historyTurnTimes,
   isActivityOpen,
   isOwnRun,
   isRunPersistedInHistory,
@@ -1293,5 +1294,241 @@ describe('unpersisted gateway command replies (ephemeral turns)', () => {
     expect(isRunPersistedInHistory(planRun, buildHistoryTurns(prior), prior, earlyCtx)).toBe(false);
     const temporary = createEphemeralTurn(planRun, 2, 1, earlyCtx)!;
     expect(prunePersistedEphemeralTurns([temporary], turnsAfter, storedAfter)).toEqual([]);
+  });
+});
+
+describe('historyTurnTimes memoization across streaming deltas', () => {
+  it('scans unchanged messages once across repeated liveMatchContext calls and invalidates on change', () => {
+    let roleReads = 0;
+    const messages: PersistedMessage[] = [];
+    for (let i = 0; i < 400; i += 1) {
+      messages.push({
+        id: i + 1,
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: i % 2 === 0 ? `Question ${i}` : `Answer ${i}`,
+        timestamp: 1_000 + i,
+      });
+    }
+    const probe = messages[200];
+    messages[200] = {
+      id: probe.id,
+      content: probe.content,
+      timestamp: probe.timestamp,
+      get role() {
+        roleReads += 1;
+        return 'user';
+      },
+    };
+
+    const run = startRun('Live turn', 2_000_000);
+    const firstCtx = liveMatchContext(run, 400, messages);
+    for (let f = 1; f < 100; f += 1) {
+      const nextCtx = liveMatchContext({ ...run, updatedAt: run.startedAt + f * 16 }, 400, messages);
+      expect(nextCtx.turnStartedAt).toBe(firstCtx.turnStartedAt);
+    }
+    // Count-based win assertion: 100 streaming frames scan messages only once.
+    expect(roleReads).toBe(1);
+    expect(firstCtx.turnStartedAt?.m201).toBe(1_200);
+
+    // Replacing the messages array recomputes immediately.
+    const replaced: PersistedMessage[] = [
+      ...messages,
+      { id: 401, role: 'user', content: 'Fresh turn', timestamp: 1_500 },
+    ];
+    const afterReplace = liveMatchContext(run, 400, replaced);
+    expect(roleReads).toBe(2);
+    expect(afterReplace.turnStartedAt?.m401).toBe(1_500);
+
+    // In-place array push also invalidates the cache.
+    messages.push({ id: 402, role: 'user', content: 'Pushed turn', timestamp: 1_600 });
+    const afterPush = historyTurnTimes(messages);
+    expect(roleReads).toBe(3);
+    expect(afterPush.m402).toBe(1_600);
+
+    // Passing precomputed turnStartedAt avoids touching messages at all.
+    const beforePrecomputed = roleReads;
+    const precomputed = liveMatchContext(run, 402, messages, afterPush);
+    expect(precomputed.turnStartedAt).toBe(afterPush);
+    expect(roleReads).toBe(beforePrecomputed);
+  });
+});
+
+describe('large tool payload fast paths with exact parity', () => {
+  function referenceSummarizeToolArgs(raw: string): string {
+    const oneLineRef = (s: string) => s.replace(/\s+/g, ' ').trim();
+    const clipRef = (s: string) => (s.length > 200 ? `${s.slice(0, 199)}…` : s);
+    const summarizeVal = (v: unknown): string => {
+      if (typeof v === 'string') return oneLineRef(v);
+      if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+      if (Array.isArray(v)) {
+        const first = v.length > 0 ? summarizeVal(v[0]) : '';
+        return v.length > 1 && first ? `${first} +${v.length - 1}` : first;
+      }
+      if (v && typeof v === 'object') return oneLineRef(JSON.stringify(v));
+      return '';
+    };
+    const trimmed = raw.trim();
+    let parsed: Record<string, unknown> | null = null;
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const obj = JSON.parse(trimmed) as unknown;
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) parsed = obj as Record<string, unknown>;
+      } catch {
+        parsed = null;
+      }
+    }
+    if (!parsed) return clipRef(oneLineRef(raw));
+    for (const key of [
+      'command',
+      'code',
+      'query',
+      'pattern',
+      'url',
+      'urls',
+      'path',
+      'file_path',
+      'goal',
+      'prompt',
+      'question',
+      'name',
+      'target',
+      'message',
+      'action',
+      'text',
+    ]) {
+      const t = summarizeVal(parsed[key]);
+      if (t) return clipRef(t);
+    }
+    for (const v of Object.values(parsed)) {
+      if (typeof v === 'string' && v.trim()) return clipRef(oneLineRef(v));
+    }
+    return Object.keys(parsed).length === 0 ? '' : clipRef(oneLineRef(JSON.stringify(parsed)));
+  }
+
+  function referenceIsToolResultError(raw: string): boolean {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+    let data: Record<string, unknown>;
+    try {
+      const obj = JSON.parse(trimmed) as unknown;
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+      data = obj as Record<string, unknown>;
+    } catch {
+      return false;
+    }
+    if (typeof data.exit_code === 'number' && data.exit_code !== 0) return true;
+    const message = data.error ?? data.message;
+    const hasMessage = typeof message === 'string' ? message.trim().length > 0 : Boolean(message);
+    if (data.success === false && hasMessage) return true;
+    if ('error' in data) {
+      const err = data.error;
+      return typeof err === 'string' ? err.trim().length > 0 : Boolean(err);
+    }
+    return false;
+  }
+
+  it('avoids full JSON.parse calls when building history with large tool calls and results', () => {
+    const bigContent = 'const row = { id: 1, label: "alpha" };\n'.repeat(3_000);
+    const bigArgs = JSON.stringify({ path: 'src/lib/generated.ts', content: bigContent });
+    const bigMatches = JSON.stringify({
+      matches: Array.from({ length: 1_200 }, (_, i) => ({ id: i, path: `src/f_${i}.ts`, line: i })),
+      total_count: 1_200,
+      exit_code: 0,
+    });
+    const messages: PersistedMessage[] = [
+      { id: 1, role: 'user', content: 'Update generated modules', timestamp: 100 },
+    ];
+    let nextId = 2;
+    for (let i = 0; i < 20; i += 1) {
+      messages.push({
+        id: nextId++,
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: `c${i}`, type: 'function', function: { name: 'write_file', arguments: bigArgs } }],
+        timestamp: 100 + i * 2,
+      });
+      messages.push({
+        id: nextId++,
+        role: 'tool',
+        tool_call_id: `c${i}`,
+        tool_name: 'write_file',
+        content: bigMatches,
+        timestamp: 101 + i * 2,
+      });
+    }
+    messages.push({ id: nextId++, role: 'assistant', content: 'Done.', timestamp: 200 });
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const [turn] = buildHistoryTurns(messages);
+      const toolItems = activityBlocks(turn)
+        .flatMap((b) => b.items)
+        .filter((item) => item.kind === 'tool');
+      expect(toolItems).toHaveLength(20);
+      expect(toolItems.every((item) => item.summary === 'src/lib/generated.ts' && item.state === 'done')).toBe(true);
+      // Count-based win assertion: zero JSON.parse calls for 20 large tool pairs (40 payloads).
+      expect(parseSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('matches JSON.parse output byte-for-byte on edge-case large tool arguments', () => {
+    const big = 'line_item = "quoted\value"\n'.repeat(4_000);
+    const cases: Array<[string, string]> = [
+      ['leading path + huge content', JSON.stringify({ path: 'src/app.ts', content: big })],
+      ['huge content + trailing path', JSON.stringify({ content: big, path: 'src/tail.ts' })],
+      ['huge code with escapes', JSON.stringify({ code: '# café "test"\n' + big, timeout: 30 })],
+      ['unknown payload + trailing meta', JSON.stringify({ payload: big, meta: { count: 42, ok: true } })],
+      ['trailing urls array', JSON.stringify({ content: big, urls: ['https://example.com/a', 'https://example.com/b'] })],
+      ['escaped quotes & unicode in path', JSON.stringify({ path: 'dir/\"café\"\nfile.ts', content: big })],
+      ['nested higher-priority key in head', JSON.stringify({ meta: { command: 'nested' }, path: 'top.ts', content: big })],
+      ['nested higher-priority key in tail', JSON.stringify({ path: 'top.ts', content: big, meta: { command: 'nested' } })],
+      ['duplicate primary key', `{"path":"first.ts","content":"${'a'.repeat(10_000)}","path":"second.ts"}`],
+      ['unicode-escaped primary key', `{"path":"a.ts","\\u0063ommand":"npm test","content":"${'a'.repeat(10_000)}"}`],
+      ['threshold boundary overlap (~4.2KB)', JSON.stringify({ pad: 'p'.repeat(600), path: 'src/edge.ts', content: 'x'.repeat(3_500), extra: 'tail' })],
+      ['truncated json missing brace', `{"path":"src/a.ts","content":"${'x'.repeat(10_000)}`],
+      ['malformed trailing comma', `{"path":"src/a.ts","content":"${'x'.repeat(10_000)}",}`],
+      ['malformed escaped closing quote', `{"path":"src/a.ts","content":"${'x'.repeat(10_000)}\\"}`],
+      ['malformed tail primitive', `{"pad":"${'x'.repeat(10_000)}","ok":truex}`],
+      ['malformed unkeyed tail', `{"path":"src/a.ts","content":"${'x'.repeat(10_000)}" BROKEN}`],
+      ['plain non-json text', 'plain text with   spaces\n' + 'x'.repeat(10_000)],
+    ];
+    for (const [label, raw] of cases) {
+      expect(summarizeToolArgs(raw), label).toBe(referenceSummarizeToolArgs(raw));
+    }
+  });
+
+  it('matches JSON.parse output on edge-case large tool results without false positives', () => {
+    const big = '2026-12-27 INFO ok=true line=abcdef0123456789\n'.repeat(5_500);
+    const cases: Array<[string, string, boolean, boolean]> = [
+      // [label, payload, expectedError, expectZeroParse]
+      ['trailing error after 250KB stdout', JSON.stringify({ stdout: big, error: 'failed at tail' }), true, false],
+      ['trailing exit_code=2 after 250KB stdout', JSON.stringify({ stdout: big, exit_code: 2 }), true, false],
+      ['trailing exit_code=0 after 250KB stdout', JSON.stringify({ stdout: big, exit_code: 0 }), false, true],
+      ['trailing success=false with message', JSON.stringify({ stdout: big, success: false, message: 'denied' }), true, false],
+      ['trailing success=false without message', JSON.stringify({ stdout: big, success: false }), false, false],
+      ['fake nested error inside escaped string', JSON.stringify({ content: '{"error":true,"exit_code":9,"success":false}\n' + big + '{"error":"boom"}', exit_code: 0 }), false, true],
+      ['fake error in nested head object', JSON.stringify({ nested: { error: true, exit_code: 2 }, content: big }), false, true],
+      ['fake error in nested tail object', JSON.stringify({ content: big, nested: { error: true, note: 'a } in str' } }), false, true],
+      ['content ending with escaped backslash', JSON.stringify({ content: big + '\\', exit_code: 0 }), false, true],
+      ['duplicate error cleared at tail', `{"error":"first","pad":"${'a'.repeat(20_000)}","error":""}`, false, false],
+      ['unicode-escaped error key at head', `{"\\u0065rror":"boom","pad":"${'a'.repeat(20_000)}"}`, true, false],
+      ['unicode-escaped error key at tail', `{"pad":"${'a'.repeat(20_000)}","\\u0065rror":"boom"}`, true, false],
+      ['BOM-prefixed error json', `\uFEFF{"stdout":"${'a'.repeat(20_000)}","exit_code":1}`, true, false],
+      ['truncated json with exit_code=1', `{"stdout":"${'a'.repeat(20_000)}","exit_code":1`, false, true],
+      ['malformed trailing comma with exit_code=1', `{"stdout":"${'a'.repeat(20_000)}","exit_code":1,}`, false, false],
+      ['malformed escaped quote before brace', `{"stdout":"${'a'.repeat(20_000)}\\"}`, false, false],
+    ];
+    for (const [label, raw, expected, expectZeroParse] of cases) {
+      expect(referenceIsToolResultError(raw), `reference(${label})`).toBe(expected);
+      const spy = vi.spyOn(JSON, 'parse');
+      try {
+        expect(isToolResultError(raw), label).toBe(expected);
+        if (expectZeroParse) expect(spy, `zero JSON.parse for ${label}`).toHaveBeenCalledTimes(0);
+      } finally {
+        spy.mockRestore();
+      }
+    }
   });
 });

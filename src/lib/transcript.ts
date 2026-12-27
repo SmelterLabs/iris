@@ -376,6 +376,458 @@ export function extractMessageParts(content: unknown): { text: string; images: s
   return { text: JSON.stringify(content, null, 2), images: [] };
 }
 
+/** Payloads smaller than this go straight to `JSON.parse` without scanning overhead. */
+const FAST_JSON_THRESHOLD = 4_096;
+/** Bounded window (in chars) scanned at the head and tail of large JSON payloads. */
+const FAST_JSON_EDGE_WINDOW = 4_096;
+/** Max chars scanned when skipping a bounded nested `{...}` / `[...]` at the head or tail. */
+const FAST_JSON_CONTAINER_SCAN = 1_024;
+/** Max chars scanned forward for a single head string before treating it as oversized. */
+const FAST_JSON_HEAD_STRING_SCAN = 768;
+
+function isJsonWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13;
+}
+
+function isJsAsciiWhitespace(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13);
+}
+
+function hasNonWhitespace(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c < 160) {
+      if (!isJsAsciiWhitespace(c)) return true;
+    } else if (!/\s/.test(text[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Same output as `clip(oneLine(text), limit)` without scanning megabytes past `limit`. */
+function clipOneLine(text: string, limit: number): string {
+  if (text.length <= 1_024) return clip(oneLine(text), limit);
+  let out = '';
+  let inSpace = false;
+  let started = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    const ws = c < 160 ? isJsAsciiWhitespace(c) : /\s/.test(text[i]);
+    if (ws) {
+      if (started) inSpace = true;
+      continue;
+    }
+    if (out.length >= limit) {
+      return `${out.slice(0, limit - 1)}…`;
+    }
+    if (inSpace) {
+      out += ' ';
+      inSpace = false;
+      if (out.length >= limit) {
+        return `${out.slice(0, limit - 1)}…`;
+      }
+    }
+    out += text[i];
+    started = true;
+  }
+  return out;
+}
+
+function largeJsonObjectBounds(raw: string): [number, number] | null | 'fallback' {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && isJsAsciiWhitespace(raw.charCodeAt(start))) start += 1;
+  while (end > start && isJsAsciiWhitespace(raw.charCodeAt(end - 1))) end -= 1;
+  if (start >= end) return null;
+  const first = raw.charCodeAt(start);
+  const last = raw.charCodeAt(end - 1);
+  if (first === 123 /* '{' */ && last === 125 /* '}' */) return [start, end];
+  if (first > 127 || last > 127) return 'fallback';
+  return null;
+}
+
+function isEscapedQuote(raw: string, quoteIndex: number): boolean {
+  let back = quoteIndex - 1;
+  let slashes = 0;
+  while (back >= 0 && raw.charCodeAt(back) === 92 /* '\\' */) {
+    slashes += 1;
+    back -= 1;
+  }
+  return (slashes & 1) === 1;
+}
+
+function skipJsonWs(raw: string, pos: number, end: number): number {
+  while (pos < end && isJsonWhitespace(raw.charCodeAt(pos))) pos += 1;
+  return pos;
+}
+
+function skipJsonWsBack(raw: string, pos: number, min: number): number {
+  while (pos >= min && isJsonWhitespace(raw.charCodeAt(pos))) pos -= 1;
+  return pos;
+}
+
+function isJsonDelimiter(raw: string, pos: number, end: number): boolean {
+  if (pos >= end) return true;
+  const c = raw.charCodeAt(pos);
+  return c === 44 /* ',' */ || c === 125 /* '}' */ || c === 93 /* ']' */ || isJsonWhitespace(c);
+}
+
+function decodeJsonStringSlice(raw: string, quoteStart: number, quoteEndExclusive: number, hasEscape: boolean): string | null {
+  if (!hasEscape) return raw.slice(quoteStart + 1, quoteEndExclusive - 1);
+  try {
+    return JSON.parse(raw.slice(quoteStart, quoteEndExclusive)) as string;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads a JSON string forward starting at `quoteStart` (`"`) up to `maxRawLen` raw characters.
+ * Returns the decoded full string (`closed: true`), a valid prefix (`closed: false`), or `null` when malformed.
+ */
+function readBoundedJsonString(
+  raw: string,
+  quoteStart: number,
+  end: number,
+  maxRawLen: number,
+  decodePrefix: boolean,
+): { closed: boolean; end: number; value: string } | null {
+  const limit = Math.min(end, quoteStart + maxRawLen);
+  let i = quoteStart + 1;
+  let hasEscape = false;
+  while (i < limit) {
+    const c = raw.charCodeAt(i);
+    if (c < 32) return null;
+    if (c === 92 /* '\\' */) {
+      hasEscape = true;
+      const next = i + 1 < end ? raw.charCodeAt(i + 1) : -1;
+      if (next === -1) return null;
+      const step = next === 117 /* 'u' */ ? 6 : 2;
+      if (i + step > end) return null;
+      if (i + step > limit) break;
+      i += step;
+      continue;
+    }
+    if (c === 34 /* '"' */) {
+      const value = decodeJsonStringSlice(raw, quoteStart, i + 1, hasEscape);
+      return value === null ? null : { closed: true, end: i + 1, value };
+    }
+    i += 1;
+  }
+  if (i >= end) return null;
+  if (!decodePrefix) return { closed: false, end: i, value: '' };
+  if (!hasEscape) return { closed: false, end: i, value: raw.slice(quoteStart + 1, i) };
+  try {
+    return { closed: false, end: i, value: JSON.parse(`${raw.slice(quoteStart, i)}"`) as string };
+  } catch {
+    return null;
+  }
+}
+
+/** Finds the end index (exclusive) of a bounded nested JSON object/array, or `-1`. */
+function scanBoundedJsonContainer(raw: string, start: number, end: number, maxRawLen: number): number {
+  const limit = Math.min(end, start + maxRawLen);
+  let depth = 0;
+  let i = start;
+  while (i < limit) {
+    const c = raw.charCodeAt(i);
+    if (c === 34 /* '"' */) {
+      i += 1;
+      while (i < limit) {
+        const sc = raw.charCodeAt(i);
+        if (sc < 32) return -1;
+        if (sc === 92 /* '\\' */) {
+          i += 2;
+          continue;
+        }
+        if (sc === 34 /* '"' */) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (c === 123 /* '{' */ || c === 91 /* '[' */) {
+      depth += 1;
+    } else if (c === 125 /* '}' */ || c === 93 /* ']' */) {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+      if (depth < 0) return -1;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+/**
+ * Finds the opening unescaped quote of a JSON string ending at `closeQuote` within `[min, closeQuote]`.
+ * Returns `{ start, hasEscape }`, `'truncated'` when the string began before `min`, or `'invalid'`.
+ */
+function scanJsonStringBack(
+  raw: string,
+  closeQuote: number,
+  min: number,
+): { start: number; hasEscape: boolean } | 'truncated' | 'invalid' {
+  if (isEscapedQuote(raw, closeQuote)) return 'invalid';
+  let hasEscape = false;
+  for (let i = closeQuote - 1; i >= min; i -= 1) {
+    const c = raw.charCodeAt(i);
+    if (c < 32) return 'invalid';
+    if (c === 92 /* '\\' */) {
+      hasEscape = true;
+      continue;
+    }
+    if (c === 34 /* '"' */ && !isEscapedQuote(raw, i)) {
+      return { start: i, hasEscape };
+    }
+  }
+  return 'truncated';
+}
+
+/**
+ * Finds the opening `{` or `[` matching `closePos` within `[min, closePos]`.
+ * Returns start index, `-1` when opened before `min`, or `-2` when malformed.
+ */
+function scanJsonContainerBack(raw: string, closePos: number, min: number): number {
+  let depth = 0;
+  for (let i = closePos; i >= min; i -= 1) {
+    const c = raw.charCodeAt(i);
+    if (c === 34 /* '"' */) {
+      const str = scanJsonStringBack(raw, i, min);
+      if (str === 'invalid') return -2;
+      if (str === 'truncated') return -1;
+      i = str.start;
+      continue;
+    }
+    if (c === 125 /* '}' */ || c === 93 /* ']' */) {
+      depth += 1;
+    } else if (c === 123 /* '{' */ || c === 91 /* '[' */) {
+      depth -= 1;
+      if (depth === 0) return i;
+      if (depth < 0) return -2;
+    }
+  }
+  return -1;
+}
+
+interface ScannedTopProp {
+  key: string;
+  /** Raw slice bounds of the JSON value token (`[valStart, valEnd)`), or `null` when truncated. */
+  valStart: number;
+  valEnd: number;
+  /** Decoded string when the value was a closed string (or decoded prefix when truncated). */
+  strValue?: string;
+  /** True when the value was too large for the edge window (only `strValue` prefix may be set). */
+  truncated: boolean;
+}
+
+interface EdgeScanResult {
+  /** Top-level properties parsed in order at the head of `{ ... }`. */
+  head: ScannedTopProp[];
+  /** Top-level properties parsed in order at the tail of `{ ... }` (after the large middle field). */
+  tail: ScannedTopProp[];
+  /** True when head and tail scanned the whole object without hitting an oversized value. */
+  complete: boolean;
+}
+
+function isJsonPrimitiveChar(c: number): boolean {
+  return (
+    (c >= 48 && c <= 57) ||
+    (c >= 97 && c <= 122) ||
+    c === 45 /* '-' */ ||
+    c === 43 /* '+' */ ||
+    c === 46 /* '.' */ ||
+    c === 69 /* 'E' */
+  );
+}
+
+function isValidJsonPrimitive(raw: string, start: number, end: number): boolean {
+  const len = end - start;
+  if (len <= 0 || len > 64) return false;
+  const first = raw.charCodeAt(start);
+  if (first === 116 /* 't' */) return len === 4 && raw.startsWith('true', start);
+  if (first === 102 /* 'f' */) return len === 5 && raw.startsWith('false', start);
+  if (first === 110 /* 'n' */) return len === 4 && raw.startsWith('null', start);
+  let i = start;
+  if (first === 45 /* '-' */) {
+    i += 1;
+    if (i >= end) return false;
+  }
+  const d0 = raw.charCodeAt(i);
+  if (d0 === 48 /* '0' */) {
+    i += 1;
+  } else if (d0 >= 49 && d0 <= 57) {
+    i += 1;
+    while (i < end && raw.charCodeAt(i) >= 48 && raw.charCodeAt(i) <= 57) i += 1;
+  } else {
+    return false;
+  }
+  if (i < end && raw.charCodeAt(i) === 46 /* '.' */) {
+    i += 1;
+    if (i >= end || raw.charCodeAt(i) < 48 || raw.charCodeAt(i) > 57) return false;
+    while (i < end && raw.charCodeAt(i) >= 48 && raw.charCodeAt(i) <= 57) i += 1;
+  }
+  if (i < end && (raw.charCodeAt(i) === 101 /* 'e' */ || raw.charCodeAt(i) === 69 /* 'E' */)) {
+    i += 1;
+    if (i < end && (raw.charCodeAt(i) === 43 /* '+' */ || raw.charCodeAt(i) === 45 /* '-' */)) i += 1;
+    if (i >= end || raw.charCodeAt(i) < 48 || raw.charCodeAt(i) > 57) return false;
+    while (i < end && raw.charCodeAt(i) >= 48 && raw.charCodeAt(i) <= 57) i += 1;
+  }
+  return i === end;
+}
+
+/**
+ * Structurally scans top-level `key: value` properties at the head and tail (up to 4 KB each)
+ * of a large JSON object without parsing oversized strings or arrays in between.
+ * Returns `null` whenever syntax is malformed or ambiguous so callers fall back to `JSON.parse`.
+ */
+function scanLargeJsonEdges(raw: string, start: number, end: number): EdgeScanResult | null {
+  const bodyEnd = end - 1;
+  const head: ScannedTopProp[] = [];
+  const tail: ScannedTopProp[] = [];
+
+  // 1. Forward head scan from `{` up to `FAST_JSON_EDGE_WINDOW`.
+  const headLimit = Math.min(bodyEnd, start + 1 + FAST_JSON_EDGE_WINDOW);
+  let pos = skipJsonWs(raw, start + 1, bodyEnd);
+  let headStopped = false;
+  let headStopBoundary = pos;
+  while (pos < bodyEnd) {
+    if (pos >= headLimit) {
+      headStopped = true;
+      headStopBoundary = pos;
+      break;
+    }
+    if (raw.charCodeAt(pos) !== 34 /* '"' */) return null;
+    const keyTok = readBoundedJsonString(raw, pos, bodyEnd, 128, false);
+    if (!keyTok || !keyTok.closed) return null;
+    const colon = skipJsonWs(raw, keyTok.end, bodyEnd);
+    if (colon >= bodyEnd || raw.charCodeAt(colon) !== 58 /* ':' */) return null;
+    const valStart = skipJsonWs(raw, colon + 1, bodyEnd);
+    if (valStart >= bodyEnd) return null;
+    const vc = raw.charCodeAt(valStart);
+    const budget = Math.max(0, headLimit - valStart);
+
+    if (vc === 34 /* '"' */) {
+      const strTok = readBoundedJsonString(raw, valStart, bodyEnd, Math.min(FAST_JSON_HEAD_STRING_SCAN, Math.max(256, budget)), false);
+      if (!strTok) return null;
+      if (strTok.closed) {
+        head.push({ key: keyTok.value, valStart, valEnd: strTok.end, strValue: strTok.value, truncated: false });
+        pos = skipJsonWs(raw, strTok.end, bodyEnd);
+      } else {
+        head.push({ key: keyTok.value, valStart, valEnd: strTok.end, truncated: true });
+        headStopped = true;
+        headStopBoundary = valStart + 1;
+        break;
+      }
+    } else if (vc === 123 /* '{' */ || vc === 91 /* '[' */) {
+      const cEnd = scanBoundedJsonContainer(raw, valStart, bodyEnd, Math.min(FAST_JSON_CONTAINER_SCAN, Math.max(256, budget)));
+      if (cEnd === -1) {
+        head.push({ key: keyTok.value, valStart, valEnd: valStart, truncated: true });
+        headStopped = true;
+        headStopBoundary = valStart + 1;
+        break;
+      }
+      head.push({ key: keyTok.value, valStart, valEnd: cEnd, truncated: false });
+      pos = skipJsonWs(raw, cEnd, bodyEnd);
+    } else if ((vc >= 48 && vc <= 57) || vc === 45 /* '-' */ || vc === 116 /* 't' */ || vc === 102 /* 'f' */ || vc === 110 /* 'n' */) {
+      let valEnd = valStart + 1;
+      while (valEnd < bodyEnd && !isJsonDelimiter(raw, valEnd, bodyEnd)) valEnd += 1;
+      if (!isValidJsonPrimitive(raw, valStart, valEnd)) return null;
+      head.push({ key: keyTok.value, valStart, valEnd, truncated: false });
+      pos = skipJsonWs(raw, valEnd, bodyEnd);
+    } else {
+      return null;
+    }
+
+    if (pos >= bodyEnd) break;
+    if (raw.charCodeAt(pos) !== 44 /* ',' */) return null;
+    pos = skipJsonWs(raw, pos + 1, bodyEnd);
+    if (pos >= bodyEnd) return null; // trailing comma before `}`
+  }
+
+  if (!headStopped) {
+    return { head, tail, complete: true };
+  }
+
+  // 2. Backward tail scan from `}` over the final `FAST_JSON_EDGE_WINDOW` chars.
+  const tailMin = Math.max(headStopBoundary, bodyEnd - FAST_JSON_EDGE_WINDOW);
+  let back = skipJsonWsBack(raw, bodyEnd - 1, tailMin);
+  if (back < tailMin) return null;
+
+  // Validate the last non-whitespace char before `}` is a legal JSON value ending.
+  const lastCode = raw.charCodeAt(back);
+  const validLast =
+    (lastCode === 34 /* '"' */ && !isEscapedQuote(raw, back)) ||
+    lastCode === 125 /* '}' */ ||
+    lastCode === 93 /* ']' */ ||
+    (lastCode >= 48 && lastCode <= 57) ||
+    lastCode === 101 /* 'e' */ ||
+    lastCode === 108 /* 'l' */;
+  if (!validLast) return null;
+
+  const tailRev: ScannedTopProp[] = [];
+  while (back >= tailMin) {
+    const c = raw.charCodeAt(back);
+    let valStart = -1;
+    const valEnd = back + 1;
+    let strValue: string | undefined;
+
+    if (c === 34 /* '"' */) {
+      const str = scanJsonStringBack(raw, back, tailMin);
+      if (str === 'invalid') return null;
+      if (str === 'truncated') break;
+      const decoded = decodeJsonStringSlice(raw, str.start, valEnd, str.hasEscape);
+      if (decoded === null) return null;
+      valStart = str.start;
+      strValue = decoded;
+    } else if (c === 125 /* '}' */ || c === 93 /* ']' */) {
+      const openIdx = scanJsonContainerBack(raw, back, Math.max(tailMin, back - FAST_JSON_CONTAINER_SCAN));
+      if (openIdx === -2) return null;
+      if (openIdx === -1) break;
+      valStart = openIdx;
+    } else if (isJsonPrimitiveChar(c)) {
+      let p = back;
+      while (p >= tailMin && isJsonPrimitiveChar(raw.charCodeAt(p))) p -= 1;
+      if (p < tailMin) break;
+      valStart = p + 1;
+      if (!isValidJsonPrimitive(raw, valStart, valEnd)) return null;
+    } else {
+      return null;
+    }
+
+    const colon = skipJsonWsBack(raw, valStart - 1, tailMin);
+    if (colon < tailMin) break;
+    if (raw.charCodeAt(colon) !== 58 /* ':' */) return null;
+    const keyClose = skipJsonWsBack(raw, colon - 1, tailMin);
+    if (keyClose < tailMin) break;
+    if (raw.charCodeAt(keyClose) !== 34 /* '"' */) return null;
+    const keyScan = scanJsonStringBack(raw, keyClose, Math.max(tailMin, keyClose - 128));
+    if (keyScan === 'invalid') return null;
+    if (keyScan === 'truncated') break;
+    const key = decodeJsonStringSlice(raw, keyScan.start, keyClose + 1, keyScan.hasEscape);
+    if (key === null) return null;
+
+    tailRev.push({ key, valStart, valEnd, strValue, truncated: false });
+
+    const sep = skipJsonWsBack(raw, keyScan.start - 1, tailMin);
+    if (sep < tailMin) break;
+    const sepCode = raw.charCodeAt(sep);
+    if (sepCode === 44 /* ',' */) {
+      back = skipJsonWsBack(raw, sep - 1, tailMin);
+      continue;
+    }
+    if (sep === start && sepCode === 123 /* '{' */) break;
+    return null;
+  }
+
+  for (let i = tailRev.length - 1; i >= 0; i -= 1) {
+    tail.push(tailRev[i]);
+  }
+  return { head, tail, complete: false };
+}
+
 function parseJsonObject(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim();
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
@@ -408,6 +860,7 @@ const PRIMARY_ARG_KEYS = [
   'action',
   'text',
 ];
+const PRIMARY_ARG_RANK = new Map(PRIMARY_ARG_KEYS.map((key, index) => [key, index]));
 
 function summarizeValue(value: unknown): string {
   if (typeof value === 'string') return oneLine(value);
@@ -420,13 +873,91 @@ function summarizeValue(value: unknown): string {
   return '';
 }
 
+function summarizeScannedProp(raw: string, end: number, prop: ScannedTopProp): string | null {
+  if (prop.truncated) {
+    if (raw.charCodeAt(prop.valStart) !== 34 /* '"' */) return null;
+    const prefix = readBoundedJsonString(raw, prop.valStart, end - 1, FAST_JSON_HEAD_STRING_SCAN, true);
+    if (!prefix) return null;
+    const flat = oneLine(prefix.value);
+    if (prefix.closed) return flat ? clip(flat, SUMMARY_LIMIT) : '';
+    return flat.length > SUMMARY_LIMIT ? clip(flat, SUMMARY_LIMIT) : null;
+  }
+  if (prop.strValue !== undefined) {
+    const text = oneLine(prop.strValue);
+    return text ? clip(text, SUMMARY_LIMIT) : '';
+  }
+  try {
+    const text = summarizeValue(JSON.parse(raw.slice(prop.valStart, prop.valEnd)));
+    return text ? clip(text, SUMMARY_LIMIT) : '';
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fast path for large JSON tool-argument payloads (`> FAST_JSON_THRESHOLD`).
+ * Reads top-level properties at the head and tail without parsing multi-hundred-KB fields,
+ * returning `null` to fall back to `JSON.parse` on any malformed or ambiguous shape.
+ */
+function summarizeLargeJsonArgs(raw: string): string | null {
+  const bounds = largeJsonObjectBounds(raw);
+  if (bounds === null) return clipOneLine(raw, SUMMARY_LIMIT);
+  if (bounds === 'fallback') return null;
+  const [start, end] = bounds;
+  const scan = scanLargeJsonEdges(raw, start, end);
+  if (!scan) return null;
+
+  const props = scan.tail.length > 0 ? [...scan.head, ...scan.tail] : scan.head;
+  if (props.length === 0) return scan.complete ? '' : null;
+
+  // Duplicate keys change precedence (`JSON.parse` keeps the last occurrence): fall back.
+  const seen = new Set<string>();
+  for (const prop of props) {
+    if (seen.has(prop.key)) return null;
+    seen.add(prop.key);
+  }
+
+  let bestRank = PRIMARY_ARG_KEYS.length;
+  let bestSummary = '';
+  for (const prop of props) {
+    const rank = PRIMARY_ARG_RANK.get(prop.key);
+    if (rank !== undefined && rank < bestRank) {
+      const summary = summarizeScannedProp(raw, end, prop);
+      if (summary === null) return null;
+      if (summary) {
+        bestRank = rank;
+        bestSummary = summary;
+      }
+    }
+  }
+  if (bestSummary) return bestSummary;
+
+  for (const prop of props) {
+    if (prop.truncated) {
+      if (raw.charCodeAt(prop.valStart) !== 34 /* '"' */) continue;
+      const summary = summarizeScannedProp(raw, end, prop);
+      if (summary === null) return null;
+      if (summary) return summary;
+      continue;
+    }
+    if (prop.strValue !== undefined && hasNonWhitespace(prop.strValue)) {
+      return clipOneLine(prop.strValue, SUMMARY_LIMIT);
+    }
+  }
+  return null;
+}
+
 /** One line saying what a tool call is about, from its arguments. */
 export function summarizeToolArgs(rawArgs: unknown): string {
   if (rawArgs == null || rawArgs === '') return '';
   let args: unknown = rawArgs;
   if (typeof rawArgs === 'string') {
+    if (rawArgs.length > FAST_JSON_THRESHOLD) {
+      const fast = summarizeLargeJsonArgs(rawArgs);
+      if (fast !== null) return fast;
+    }
     const parsed = parseJsonObject(rawArgs);
-    if (!parsed) return clip(oneLine(rawArgs), SUMMARY_LIMIT);
+    if (!parsed) return clipOneLine(rawArgs, SUMMARY_LIMIT);
     args = parsed;
   }
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
@@ -438,11 +969,42 @@ export function summarizeToolArgs(rawArgs: unknown): string {
     if (text) return clip(text, SUMMARY_LIMIT);
   }
   for (const value of Object.values(record)) {
-    if (typeof value === 'string' && value.trim()) return clip(oneLine(value), SUMMARY_LIMIT);
+    if (typeof value === 'string' && value.trim()) return clipOneLine(value, SUMMARY_LIMIT);
   }
   const keys = Object.keys(record);
   if (keys.length === 0) return '';
   return clip(oneLine(JSON.stringify(record)), SUMMARY_LIMIT);
+}
+
+function hasLargeResultErrorCandidate(raw: string, start: number, end: number): boolean {
+  const scan = scanLargeJsonEdges(raw, start, end);
+  if (!scan) return true;
+  const props = scan.tail.length > 0 ? [...scan.head, ...scan.tail] : scan.head;
+  for (const prop of props) {
+    if (prop.key === 'exit_code') {
+      if (prop.truncated) return true;
+      if (prop.strValue !== undefined) continue;
+      const token = raw.slice(prop.valStart, prop.valEnd);
+      if (token === '0' || token === 'null' || token === 'true' || token === 'false') continue;
+      return true;
+    }
+    if (prop.key === 'success') {
+      if (prop.truncated) return true;
+      if (prop.strValue !== undefined) continue;
+      if (raw.slice(prop.valStart, prop.valEnd) === 'false') return true;
+    }
+    if (prop.key === 'error') {
+      if (prop.truncated) return true;
+      if (prop.strValue !== undefined) {
+        if (hasNonWhitespace(prop.strValue)) return true;
+        continue;
+      }
+      const token = raw.slice(prop.valStart, prop.valEnd);
+      if (token === 'null' || token === 'false' || token === '0') continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -452,6 +1014,11 @@ export function summarizeToolArgs(rawArgs: unknown): string {
  */
 export function isToolResultError(raw: string | null | undefined): boolean {
   if (!raw) return false;
+  if (raw.length > FAST_JSON_THRESHOLD) {
+    const bounds = largeJsonObjectBounds(raw);
+    if (bounds === null) return false;
+    if (bounds !== 'fallback' && !hasLargeResultErrorCandidate(raw, bounds[0], bounds[1])) return false;
+  }
   const data = parseJsonObject(raw);
   if (!data) return false;
   if (typeof data.exit_code === 'number' && data.exit_code !== 0) return true;
@@ -793,7 +1360,7 @@ export function buildHistoryTurns(messages: PersistedMessage[], options: History
           images: displayParts.images.length > 0 ? displayParts.images : rawParts.images,
         }
       : rawParts;
-    const text = parts.text.trim() ? parts.text : '';
+    const text = role === 'tool' ? '' : hasNonWhitespace(parts.text) ? parts.text : '';
 
     if (role === 'user') {
       if (kind === 'steer' && open) {
@@ -1346,12 +1913,30 @@ export function findLiveTurnInHistory(history: Turn[], context: LiveMatchContext
   return index;
 }
 
+interface CachedTurnTimes {
+  length: number;
+  first: PersistedMessage | undefined;
+  last: PersistedMessage | undefined;
+  times: Record<string, number | null>;
+}
+
+const historyTurnTimesCache = new WeakMap<PersistedMessage[], CachedTurnTimes>();
+
 /** Start time in seconds of each stored turn's user message, by turn id. */
 export function historyTurnTimes(messages: PersistedMessage[]): Record<string, number | null> {
+  const length = messages.length;
+  const first = length > 0 ? messages[0] : undefined;
+  const last = length > 0 ? messages[length - 1] : undefined;
+  const cached = historyTurnTimesCache.get(messages);
+  if (cached && cached.length === length && cached.first === first && cached.last === last) {
+    return cached.times;
+  }
   const times: Record<string, number | null> = {};
-  messages.forEach((msg, index) => {
+  for (let index = 0; index < length; index += 1) {
+    const msg = messages[index];
     if (msg.role === 'user') times[messageKey(msg, index)] = toSeconds(msg.timestamp);
-  });
+  }
+  historyTurnTimesCache.set(messages, { length, first, last, times });
   return times;
 }
 
@@ -1573,6 +2158,7 @@ export function liveMatchContext(
   run: ActiveRunState,
   historyAnchorId: number | null,
   messages: PersistedMessage[],
+  turnStartedAt?: Record<string, number | null>,
 ): LiveMatchContext {
   const own = isOwnRun(run);
   return {
@@ -1581,7 +2167,7 @@ export function liveMatchContext(
     unmatched: !own && run.joined === true,
     startedAtMs: run.startedAt,
     historyAnchorId,
-    turnStartedAt: historyTurnTimes(messages),
+    turnStartedAt: turnStartedAt ?? historyTurnTimes(messages),
   };
 }
 
