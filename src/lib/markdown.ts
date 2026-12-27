@@ -263,7 +263,7 @@ const markedInstance = new Marked({
   ],
 });
 
-const RENDER_CACHE_LIMIT = 400;
+const RENDER_CACHE_LIMIT = 2000;
 const renderCache = new Map<string, string>();
 
 /** Control characters other than tab and line ends: unseen on screen, and acted on by a terminal. */

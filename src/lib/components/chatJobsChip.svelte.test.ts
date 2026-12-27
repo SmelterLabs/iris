@@ -197,13 +197,29 @@ describe('ChatJobsChip', () => {
     expect(row.querySelector('[data-last-result="ok"]')?.textContent).toBe('ok');
   });
 
-  it('starts over for another chat', async () => {
-    ipc.listAgentJobs.mockResolvedValue([job()]);
+  it('starts over for another chat without re-fetching jobs on the same agent', async () => {
+    ipc.listAgentJobs.mockResolvedValue([job(), job({ id: 'job-b', originChatId: 'session-b' })]);
     const { state } = render();
     await settle();
     expect(chipEl()).not.toBeNull();
+    expect(ipc.listAgentJobs).toHaveBeenCalledTimes(1);
+
     state.sessionId = 'session-b';
     await settle();
+    expect(chipEl()).not.toBeNull();
+    state.sessionId = 'session-c';
+    await settle();
     expect(chipEl()).toBeNull();
+    state.sessionId = 'session-a';
+    await settle();
+    expect(chipEl()).not.toBeNull();
+    expect(ipc.listAgentJobs).toHaveBeenCalledTimes(1);
+
+    // Switching to another agent fetches that agent's jobs.
+    state.agentId = 'agent-beta';
+    state.sessionId = 'session-beta-1';
+    await settle();
+    expect(ipc.listAgentJobs).toHaveBeenCalledTimes(2);
+    expect(ipc.listAgentJobs).toHaveBeenLastCalledWith('agent-beta');
   });
 });
