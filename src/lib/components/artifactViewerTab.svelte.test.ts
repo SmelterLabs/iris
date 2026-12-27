@@ -748,3 +748,271 @@ describe('Pin', () => {
     expect(pinButton()).toBeNull();
   });
 });
+
+describe('embedded Markdown images', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  const docImages = () => Array.from(document.querySelectorAll<HTMLImageElement>('img.iris-artifact-doc-img'));
+
+  it('loads a single embedded image on the direct path and revokes its URL on close', async () => {
+    const { load, calls } = loader({
+      'docs/report.md': ok('/workspace/demo-app/docs/report.md', '# Report\n\n![Hero](hero.png)\n'),
+      'hero.png': binary('/workspace/demo-app/docs/hero.png', 'image/png'),
+    });
+    render(load);
+    open('docs/report.md');
+    await settle();
+
+    const imgCalls = calls.filter((c) => c.path !== 'docs/report.md');
+    expect(imgCalls).toEqual([{ agentId: 'agent-alpha', path: 'hero.png', base: '/workspace/demo-app/docs' }]);
+    expect(docImages()).toHaveLength(1);
+    expect(docImages()[0].alt).toBe('Hero');
+    expect(docImages()[0].getAttribute('src')).toBe(objectUrls[0]);
+
+    document.querySelector<HTMLButtonElement>('[aria-label="Close report.md"]')?.click();
+    await settle();
+    expect(revoked).toEqual([objectUrls[0]]);
+  });
+
+  it('bounds concurrent image loads to 4 in browser mode and renders every image with exact alt text', async () => {
+    const count = 12;
+    const md = Array.from({ length: count }, (_, i) => `![Chart ${i}](chart_${i}.png)`).join('\n\n');
+    const gates = new Map<string, ReturnType<typeof deferred<FilePreview>>>();
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const started: string[] = [];
+
+    const load: ArtifactLoader = async (_aid, path) => {
+      if (path === 'report.md') return ok('/workspace/demo-app/report.md', md);
+      started.push(path);
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      const gate = deferred<FilePreview>();
+      gates.set(path, gate);
+      try {
+        return await gate.promise;
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    render(load);
+    open('report.md');
+    await settle();
+
+    // First wave starts 4 concurrent image fetches (leaving HTTP/1.1 sockets free for SSE + commands).
+    expect(peakInFlight).toBe(4);
+    expect(inFlight).toBe(4);
+    expect(started).toEqual(['chart_0.png', 'chart_1.png', 'chart_2.png', 'chart_3.png']);
+
+    // Drain all waves deterministically.
+    while (gates.size > 0) {
+      const batch = Array.from(gates.entries());
+      gates.clear();
+      for (const [path, gate] of batch) {
+        gate.resolve(binary(`/workspace/demo-app/${path}`, 'image/png'));
+      }
+      await settle();
+    }
+
+    expect(peakInFlight).toBe(4);
+    expect(started).toHaveLength(count);
+    expect(docImages().map((img) => img.alt)).toEqual(Array.from({ length: count }, (_, i) => `Chart ${i}`));
+    expect(objectUrls).toHaveLength(count);
+
+    document.querySelector<HTMLButtonElement>('[aria-label="Close report.md"]')?.click();
+    await settle();
+    expect(revoked).toEqual(objectUrls);
+  });
+
+  it('bounds concurrent image loads to 6 in desktop Tauri mode', async () => {
+    const win = window as unknown as Record<string, unknown>;
+    win.__TAURI_INTERNALS__ = {};
+    try {
+      const count = 12;
+      const md = Array.from({ length: count }, (_, i) => `![Shot ${i}](shot_${i}.png)`).join('\n\n');
+      const gates = new Map<string, ReturnType<typeof deferred<FilePreview>>>();
+      let inFlight = 0;
+      let peakInFlight = 0;
+
+      const load: ArtifactLoader = async (_aid, path) => {
+        if (path === 'report.md') return ok('/workspace/demo-app/report.md', md);
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        const gate = deferred<FilePreview>();
+        gates.set(path, gate);
+        try {
+          return await gate.promise;
+        } finally {
+          inFlight -= 1;
+        }
+      };
+
+      render(load);
+      open('report.md');
+      await settle();
+
+      expect(peakInFlight).toBe(6);
+      expect(inFlight).toBe(6);
+
+      while (gates.size > 0) {
+        const batch = Array.from(gates.entries());
+        gates.clear();
+        for (const [path, gate] of batch) {
+          gate.resolve(binary(`/workspace/demo-app/${path}`, 'image/png'));
+        }
+        await settle();
+      }
+
+      expect(peakInFlight).toBe(6);
+      expect(docImages()).toHaveLength(count);
+    } finally {
+      delete win.__TAURI_INTERNALS__;
+    }
+  });
+
+  it('deduplicates repeated image paths in one document and preserves the 24-image cap', async () => {
+    const md = [
+      '![Top logo](logo.png)',
+      '![Banner](banner.png)',
+      '![Mid logo](logo.png)',
+      '![Footer logo](logo.png)',
+    ].join('\n\n');
+    const { load, calls } = loader({
+      'report.md': ok('/workspace/demo-app/report.md', md),
+      'logo.png': binary('/workspace/demo-app/logo.png', 'image/png'),
+      'banner.png': binary('/workspace/demo-app/banner.png', 'image/png'),
+    });
+    render(load);
+    open('report.md');
+    await settle();
+
+    const imgCalls = calls.filter((c) => c.path !== 'report.md').map((c) => c.path);
+    expect(imgCalls).toEqual(['logo.png', 'banner.png']);
+    expect(docImages().map((img) => img.alt)).toEqual(['Top logo', 'Banner', 'Mid logo', 'Footer logo']);
+    // Shared object URL for repeated path, created once and revoked once.
+    expect(objectUrls).toHaveLength(2);
+    expect(docImages()[0].getAttribute('src')).toBe(docImages()[2].getAttribute('src'));
+    expect(docImages()[0].getAttribute('src')).toBe(docImages()[3].getAttribute('src'));
+
+    document.querySelector<HTMLButtonElement>('[aria-label="Close report.md"]')?.click();
+    await settle();
+    expect(revoked).toEqual(objectUrls);
+
+    // 30 distinct images still cap at MAX_DOCUMENT_IMAGES (24).
+    const manyFiles: Record<string, FilePreview> = {
+      'many.md': ok(
+        '/workspace/demo-app/many.md',
+        Array.from({ length: 30 }, (_, i) => `![Img ${i}](img_${i}.png)`).join('\n\n'),
+      ),
+    };
+    for (let i = 0; i < 30; i += 1) {
+      manyFiles[`img_${i}.png`] = binary(`/workspace/demo-app/img_${i}.png`, 'image/png');
+    }
+    const manyLoader = loader(manyFiles);
+    unmount(mounted!);
+    mounted = null;
+    render(manyLoader.load);
+    open('many.md');
+    for (let i = 0; i < 4; i += 1) await settle();
+
+    expect(manyLoader.calls.filter((c) => c.path !== 'many.md')).toHaveLength(24);
+    expect(docImages()).toHaveLength(24);
+  });
+
+  it('keeps loading sibling images when one image is slow, missing, throws, or has invalid base64', async () => {
+    const md = [
+      '![Slow](slow.png)',
+      '![Throws](throws.png)',
+      '![Missing](missing.png)',
+      '![Corrupt](corrupt.png)',
+      '![Fast A](fast-a.png)',
+      '![Fast B](fast-b.png)',
+    ].join('\n\n');
+    const slowGate = deferred<FilePreview>();
+
+    const load: ArtifactLoader = async (_aid, path) => {
+      if (path === 'report.md') return ok('/workspace/demo-app/report.md', md);
+      if (path === 'slow.png') return slowGate.promise;
+      if (path === 'throws.png') throw new Error('network failed');
+      if (path === 'missing.png') return failure('missing', '/workspace/demo-app/missing.png');
+      if (path === 'corrupt.png') {
+        return ok('/workspace/demo-app/corrupt.png', '!!!not-base64!!!', { encoding: 'base64', mime: 'image/png' });
+      }
+      return binary(`/workspace/demo-app/${path}`, 'image/png');
+    };
+
+    render(load);
+    open('report.md');
+    await settle();
+
+    // Fast sibling images render immediately even while slow.png is still pending.
+    expect(docImages().map((img) => img.alt)).toEqual(['Fast A', 'Fast B']);
+    // Failed images keep their original fallback elements.
+    expect(document.querySelectorAll('img[data-media-preview-url]')).toHaveLength(4);
+
+    slowGate.resolve(binary('/workspace/demo-app/slow.png', 'image/png'));
+    await settle();
+    expect(docImages().map((img) => img.alt)).toEqual(['Slow', 'Fast A', 'Fast B']);
+    expect(document.querySelectorAll('img[data-media-preview-url]')).toHaveLength(3);
+  });
+
+  it('stops queued fetches immediately and leaks no object URLs on mid-load switch or unmount', async () => {
+    const md = Array.from({ length: 12 }, (_, i) => `![Pic ${i}](pic_${i}.png)`).join('\n\n');
+    const gates: Array<ReturnType<typeof deferred<FilePreview>>> = [];
+    const imgCalls: string[] = [];
+
+    const load: ArtifactLoader = async (_aid, path) => {
+      if (path === 'a.md') return ok('/workspace/demo-app/a.md', md);
+      if (path === 'b.md') return ok('/workspace/demo-app/b.md', '# Second document');
+      imgCalls.push(path);
+      const gate = deferred<FilePreview>();
+      gates.push(gate);
+      return gate.promise;
+    };
+
+    render(load);
+    open('a.md');
+    await settle();
+    expect(imgCalls).toHaveLength(4);
+
+    // Switch to another artifact before any of the 4 in-flight images resolve.
+    open('b.md');
+    await settle();
+    expect(view()?.querySelector('h1')?.textContent).toBe('Second document');
+
+    // Resolving the stale in-flight requests must not start the remaining 8 or create object URLs.
+    for (const gate of gates.splice(0)) {
+      gate.resolve(binary('/workspace/demo-app/pic.png', 'image/png'));
+    }
+    await settle();
+    expect(imgCalls).toHaveLength(4);
+    expect(objectUrls).toEqual([]);
+    expect(revoked).toEqual([]);
+    expect(docImages()).toEqual([]);
+
+    // Repeat for unmount mid-load.
+    imgCalls.length = 0;
+    open('a.md');
+    await settle();
+    expect(imgCalls).toHaveLength(4);
+
+    unmount(mounted!);
+    mounted = null;
+    for (const gate of gates.splice(0)) {
+      gate.resolve(binary('/workspace/demo-app/pic.png', 'image/png'));
+    }
+    await settle();
+    expect(imgCalls).toHaveLength(4);
+    expect(objectUrls).toEqual([]);
+    expect(revoked).toEqual([]);
+  });
+});

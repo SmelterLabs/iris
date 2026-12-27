@@ -48,6 +48,7 @@
   import type { RightRailTabProps } from '../rightRailTabs';
   import DiffView from './DiffView.svelte';
   import { activeTheme } from '../theme.svelte';
+  import { isTauriRuntime } from '../transport';
   import RightRailIcon, { type RightRailIconName } from './RightRailIcon.svelte';
   import TextComments from './TextComments.svelte';
 
@@ -77,6 +78,9 @@
 
   /** Most pictures of one Markdown document that are read from disk. */
   const MAX_DOCUMENT_IMAGES = 24;
+  /** Concurrent image reads per Markdown document: 6 on desktop IPC, 4 over browser HTTP/1.1 so SSE and commands keep free sockets. */
+  const DOCUMENT_IMAGE_CONCURRENCY_DESKTOP = 6;
+  const DOCUMENT_IMAGE_CONCURRENCY_WEB = 4;
   /**
    * The only media type the PDF frame is given. The frame has no sandbox and an object URL has
    * the origin of Iris, so a file of another type (an SVG, say) could run scripts as Iris.
@@ -457,24 +461,62 @@
       if (!path || isRemoteHttpUrl(path) || /^data:/i.test(path)) continue;
       targets.push({ el: img, path, alt: img.alt });
     }
+    const groups = new Map<string, Array<{ el: HTMLElement; alt: string }>>();
     for (const target of targets.slice(0, MAX_DOCUMENT_IMAGES)) {
+      const list = groups.get(target.path);
+      if (list) list.push({ el: target.el, alt: target.alt });
+      else groups.set(target.path, [{ el: target.el, alt: target.alt }]);
+    }
+    const entries = Array.from(groups.entries());
+    if (entries.length === 0) return;
+
+    const agentId = owner.agentId;
+    const loadEntry = async (path: string, group: Array<{ el: HTMLElement; alt: string }>) => {
+      if (!isCurrent()) return;
       let preview: FilePreview;
       try {
-        preview = await load(owner.agentId, target.path, base);
+        preview = await load(agentId, path, base);
       } catch {
-        continue;
+        return;
       }
       if (!isCurrent()) return;
-      if (preview.status !== 'ok' || preview.encoding !== 'base64' || !preview.content) continue;
-      if (!preview.mime?.startsWith('image/')) continue;
-      const url = base64ToObjectUrl(preview.content, preview.mime);
+      if (preview.status !== 'ok' || preview.encoding !== 'base64' || !preview.content) return;
+      if (!preview.mime?.startsWith('image/')) return;
+      const connected = group.filter((target) => target.el.isConnected);
+      if (connected.length === 0) return;
+      let url: string;
+      try {
+        url = base64ToObjectUrl(preview.content, preview.mime);
+      } catch {
+        return;
+      }
       documentUrls.push(url);
-      const img = document.createElement('img');
-      img.src = url;
-      img.alt = target.alt;
-      img.className = 'iris-artifact-doc-img';
-      target.el.replaceWith(img);
+      for (const target of connected) {
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = target.alt;
+        img.className = 'iris-artifact-doc-img';
+        target.el.replaceWith(img);
+      }
+    };
+
+    if (entries.length === 1) {
+      await loadEntry(entries[0][0], entries[0][1]);
+      return;
     }
+
+    const limit = Math.min(
+      entries.length,
+      isTauriRuntime() ? DOCUMENT_IMAGE_CONCURRENCY_DESKTOP : DOCUMENT_IMAGE_CONCURRENCY_WEB,
+    );
+    let next = 0;
+    const worker = async () => {
+      while (next < entries.length && isCurrent()) {
+        const [path, group] = entries[next++];
+        await loadEntry(path, group);
+      }
+    };
+    await Promise.all(Array.from({ length: limit }, worker));
   }
 
   // --- Actions ----------------------------------------------------------------------------
