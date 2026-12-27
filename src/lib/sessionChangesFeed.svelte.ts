@@ -20,6 +20,7 @@ import {
   type ChangesApi,
 } from './changesIpc';
 import type { RightRailContext, SessionHistoryFiles } from './rightRailTabs';
+import { chatReadMark } from './runs';
 import {
   completedMutatingToolCount,
   extractSessionFilesFromMessages,
@@ -382,9 +383,12 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
   });
 
   // On-demand older-page backfill for long sessions (>200 messages) while the session's files are on screen.
+  const backfillMark = $derived(chatReadMark(session, activeRun));
   $effect(() => {
+    void backfillMark;
+    void sessionKey;
     const onScreen = active && options.wantsHistory();
-    const target = session;
+    const target = untrack(() => session);
     const history = hostHistory;
     const targetBase = sessionBaseDir;
     if (

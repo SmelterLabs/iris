@@ -832,6 +832,13 @@
   /** Thumbnails of pictures stored messages name by path; null when Iris has no copy. */
   let storedThumbs = $state<Record<string, string | null>>({});
 
+  // Which chat is shown, as plain values. The summary object is replaced on every stream event of
+  // a running turn (status, activity, time), so an effect, or a child with one, that asks the
+  // backend must read these: `session.agentId` or `session.id` would ask again for each piece.
+  const shownAgentId = $derived(session.agentId);
+  const shownSessionId = $derived(session.id);
+  /** The summary object while no turn runs: what the host said is asked again as it is read again. */
+  const settledSession = $derived(isRunning ? null : session);
   const sessionFolder = $derived(session.cwd?.trim() || null);
   // In a browser, files come from the browser's own device (see `attachDeviceFiles`).
   const inBrowser = attachesFromBrowser();
@@ -872,7 +879,8 @@
   }
 
   // What the agent's host can do. Asked again whenever the menu opens, so installing the
-  // bridge plugin on a host shows up without a restart.
+  // bridge plugin on a host shows up without a restart, and with the session list, so an answer
+  // lost with the connection is made up for.
   const capsByAgent = new Map<string, HostCapabilities>();
   function refreshCaps(agentId: string) {
     getHostCapabilities(agentId)
@@ -885,7 +893,9 @@
       });
   }
   $effect(() => {
-    const agentId = session.agentId;
+    void shownSessionId;
+    void settledSession;
+    const agentId = shownAgentId;
     caps = capsByAgent.get(agentId) ?? null;
     refreshCaps(agentId);
   });
@@ -895,11 +905,13 @@
 
   // Whether the model accepts pictures, asked only while pictures are attached.
   const visionByModel = new Map<string, boolean | null>();
+  const servingProvider = $derived(activeRun?.servedProvider ?? session.provider);
+  const servingModel = $derived(activeRun?.servedModel ?? session.model);
   $effect(() => {
     const hasImages = attachments.some((c) => c.kind === 'image');
-    const provider = activeRun?.servedProvider ?? session.provider;
-    const model = activeRun?.servedModel ?? session.model;
-    const agentId = session.agentId;
+    const provider = servingProvider;
+    const model = servingModel;
+    const agentId = shownAgentId;
     if (!hasImages || !provider || !model || !caps?.visionLookup) {
       modelVision = null;
       return;
@@ -1488,7 +1500,9 @@
   });
 
   $effect(() => {
-    const agentId = session.agentId;
+    void shownSessionId;
+    void settledSession;
+    const agentId = shownAgentId;
     let cancelled = false;
     getDelegationRouting(agentId)
       .then((res) => {
@@ -1665,7 +1679,7 @@
   $effect(() => {
     const query = mentionQuery?.query ?? null;
     const folder = sessionFolder;
-    const agentId = session.agentId;
+    const agentId = shownAgentId;
     if (query === null || !folder || !showMentionPalette || !canSearchProjectFiles) {
       mentionItems = [];
       mentionLoading = false;
@@ -1772,11 +1786,7 @@
     lastSessionKey = key;
   });
 
-  // The history depends on which session is shown, not on the summary object: that object is
-  // replaced on every stream event of a running turn (status, counts, title), and reading it
-  // directly here would fetch the whole history again each time.
-  const historyAgentId = $derived(session.agentId);
-  const historySessionId = $derived(session.id);
+  // Plain like `shownAgentId`: the history is fetched for a chat, not for each stream event.
   const historyLocalOnly = $derived(Boolean(session.localOnly));
   let forkRevision = $state<string | null>(null);
   let forkError = $state<string | null>(null);
@@ -1880,8 +1890,8 @@
     options: { keepBottom?: boolean; until?: (page: PersistedMessage[]) => boolean } = {},
   ): Promise<boolean> {
     const cursor = nextHistoryCursor;
-    const aid = historyAgentId;
-    const sid = historySessionId;
+    const aid = shownAgentId;
+    const sid = shownSessionId;
     const loadKey = `${aid}:${sid}`;
     if (!cursor || !hasMoreHistory || loadingOlderHistory || loadingHistory || historyLocalOnly) {
       return false;
@@ -1977,8 +1987,8 @@
 
   // Load persisted messages whenever session or historyVersion changes
   $effect(() => {
-    const aid = historyAgentId;
-    const sid = historySessionId;
+    const aid = shownAgentId;
+    const sid = shownSessionId;
     const _ver = historyVersion;
     const loadKey = `${aid}:${sid}`;
     forkError = null;
@@ -2118,7 +2128,7 @@
   });
 
   async function seekMessage(target: MessageTarget) {
-    if (loadedSessionKey !== `${historyAgentId}:${historySessionId}`) {
+    if (loadedSessionKey !== `${shownAgentId}:${shownSessionId}`) {
       // The notice above the chat already says that its messages could not be read.
       if (historyError !== null) onMessageRevealed?.();
       return;
@@ -3166,9 +3176,9 @@
 
     {#if !session.localOnly}
       <ChatJobsChip
-        agentId={session.agentId}
+        agentId={shownAgentId}
         hostId={session.hostId}
-        sessionId={session.id}
+        sessionId={shownSessionId}
         turnActive={isRunning || session.status === 'running' || session.status === 'needs_approval'}
         {jobToolsDone}
         onOpenInCrons={onOpenJobInCrons}
@@ -4144,7 +4154,7 @@
 
 <ProjectFilePicker
   open={projectPickerOpen && sessionFolder !== null}
-  agentId={session.agentId}
+  agentId={shownAgentId}
   root={sessionFolder ?? ''}
   {hostName}
   attached={attachedHostPaths}
