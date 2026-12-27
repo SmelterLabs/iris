@@ -6,6 +6,8 @@ import {
   countLines,
   findMermaidBlocks,
   highlightSource,
+  highlightSourceSlice,
+  prepareSourceText,
   renderMermaidBlocks,
 } from './artifactRender';
 import { renderMarkdown } from './markdown';
@@ -82,6 +84,18 @@ describe('highlightSource', () => {
     // A file at the limit of the other text formats is shown whole.
     const whole = highlightSource('x'.repeat(MAX_SOURCE_CHARS), 'text');
     expect(whole).toMatchObject({ shortened: false, html: 'x'.repeat(MAX_SOURCE_CHARS) });
+  });
+
+  it('highlights a slice with an offset starting line number and preserves line endings', () => {
+    const prepared = prepareSourceText('const a = 1;\r\nconst b = 2;\r\n');
+    expect(prepared).toEqual({ text: 'const a = 1;\nconst b = 2;\n', shortened: false });
+    const slice = highlightSourceSlice(prepared.text, 'typescript', 401, 2, false);
+    expect(slice.highlighted).toBe(true);
+    expect(slice.gutter).toBe('401\n402');
+    expect(slice.lineCount).toBe(2);
+    const el = document.createElement('code');
+    el.innerHTML = slice.html;
+    expect(el.textContent).toBe('const a = 1;\nconst b = 2;\n');
   });
 });
 

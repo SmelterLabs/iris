@@ -104,22 +104,38 @@ function shortenSource(source: string): string {
   return `${text.slice(0, MAX_SOURCE_CHARS)}\n… [the rest of this file is not shown]`;
 }
 
-export function highlightSource(source: string, language: string): HighlightedSource {
+/** Normalizes line endings and shortens embedded base64 / oversized HTML pages before display. */
+export function prepareSourceText(source: string): { text: string; shortened: boolean } {
   const shortened = source.length > MAX_SOURCE_CHARS;
   const text = (shortened ? shortenSource(source) : source).replace(/\r\n?/g, '\n');
-  const lineCount = countLines(text);
-  const gutter = Array.from({ length: lineCount }, (_, index) => index + 1).join('\n');
+  return { text, shortened };
+}
+
+/** Highlights or escapes one contiguous slice of prepared (`\n`) source text with exact line numbers. */
+export function highlightSourceSlice(
+  slice: string,
+  language: string,
+  startLine = 1,
+  lineCount = countLines(slice),
+  shortened = false,
+): HighlightedSource {
+  const gutter = Array.from({ length: lineCount }, (_, index) => startLine + index).join('\n');
   const canHighlight =
-    language !== 'text' && text.length <= MAX_HIGHLIGHT_CHARS && Boolean(hljs.getLanguage(language));
+    language !== 'text' && slice.length <= MAX_HIGHLIGHT_CHARS && Boolean(hljs.getLanguage(language));
   if (!canHighlight) {
-    return { html: escapeHtml(text), gutter, lineCount, highlighted: false, shortened };
+    return { html: escapeHtml(slice), gutter, lineCount, highlighted: false, shortened };
   }
   try {
-    const html = hljs.highlight(text, { language, ignoreIllegals: true }).value;
+    const html = hljs.highlight(slice, { language, ignoreIllegals: true }).value;
     return { html, gutter, lineCount, highlighted: true, shortened };
   } catch {
-    return { html: escapeHtml(text), gutter, lineCount, highlighted: false, shortened };
+    return { html: escapeHtml(slice), gutter, lineCount, highlighted: false, shortened };
   }
+}
+
+export function highlightSource(source: string, language: string): HighlightedSource {
+  const { text, shortened } = prepareSourceText(source);
+  return highlightSourceSlice(text, language, 1, countLines(text), shortened);
 }
 
 /** An object URL for bytes sent as base64. The caller revokes it when the view goes away. */

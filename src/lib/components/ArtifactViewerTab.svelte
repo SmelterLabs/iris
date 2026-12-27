@@ -1,6 +1,6 @@
 <script lang="ts">
   import { viewport } from '../compactViewport.svelte';
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { flushSync, onDestroy, tick, untrack } from 'svelte';
   import {
     activeArtifact,
     artifactDetails,
@@ -19,8 +19,24 @@
     type FilePreview,
   } from '../artifacts';
   import {
+    MARKDOWN_NEXT_CHUNK_CHARS,
+    SOURCE_INITIAL_LINES,
+    SOURCE_NEXT_LINES,
+    SOURCE_PROGRESSIVE_MIN_LINES,
+    buildSourceGutter,
+    buildSourceLineIndex,
+    commentsExceedRawMarkdownSlice,
+    commentsNeedExpansion,
+    findMarkdownSliceEnd,
+    isFindShortcut,
+    planMarkdownPreview,
+    sliceSourceLines,
+    withMarkdownLinkDefinitions,
+  } from '../artifactPreviewWindow';
+  import {
     base64ToObjectUrl,
-    highlightSource,
+    highlightSourceSlice,
+    prepareSourceText,
     renderMermaidBlocks,
     type HighlightedSource,
   } from '../artifactRender';
@@ -30,7 +46,7 @@
     type ArtifactFileActions,
     type ArtifactLoader,
   } from '../artifactsIpc';
-  import { isRemoteHttpUrl } from '../inlineMedia';
+  import { formatMediaSize, isRemoteHttpUrl } from '../inlineMedia';
   import { codeBlockText } from '../codeBlock';
   import { parseFileDiff } from '../diffLines';
   import { clearComments, commentsFor, saveComment, startComment } from '../fileCommentStore.svelte';
@@ -214,6 +230,7 @@
     loadToken += 1;
     releaseView();
     clearTimeout(copyTimer);
+    if (autoLoadRaf !== null) cancelAnimationFrame(autoLoadRaf);
   });
 
   // --- What is on screen ------------------------------------------------------------------
@@ -229,40 +246,24 @@
       ? parseFileDiff(ready.text)
       : null,
   );
-  const source = $derived.by<HighlightedSource | null>(() => {
+  const preparedSource = $derived.by(() => {
     if (!ready || !item || !showsSource || ready.text === null || diff) return null;
-    return highlightSource(ready.text, item.format.language);
+    const prepared = prepareSourceText(ready.text);
+    return { ...prepared, lineIndex: buildSourceLineIndex(prepared.text) };
   });
-  const documentHtml = $derived(
-    ready && kind === 'markdown' && ready.text !== null
-      ? renderMarkdown(ready.text, { cache: false })
-      : '',
-  );
-  const shownPath = $derived(ready?.preview?.path || failed?.preview.path || item?.path || '');
-  const details = $derived.by(() => {
-    if (!item) return '';
-    const parts = [artifactDetails(item, ready?.preview ?? null)];
-    if (kind === 'image' && imageSize) parts.push(`${imageSize.width} × ${imageSize.height}`);
-    if (diff?.note) parts.push(diff.note);
-    if (source && !source.highlighted && item.format.language !== 'text') {
-      parts.push('shown without colours');
-    }
-    if (source?.shortened) parts.push('shortened');
-    return parts.filter(Boolean).join(' · ');
-  });
-  const canCopy = $derived(Boolean(ready && ready.text !== null));
+  const textVersion = $derived(ready?.text != null ? contentVersion(ready.text) : '');
 
   // --- Comments ---------------------------------------------------------------------------
   /** Documents, text and code files, and changes. Not web pages, pictures, PDFs or a cut text. */
   const canComment = $derived(
     Boolean(
       ready && context.session && context.insertIntoComposer &&
-        (kind === 'markdown' || diff || (kind === 'code' && source && !source.shortened)),
+        (kind === 'markdown' || diff || (kind === 'code' && preparedSource && !preparedSource.shortened)),
     ),
   );
   const comments = $derived(canComment && item ? commentsFor(sessionKey, item.id) : []);
   const writtenComments = $derived(comments.filter((comment) => commentText(comment)));
-  const version = $derived(canComment && ready?.text != null ? contentVersion(ready.text) : '');
+  const version = $derived(canComment ? textVersion : '');
   const commentsOutdated = $derived(writtenComments.some((comment) => comment.version !== version));
   let sourceEl = $state<HTMLElement | null>(null);
   let gaps = $state.raw<{ line: number; height: number }[]>([]);
@@ -271,11 +272,111 @@
   let commentProblem = $state.raw<{ id: string; text: string } | null>(null);
   const shownProblem = $derived(commentProblem?.id === item?.id ? (commentProblem?.text ?? '') : '');
 
+  // --- Progressive preview windowing (large Markdown >64 KB and source >500 lines) --------
+  const mdPlan = $derived(
+    ready && kind === 'markdown' && ready.text !== null ? planMarkdownPreview(ready.text) : null,
+  );
+  const mdPreviewKey = $derived(
+    ready && mdPlan ? `${ready.id}:${textVersion}:${activeTheme.name}:${reloads}` : '',
+  );
+  const sourcePreviewKey = $derived(
+    ready && preparedSource && item && preparedSource.lineIndex.lineCount > SOURCE_PROGRESSIVE_MIN_LINES
+      ? `${ready.id}:${item.format.language}:${textVersion}:${reloads}`
+      : '',
+  );
+  let mdProgress = $state.raw<{ key: string; end: number; forceFull?: boolean } | null>(null);
+  let sourceProgress = $state.raw<{
+    key: string;
+    lines: number;
+    unhighlighted: boolean;
+    forceFull?: boolean;
+  } | null>(null);
+  let mdScrollerEl = $state<HTMLElement | null>(null);
+  let sourceScrollerEl = $state<HTMLElement | null>(null);
+  let moreSentinelEl = $state<HTMLElement | null>(null);
+  let autoLoadRaf: number | null = null;
+
+  const mdTargetEnd = $derived(
+    !mdPlan
+      ? 0
+      : mdProgress?.key === mdPreviewKey
+        ? mdProgress.end
+        : mdPlan.firstEnd,
+  );
+  const sourceTargetLines = $derived(
+    !preparedSource || !sourcePreviewKey
+      ? 0
+      : sourceProgress?.key === sourcePreviewKey
+        ? sourceProgress.lines
+        : Math.min(SOURCE_INITIAL_LINES, preparedSource.lineIndex.lineCount),
+  );
+
+  const mdBypassForComments = $derived(
+    Boolean(
+      mdPlan &&
+        ((mdProgress?.key === mdPreviewKey && mdProgress.forceFull) ||
+          commentsExceedRawMarkdownSlice(comments, mdTargetEnd)),
+    ),
+  );
+  const sourceBypassForComments = $derived.by(() => {
+    if (!preparedSource || !sourcePreviewKey) return false;
+    if (sourceProgress?.key === sourcePreviewKey && sourceProgress.forceFull) return true;
+    if (comments.length === 0) return false;
+    const shown = sliceSourceLines(preparedSource.text, preparedSource.lineIndex, 0, sourceTargetLines);
+    return commentsNeedExpansion(comments, shown);
+  });
+
+  const isProgressiveMarkdown = $derived(Boolean(mdPlan && !mdBypassForComments));
+  const isProgressiveSource = $derived(Boolean(preparedSource && sourcePreviewKey && !sourceBypassForComments));
+  const hasMoreMarkdown = $derived(Boolean(isProgressiveMarkdown && mdPlan && mdTargetEnd < mdPlan.totalChars));
+  const hasMoreSource = $derived(
+    Boolean(isProgressiveSource && preparedSource && sourceTargetLines < preparedSource.lineIndex.lineCount),
+  );
+  const hasMorePreview = $derived(hasMoreMarkdown || hasMoreSource);
+
+  const fullSource = $derived.by<HighlightedSource | null>(() => {
+    if (!preparedSource || !item || isProgressiveSource) return null;
+    return highlightSourceSlice(
+      preparedSource.text,
+      item.format.language,
+      1,
+      preparedSource.lineIndex.lineCount,
+      preparedSource.shortened,
+    );
+  });
+  const showsSourceView = $derived(Boolean(preparedSource));
+  const documentHtml = $derived(
+    ready && kind === 'markdown' && ready.text !== null && !isProgressiveMarkdown
+      ? renderMarkdown(ready.text, { cache: false })
+      : '',
+  );
+  const shownPath = $derived(ready?.preview?.path || failed?.preview.path || item?.path || '');
+  const sourceUnhighlighted = $derived(
+    isProgressiveSource
+      ? Boolean(sourceProgress?.key === sourcePreviewKey && sourceProgress.unhighlighted)
+      : Boolean(fullSource && !fullSource.highlighted),
+  );
+  const details = $derived.by(() => {
+    if (!item) return '';
+    const parts = [artifactDetails(item, ready?.preview ?? null)];
+    if (kind === 'image' && imageSize) parts.push(`${imageSize.width} × ${imageSize.height}`);
+    if (diff?.note) parts.push(diff.note);
+    if (showsSourceView && sourceUnhighlighted && item.format.language !== 'text') {
+      parts.push('shown without colours');
+    }
+    if (preparedSource?.shortened) parts.push('shortened');
+    return parts.filter(Boolean).join(' · ');
+  });
+  const canCopy = $derived(Boolean(ready && ready.text !== null));
+
   /** The line numbers of a source, in pieces with the room its comments take between them. */
   const gutter = $derived.by(() => {
-    if (!source) return [];
-    if (comments.length === 0 || gaps.length === 0) return [{ numbers: source.gutter, height: 0 }];
-    const numbers = source.gutter.split('\n');
+    if (!preparedSource) return [];
+    const rawGutter = isProgressiveSource
+      ? buildSourceGutter(1, sourceTargetLines)
+      : (fullSource?.gutter ?? '');
+    if (comments.length === 0 || gaps.length === 0) return [{ numbers: rawGutter, height: 0 }];
+    const numbers = rawGutter.split('\n');
     const pieces: { numbers: string; height: number }[] = [];
     let from = 0;
     for (const { line, height } of gaps) {
@@ -419,13 +520,179 @@
     return artifactDirname(ready?.preview?.path || item?.path || '') ?? item?.base ?? null;
   }
 
-  // Diagrams and pictures of a Markdown document, once its HTML is in the page.
+  function loadMorePreview() {
+    if (hasMoreMarkdown && mdPlan && ready?.text != null) {
+      const nextEnd = findMarkdownSliceEnd(ready.text, mdTargetEnd, MARKDOWN_NEXT_CHUNK_CHARS);
+      mdProgress = { key: mdPreviewKey, end: nextEnd };
+    } else if (hasMoreSource && preparedSource) {
+      const nextLines = Math.min(preparedSource.lineIndex.lineCount, sourceTargetLines + SOURCE_NEXT_LINES);
+      sourceProgress = { key: sourcePreviewKey, lines: nextLines, unhighlighted: sourceUnhighlighted };
+    }
+  }
+
+  function flushAllPreview() {
+    if (hasMoreMarkdown && mdPlan) {
+      mdProgress = { key: mdPreviewKey, end: mdPlan.totalChars };
+    } else if (hasMoreSource && preparedSource) {
+      sourceProgress = {
+        key: sourcePreviewKey,
+        lines: preparedSource.lineIndex.lineCount,
+        unhighlighted: sourceUnhighlighted,
+      };
+    }
+  }
+
+  function scheduleAutoLoadMore() {
+    if (!hasMorePreview || autoLoadRaf !== null) return;
+    if (typeof requestAnimationFrame === 'undefined') {
+      loadMorePreview();
+      return;
+    }
+    autoLoadRaf = requestAnimationFrame(() => {
+      autoLoadRaf = null;
+      loadMorePreview();
+    });
+  }
+
+  function handlePreviewScroll(e: Event) {
+    if (!hasMorePreview) return;
+    const el = e.currentTarget as HTMLElement;
+    if (el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight <= 400) {
+      scheduleAutoLoadMore();
+    }
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (active && hasMorePreview && isFindShortcut(e)) {
+      flushSync(() => flushAllPreview());
+    }
+  }
+
+  function handleBeforePrint() {
+    if (active && hasMorePreview) {
+      flushSync(() => flushAllPreview());
+    }
+  }
+
+  // Observe the bottom sentinel to append the next chunk as the user scrolls near the end.
   $effect(() => {
+    if (!hasMorePreview) return;
+    const sentinel = moreSentinelEl;
+    const scroller = hasMoreMarkdown ? mdScrollerEl : sourceScrollerEl;
+    if (!sentinel || !scroller || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (scroller.scrollTop > 0 && entries.some((entry) => entry.isIntersecting)) {
+          scheduleAutoLoadMore();
+        }
+      },
+      { root: scroller, rootMargin: '400px 0px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  });
+
+  // Progressive Markdown chunk appender: appends direct children into `documentEl` so
+  // prior chunks, scroll position, loaded media, diagrams and comments stay intact.
+  let appendedMdRoot: HTMLElement | null = null;
+  let appendedMdEnd = 0;
+  let appendedMdPlainText = '';
+  let loadedDocImages = 0;
+  $effect(() => {
+    if (!isProgressiveMarkdown) {
+      appendedMdRoot = null;
+      appendedMdEnd = 0;
+      appendedMdPlainText = '';
+      loadedDocImages = 0;
+      return;
+    }
+    const root = documentEl;
+    const plan = mdPlan;
+    const text = ready?.text;
+    const current = item;
+    const targetEnd = mdTargetEnd;
+    const activeComments = comments;
+    void activeTheme.name;
+    if (!root || !plan || text == null || !current) return;
+    if (root !== appendedMdRoot) {
+      root.textContent = '';
+      appendedMdRoot = root;
+      appendedMdEnd = 0;
+      appendedMdPlainText = '';
+      loadedDocImages = 0;
+    }
+    if (targetEnd > appendedMdEnd) {
+      const start = appendedMdEnd;
+      const slice = text.slice(start, targetEnd);
+      appendedMdEnd = targetEnd;
+      const chunkHtml = renderMarkdown(withMarkdownLinkDefinitions(slice, plan.referenceDefs), { cache: false });
+      const tpl = document.createElement('template');
+      tpl.innerHTML = chunkHtml;
+      appendedMdPlainText += tpl.content.textContent ?? '';
+      root.append(tpl.content);
+      const token = loadToken;
+      const isCurrent = () => token === loadToken && root.isConnected;
+      const hasDiagrams = start === 0 || chunkHtml.includes('language-mermaid');
+      const hasImages = chunkHtml.includes('iris-media-slot') || chunkHtml.includes('data-media-preview-url');
+      void tick().then(() => {
+        if (!isCurrent()) return;
+        showAllowedMedia(root);
+        if (hasDiagrams) void drawDiagrams(root, isCurrent);
+        if (hasImages) void loadDocumentImages(root, current, isCurrent);
+      });
+    }
+    if (activeComments.length > 0 && targetEnd < plan.totalChars && commentsNeedExpansion(activeComments, appendedMdPlainText)) {
+      mdProgress = { key: mdPreviewKey, end: plan.totalChars, forceFull: true };
+    }
+  });
+
+  // Progressive source chunk appender: highlights & appends exact line ranges into `sourceEl`.
+  let appendedSourceRoot: HTMLElement | null = null;
+  let appendedSourceLines = 0;
+  $effect(() => {
+    if (!isProgressiveSource) {
+      appendedSourceRoot = null;
+      appendedSourceLines = 0;
+      return;
+    }
+    const root = sourceEl;
+    const prepared = preparedSource;
+    const current = item;
+    const targetLines = sourceTargetLines;
+    if (!root || !prepared || !current) return;
+    if (root !== appendedSourceRoot) {
+      root.textContent = '';
+      appendedSourceRoot = root;
+      appendedSourceLines = 0;
+    }
+    if (targetLines <= appendedSourceLines) return;
+    const startLine = appendedSourceLines;
+    const slice = sliceSourceLines(prepared.text, prepared.lineIndex, startLine, targetLines);
+    const chunk = highlightSourceSlice(
+      slice,
+      current.format.language,
+      startLine + 1,
+      targetLines - startLine,
+      prepared.shortened,
+    );
+    appendedSourceLines = targetLines;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = chunk.html;
+    root.append(tpl.content);
+    if (!chunk.highlighted && current.format.language !== 'text' && !untrack(() => sourceUnhighlighted)) {
+      sourceProgress = { key: sourcePreviewKey, lines: targetLines, unhighlighted: true };
+    }
+  });
+
+  // Diagrams and pictures of a non-progressive Markdown document, once its HTML is in the page.
+  $effect(() => {
+    if (isProgressiveMarkdown) return;
     const root = documentEl;
     const html = documentHtml;
     void activeTheme.name;
     const current = item;
     if (!root || !html || !current) return;
+    loadedDocImages = 0;
     const token = loadToken;
     const isCurrent = () => token === loadToken && root.isConnected;
     void tick().then(() => {
@@ -437,11 +704,11 @@
   });
 
   async function loadDocumentImages(root: HTMLElement, owner: ArtifactItem, isCurrent: () => boolean) {
-    if (!owner.agentId) return;
+    if (!owner.agentId || loadedDocImages >= MAX_DOCUMENT_IMAGES) return;
     const base = documentBase();
     const targets: Array<{ el: HTMLElement; path: string; alt: string }> = [];
     for (const slot of root.querySelectorAll<HTMLElement>('.iris-media-slot[data-media-path]')) {
-      if (slot.dataset.mediaKind !== 'image') continue;
+      if (slot.dataset.mediaKind !== 'image' || slot.dataset.irisImgQueued) continue;
       try {
         targets.push({
           el: slot,
@@ -453,11 +720,15 @@
       }
     }
     for (const img of root.querySelectorAll<HTMLImageElement>('img[data-media-preview-url]')) {
+      if (img.dataset.irisImgQueued) continue;
       const path = img.dataset.mediaPreviewUrl ?? '';
       if (!path || isRemoteHttpUrl(path) || /^data:/i.test(path)) continue;
       targets.push({ el: img, path, alt: img.alt });
     }
-    for (const target of targets.slice(0, MAX_DOCUMENT_IMAGES)) {
+    const budget = MAX_DOCUMENT_IMAGES - loadedDocImages;
+    for (const target of targets.slice(0, budget)) {
+      target.el.dataset.irisImgQueued = '1';
+      loadedDocImages += 1;
       let preview: FilePreview;
       try {
         preview = await load(owner.agentId, target.path, base);
@@ -500,6 +771,12 @@
   async function handleDocumentClick(e: MouseEvent) {
     if (loadClickedMedia(e)) return;
     const target = e.target as HTMLElement | null;
+    const anchor = target?.closest<HTMLAnchorElement>('a[href^="#"]');
+    if (anchor && hasMoreMarkdown) {
+      const id = anchor.getAttribute('href')?.slice(1) ?? '';
+      if (id && !document.getElementById(id)) flushSync(() => flushAllPreview());
+      return;
+    }
     const link = target?.closest<HTMLElement>('[data-artifact-path]');
     if (link && item) {
       e.preventDefault();
@@ -544,6 +821,8 @@
     reloads += 1;
   }
 </script>
+
+<svelte:window onkeydowncapture={handleWindowKeydown} onbeforeprint={handleBeforePrint} />
 
 <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-artifacts-tab>
   {#if shelf.items.length === 0}
@@ -751,7 +1030,7 @@
         <div class="flex flex-1 items-center justify-center p-6">
           <p class="text-xs iris-dim" role="status" data-artifact-loading>Loading…</p>
         </div>
-      {:else if diff || source || kind === 'markdown'}
+      {:else if diff || showsSourceView || kind === 'markdown'}
         {#if shownProblem || commentsOutdated}
           <p
             class="iris-hairline-b shrink-0 px-4 py-2 text-xs leading-relaxed iris-comment-warning"
@@ -767,8 +1046,13 @@
             {#key item.id}
               <DiffView {diff} {comments} {version} onStart={canComment ? beginComment : null} />
             {/key}
-          {:else if source}
-            <div class="iris-artifact-code" data-artifact-view="source">
+          {:else if showsSourceView}
+            <div
+              bind:this={sourceScrollerEl}
+              class="iris-artifact-code"
+              data-artifact-view="source"
+              onscroll={handlePreviewScroll}
+            >
               {#if canComment}
                 <TextComments
                   root={sourceEl}
@@ -783,13 +1067,51 @@
                 <pre class="iris-artifact-gutter" aria-hidden="true">{#each gutter as piece, index (index)}{piece.numbers}{#if piece.height}<span
                         class="block"
                         style:height="{piece.height}px"></span>{/if}{/each}</pre>
-                {#key source}
-                  <pre class="iris-artifact-source"><code bind:this={sourceEl} class="hljs">{@html source.html}</code></pre>
-                {/key}
+                {#if isProgressiveSource}
+                  {#key sourcePreviewKey}
+                    <pre class="iris-artifact-source"><code bind:this={sourceEl} class="hljs"></code></pre>
+                  {/key}
+                {:else}
+                  {#key fullSource}
+                    <pre class="iris-artifact-source"><code bind:this={sourceEl} class="hljs">{@html fullSource?.html ?? ''}</code></pre>
+                  {/key}
+                {/if}
               </div>
+              {#if hasMoreSource && preparedSource}
+                <div
+                  bind:this={moreSentinelEl}
+                  class="iris-hairline-t sticky left-0 flex w-fit max-w-full flex-wrap items-center gap-2 px-3 py-2 text-xs iris-dim"
+                  data-artifact-more-bar
+                >
+                  <span data-artifact-more-status>
+                    Showing {sourceTargetLines.toLocaleString()} of {preparedSource.lineIndex.lineCount.toLocaleString()} lines
+                  </span>
+                  <button
+                    type="button"
+                    class="iris-artifact-action"
+                    data-artifact-load-more
+                    onclick={loadMorePreview}
+                  >
+                    Show next {Math.min(SOURCE_NEXT_LINES, preparedSource.lineIndex.lineCount - sourceTargetLines).toLocaleString()} lines
+                  </button>
+                  <button
+                    type="button"
+                    class="iris-artifact-action"
+                    data-artifact-show-all
+                    onclick={() => flushSync(flushAllPreview)}
+                  >
+                    Show entire file
+                  </button>
+                </div>
+              {/if}
             </div>
           {:else}
-            <div class="relative min-h-0 flex-1 overflow-auto px-4 py-3" data-artifact-view="markdown">
+            <div
+              bind:this={mdScrollerEl}
+              class="relative min-h-0 flex-1 overflow-auto px-4 py-3"
+              data-artifact-view="markdown"
+              onscroll={handlePreviewScroll}
+            >
               {#if canComment}
                 <TextComments
                   root={documentEl}
@@ -801,17 +1123,56 @@
               {/if}
               <!-- Comments are put into the document, so a changed one starts from a new element.
                    Diagrams are drawn in the theme's colours, so another theme does too. -->
-              {#key activeTheme.name + documentHtml}
-                <!-- svelte-ignore a11y_click_events_have_key_events -->
-                <!-- svelte-ignore a11y_no_static_element_interactions -->
+              {#if isProgressiveMarkdown}
+                {#key mdPreviewKey}
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <div
+                    bind:this={documentEl}
+                    class="iris-md iris-artifact-doc text-[13px] iris-text"
+                    onclick={handleDocumentClick}
+                  ></div>
+                {/key}
+              {:else}
+                {#key activeTheme.name + documentHtml}
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <div
+                    bind:this={documentEl}
+                    class="iris-md iris-artifact-doc text-[13px] iris-text"
+                    onclick={handleDocumentClick}
+                  >
+                    {@html documentHtml}
+                  </div>
+                {/key}
+              {/if}
+              {#if hasMoreMarkdown && mdPlan}
                 <div
-                  bind:this={documentEl}
-                  class="iris-md iris-artifact-doc text-[13px] iris-text"
-                  onclick={handleDocumentClick}
+                  bind:this={moreSentinelEl}
+                  class="iris-hairline-t mt-3 flex flex-wrap items-center gap-2 pt-2.5 text-xs iris-dim"
+                  data-artifact-more-bar
                 >
-                  {@html documentHtml}
+                  <span data-artifact-more-status>
+                    Showing {formatMediaSize(mdTargetEnd)} of {formatMediaSize(mdPlan.totalChars)}
+                  </span>
+                  <button
+                    type="button"
+                    class="iris-artifact-action"
+                    data-artifact-load-more
+                    onclick={loadMorePreview}
+                  >
+                    Show more
+                  </button>
+                  <button
+                    type="button"
+                    class="iris-artifact-action"
+                    data-artifact-show-all
+                    onclick={() => flushSync(flushAllPreview)}
+                  >
+                    Show entire file
+                  </button>
                 </div>
-              {/key}
+              {/if}
             </div>
           {/if}
           {#if writtenComments.length > 0}
