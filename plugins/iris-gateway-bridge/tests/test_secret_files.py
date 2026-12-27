@@ -225,3 +225,132 @@ def test_the_mark_linux_puts_on_a_removed_file_is_read_as_one_only_then(monkeypa
     monkeypatch.setattr(sf, "os", linux)
     monkeypatch.setitem(sys.modules, "fcntl", ModuleType("fcntl"))
     assert sf.opened_path(SimpleNamespace(fileno=lambda: 7)) == expected
+
+
+def _backdate_tree(root: Path, seconds: float = 10.0) -> None:
+    import time
+
+    past = time.time() - seconds
+    for dirpath, _dirnames, filenames in os.walk(root, topdown=False):
+        for fname in filenames:
+            os.utime(os.path.join(dirpath, fname), (past, past))
+        os.utime(dirpath, (past, past))
+
+
+def test_secret_rule_reuses_stat_validated_roots_snapshot_without_rescanning(tmp_path, monkeypatch):
+    home = tmp_path / "hermes"
+    for idx in range(5):
+        write(home / "profiles" / f"agent-{idx}" / "config.yaml")
+        write(home / "profiles" / f"agent-{idx}" / "SOUL.md")
+    _backdate_tree(home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    # First call populates the stat-validated roots snapshot.
+    assert sf.SecretRule().refuses(str(home / "profiles" / "agent-0" / "config.yaml"))
+    assert sf._ROOTS_CACHE is not None
+
+    scans = 0
+    realpaths = 0
+    orig_scandir = os.scandir
+    orig_realpath = sf.realpath
+
+    def count_scandir(path="."):
+        nonlocal scans
+        scans += 1
+        return orig_scandir(path)
+
+    def count_realpath(path):
+        nonlocal realpaths
+        realpaths += 1
+        return orig_realpath(path)
+
+    monkeypatch.setattr(os, "scandir", count_scandir)
+    monkeypatch.setattr(sf, "realpath", count_realpath)
+
+    for _ in range(5):
+        rule = sf.SecretRule()
+        assert rule.refuses(str(home / "profiles" / "agent-4" / "config.yaml"))
+        assert not rule.refuses(str(home / "profiles" / "agent-4" / "SOUL.md"))
+
+    assert scans == 0
+    assert realpaths == 0
+
+
+def test_secret_rule_cache_invalidates_immediately_on_env_profile_and_marker_changes(
+    tmp_path, monkeypatch, link_in_place_of
+):
+    home_a = tmp_path / "home-a"
+    home_b = tmp_path / "home-b"
+    write(home_a / "profiles" / "agent-alpha" / "config.yaml")
+    write(home_b / "config.yaml")
+    _backdate_tree(home_a)
+    _backdate_tree(home_b)
+
+    # Warm cache on home_a; home_b is not yet protected.
+    monkeypatch.setenv("HERMES_HOME", str(home_a))
+    assert refuses(home_a / "profiles" / "agent-alpha" / "config.yaml")
+    assert not refuses(home_b / "config.yaml")
+
+    # Switching HERMES_HOME immediately reflects the new protected root.
+    monkeypatch.setenv("HERMES_HOME", str(home_b))
+    assert refuses(home_b / "config.yaml")
+
+    # Switching HOME / USERPROFILE immediately protects <new home>/.hermes.
+    acct_b = tmp_path / "acct-b"
+    write(acct_b / ".hermes" / "config.yaml")
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(acct_b))
+    monkeypatch.setenv("USERPROFILE", str(acct_b))
+    assert refuses(acct_b / ".hermes" / "config.yaml")
+
+    # Adding a linked profile under a cached HERMES_HOME invalidates with 0 ms staleness.
+    monkeypatch.setenv("HERMES_HOME", str(home_a))
+    assert refuses(home_a / "profiles" / "agent-alpha" / "config.yaml")
+    outside_a = tmp_path / "outside-a"
+    write(outside_a / "config.yaml")
+    assert not refuses(outside_a / "config.yaml")
+    link_in_place_of(home_a / "profiles" / "linked-a", outside_a)
+    assert refuses(outside_a / "config.yaml")
+
+    # Second rapid profile inside the same mtime tick is caught by the racy-clean guard.
+    outside_b = tmp_path / "outside-b"
+    write(outside_b / "config.yaml")
+    link_in_place_of(home_a / "profiles" / "linked-b", outside_b)
+    assert refuses(outside_b / "config.yaml")
+
+    # Dynamic SOUL.md + state.db markers in an ordinary folder are never cached across calls.
+    workspace = tmp_path / "demo-app"
+    cfg = write(workspace / "config.yaml")
+    assert not refuses(cfg)
+    write(workspace / sf.HERMES_HOME_FILE)
+    write(workspace / sf.HERMES_HOME_COMPANIONS[0])
+    assert refuses(cfg)
+
+
+def test_secret_rule_is_thread_safe_under_concurrent_checks(tmp_path, monkeypatch):
+    import concurrent.futures
+
+    home = tmp_path / "hermes"
+    for idx in range(4):
+        write(home / "profiles" / f"agent-{idx}" / "config.yaml")
+    _backdate_tree(home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    allowed = str(write(tmp_path / "demo-app" / "notes.md"))
+    secret = str(home / "profiles" / "agent-0" / "config.yaml")
+    errors: list[str] = []
+
+    def worker(worker_id: int) -> None:
+        for step in range(25):
+            rule = sf.SecretRule()
+            if rule.refuses(allowed):
+                errors.append(f"allowed refused in worker {worker_id} step {step}")
+            if not rule.refuses(secret):
+                errors.append(f"secret allowed in worker {worker_id} step {step}")
+            if worker_id == 0 and step == 10:
+                write(home / "profiles" / "agent-new" / "config.yaml")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        list(pool.map(worker, range(12)))
+    assert errors == []
+    assert refuses(home / "profiles" / "agent-new" / "config.yaml")
