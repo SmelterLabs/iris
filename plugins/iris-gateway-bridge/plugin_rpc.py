@@ -297,45 +297,132 @@ def _list_stored_subagents(db_path: Path, session_id: str) -> list[dict[str, Any
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
-        # Collect compression lineage of the parent conversation (backward walk, capped at 200).
-        lineage: set[str] = {session_id}
-        cur = session_id
-        for _ in range(200):
-            row = conn.execute(
-                "SELECT id, parent_session_id, source, model_config, end_reason FROM sessions WHERE id = ?",
-                (cur,),
-            ).fetchone()
-            if row is None or not row["parent_session_id"]:
-                break
-            parent_id = row["parent_session_id"]
-            if parent_id in lineage:
-                break
-            parent_row = conn.execute(
-                "SELECT end_reason FROM sessions WHERE id = ?",
-                (parent_id,),
-            ).fetchone()
-            cfg = _parse_model_config(row["model_config"])
-            markers = (cfg.get("_branched_from"), cfg.get("_delegate_from"), cfg.get("_reset_from"))
-            if (
-                parent_row is None
-                or row["source"] == "tool"
-                or parent_id in markers
-                or parent_row["end_reason"] != "compression"
-            ):
-                break
-            lineage.add(parent_id)
-            cur = parent_id
+        try:
+            # Collect compression lineage of the parent conversation (backward walk, capped at 200).
+            lineage: set[str] = {session_id}
+            lineage_subagents: set[str] = set()
+            cur = session_id
+            for _ in range(200):
+                row = conn.execute(
+                    "SELECT id, parent_session_id, source, model_config, end_reason FROM sessions WHERE id = ?",
+                    (cur,),
+                ).fetchone()
+                if row is None:
+                    break
+                if row["source"] == "subagent":
+                    lineage_subagents.add(row["id"])
+                if not row["parent_session_id"]:
+                    break
+                parent_id = row["parent_session_id"]
+                if parent_id in lineage:
+                    break
+                parent_row = conn.execute(
+                    "SELECT end_reason, source FROM sessions WHERE id = ?",
+                    (parent_id,),
+                ).fetchone()
+                cfg = _parse_model_config(row["model_config"])
+                markers = (cfg.get("_branched_from"), cfg.get("_delegate_from"), cfg.get("_reset_from"))
+                if (
+                    parent_row is None
+                    or row["source"] == "tool"
+                    or parent_id in markers
+                    or parent_row["end_reason"] != "compression"
+                ):
+                    break
+                lineage.add(parent_id)
+                if parent_row["source"] == "subagent":
+                    lineage_subagents.add(parent_id)
+                cur = parent_id
 
-        rows = conn.execute(
-            "SELECT id, parent_session_id, model, model_config, title, started_at, ended_at, "
-            "end_reason, message_count, tool_call_count, input_tokens, output_tokens "
-            "FROM sessions WHERE source = 'subagent' ORDER BY started_at ASC, id ASC"
-        ).fetchall()
+            cols = (
+                "id, parent_session_id, model, model_config, title, started_at, ended_at, "
+                "end_reason, message_count, tool_call_count, input_tokens, output_tokens"
+            )
+            join_cols = (
+                "s.id, s.parent_session_id, s.model, s.model_config, s.title, s.started_at, s.ended_at, "
+                "s.end_reason, s.message_count, s.tool_call_count, s.input_tokens, s.output_tokens"
+            )
+
+            # Use the indexed recursive CTE only when a non-partial index leads with
+            # parent_session_id; otherwise fall back to a single scan so older unindexed
+            # databases do not run N+1 full table scans.
+            has_parent_index = False
+            idx_rows = conn.execute("PRAGMA index_list('sessions')").fetchall()
+            for idx_row in sorted(idx_rows, key=lambda r: r["name"] != "idx_sessions_parent"):
+                if idx_row["partial"]:
+                    continue
+                qname = str(idx_row["name"]).replace("'", "''")
+                first_col = conn.execute(f"PRAGMA index_info('{qname}')").fetchone()
+                if first_col is not None and first_col["name"] == "parent_session_id":
+                    has_parent_index = True
+                    break
+
+            if has_parent_index:
+                lineage_tuple = tuple(lineage)
+                placeholders = ",".join("?" for _ in lineage_tuple)
+                # Unary +source prevents SQLite from choosing idx_sessions_source_id instead of
+                # idx_sessions_parent; UNION deduplicates rows so any parent_session_id cycle
+                # terminates on the first revisit.
+                rows = conn.execute(
+                    f"WITH RECURSIVE sub({cols}) AS ("
+                    f"SELECT {cols} FROM sessions "
+                    f"WHERE parent_session_id IN ({placeholders}) AND +source = 'subagent' "
+                    f"UNION "
+                    f"SELECT {join_cols} FROM sessions s "
+                    f"JOIN sub ON s.parent_session_id = sub.id "
+                    f"WHERE +s.source = 'subagent'"
+                    f") SELECT * FROM sub ORDER BY started_at ASC, id ASC",
+                    lineage_tuple,
+                ).fetchall()
+                if lineage_subagents:
+                    seen_ids = {r["id"] for r in rows}
+                    missing_ls = tuple(sid for sid in lineage_subagents if sid not in seen_ids)
+                    if missing_ls:
+                        ls_ph = ",".join("?" for _ in missing_ls)
+                        extra = conn.execute(
+                            f"SELECT {cols} FROM sessions "
+                            f"WHERE id IN ({ls_ph}) AND +source = 'subagent'",
+                            missing_ls,
+                        ).fetchall()
+                        if extra:
+                            rows = sorted(
+                                rows + extra,
+                                key=lambda r: (
+                                    r["started_at"] is not None,
+                                    r["started_at"] if r["started_at"] is not None else 0,
+                                    r["id"],
+                                ),
+                            )
+            else:
+                rows = conn.execute(
+                    f"SELECT {cols} FROM sessions "
+                    "WHERE source = 'subagent' ORDER BY started_at ASC, id ASC"
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return []
         if not rows:
             return []
 
         by_id = {r["id"]: r for r in rows}
         cfg_by_id = {r["id"]: _parse_model_config(r["model_config"]) for r in rows}
+        if lineage_subagents and has_parent_index:
+            missing_pids = tuple(
+                {
+                    by_id[sid]["parent_session_id"]
+                    for sid in lineage_subagents
+                    if sid in by_id
+                    and by_id[sid]["parent_session_id"]
+                    and by_id[sid]["parent_session_id"] not in by_id
+                }
+            )
+            if missing_pids:
+                mp_ph = ",".join("?" for _ in missing_pids)
+                for prow in conn.execute(
+                    f"SELECT {cols} FROM sessions WHERE id IN ({mp_ph}) AND +source = 'subagent'",
+                    missing_pids,
+                ).fetchall():
+                    by_id[prow["id"]] = prow
+                    cfg_by_id[prow["id"]] = _parse_model_config(prow["model_config"])
 
         def is_compression_child(row: sqlite3.Row) -> bool:
             pid = row["parent_session_id"]
