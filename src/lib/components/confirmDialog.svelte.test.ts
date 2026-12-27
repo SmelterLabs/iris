@@ -18,7 +18,7 @@ import { chooseMenuItem } from '../contextMenus/menuTestKit';
 import SessionSidebar from './SessionSidebar.svelte';
 
 const ipc = vi.hoisted(() => ({
-  listAllJobs: vi.fn(),
+  listAgentJobs: vi.fn(),
   listenCronChanged: vi.fn().mockResolvedValue(() => {}),
   deleteJob: vi.fn(),
   createJob: vi.fn(),
@@ -139,7 +139,7 @@ async function ask(options: Partial<Parameters<typeof confirmDialog>[0]> = {}) {
 
 beforeEach(() => {
   for (const fn of Object.values(ipc)) fn.mockReset();
-  ipc.listAllJobs.mockResolvedValue({ jobs: [job()], errors: [] });
+  ipc.listAgentJobs.mockResolvedValue([job()]);
   ipc.deleteJob.mockResolvedValue(undefined);
 });
 

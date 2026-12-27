@@ -15,7 +15,7 @@
     createJob,
     deleteJob,
     getSessionMessages,
-    listAllJobs,
+    listAgentJobs,
     listJobRuns,
     listenCronChanged,
     patchJob,
@@ -86,6 +86,11 @@
   let jobs = $state<JobRecord[]>([]);
   let errors = $state<AgentFetchError[]>([]);
   let loading = $state(false);
+  let pendingAgents = $state<AgentConfig[]>([]);
+  const pendingLabel = $derived(
+    pendingAgents.length === 1 ? pendingAgents[0].name : `${pendingAgents.length} agents`,
+  );
+  const initialLoading = $derived(loading && jobs.length === 0 && errors.length === 0);
   let busyKey = $state<string | null>(null);
   let feedback = $state<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -214,23 +219,40 @@
     return found;
   }
 
-  /** Read the last run of every job that has a new one. */
-  async function readLastRuns() {
-    if (closed) return;
-    const generation = ++runsGeneration;
-    const ended = () => generation !== runsGeneration;
-    const waiting = jobs.filter((job) => {
-      const known = lastRuns[jobKey(job)];
-      return job.lastRunAt && (known?.lastRunAt !== job.lastRunAt || known.history === 'failed');
-    });
-    const reader = async () => {
-      for (let job = waiting.shift(); job; job = waiting.shift()) {
-        const found = await readLastRun(job, job.lastRunAt!, ended);
-        if (ended()) return;
-        lastRuns[jobKey(job)] = found;
+  const runQueue: JobRecord[] = [];
+  let activeRunReaders = 0;
+
+  /** Read the last run of newly loaded jobs that have a new one, up to `RUN_READERS` at a time. */
+  function enqueueLastRuns(batch: readonly JobRecord[], generation: number) {
+    if (closed || generation !== runsGeneration) return;
+    for (const job of batch) {
+      const key = jobKey(job);
+      const known = lastRuns[key];
+      if (
+        job.lastRunAt &&
+        (known?.lastRunAt !== job.lastRunAt || known.history === 'failed') &&
+        !runQueue.some((queued) => jobKey(queued) === key)
+      ) {
+        runQueue.push(job);
       }
-    };
-    await Promise.all(Array.from({ length: RUN_READERS }, reader));
+    }
+    const ended = () => closed || generation !== runsGeneration;
+    while (activeRunReaders < RUN_READERS && runQueue.length > 0) {
+      activeRunReaders += 1;
+      void (async () => {
+        try {
+          while (!ended()) {
+            const job = runQueue.shift();
+            if (!job) break;
+            const found = await readLastRun(job, job.lastRunAt!, ended);
+            if (ended()) return;
+            lastRuns[jobKey(job)] = found;
+          }
+        } finally {
+          if (generation === runsGeneration) activeRunReaders -= 1;
+        }
+      })();
+    }
   }
 
   /** The run history of the job's present `lastRunAt`; undefined until it is read. */
@@ -265,19 +287,83 @@
     });
   }
 
-  async function refreshJobs() {
-    loading = true;
-    feedback = null;
-    try {
-      const res = await listAllJobs();
-      jobs = res.jobs;
-      errors = res.errors;
-      void readLastRuns();
-    } catch (err) {
-      feedback = { kind: 'err', text: err instanceof Error ? err.message : String(err) };
-    } finally {
-      loading = false;
+  const jobsByAgent = new Map<string, JobRecord[]>();
+  const errorsByAgent = new Map<string, AgentFetchError>();
+  const pendingAgentIds = new Set<string>();
+  const agentGenerations = new Map<string, number>();
+  let jobsGeneration = 0;
+
+  function syncJobSnapshots() {
+    const nextJobs: JobRecord[] = [];
+    const nextErrors: AgentFetchError[] = [];
+    const nextPending: AgentConfig[] = [];
+    for (const agent of agents) {
+      const list = jobsByAgent.get(agent.id);
+      if (list) nextJobs.push(...list);
+      const err = errorsByAgent.get(agent.id);
+      if (err) nextErrors.push(err);
+      if (pendingAgentIds.has(agent.id)) nextPending.push(agent);
     }
+    jobs = nextJobs;
+    errors = nextErrors;
+    pendingAgents = nextPending;
+    loading = nextPending.length > 0;
+  }
+
+  async function loadAgentJobs(agent: AgentConfig, gen: number, runGen: number) {
+    try {
+      const list = await listAgentJobs(agent.id);
+      if (closed || agentGenerations.get(agent.id) !== gen) return;
+      jobsByAgent.set(agent.id, list);
+      errorsByAgent.delete(agent.id);
+      pendingAgentIds.delete(agent.id);
+      syncJobSnapshots();
+      enqueueLastRuns(list, runGen);
+    } catch (err) {
+      if (closed || agentGenerations.get(agent.id) !== gen) return;
+      jobsByAgent.delete(agent.id);
+      errorsByAgent.set(agent.id, {
+        hostId: agent.hostId,
+        agentId: agent.id,
+        agentName: agent.name,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      pendingAgentIds.delete(agent.id);
+      syncJobSnapshots();
+    }
+  }
+
+  async function refreshAgents(targets: readonly AgentConfig[], full: boolean) {
+    if (full) {
+      const activeIds = new Set(targets.map((a) => a.id));
+      for (const id of [...jobsByAgent.keys()]) if (!activeIds.has(id)) jobsByAgent.delete(id);
+      for (const id of [...pendingAgentIds]) if (!activeIds.has(id)) pendingAgentIds.delete(id);
+      for (const id of [...agentGenerations.keys()]) if (!activeIds.has(id)) agentGenerations.delete(id);
+      errorsByAgent.clear();
+      runsGeneration += 1;
+      runQueue.length = 0;
+      activeRunReaders = 0;
+    } else {
+      for (const agent of targets) errorsByAgent.delete(agent.id);
+    }
+    const gen = ++jobsGeneration;
+    const runGen = runsGeneration;
+    if (targets.length === 0) {
+      syncJobSnapshots();
+      return;
+    }
+    for (const agent of targets) {
+      agentGenerations.set(agent.id, gen);
+      pendingAgentIds.add(agent.id);
+    }
+    syncJobSnapshots();
+    await Promise.all(targets.map((agent) => loadAgentJobs(agent, gen, runGen)));
+  }
+
+  async function refreshJobs(onlyAgentId?: string) {
+    if (!onlyAgentId) feedback = null;
+    const targets = onlyAgentId ? agents.filter((a) => a.id === onlyAgentId) : [...agents];
+    await refreshAgents(targets, !onlyAgentId);
   }
 
   function openCreateModal() {
@@ -369,8 +455,9 @@
         await createJob(formAgentId, body);
         feedback = { kind: 'ok', text: `Created job "${formName.trim()}".` };
       }
+      const targetAgentId = editingJob ? editingJob.agentId : formAgentId;
       modalOpen = false;
-      await refreshJobs();
+      await refreshJobs(targetAgentId);
     } catch (err) {
       formError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -384,7 +471,7 @@
     try {
       await fn();
       feedback = { kind: 'ok', text: `${label}: "${job.name ?? job.id}"` };
-      await refreshJobs();
+      await refreshJobs(job.agentId);
     } catch (err) {
       feedback = { kind: 'err', text: err instanceof Error ? err.message : String(err) };
     } finally {
@@ -405,26 +492,46 @@
 
   let unlistenCronChanged: UnlistenFn | null = null;
   let cronPushTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingPushAll = false;
+  const pendingPushHosts = new Set<string>();
 
-  function refreshJobsSoon() {
+  function refreshJobsSoon(hostId?: string) {
+    if (hostId) pendingPushHosts.add(hostId);
+    else pendingPushAll = true;
     if (cronPushTimer) clearTimeout(cronPushTimer);
     cronPushTimer = setTimeout(() => {
       cronPushTimer = null;
-      if (!loading) void refreshJobs();
+      const all = pendingPushAll;
+      const hostIds = [...pendingPushHosts];
+      pendingPushAll = false;
+      pendingPushHosts.clear();
+      if (all) {
+        void refreshJobs();
+      } else {
+        const matching = agents.filter((a) => hostIds.includes(a.hostId));
+        if (matching.length > 0) void refreshAgents(matching, false);
+      }
     }, 250);
   }
-  const stopMissed = onEventsMissed(refreshJobsSoon);
+  const stopMissed = onEventsMissed(() => refreshJobsSoon());
 
   onMount(() => {
     void refreshJobs();
-    void Promise.resolve(listenCronChanged(refreshJobsSoon)).then((unsub) => {
+    void Promise.resolve(listenCronChanged((event) => refreshJobsSoon(event?.hostId))).then((unsub) => {
+      if (closed) {
+        if (typeof unsub === 'function') unsub();
+        return;
+      }
       if (typeof unsub === 'function') unlistenCronChanged = unsub;
     });
   });
 
   onDestroy(() => {
     closed = true;
+    jobsGeneration += 1;
+    agentGenerations.clear();
     runsGeneration += 1;
+    runQueue.length = 0;
     unlistenCronChanged?.();
     stopMissed();
     if (cronPushTimer) clearTimeout(cronPushTimer);
@@ -441,6 +548,9 @@
       <h1 class="text-sm font-semibold iris-ink">Scheduled Jobs <span class="compact:hidden">(All Hosts)</span></h1>
       <p class="text-[11px] iris-dim">
         {filteredJobs.length} of {jobs.length} job{jobs.length === 1 ? '' : 's'} across {hosts.length} host{hosts.length === 1 ? '' : 's'}
+        {#if pendingAgents.length > 0}
+          <span data-crons-pending> · Checking {pendingLabel}…</span>
+        {/if}
       </p>
     </div>
 
@@ -508,9 +618,8 @@
         type="button"
         class="iris-control px-2.5 py-1 text-xs disabled:opacity-50"
         onclick={() => void refreshJobs()}
-        disabled={loading}
       >
-        {loading ? '…' : '↻'} <span class={loading ? 'sr-only' : 'compact:sr-only'}>Refresh</span>
+        {initialLoading ? '…' : '↻'} <span class={initialLoading ? 'sr-only' : 'compact:sr-only'}>Refresh</span>
       </button>
 
       <button
@@ -559,7 +668,7 @@
 
   <!-- Job Rows -->
   <div class="flex-1 overflow-y-auto px-5 py-4 compact:px-3 compact:py-3">
-    {#if loading && jobs.length === 0}
+    {#if loading && (jobs.length === 0 || (focusedJob !== null && pendingAgents.some((a) => a.id === focusedJob?.agentId)))}
       <div class="space-y-2">
         {#each [1, 2, 3, 4] as _}
           <div class="iris-skeleton h-16 animate-pulse rounded-xl"></div>

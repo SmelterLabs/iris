@@ -71,7 +71,7 @@
     listAllSessions,
     listAnnouncedTurns,
     listRunningSessions,
-    listAllJobs,
+    listAgentJobs,
     listPendingApprovals,
     listenCronChanged,
     listSkills,
@@ -2099,24 +2099,63 @@
   let jobsRead = $state(false);
   const JOBS_READ_GAP_MS = 10_000;
   let jobsReadAt = -Infinity;
+  let jobsReadGen = 0;
   let jobsTimer: ReturnType<typeof setTimeout> | null = null;
+  const listedJobsByAgent = new Map<string, JobRecord[]>();
+  const jobErrorsByAgent = new Map<string, AgentFetchError>();
   const waitingListShown = $derived(waitingListOpen || openingInView);
+
+  function syncListedJobs(agents: readonly { id: string }[]) {
+    const nextJobs: JobRecord[] = [];
+    const nextErrors: AgentFetchError[] = [];
+    for (const agent of agents) {
+      const list = listedJobsByAgent.get(agent.id);
+      if (list) nextJobs.push(...list);
+      const err = jobErrorsByAgent.get(agent.id);
+      if (err) nextErrors.push(err);
+    }
+    listedJobs = nextJobs;
+    jobErrors = nextErrors;
+  }
 
   async function readJobs() {
     if (jobsTimer) clearTimeout(jobsTimer);
     jobsTimer = null;
-    const mine = (jobsReadAt = Date.now());
-    try {
-      const res = await listAllJobs();
-      if (mine !== jobsReadAt) return;
-      listedJobs = res.jobs;
-      jobErrors = res.errors;
+    jobsReadAt = Date.now();
+    const mine = ++jobsReadGen;
+    const agents = [...(bootstrap?.config.agents ?? [])];
+    const activeIds = new Set(agents.map((a) => a.id));
+    for (const id of [...listedJobsByAgent.keys()]) if (!activeIds.has(id)) listedJobsByAgent.delete(id);
+    jobErrorsByAgent.clear();
+    if (agents.length === 0) {
+      listedJobs = [];
+      jobErrors = [];
       jobsUnread = false;
-    } catch {
-      if (mine !== jobsReadAt) return;
-      jobsUnread = true;
+      jobsRead = true;
+      return;
     }
-    jobsRead = true;
+    await Promise.all(
+      agents.map(async (agent) => {
+        try {
+          const list = await listAgentJobs(agent.id);
+          if (mine !== jobsReadGen) return;
+          listedJobsByAgent.set(agent.id, list);
+          jobErrorsByAgent.delete(agent.id);
+          jobsUnread = false;
+        } catch (err) {
+          if (mine !== jobsReadGen) return;
+          listedJobsByAgent.delete(agent.id);
+          jobErrorsByAgent.set(agent.id, {
+            hostId: agent.hostId,
+            agentId: agent.id,
+            agentName: agent.name,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+        syncListedJobs(agents);
+        jobsRead = true;
+      }),
+    );
   }
 
   /** Read the jobs again, soon but not over and over. */
@@ -3428,6 +3467,7 @@
     unlistenSessionsChanged?.();
     unlistenHostLinkReady?.();
     unlistenCronChanged?.();
+    jobsReadGen += 1;
     if (jobsTimer) clearTimeout(jobsTimer);
     unlistenRestartResumeUpdated?.();
     if (gatewayPushRefreshTimer) clearTimeout(gatewayPushRefreshTimer);
