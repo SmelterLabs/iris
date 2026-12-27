@@ -128,6 +128,11 @@
     isSameApproval,
   } from './lib/runs';
   import {
+    applyCoalescedRunEvents,
+    createStreamCoalescer,
+    isCoalescableStreamDelta,
+  } from './lib/streamCoalescer';
+  import {
     parseMutedAlerts,
     raiseAlert,
     windowInFront,
@@ -2738,6 +2743,7 @@
       }),
       status: 'running',
     };
+    streamCoalescer.dropKey(key);
     runIdToSessionKey.set(turn.runId, key);
     priorMetricsCapturedAtByRunId.set(turn.runId, lastTurnCapturedAt(key));
     pendingRateFallbackBySession.delete(key);
@@ -3279,6 +3285,7 @@
 
   /** A gateway came back: ask each unfinished run for its state and follow it again. */
   function reconcileActiveRunsAfterReconnect() {
+    streamCoalescer.flush();
     for (const [key, run] of Object.entries(activeRuns)) {
       if (isRunTerminal(run.status)) continue;
       const fresh = { ...run, reconnectAttempts: 0 };
@@ -3300,6 +3307,7 @@
    * slow for it. Read again what those events would have changed.
    */
   function handleEventsMissed() {
+    streamCoalescer.flush();
     for (const [key, run] of Object.entries(activeRuns)) {
       if (!isRunTerminal(run.status)) holdAndCatchUp(key, run.runId);
     }
@@ -3342,6 +3350,7 @@
   }
 
   function holdAndCatchUp(key: string, runId: string) {
+    streamCoalescer.flushKey(key);
     const held = heldRuns.get(runId);
     if (held && !held.stalled) {
       held.events = [];
@@ -3411,6 +3420,7 @@
     }
     heldRuns.delete(runId);
     for (const payload of held.events) handleRunStreamEvent(payload);
+    streamCoalescer.flushKey(key);
     run = unfinished();
     if (run && !followed) {
       void subscribeRunEvents(run.agentId, runId, run.lastSeq !== null ? String(run.lastSeq) : null).catch(() => {
@@ -3484,6 +3494,21 @@
     return run.toolCalls.filter((t) => t.status !== 'running').length;
   }
 
+  const streamCoalescer = createStreamCoalescer({
+    onFlush(key, events) {
+      const prev = activeRuns[key];
+      if (!prev) return;
+      const next = applyCoalescedRunEvents(prev, events);
+      if (next !== prev) advanceRun(key, prev, next);
+    },
+  });
+
+  // Commit any buffered deltas before rendering a newly selected chat so there is no stale flash.
+  $effect.pre(() => {
+    void selectedSessionKey;
+    untrack(() => streamCoalescer.flush());
+  });
+
   function handleRunStreamEvent(payload: RunStreamPayload) {
     const key = runIdToSessionKey.get(payload.runId);
     if (!key) return;
@@ -3498,8 +3523,15 @@
       }
       return;
     }
-    const next = applyRunStreamPayload(prev, payload);
-    advanceRun(key, prev, next);
+    if (isCoalescableStreamDelta(payload)) {
+      streamCoalescer.enqueue(key, payload);
+      return;
+    }
+    streamCoalescer.flushKey(key);
+    const current = activeRuns[key];
+    if (!current || current.runId !== payload.runId) return;
+    const next = applyRunStreamPayload(current, payload);
+    advanceRun(key, current, next);
     if ((payload.kind === 'error' || payload.kind === 'closed') && !isRunTerminal(next.status)) {
       void recoverStreamDisconnect(key, next);
     }
@@ -3704,6 +3736,7 @@
     window.removeEventListener('beforeunload', flushLocalSessionState);
     flushLocalSessionState();
     unlistenRunEvents?.();
+    streamCoalescer.destroy();
     unlistenSessionTurns?.();
     unlistenSubagentEvents?.();
     unlistenSessionsChanged?.();
@@ -4460,6 +4493,7 @@
       renamedAt.delete(key);
       settleTitle(key);
       dropHeld(key);
+      streamCoalescer.dropKey(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
       railState = forgetSandboxUse(railState, key);
       if (ephemeralTurnsBySession[key]) {
@@ -4794,6 +4828,7 @@
       sentImages: accepted.sentImages,
       nowMs: sentAtMs,
     });
+    streamCoalescer.dropKey(key);
     runIdToSessionKey.set(runId, key);
     priorMetricsCapturedAtByRunId.set(runId, lastTurnCapturedAt(key));
     pendingRateFallbackBySession.delete(key);
@@ -5021,6 +5056,7 @@
       },
     );
     // Events of the turn may have arrived while the steer was on its way.
+    streamCoalescer.flushKey(key);
     const latest = activeRuns[key];
     const current = latest && latest.runId === run.runId ? latest : run;
     activeRuns = {
@@ -5031,6 +5067,7 @@
 
   async function handleStopTurn(s: SessionSummary) {
     const key = sessionKey(s);
+    streamCoalescer.flushKey(key);
     const run = activeRuns[key];
     if (!run || isRunTerminal(run.status)) return;
     stopRequested.add(run.runId);
@@ -5052,6 +5089,7 @@
       throw new Error('The question changed before your answer was sent. Nothing was sent: check the question shown now.');
     }
     await answerRunQuestion(s.agentId, run.runId, question.requestId, question.executionGeneration, answer);
+    streamCoalescer.flushKey(key);
     const latest = activeRuns[key];
     if (latest) activeRuns = { ...activeRuns, [key]: clearAnsweredQuestion(latest, question) };
   }
@@ -5101,6 +5139,7 @@
         }
         refused = true;
       }
+      streamCoalescer.flushKey(key);
       const latest = activeRuns[key];
       if (latest) {
         activeRuns = { ...activeRuns, [key]: applyApprovalAnswer(latest, answered, { refused, answeredBefore }) };
@@ -5147,6 +5186,7 @@
   /** The deadline of an open approval passed while its card was on screen. */
   function handleApprovalExpired(s: ChatTarget, approval: RunApprovalRequest) {
     const key = sessionKey(s);
+    streamCoalescer.flushKey(key);
     const run = activeRuns[key];
     if (run?.pendingApproval) {
       activeRuns = { ...activeRuns, [key]: expireRunApproval(run, approval, 'timeout') };
@@ -5163,6 +5203,7 @@
   /** The user dismissed an approval card that no longer takes an answer. */
   function handleDismissApproval(s: SessionSummary, approval: RunApprovalRequest) {
     const key = sessionKey(s);
+    streamCoalescer.flushKey(key);
     const run = activeRuns[key];
     if (run) {
       let next = run.pendingApproval ? expireRunApproval(run, approval, 'timeout') : run;
@@ -5787,6 +5828,7 @@
           directSend={canSendDirectly(selectedSession, connectionAgents)}
           olderApiChat={isOlderApiChat(selectedSession, connectionAgents)}
           onDismissRun={() => {
+            streamCoalescer.dropKey(selKey);
             const current = activeRuns[selKey];
             if (current && isRunTerminal(current.status)) {
               rememberUnpersistedRun(selKey, current);
