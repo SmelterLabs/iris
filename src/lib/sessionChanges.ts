@@ -170,8 +170,7 @@ function baseToolName(rawName: string): string {
   return cut >= 0 ? lower.slice(cut + 1) : lower;
 }
 
-function classifyTool(rawName: string): MutatingCategory | null {
-  const name = baseToolName(rawName);
+function classifyToolBase(name: string): MutatingCategory | null {
   if (!name) return null;
   if (CREATE_TOOLS.has(name)) return 'create';
   if (EDIT_TOOLS.has(name)) return 'edit';
@@ -179,6 +178,10 @@ function classifyTool(rawName: string): MutatingCategory | null {
   if (MOVE_TOOLS.has(name)) return 'move';
   if (PATCH_TOOLS.has(name)) return 'patch';
   return null;
+}
+
+function classifyTool(rawName: string): MutatingCategory | null {
+  return classifyToolBase(baseToolName(rawName));
 }
 
 /** Whether a tool name represents a file-mutating tool. */
@@ -328,6 +331,227 @@ interface ExtractedTarget {
   action: SessionFileAction;
 }
 
+/**
+ * Payloads above this character length use the single-pass top-level JSON scanner instead of
+ * `JSON.parse`, avoiding full allocation of multi-hundred-KB file contents or tool outputs.
+ */
+const FAST_JSON_THRESHOLD = 4096;
+const FAST_JSON_MAX_WANTED_STRING = 4096;
+const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+const SINGLE_PATH_ARG_KEYS: ReadonlySet<string> = new Set([...SINGLE_PATH_KEYS, 'command']);
+const BATCH_ABORT_KEYS: ReadonlySet<string> = new Set(['paths', 'files']);
+const MOVE_ARG_KEYS: ReadonlySet<string> = new Set([...MOVE_DEST_KEYS, ...MOVE_SRC_KEYS]);
+const PATCH_ARG_KEYS: ReadonlySet<string> = new Set([...SINGLE_PATH_KEYS, 'mode']);
+const PATCH_TEXT_KEY_SET: ReadonlySet<string> = new Set(PATCH_TEXT_KEYS);
+const SHELL_ARG_KEYS: ReadonlySet<string> = new Set(['command', 'cmd', 'CommandLine', 'workdir', 'cwd', 'Cwd']);
+const FAILED_RESULT_KEYS: ReadonlySet<string> = new Set(['exit_code', 'success', 'error', 'message', 'ok', 'status']);
+
+function isJsonWs(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13;
+}
+
+function hasNonWhitespace(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c > 32 && c < 127) return true;
+    if (c >= 127) return text.trim().length > 0;
+    if (c !== 32 && c !== 9 && c !== 10 && c !== 13 && c !== 11 && c !== 12) return true;
+  }
+  return false;
+}
+
+function scanJsonStringEnd(raw: string, openQuote: number, limit: number): number {
+  let p = openQuote + 1;
+  while (p < limit) {
+    const q = raw.indexOf('"', p);
+    if (q < 0 || q >= limit) return -1;
+    let bs = 0;
+    while (q - 1 - bs > openQuote && raw.charCodeAt(q - 1 - bs) === 92) bs += 1;
+    if ((bs & 1) === 0) return q;
+    p = q + 1;
+  }
+  return -1;
+}
+
+function decodeShortJsonString(raw: string, openQuote: number, closeQuote: number): string | null {
+  let hasBackslash = false;
+  for (let i = openQuote + 1; i < closeQuote; i += 1) {
+    const c = raw.charCodeAt(i);
+    if (c < 32) return null;
+    if (c === 92) hasBackslash = true;
+  }
+  if (!hasBackslash) return raw.slice(openQuote + 1, closeQuote);
+  try {
+    return JSON.parse(raw.slice(openQuote, closeQuote + 1)) as string;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Scans top-level properties of a large JSON object string without allocating skipped string
+ * or container values. Returns `null` when `raw` is definitely not a `{...}` object, `'fallback'`
+ * when exact `JSON.parse` is needed (malformed syntax, abort key, or complex/oversized wanted
+ * value), or a null-prototype record containing only the top-level keys from `wantedKeys`.
+ */
+function scanTopLevelJsonObject(
+  raw: string,
+  wantedKeys: ReadonlySet<string>,
+  abortKeys: ReadonlySet<string> | null = null,
+): Record<string, unknown> | 'fallback' | null {
+  const len = raw.length;
+  let start = 0;
+  while (start < len && isJsonWs(raw.charCodeAt(start))) start += 1;
+  if (start >= len) return null;
+  const first = raw.charCodeAt(start);
+  if (first === 11 || first === 12 || first > 127) return 'fallback';
+  if (first !== 123 /* '{' */) return null;
+
+  let end = len - 1;
+  while (end > start && isJsonWs(raw.charCodeAt(end))) end -= 1;
+  const last = raw.charCodeAt(end);
+  if (last === 11 || last === 12 || last > 127) return 'fallback';
+  if (last !== 125 /* '}' */) return null;
+
+  let i = start + 1;
+  while (i < end && isJsonWs(raw.charCodeAt(i))) i += 1;
+  if (i >= end) return Object.create(null) as Record<string, unknown>;
+
+  let nextNl = raw.indexOf('\n', start + 1);
+  let nextCr = raw.indexOf('\r', start + 1);
+  const hasLineBreakInString = (sStart: number, sEnd: number): boolean => {
+    if (nextNl >= 0) {
+      if (nextNl <= sStart) nextNl = raw.indexOf('\n', sStart + 1);
+      if (nextNl >= 0 && nextNl < sEnd) return true;
+    }
+    if (nextCr >= 0) {
+      if (nextCr <= sStart) nextCr = raw.indexOf('\r', sStart + 1);
+      if (nextCr >= 0 && nextCr < sEnd) return true;
+    }
+    return false;
+  };
+  const isTopDelimiter = (pos: number): boolean => {
+    if (pos >= end) return true;
+    const c = raw.charCodeAt(pos);
+    return isJsonWs(c) || c === 44 /* ',' */ || c === 125 /* '}' */;
+  };
+
+  const skipValue = (): boolean => {
+    if (i >= end) return false;
+    const c = raw.charCodeAt(i);
+    if (c === 34 /* '"' */) {
+      const close = scanJsonStringEnd(raw, i, end);
+      if (close < 0 || hasLineBreakInString(i, close)) return false;
+      i = close + 1;
+      return true;
+    }
+    if (c === 123 /* '{' */ || c === 91 /* '[' */) {
+      const stack: number[] = [c === 123 ? 125 : 93];
+      i += 1;
+      while (i < end && stack.length > 0) {
+        const ch = raw.charCodeAt(i);
+        if (ch === 34) {
+          const close = scanJsonStringEnd(raw, i, end);
+          if (close < 0 || hasLineBreakInString(i, close)) return false;
+          i = close + 1;
+          continue;
+        }
+        if (ch === 123) stack.push(125);
+        else if (ch === 91) stack.push(93);
+        else if (ch === 125 || ch === 93) {
+          if (stack.pop() !== ch) return false;
+        }
+        i += 1;
+      }
+      return stack.length === 0;
+    }
+    if (c === 116 /* 't' */) {
+      if (!raw.startsWith('true', i) || !isTopDelimiter(i + 4)) return false;
+      i += 4;
+      return true;
+    }
+    if (c === 102 /* 'f' */) {
+      if (!raw.startsWith('false', i) || !isTopDelimiter(i + 5)) return false;
+      i += 5;
+      return true;
+    }
+    if (c === 110 /* 'n' */) {
+      if (!raw.startsWith('null', i) || !isTopDelimiter(i + 4)) return false;
+      i += 4;
+      return true;
+    }
+    if (c === 45 /* '-' */ || (c >= 48 && c <= 57)) {
+      const numStart = i;
+      i += 1;
+      while (i < end && !isTopDelimiter(i)) i += 1;
+      return JSON_NUMBER_RE.test(raw.slice(numStart, i));
+    }
+    return false;
+  };
+
+  const out = Object.create(null) as Record<string, unknown>;
+  while (i < end) {
+    if (raw.charCodeAt(i) !== 34 /* '"' */) return 'fallback';
+    const keyEnd = scanJsonStringEnd(raw, i, end);
+    if (keyEnd < 0 || hasLineBreakInString(i, keyEnd)) return 'fallback';
+    let key: string | null = null;
+    if (keyEnd - i <= 128) {
+      key = decodeShortJsonString(raw, i, keyEnd);
+      if (key === null) return 'fallback';
+    }
+    i = keyEnd + 1;
+
+    while (i < end && isJsonWs(raw.charCodeAt(i))) i += 1;
+    if (i >= end || raw.charCodeAt(i) !== 58 /* ':' */) return 'fallback';
+    i += 1;
+    while (i < end && isJsonWs(raw.charCodeAt(i))) i += 1;
+    if (i >= end) return 'fallback';
+
+    if (key !== null && abortKeys?.has(key)) return 'fallback';
+
+    if (key !== null && wantedKeys.has(key)) {
+      const vc = raw.charCodeAt(i);
+      if (vc === 34 /* '"' */) {
+        const vEnd = scanJsonStringEnd(raw, i, end);
+        if (vEnd < 0 || vEnd - i > FAST_JSON_MAX_WANTED_STRING) return 'fallback';
+        const decoded = decodeShortJsonString(raw, i, vEnd);
+        if (decoded === null) return 'fallback';
+        out[key] = decoded;
+        i = vEnd + 1;
+      } else if (vc === 116 && raw.startsWith('true', i) && isTopDelimiter(i + 4)) {
+        out[key] = true;
+        i += 4;
+      } else if (vc === 102 && raw.startsWith('false', i) && isTopDelimiter(i + 5)) {
+        out[key] = false;
+        i += 5;
+      } else if (vc === 110 && raw.startsWith('null', i) && isTopDelimiter(i + 4)) {
+        out[key] = null;
+        i += 4;
+      } else if (vc === 45 || (vc >= 48 && vc <= 57)) {
+        const numStart = i;
+        i += 1;
+        while (i < end && !isTopDelimiter(i)) i += 1;
+        const tok = raw.slice(numStart, i);
+        if (!JSON_NUMBER_RE.test(tok)) return 'fallback';
+        out[key] = Number(tok);
+      } else {
+        return 'fallback';
+      }
+    } else if (!skipValue()) {
+      return 'fallback';
+    }
+
+    while (i < end && isJsonWs(raw.charCodeAt(i))) i += 1;
+    if (i >= end) break;
+    if (raw.charCodeAt(i) !== 44 /* ',' */) return 'fallback';
+    i += 1;
+    while (i < end && isJsonWs(raw.charCodeAt(i))) i += 1;
+    if (i >= end) return 'fallback';
+  }
+  return out;
+}
+
 function parseJsonRecord(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim();
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
@@ -339,6 +563,19 @@ function parseJsonRecord(raw: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+function parseJsonRecordForKeys(
+  raw: string,
+  wantedKeys: ReadonlySet<string>,
+  abortKeys: ReadonlySet<string> | null = null,
+): Record<string, unknown> | null {
+  if (raw.length > FAST_JSON_THRESHOLD) {
+    const scanned = scanTopLevelJsonObject(raw, wantedKeys, abortKeys);
+    if (scanned === null) return null;
+    if (scanned !== 'fallback') return scanned;
+  }
+  return parseJsonRecord(raw);
 }
 
 function firstStringValue(obj: Record<string, unknown>, keys: readonly string[]): string | null {
@@ -641,22 +878,24 @@ function cleanPreviewToken(raw: string): string | null {
   return cleanToolPath(text);
 }
 
-/** Extracts mutated file targets from a tool call's name and raw arguments/preview. */
-export function extractTargetsFromToolCall(
-  toolName: string,
+function parseCategoryRecord(category: MutatingCategory, raw: string): Record<string, unknown> | null {
+  if (category === 'move') return parseJsonRecordForKeys(raw, MOVE_ARG_KEYS);
+  if (category === 'patch') return parseJsonRecordForKeys(raw, PATCH_ARG_KEYS, PATCH_TEXT_KEY_SET);
+  return parseJsonRecordForKeys(raw, SINGLE_PATH_ARG_KEYS, BATCH_ABORT_KEYS);
+}
+
+function extractTargetsForClassified(
+  category: MutatingCategory,
+  base: string,
   rawArgs: unknown,
   fallbackResult?: string | null,
 ): ExtractedTarget[] {
-  const category = classifyTool(toolName);
-  if (!category) return [];
-  const base = baseToolName(toolName);
-
   if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
     return extractPathsFromRecord(category, base, rawArgs as Record<string, unknown>);
   }
 
-  if (typeof rawArgs === 'string' && rawArgs.trim()) {
-    const parsed = parseJsonRecord(rawArgs);
+  if (typeof rawArgs === 'string' && hasNonWhitespace(rawArgs)) {
+    const parsed = parseCategoryRecord(category, rawArgs);
     if (parsed) {
       return extractPathsFromRecord(category, base, parsed);
     }
@@ -665,8 +904,8 @@ export function extractTargetsFromToolCall(
   }
 
   // Fallback for orphan tool results that carry JSON `{ path }` without an args preview.
-  if (typeof fallbackResult === 'string' && fallbackResult.trim()) {
-    const parsed = parseJsonRecord(fallbackResult);
+  if (typeof fallbackResult === 'string' && hasNonWhitespace(fallbackResult)) {
+    const parsed = parseCategoryRecord(category, fallbackResult);
     if (parsed) {
       return extractPathsFromRecord(category, base, parsed);
     }
@@ -675,23 +914,77 @@ export function extractTargetsFromToolCall(
   return [];
 }
 
+/** Extracts mutated file targets from a tool call's name and raw arguments/preview. */
+export function extractTargetsFromToolCall(
+  toolName: string,
+  rawArgs: unknown,
+  fallbackResult?: string | null,
+): ExtractedTarget[] {
+  const base = baseToolName(toolName);
+  const category = classifyToolBase(base);
+  if (!category) return [];
+  return extractTargetsForClassified(category, base, rawArgs, fallbackResult);
+}
+
 // --- Error detection for tool results ---------------------------------------------------
 
 const PLAIN_ERROR_PREFIX =
   /^(?:error|failed|exception|traceback|permission denied|access denied|enoent|eacces|file not found)\s*:/i;
+const PLAIN_ERROR_HEAD_OPEN =
+  /^(?:error|failed|exception|traceback|permission denied|access denied|enoent|eacces|file not found)\s+$/i;
 
-function isFailedToolResult(raw: string | null | undefined): boolean {
-  if (!raw) return false;
+function hasPlainErrorPrefix(raw: string): boolean {
+  let start = 0;
+  while (start < raw.length && isJsonWs(raw.charCodeAt(start))) start += 1;
+  if (start >= raw.length) return false;
+  const first = raw.charCodeAt(start);
+  if (first === 11 || first === 12 || first > 127) {
+    return PLAIN_ERROR_PREFIX.test(raw.trim());
+  }
+  const head = raw.slice(start, start + 64);
+  if (PLAIN_ERROR_PREFIX.test(head)) return true;
+  if (PLAIN_ERROR_HEAD_OPEN.test(head)) {
+    return PLAIN_ERROR_PREFIX.test(raw.slice(start).trimStart());
+  }
+  return false;
+}
+
+function isFailedToolRecord(data: Record<string, unknown>): boolean {
+  if (typeof data.exit_code === 'number' && data.exit_code !== 0) return true;
+  const message = data.error ?? data.message;
+  const hasMessage = typeof message === 'string' ? message.trim().length > 0 : Boolean(message);
+  if (data.success === false && hasMessage) return true;
+  if ('error' in data) {
+    const err = data.error;
+    if (typeof err === 'string' ? err.trim().length > 0 : Boolean(err)) return true;
+  }
+  if (data.ok === false) return true;
+  const status = typeof data.status === 'string' ? data.status.trim().toLowerCase() : '';
+  return status === 'error' || status === 'failed';
+}
+
+function isFailedToolResultFallback(raw: string): boolean {
   if (isToolResultError(raw)) return true;
   const parsed = parseJsonRecord(raw);
   if (parsed) {
     if (parsed.ok === false) return true;
     const status = typeof parsed.status === 'string' ? parsed.status.trim().toLowerCase() : '';
-    if (status === 'error' || status === 'failed') return true;
-    return false;
+    return status === 'error' || status === 'failed';
   }
-  const trimmed = raw.trim();
-  return PLAIN_ERROR_PREFIX.test(trimmed);
+  return PLAIN_ERROR_PREFIX.test(raw.trim());
+}
+
+function isFailedToolResult(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  if (raw.length > FAST_JSON_THRESHOLD) {
+    const scanned = scanTopLevelJsonObject(raw, FAILED_RESULT_KEYS);
+    if (scanned === null) return hasPlainErrorPrefix(raw);
+    if (scanned !== 'fallback') return isFailedToolRecord(scanned);
+    return isFailedToolResultFallback(raw);
+  }
+  const parsed = parseJsonRecord(raw);
+  if (parsed) return isFailedToolRecord(parsed);
+  return PLAIN_ERROR_PREFIX.test(raw.trim());
 }
 
 function textFromMessageContent(content: unknown): string {
@@ -711,12 +1004,28 @@ function textFromMessageContent(content: unknown): string {
   return '';
 }
 
-/** The command of a shell tool call and the folder it names, or null for any other call. */
-function shellCommand(toolName: string, rawArgs: unknown): { command: string; dir: string | null } | null {
-  if (!SHELL_TOOLS.has(baseToolName(toolName))) return null;
+const GIT_OUTPUT_WORD_RE = /git/i;
+const GIT_OUTPUT_SUB_RE = /commit|status/;
+
+/**
+ * Whether `CommitTracker.ran` could possibly read `output` for this shell command.
+ * Only `git commit` and `git status` inspect stdout; all other commands still run through
+ * `tracker.ran(command, '', dir)` so staging/status invalidation stays exact without parsing
+ * megabyte test or build outputs.
+ */
+function shellCommandNeedsOutput(command: string): boolean {
+  if (GIT_OUTPUT_WORD_RE.test(command) && GIT_OUTPUT_SUB_RE.test(command)) return true;
+  if (!command.includes('"') && !command.includes("'") && !command.includes('\\')) return false;
+  if (!/[gG]/.test(command)) return false;
+  const unquoted = command.replace(/["']|\\(?:\x0d\x0a?|\x0a)/g, '');
+  return GIT_OUTPUT_WORD_RE.test(unquoted) && GIT_OUTPUT_SUB_RE.test(unquoted);
+}
+
+/** The command of a shell tool call and the folder it names, or null when missing. */
+function shellCommandFromArgs(rawArgs: unknown): { command: string; dir: string | null } | null {
   const args =
     typeof rawArgs === 'string'
-      ? parseJsonRecord(rawArgs)
+      ? parseJsonRecordForKeys(rawArgs, SHELL_ARG_KEYS)
       : rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
         ? (rawArgs as Record<string, unknown>)
         : null;
@@ -816,15 +1125,18 @@ export function extractSessionFilesFromMessages(
 
   interface PendingCall {
     id: string | null;
-    toolName: string;
+    baseName: string;
+    isShell: boolean;
+    category: MutatingCategory | null;
     rawArgs: unknown;
-    failed: boolean;
+    matched: boolean;
     result: string | null;
   }
 
   const calls: PendingCall[] = [];
   const pendingById = new Map<string, PendingCall>();
   const unmatched: PendingCall[] = [];
+  let unmatchedHead = 0;
   const callIds = new Set<string>();
 
   for (const msg of messages) {
@@ -839,7 +1151,18 @@ export function extractSessionFilesFromMessages(
               : null;
         const id = typeof call.id === 'string' && call.id ? call.id : null;
         if (id) callIds.add(id);
-        const entry: PendingCall = { id, toolName, rawArgs, failed: false, result: null };
+        const baseName = baseToolName(toolName);
+        const isShell = SHELL_TOOLS.has(baseName);
+        const category = isShell ? null : classifyToolBase(baseName);
+        const entry: PendingCall = {
+          id,
+          baseName,
+          isShell,
+          category,
+          rawArgs,
+          matched: false,
+          result: null,
+        };
         calls.push(entry);
         if (id) pendingById.set(id, entry);
         unmatched.push(entry);
@@ -848,25 +1171,30 @@ export function extractSessionFilesFromMessages(
     }
 
     if (msg.role === 'tool') {
-      const resultText = textFromMessageContent(msg.content);
       const id = typeof msg.tool_call_id === 'string' && msg.tool_call_id ? msg.tool_call_id : null;
       let target = id ? pendingById.get(id) : undefined;
       if (target && id) {
         pendingById.delete(id);
-        const idx = unmatched.indexOf(target);
-        if (idx >= 0) unmatched.splice(idx, 1);
+        target.matched = true;
       } else {
-        const idx = unmatched.findIndex(
-          (c) => !msg.tool_name || baseToolName(c.toolName) === baseToolName(msg.tool_name),
-        );
-        if (idx >= 0) {
-          target = unmatched.splice(idx, 1)[0];
-          if (target.id) pendingById.delete(target.id);
+        while (unmatchedHead < unmatched.length && unmatched[unmatchedHead].matched) {
+          unmatchedHead += 1;
+        }
+        const hasToolName = Boolean(msg.tool_name);
+        const msgBase = hasToolName ? baseToolName(msg.tool_name!) : '';
+        for (let j = unmatchedHead; j < unmatched.length; j += 1) {
+          const candidate = unmatched[j];
+          if (candidate.matched) continue;
+          if (!hasToolName || candidate.baseName === msgBase) {
+            target = candidate;
+            candidate.matched = true;
+            if (target.id) pendingById.delete(target.id);
+            break;
+          }
         }
       }
-      if (target) {
-        target.result = resultText;
-        target.failed = isFailedToolResult(resultText);
+      if (target && (target.isShell || target.category !== null) && !(target.id && skipCallIds?.has(target.id))) {
+        target.result = textFromMessageContent(msg.content);
       }
     }
   }
@@ -881,14 +1209,19 @@ export function extractSessionFilesFromMessages(
 
   for (const call of calls) {
     if (call.id && skipCallIds?.has(call.id)) continue;
-    const shell = shellCommand(call.toolName, call.rawArgs);
-    if (shell) {
-      // A failed call counts too: the commit may have worked and what came after it not.
-      tracker.ran(shell.command, shellOutput(call.result ?? ''), shell.dir && keyOf(shell.dir));
+    if (call.isShell) {
+      const shell = shellCommandFromArgs(call.rawArgs);
+      if (shell) {
+        // A failed call counts too: the commit may have worked and what came after it not.
+        const output =
+          call.result && shellCommandNeedsOutput(shell.command) ? shellOutput(call.result) : '';
+        tracker.ran(shell.command, output, shell.dir && keyOf(shell.dir));
+      }
       continue;
     }
-    if (call.failed) continue;
-    const targets = extractTargetsFromToolCall(call.toolName, call.rawArgs, call.result);
+    if (call.category === null) continue;
+    if (isFailedToolResult(call.result)) continue;
+    const targets = extractTargetsForClassified(call.category, call.baseName, call.rawArgs, call.result);
     if (targets.length === 0) continue;
     accumulateTargets(map, targets, baseDir, windowsMode, false, orderRef);
     tracker.touched(targets.flatMap((t) => (t.oldPath ? [keyOf(t.path), keyOf(t.oldPath)] : [keyOf(t.path)])));

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { failedChanges, type ChangedFile, type SessionChanges } from './changes';
 import {
   cleanToolPath,
@@ -447,5 +447,237 @@ describe('reconcileSessionChanges', () => {
     expect(repoUncommittedHint(gitChanges([gitFile('a.ts')], { truncated: true }))).toBe(
       '1+ uncommitted file in repo',
     );
+  });
+});
+
+describe('extractSessionFilesFromMessages large-payload fast path', () => {
+  const bigPad = 'a'.repeat(16_384);
+  const bs = String.fromCharCode(92);
+
+  it('never confuses decoy path keys inside large content or nested objects with top-level path', () => {
+    const decoy = '{"path":"src/decoy.ts","file_path":"src/decoy2.ts"}';
+    const messages: PersistedMessage[] = [
+      assistantToolMsg([
+        {
+          id: 'c1',
+          name: 'write_file',
+          args: `{"content":${JSON.stringify(decoy + bigPad)},"path":"src/real-after.ts"}`,
+        },
+        {
+          id: 'c2',
+          name: 'write_file',
+          args: `{"path":"src/real-before.ts","meta":{"path":"src/nested-decoy.ts"},"content":${JSON.stringify(bigPad + decoy)}}`,
+        },
+        {
+          id: 'c3',
+          name: 'edit_file',
+          args: `{"${bs}u0070ath":"src/escaped-key.ts","old_string":${JSON.stringify(bigPad)},"new_string":${JSON.stringify(bigPad + '//x')}}`,
+        },
+      ]),
+      toolResultMsg('c1', 'write_file', `{"ok":true,"summary":${JSON.stringify(bigPad)}}`),
+      toolResultMsg('c2', 'write_file', `{"ok":true,"summary":${JSON.stringify(bigPad)}}`),
+      toolResultMsg('c3', 'edit_file', `{"ok":true,"diff":${JSON.stringify(bigPad)}}`),
+    ];
+
+    const { files } = extractSessionFilesFromMessages(messages, '/workspace/demo-app');
+    expect(files.map((f) => f.rawPath)).toEqual([
+      'src/real-after.ts',
+      'src/real-before.ts',
+      'src/escaped-key.ts',
+    ]);
+  });
+
+  it('decodes escaped Windows backslashes, quotes, and Unicode paths in large args', () => {
+    const winPath = ['C:', 'workspace', 'demo-app', 'src', 'nested', '"quoted"', 'file.ts'].join(bs);
+    const unicodePathJson = `src/caf${bs}u00e9/${bs}u65e5${bs}u672c${bs}u8a9e.ts`;
+    const messages: PersistedMessage[] = [
+      assistantToolMsg([
+        {
+          id: 'c1',
+          name: 'write_file',
+          args: `{"content":${JSON.stringify(bigPad)},"path":${JSON.stringify(winPath)}}`,
+        },
+        {
+          id: 'c2',
+          name: 'write_file',
+          args: `{"content":${JSON.stringify(bigPad)},"path":"${unicodePathJson}"}`,
+        },
+      ]),
+      toolResultMsg('c1', 'write_file', '{"ok":true}'),
+      toolResultMsg('c2', 'write_file', '{"ok":true}'),
+    ];
+
+    const { files } = extractSessionFilesFromMessages(
+      messages,
+      ['C:', 'workspace', 'demo-app'].join(bs),
+    );
+    expect(files.map((f) => f.rawPath)).toEqual([
+      'C:/workspace/demo-app/src/nested/"quoted"/file.ts',
+      'src/café/日本語.ts',
+    ]);
+  });
+
+  it('detects trailing errors after huge output while ignoring decoy error text inside strings', () => {
+    const hugeOut = 'x'.repeat(65_536);
+    const decoyOut =
+      '{"exit_code":1,"ok":false,"error":"fake","status":"failed"}' + hugeOut;
+    const messages: PersistedMessage[] = [
+      assistantToolMsg([
+        { id: 'f1', name: 'write_file', args: { path: 'src/fail-exit.ts' } },
+        { id: 'f2', name: 'write_file', args: { path: 'src/fail-ok.ts' } },
+        { id: 'f3', name: 'write_file', args: { path: 'src/fail-err.ts' } },
+        { id: 'f4', name: 'write_file', args: { path: 'src/fail-success.ts' } },
+        { id: 'f5', name: 'write_file', args: { path: 'src/fail-status.ts' } },
+        { id: 'f6', name: 'write_file', args: { path: 'src/fail-obj-err.ts' } },
+        { id: 'f7', name: 'write_file', args: { path: 'src/fail-plain.ts' } },
+        { id: 'ok1', name: 'write_file', args: { path: 'src/ok-decoy.ts' } },
+        { id: 'ok2', name: 'write_file', args: { path: 'src/ok-dup-key.ts' } },
+        { id: 'ok3', name: 'write_file', args: { path: 'src/ok-plain.ts' } },
+      ]),
+      toolResultMsg('f1', 'write_file', `{"output":${JSON.stringify(hugeOut)},"exit_code":1}`),
+      toolResultMsg('f2', 'write_file', `{"output":${JSON.stringify(hugeOut)},"ok":false}`),
+      toolResultMsg('f3', 'write_file', `{"output":${JSON.stringify(hugeOut)},"error":"disk full"}`),
+      toolResultMsg(
+        'f4',
+        'write_file',
+        `{"output":${JSON.stringify(hugeOut)},"success":false,"message":"permission denied"}`,
+      ),
+      toolResultMsg('f5', 'write_file', `{"output":${JSON.stringify(hugeOut)},"status":"FAILED"}`),
+      toolResultMsg('f6', 'write_file', `{"output":${JSON.stringify(hugeOut)},"error":{"code":500}}`),
+      toolResultMsg('f7', 'write_file', `Error: write failed\n${hugeOut}`),
+      toolResultMsg('ok1', 'write_file', `{"output":${JSON.stringify(decoyOut)},"ok":true,"exit_code":0}`),
+      toolResultMsg('ok2', 'write_file', `{"error":"earlier","output":${JSON.stringify(hugeOut)},"error":""}`),
+      toolResultMsg('ok3', 'write_file', `Wrote file successfully\n${hugeOut}`),
+    ];
+
+    const { files } = extractSessionFilesFromMessages(messages, '/workspace/demo-app');
+    expect(files.map((f) => f.rawPath)).toEqual([
+      'src/ok-decoy.ts',
+      'src/ok-dup-key.ts',
+      'src/ok-plain.ts',
+    ]);
+  });
+
+  it('preserves multi-file apply_patch, batch paths, replace-mode patch, and malformed large JSON', () => {
+    const bigPatch = [
+      '*** Begin Patch',
+      '*** Add File: src/added.ts',
+      `+${bigPad}`,
+      '*** Update File: src/updated.ts',
+      '+line',
+      '*** Delete File: src/deleted.ts',
+      '*** End Patch',
+    ].join('\n');
+    const messages: PersistedMessage[] = [
+      assistantToolMsg([
+        { id: 'p1', name: 'apply_patch', args: JSON.stringify({ patch: bigPatch }) },
+        {
+          id: 'p2',
+          name: 'patch',
+          args: JSON.stringify({ path: 'src/replace-only.ts', old_string: bigPad, new_string: bigPad + '//y' }),
+        },
+        {
+          id: 'p3',
+          name: 'delete_file',
+          args: JSON.stringify({ paths: ['src/batch-a.ts', 'src/batch-b.ts'], note: bigPad }),
+        },
+        {
+          id: 'bad1',
+          name: 'write_file',
+          args: `{"path":"src/malformed-nl.ts","content":"line1\n${bigPad}"}`,
+        },
+        {
+          id: 'bad2',
+          name: 'write_file',
+          args: `{"path":"src/malformed-cr.ts","content":"line1\r${bigPad}"}`,
+        },
+        {
+          id: 'bad3',
+          name: 'write_file',
+          args: `{"path":"src/trailing-comma.ts","content":${JSON.stringify(bigPad)},}`,
+        },
+      ]),
+      toolResultMsg('p1', 'apply_patch', '{"ok":true}'),
+      toolResultMsg('p2', 'patch', '{"ok":true}'),
+      toolResultMsg('p3', 'delete_file', '{"ok":true}'),
+      toolResultMsg('bad1', 'write_file', '{"ok":true}'),
+      toolResultMsg('bad2', 'write_file', '{"ok":true}'),
+      toolResultMsg('bad3', 'write_file', '{"ok":true}'),
+    ];
+
+    const { files } = extractSessionFilesFromMessages(messages, '/workspace/demo-app');
+    expect(files.map((f) => [f.rawPath, f.action])).toEqual([
+      ['src/added.ts', 'created'],
+      ['src/updated.ts', 'edited'],
+      ['src/deleted.ts', 'deleted'],
+      ['src/replace-only.ts', 'edited'],
+      ['src/batch-a.ts', 'deleted'],
+      ['src/batch-b.ts', 'deleted'],
+    ]);
+  });
+
+  it('avoids JSON.parse on ignored tool results, non-git shell outputs, and large file write/patch args', () => {
+    const readRes = JSON.stringify({ content: bigPad, path: 'src/big.ts' });
+    const termRes = JSON.stringify({ output: 'ok\n'.repeat(6000), exit_code: 0 });
+    const messages: PersistedMessage[] = [];
+    for (let i = 0; i < 60; i += 1) {
+      const cid = `c_${i}`;
+      const mod = i % 5;
+      if (mod < 2) {
+        messages.push(assistantToolMsg([{ id: cid, name: 'read_file', args: { path: `src/r_${i}.ts` } }]));
+        messages.push(toolResultMsg(cid, 'read_file', readRes));
+      } else if (mod === 2) {
+        messages.push(assistantToolMsg([{ id: cid, name: 'terminal', args: { command: `pnpm test -- mod_${i}` } }]));
+        messages.push(toolResultMsg(cid, 'terminal', termRes));
+      } else if (mod === 3) {
+        messages.push(
+          assistantToolMsg([
+            { id: cid, name: 'write_file', args: JSON.stringify({ path: `src/w_${i % 4}.ts`, content: bigPad }) },
+          ]),
+        );
+        messages.push(toolResultMsg(cid, 'write_file', JSON.stringify({ ok: true, preview: bigPad })));
+      } else {
+        messages.push(
+          assistantToolMsg([
+            {
+              id: cid,
+              name: 'patch',
+              args: JSON.stringify({ path: `src/p_${i % 4}.ts`, old_string: bigPad, new_string: bigPad + '//x' }),
+            },
+          ]),
+        );
+        messages.push(toolResultMsg(cid, 'patch', JSON.stringify({ ok: true, diff: bigPad })));
+      }
+    }
+    // Quoted git commit must still parse commit stdout and mark the file committed.
+    messages.push(
+      assistantToolMsg([
+        { id: 'c_git', name: 'terminal', args: { command: 'git add src/w_3.ts && "git" "commit" -m "save"' } },
+      ]),
+    );
+    messages.push(
+      toolResultMsg(
+        'c_git',
+        'terminal',
+        JSON.stringify({ output: '[main 1234abc] save\n 1 file changed, 1 insertion(+)', exit_code: 0 }),
+      ),
+    );
+
+    let parsedBytes = 0;
+    const origParse = JSON.parse;
+    const spy = vi.spyOn(JSON, 'parse').mockImplementation((text, reviver) => {
+      if (typeof text === 'string') parsedBytes += text.length;
+      return origParse.call(JSON, text, reviver);
+    });
+    try {
+      const { files } = extractSessionFilesFromMessages(messages, '/workspace/demo-app');
+      expect(files.find((f) => f.rawPath === 'src/w_3.ts')?.committed).toBe(true);
+      expect(files.length).toBeGreaterThanOrEqual(4);
+      // Only short shell args + the single git commit result should reach JSON.parse.
+      expect(spy.mock.calls.length).toBeLessThanOrEqual(20);
+      expect(parsedBytes).toBeLessThan(2048);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
