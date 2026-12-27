@@ -4,11 +4,15 @@ import {
   MAX_HIGHLIGHT_CHARS,
   MAX_SOURCE_CHARS,
   countLines,
+  MAX_HIGHLIGHT_LINE_CHARS,
+  hasOversizedLine,
   findMermaidBlocks,
   highlightSource,
   renderMermaidBlocks,
 } from './artifactRender';
 import { renderMarkdown } from './markdown';
+
+import hljs from 'highlight.js/lib/core';
 
 describe('highlightSource', () => {
   it('counts lines the way an editor does', () => {
@@ -46,6 +50,82 @@ describe('highlightSource', () => {
     expect(result.highlighted).toBe(false);
     expect(result.lineCount).toBe(Math.ceil(MAX_HIGHLIGHT_CHARS / 13) + 1);
     expect(result.shortened).toBe(false);
+  });
+
+  it('detects oversized lines across LF, CRLF, bare CR, and trailing lines without false positives', () => {
+    const exact = 'a'.repeat(MAX_HIGHLIGHT_LINE_CHARS);
+    const over = 'a'.repeat(MAX_HIGHLIGHT_LINE_CHARS + 1);
+
+    expect(hasOversizedLine('')).toBe(false);
+    expect(hasOversizedLine(exact)).toBe(false);
+    expect(hasOversizedLine(`${exact}\n${exact}\n`)).toBe(false);
+    expect(hasOversizedLine(`${exact}\r\n${exact}\r\n`)).toBe(false);
+    expect(hasOversizedLine(`${exact}\r${exact}\r`)).toBe(false);
+    expect(hasOversizedLine(`${exact}\r\n${exact}`)).toBe(false);
+    expect(hasOversizedLine(`${exact}\r${exact}`)).toBe(false);
+
+    expect(hasOversizedLine(over)).toBe(true);
+    expect(hasOversizedLine(`${over}\nshort`)).toBe(true);
+    expect(hasOversizedLine(`short\n${over}\nshort`)).toBe(true);
+    expect(hasOversizedLine(`short\n${over}`)).toBe(true);
+    expect(hasOversizedLine(`${over}\r\nshort`)).toBe(true);
+    expect(hasOversizedLine(`short\r\n${over}`)).toBe(true);
+    expect(hasOversizedLine(`${exact}\r${over}`)).toBe(true);
+
+    expect(hasOversizedLine('\n', 0)).toBe(false);
+    expect(hasOversizedLine('\r\n', 0)).toBe(false);
+    expect(hasOversizedLine('a', 0)).toBe(true);
+  });
+
+  it('skips highlight.js on oversized/minified lines while escaping HTML and keeping normal files highlighted', () => {
+    const spy = vi.spyOn(hljs, 'highlight');
+    try {
+      const xss = '<script>window.__xss=1</script><img src=x onerror="1"> & "q\'';
+      const pad = 'x'.repeat(MAX_HIGHLIGHT_LINE_CHARS + 64);
+      const samples: Array<[string, string, number]> = [
+        ['json', `{"xss":"${xss}","blob":"${pad}"}`, 1],
+        ['javascript', `const s="${xss}";const p="${pad}";`, 1],
+        ['css', `.a::after{content:"${xss}";--p:"${pad}";}`, 1],
+        ['html', `<div>${xss}</div><!--${pad}-->`, 1],
+        ['xml', `<svg><desc>${xss}</desc><path d="${pad}"/></svg>`, 1],
+        ['json', `{"row":0}\r\n{"row":1,"xss":"${xss}","blob":"${pad}"}`, 2],
+      ];
+      for (const [lang, raw, expectedLines] of samples) {
+        expect(raw.length).toBeLessThan(MAX_HIGHLIGHT_CHARS);
+        const result = highlightSource(raw, lang);
+        expect(result.highlighted).toBe(false);
+        expect(result.shortened).toBe(false);
+        expect(result.lineCount).toBe(expectedLines);
+        expect(result.html).not.toContain('hljs-');
+        const code = document.createElement('code');
+        code.innerHTML = result.html;
+        expect(code.querySelector('script, img')).toBeNull();
+        expect(code.textContent).toBe(raw.replace(/\r\n?/g, '\n'));
+      }
+      expect(spy).toHaveBeenCalledTimes(0);
+
+      // A CRLF line at exactly MAX_HIGHLIGHT_LINE_CHARS still highlights.
+      const boundaryLine = `const v = "${'a'.repeat(MAX_HIGHLIGHT_LINE_CHARS - 13)}";`;
+      expect(boundaryLine.length).toBe(MAX_HIGHLIGHT_LINE_CHARS);
+      const boundary = highlightSource(`${boundaryLine}\r\nconst n = 2;\r\n`, 'typescript');
+      expect(boundary.highlighted).toBe(true);
+      expect(boundary.lineCount).toBe(2);
+      expect(boundary.html).toContain('hljs-keyword');
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      // Normal multi-line TypeScript files still highlight identically.
+      const normal = Array.from(
+        { length: 40 },
+        (_, i) => `export function fn_${i}(n: number): number { return n + ${i}; }`,
+      ).join('\n');
+      const normalResult = highlightSource(normal, 'typescript');
+      expect(normalResult.highlighted).toBe(true);
+      expect(normalResult.lineCount).toBe(40);
+      expect(normalResult.html).toContain('hljs-keyword');
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('leaves the embedded data of a 25 MB page out, and keeps its markup, lines and colours', () => {
