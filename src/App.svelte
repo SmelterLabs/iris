@@ -2461,7 +2461,11 @@
   // The first use of an agent's session connection runs the gateway's own command for a
   // ticket, which can take many seconds. Opening the connection when one of the agent's
   // sessions comes into view (a new one included) keeps that wait off the first message.
+  const MAX_CONCURRENT_SESSION_DIALS = 6;
   const warmedAgents = new Set<string>();
+  const warmAttemptByAgent = new Map<string, number>();
+  let sessionDialSeq = 0;
+  let sessionConnectionsDestroyed = false;
   const agentInView = $derived(
     selectedSession && connectionAgents.has(selectedSession.agentId) ? selectedSession.agentId : null,
   );
@@ -2469,44 +2473,129 @@
     const agentId = agentInView;
     if (!agentId || warmedAgents.has(agentId)) return;
     warmedAgents.add(agentId);
+    const attempt = ++sessionDialSeq;
+    warmAttemptByAgent.set(agentId, attempt);
     void watchSession(agentId, null)
       .then((opened) => {
-        if (opened) return;
-        warmedAgents.delete(agentId);
-        void refreshSessionLinks();
+        if (warmAttemptByAgent.get(agentId) !== attempt) return;
+        if (sessionConnectionsDestroyed || !connectionAgents.has(agentId)) {
+          warmedAgents.delete(agentId);
+          warmAttemptByAgent.delete(agentId);
+          return;
+        }
+        if (!opened) {
+          warmedAgents.delete(agentId);
+          warmAttemptByAgent.delete(agentId);
+        }
+        queueSessionLinksRefresh();
       })
       .catch(() => {
+        if (warmAttemptByAgent.get(agentId) !== attempt) return;
         warmedAgents.delete(agentId);
+        warmAttemptByAgent.delete(agentId);
       });
   });
+  let sessionLinksRefreshInFlight = false;
+  let sessionLinksRefreshQueued = false;
+
+  onDestroy(() => {
+    sessionConnectionsDestroyed = true;
+  });
+
+  function queueSessionLinksRefresh() {
+    if (sessionConnectionsDestroyed) return;
+    sessionLinksRefreshQueued = true;
+    if (sessionLinksRefreshInFlight) return;
+    sessionLinksRefreshInFlight = true;
+    queueMicrotask(() => {
+      if (sessionConnectionsDestroyed) {
+        sessionLinksRefreshInFlight = false;
+        sessionLinksRefreshQueued = false;
+        return;
+      }
+      sessionLinksRefreshQueued = false;
+      void refreshSessionLinks().finally(() => {
+        sessionLinksRefreshInFlight = false;
+        if (sessionLinksRefreshQueued && !sessionConnectionsDestroyed) {
+          queueSessionLinksRefresh();
+        }
+      });
+    });
+  }
 
   /**
    * Open the single shared session connection for each local host that has one. Every agent on
    * that host shares the same socket, so warming one agent per host opens the connection for all
-   * of them without running `hermes` per agent.
+   * of them without running `hermes` per agent. Distinct hosts dial concurrently so one slow or
+   * offline host never blocks healthy hosts behind it.
    */
   async function openSessionConnections() {
+    if (sessionConnectionsDestroyed) return;
+    for (const agentId of [...warmedAgents]) {
+      if (!connectionAgents.has(agentId)) {
+        warmedAgents.delete(agentId);
+        warmAttemptByAgent.delete(agentId);
+      }
+    }
+    const hostOf = new Map((bootstrap?.config.agents ?? []).map((a) => [a.id, a.hostId]));
     const warmedHosts = new Set<string>();
-    let anyFailed = false;
     for (const agentId of connectionAgents) {
-      const hostId = bootstrap?.config.agents.find((a) => a.id === agentId)?.hostId ?? agentId;
+      if (warmedAgents.has(agentId)) {
+        warmedHosts.add(hostOf.get(agentId) ?? agentId);
+      }
+    }
+    const targets: Array<{ agentId: string; attempt: number }> = [];
+    for (const agentId of connectionAgents) {
+      const hostId = hostOf.get(agentId) ?? agentId;
       if (warmedHosts.has(hostId) || warmedAgents.has(agentId)) continue;
       warmedHosts.add(hostId);
       warmedAgents.add(agentId);
-      try {
-        if (!(await watchSession(agentId, null))) {
-          warmedAgents.delete(agentId);
-          anyFailed = true;
-        }
-      } catch {
-        warmedAgents.delete(agentId);
-        anyFailed = true;
+      const attempt = ++sessionDialSeq;
+      warmAttemptByAgent.set(agentId, attempt);
+      targets.push({ agentId, attempt });
+    }
+    if (targets.length === 0) {
+      if (hostHealth.some((h) => h.status === 'connecting')) {
+        scheduleGatewayRefresh(50);
       }
+      return;
     }
-    void refreshSessionLinks();
-    if (anyFailed || hostHealth.some((h) => h.status === 'connecting')) {
-      scheduleGatewayRefresh(50);
-    }
+
+    let nextIndex = 0;
+    const workerCount = Math.min(targets.length, MAX_CONCURRENT_SESSION_DIALS);
+    const dialTarget = async ({ agentId, attempt }: { agentId: string; attempt: number }) => {
+      if (
+        sessionConnectionsDestroyed ||
+        warmAttemptByAgent.get(agentId) !== attempt ||
+        !connectionAgents.has(agentId)
+      ) {
+        return;
+      }
+      const opened = await watchSession(agentId, null).catch(() => false);
+      if (warmAttemptByAgent.get(agentId) !== attempt) return;
+      if (sessionConnectionsDestroyed || !connectionAgents.has(agentId)) {
+        warmedAgents.delete(agentId);
+        warmAttemptByAgent.delete(agentId);
+        return;
+      }
+      if (!opened) {
+        warmedAgents.delete(agentId);
+        warmAttemptByAgent.delete(agentId);
+      }
+      queueSessionLinksRefresh();
+      if (!opened || hostHealth.some((h) => h.status === 'connecting')) {
+        scheduleGatewayRefresh(50);
+      }
+    };
+
+    await Promise.allSettled(
+      Array.from({ length: workerCount }, async () => {
+        while (nextIndex < targets.length && !sessionConnectionsDestroyed) {
+          const target = targets[nextIndex++];
+          if (target) await dialTarget(target);
+        }
+      }),
+    );
   }
 
   /** The approvals the gateways list; null when they could not be read. */
