@@ -6,7 +6,14 @@ import { railRequests } from '../railRequests.svelte';
 import SubagentStage from './SubagentStage.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster } from '../subagents';
-import { taskKey, TASK_LIST_POLL_MS, type BackgroundTaskApi } from '../backgroundTasks';
+import {
+  appendTaskOutput,
+  taskKey,
+  TASK_LIST_POLL_MS,
+  TASK_OUTPUT_CHUNK_CHARS,
+  TASK_OUTPUT_KEEP_CHARS,
+  type BackgroundTaskApi,
+} from '../backgroundTasks';
 import { confirmDialogState, settleConfirmDialog } from '../confirmDialog.svelte';
 import type { RightRailContext } from '../rightRailTabs';
 import type {
@@ -710,6 +717,105 @@ describe('output', () => {
     await render(fakeApi({ output: vi.fn(async () => output({ found: false, output: '', status: 'not_found' })) }));
     await click('[data-task-output-button]');
     expect(q('[data-task-output-notice]')!.textContent).toContain('no longer keeps this task');
+  });
+
+  it('appends new output as immutable chunk blocks without mutating historical chunk nodes', async () => {
+    vi.useFakeTimers();
+    const line = '[INFO] worker processed batch id=0123456789abcdef status=ok elapsed=14ms\n';
+    const initText = line.repeat(Math.ceil(TASK_OUTPUT_KEEP_CHARS / line.length)).slice(0, TASK_OUTPUT_KEEP_CHARS);
+    const delta = line.repeat(Math.ceil((TASK_OUTPUT_CHUNK_CHARS + 200) / line.length));
+    let cursor = initText.length;
+    const api = fakeApi({
+      output: vi.fn(async (_aid, _id, opts) => {
+        if (opts?.since === undefined) {
+          return output({ output: initText, cursor, truncated: false });
+        }
+        cursor += delta.length;
+        return output({ output: delta, cursor, truncated: false });
+      }),
+    });
+    await render(api);
+    await click('[data-task-output-button]');
+
+    const pre = q<HTMLPreElement>('[data-task-output-text]')!;
+    const initialChunks = [...pre.querySelectorAll<HTMLElement>('[data-task-output-chunk]')];
+    expect(initialChunks.length).toBeGreaterThanOrEqual(20);
+    expect(pre.textContent).toBe(initText);
+    expect(initialChunks[0].classList.contains('iris-task-output-chunk-historical')).toBe(true);
+    expect(initialChunks[initialChunks.length - 1].classList.contains('iris-task-output-chunk-historical')).toBe(false);
+
+    // Observe a surviving interior chunk node; appending new output must cause 0 text/child mutations on it.
+    const watched = initialChunks[10];
+    let watchedMutations = 0;
+    const observer = new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.type === 'characterData' || r.type === 'childList') watchedMutations += 1;
+      }
+    });
+    observer.observe(watched, { characterData: true, childList: true, subtree: true });
+
+    let expected = initText;
+    for (let i = 0; i < 3; i += 1) {
+      await vi.advanceTimersByTimeAsync(2000);
+      flushSync();
+      expected = appendTaskOutput(expected, delta).text;
+      expect(pre.textContent).toBe(expected);
+    }
+    observer.disconnect();
+
+    const afterChunks = [...pre.querySelectorAll<HTMLElement>('[data-task-output-chunk]')];
+    expect(afterChunks).toContain(watched);
+    expect(watchedMutations).toBe(0);
+    expect(q('[data-task-output]')!.textContent).toContain('earlier lines are not shown');
+  });
+
+  it('keeps user scrolled up while new chunks stream, recovers from poll errors, and resets on task switch', async () => {
+    vi.useFakeTimers();
+    const second = task({ id: 'proc_second002', label: 'second task' });
+    const api = fakeApi({
+      list: vi.fn(async () => listOf([task(), second])),
+    });
+    api.output
+      .mockResolvedValueOnce(output({ output: 'partial', cursor: 7 }))
+      .mockResolvedValueOnce(output({ output: ' done\n', cursor: 13 }))
+      .mockRejectedValueOnce(new Error('gateway timeout'))
+      .mockResolvedValueOnce(output({ output: 'after recovery\n', cursor: 28 }))
+      .mockResolvedValueOnce(output({ id: second.id, output: 'second output\n', cursor: 14 }));
+
+    await render(api);
+    await click('[data-task-output-button]', rows()[0]);
+    const pre = q<HTMLPreElement>('[data-task-output-text]')!;
+    expect(pre.textContent).toBe('partial');
+
+    // Scroll up: following pauses and new chunks must not yank scrollTop back to bottom.
+    Object.defineProperty(pre, 'scrollHeight', { configurable: true, value: 1200 });
+    Object.defineProperty(pre, 'clientHeight', { configurable: true, value: 200 });
+    pre.scrollTop = 120;
+    pre.dispatchEvent(new Event('scroll'));
+    flushSync();
+    expect(pre.dataset.following).toBe('false');
+
+    await vi.advanceTimersByTimeAsync(2000);
+    flushSync();
+    expect(pre.textContent).toBe('partial done\n');
+    expect(pre.querySelectorAll('[data-task-output-chunk]')).toHaveLength(1);
+    expect(pre.scrollTop).toBe(120);
+    expect(pre.dataset.following).toBe('false');
+
+    // Poll error shows notice without wiping chunks, then recovers on next poll.
+    await vi.advanceTimersByTimeAsync(2000);
+    flushSync();
+    expect(q('[data-task-output-notice]')!.textContent).toContain('gateway timeout');
+    expect(pre.textContent).toBe('partial done\n');
+
+    await vi.advanceTimersByTimeAsync(2000);
+    flushSync();
+    expect(q('[data-task-output-notice]')).toBeNull();
+    expect(pre.textContent).toBe('partial done\nafter recovery\n');
+
+    // Switch to the second task: old chunks are cleared cleanly.
+    await click('[data-task-output-button]', rows()[1]);
+    expect(q('[data-task-output-text]')!.textContent).toBe('second output\n');
   });
 });
 

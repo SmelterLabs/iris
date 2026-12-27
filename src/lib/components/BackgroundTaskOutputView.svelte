@@ -1,15 +1,16 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import {
-    appendTaskOutput,
+    appendTaskOutputBuffer,
     backgroundTaskApi,
+    createTaskOutputBuffer,
     describeUnsupportedSource,
     displayTaskLabel,
     isTaskActive,
     TASK_OUTPUT_POLL_MS,
     TASK_OUTPUT_TAIL_LINES,
-    withOutputGap,
     type BackgroundTaskApi,
+    type TaskOutputBuffer,
   } from '../backgroundTasks';
   import type { BackgroundTask } from '../types';
 
@@ -36,7 +37,7 @@
   /** Distance from the end, in pixels, within which the view still counts as following. */
   const FOLLOW_SLACK_PX = 24;
 
-  let text = $state('');
+  let output = $state.raw<TaskOutputBuffer>(createTaskOutputBuffer());
   let cursor = $state<number | null>(null);
   let earlierCut = $state(false);
   let loading = $state(false);
@@ -84,14 +85,12 @@
       }
       notice = null;
       if (fromStart || answer.reset) {
-        text = answer.output;
+        output = createTaskOutputBuffer(answer.output);
         earlierCut = answer.truncated;
       } else if (answer.output) {
         // A capped answer holds only the end of what was written since the last read.
-        const next = answer.truncated
-          ? appendTaskOutput('', withOutputGap(text, answer.output))
-          : appendTaskOutput(text, answer.output);
-        text = next.text;
+        const next = appendTaskOutputBuffer(output, answer.output, { gap: answer.truncated });
+        output = next.buffer;
         earlierCut = earlierCut || next.cut;
       }
       cursor = answer.cursor;
@@ -128,7 +127,7 @@
   $effect(() => {
     void identity;
     untrack(() => {
-      text = '';
+      output = createTaskOutputBuffer();
       cursor = null;
       earlierCut = false;
       loaded = false;
@@ -222,7 +221,11 @@
     aria-label="Output of {label}"
     data-task-output-text
     data-following={following ? 'true' : 'false'}
-    onscroll={handleScroll}>{#if text}{text}{:else if loaded}<span class="iris-dim">No output yet.</span>{:else if !notice}<span class="iris-dim">Reading output…</span>{/if}</pre>
+    onscroll={handleScroll}>{#if output.chunks.length > 0}{#each output.chunks as chunk, i (chunk.id)}<span
+      class="iris-task-output-chunk"
+      class:iris-task-output-chunk-historical={i < output.chunks.length - 2}
+      data-task-output-chunk
+    >{chunk.text}</span>{/each}{:else if loaded}<span class="iris-dim">No output yet.</span>{:else if !notice}<span class="iris-dim">Reading output…</span>{/if}</pre>
 </div>
 
 <style>
@@ -277,5 +280,14 @@
   .iris-task-output-text:focus-visible {
     outline: 1px solid var(--accent);
     outline-offset: 1px;
+  }
+  .iris-task-output-chunk {
+    display: block;
+    contain: layout style;
+  }
+  .iris-task-output-chunk-historical {
+    contain: layout style paint;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 2400px;
   }
 </style>

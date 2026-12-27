@@ -444,6 +444,53 @@ def test_log_for_a_registry_without_an_output_counter(bg):
     assert (result["output"], result["cursor"]) == ("abc\n", 4)
 
 
+@pytest.mark.parametrize(
+    "buf",
+    [
+        "",
+        "single-without-newline",
+        "\n",
+        "\r",
+        "\r\n",
+        "a\nb\nc\n",
+        "a\nb\nc",
+        "a\r\nb\r\nc\r\n",
+        "a\rb\rc\r",
+        "a\r\n\nb\rc\r\nd",
+        "x" * 4095 + "\r\n" + "tail\n",
+        "x" * 4096 + "\r\n" + "tail\n",
+        "x" * 4097 + "\r\n" + "tail\n",
+        "a\u2028b\u2029c\x85d\x0be\x0cf\n",
+    ],
+)
+def test_tail_lines_matches_splitlines_across_line_endings_and_boundaries(bg, buf):
+    assert bg._tail_lines(buf, 0) == ("", bool(buf))
+    ref_lines = buf.splitlines(keepends=True)
+    for count in (1, 2, 3, 10, 500):
+        expected = ("".join(ref_lines[-count:]), len(ref_lines) > count)
+        assert bg._tail_lines(buf, count) == expected
+
+
+def test_tail_lines_scans_only_bounded_suffix_of_large_buffer(bg):
+    class TrackedStr(str):
+        slice_lengths: list[int] = []
+
+        def __getitem__(self, key):
+            sub = super().__getitem__(key)
+            if isinstance(key, slice):
+                TrackedStr.slice_lengths.append(len(sub))
+            return sub
+
+    TrackedStr.slice_lengths = []
+    line = "[INFO] step completed ok bytes=1024\n"
+    buf = TrackedStr(line * 60_000)  # >2 MB
+    raw, truncated = bg._tail_lines(buf, 50)
+    assert truncated is True
+    assert raw == line * 50
+    assert TrackedStr.slice_lengths
+    assert max(TrackedStr.slice_lengths) <= 16_384
+
+
 def test_log_degrades_for_missing_process_registry_and_parameters(bg):
     registry = FakeRegistry([make_proc("proc_aaaaaaaaaaaa")])
     gone = bg.read_log({"id": "proc_zzzzzzzzzzzz"}, registry=registry, scope=open_scope(bg))

@@ -62,6 +62,8 @@ export const TASK_OUTPUT_POLL_MS = 2000;
 export const TASK_OUTPUT_TAIL_LINES = 300;
 /** Output kept on screen; older text is dropped from the top. */
 export const TASK_OUTPUT_KEEP_CHARS = 200_000;
+/** Target size of each line-aligned DOM block rendered by the output viewer. */
+export const TASK_OUTPUT_CHUNK_CHARS = 8_192;
 
 /** A task id is unique per gateway only. */
 export function taskKey(task: Pick<BackgroundTask, 'hostId' | 'id'>): string {
@@ -225,6 +227,139 @@ export const TASK_OUTPUT_GAP_MARKER = '… some output is not shown here …';
 export function withOutputGap(shown: string, added: string): string {
   if (!shown) return added;
   return `${shown}${shown.endsWith('\n') ? '' : '\n'}${TASK_OUTPUT_GAP_MARKER}\n${added}`;
+}
+
+export interface TaskOutputChunk {
+  readonly id: number;
+  readonly text: string;
+}
+
+export interface TaskOutputBuffer {
+  readonly chunks: readonly TaskOutputChunk[];
+  readonly totalChars: number;
+  readonly nextId: number;
+}
+
+function splitLineAligned(text: string, targetChars: number): string[] {
+  if (!text) return [];
+  if (text.length <= targetChars) return [text];
+  const parts: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    if (text.length - start <= targetChars) {
+      parts.push(text.slice(start));
+      break;
+    }
+    const nl = text.indexOf('\n', start + targetChars);
+    if (nl === -1) {
+      parts.push(text.slice(start));
+      break;
+    }
+    parts.push(text.slice(start, nl + 1));
+    start = nl + 1;
+  }
+  return parts;
+}
+
+/** Build a line-aligned chunk buffer from a fresh output snapshot. */
+export function createTaskOutputBuffer(
+  initial = '',
+  chunkChars = TASK_OUTPUT_CHUNK_CHARS,
+): TaskOutputBuffer {
+  if (!initial) return { chunks: [], totalChars: 0, nextId: 0 };
+  const parts = splitLineAligned(initial, chunkChars);
+  return {
+    chunks: parts.map((text, id) => ({ id, text })),
+    totalChars: initial.length,
+    nextId: parts.length,
+  };
+}
+
+/**
+ * Append new output to a chunked buffer while keeping completed historical chunks immutable
+ * and preserving the exact line-boundary head-trimming semantics of `appendTaskOutput`.
+ */
+export function appendTaskOutputBuffer(
+  current: TaskOutputBuffer,
+  added: string,
+  options?: { gap?: boolean; maxChars?: number; chunkChars?: number },
+): { buffer: TaskOutputBuffer; cut: boolean } {
+  if (!added) return { buffer: current, cut: false };
+  const maxChars = options?.maxChars ?? TASK_OUTPUT_KEEP_CHARS;
+  const chunkChars = options?.chunkChars ?? TASK_OUTPUT_CHUNK_CHARS;
+  const chunks = current.chunks.slice();
+  let nextId = current.nextId;
+
+  const incoming =
+    options?.gap && chunks.length > 0
+      ? `${chunks[chunks.length - 1].text.endsWith('\n') ? '' : '\n'}${TASK_OUTPUT_GAP_MARKER}\n${added}`
+      : added;
+
+  let rem = incoming;
+  if (chunks.length > 0) {
+    const last = chunks[chunks.length - 1];
+    if (!last.text.endsWith('\n')) {
+      // Never break a single line across two block elements.
+      const firstNl = rem.indexOf('\n');
+      if (firstNl === -1 || last.text.length + rem.length <= chunkChars) {
+        chunks[chunks.length - 1] = { id: last.id, text: last.text + rem };
+        rem = '';
+      } else {
+        const room = chunkChars - last.text.length;
+        const splitNl = room > firstNl ? rem.indexOf('\n', room) : firstNl;
+        const cutAt = splitNl === -1 ? rem.length : splitNl + 1;
+        chunks[chunks.length - 1] = { id: last.id, text: last.text + rem.slice(0, cutAt) };
+        rem = rem.slice(cutAt);
+      }
+    } else if (last.text.length < chunkChars && last.text.length + rem.length <= chunkChars) {
+      chunks[chunks.length - 1] = { id: last.id, text: last.text + rem };
+      rem = '';
+    }
+  }
+
+  if (rem) {
+    for (const part of splitLineAligned(rem, chunkChars)) {
+      chunks.push({ id: nextId++, text: part });
+    }
+  }
+
+  let totalChars = current.totalChars + incoming.length;
+  if (totalChars <= maxChars) {
+    return { buffer: { chunks, totalChars, nextId }, cut: false };
+  }
+
+  let drop = totalChars - maxChars;
+  while (chunks.length > 0 && drop >= chunks[0].text.length) {
+    drop -= chunks[0].text.length;
+    totalChars -= chunks[0].text.length;
+    chunks.shift();
+  }
+
+  if (chunks.length > 0) {
+    let found = false;
+    for (let i = 0; i < chunks.length; i += 1) {
+      const nl = chunks[i].text.indexOf('\n', i === 0 ? drop : 0);
+      if (nl !== -1) {
+        for (let k = 0; k < i; k += 1) totalChars -= chunks[k].text.length;
+        if (i > 0) chunks.splice(0, i);
+        const cutAt = nl + 1;
+        totalChars -= cutAt;
+        if (cutAt >= chunks[0].text.length) {
+          chunks.shift();
+        } else {
+          chunks[0] = { id: chunks[0].id, text: chunks[0].text.slice(cutAt) };
+        }
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      totalChars -= drop;
+      chunks[0] = { id: chunks[0].id, text: chunks[0].text.slice(drop) };
+    }
+  }
+
+  return { buffer: { chunks, totalChars, nextId }, cut: true };
 }
 
 /** The result of a control call as a message for the user, or null when it simply worked. */

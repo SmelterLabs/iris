@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   appendTaskOutput,
+  appendTaskOutputBuffer,
+  createTaskOutputBuffer,
   describeControlFailure,
   describeTaskStatus,
   describeUnsupportedSource,
   formatTaskElapsed,
   lastingUnsupportedSources,
   summarizeTasks,
+  TASK_OUTPUT_CHUNK_CHARS,
   TASK_OUTPUT_KEEP_CHARS,
   taskElapsedSecs,
   taskKey,
@@ -113,6 +116,95 @@ describe('withOutputGap', () => {
     expect(withOutputGap('one\n', 'nine\n')).toBe('one\n… some output is not shown here …\nnine\n');
     expect(withOutputGap('partial', 'nine\n')).toBe('partial\n… some output is not shown here …\nnine\n');
     expect(withOutputGap('', 'nine\n')).toBe('nine\n');
+  });
+});
+
+describe('chunked output buffer', () => {
+  const flatten = (buf: ReturnType<typeof createTaskOutputBuffer>) =>
+    buf.chunks.map((c) => c.text).join('');
+
+  it('splits large snapshots into line-aligned chunks and keeps historical chunks immutable on append', () => {
+    const line = '[INFO] worker step=000001 status=ok elapsed=12ms\n';
+    const initial = line.repeat(Math.ceil(TASK_OUTPUT_KEEP_CHARS / line.length)).slice(0, TASK_OUTPUT_KEEP_CHARS);
+    const delta = line.repeat(Math.ceil((TASK_OUTPUT_CHUNK_CHARS + 200) / line.length));
+
+    const buf0 = createTaskOutputBuffer(initial);
+    expect(buf0.chunks.length).toBeGreaterThanOrEqual(20);
+    expect(flatten(buf0)).toBe(initial);
+    for (let i = 0; i < buf0.chunks.length - 1; i += 1) {
+      expect(buf0.chunks[i].text.endsWith('\n')).toBe(true);
+    }
+
+    const step1 = appendTaskOutputBuffer(buf0, delta);
+    expect(step1.cut).toBe(true);
+    expect(flatten(step1.buffer)).toBe(appendTaskOutput(initial, delta).text);
+    expect(step1.buffer.totalChars).toBe(flatten(step1.buffer).length);
+
+    // Count-based win invariant: every surviving interior chunk keeps its exact object identity.
+    const oldById = new Map(buf0.chunks.map((c) => [c.id, c]));
+    let reused = 0;
+    for (const chunk of step1.buffer.chunks) {
+      if (oldById.get(chunk.id) === chunk) reused += 1;
+    }
+    expect(reused).toBeGreaterThanOrEqual(buf0.chunks.length - 3);
+  });
+
+  it('keeps partial lines intact across appends and coalesces tiny trickles', () => {
+    let buf = createTaskOutputBuffer('building');
+    expect(buf.chunks).toHaveLength(1);
+
+    buf = appendTaskOutputBuffer(buf, '... done\n').buffer;
+    expect(buf.chunks).toHaveLength(1);
+    expect(flatten(buf)).toBe('building... done\n');
+
+    for (let i = 0; i < 40; i += 1) {
+      buf = appendTaskOutputBuffer(buf, `tick ${i}\n`).buffer;
+    }
+    // Coalesced into a single small block instead of 40 tiny blocks.
+    expect(buf.chunks).toHaveLength(1);
+    expect(buf.totalChars).toBe(flatten(buf).length);
+  });
+
+  it('matches appendTaskOutput and withOutputGap byte-for-byte across edge cases', () => {
+    const maxChars = 120;
+    const chunkChars = 32;
+    const steps: Array<{ added: string; gap?: boolean }> = [
+      { added: 'alpha\nbeta\n' },
+      { added: 'partial-line' },
+      { added: '-continued\ngamma\n' },
+      { added: 'after-gap-1\nafter-gap-2\n', gap: true },
+      { added: 'line-a\nline-b\nline-c\nline-d\nline-e\nline-f\n' },
+      { added: 'no-newline-tail-'.repeat(10) },
+      { added: 'final\n', gap: true },
+      { added: '' },
+    ];
+    let flat = '';
+    let buf = createTaskOutputBuffer('', chunkChars);
+    for (const step of steps) {
+      const combined = step.added
+        ? step.gap
+          ? withOutputGap(flat, step.added)
+          : flat + step.added
+        : flat;
+      let expectedText = combined;
+      let expectedCut = false;
+      if (combined.length > maxChars) {
+        const from = combined.length - maxChars;
+        const nl = combined.indexOf('\n', from);
+        expectedText = combined.slice(nl === -1 ? from : nl + 1);
+        expectedCut = true;
+      }
+
+      const got = appendTaskOutputBuffer(buf, step.added, { gap: step.gap, maxChars, chunkChars });
+      expect(got.cut).toBe(expectedCut);
+      expect(flatten(got.buffer)).toBe(expectedText);
+      expect(got.buffer.totalChars).toBe(expectedText.length);
+      for (let i = 0; i < got.buffer.chunks.length - 1; i += 1) {
+        expect(got.buffer.chunks[i].text.endsWith('\n')).toBe(true);
+      }
+      flat = expectedText;
+      buf = got.buffer;
+    }
   });
 });
 

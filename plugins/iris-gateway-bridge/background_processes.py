@@ -495,6 +495,32 @@ def _cap_bytes(text: str, limit: int) -> tuple[str, bool]:
     return data[-limit:].decode("utf-8", errors="ignore"), True
 
 
+def _tail_lines(text: str, count: int) -> tuple[str, bool]:
+    r"""Return the last ``count`` lines of ``text`` and whether earlier lines were omitted.
+
+    Matches ``"".join(text.splitlines(keepends=True)[-count:])`` across every Python
+    line-break sequence (LF, CRLF, CR, and Unicode breaks) while scanning only a
+    bounded suffix of large buffers.
+    """
+    if not text or count <= 0:
+        return "", bool(text) and count <= 0
+    length = len(text)
+    window = max(4096, count * 128)
+    while True:
+        start = max(0, length - window)
+        # Never split a CRLF sequence across the suffix boundary.
+        if start > 0 and text[start] == "\n" and text[start - 1] == "\r":
+            start -= 1
+        lines = text[start:].splitlines(keepends=True)
+        if start == 0:
+            if len(lines) <= count:
+                return text, False
+            return "".join(lines[-count:]), True
+        if len(lines) > count:
+            return "".join(lines[-count:]), True
+        window *= 4
+
+
 def read_log(
     params: dict[str, Any],
     *,
@@ -534,8 +560,8 @@ def read_log(
         raw, truncated = buffer[since - buffer_start:], False
     else:
         reset = since is not None
-        lines = buffer.splitlines(keepends=True)
-        raw, truncated = "".join(lines[-tail_lines:]), len(lines) > tail_lines or buffer_start > 0
+        raw, tail_truncated = _tail_lines(buffer, tail_lines)
+        truncated = tail_truncated or buffer_start > 0
 
     raw_command = str(getattr(proc, "command", "") or "")
     output, byte_capped = _cap_bytes(_redact_output(_strip_ansi(raw), raw_command), max_bytes)
