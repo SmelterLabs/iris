@@ -330,6 +330,41 @@ export const EMPTY_GIT_INDEX: GitIndex = Object.freeze({
 
 const DOT_RANK: Record<GitDot, number> = { untracked: 1, added: 2, modified: 3 };
 
+interface UntrackedLookup {
+  /** Canonical untracked folder paths without trailing `/`, matched by parent-segment walk. */
+  folders: ReadonlySet<string>;
+  /** Non-canonical prefixes on a hand-built index (missing trailing `/`, `/`, or `""`). */
+  other: readonly string[];
+  source: readonly string[];
+  length: number;
+}
+
+const EMPTY_PREFIXES: readonly string[] = Object.freeze([]);
+const untrackedLookups = new WeakMap<GitIndex, UntrackedLookup>();
+
+function untrackedLookupFor(index: GitIndex): UntrackedLookup {
+  const source = index.untrackedFolders;
+  const cached = untrackedLookups.get(index);
+  if (cached && cached.source === source && cached.length === source.length) return cached;
+  const folders = new Set<string>();
+  let other: string[] | null = null;
+  for (const prefix of source) {
+    if (prefix.length > 1 && prefix.endsWith('/')) {
+      folders.add(prefix.slice(0, -1));
+    } else {
+      (other ??= []).push(prefix);
+    }
+  }
+  const built: UntrackedLookup = {
+    folders,
+    other: other ?? EMPTY_PREFIXES,
+    source,
+    length: source.length,
+  };
+  untrackedLookups.set(index, built);
+  return built;
+}
+
 /**
  * Turn a git status answer into what each row shows. A folder shows the most notable state of
  * anything inside it: modified before added before untracked.
@@ -339,6 +374,7 @@ export function buildGitIndex(outcome: GitStatusOutcome | null | undefined): Git
   const files = new Map<string, GitDot>();
   const folders = new Map<string, GitDot>();
   const untrackedFolders: string[] = [];
+  const untrackedFolderSet = new Set<string>();
   const raise = (path: string, dot: GitDot) => {
     const current = folders.get(path);
     if (!current || DOT_RANK[dot] > DOT_RANK[current]) folders.set(path, dot);
@@ -349,7 +385,10 @@ export function buildGitIndex(outcome: GitStatusOutcome | null | undefined): Git
     const dot: GitDot = entry.status === 'deleted' ? 'modified' : entry.status;
     if (entry.dir) {
       raise(path, dot);
-      if (entry.status === 'untracked') untrackedFolders.push(`${path}/`);
+      if (entry.status === 'untracked') {
+        untrackedFolders.push(`${path}/`);
+        untrackedFolderSet.add(path);
+      }
     } else if (entry.status !== 'deleted') {
       files.set(path, dot);
     }
@@ -357,7 +396,16 @@ export function buildGitIndex(outcome: GitStatusOutcome | null | undefined): Git
       raise(path.slice(0, cut), dot);
     }
   }
-  return { files, folders, untrackedFolders };
+  const index: GitIndex = { files, folders, untrackedFolders };
+  if (untrackedFolderSet.size > 0) {
+    untrackedLookups.set(index, {
+      folders: untrackedFolderSet,
+      other: EMPTY_PREFIXES,
+      source: untrackedFolders,
+      length: untrackedFolders.length,
+    });
+  }
+  return index;
 }
 
 /** The dot of a row, from its path below the root. Null for an unchanged entry. */
@@ -366,7 +414,14 @@ export function gitDotFor(index: GitIndex, relative: string | null, isFolder: bo
   // Git reports a changed submodule, which is a folder here, the way it reports a file.
   const direct = (isFolder ? index.folders.get(relative) : undefined) ?? index.files.get(relative);
   if (direct) return direct;
-  return index.untrackedFolders.some((folder) => relative.startsWith(folder)) ? 'untracked' : null;
+  if (index.untrackedFolders.length === 0) return null;
+  const { folders, other } = untrackedLookupFor(index);
+  if (folders.size > 0) {
+    for (let cut = relative.lastIndexOf('/'); cut > 0; cut = relative.lastIndexOf('/', cut - 1)) {
+      if (folders.has(relative.slice(0, cut))) return 'untracked';
+    }
+  }
+  return other.length > 0 && other.some((prefix) => relative.startsWith(prefix)) ? 'untracked' : null;
 }
 
 export const GIT_DOT_LABELS: Record<GitDot, string> = {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   EMPTY_GIT_INDEX,
   HIDDEN_NAMES,
@@ -22,7 +22,9 @@ import {
   type DirListing,
   type FolderNode,
   type FolderNodes,
+  type GitDot,
   type GitFileStatus,
+  type GitIndex,
   type TreeRow,
 } from './fileExplorer';
 
@@ -307,6 +309,174 @@ describe('git status', () => {
     expect(gitDotLabel('modified', false)).toBe('Modified');
     expect(gitDotLabel('untracked', false)).toBe('Untracked');
     expect(gitDotLabel('added', true)).toBe('Contains added files');
+  });
+
+  it('rejects sibling prefix collisions and handles deep nesting, trailing slashes and root files', () => {
+    const deep = buildGitIndex({
+      status: 'ok',
+      truncated: false,
+      entries: [
+        status('foo/', 'untracked', true),
+        status('src/app///', 'untracked', true),
+        status('a/b/c', 'untracked', true),
+      ],
+    });
+    expect(deep.untrackedFolders).toEqual(['foo/', 'src/app/', 'a/b/c/']);
+    // Prefix collisions must never match.
+    expect(gitDotFor(deep, 'foobar/file.ts', false)).toBeNull();
+    expect(gitDotFor(deep, 'foobar', true)).toBeNull();
+    expect(gitDotFor(deep, 'src/app-old/file.ts', false)).toBeNull();
+    expect(gitDotFor(deep, 'src/app2/nested/a.ts', false)).toBeNull();
+    // Root-level files without slashes must never match canonical untracked folders.
+    expect(gitDotFor(deep, 'foo', false)).toBeNull();
+    expect(gitDotFor(deep, 'README.md', false)).toBeNull();
+    // Direct and deeply nested descendants match.
+    expect(gitDotFor(deep, 'foo/bar.ts', false)).toBe('untracked');
+    expect(gitDotFor(deep, 'foo/', false)).toBe('untracked');
+    expect(gitDotFor(deep, 'src/app/index.ts', false)).toBe('untracked');
+    expect(gitDotFor(deep, 'a/b/c/d/e/f/g.ts', false)).toBe('untracked');
+    expect(gitDotFor(deep, 'a/b/c/d/e/f', true)).toBe('untracked');
+    // Normalized Windows path below root.
+    const rel = relativePath('C:\\workspace\\demo-app', 'C:\\workspace\\demo-app\\src\\app\\sub\\f.ts');
+    expect(gitDotFor(deep, rel, false)).toBe('untracked');
+  });
+
+  it('keeps modified, added and deleted precedence over an untracked ancestor folder', () => {
+    const mixed = buildGitIndex({
+      status: 'ok',
+      truncated: false,
+      entries: [
+        status('gen', 'untracked', true),
+        status('gen/out.ts', 'modified'),
+        status('gen/sub/new.ts', 'added'),
+        status('gen/del/old.ts', 'deleted'),
+      ],
+    });
+    expect(gitDotFor(mixed, 'gen', true)).toBe('modified');
+    expect(gitDotFor(mixed, 'gen/out.ts', false)).toBe('modified');
+    expect(gitDotFor(mixed, 'gen/sub', true)).toBe('added');
+    expect(gitDotFor(mixed, 'gen/sub/new.ts', false)).toBe('added');
+    expect(gitDotFor(mixed, 'gen/del', true)).toBe('modified');
+    expect(gitDotFor(mixed, 'gen/other.ts', false)).toBe('untracked');
+    expect(gitDotFor(mixed, 'gen/deep/other.ts', false)).toBe('untracked');
+  });
+
+  it('supports manually-constructed and frozen GitIndex objects, including non-canonical prefixes', () => {
+    const manual: GitIndex = Object.freeze({
+      files: new Map<string, GitDot>([['drafts/keep.ts', 'modified']]),
+      folders: new Map<string, GitDot>(),
+      untrackedFolders: ['drafts/', 'pkg/tmp/'],
+    });
+    expect(gitDotFor(manual, 'drafts/keep.ts', false)).toBe('modified');
+    expect(gitDotFor(manual, 'drafts/sub/note.md', false)).toBe('untracked');
+    expect(gitDotFor(manual, 'drafts-other/note.md', false)).toBeNull();
+    expect(gitDotFor(manual, 'pkg/tmp/a/b.ts', false)).toBe('untracked');
+
+    // Non-canonical manual entries (missing trailing slash or bare `/`) keep exact startsWith parity.
+    const nonCanonical: GitIndex = {
+      files: new Map(),
+      folders: new Map(),
+      untrackedFolders: ['foo', '/'],
+    };
+    expect(gitDotFor(nonCanonical, 'foobar', false)).toBe('untracked');
+    expect(gitDotFor(nonCanonical, '/abs/file.ts', false)).toBe('untracked');
+    expect(gitDotFor(nonCanonical, 'bar/file.ts', false)).toBeNull();
+
+    // Mutating untrackedFolders on a hand-built index is reflected on subsequent lookups.
+    const mutable: GitIndex = { files: new Map(), folders: new Map(), untrackedFolders: ['one/'] };
+    expect(gitDotFor(mutable, 'two/a.ts', false)).toBeNull();
+    mutable.untrackedFolders.push('two/');
+    expect(gitDotFor(mutable, 'two/a.ts', false)).toBe('untracked');
+  });
+
+  it('matches the original linear startsWith scan across seeded randomized paths and states', () => {
+    const referenceGitDotFor = (idx: GitIndex, relative: string | null, isFolder: boolean): GitDot | null => {
+      if (!relative) return null;
+      const direct = (isFolder ? idx.folders.get(relative) : undefined) ?? idx.files.get(relative);
+      if (direct) return direct;
+      return idx.untrackedFolders.some((folder) => relative.startsWith(folder)) ? 'untracked' : null;
+    };
+
+    let seed = 0x51a7e123;
+    const nextInt = (max: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % max;
+    };
+    const segs = ['src', 'app', 'app-old', 'pkg', 'pkg2', 'foo', 'foobar', 'lib', 'sub', 'tmp', 'gen'];
+    const makePath = (depth: number) => {
+      const parts: string[] = [];
+      for (let d = 0; d < depth; d += 1) parts.push(segs[nextInt(segs.length)]);
+      return parts.join('/');
+    };
+
+    const states: GitFileStatus['status'][] = ['modified', 'added', 'untracked', 'deleted'];
+    const entries: GitFileStatus[] = [];
+    for (let i = 0; i < 400; i += 1) {
+      const isDir = nextInt(3) === 0;
+      const st = isDir ? 'untracked' : states[nextInt(states.length)];
+      const p = makePath(1 + nextInt(5)) + (nextInt(5) === 0 ? '/' : '');
+      entries.push({ path: p, status: st, dir: isDir });
+    }
+    const built = buildGitIndex({ status: 'ok', truncated: false, entries });
+
+    const queries: Array<[string | null, boolean]> = [
+      [null, false],
+      ['', true],
+      ['/', true],
+      ['/src/app', false],
+      ['src/', false],
+    ];
+    for (let i = 0; i < 1000; i += 1) {
+      const rel = makePath(1 + nextInt(6)) + (nextInt(8) === 0 ? '.ts' : nextInt(12) === 0 ? '/' : '');
+      queries.push([rel, nextInt(3) === 0]);
+    }
+    for (const [rel, isFolder] of queries) {
+      expect(gitDotFor(built, rel, isFolder), `${rel} (dir=${isFolder})`).toBe(
+        referenceGitDotFor(built, rel, isFolder),
+      );
+    }
+  });
+
+  it('checks parent segments in O(depth) instead of scanning every untracked folder', () => {
+    const entries: GitFileStatus[] = Array.from({ length: 300 }, (_, i) =>
+      status(`untracked/pkg_${i}/sub/dir`, 'untracked', true),
+    );
+    const big = buildGitIndex({ status: 'ok', truncated: false, entries });
+    const rows = Array.from({ length: 400 }, (_, i) => `packages/app_${i % 20}/src/components/File_${i}.ts`);
+
+    const startsWithSpy = vi.spyOn(String.prototype, 'startsWith');
+    const setHasSpy = vi.spyOn(Set.prototype, 'has');
+    try {
+      for (const rel of rows) {
+        expect(gitDotFor(big, rel, false)).toBeNull();
+      }
+      // Original O(rows * untrackedFolders) scan would execute 400 * 300 = 120,000 startsWith calls.
+      expect(startsWithSpy).toHaveBeenCalledTimes(0);
+      // Each depth-4 path checks at most 4 parent prefixes in the Set, independent of the 300 folders.
+      expect(setHasSpy).toHaveBeenCalledTimes(rows.length * 4);
+    } finally {
+      startsWithSpy.mockRestore();
+      setHasSpy.mockRestore();
+    }
+
+    // Hand-built canonical GitIndex also resolves in O(depth) after one cached build.
+    const manualBig: GitIndex = {
+      files: new Map(),
+      folders: new Map(),
+      untrackedFolders: entries.map((e) => `${e.path}/`),
+    };
+    const startsWithManual = vi.spyOn(String.prototype, 'startsWith');
+    const setHasManual = vi.spyOn(Set.prototype, 'has');
+    try {
+      for (const rel of rows) {
+        expect(gitDotFor(manualBig, rel, false)).toBeNull();
+      }
+      expect(startsWithManual).toHaveBeenCalledTimes(0);
+      expect(setHasManual).toHaveBeenCalledTimes(rows.length * 4);
+    } finally {
+      startsWithManual.mockRestore();
+      setHasManual.mockRestore();
+    }
   });
 });
 
