@@ -1,6 +1,14 @@
 <script lang="ts">
   import { viewport } from '../compactViewport.svelte';
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
+  import {
+    FILE_EXPLORER_COMPACT_ROW_HEIGHT,
+    FILE_EXPLORER_DEFAULT_VIEWPORT_HEIGHT,
+    FILE_EXPLORER_DESKTOP_ROW_HEIGHT,
+    computeFileExplorerWindow,
+    scrollOffsetForFileRow,
+    shouldUpdateFileExplorerScroll,
+  } from '../fileExplorerWindow';
   import { isArtifactPreviewable, detectArtifactFormat, openInArtifacts } from '../artifacts';
   import {
     EMPTY_GIT_INDEX,
@@ -128,6 +136,11 @@
     git = EMPTY_GIT_INDEX;
     listedRoot = null;
     selectedPath = null;
+    hoveredPath = null;
+    focusedPath = null;
+    scrollTop = 0;
+    pinnedRowIndex = null;
+    if (treeEl) treeEl.scrollTop = 0;
     filter = '';
     stale = true;
     if (untrack(() => active)) loadRoot();
@@ -191,6 +204,7 @@
   const rootEntries = $derived(rootNode ? visibleEntries(rootNode.entries, showHidden) : []);
 
   function toggleFolder(entry: DirEntry) {
+    pinnedRowIndex = null;
     const next = new Set(expanded);
     if (next.has(entry.path)) {
       next.delete(entry.path);
@@ -212,16 +226,6 @@
     return gitDotFor(git, target.relative, target.entry.kind === 'folder');
   }
 
-  /** The row the Tab key lands on: the selected one while it is listed, else the first. */
-  const tabStop = $derived.by(() => {
-    const paths = query
-      ? filterView?.phase === 'done'
-        ? filterView.rows.map((row) => row.entry.path)
-        : []
-      : rows.flatMap((row) => (row.type === 'entry' ? [row.entry.path] : []));
-    return selectedPath && paths.includes(selectedPath) ? selectedPath : (paths[0] ?? null);
-  });
-
   // --- Filter -----------------------------------------------------------------------------
   let filter = $state('');
   const query = $derived(filter.trim());
@@ -234,12 +238,105 @@
   let filterToken = 0;
   let filterEl = $state<HTMLInputElement | null>(null);
 
+  // --- Virtual window ---------------------------------------------------------------------
+  let scrollTop = $state(0);
+  let viewportHeight = $state(0);
+  let measuredRowHeight = $state<number | null>(null);
+  let pinnedRowIndex = $state<number | null>(null);
+  let hoveredPath = $state<string | null>(null);
+  let focusedPath = $state<string | null>(null);
+  const rowHeight = $derived(
+    measuredRowHeight ??
+      (viewport.compact ? FILE_EXPLORER_COMPACT_ROW_HEIGHT : FILE_EXPLORER_DESKTOP_ROW_HEIGHT),
+  );
+
+  const treeWindow = $derived(
+    computeFileExplorerWindow(rows.length, scrollTop, viewportHeight, rowHeight, {
+      pinnedIndex: query ? null : pinnedRowIndex,
+    }),
+  );
+  const visibleTreeRows = $derived(
+    treeWindow.virtualized ? rows.slice(treeWindow.start, treeWindow.end) : rows,
+  );
+
+  const filterWindow = $derived(
+    filterView?.phase === 'done'
+      ? computeFileExplorerWindow(filterView.rows.length, scrollTop, viewportHeight, rowHeight, {
+          pinnedIndex: query ? pinnedRowIndex : null,
+        })
+      : null,
+  );
+  const visibleFilterRows = $derived(
+    filterView?.phase === 'done'
+      ? filterWindow?.virtualized
+        ? filterView.rows.slice(filterWindow.start, filterWindow.end)
+        : filterView.rows
+      : [],
+  );
+
+  const isVirtualized = $derived(query ? Boolean(filterWindow?.virtualized) : treeWindow.virtualized);
+
+  /** Logical entry index for O(1) keyboard navigation and tab-stop lookup. */
+  const navIndex = $derived.by(() => {
+    const rowIndexByEntryPos: number[] = [];
+    const pathByEntryPos: string[] = [];
+    const entryPosByPath = new Map<string, number>();
+    if (query) {
+      if (filterView?.phase === 'done') {
+        for (let i = 0; i < filterView.rows.length; i += 1) {
+          const path = filterView.rows[i].entry.path;
+          entryPosByPath.set(path, pathByEntryPos.length);
+          rowIndexByEntryPos.push(i);
+          pathByEntryPos.push(path);
+        }
+      }
+    } else {
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        if (row.type !== 'entry') continue;
+        entryPosByPath.set(row.entry.path, pathByEntryPos.length);
+        rowIndexByEntryPos.push(i);
+        pathByEntryPos.push(row.entry.path);
+      }
+    }
+    return { rowIndexByEntryPos, pathByEntryPos, entryPosByPath };
+  });
+
+  /** The row the Tab key lands on: the selected one while mounted, else the first mounted entry. */
+  const tabStop = $derived.by(() => {
+    if (navIndex.pathByEntryPos.length === 0) return null;
+    const win = query ? filterWindow : treeWindow;
+    if (selectedPath) {
+      const entryPos = navIndex.entryPosByPath.get(selectedPath);
+      if (entryPos !== undefined) {
+        const rowIdx = navIndex.rowIndexByEntryPos[entryPos];
+        if (!win?.virtualized || (rowIdx >= win.start && rowIdx < win.end)) {
+          return selectedPath;
+        }
+      }
+    }
+    if (win?.virtualized) {
+      if (query && filterView?.phase === 'done') {
+        return filterView.rows[win.start]?.entry.path ?? navIndex.pathByEntryPos[0];
+      }
+      for (let i = win.start; i < win.end; i += 1) {
+        const row = rows[i];
+        if (row?.type === 'entry') return row.entry.path;
+      }
+    }
+    return navIndex.pathByEntryPos[0];
+  });
+
   async function runFilter(text: string) {
     const token = ++filterToken;
     const folder = root;
     if (!folder || !agentId) return;
     const outcome = await backend.search(agentId, folder, text);
     if (token !== filterToken) return;
+    scrollTop = 0;
+    pinnedRowIndex = null;
+    hoveredPath = null;
+    focusedPath = null;
     filterView = outcome.ok
       ? { phase: 'done', query: text, rows: filterRows(outcome.entries), truncated: outcome.truncated }
       : { phase: 'failed', query: text, message: outcome.message ?? 'This folder could not be searched.' };
@@ -250,6 +347,10 @@
     clearTimeout(filterTimer);
     untrack(() => {
       filterToken += 1;
+      scrollTop = 0;
+      pinnedRowIndex = null;
+      hoveredPath = null;
+      focusedPath = null;
       if (!text) {
         filterView = null;
         return;
@@ -404,42 +505,120 @@
     });
   });
 
-  // --- Keyboard in the tree ---------------------------------------------------------------
+  // --- Keyboard & scroll geometry in the tree ---------------------------------------------
   let treeEl = $state<HTMLElement | null>(null);
 
-  function rowElements(): HTMLElement[] {
-    return Array.from(treeEl?.querySelectorAll<HTMLElement>('[data-file-row]') ?? []);
+  function measureGeometry() {
+    if (!treeEl) return;
+    const nextView = treeEl.clientHeight;
+    if (nextView > 0 && Math.abs(nextView - viewportHeight) >= 1) {
+      viewportHeight = nextView;
+    }
+    const sample = treeEl.querySelector<HTMLElement>('.iris-file-row');
+    if (sample) {
+      const h = sample.getBoundingClientRect().height;
+      if (h > 0 && (measuredRowHeight === null || Math.abs(h - measuredRowHeight) >= 0.5)) {
+        measuredRowHeight = h;
+      }
+    }
+  }
+
+  $effect(() => {
+    void viewport.compact;
+    untrack(() => {
+      measuredRowHeight = null;
+    });
+  });
+
+  $effect(() => {
+    const el = treeEl;
+    const virt = isVirtualized;
+    if (!virt || !el) {
+      untrack(() => {
+        if (scrollTop !== 0) scrollTop = 0;
+        if (pinnedRowIndex !== null) pinnedRowIndex = null;
+        if (hoveredPath !== null) hoveredPath = null;
+        if (focusedPath !== null) focusedPath = null;
+      });
+      return;
+    }
+    untrack(() => {
+      scrollTop = el.scrollTop;
+      measureGeometry();
+    });
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => measureGeometry());
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  function handleScroll() {
+    if (!treeEl) return;
+    const next = treeEl.scrollTop;
+    const maxScroll = Math.max(0, treeEl.scrollHeight - treeEl.clientHeight);
+    if (pinnedRowIndex !== null) pinnedRowIndex = null;
+    if (!shouldUpdateFileExplorerScroll(scrollTop, next, rowHeight, maxScroll)) return;
+    scrollTop = next;
+  }
+
+  function findRowElement(path: string): HTMLElement | null {
+    if (!treeEl) return null;
+    for (const el of treeEl.querySelectorAll<HTMLElement>('[data-file-row]')) {
+      if (el.dataset.path === path) return el;
+    }
+    return null;
+  }
+
+  async function focusEntryAt(next: number) {
+    const count = navIndex.pathByEntryPos.length;
+    if (count === 0) return;
+    const clamped = Math.max(0, Math.min(count - 1, next));
+    const targetPath = navIndex.pathByEntryPos[clamped];
+    const rowIdx = navIndex.rowIndexByEntryPos[clamped];
+    selectedPath = targetPath;
+
+    if (isVirtualized) {
+      const currentScroll = treeEl?.scrollTop ?? scrollTop;
+      const viewH = treeEl?.clientHeight || viewportHeight || FILE_EXPLORER_DEFAULT_VIEWPORT_HEIGHT;
+      const nextScroll = scrollOffsetForFileRow(currentScroll, viewH, rowIdx, rowHeight);
+      if (treeEl && nextScroll !== currentScroll) {
+        treeEl.scrollTop = nextScroll;
+      }
+      if (nextScroll !== scrollTop) scrollTop = nextScroll;
+      pinnedRowIndex = rowIdx;
+    }
+
+    let element = findRowElement(targetPath);
+    if (!element) {
+      await tick();
+      element = findRowElement(targetPath);
+    }
+    if (element) {
+      element.focus({ preventScroll: isVirtualized });
+    }
   }
 
   function handleRowKeydown(e: KeyboardEvent, target: Target, isExpanded: boolean) {
     if (e.target !== e.currentTarget) return;
     const entry = target.entry;
-    const row = e.currentTarget as HTMLElement;
-    const all = rowElements();
-    const index = all.indexOf(row);
-    const focusAt = (next: number) => {
-      const element = all[Math.max(0, Math.min(all.length - 1, next))];
-      if (element) {
-        element.focus();
-        selectedPath = element.dataset.path ?? null;
-      }
-    };
+    const index = navIndex.entryPosByPath.get(entry.path) ?? -1;
+    if (index < 0) return;
     switch (e.key) {
       case 'ArrowDown':
-        focusAt(index + 1);
+        void focusEntryAt(index + 1);
         break;
       case 'ArrowUp':
-        focusAt(index - 1);
+        void focusEntryAt(index - 1);
         break;
       case 'Home':
-        focusAt(0);
+        void focusEntryAt(0);
         break;
       case 'End':
-        focusAt(all.length - 1);
+        void focusEntryAt(navIndex.pathByEntryPos.length - 1);
         break;
       case 'ArrowRight':
         if (entry.kind !== 'folder' || query) return;
-        if (isExpanded) focusAt(index + 1);
+        if (isExpanded) void focusEntryAt(index + 1);
         else toggleFolder(entry);
         break;
       case 'ArrowLeft':
@@ -475,6 +654,11 @@
   {@const isFolder = entry.kind === 'folder'}
   {@const target = { entry, relative }}
   {@const dot = dotOf(target)}
+  {@const showDesktopActions =
+    !isVirtualized ||
+    hoveredPath === entry.path ||
+    focusedPath === entry.path ||
+    selectedPath === entry.path}
   <div
     class="iris-file-row {selectedPath === entry.path ? 'iris-file-row-selected' : ''}"
     style="padding-left: {6 + depth * 14}px"
@@ -490,6 +674,20 @@
     data-hidden={entry.hidden || undefined}
     onclick={() => activate(entry)}
     onkeydown={(e) => handleRowKeydown(e, target, isExpanded)}
+    onmouseenter={isVirtualized && !viewport.compact ? () => (hoveredPath = entry.path) : undefined}
+    onmouseleave={isVirtualized && !viewport.compact
+      ? () => {
+          if (hoveredPath === entry.path) hoveredPath = null;
+        }
+      : undefined}
+    onfocusin={isVirtualized && !viewport.compact ? () => (focusedPath = entry.path) : undefined}
+    onfocusout={isVirtualized && !viewport.compact
+      ? (e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null) && focusedPath === entry.path) {
+            focusedPath = null;
+          }
+        }
+      : undefined}
     use:menuTarget={{ label: `Actions for ${entry.name}`, exclusive: true, items: () => entryMenu(target) }}
   >
     <span class="iris-file-twist {isExpanded ? 'iris-file-twist-open' : ''}">
@@ -522,55 +720,55 @@
       >
         <SidebarIcon name="kebab" size={16} />
       </button>
-    {:else}
-    <span class="iris-file-actions">
-      {#if canOpen(entry)}
+    {:else if showDesktopActions}
+      <span class="iris-file-actions">
+        {#if canOpen(entry)}
+          <button
+            type="button"
+            class="iris-file-action"
+            title="Open in Artifacts"
+            aria-label="Open {entry.name} in Artifacts"
+            tabindex="-1"
+            data-file-action="open"
+            onclick={(e) => {
+              e.stopPropagation();
+              selectedPath = entry.path;
+              openEntry(entry);
+            }}
+          >
+            <FileExplorerIcon name="open" class="h-3 w-3" />
+          </button>
+        {/if}
         <button
           type="button"
           class="iris-file-action"
-          title="Open in Artifacts"
-          aria-label="Open {entry.name} in Artifacts"
+          title={canAttach ? 'Attach to chat' : 'Open a chat to attach files'}
+          aria-label="Attach {entry.name} to the chat"
           tabindex="-1"
-          data-file-action="open"
+          disabled={!canAttach}
+          data-file-action="attach"
           onclick={(e) => {
             e.stopPropagation();
-            selectedPath = entry.path;
-            openEntry(entry);
+            attachEntry(target);
           }}
         >
-          <FileExplorerIcon name="open" class="h-3 w-3" />
+          <FileExplorerIcon name="attach" class="h-3 w-3" />
         </button>
-      {/if}
-      <button
-        type="button"
-        class="iris-file-action"
-        title={canAttach ? 'Attach to chat' : 'Open a chat to attach files'}
-        aria-label="Attach {entry.name} to the chat"
-        tabindex="-1"
-        disabled={!canAttach}
-        data-file-action="attach"
-        onclick={(e) => {
-          e.stopPropagation();
-          attachEntry(target);
-        }}
-      >
-        <FileExplorerIcon name="attach" class="h-3 w-3" />
-      </button>
-      <button
-        type="button"
-        class="iris-file-action"
-        title="Copy relative path"
-        aria-label="Copy the relative path of {entry.name}"
-        tabindex="-1"
-        data-file-action="copy"
-        onclick={(e) => {
-          e.stopPropagation();
-          void copyPath(target, 'relative');
-        }}
-      >
-        <FileExplorerIcon name="copy" class="h-3 w-3" />
-      </button>
-    </span>
+        <button
+          type="button"
+          class="iris-file-action"
+          title="Copy relative path"
+          aria-label="Copy the relative path of {entry.name}"
+          tabindex="-1"
+          data-file-action="copy"
+          onclick={(e) => {
+            e.stopPropagation();
+            void copyPath(target, 'relative');
+          }}
+        >
+          <FileExplorerIcon name="copy" class="h-3 w-3" />
+        </button>
+      </span>
     {/if}
     {#if dot}
       <span
@@ -708,7 +906,7 @@
               clearFilter();
             } else if (e.key === 'ArrowDown') {
               e.preventDefault();
-              rowElements()[0]?.focus();
+              void focusEntryAt(0);
             }
           }}
         />
@@ -751,10 +949,17 @@
           role="tree"
           aria-label="Files matching the filter"
           data-files-results
+          onscroll={isVirtualized ? handleScroll : undefined}
         >
-          {#each filterView.rows as row (row.key)}
+          {#if filterWindow && filterWindow.topPad > 0}
+            <div aria-hidden="true" data-files-spacer="top" style:height="{filterWindow.topPad}px"></div>
+          {/if}
+          {#each visibleFilterRows as row (row.key)}
             {@render entryRow(row.entry, 0, false, false, row.folder, row.relative)}
           {/each}
+          {#if filterWindow && filterWindow.bottomPad > 0}
+            <div aria-hidden="true" data-files-spacer="bottom" style:height="{filterWindow.bottomPad}px"></div>
+          {/if}
           {#if filterView.truncated}
             <p class="iris-file-note" style="padding-left: 26px">
               Only the first {filterView.rows.length} matches are listed. Type more to narrow them.
@@ -812,8 +1017,12 @@
         aria-label="Project files"
         aria-busy={refreshing}
         data-files-tree
+        onscroll={isVirtualized ? handleScroll : undefined}
       >
-        {#each rows as row (row.key)}
+        {#if treeWindow.topPad > 0}
+          <div aria-hidden="true" data-files-spacer="top" style:height="{treeWindow.topPad}px"></div>
+        {/if}
+        {#each visibleTreeRows as row (row.key)}
           {#if row.type === 'entry'}
             {@render entryRow(
               row.entry,
@@ -840,6 +1049,9 @@
             </p>
           {/if}
         {/each}
+        {#if treeWindow.bottomPad > 0}
+          <div aria-hidden="true" data-files-spacer="bottom" style:height="{treeWindow.bottomPad}px"></div>
+        {/if}
         {#if rootNode.truncated}
           <p class="iris-file-note" style="padding-left: 26px">
             Only the first {rootNode.entries.length} items are listed.
