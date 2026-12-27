@@ -30,6 +30,8 @@ import logging
 import os
 import stat
 import string
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
@@ -48,6 +50,12 @@ MAX_GIT_PARENTS = 40
 MAX_HEAD_BYTES = 512
 
 _WINDOWS_HIDDEN_OR_SYSTEM = 0x2 | 0x4
+_WINDOWS_ROOTS_TTL_SECONDS = 10.0
+_SEM_FAILCRITICALERRORS = 0x0001
+
+_roots_lock = threading.Lock()
+_roots_cache: Optional[tuple[int, float, tuple[str, ...]]] = None
+_kernel32_handle: Any = None
 
 
 class FolderError(Exception):
@@ -172,16 +180,79 @@ def git_info(path: str) -> dict[str, Any]:
     return {"is_repo": False, "is_root": False, "branch": None}
 
 
+def _kernel32() -> Any:
+    global _kernel32_handle
+    if _kernel32_handle is None:
+        import ctypes
+        from ctypes import wintypes
+
+        dll = ctypes.WinDLL("kernel32", use_last_error=True)
+        dll.GetLogicalDrives.argtypes = ()
+        dll.GetLogicalDrives.restype = wintypes.DWORD
+        set_mode = getattr(dll, "SetThreadErrorMode", None)
+        if set_mode is not None:
+            set_mode.argtypes = (wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+            set_mode.restype = wintypes.BOOL
+        _kernel32_handle = dll
+    return _kernel32_handle
+
+
+def _windows_logical_drives_mask() -> Optional[int]:
+    try:
+        mask = int(_kernel32().GetLogicalDrives())
+    except (AttributeError, ImportError, OSError, ValueError):
+        return None
+    return mask or None
+
+
+def _probe_windows_roots(mask: Optional[int]) -> list[str]:
+    set_mode = getattr(_kernel32_handle, "SetThreadErrorMode", None)
+    old_mode: Any = None
+    restore_mode = False
+    if set_mode is not None:
+        import ctypes
+        from ctypes import wintypes
+
+        old_mode = wintypes.DWORD(0)
+        restore_mode = bool(set_mode(_SEM_FAILCRITICALERRORS, ctypes.byref(old_mode)))
+    try:
+        roots = []
+        for index, letter in enumerate(string.ascii_uppercase):
+            if mask is not None and not (mask & (1 << index)):
+                continue
+            drive = f"{letter}:\\"
+            if os.path.isdir(drive):
+                roots.append(drive)
+        return roots
+    finally:
+        if restore_mode and set_mode is not None:
+            set_mode(old_mode.value, None)
+
+
+def clear_roots_cache() -> None:
+    """Drop the cached Windows drive list so the next call probes fresh."""
+    global _roots_cache
+    with _roots_lock:
+        _roots_cache = None
+
+
 def filesystem_roots() -> list[str]:
     """Top-level places to start browsing from: ``/``, or the drives on Windows."""
     if os.name != "nt":
         return ["/"]
-    roots = []
-    for letter in string.ascii_uppercase:
-        drive = f"{letter}:\\"
-        if os.path.isdir(drive):
-            roots.append(drive)
-    return roots
+    global _roots_cache
+    with _roots_lock:
+        mask = _windows_logical_drives_mask()
+        if mask is None:
+            return _probe_windows_roots(None)
+        now = time.monotonic()
+        if _roots_cache is not None:
+            cached_mask, cached_at, cached_roots = _roots_cache
+            if cached_mask == mask and (now - cached_at) < _WINDOWS_ROOTS_TTL_SECONDS:
+                return list(cached_roots)
+        roots = _probe_windows_roots(mask)
+        _roots_cache = (mask, now, tuple(roots))
+        return list(roots)
 
 
 def describe_folder(
@@ -222,6 +293,13 @@ def describe_folder(
         except OSError:
             raise FolderError("This folder cannot be listed on the host.", 400, "invalid_path") from None
 
+    roots = filesystem_roots()
+    if os.name == "nt" and len(path) >= 2 and path[1] == ":" and path[0].isascii() and path[0].isalpha():
+        drive_root = f"{path[0].upper()}:\\"
+        if drive_root not in roots:
+            clear_roots_cache()
+            roots = filesystem_roots()
+
     return {
         "bridge": {"version": BRIDGE_API_VERSION},
         "path": path,
@@ -229,7 +307,7 @@ def describe_folder(
         "parent": parent_of(path),
         "separator": os.sep,
         "home": home_dir,
-        "roots": filesystem_roots(),
+        "roots": roots,
         "entries": entries,
         "truncated": truncated,
         "git": git_info(path),
