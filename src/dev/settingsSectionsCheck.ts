@@ -30,6 +30,39 @@ if (new URLSearchParams(window.location.search).get('routes') === '0') {
 
 const fakeBackend = {
   invoke: async (command: string, args?: Record<string, unknown>): Promise<unknown> => {
+    if (command === 'get_agent_models_bundle') {
+      const ids = Array.isArray(args?.agentIds) ? args.agentIds.map(String) : [];
+      const catalogs: unknown[] = [];
+      const agents = await Promise.all(
+        ids.map(async (agentId) => {
+          let modelOptionsIndex: number | null = null;
+          let modelOptionsError: string | null = null;
+          try {
+            const opts = await fakeBackend.invoke('get_model_options', { agentId });
+            catalogs.push(opts);
+            modelOptionsIndex = catalogs.length - 1;
+          } catch (err) {
+            modelOptionsError = err instanceof Error ? err.message : String(err);
+          }
+          const [fallbackChain, delegationDefaults, toolRoutes, delegationRouting] = await Promise.all([
+            fakeBackend.invoke('get_agent_fallback_chain', { agentId }).catch(() => null),
+            fakeBackend.invoke('get_agent_delegation_defaults', { agentId }).catch(() => null),
+            fakeBackend.invoke('get_agent_tool_routes', { agentId }).catch(() => null),
+            fakeBackend.invoke('get_delegation_routing', { agentId }).catch(() => null),
+          ]);
+          return {
+            agentId,
+            modelOptionsIndex,
+            modelOptionsError,
+            fallbackChain,
+            delegationDefaults,
+            toolRoutes,
+            delegationRouting,
+          };
+        }),
+      );
+      return { catalogs, agents };
+    }
     if (command === 'get_model_options') {
       const options = CHECK_MODEL_OPTIONS[String(args?.agentId)];
       if (!options) throw new Error('Gateway is offline.');

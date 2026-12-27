@@ -2028,6 +2028,7 @@ pub fn run() {
             control_background_task,
             get_delegation_routing,
             set_delegation_backend,
+            agent_models::get_agent_models_bundle,
             agent_models::get_agent_fallback_chain,
             agent_models::set_agent_fallback_chain,
             agent_models::get_agent_delegation_defaults,

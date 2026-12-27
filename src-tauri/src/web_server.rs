@@ -789,6 +789,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             )
             .await,
         ),
+        "get_agent_models_bundle" => map_cmd(
+            agent_models::get_agent_models_bundle(state, req_arg(&args, "agentIds")?).await,
+        ),
         "get_agent_fallback_chain" => map_cmd(
             agent_models::get_agent_fallback_chain(state, req_arg(&args, "agentId")?).await,
         ),
