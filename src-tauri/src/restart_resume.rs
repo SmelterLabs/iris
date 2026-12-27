@@ -1750,11 +1750,7 @@ async fn reconcile_claimed_entry(
         let pick = ctx
             .gateway
             .session_model_choice(&entry.agent_id, &entry.session_id)
-            .map(|choice| ModelPick {
-                effort: choice.reasoning_effort(),
-                model: choice.model,
-                provider: choice.provider,
-            });
+            .map(ModelPick::from);
         match link
             .send_turn(
                 &entry.session_id,

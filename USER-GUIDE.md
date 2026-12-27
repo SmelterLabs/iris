@@ -585,6 +585,10 @@ When an agent in a chat schedules jobs (for example, research batches to run ove
 
 Hermes on each host owns your model providers, logins, API keys and fallback models. Iris shows what each gateway reports, lets you choose models, and sends your choices to the gateway. Iris never stores a provider credential.
 
+### Fast mode
+
+Choose a supported model and press **Fast** beside the model button. **✓ Fast** means Iris requests priority processing for this chat. Press it again for normal speed. Fast can cost more or consume plan limits faster. Availability and actual speed depend on the provider and account. Changing reasoning effort keeps your choice; switching models does not turn Fast on for the new model. This does not change the agent default.
+
 ### Choosing a model for a session
 
 The model button sits in the row under the message box, next to the **+** (Attach), agent and folder buttons. It shows the model's logo and name, followed by the reasoning effort in use (for example **Fable 5.2 · High**). Click it, or type `/model` in the message box, to open the model picker above the message box.

@@ -90,6 +90,7 @@ interface StoredSession {
   provider: string | null;
   model: string | null;
   reasoningEffort: string | null;
+  fast?: boolean;
   pinned: boolean;
   archived: boolean;
   createdAt: number;
@@ -420,6 +421,7 @@ function summarize(stored: StoredSession): SessionSummary {
     model: stored.model,
     provider: stored.provider,
     reasoningEffort: stored.reasoningEffort,
+    fast: stored.fast,
     status: stored.archived ? 'archived' : 'idle',
     pinned: stored.pinned,
     archived: stored.archived,
@@ -1581,6 +1583,8 @@ const handlers: Record<string, Handler> = {
     if (typeof choice.provider === 'string') session.provider = choice.provider;
     if (typeof choice.model === 'string') session.model = choice.model;
     session.reasoningEffort = str(record(choice.model_options).reasoning_effort);
+    const fast = record(choice.model_options).fast;
+    session.fast = typeof fast === 'boolean' ? fast : undefined;
     return { ok: true, model: session.model, provider: session.provider };
   },
   set_session_workspace: ({ agentId, sessionId, cwd }) => {

@@ -857,6 +857,7 @@ struct SessionTrack {
     model: Option<String>,
     provider: Option<String>,
     effort: Option<String>,
+    fast: Option<bool>,
     counters: Option<Counters>,
     provider_seen: Option<String>,
     prompts: HashMap<String, Prompt>,
@@ -1142,6 +1143,18 @@ pub struct ModelPick {
     pub model: String,
     pub provider: Option<String>,
     pub effort: Option<String>,
+    pub fast: Option<bool>,
+}
+
+impl From<crate::session_models::SessionModelChoice> for ModelPick {
+    fn from(choice: crate::session_models::SessionModelChoice) -> Self {
+        Self {
+            fast: choice.fast(),
+            effort: choice.reasoning_effort(),
+            model: choice.model,
+            provider: choice.provider,
+        }
+    }
 }
 
 /// A picture sent with a message.
@@ -2737,6 +2750,11 @@ impl HostLink {
         track.model = info("model").or(track.model.take());
         track.provider = info("provider").or(track.provider.take());
         track.effort = info("reasoning_effort").or(track.effort.take());
+        track.fast = snapshot.pointer("/info/service_tier").and_then(Value::as_str).and_then(|tier| match tier {
+            "priority" => Some(true),
+            "normal" => Some(false),
+            _ => None,
+        });
         if let Some(counters) = snapshot.pointer("/info/usage").and_then(Counters::from_payload) {
             track.counters = Some(counters);
         }
@@ -3324,6 +3342,30 @@ impl HostLink {
         let conn = self.connection().await?;
         let _op = self.ops.lock().await;
         let key = SessionKey::new(agent_id, session_id);
+        // Session speed is independent of the revision-fenced model mutation.
+        let apply_speed = async {
+            let Some(fast) = pick.fast else { return Ok(()); };
+            let tier = if fast { "priority" } else { "normal" };
+            let mut params = json!({ "session_id": session_id, "key": "service_tier", "value": tier });
+            if let Some(profile) = profile {
+                params["profile"] = json!(profile);
+            }
+            let ack = conn.call("config.set", params, CALL_TIMEOUT).await?;
+            if ack["scope"] != "session" || ack["value"] != tier || ack["key"] != "service_tier" {
+                return Err(LinkError::Other("Gateway did not confirm session speed.".into()));
+            }
+            if let Some(track) = self.lock().sessions.get_mut(&key) {
+                track.fast = Some(fast);
+            }
+            Ok(())
+        };
+        let speed_only = pick.fast.is_some() && self.lock().sessions.get(&key).is_some_and(|t| {
+            t.model.as_ref() == Some(&pick.model) && t.provider == pick.provider
+                && (pick.effort.is_none() || t.effort == pick.effort)
+        });
+        if speed_only {
+            return apply_speed.await;
+        }
         let mut payload = Map::new();
         payload.insert("model".into(), json!(pick.model));
         if let Some(provider) = pick.provider.as_deref() {
@@ -3366,8 +3408,7 @@ impl HostLink {
                             continue;
                         }
                     }
-                    let mut state = self.lock();
-                    if let Some(track) = state.sessions.get_mut(&key) {
+                    if let Some(track) = self.lock().sessions.get_mut(&key) {
                         if let Some(r) = answer.get("revision").and_then(Value::as_i64) {
                             track.revision = track.revision.max(r);
                         }
@@ -3379,7 +3420,7 @@ impl HostLink {
                         track.provider = pick.provider.clone().or(track.provider.take());
                         track.effort = pick.effort.clone().or(track.effort.take());
                     }
-                    return Ok(());
+                    return apply_speed.await;
                 }
                 Err(LinkError::Refused { reason, data })
                     if reason == "revision_conflict"
@@ -3426,15 +3467,15 @@ impl HostLink {
                     t.model.as_deref() != Some(pick.model.as_str())
                         || (pick.provider.is_some() && t.provider != pick.provider)
                         || (pick.effort.is_some() && t.effort != pick.effort)
+                        || (pick.fast.is_some() && t.fast != pick.fast)
                 })
             };
-            if differs
-                && self
-                    .set_model(agent_id, profile, session_id, pick)
-                    .await
-                    .is_err()
-            {
-                override_pick = Some(pick.clone());
+            if differs {
+                if let Err(err) = self.set_model(agent_id, profile, session_id, pick).await {
+                    // A one-turn model override cannot carry a speed control.
+                    if pick.fast.is_some() { return Err(err); }
+                    override_pick = Some(pick.clone());
+                }
             }
         }
 
@@ -4045,6 +4086,7 @@ impl HostLink {
                 execution_generation: generation,
                 prompt_id: prompt_id.to_string(),
                 choice: answer.to_string(),
+                include: None,
             };
             (
                 "approval.respond",
@@ -4099,6 +4141,7 @@ impl HostLink {
             execution_generation: generation,
             text: text.to_string(),
             voice_aside: voice_aside.then(live_voice_aside),
+            attachments: None,
         };
         let answer = conn
             .call(
@@ -4137,8 +4180,9 @@ impl HostLink {
         if queued {
             let req = PromptCancelParams {
                 session_id,
-                admission_id: admission.clone(),
+                admission_id: Some(admission.clone()),
                 profile: profile.map(str::to_string),
+                ..Default::default()
             };
             let answer = conn
                 .call(
@@ -4788,23 +4832,7 @@ use crate::IrisState as State;
 
 /// A model choice as the interface sends it (`{ provider, model, model_options }`).
 pub fn pick_from_body(body: &Value) -> Option<ModelPick> {
-    let model = body
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|m| !m.is_empty())?;
-    let text = |value: Option<&Value>| {
-        value
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-    };
-    Some(ModelPick {
-        model: model.to_string(),
-        provider: text(body.get("provider")),
-        effort: text(body.pointer("/model_options/reasoning_effort")),
-    })
+    crate::session_models::SessionModelChoice::from_request_body(body).map(ModelPick::from)
 }
 
 /// Parses a `NativeHttpResponse` body as JSON or returns an informative `LinkError` (never
