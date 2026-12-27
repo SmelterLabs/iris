@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
+import hljs from 'highlight.js/lib/core';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { codeBlockText } from '../codeBlock';
 import { inlineMediaCache, type InlineMediaResult } from '../inlineMedia';
 import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
 import ReplyMarkdown from './ReplyMarkdown.svelte';
@@ -461,5 +463,83 @@ describe('ReplyMarkdown', () => {
     chips[1].click();
     expect(openArtifact.mock.calls).toEqual([['agent-alpha', '/workspace/demo-app/report.pdf']]);
     expect(openFile.mock.calls).toEqual([['agent-alpha', '/workspace/demo-app/budget.xlsx']]);
+  });
+
+  it('defers highlight.js during an actively streaming unclosed code fence and highlights once closed', () => {
+    const spy = vi.spyOn(hljs, 'highlight');
+    try {
+      const props = $state({
+        text: 'Intro\n\n```ts\nconst line0 = 0;',
+        agentId: 'agent-alpha',
+        streaming: true,
+        onPreview: vi.fn(),
+      });
+      mounted = mount(ReplyMarkdown, { target: document.body, props });
+      flushSync();
+      for (let i = 1; i < 15; i += 1) {
+        props.text += `\nconst line${i} = ${i};`;
+        flushSync();
+      }
+      expect(spy).toHaveBeenCalledTimes(0);
+      expect(document.querySelector('.iris-code-block .hljs-keyword')).toBeNull();
+      expect(codeBlockText(document.querySelector('.iris-code-block'))).toContain('const line14 = 14;');
+
+      props.text += '\n```';
+      props.streaming = false;
+      flushSync();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('.iris-code-block .hljs-keyword')).not.toBeNull();
+      expect(codeBlockText(document.querySelector('.iris-code-block'))).toContain('const line14 = 14;');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('lazily highlights deferred code blocks via IntersectionObserver when they enter view', () => {
+    const spy = vi.spyOn(hljs, 'highlight');
+    const originalIO = globalThis.IntersectionObserver;
+    const observed: Element[] = [];
+    let trigger!: IntersectionObserverCallback;
+    const MockObserver = function (this: IntersectionObserver, cb: IntersectionObserverCallback) {
+      trigger = cb;
+      return {
+        root: null,
+        rootMargin: '',
+        scrollMargin: '',
+        thresholds: [],
+        observe: (el: Element) => {
+          observed.push(el);
+        },
+        unobserve: () => {},
+        disconnect: () => {},
+        takeRecords: () => [],
+      };
+    } as unknown as typeof IntersectionObserver;
+    globalThis.IntersectionObserver = MockObserver;
+    try {
+      const blockBody = Array.from({ length: 40 }, (_, i) => `export const value_${i}: number = ${i} * 3;`).join('\n');
+      const md = Array.from({ length: 20 }, (_, i) => `### Block ${i}\n\n\`\`\`ts\n${blockBody}\n\`\`\``).join('\n\n');
+      mounted = mount(ReplyMarkdown, {
+        target: document.body,
+        props: { text: md, agentId: 'agent-alpha', streaming: false, onPreview: vi.fn() },
+      });
+      flushSync();
+
+      const syncCalls = spy.mock.calls.length;
+      expect(syncCalls).toBeGreaterThan(0);
+      expect(syncCalls).toBeLessThan(20);
+      expect(observed.length).toBe(20 - syncCalls);
+
+      const lastCode = observed[observed.length - 1] as HTMLElement;
+      const beforeText = codeBlockText(lastCode.closest('.iris-code-block'));
+      expect(lastCode.querySelector('.hljs-keyword')).toBeNull();
+      trigger([{ isIntersecting: true, target: lastCode } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
+      expect(spy).toHaveBeenCalledTimes(syncCalls + 1);
+      expect(lastCode.querySelector('.hljs-keyword')).not.toBeNull();
+      expect(codeBlockText(lastCode.closest('.iris-code-block'))).toBe(beforeText);
+    } finally {
+      globalThis.IntersectionObserver = originalIO;
+      spy.mockRestore();
+    }
   });
 });

@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
-import { renderMarkdown } from './markdown';
+import hljs from 'highlight.js/lib/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { codeBlockText } from './codeBlock';
+import {
+  MAX_HIGHLIGHT_BLOCK_CHARS,
+  MAX_HIGHLIGHT_LINE_CHARS,
+  MAX_SYNC_HIGHLIGHT_CHARS,
+  highlightPendingCodeElement,
+  renderMarkdown,
+} from './markdown';
 
 describe('renderMarkdown', () => {
   it('renders GFM tables inside a scrollable wrapper and highlights fenced code blocks', () => {
@@ -118,5 +126,94 @@ describe('renderMarkdown', () => {
     const after = renderMarkdown('[`a/b.ts`](https://example.com/x) then `src/c.ts`', { cache: false });
     expect(after.match(/data-artifact-path=/g)).toHaveLength(1);
     expect(after).toContain(`data-artifact-path="${encodeURIComponent('src/c.ts')}"`);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('caps syntax highlighting on huge blocks and oversized single lines while escaping HTML safely', () => {
+    const spy = vi.spyOn(hljs, 'highlight');
+    const xss = `<script>window.__xss=1</script><img src=x onerror="window.__xss=2"> & "q'`;
+    const hugeBody = `${xss}\n${'const n: number = 1;\n'.repeat(Math.ceil(MAX_HIGHLIGHT_BLOCK_CHARS / 21) + 5)}`;
+    expect(hugeBody.length).toBeGreaterThan(MAX_HIGHLIGHT_BLOCK_CHARS);
+
+    const hugeRoot = document.createElement('div');
+    hugeRoot.innerHTML = renderMarkdown('```ts\n' + hugeBody + '```', { cache: false });
+    expect(spy).toHaveBeenCalledTimes(0);
+    expect(hugeRoot.querySelector('script, img')).toBeNull();
+    expect(hugeRoot.querySelector('code[data-hljs-pending]')).toBeNull();
+    expect(codeBlockText(hugeRoot.querySelector('.iris-code-block'))).toContain(xss);
+
+    // A single minified line under the total cap still skips highlighting.
+    const minified = `{"xss":"${xss}","data":"${'a'.repeat(MAX_HIGHLIGHT_LINE_CHARS + 50)}"}`;
+    expect(minified.length).toBeLessThan(MAX_HIGHLIGHT_BLOCK_CHARS);
+    const minRoot = document.createElement('div');
+    minRoot.innerHTML = renderMarkdown('```json\n' + minified + '\n```', { cache: false });
+    expect(spy).toHaveBeenCalledTimes(0);
+    expect(minRoot.querySelector('script, img')).toBeNull();
+    expect(codeBlockText(minRoot.querySelector('.iris-code-block'))).toBe(minified);
+  });
+
+  it('defers highlighting on unclosed streaming fences until closed or settled, without polluting cache', () => {
+    const spy = vi.spyOn(hljs, 'highlight');
+    const xss = '<script>boom()</script>';
+    const unclosedSamples = [
+      `\`\`\`ts\nconst s = "${xss}";\nconst a = 1;`,
+      `~~~ts\nconst b = 2;`,
+      `\`\`\`\`ts\nconst c = 3;\n\`\`\`\nconst d = 4;`,
+    ];
+    for (const sample of unclosedSamples) {
+      const html = renderMarkdown(sample, { streaming: true });
+      const root = document.createElement('div');
+      root.innerHTML = html;
+      expect(root.querySelector('script')).toBeNull();
+      expect(root.querySelector('span[class^="hljs-"]')).toBeNull();
+      expect(root.querySelector('code[data-hljs-pending]')).toBeNull();
+    }
+    expect(spy).toHaveBeenCalledTimes(0);
+
+    // A closed fence earlier in a streaming reply still highlights while a trailing unclosed fence defers.
+    const mixedHtml = renderMarkdown('```ts\nconst done = 1;\n```\n\n```ts\nconst wip = 2;', { streaming: true });
+    expect(spy).toHaveBeenCalledTimes(1);
+    const mixedRoot = document.createElement('div');
+    mixedRoot.innerHTML = mixedHtml;
+    const blocks = mixedRoot.querySelectorAll('.iris-code-block');
+    expect(blocks[0]?.querySelector('.hljs-keyword')).not.toBeNull();
+    expect(blocks[1]?.querySelector('.hljs-keyword')).toBeNull();
+
+    // Settling an unclosed fence (streaming: false) highlights and does not hit any stale cache.
+    const settledHtml = renderMarkdown(unclosedSamples[0]);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(settledHtml).toContain('hljs-keyword');
+    const settledRoot = document.createElement('div');
+    settledRoot.innerHTML = settledHtml;
+    expect(settledRoot.querySelector('script')).toBeNull();
+    expect(codeBlockText(settledRoot.querySelector('.iris-code-block'))).toContain(xss);
+  });
+
+  it('bounds synchronous highlighting across many code blocks and supports lazy highlighting', () => {
+    const spy = vi.spyOn(hljs, 'highlight');
+    const blockBody = Array.from({ length: 30 }, (_, i) => `export const v_${i}: number = ${i} * 2 + 1;`).join('\n');
+    const md = Array.from({ length: 50 }, (_, i) => `### Block ${i}\n\n\`\`\`ts\n${blockBody}\n\`\`\``).join('\n\n');
+
+    const root = document.createElement('div');
+    root.innerHTML = renderMarkdown(md, { cache: false });
+    const expectedSync = Math.max(1, Math.floor(MAX_SYNC_HIGHLIGHT_CHARS / blockBody.length));
+    expect(spy).toHaveBeenCalledTimes(expectedSync);
+
+    const pending = root.querySelectorAll<HTMLElement>('code[data-hljs-pending="ts"]');
+    expect(pending).toHaveLength(50 - expectedSync);
+
+    const target = pending[pending.length - 1];
+    const beforeText = codeBlockText(target.closest('.iris-code-block'));
+    expect(highlightPendingCodeElement(target)).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(expectedSync + 1);
+    expect(target.dataset.hljsPending).toBeUndefined();
+    expect(target.querySelector('.hljs-keyword')).not.toBeNull();
+    expect(codeBlockText(target.closest('.iris-code-block'))).toBe(beforeText);
+    // Second call is a no-op.
+    expect(highlightPendingCodeElement(target)).toBe(false);
+    expect(spy).toHaveBeenCalledTimes(expectedSync + 1);
   });
 });

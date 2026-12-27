@@ -8,7 +8,7 @@
     type InlineMediaResult,
   } from '../inlineMedia';
   import { openLocalMedia, resolveInlineMedia } from '../inlineMediaIpc';
-  import { renderMarkdown } from '../markdown';
+  import { highlightPendingCodeElement, renderMarkdown } from '../markdown';
   import { loadClickedMedia, showAllowedMedia } from '../remoteMedia.svelte';
   import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
 
@@ -38,7 +38,7 @@
   }: Props = $props();
 
   let containerEl = $state<HTMLDivElement | null>(null);
-  const renderedHtml = $derived(renderMarkdown(text, { cache: !streaming }));
+  const renderedHtml = $derived(renderMarkdown(text, { cache: !streaming, streaming }));
 
   // {@html} replaces even finished fences on every delta. Match them by order
   // within this append-only reply so reading and keyboard scrolling can continue.
@@ -294,6 +294,34 @@
   const mediaAgent = $derived(agentId);
   const isStreaming = $derived(streaming);
   let previousSlots = new Map<string, HTMLElement[]>();
+
+  // Colour deferred code blocks (beyond the per-message synchronous highlight budget) as they near view.
+  $effect(() => {
+    const root = containerEl;
+    void renderedHtml;
+    void mediaAgent;
+    if (!root || isStreaming) return;
+    const pending = root.querySelectorAll<HTMLElement>('code[data-hljs-pending]');
+    if (pending.length === 0 || typeof IntersectionObserver !== 'function') return;
+    let cancelled = false;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (cancelled) return;
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const el = entry.target as HTMLElement;
+          observer.unobserve(el);
+          if (el.isConnected) highlightPendingCodeElement(el);
+        }
+      },
+      { rootMargin: '400px 0px' },
+    );
+    for (const el of pending) observer.observe(el);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  });
 
   $effect(() => {
     const root = containerEl;
