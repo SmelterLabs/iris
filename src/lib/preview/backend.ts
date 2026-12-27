@@ -1539,6 +1539,7 @@ const handlers: Record<string, Handler> = {
       },
     };
   },
+  get_session_change_messages: () => null,
   search_messages: ({ agentId, query }): MessageSearchResult => {
     // One host stands for a machine without message search.
     if (agentOf(agentId).hostId === SAMPLE_TASKS_UNSUPPORTED_HOST) return { supported: false, hits: [] };

@@ -652,6 +652,16 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             )
             .await,
         ),
+        "get_session_change_messages" => map_cmd(
+            super::get_session_change_messages(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                opt_arg(&args, "beforeCursor")?,
+                opt_arg(&args, "limit")?,
+            )
+            .await,
+        ),
         "search_messages" => map_cmd(
             super::search_messages(state, req_arg(&args, "agentId")?, req_arg(&args, "query")?).await,
         ),
@@ -1588,6 +1598,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(voice_missing_arg.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let change_msgs_missing_arg = client
+            .post(format!("{base}/api/cmd/get_session_change_messages"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(change_msgs_missing_arg.status(), reqwest::StatusCode::BAD_REQUEST);
         assert!(
             voice_missing_arg.json::<Value>().await.unwrap()["error"]
                 .as_str()

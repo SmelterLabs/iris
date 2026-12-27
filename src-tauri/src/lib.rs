@@ -820,6 +820,41 @@ async fn get_session_messages(
         .map_err(|e| e.to_string())
 }
 
+/// Optional single-query compacted change-history backfill via `iris-gateway-bridge`.
+/// Returns `None` when the bridge route/RPC is absent so callers fall back to paged reads.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn get_session_change_messages(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+    before_cursor: Option<String>,
+    limit: Option<u32>,
+) -> Result<Option<Value>, String> {
+    let cfg = state.snapshot_config()?;
+    if state.links.host_link_for_agent(&cfg, &agent_id).is_some() {
+        return native_gateway::get_session_change_messages_native(
+            &state,
+            &cfg,
+            &agent_id,
+            &session_id,
+            before_cursor.as_deref(),
+            limit,
+        )
+        .await;
+    }
+    state
+        .gateway
+        .get_session_change_messages(
+            &cfg,
+            &agent_id,
+            &session_id,
+            before_cursor.as_deref(),
+            limit,
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The chats of one agent whose messages hold the words of `query`, where the host can search.
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn search_messages(
@@ -1955,6 +1990,7 @@ pub fn run() {
             rewind_session,
             compress_session,
             get_session_messages,
+            get_session_change_messages,
             search_messages,
             list_skills,
             get_model_options,

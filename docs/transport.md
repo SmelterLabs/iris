@@ -447,6 +447,7 @@ Every gateway route Iris calls, with the backend command that calls it. Bridge r
 | Gateway route | Module | Iris command | Without the bridge |
 |---|---|---|---|
 | `POST /api/iris/sessions/{id}/fork-through` | `message_forks.py` | `fork_through_message` | No precise fork; [message-page revision](conversation.md#forking-at-a-saved-message) required. |
+| `GET /api/iris/sessions/{id}/change-messages` (WS: `plugin.iris-gateway-bridge.session_change_messages`) | `session_changes.py` | `get_session_change_messages` | Falls back transparently to paged `GET /api/sessions/{id}/messages` (`limit=200`) |
 | `GET /api/sessions` rows, `POST /api/sessions` | `__init__.py` | session commands | No `cwd`/git fields; Iris keeps the requested folder in `session-folders.json` and marks it inferred |
 | `GET /api/iris/sessions/running` | `running_sessions.py` | `list_running_sessions` | Turns started elsewhere appear on the next refresh |
 | `GET /api/iris/sessions/{id}/metrics` | `session_metrics.py` | `get_session_metrics` | Context and cache show a dash |

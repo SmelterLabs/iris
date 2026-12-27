@@ -21,7 +21,7 @@ import {
   type ChangesStatus,
   type SessionChanges,
 } from '../changes';
-import type { ChangesApi, SessionMessagesPage } from '../changesIpc';
+import type { ChangesApi, SessionChangeMessagesResult, SessionMessagesPage } from '../changesIpc';
 import { railRequests } from '../railRequests.svelte';
 import type { RightRailContext, SessionHistoryFiles } from '../rightRailTabs';
 import { extractSessionFilesFromMessages } from '../sessionChanges';
@@ -96,6 +96,14 @@ function backend(
     changes?: SessionChanges;
     messages?: PersistedMessage[];
     messagePages?: Record<string, SessionMessagesPage>;
+    changeMessages?:
+      | SessionChangeMessagesResult
+      | null
+      | ((
+          agentId: string,
+          sessionId: string,
+          options?: { beforeCursor?: string | null; limit?: number },
+        ) => Promise<SessionChangeMessagesResult | null>);
     notes?: Record<string, string>;
   } = {},
 ) {
@@ -109,6 +117,12 @@ function backend(
     failLoad: null as string | null,
     changeCalls: [] as Array<{ agentId: string; cwd: string | null }>,
     messageCalls: [] as Array<{ agentId: string; sessionId: string; beforeCursor: string | null }>,
+    changeMessageCalls: [] as Array<{
+      agentId: string;
+      sessionId: string;
+      beforeCursor: string | null;
+      limit: number | undefined;
+    }>,
     diffCalls: [] as Array<{ agentId: string; root: string; path: string }>,
     saves: [] as Array<{ projectId: string; text: string }>,
   };
@@ -142,6 +156,22 @@ function backend(
       }
       return state.messages;
     },
+    ...('changeMessages' in initial
+      ? {
+          async loadSessionChangeMessages(agentId, sessionId, options) {
+            state.changeMessageCalls.push({
+              agentId,
+              sessionId,
+              beforeCursor: options?.beforeCursor ?? null,
+              limit: options?.limit,
+            });
+            if (typeof initial.changeMessages === 'function') {
+              return initial.changeMessages(agentId, sessionId, options);
+            }
+            return initial.changeMessages ?? null;
+          },
+        }
+      : {}),
     async loadNote(projectId) {
       if (state.failLoad) throw new Error(state.failLoad);
       return state.notes[projectId] ?? '';
@@ -596,6 +626,150 @@ describe('This session scope (default)', () => {
       'src/newest.ts',
     ]);
     expect(rows()[0].title).not.toContain('(2 edits)');
+  });
+
+  it('uses single-call bridge change-messages backfill with exact parity and zero paged fetches', async () => {
+    const recent = extractSessionFilesFromMessages(
+      toolMessages([{ id: 'c-recent', name: 'edit_file', args: { path: 'src/recent.ts' } }]),
+      '/workspace/demo-app',
+    );
+    const olderPage2 = toolMessages([
+      { id: 'c-mid', name: 'edit_file', args: { path: 'src/mid.ts' } },
+      {
+        id: 'c-failed',
+        name: 'write_file',
+        args: { path: 'src/failed.ts' },
+        result: JSON.stringify({ success: false, error: 'permission denied' }),
+      },
+    ]);
+    const olderPage3 = toolMessages([
+      { id: 'c-early', name: 'write_file', args: { path: 'src/early.ts' } },
+      {
+        id: 'c-commit',
+        name: 'terminal',
+        args: { command: "git add src/early.ts && git commit -m 'init'" },
+        result: '[main abc1234] init\n 1 file changed, 1 insertion(+)\n create mode 100644 src/early.ts\n',
+      },
+    ]);
+    const repoChanges = listing([
+      changed('src/recent.ts', { added: 3, deleted: 1 }),
+      changed('src/mid.ts', { added: 2, deleted: 0 }),
+    ]);
+    const hostHistory: SessionHistoryFiles = {
+      sessionKey: 'agent-alpha:session-1',
+      files: recent.files,
+      callIds: recent.callIds,
+      commits: recent.commits,
+      hasMore: true,
+      nextCursor: 'cursor-p2',
+    };
+
+    // 1. Single-call bridge path (chronological oldest -> newest before cursor-p2).
+    const bridgeBackend = backend({
+      changes: repoChanges,
+      changeMessages: {
+        messages: [...olderPage3, ...olderPage2],
+        hasMore: true,
+      },
+      messagePages: {
+        'cursor-p2': { messages: olderPage2, hasMore: true, nextCursor: 'cursor-p3' },
+        'cursor-p3': { messages: olderPage3, hasMore: false, nextCursor: null },
+      },
+    });
+    render(bridgeBackend.api, { sessionHistoryFiles: hostHistory });
+    await settle();
+
+    expect(bridgeBackend.state.changeMessageCalls).toEqual([
+      { agentId: 'agent-alpha', sessionId: 'session-1', beforeCursor: 'cursor-p2', limit: 3800 },
+    ]);
+    expect(bridgeBackend.state.messageCalls).toEqual([]);
+    const bridgeSnapshot = rows().map((r) => ({
+      file: r.dataset.changeFile,
+      source: r.dataset.changeSource,
+    }));
+    expect(bridgeSnapshot).toEqual([
+      { file: 'src/early.ts', source: 'committed' },
+      { file: 'src/mid.ts', source: 'git' },
+      { file: 'src/recent.ts', source: 'git' },
+    ]);
+    expect(document.querySelector('[data-changes-history-truncated]')).not.toBeNull();
+    close();
+
+    // 2. Paged fallback path (bridge returns null / 404): exact same files & commit classification.
+    const fallbackBackend = backend({
+      changes: repoChanges,
+      changeMessages: null,
+      messagePages: {
+        'cursor-p2': { messages: olderPage2, hasMore: true, nextCursor: 'cursor-p3' },
+        'cursor-p3': { messages: olderPage3, hasMore: false, nextCursor: null },
+      },
+    });
+    const props = render(fallbackBackend.api, { sessionHistoryFiles: hostHistory });
+    await settle();
+
+    expect(fallbackBackend.state.changeMessageCalls).toHaveLength(1);
+    expect(fallbackBackend.state.messageCalls.map((c) => c.beforeCursor)).toEqual(['cursor-p2', 'cursor-p3']);
+    const fallbackSnapshot = rows().map((r) => ({
+      file: r.dataset.changeFile,
+      source: r.dataset.changeSource,
+    }));
+    expect(fallbackSnapshot).toEqual(bridgeSnapshot);
+    expect(document.querySelector('[data-changes-history-truncated]')).toBeNull();
+
+    // Subsequent cursor shift on the same unbridged session skips re-probing the absent bridge.
+    props.context = {
+      ...props.context,
+      sessionHistoryFiles: { ...hostHistory, nextCursor: 'cursor-p2-shifted' },
+    };
+    await settle();
+    expect(fallbackBackend.state.changeMessageCalls).toHaveLength(1);
+    expect(fallbackBackend.state.messageCalls.map((c) => c.beforeCursor)).toContain('cursor-p2-shifted');
+  });
+
+  it('discards stale bridge backfill responses when live cursor updates arrive mid-flight', async () => {
+    let resolveFirst!: (val: SessionChangeMessagesResult | null) => void;
+    let callIndex = 0;
+    const { api, state: calls } = backend({
+      changes: listing([
+        changed('src/stale.ts', { added: 1, deleted: 0 }),
+        changed('src/fresh.ts', { added: 1, deleted: 0 }),
+      ]),
+      changeMessages: () => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          return new Promise<SessionChangeMessagesResult | null>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve({
+          messages: toolMessages([{ id: 'c-fresh', name: 'edit_file', args: { path: 'src/fresh.ts' } }]),
+          hasMore: false,
+        });
+      },
+    });
+    const baseHistory: SessionHistoryFiles = {
+      sessionKey: 'agent-alpha:session-1',
+      files: [],
+      callIds: new Set(),
+      hasMore: true,
+      nextCursor: 'cursor-1',
+    };
+    const props = render(api, { sessionHistoryFiles: baseHistory });
+    await settle();
+    expect(calls.changeMessageCalls).toHaveLength(1);
+
+    // Live turn shifts the cursor before the first bridge request finishes.
+    props.context = {
+      ...props.context,
+      sessionHistoryFiles: { ...baseHistory, nextCursor: 'cursor-2' },
+    };
+    await settle();
+    resolveFirst({
+      messages: toolMessages([{ id: 'c-stale', name: 'edit_file', args: { path: 'src/stale.ts' } }]),
+      hasMore: false,
+    });
+    await settle();
+    expect(rows().map((r) => r.dataset.changeFile)).toEqual(['src/fresh.ts']);
   });
 });
 

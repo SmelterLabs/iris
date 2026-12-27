@@ -507,8 +507,32 @@ def rpc_custom_endpoints(params: dict[str, Any], *, session_id: Optional[str] = 
         raise ValueError("Custom endpoint request failed.") from None
 
 
+def rpc_session_change_messages(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import session_changes
+
+    sid = str(params.get("session_id") or session_id or "").strip()
+    if not sid:
+        raise ValueError("Expected 'session_id'.")
+    raw_cursor = params.get("before_cursor")
+    before_cursor = raw_cursor if isinstance(raw_cursor, str) and raw_cursor.strip() else None
+    raw_limit = params.get("limit")
+    limit = session_changes.DEFAULT_SCAN_LIMIT if raw_limit is None else raw_limit
+    if type(limit) is not int or limit < 0:
+        raise ValueError("Expected non-negative integer 'limit'.")
+    hermes_home = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+    return session_changes.read_change_messages_for_db(
+        hermes_home / "state.db",
+        sid,
+        before_cursor=before_cursor,
+        limit=limit,
+    )
+
+
 RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("custom_endpoints", rpc_custom_endpoints),
+    ("session_change_messages", rpc_session_change_messages),
     ("approvals", rpc_approvals),
     ("approval_respond", rpc_approval_respond),
     ("model_fallback_get", rpc_model_fallback_get),

@@ -308,6 +308,25 @@ export async function getSessionMessages(
   });
 }
 
+/**
+ * Optional single-query compacted change-history backfill via `iris-gateway-bridge`.
+ * Returns `null` when the host does not expose the route/RPC so callers page instead.
+ */
+export async function getSessionChangeMessages(
+  agentId: string,
+  sessionId: string,
+  beforeCursor?: string | null,
+  limit?: number,
+): Promise<unknown | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCommand<unknown | null>('get_session_change_messages', {
+    agentId,
+    sessionId,
+    beforeCursor: beforeCursor ?? null,
+    limit: limit ?? null,
+  });
+}
+
 /** The chats of one agent whose messages hold the words, older ones than the list included. */
 export async function searchMessages(agentId: string, query: string): Promise<MessageSearchResult> {
   return invokeCommand<MessageSearchResult>('search_messages', { agentId, query });

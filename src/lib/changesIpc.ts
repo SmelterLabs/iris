@@ -10,7 +10,7 @@ import {
   type ChangedFile,
   type SessionChanges,
 } from './changes';
-import { getSessionMessages } from './ipc';
+import { getSessionChangeMessages, getSessionMessages } from './ipc';
 import { hasBackendRuntime, invokeCommand } from './transport';
 import type { PersistedMessage } from './types';
 
@@ -18,6 +18,11 @@ export interface SessionMessagesPage {
   messages: PersistedMessage[];
   hasMore: boolean;
   nextCursor: string | null;
+}
+
+export interface SessionChangeMessagesResult {
+  messages: PersistedMessage[];
+  hasMore: boolean;
 }
 
 export interface ChangesApi {
@@ -33,6 +38,15 @@ export interface ChangesApi {
     sessionId: string,
     options?: { beforeCursor?: string | null },
   ): Promise<PersistedMessage[] | SessionMessagesPage>;
+  /**
+   * Optional single-query compacted change-history backfill via `iris-gateway-bridge`.
+   * Returns `null` when unavailable so the feed falls back to paged `loadSessionMessages`.
+   */
+  loadSessionChangeMessages?(
+    agentId: string,
+    sessionId: string,
+    options?: { beforeCursor?: string | null; limit?: number },
+  ): Promise<SessionChangeMessagesResult | null>;
   /** The note's text; empty for a note that was never written. Rejects when it cannot be read. */
   loadNote(projectId: string): Promise<string>;
   saveNote(projectId: string, text: string): Promise<void>;
@@ -67,6 +81,24 @@ export function parseSessionMessagesPage(raw: unknown): SessionMessagesPage {
   const rawHasMore = obj.pagination?.has_more ?? obj.hasMore;
   const hasMore = nextCursor !== null && (typeof rawHasMore === 'boolean' ? rawHasMore : true);
   return { messages, hasMore, nextCursor };
+}
+
+export function parseSessionChangeMessages(raw: unknown): SessionChangeMessagesResult | null {
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as {
+    data?: unknown;
+    messages?: unknown;
+    hasMore?: unknown;
+    pagination?: { has_more?: unknown } | null;
+  };
+  const messages = Array.isArray(obj.data)
+    ? (obj.data as PersistedMessage[])
+    : Array.isArray(obj.messages)
+      ? (obj.messages as PersistedMessage[])
+      : null;
+  if (!messages) return null;
+  const rawHasMore = obj.pagination?.has_more ?? obj.hasMore;
+  return { messages, hasMore: rawHasMore === true };
 }
 
 export function errorText(err: unknown, fallback: string): string {
@@ -115,6 +147,17 @@ export const changesApi: ChangesApi = {
       options?.beforeCursor ?? null,
     );
     return parseSessionMessagesPage(raw);
+  },
+
+  async loadSessionChangeMessages(agentId, sessionId, options) {
+    if (!hasBackendRuntime()) return null;
+    const raw = await getSessionChangeMessages(
+      agentId,
+      sessionId,
+      options?.beforeCursor ?? null,
+      options?.limit,
+    );
+    return parseSessionChangeMessages(raw);
   },
 
   async loadNote(projectId) {

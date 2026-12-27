@@ -1006,6 +1006,43 @@ pub(crate) async fn get_session_messages_native_with(
     }
 }
 
+/// Optional single-query compacted change-history backfill over native WS `plugin-rpc-v1`.
+/// Returns `Ok(None)` when the bridge RPC method is not registered on the host so callers
+/// fall back transparently to paged `get_session_messages`.
+pub async fn get_session_change_messages_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    session_id: &str,
+    before_cursor: Option<&str>,
+    limit: Option<u32>,
+) -> Result<Option<Value>, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(None);
+    };
+    path_segment("session", session_id)?;
+    let mut params = json!({ "session_id": session_id });
+    if let Some(cursor) = before_cursor.map(str::trim).filter(|c| !c.is_empty()) {
+        params["before_cursor"] = Value::String(cursor.to_string());
+    }
+    if let Some(l) = limit {
+        params["limit"] = json!(l);
+    }
+    match host_link
+        .rpc_call(
+            profile.as_deref(),
+            &bridge_method("session_change_messages"),
+            params,
+            RPC_TIMEOUT,
+        )
+        .await
+    {
+        Ok(val) => Ok(Some(val)),
+        Err(err) if is_method_not_found(&err) => Ok(None),
+        Err(err) => Err(map_native_err(err)),
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Session mutations via WS `session.mutate` (zero `:8642`)
 // ---------------------------------------------------------------------------------------

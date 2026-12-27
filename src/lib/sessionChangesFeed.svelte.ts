@@ -39,6 +39,8 @@ interface CachedHistoryChunk {
   nextCursor: string | null;
   hasMore: boolean;
   extracted: ExtractedSessionFiles;
+  /** True when a single-call bridge scan hit the history scan budget. */
+  truncated?: boolean;
 }
 
 export interface SessionChangesFeedOptions {
@@ -85,6 +87,7 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
   let backfillVersion = $state(0);
   let backfillLoading = $state(false);
   let backfillTruncated = $state(false);
+  let bridgeUnavailable = false;
 
   /** A read is wanted: asked for while hidden, or not done yet for this session. */
   let stale = true;
@@ -176,7 +179,13 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
     startCursor: string,
     targetBase: string | null,
   ) {
-    if (!api.loadSessionMessages) return;
+    if (!api.loadSessionMessages && !api.loadSessionChangeMessages) return;
+    const existing = backfillChunks.get(startCursor);
+    if (existing && !existing.hasMore) {
+      backfillTruncated = Boolean(existing.truncated);
+      backfillLoading = false;
+      return;
+    }
     const token = ++backfillToken;
     const olderPageBudget = Math.max(1, maxHistoryPages - 1);
     const seen = new Set<string>();
@@ -186,6 +195,30 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
     backfillLoading = true;
 
     try {
+      if (!existing && !bridgeUnavailable && api.loadSessionChangeMessages) {
+        const compact = await api
+          .loadSessionChangeMessages(agentId, sessionId, {
+            beforeCursor: startCursor,
+            limit: olderPageBudget * SESSION_MESSAGES_PAGE_LIMIT,
+          })
+          .catch(() => null);
+        if (token !== backfillToken) return;
+        if (compact !== null) {
+          const extracted = extractSessionFilesFromMessages(compact.messages, targetBase);
+          backfillChunks.set(startCursor, {
+            nextCursor: null,
+            hasMore: false,
+            extracted,
+            truncated: compact.hasMore,
+          });
+          backfillVersion += 1;
+          backfillTruncated = compact.hasMore;
+          return;
+        }
+        bridgeUnavailable = true;
+      }
+
+      if (!api.loadSessionMessages) return;
       while (cursor && !seen.has(cursor)) {
         if (scanned >= olderPageBudget) {
           hitLimit = true;
@@ -194,6 +227,7 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
         seen.add(cursor);
         const cached = backfillChunks.get(cursor);
         if (cached) {
+          if (cached.truncated) hitLimit = true;
           scanned += 1;
           cursor = cached.hasMore ? cached.nextCursor : null;
           continue;
@@ -229,6 +263,20 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
     targetKey: string,
     targetBase: string | null,
   ): Promise<{ history: SessionHistoryFiles; truncated: boolean } | null> {
+    if (api.loadSessionChangeMessages) {
+      const compact = await api
+        .loadSessionChangeMessages(agentId, sessionId, {
+          limit: maxHistoryPages * SESSION_MESSAGES_PAGE_LIMIT,
+        })
+        .catch(() => null);
+      if (compact !== null) {
+        const extracted = extractSessionFilesFromMessages(compact.messages, targetBase);
+        return {
+          history: { sessionKey: targetKey, ...extracted },
+          truncated: compact.hasMore,
+        };
+      }
+    }
     if (!api.loadSessionMessages) return null;
     const pagesNewestFirst: ExtractedSessionFiles[] = [];
     const seen = new Set<string>();
@@ -283,10 +331,14 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
     }
     loading = true;
 
+    if (request.forceMessages === true) {
+      bridgeUnavailable = false;
+    }
     const shouldFetchMessages =
-      Boolean(api.loadSessionMessages) &&
       !target.localOnly &&
-      (request.forceMessages === true || !hostSuppliesHistory);
+      (request.forceMessages === true
+        ? Boolean(api.loadSessionMessages)
+        : !hostSuppliesHistory && Boolean(api.loadSessionMessages || api.loadSessionChangeMessages));
 
     const changesPromise: Promise<SessionChanges> = api
       .loadChanges(target.agentId, targetFolder)
@@ -361,6 +413,7 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
         backfillVersion += 1;
         backfillLoading = false;
         backfillTruncated = false;
+        bridgeUnavailable = false;
         loading = false;
         lastMutatingCount = mutatingDone;
         stale = true;
@@ -392,7 +445,7 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
       !target ||
       target.localOnly ||
       !hostSuppliesHistory ||
-      !api.loadSessionMessages
+      (!api.loadSessionMessages && !api.loadSessionChangeMessages)
     ) {
       return;
     }

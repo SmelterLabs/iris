@@ -268,6 +268,9 @@ describe('the Preview mode backend', () => {
     expect((await call<SessionSummary>('get_session', { agentId: 'agent-beta', sessionId: created.id })).messageCount).toBe(
       stored.data.length,
     );
+    expect(
+      await call('get_session_change_messages', { agentId: 'agent-beta', sessionId: created.id }),
+    ).toBeNull();
   });
 
   it('scripts an approval that times out without an event and refuses a late answer', async () => {
