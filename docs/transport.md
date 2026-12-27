@@ -443,7 +443,7 @@ Every gateway route Iris calls, with the backend command that calls it. Bridge r
 
 | Gateway route | Iris command | Notes |
 |---|---|---|
-| `GET /health`, `GET /health/detailed` | `get_hosts_health`, `settings_test_host_connection` | Status dots, version, active runs, failed platforms |
+| `GET /health`, `GET /health/detailed` | `get_hosts_health`, `get_host_health`, `settings_test_host_connection` | Status dots, version, active runs, failed platforms |
 | `GET /api/sessions` | `list_all_sessions`, `list_agent_sessions` | `limit`, `offset`, `source`, `title`, `include_hidden`, `include_children`. `list_all_sessions` with a `hostId` asks [one host](sessions.md#one-host-at-a-time) and adds its `health` and `approvals` |
 | `POST /api/sessions` | `create_session` | Sent with a new session's first message; carries `cwd` |
 | `GET`/`PATCH`/`DELETE /api/sessions/{id}` | `get_session`, `patch_session`, `delete_session` | `PATCH` accepts `title`, `pinned`, `archived`, `hidden`, `unread`, `end_reason` |

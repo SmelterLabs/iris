@@ -692,6 +692,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
 
         // --- Hosts, sessions, messages, models & skills ---
         "get_hosts_health" => map_cmd(super::get_hosts_health(state).await),
+        "get_host_health" => {
+            map_cmd(super::get_host_health(state, req_arg(&args, "hostId")?).await)
+        }
         "list_all_sessions" => {
             map_cmd(
                 super::list_all_sessions(state, opt_arg(&args, "query")?, opt_arg(&args, "hostId")?)
@@ -2863,6 +2866,114 @@ mod tests {
         assert_eq!(staged_files(), 2);
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn get_host_health_probes_single_host_and_rejects_unknown() {
+        let fast_router = Router::new().route(
+            "/health",
+            get(|| async {
+                axum::Json(json!({
+                    "status": "ok",
+                    "version": "0.9.0",
+                    "gateway_state": "running"
+                }))
+            }),
+        );
+        let fast_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fast_addr = fast_listener.local_addr().unwrap();
+        let fast_server = tokio::spawn(async move {
+            let _ = axum::serve(fast_listener, fast_router).await;
+        });
+
+        // Second configured host never responds, proving single-host probes ignore it.
+        let hung_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hung_addr = hung_listener.local_addr().unwrap();
+        let hung_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hung_hits_bg = hung_hits.clone();
+        let hung_server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = hung_listener.accept().await {
+                hung_hits_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                held.push(stream);
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        std::fs::write(
+            &cfg_path,
+            json!({
+                "version": 1,
+                "hosts": [
+                    {
+                        "id": "host-fast",
+                        "name": "Fast Host",
+                        "baseUrl": format!("http://{fast_addr}"),
+                        "secretRef": "",
+                        "sessionConnection": "api"
+                    },
+                    {
+                        "id": "host-hung",
+                        "name": "Hung Host",
+                        "baseUrl": format!("http://{hung_addr}"),
+                        "secretRef": "",
+                        "sessionConnection": "api"
+                    }
+                ],
+                "agents": [],
+                "projects": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None, Vec::new());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        let fast_resp = client
+            .post(format!("{base}/api/cmd/get_host_health"))
+            .json(&json!({ "hostId": "host-fast" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fast_resp.status(), reqwest::StatusCode::OK);
+        let fast_body: Value = fast_resp.json().await.unwrap();
+        assert_eq!(fast_body["hostId"], "host-fast");
+        assert_eq!(fast_body["online"], true);
+        assert_eq!(fast_body["status"], "ok");
+        assert_eq!(fast_body["version"], "0.9.0");
+        assert_eq!(hung_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let unknown_resp = client
+            .post(format!("{base}/api/cmd/get_host_health"))
+            .json(&json!({ "hostId": "host-missing" }))
+            .send()
+            .await
+            .unwrap();
+        assert_ne!(unknown_resp.status(), reqwest::StatusCode::OK);
+        assert_ne!(unknown_resp.status(), reqwest::StatusCode::NOT_FOUND);
+        let unknown_body: Value = unknown_resp.json().await.unwrap();
+        assert!(
+            unknown_body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("unknown host id 'host-missing'"),
+            "unexpected error: {unknown_body}"
+        );
+
+        server.abort();
+        fast_server.abort();
+        hung_server.abort();
     }
 }
 

@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import type { HostHealthStatus, SessionLinkStatus } from '../../types';
 import type { HostView, WorkspaceSnapshot } from '../workspace';
 
 const ipc = vi.hoisted(() => ({
-  getHostsHealth: vi.fn(async () => []),
-  getSessionLinks: vi.fn(async () => []),
+  getHostHealth: vi.fn<(hostId: string) => Promise<HostHealthStatus>>(),
+  getHostsHealth: vi.fn<() => Promise<HostHealthStatus[]>>(async () => []),
+  getSessionLinks: vi.fn<() => Promise<SessionLinkStatus[]>>(async () => []),
 }));
 vi.mock('../../ipc', () => ipc);
 vi.mock('../../components/FolderChooser.svelte', () => ({ default: () => {} }));
@@ -156,5 +158,295 @@ describe('the token of a host whose address is edited', () => {
     await type('host-host-remote-url', NEW_ADDRESS);
     expect(document.getElementById('host-host-remote-token')).not.toBeNull();
     expect(document.body.textContent).toContain('does not get the token from');
+  });
+});
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: unknown) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function hostView(id: string, name: string, baseUrl: string): HostView {
+  return { ...HOST, id, name, baseUrl };
+}
+
+function healthStatus(
+  host: HostView,
+  overrides: Partial<HostHealthStatus> = {},
+): HostHealthStatus {
+  return {
+    hostId: host.id,
+    name: host.name,
+    baseUrl: host.baseUrl,
+    online: true,
+    status: 'ok',
+    version: '0.9.0',
+    gatewayState: 'running',
+    activeRuns: 0,
+    latencyMs: 12,
+    hasSecret: true,
+    error: null,
+    issues: [],
+    ...overrides,
+  };
+}
+
+function cardFor(hostName: string): HTMLElement {
+  const card = [...document.querySelectorAll<HTMLElement>('.iris-card')].find((el) =>
+    el.textContent?.includes(hostName),
+  );
+  if (!card) throw new Error(`Missing card for ${hostName}`);
+  return card;
+}
+
+async function flushMicrotasks(rounds = 8) {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+    flushSync();
+  }
+}
+
+describe('progressive per-host health polling', () => {
+  const FAST_A = hostView('host-fast-1', 'Alpha Host', 'https://alpha.example.test:8642');
+  const FAST_B = hostView('host-fast-2', 'Beta Host', 'https://beta.example.test:8642');
+  const HUNG = hostView('host-hung', 'Hung Host', 'https://hung.example.test:8642');
+
+  let rectsSpy: ReturnType<typeof vi.spyOn> | null = null;
+
+  beforeEach(() => {
+    ipc.getHostHealth.mockReset();
+    ipc.getHostsHealth.mockReset();
+    ipc.getHostsHealth.mockResolvedValue([]);
+    ipc.getSessionLinks.mockReset();
+    ipc.getSessionLinks.mockResolvedValue([]);
+    rectsSpy = vi
+      .spyOn(HTMLElement.prototype, 'getClientRects')
+      .mockReturnValue([{ width: 320, height: 240 }] as unknown as DOMRectList);
+  });
+
+  afterEach(() => {
+    rectsSpy?.mockRestore();
+    rectsSpy = null;
+    vi.useRealTimers();
+  });
+
+  it('renders healthy hosts immediately while a hung host probe is still unresolved', async () => {
+    const hungProbe = deferred<HostHealthStatus>();
+    ipc.getHostHealth.mockImplementation((hostId: string) => {
+      if (hostId === FAST_A.id) return Promise.resolve(healthStatus(FAST_A, { latencyMs: 11 }));
+      if (hostId === FAST_B.id) return Promise.resolve(healthStatus(FAST_B, { latencyMs: 18 }));
+      return hungProbe.promise;
+    });
+    commands.getWorkspace.mockResolvedValue({
+      hosts: [FAST_A, FAST_B, HUNG],
+      agents: [],
+      projects: [],
+    });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    expect(ipc.getHostsHealth).not.toHaveBeenCalled();
+    expect(ipc.getHostHealth.mock.calls.map(([id]) => id)).toEqual([FAST_A.id, FAST_B.id, HUNG.id]);
+    expect(cardFor(FAST_A.name).textContent).toContain('Online');
+    expect(cardFor(FAST_A.name).textContent).toContain('11 ms');
+    expect(cardFor(FAST_B.name).textContent).toContain('Online');
+    expect(cardFor(FAST_B.name).textContent).toContain('18 ms');
+    expect(cardFor(HUNG.name).textContent).toContain('Checking…');
+  });
+
+  it('does not discard or duplicate an in-flight hung probe across 10 s poll ticks and recovers on next cycle', async () => {
+    vi.useFakeTimers();
+    let fastCalls = 0;
+    let hungCalls = 0;
+    const firstHung = deferred<HostHealthStatus>();
+    const secondHung = deferred<HostHealthStatus>();
+
+    ipc.getHostHealth.mockImplementation((hostId: string) => {
+      if (hostId === FAST_A.id) {
+        fastCalls += 1;
+        return Promise.resolve(healthStatus(FAST_A, { latencyMs: 10 + fastCalls }));
+      }
+      hungCalls += 1;
+      return hungCalls === 1 ? firstHung.promise : secondHung.promise;
+    });
+    commands.getWorkspace.mockResolvedValue({
+      hosts: [FAST_A, HUNG],
+      agents: [],
+      projects: [],
+    });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await flushMicrotasks();
+
+    expect(fastCalls).toBe(1);
+    expect(hungCalls).toBe(1);
+    expect(cardFor(FAST_A.name).textContent).toContain('11 ms');
+    expect(cardFor(HUNG.name).textContent).toContain('Checking…');
+
+    // Two 10 s poll ticks pass while Hung Host is still in flight: healthy host refreshes,
+    // hung host is NOT re-probed concurrently and its original probe is NOT invalidated.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flushMicrotasks();
+
+    expect(fastCalls).toBe(3);
+    expect(hungCalls).toBe(1);
+    expect(cardFor(FAST_A.name).textContent).toContain('13 ms');
+    expect(cardFor(HUNG.name).textContent).toContain('Checking…');
+
+    // Original hung probe settles to Offline: applied cleanly instead of discarded.
+    firstHung.resolve(healthStatus(HUNG, { online: false, status: 'offline', error: 'timed out' }));
+    await flushMicrotasks();
+    expect(cardFor(HUNG.name).textContent).toContain('Offline');
+    expect(cardFor(HUNG.name).textContent).toContain('timed out');
+    expect(cardFor(FAST_A.name).textContent).toContain('Online');
+
+    // Next 10 s tick probes Hung Host again; it recovers cleanly to Online.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flushMicrotasks();
+    expect(hungCalls).toBe(2);
+    secondHung.resolve(healthStatus(HUNG, { online: true, status: 'ok', latencyMs: 7 }));
+    await flushMicrotasks();
+    expect(cardFor(HUNG.name).textContent).toContain('Online');
+    expect(cardFor(HUNG.name).textContent).toContain('7 ms');
+  });
+
+  it('falls back once to getHostsHealth when get_host_health is unknown on an older backend', async () => {
+    vi.useFakeTimers();
+    ipc.getHostHealth.mockRejectedValue("unknown command 'get_host_health'");
+    const firstBulk = deferred<HostHealthStatus[]>();
+    ipc.getHostsHealth.mockReturnValueOnce(firstBulk.promise).mockResolvedValue([
+      healthStatus(FAST_A, { latencyMs: 21 }),
+      healthStatus(FAST_B, { latencyMs: 22 }),
+    ]);
+    commands.getWorkspace.mockResolvedValue({
+      hosts: [FAST_A, FAST_B],
+      agents: [],
+      projects: [],
+    });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await flushMicrotasks();
+
+    // Both hosts rejected with unknown command, yet bulk fallback fired only ONCE.
+    expect(ipc.getHostHealth).toHaveBeenCalledTimes(2);
+    expect(ipc.getHostsHealth).toHaveBeenCalledTimes(1);
+
+    // Even in bulk fallback mode, a 10 s tick does not discard or duplicate an in-flight call.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flushMicrotasks();
+    expect(ipc.getHostsHealth).toHaveBeenCalledTimes(1);
+
+    firstBulk.resolve([
+      healthStatus(FAST_A, { latencyMs: 14 }),
+      healthStatus(FAST_B, { latencyMs: 15 }),
+    ]);
+    await flushMicrotasks();
+    expect(cardFor(FAST_A.name).textContent).toContain('14 ms');
+    expect(cardFor(FAST_B.name).textContent).toContain('15 ms');
+
+    // Next tick goes straight to getHostsHealth without retrying getHostHealth.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flushMicrotasks();
+    expect(ipc.getHostHealth).toHaveBeenCalledTimes(2);
+    expect(ipc.getHostsHealth).toHaveBeenCalledTimes(2);
+    expect(cardFor(FAST_A.name).textContent).toContain('21 ms');
+  });
+
+  it('does not trigger bulk fallback on unknown host id errors', async () => {
+    ipc.getHostHealth.mockRejectedValue("unknown host id 'host-fast-1'");
+    commands.getWorkspace.mockResolvedValue({ hosts: [FAST_A], agents: [], projects: [] });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    expect(ipc.getHostHealth).toHaveBeenCalledTimes(1);
+    expect(ipc.getHostsHealth).not.toHaveBeenCalled();
+  });
+
+  it('force-probes an edited host and ignores stale responses from its previous address or removed hosts', async () => {
+    const staleHung = deferred<HostHealthStatus>();
+    const freshFixed = deferred<HostHealthStatus>();
+    let hungCalls = 0;
+    ipc.getHostHealth.mockImplementation((hostId: string) => {
+      if (hostId === FAST_A.id) return Promise.resolve(healthStatus(FAST_A, { latencyMs: 9 }));
+      hungCalls += 1;
+      return hungCalls === 1 ? staleHung.promise : freshFixed.promise;
+    });
+    commands.getWorkspace.mockResolvedValue({ hosts: [FAST_A, HUNG], agents: [], projects: [] });
+    const FIXED = { ...HUNG, baseUrl: 'https://fixed.example.test:8642' };
+    commands.updateHost.mockResolvedValue({ hosts: [FAST_A, FIXED], agents: [], projects: [] });
+    commands.removeHost.mockResolvedValue({ hosts: [FAST_A], agents: [], projects: [] });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+    expect(hungCalls).toBe(1);
+
+    // Edit Hung Host while its first probe is still in flight.
+    const hungCard = cardFor(HUNG.name);
+    const editBtn = [...hungCard.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Edit')!;
+    editBtn.click();
+    await settle();
+    await type(`host-${HUNG.id}-url`, FIXED.baseUrl);
+    button('Save host')!.click();
+    await settle();
+
+    expect(hungCalls).toBe(2);
+    freshFixed.resolve(healthStatus(FIXED, { online: true, status: 'ok', latencyMs: 6 }));
+    await settle();
+    expect(cardFor(HUNG.name).textContent).toContain('Online');
+    expect(cardFor(HUNG.name).textContent).toContain('6 ms');
+
+    // Stale first probe finishes later as Offline -> ignored, does not overwrite Online.
+    staleHung.resolve(healthStatus(HUNG, { online: false, status: 'offline', error: 'old timeout' }));
+    await settle();
+    expect(cardFor(HUNG.name).textContent).toContain('Online');
+    expect(cardFor(HUNG.name).textContent).not.toContain('old timeout');
+
+    // Remove host cleanly mid-session.
+    const removeBtn = [...cardFor(HUNG.name).querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Remove',
+    )!;
+    removeBtn.click();
+    await settle();
+    button('Remove host')!.click();
+    await settle();
+    expect(document.body.textContent).not.toContain(HUNG.name);
+  });
+
+  it('cancels in-flight probes and stops polling cleanly on unmount', async () => {
+    vi.useFakeTimers();
+    const pendingHealth = deferred<HostHealthStatus>();
+    const pendingLinks = deferred<SessionLinkStatus[]>();
+    ipc.getHostHealth.mockReturnValue(pendingHealth.promise);
+    ipc.getSessionLinks.mockReturnValue(pendingLinks.promise);
+    commands.getWorkspace.mockResolvedValue({ hosts: [FAST_A], agents: [], projects: [] });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await flushMicrotasks();
+    expect(ipc.getHostHealth).toHaveBeenCalledTimes(1);
+
+    await unmount(mounted);
+    mounted = null;
+
+    // Late resolutions and subsequent timer ticks must not throw or trigger new probes.
+    pendingHealth.resolve(healthStatus(FAST_A));
+    pendingLinks.resolve([]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flushMicrotasks();
+    expect(ipc.getHostHealth).toHaveBeenCalledTimes(1);
   });
 });

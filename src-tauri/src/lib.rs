@@ -722,6 +722,21 @@ async fn get_hosts_health(state: State<'_, AppState>) -> Result<Vec<HostHealthSt
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+async fn get_host_health(
+    state: State<'_, AppState>,
+    host_id: String,
+) -> Result<HostHealthStatus, String> {
+    let cfg = state.snapshot_config()?;
+    if !cfg.hosts.iter().any(|h| h.id == host_id) {
+        return Err(format!("unknown host id '{host_id}'"));
+    }
+    if let Some(native) = native_gateway::host_health_native(&state, &cfg, &host_id).await {
+        return Ok(native);
+    }
+    Ok(state.gateway.host_health(&cfg, &host_id).await)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn list_all_sessions(
     state: State<'_, AppState>,
     query: Option<SessionListQuery>,
@@ -2116,6 +2131,7 @@ pub fn run() {
             delete_host_secret,
             check_host_secret,
             get_hosts_health,
+            get_host_health,
             list_all_sessions,
             list_agent_sessions,
             create_session,
