@@ -6,7 +6,7 @@
  * holds the same rule for which session an entry hides); this module decides what the sidebar
  * leaves out and what a heading's "Remove from sidebar" would add.
  */
-import { findMatchingProject, normalizePathKey } from './sessions';
+import { normalizePathKey } from './sessions';
 import type { AgentConfig, HiddenProject, ProjectConfig, SessionSummary } from './types';
 
 type PlacedSession = Pick<SessionSummary, 'cwd' | 'gitRepoRoot' | 'agentId' | 'hostId'> &
@@ -17,23 +17,97 @@ export function hiddenProjectKey(entry: Pick<HiddenProject, 'path' | 'hostId'>):
   return `${entry.hostId ?? ''}\n${normalizePathKey(entry.path)}`;
 }
 
-/** The folder a session is grouped by, with the precedence of `deriveSessionProject`. */
-function sessionFolder(session: PlacedSession, agents: readonly AgentConfig[]): string | null {
-  return (
-    session.gitRepoRoot?.trim() ||
-    session.cwd?.trim() ||
-    agents.find((a) => a.id === session.agentId)?.defaultProject?.trim() ||
-    null
-  );
+interface PathContext {
+  sessionFolder(session: PlacedSession, cwdTrim: string): string | null;
+  normOf(raw: string): string;
+  configuredProjectLen(cwdNorm: string, folderNorm: string): number;
 }
 
-function configuredProject(session: PlacedSession, folder: string, projects: ProjectConfig[]) {
-  return findMatchingProject(session.cwd, projects) ?? findMatchingProject(folder, projects);
+/**
+ * Per-call index of agent default folders, configured project roots, and normalized path keys.
+ * Kept local to one `hiddenSessionTest` / `unconfiguredFolders` call so inputs never go stale.
+ */
+function createPathContext(
+  projects: readonly ProjectConfig[],
+  agents: readonly AgentConfig[],
+): PathContext {
+  let agentDefaults: Map<string, string | null> | null = null;
+  const projectRoots = new Set<string>();
+  let minProjectLen = Number.POSITIVE_INFINITY;
+  let maxProjectLen = 0;
+
+  for (let i = 0; i < projects.length; i += 1) {
+    const pNorm = normalizePathKey(projects[i].path);
+    if (!pNorm) continue;
+    projectRoots.add(pNorm);
+    if (pNorm.length < minProjectLen) minProjectLen = pNorm.length;
+    if (pNorm.length > maxProjectLen) maxProjectLen = pNorm.length;
+  }
+
+  const normCache = new Map<string, string>();
+  const normOf = (raw: string): string => {
+    let norm = normCache.get(raw);
+    if (norm === undefined) {
+      norm = normalizePathKey(raw);
+      normCache.set(raw, norm);
+    }
+    return norm;
+  };
+
+  const matchCache = new Map<string, number>();
+  const matchProjectLen = (norm: string): number => {
+    if (projectRoots.size === 0 || norm.length < minProjectLen) return 0;
+    const cached = matchCache.get(norm);
+    if (cached !== undefined) return cached;
+
+    let matched = 0;
+    if (norm.length <= maxProjectLen && projectRoots.has(norm)) {
+      matched = norm.length;
+    } else {
+      let slash = norm.lastIndexOf('/', maxProjectLen);
+      while (slash >= minProjectLen) {
+        if (projectRoots.has(norm.slice(0, slash))) {
+          matched = slash;
+          break;
+        }
+        slash = norm.lastIndexOf('/', slash - 1);
+      }
+    }
+
+    matchCache.set(norm, matched);
+    return matched;
+  };
+
+  return {
+    sessionFolder(session, cwdTrim) {
+      const repoRoot = session.gitRepoRoot?.trim();
+      if (repoRoot) return repoRoot;
+      if (cwdTrim) return cwdTrim;
+      if (agentDefaults === null) {
+        agentDefaults = new Map();
+        for (let i = 0; i < agents.length; i += 1) {
+          const agent = agents[i];
+          if (!agentDefaults.has(agent.id)) {
+            agentDefaults.set(agent.id, agent.defaultProject?.trim() || null);
+          }
+        }
+      }
+      return agentDefaults.get(session.agentId) ?? null;
+    },
+    normOf,
+    configuredProjectLen(cwdNorm, folderNorm) {
+      if (projectRoots.size === 0) return 0;
+      const fromCwd = cwdNorm ? matchProjectLen(cwdNorm) : 0;
+      if (fromCwd > 0) return fromCwd;
+      if (!folderNorm || folderNorm === cwdNorm) return 0;
+      return matchProjectLen(folderNorm);
+    },
+  };
 }
 
-function isWithin(path: string | null | undefined, root: string): boolean {
-  const key = normalizePathKey(path ?? '');
-  return key !== '' && (key === root || key.startsWith(`${root}/`));
+function effectiveHiddenAt(hiddenAt: number | undefined): number {
+  const value = hiddenAt ?? 0;
+  return Number.isNaN(value) ? Number.POSITIVE_INFINITY : value;
 }
 
 /** Build the test for whether a session is left out of the project-grouped list. */
@@ -43,22 +117,130 @@ export function hiddenSessionTest(
   agents: readonly AgentConfig[],
 ): (session: PlacedSession) => boolean {
   if (entries.length === 0) return () => false;
-  const hidden = entries.map((entry) => ({ ...entry, root: normalizePathKey(entry.path) }));
+
+  const ctx = createPathContext(projects, agents);
+  const byHostRoot = new Map<string, Map<string, number>>();
+  const globalRootMaxHiddenAt = new Map<string, number>();
+  let emptyGlobalMaxHiddenAt: number | null = null;
+  let minGlobalLen = Number.POSITIVE_INFINITY;
+  let maxGlobalLen = 0;
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    const root = normalizePathKey(entry.path);
+    const hiddenAt = effectiveHiddenAt(entry.hiddenAt);
+    if (entry.hostId) {
+      let hostRoots = byHostRoot.get(entry.hostId);
+      if (hostRoots === undefined) {
+        hostRoots = new Map();
+        byHostRoot.set(entry.hostId, hostRoots);
+      }
+      const prev = hostRoots.get(root);
+      if (prev === undefined || hiddenAt > prev) hostRoots.set(root, hiddenAt);
+    } else if (root === '') {
+      if (emptyGlobalMaxHiddenAt === null || hiddenAt > emptyGlobalMaxHiddenAt) {
+        emptyGlobalMaxHiddenAt = hiddenAt;
+      }
+    } else {
+      const prev = globalRootMaxHiddenAt.get(root);
+      if (prev === undefined || hiddenAt > prev) globalRootMaxHiddenAt.set(root, hiddenAt);
+      if (root.length < minGlobalLen) minGlobalLen = root.length;
+      if (root.length > maxGlobalLen) maxGlobalLen = root.length;
+    }
+  }
+
+  const hasHostEntries = byHostRoot.size > 0;
+  const hasGlobalRoots = globalRootMaxHiddenAt.size > 0;
+
+  const hasMatchingGlobalRoot = (
+    norm: string,
+    minLen: number,
+    localOnly: boolean,
+    createdAt: number,
+  ): boolean => {
+    if (norm.length < minLen) return false;
+    if (norm.length <= maxGlobalLen) {
+      const hiddenAt = globalRootMaxHiddenAt.get(norm);
+      if (hiddenAt !== undefined && (!localOnly || !(createdAt > hiddenAt))) return true;
+    }
+    let slash = norm.lastIndexOf('/', maxGlobalLen);
+    while (slash >= minLen) {
+      const hiddenAt = globalRootMaxHiddenAt.get(norm.slice(0, slash));
+      if (hiddenAt !== undefined && (!localOnly || !(createdAt > hiddenAt))) return true;
+      slash = norm.lastIndexOf('/', slash - 1);
+    }
+    return false;
+  };
+
+  const evaluate = (
+    hostId: string,
+    folder: string,
+    cwdTrim: string,
+    localOnly: boolean,
+    createdAt: number,
+  ): boolean => {
+    const folderNorm = ctx.normOf(folder);
+    const cwdNorm = cwdTrim ? (cwdTrim === folder ? folderNorm : ctx.normOf(cwdTrim)) : '';
+    const configuredLen = ctx.configuredProjectLen(cwdNorm, folderNorm);
+
+    if (configuredLen === 0 && hasHostEntries) {
+      const hostRoots = byHostRoot.get(hostId);
+      if (hostRoots !== undefined) {
+        const hiddenAt = hostRoots.get(folderNorm);
+        if (hiddenAt !== undefined && (!localOnly || !(createdAt > hiddenAt))) return true;
+      }
+    }
+
+    if (
+      emptyGlobalMaxHiddenAt !== null &&
+      configuredLen === 0 &&
+      (!localOnly || !(createdAt > emptyGlobalMaxHiddenAt)) &&
+      (cwdNorm.startsWith('/') || folderNorm.startsWith('/'))
+    ) {
+      return true;
+    }
+
+    if (hasGlobalRoots) {
+      const minLen = configuredLen >= minGlobalLen ? configuredLen + 1 : minGlobalLen;
+      if (minLen <= maxGlobalLen) {
+        if (cwdNorm && hasMatchingGlobalRoot(cwdNorm, minLen, localOnly, createdAt)) {
+          return true;
+        }
+        if (
+          folderNorm &&
+          folderNorm !== cwdNorm &&
+          hasMatchingGlobalRoot(folderNorm, minLen, localOnly, createdAt)
+        ) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  };
+
+  const verdictCache = new Map<string, boolean>();
+
   return (session) => {
-    const folder = sessionFolder(session, agents);
+    const cwdTrim = session.cwd?.trim() ?? '';
+    const folder = ctx.sessionFolder(session, cwdTrim);
     if (!folder) return false;
-    const key = normalizePathKey(folder);
-    const configured = configuredProject(session, folder, projects);
-    return hidden.some((entry) => {
-      // A session being started there now is shown, so its draft is not lost from view.
-      if (session.localOnly && (session.createdAt ?? 0) > (entry.hiddenAt ?? 0)) return false;
-      if (entry.hostId) return !configured && entry.hostId === session.hostId && entry.root === key;
-      // A removed project hides what it held, except a project configured further inside it.
-      return (
-        (isWithin(session.cwd, entry.root) || isWithin(folder, entry.root)) &&
-        (!configured || normalizePathKey(configured.path).length < entry.root.length)
-      );
-    });
+
+    // A session being started there now depends on `createdAt > hiddenAt`, so never share
+    // a cached verdict across `localOnly` sessions.
+    if (session.localOnly) {
+      return evaluate(session.hostId, folder, cwdTrim, true, session.createdAt ?? 0);
+    }
+
+    const vKey = hasHostEntries
+      ? `${session.hostId}\0${folder}\0${cwdTrim}`
+      : `${folder}\0${cwdTrim}`;
+    const cached = verdictCache.get(vKey);
+    if (cached !== undefined) return cached;
+
+    const hidden = evaluate(session.hostId, folder, cwdTrim, false, 0);
+    verdictCache.set(vKey, hidden);
+    return hidden;
   };
 }
 
@@ -69,13 +251,20 @@ export function unconfiguredFolders(
   agents: readonly AgentConfig[],
   name: string,
 ): HiddenProject[] {
+  if (sessions.length === 0) return [];
+  const ctx = createPathContext(projects, agents);
   const found = new Map<string, HiddenProject>();
-  for (const session of sessions) {
-    const path = sessionFolder(session, agents);
-    if (!path || configuredProject(session, path, projects)) continue;
-    const entry = { name, path, hostId: session.hostId };
-    const key = hiddenProjectKey(entry);
-    if (!found.has(key)) found.set(key, entry);
+  for (let i = 0; i < sessions.length; i += 1) {
+    const session = sessions[i];
+    const cwdTrim = session.cwd?.trim() ?? '';
+    const path = ctx.sessionFolder(session, cwdTrim);
+    if (!path) continue;
+    const pathNorm = ctx.normOf(path);
+    const key = `${session.hostId ?? ''}\n${pathNorm}`;
+    if (found.has(key)) continue;
+    const cwdNorm = cwdTrim ? (cwdTrim === path ? pathNorm : ctx.normOf(cwdTrim)) : '';
+    if (ctx.configuredProjectLen(cwdNorm, pathNorm) > 0) continue;
+    found.set(key, { name, path, hostId: session.hostId });
   }
   return [...found.values()];
 }
