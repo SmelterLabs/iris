@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 pub const TERMINAL_DATA_EVENT: &str = "iris://terminal-data";
 pub const TERMINAL_EXIT_EVENT: &str = "iris://terminal-exit";
@@ -32,6 +32,11 @@ const MIN_CELLS: u16 = 2;
 const MAX_CELLS: u16 = 1000;
 /// How long the exit notice waits for the last output of a shell that has ended.
 const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_millis(750);
+/// Coalescing window applied after a leading-edge emit so rapid bursts batch into fewer IPC events
+/// while idle interactive keystrokes still flush immediately with zero added delay.
+const OUTPUT_COALESCE_WINDOW: Duration = Duration::from_millis(12);
+/// Flush buffered burst output early once it reaches this many raw bytes.
+const OUTPUT_COALESCE_MAX_BYTES: usize = 64 * 1024;
 
 /// A piece of a shell's output, as text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -154,7 +159,7 @@ impl TerminalManager {
             let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
             Ok::<_, String>((reader, writer))
         })();
-        let (mut reader, writer) = match started {
+        let (reader, writer) = match started {
             Ok(io) => io,
             Err(e) => {
                 let _ = child.kill();
@@ -172,31 +177,19 @@ impl TerminalManager {
         self.lock_sessions().insert(id.clone(), Arc::clone(&session));
         drop(session);
 
-        // Output: read until the pseudo-terminal closes.
+        // Output: read until the pseudo-terminal closes, coalescing rapid bursts after an
+        // immediate leading-edge flush so typing echoes with zero added latency.
         let (drained_tx, drained_rx) = mpsc::channel::<()>();
         {
             let id = id.clone();
             let sink = Arc::clone(&sink);
-            std::thread::spawn(move || {
-                let mut chunker = Utf8Chunker::default();
-                let mut buffer = [0u8; 8192];
-                loop {
-                    match reader.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            let data = chunker.push(&buffer[..n]);
-                            if !data.is_empty() {
-                                sink(TerminalEvent::Data(TerminalData { id: id.clone(), data }));
-                            }
-                        }
-                    }
-                }
-                let rest = chunker.finish();
-                if !rest.is_empty() {
-                    sink(TerminalEvent::Data(TerminalData { id: id.clone(), data: rest }));
-                }
-                let _ = drained_tx.send(());
-            });
+            pump_pty_output(
+                reader,
+                OUTPUT_COALESCE_WINDOW,
+                OUTPUT_COALESCE_MAX_BYTES,
+                move |data| sink(TerminalEvent::Data(TerminalData { id: id.clone(), data })),
+                drained_tx,
+            );
         }
 
         // Exit: wait for the process, release its pseudo-terminal, then report.
@@ -366,8 +359,147 @@ struct Utf8Chunker {
     pending: Vec<u8>,
 }
 
+struct OutputBuffer {
+    bytes: Vec<u8>,
+    closed: bool,
+    flusher_done: bool,
+}
+
+/// Read raw bytes from `reader`, emit the first chunk after idle immediately (0 ms delay),
+/// and coalesce subsequent rapid chunks up to `window` or `max_bytes`. A separate flusher
+/// thread handles the trailing timer so paused output flushes even while `reader.read()` blocks,
+/// and all buffered bytes plus any incomplete UTF-8 tail are delivered before `drained_tx` fires.
+fn pump_pty_output<R, F>(
+    mut reader: R,
+    window: Duration,
+    max_bytes: usize,
+    emit: F,
+    drained_tx: mpsc::Sender<()>,
+) where
+    R: Read + Send + 'static,
+    F: FnMut(String) + Send + 'static,
+{
+    let max_bytes = max_bytes.max(1);
+    let max_buffered = max_bytes.saturating_mul(4);
+    let shared = Arc::new((
+        Mutex::new(OutputBuffer {
+            bytes: Vec::new(),
+            closed: false,
+            flusher_done: false,
+        }),
+        Condvar::new(),
+        Condvar::new(),
+    ));
+
+    let flusher_shared = Arc::clone(&shared);
+    std::thread::spawn(move || {
+        struct DoneGuard(Arc<(Mutex<OutputBuffer>, Condvar, Condvar)>);
+        impl Drop for DoneGuard {
+            fn drop(&mut self) {
+                let mut state = self.0 .0.lock().unwrap_or_else(|p| p.into_inner());
+                state.flusher_done = true;
+                self.0 .2.notify_all();
+            }
+        }
+        let _guard = DoneGuard(Arc::clone(&flusher_shared));
+        let (lock, has_data, not_full) = &*flusher_shared;
+        let mut emit = emit;
+        let mut chunker = Utf8Chunker::default();
+        let mut scratch = Vec::new();
+        let mut last_emit: Option<Instant> = None;
+
+        loop {
+            let closed_after_take = {
+                let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+                while state.bytes.is_empty() && !state.closed {
+                    state = has_data.wait(state).unwrap_or_else(|p| p.into_inner());
+                }
+                if state.bytes.is_empty() && state.closed {
+                    break;
+                }
+                if !state.closed && state.bytes.len() < max_bytes {
+                    if let Some(prev) = last_emit {
+                        let deadline = prev + window;
+                        loop {
+                            let now = Instant::now();
+                            if now >= deadline || state.bytes.len() >= max_bytes || state.closed {
+                                break;
+                            }
+                            let wait_for = deadline.saturating_duration_since(now);
+                            let (next_state, timeout) = has_data
+                                .wait_timeout(state, wait_for)
+                                .unwrap_or_else(|p| p.into_inner());
+                            state = next_state;
+                            if timeout.timed_out() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                std::mem::swap(&mut state.bytes, &mut scratch);
+                let closed = state.closed;
+                not_full.notify_one();
+                closed
+            };
+
+            if !scratch.is_empty() {
+                let data = chunker.push(&scratch);
+                scratch.clear();
+                if !data.is_empty() {
+                    last_emit = Some(Instant::now());
+                    emit(data);
+                }
+            }
+
+            if closed_after_take {
+                break;
+            }
+        }
+
+        let rest = chunker.finish();
+        if !rest.is_empty() {
+            emit(rest);
+        }
+        let _ = drained_tx.send(());
+    });
+
+    std::thread::spawn(move || {
+        let (lock, has_data, not_full) = &*shared;
+        let mut buffer = [0u8; 8192];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    while state.bytes.len() >= max_buffered && !state.flusher_done {
+                        state = not_full.wait(state).unwrap_or_else(|p| p.into_inner());
+                    }
+                    if state.flusher_done {
+                        break;
+                    }
+                    let was_empty = state.bytes.is_empty();
+                    let crossed_cap =
+                        state.bytes.len() < max_bytes && state.bytes.len() + n >= max_bytes;
+                    state.bytes.extend_from_slice(&buffer[..n]);
+                    if was_empty || crossed_cap {
+                        has_data.notify_one();
+                    }
+                }
+            }
+        }
+        let mut state = lock.lock().unwrap_or_else(|p| p.into_inner());
+        state.closed = true;
+        has_data.notify_one();
+    });
+}
+
 impl Utf8Chunker {
     fn push(&mut self, bytes: &[u8]) -> String {
+        if self.pending.is_empty() {
+            let cut = complete_prefix_len(bytes);
+            self.pending.extend_from_slice(&bytes[cut..]);
+            return String::from_utf8_lossy(&bytes[..cut]).into_owned();
+        }
         self.pending.extend_from_slice(bytes);
         let cut = complete_prefix_len(&self.pending);
         let text = String::from_utf8_lossy(&self.pending[..cut]).into_owned();
@@ -460,7 +592,6 @@ pub async fn terminal_kill(
 mod tests {
     use super::*;
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
-    use std::time::Instant;
 
     const WAIT: Duration = Duration::from_secs(20);
 
@@ -741,5 +872,302 @@ mod tests {
         assert_eq!(exit, serde_json::json!({ "id": "term-1", "exitCode": 0 }));
         let data = serde_json::to_value(TerminalData { id: "term-1".into(), data: "hi".into() }).unwrap();
         assert_eq!(data, serde_json::json!({ "id": "term-1", "data": "hi" }));
+    }
+
+    /// A blocking `Read` fed by a channel so tests can control exact read boundaries,
+    /// pauses where `read()` stays blocked, and EOF.
+    struct ChannelReader {
+        rx: Receiver<Vec<u8>>,
+        cur: Vec<u8>,
+        pos: usize,
+    }
+
+    impl ChannelReader {
+        fn new(rx: Receiver<Vec<u8>>) -> Self {
+            Self { rx, cur: Vec::new(), pos: 0 }
+        }
+    }
+
+    impl Read for ChannelReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.cur.len() {
+                match self.rx.recv() {
+                    Ok(chunk) if chunk.is_empty() => return Ok(0),
+                    Ok(chunk) => {
+                        self.cur = chunk;
+                        self.pos = 0;
+                    }
+                    Err(_) => return Ok(0),
+                }
+            }
+            let n = buf.len().min(self.cur.len() - self.pos);
+            buf[..n].copy_from_slice(&self.cur[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn coalescer_emits_leading_edge_immediately_while_idle() {
+        let (in_tx, in_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let (drained_tx, drained_rx) = mpsc::channel();
+        // Use a multi-second coalescing window so waiting for it would fail our timeout.
+        pump_pty_output(
+            ChannelReader::new(in_rx),
+            Duration::from_secs(5),
+            OUTPUT_COALESCE_MAX_BYTES,
+            move |s| {
+                let _ = out_tx.send(s);
+            },
+            drained_tx,
+        );
+
+        in_tx.send(b"k".to_vec()).unwrap();
+        let first = out_rx
+            .recv_timeout(Duration::from_millis(500))
+            .expect("leading-edge chunk must flush immediately without waiting for window");
+        assert_eq!(first, "k");
+        drop(in_tx);
+        drained_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // Also verify repeated idle keystrokes spaced past the window each emit immediately.
+        let (in_tx, in_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let (drained_tx, drained_rx) = mpsc::channel();
+        pump_pty_output(
+            ChannelReader::new(in_rx),
+            Duration::from_millis(20),
+            OUTPUT_COALESCE_MAX_BYTES,
+            move |s| {
+                let _ = out_tx.send(s);
+            },
+            drained_tx,
+        );
+        for ch in ["a", "b", "c", "d"] {
+            in_tx.send(ch.as_bytes().to_vec()).unwrap();
+            assert_eq!(out_rx.recv_timeout(Duration::from_millis(500)).unwrap(), ch);
+            std::thread::sleep(Duration::from_millis(35));
+        }
+        drop(in_tx);
+        drained_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn coalescer_batches_rapid_burst_into_bounded_events_with_exact_parity() {
+        let (in_tx, in_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let (drained_tx, drained_rx) = mpsc::channel();
+        let line = "\u{1b}[32m[INFO]\u{1b}[0m compiled src/lib/components/Module_00123.svelte in 14.2ms (38.4 KB)\r\n";
+        let total_lines = 2_000usize;
+        for _ in 0..total_lines {
+            in_tx.send(line.as_bytes().to_vec()).unwrap();
+        }
+        drop(in_tx);
+
+        pump_pty_output(
+            ChannelReader::new(in_rx),
+            Duration::from_millis(50),
+            OUTPUT_COALESCE_MAX_BYTES,
+            move |s| {
+                let _ = out_tx.send(s);
+            },
+            drained_tx,
+        );
+        drained_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let chunks: Vec<String> = out_rx.try_iter().collect();
+        // 2,000 tiny 87-byte reads (~174 KB) must collapse from 2,000 events down to a handful.
+        assert!(
+            chunks.len() <= 20,
+            "expected rapid 2,000-chunk burst to coalesce to <= 20 events, got {}",
+            chunks.len()
+        );
+        let combined: String = chunks.concat();
+        assert_eq!(combined.len(), line.len() * total_lines);
+        assert_eq!(combined, line.repeat(total_lines));
+    }
+
+    #[test]
+    fn coalescer_flushes_on_timer_while_reader_stays_blocked() {
+        let (in_tx, in_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let (drained_tx, drained_rx) = mpsc::channel();
+        pump_pty_output(
+            ChannelReader::new(in_rx),
+            Duration::from_millis(25),
+            OUTPUT_COALESCE_MAX_BYTES,
+            move |s| {
+                let _ = out_tx.send(s);
+            },
+            drained_tx,
+        );
+
+        // First chunk triggers leading-edge emit; second chunk arrives inside the 25 ms window,
+        // and then the reader stays blocked forever until `in_tx` is dropped.
+        in_tx.send(b"first".to_vec()).unwrap();
+        assert_eq!(out_rx.recv_timeout(Duration::from_secs(1)).unwrap(), "first");
+
+        in_tx.send(b"second".to_vec()).unwrap();
+        in_tx.send(b"-third".to_vec()).unwrap();
+        let flushed = out_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("buffered burst must flush on timer while reader is still blocked");
+        // Depending on scheduling, second and -third arrive together or as two chunks; collect any tail.
+        let mut combined = flushed;
+        while combined.len() < "second-third".len() {
+            combined.push_str(&out_rx.recv_timeout(Duration::from_secs(1)).unwrap());
+        }
+        assert_eq!(combined, "second-third");
+
+        drop(in_tx);
+        drained_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn coalescer_flushes_early_at_max_bytes_cap() {
+        let (in_tx, in_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let (drained_tx, drained_rx) = mpsc::channel();
+        // Huge 10 s window so only hitting `max_bytes` (1024) can trigger an early flush.
+        pump_pty_output(
+            ChannelReader::new(in_rx),
+            Duration::from_secs(10),
+            1024,
+            move |s| {
+                let _ = out_tx.send(s);
+            },
+            drained_tx,
+        );
+
+        in_tx.send(b"L".to_vec()).unwrap();
+        assert_eq!(out_rx.recv_timeout(Duration::from_secs(1)).unwrap(), "L");
+
+        for _ in 0..20 {
+            in_tx.send(vec![b'x'; 64]).unwrap();
+        }
+        let mut received = String::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while received.len() < 1024 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            received.push_str(&out_rx.recv_timeout(left).expect("max_bytes cap must flush before window"));
+        }
+        assert!(received.len() >= 1024);
+
+        drop(in_tx);
+        drained_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        for rest in out_rx.try_iter() {
+            received.push_str(&rest);
+        }
+        assert_eq!(received.len(), 20 * 64);
+        assert!(received.bytes().all(|b| b == b'x'));
+    }
+
+    #[test]
+    fn coalescer_preserves_split_utf8_across_reads_and_eof() {
+        let text = "a€😀é日本語";
+        let mut bytes = text.as_bytes().to_vec();
+        // Trailing incomplete 3-byte UTF-8 sequence at EOF must become U+FFFD.
+        bytes.extend_from_slice(&[0xE2, 0x82]);
+
+        let (in_tx, in_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let (drained_tx, drained_rx) = mpsc::channel();
+        pump_pty_output(
+            ChannelReader::new(in_rx),
+            Duration::from_millis(12),
+            OUTPUT_COALESCE_MAX_BYTES,
+            move |s| {
+                let _ = out_tx.send(s);
+            },
+            drained_tx,
+        );
+
+        // Feed one byte per read to split every multi-byte character across read boundaries.
+        for b in bytes {
+            in_tx.send(vec![b]).unwrap();
+        }
+        drop(in_tx);
+        drained_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let combined: String = out_rx.try_iter().collect();
+        assert_eq!(combined, format!("{text}\u{FFFD}"));
+
+        // Also verify an incomplete leading-edge UTF-8 prefix does not stall completion.
+        let (in_tx, in_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let (drained_tx, drained_rx) = mpsc::channel();
+        pump_pty_output(
+            ChannelReader::new(in_rx),
+            Duration::from_secs(5),
+            OUTPUT_COALESCE_MAX_BYTES,
+            move |s| {
+                let _ = out_tx.send(s);
+            },
+            drained_tx,
+        );
+        let emoji = "😀".as_bytes();
+        in_tx.send(emoji[..2].to_vec()).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        in_tx.send(emoji[2..].to_vec()).unwrap();
+        assert_eq!(
+            out_rx
+                .recv_timeout(Duration::from_millis(500))
+                .expect("completing a split leading-edge character must flush immediately"),
+            "😀"
+        );
+        drop(in_tx);
+        drained_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn coalescer_flushes_trailing_bytes_before_drain_signal_on_eof() {
+        let (in_tx, in_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
+        let (drained_tx, drained_rx) = mpsc::channel();
+        // 10 s window ensures EOF must wake the flusher immediately instead of waiting.
+        pump_pty_output(
+            ChannelReader::new(in_rx),
+            Duration::from_secs(10),
+            1024 * 1024,
+            move |s| {
+                let _ = out_tx.send(s);
+            },
+            drained_tx,
+        );
+
+        in_tx.send(b"head".to_vec()).unwrap();
+        assert_eq!(out_rx.recv_timeout(Duration::from_secs(1)).unwrap(), "head");
+
+        in_tx.send(b"-tail-payload".to_vec()).unwrap();
+        drop(in_tx);
+
+        // Drain signal must arrive promptly and ONLY after `-tail-payload` was already emitted.
+        drained_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("EOF must flush immediately without waiting for the coalescing window");
+        let remaining: String = out_rx.try_iter().collect();
+        assert_eq!(remaining, "-tail-payload");
+    }
+
+    #[test]
+    fn real_shell_burst_delivers_all_output_before_exit() {
+        let mut h = Harness::new();
+        let terminal = h.spawn();
+        let cmd = if cfg!(windows) {
+            "for /L %i in (1,1,50) do @echo burst-line-%i\r"
+        } else {
+            "for i in $(seq 1 50); do echo burst-line-$i; done\r"
+        };
+        h.manager.write(&terminal.id, cmd).unwrap();
+        h.manager.write(&terminal.id, "exit 0\r").unwrap();
+        assert_eq!(h.wait_for_exit(&terminal.id), Some(0));
+        let out = h.output.get(&terminal.id).map(String::as_str).unwrap_or("");
+        assert!(out.contains("burst-line-1"), "missing first line in {out:?}");
+        assert!(out.contains("burst-line-50"), "missing last line in {out:?}");
+        // No Data event may follow Exit.
+        while let Ok(ev) = h.events.recv_timeout(Duration::from_millis(50)) {
+            assert!(!matches!(ev, TerminalEvent::Data(_)), "unexpected data after exit: {ev:?}");
+        }
     }
 }
