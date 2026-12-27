@@ -19,7 +19,7 @@ use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::IrisState as State;
 
@@ -1388,13 +1388,17 @@ async fn test_connection(
 
 /// Follows no redirects, like the clients of `GatewayClient`, so an address that Iris could not
 /// use afterwards is not reported as healthy.
-fn probe_client() -> Client {
-    Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(8))
-        .build()
-        .expect("reqwest client builds")
+fn probe_client() -> &'static Client {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(8))
+            .pool_idle_timeout(Duration::from_secs(60))
+            .build()
+            .expect("reqwest client builds")
+    })
 }
 
 // --- Profile suggestions --------------------------------------------------------------------
@@ -1713,7 +1717,7 @@ pub async fn settings_test_host_connection(
     let cfg = current_config(&state)?;
     let secrets = state.gateway.secret_store().clone();
     Ok(test_connection(
-        &probe_client(),
+        probe_client(),
         secrets.as_ref(),
         &cfg,
         &base_url,
@@ -2971,8 +2975,102 @@ mod tests {
             }
         });
 
-        let result = probe_connection(&probe_client(), &base, Some("good-token")).await;
+        let result = probe_connection(probe_client(), &base, Some("good-token")).await;
         assert_eq!(result.outcome, ConnectionOutcome::NotAGateway);
         assert!(result.message.contains("HTTP 302"), "{}", result.message);
+    }
+
+    #[tokio::test]
+    async fn probe_client_reuses_keepalive_connection_recovers_on_close_and_isolates_timeouts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                accepts_srv.fetch_add(1, Ordering::Relaxed);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let mut filled = 0;
+                        let ok = loop {
+                            match socket.read(&mut buf[filled..]).await {
+                                Ok(0) | Err(_) => break false,
+                                Ok(n) => {
+                                    filled += n;
+                                    if buf[..filled].windows(4).any(|w| w == b"\r\n\r\n") || filled == buf.len() {
+                                        break true;
+                                    }
+                                }
+                            }
+                        };
+                        if !ok {
+                            break;
+                        }
+                        let req = String::from_utf8_lossy(&buf[..filled]);
+                        let body = if req.starts_with("GET /health/detailed ") {
+                            r#"{"status":"ok","version":"1.2.4"}"#
+                        } else {
+                            r#"{"status":"ok","version":"1.2.3"}"#
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: keep-alive\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if socket.write_all(resp.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let base = format!("http://{addr}");
+        for _ in 0..5 {
+            let res = probe_connection(probe_client(), &base, Some("good-token")).await;
+            assert_eq!(res.outcome, ConnectionOutcome::Healthy);
+            assert!(res.token_checked);
+        }
+        assert_eq!(
+            accepts.load(Ordering::Relaxed),
+            1,
+            "expected 5 gateway probes (10 HTTP requests) to reuse 1 keep-alive TCP connection"
+        );
+        server.abort();
+
+        // Server-close recovery: server drops the connection after answering one request.
+        let close_base = spawn_gateway("good-token", "auth").await;
+        for _ in 0..3 {
+            let res = probe_connection(probe_client(), &close_base, Some("good-token")).await;
+            assert_eq!(res.outcome, ConnectionOutcome::Healthy);
+        }
+
+        // Per-request timeout on the shared client aborts promptly without poisoning sibling probes.
+        let hung = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let hung_addr = hung.local_addr().expect("addr");
+        let hung_srv = tokio::spawn(async move {
+            if let Ok((_socket, _)) = hung.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+        let started = Instant::now();
+        let err = probe_client()
+            .get(format!("http://{hung_addr}/health"))
+            .timeout(Duration::from_millis(120))
+            .send()
+            .await
+            .expect_err("hung request must time out");
+        assert!(err.is_timeout());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        hung_srv.abort();
+
+        let healthy = probe_connection(probe_client(), &close_base, Some("good-token")).await;
+        assert_eq!(healthy.outcome, ConnectionOutcome::Healthy);
     }
 }

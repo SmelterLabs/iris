@@ -4,7 +4,7 @@ use futures_util::future::{join_all, OptionFuture};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::{HashMap, HashSet}, fs, net::{IpAddr, SocketAddr}, path::Path, process::{Child, Command, Stdio}, time::Duration};
+use std::{collections::{HashMap, HashSet}, fs, net::{IpAddr, SocketAddr}, path::Path, process::{Child, Command, Stdio}, sync::OnceLock, time::Duration};
 use tokio::{net::TcpStream, time::{sleep, timeout, Instant}};
 
 const POLL: Duration = Duration::from_millis(500);
@@ -228,9 +228,6 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            // The first connection is the TCP occupancy check, the second is HTTP.
-            let (first, _) = listener.accept().await.unwrap();
-            drop(first);
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = [0; 4096];
             let size = socket.read(&mut bytes).await.unwrap();
@@ -254,7 +251,6 @@ mod tests {
             urls.push((format!("http://{}/v1", listener.local_addr().unwrap()), id));
             let both_asked = both_asked.clone();
             tokio::spawn(async move {
-                drop(listener.accept().await.unwrap());
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let _ = socket.read(&mut [0; 4096]).await.unwrap();
                 both_asked.wait().await;
@@ -280,6 +276,150 @@ mod tests {
         assert_eq!(probe_response(r#"{"data":[{"id":"demo/other"}]}"#).await, Probe::Served("demo/other".into()));
         assert_eq!(probe_response(r#"{"data":[{"id":"demo/exact"},{"id":"demo/other"}]}"#).await, Probe::Unknown);
         assert_eq!(probe_response(r#"{"data":[]}"#).await, Probe::Unknown);
+    }
+
+    #[tokio::test]
+    async fn shared_probe_client_reuses_keepalive_connection_for_ip_and_localhost() {
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+
+        async fn spawn_keepalive(model: &'static str) -> (u16, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let accepts = Arc::new(AtomicUsize::new(0));
+            let accepts_srv = Arc::clone(&accepts);
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else { break; };
+                    accepts_srv.fetch_add(1, Ordering::Relaxed);
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        loop {
+                            let mut filled = 0;
+                            let ok = loop {
+                                match socket.read(&mut buf[filled..]).await {
+                                    Ok(0) | Err(_) => break false,
+                                    Ok(n) => {
+                                        filled += n;
+                                        if buf[..filled].windows(4).any(|w| w == b"\r\n\r\n") || filled == buf.len() { break true; }
+                                    }
+                                }
+                            };
+                            if !ok { break; }
+                            let body = format!(r#"{{"data":[{{"id":"{model}"}}]}}"#);
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                                body.len()
+                            );
+                            if socket.write_all(resp.as_bytes()).await.is_err() { break; }
+                        }
+                    });
+                }
+            });
+            (port, accepts, handle)
+        }
+
+        let (ip_port, ip_accepts, ip_srv) = spawn_keepalive("demo/ip").await;
+        for _ in 0..5 {
+            assert_eq!(probe(&format!("http://127.0.0.1:{ip_port}/v1")).await, Probe::Served("demo/ip".into()));
+        }
+        assert_eq!(ip_accepts.load(Ordering::Relaxed), 1, "expected IP loopback probes to reuse 1 keep-alive connection");
+        ip_srv.abort();
+
+        let (lh_port, lh_accepts, lh_srv) = spawn_keepalive("demo/localhost").await;
+        for _ in 0..5 {
+            assert_eq!(probe(&format!("http://localhost:{lh_port}/v1")).await, Probe::Served("demo/localhost".into()));
+        }
+        assert_eq!(lh_accepts.load(Ordering::Relaxed), 1, "expected localhost probes to resolve to 127.0.0.1 and reuse 1 connection");
+        lh_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn probe_preserves_down_redirect_timeout_and_server_close_recovery() {
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+
+        // Closed port reports Probe::Down.
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        assert_eq!(probe(&format!("http://{closed_addr}/v1")).await, Probe::Down);
+
+        // Live non-HTTP listener reports Probe::Unknown (never Probe::Down).
+        let raw = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let raw_addr = raw.local_addr().unwrap();
+        let raw_srv = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = raw.accept().await {
+                let _ = socket.write_all(b"NOT_HTTP\r\n").await;
+                drop(socket);
+            }
+        });
+        assert_eq!(probe(&format!("http://{raw_addr}/v1")).await, Probe::Unknown);
+        raw_srv.abort();
+
+        // Server drops keep-alive connection after first reply; next probe reconnects cleanly.
+        let drop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let drop_addr = drop_listener.local_addr().unwrap();
+        let drop_accepts = Arc::new(AtomicUsize::new(0));
+        let drop_accepts_srv = Arc::clone(&drop_accepts);
+        let drop_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = drop_listener.accept().await else { break; };
+                drop_accepts_srv.fetch_add(1, Ordering::Relaxed);
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let body = r#"{"data":[{"id":"demo/recover"}]}"#;
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(resp.as_bytes()).await;
+                drop(socket);
+            }
+        });
+        assert_eq!(probe(&format!("http://{drop_addr}/v1")).await, Probe::Served("demo/recover".into()));
+        sleep(Duration::from_millis(20)).await;
+        assert_eq!(probe(&format!("http://{drop_addr}/v1")).await, Probe::Served("demo/recover".into()));
+        assert_eq!(drop_accepts.load(Ordering::Relaxed), 2);
+        // Stopping the server after a keep-alive probe reports Probe::Down.
+        drop_srv.abort();
+        let _ = drop_srv.await;
+        assert_eq!(probe(&format!("http://{drop_addr}/v1")).await, Probe::Down);
+
+        // Redirects are never followed (Policy::none()).
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target.local_addr().unwrap();
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let target_hits_srv = Arc::clone(&target_hits);
+        let target_srv = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = target.accept().await {
+                target_hits_srv.fetch_add(1, Ordering::Relaxed);
+                let _ = socket.read(&mut [0u8; 1024]).await;
+            }
+        });
+        let redir = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redir_addr = redir.local_addr().unwrap();
+        let redir_srv = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = redir.accept().await {
+                let _ = socket.read(&mut [0u8; 4096]).await;
+                let resp = format!("HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/v1/models\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+        assert_eq!(probe(&format!("http://{redir_addr}/v1")).await, Probe::Unknown);
+        assert_eq!(target_hits.load(Ordering::Relaxed), 0);
+        redir_srv.abort();
+        target_srv.abort();
+
+        // Per-request timeout aborts a hung server without poisoning sibling probes.
+        let hung = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hung_addr = hung.local_addr().unwrap();
+        let hung_srv = tokio::spawn(async move {
+            if let Ok((_socket, _)) = hung.accept().await {
+                sleep(Duration::from_secs(5)).await;
+            }
+        });
+        let started = Instant::now();
+        assert_eq!(probe_with_timeout(&format!("http://{hung_addr}/v1"), Duration::from_millis(120)).await, Probe::Unknown);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        hung_srv.abort();
+
+        assert_eq!(probe_response(r#"{"data":[{"id":"demo/after-timeout"}]}"#).await, Probe::Served("demo/after-timeout".into()));
     }
 }
 
@@ -326,18 +466,53 @@ async fn port(addr: SocketAddr) -> Option<bool> {
     }
 }
 
-async fn probe(base: &str) -> Probe {
-    let Ok((mut url, addr)) = loopback_url(base) else { return Probe::Unknown; };
-    match port(addr).await {
-        Some(false) => return Probe::Down,
-        Some(true) => {},
-        None => return Probe::Unknown,
+fn probe_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve("localhost", SocketAddr::from(([127, 0, 0, 1], 0)))
+            .timeout(PROBE)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .build()
+            .expect("local model probe client builds")
+    })
+}
+
+fn is_connection_refused(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(source) = current {
+        if let Some(io_err) = source.downcast_ref::<std::io::Error>() {
+            if io_err.kind() == std::io::ErrorKind::ConnectionRefused {
+                return true;
+            }
+        }
+        current = source.source();
     }
+    false
+}
+
+async fn probe(base: &str) -> Probe {
+    probe_with_timeout(base, PROBE).await
+}
+
+async fn probe_with_timeout(base: &str, request_timeout: Duration) -> Probe {
+    let Ok((mut url, addr)) = loopback_url(base) else { return Probe::Unknown; };
     let path = if url.path().trim_end_matches('/').is_empty() { "/v1/models".into() } else { format!("{}/models", url.path().trim_end_matches('/')) };
     url.set_path(&path);
-    let Ok(client) = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
-        .resolve("localhost", addr).timeout(PROBE).build() else { return Probe::Unknown; };
-    let Ok(mut response) = client.get(url).send().await else { return Probe::Unknown; };
+    let mut response = match probe_client().get(url).timeout(request_timeout).send().await {
+        Ok(response) => response,
+        Err(err) => {
+            if is_connection_refused(&err) {
+                return Probe::Down;
+            }
+            if !err.is_timeout() && port(addr).await == Some(false) {
+                return Probe::Down;
+            }
+            return Probe::Unknown;
+        }
+    };
     if !response.status().is_success() { return Probe::Unknown; }
     let mut body = Vec::new();
     loop {

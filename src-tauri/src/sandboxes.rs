@@ -14,6 +14,7 @@ use crate::IrisState as State;
 use reqwest::header::{HeaderMap, CONTENT_SECURITY_POLICY, X_FRAME_OPTIONS};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// Emitted with the complete new sandbox list after every successful change.
@@ -602,14 +603,48 @@ impl SandboxProbeResult {
     }
 }
 
-fn probe_client(accept_invalid_certs: bool) -> Client {
-    Client::builder()
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(8))
-        .danger_accept_invalid_certs(accept_invalid_certs)
-        .user_agent("Iris sandbox connection test")
-        .build()
-        .expect("reqwest client builds")
+const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Small fixed-length bodies are drained briefly so HTTP/1.1 keep-alive sockets return to the
+/// shared pool instead of closing on drop; larger or streamed responses are left unread.
+const MAX_KEEPALIVE_DRAIN_BYTES: u64 = 32 * 1024;
+const KEEPALIVE_DRAIN_BUDGET: Duration = Duration::from_millis(25);
+
+fn probe_client(accept_invalid_certs: bool) -> &'static Client {
+    static STRICT: OnceLock<Client> = OnceLock::new();
+    static INSECURE: OnceLock<Client> = OnceLock::new();
+    let slot = if accept_invalid_certs {
+        &INSECURE
+    } else {
+        &STRICT
+    };
+    slot.get_or_init(|| {
+        Client::builder()
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(PROBE_TIMEOUT)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .danger_accept_invalid_certs(accept_invalid_certs)
+            .user_agent("Iris sandbox connection test")
+            .build()
+            .expect("reqwest client builds")
+    })
+}
+
+async fn drain_for_keepalive(mut response: reqwest::Response) {
+    if response
+        .content_length()
+        .is_some_and(|len| len > 0 && len <= MAX_KEEPALIVE_DRAIN_BYTES)
+    {
+        let _ = tokio::time::timeout(KEEPALIVE_DRAIN_BUDGET, async {
+            let mut drained: u64 = 0;
+            while let Ok(Some(chunk)) = response.chunk().await {
+                drained = drained.saturating_add(chunk.len() as u64);
+                if drained > MAX_KEEPALIVE_DRAIN_BYTES {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
 }
 
 fn header_values(headers: &HeaderMap, name: reqwest::header::HeaderName) -> Vec<String> {
@@ -642,8 +677,17 @@ fn describe_unreachable(err: &reqwest::Error) -> String {
 
 /// Test a sandbox address without saving anything: is it reachable, and may it be shown in a
 /// frame? Redirects are followed and the headers of the final response decide. The response
-/// body is not read.
+/// body is ignored (small fixed-length bodies are briefly drained so HTTP/1.1 keep-alive
+/// sockets can be reused).
 pub async fn probe_sandbox(raw_url: &str, embedder_origin: Option<&str>) -> SandboxProbeResult {
+    probe_sandbox_with_timeout(raw_url, embedder_origin, PROBE_TIMEOUT).await
+}
+
+async fn probe_sandbox_with_timeout(
+    raw_url: &str,
+    embedder_origin: Option<&str>,
+    request_timeout: Duration,
+) -> SandboxProbeResult {
     let url = match validate_sandbox_url(raw_url) {
         Ok(url) => url,
         Err(message) => {
@@ -652,13 +696,13 @@ pub async fn probe_sandbox(raw_url: &str, embedder_origin: Option<&str>) -> Sand
     };
     let started = Instant::now();
     let mut untrusted_certificate = false;
-    let response = match probe_client(false).get(&url).send().await {
+    let response = match probe_client(false).get(&url).timeout(request_timeout).send().await {
         Ok(response) => response,
         Err(first) => {
             // An HTTPS address that only answers once certificate checks are off has a
             // certificate this computer does not trust. Nothing is sent but the request line.
             let retry = if url.starts_with("https://") && !first.is_timeout() {
-                probe_client(true).get(&url).send().await.ok()
+                probe_client(true).get(&url).timeout(request_timeout).send().await.ok()
             } else {
                 None
             };
@@ -680,6 +724,7 @@ pub async fn probe_sandbox(raw_url: &str, embedder_origin: Option<&str>) -> Sand
     let latency_ms = started.elapsed().as_millis() as u64;
     let status = response.status();
     if status.is_server_error() {
+        drain_for_keepalive(response).await;
         let mut result = SandboxProbeResult::failed(
             SandboxProbeOutcome::ServerError,
             format!(
@@ -703,6 +748,7 @@ pub async fn probe_sandbox(raw_url: &str, embedder_origin: Option<&str>) -> Sand
             embedder_origin,
         )
     };
+    drain_for_keepalive(response).await;
     let mut message = format!("The sandbox answered. {}", frame_reason_text(verdict.reason));
     match status.as_u16() {
         401 | 403 => message.push_str(
@@ -1309,5 +1355,145 @@ mod tests {
         let result = probe_sandbox("file:///workspace/demo-app/index.html", IRIS).await;
         assert_eq!(result.outcome, SandboxProbeOutcome::InvalidUrl);
         assert_eq!(result.url, None);
+    }
+
+    #[tokio::test]
+    async fn shared_probe_client_reuses_keepalive_connection_and_follows_redirects() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        assert!(!std::ptr::eq(probe_client(false), probe_client(true)));
+
+        // Keep-alive server counting accepted TCP connections.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                accepts_srv.fetch_add(1, Ordering::Relaxed);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let mut filled = 0;
+                        let ok = loop {
+                            match socket.read(&mut buf[filled..]).await {
+                                Ok(0) | Err(_) => break false,
+                                Ok(n) => {
+                                    filled += n;
+                                    if buf[..filled].windows(4).any(|w| w == b"\r\n\r\n") || filled == buf.len() {
+                                        break true;
+                                    }
+                                }
+                            }
+                        };
+                        if !ok {
+                            break;
+                        }
+                        let body = "<html>sandbox</html>";
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: keep-alive\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if socket.write_all(response.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let url = format!("http://{addr}/");
+        for _ in 0..6 {
+            let result = probe_sandbox(&url, IRIS).await;
+            assert_eq!(result.outcome, SandboxProbeOutcome::Reachable);
+            assert_eq!(result.display_mode, Some(SandboxDisplayMode::Embedded));
+        }
+        assert_eq!(accepts.load(Ordering::Relaxed), 1, "expected keep-alive TCP connection reuse");
+        server.abort();
+
+        // Redirect parity: sandbox probe must continue following redirects and inspect final headers.
+        let dest = spawn_page("200 OK", "X-Frame-Options: DENY\r\n").await;
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let redirect_addr = redirect_listener.local_addr().expect("addr");
+        let dest_loc = dest.clone();
+        let redirect_srv = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = redirect_listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nlocation: {dest_loc}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+        let redirected = probe_sandbox(&format!("http://{redirect_addr}/"), IRIS).await;
+        assert_eq!(redirected.outcome, SandboxProbeOutcome::Reachable);
+        assert_eq!(redirected.display_mode, Some(SandboxDisplayMode::Window));
+        assert_eq!(redirected.reason, Some(FrameReason::XFrameOptionsDeny));
+        redirect_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn shared_probe_client_recovers_after_server_close_and_enforces_per_request_timeout() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        // Server advertises keep-alive on the first response, then drops the socket immediately.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+        let drop_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                accepts_srv.fetch_add(1, Ordering::Relaxed);
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let body = "<html>ok</html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: keep-alive\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                drop(socket);
+            }
+        });
+
+        let url = format!("http://{addr}/");
+        assert_eq!(probe_sandbox(&url, IRIS).await.outcome, SandboxProbeOutcome::Reachable);
+        // Give the FIN a moment to arrive before probing again so the pooled socket is closed.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(probe_sandbox(&url, IRIS).await.outcome, SandboxProbeOutcome::Reachable);
+        assert_eq!(accepts.load(Ordering::Relaxed), 2);
+        drop_srv.abort();
+
+        // Hung server hits per-request timeout without poisoning sibling probes on the shared pool.
+        let hung_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let hung_addr = hung_listener.local_addr().expect("addr");
+        let hung_srv = tokio::spawn(async move {
+            if let Ok((_socket, _)) = hung_listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+        let started = Instant::now();
+        let timed_out = probe_sandbox_with_timeout(
+            &format!("http://{hung_addr}/"),
+            IRIS,
+            Duration::from_millis(120),
+        )
+        .await;
+        assert_eq!(timed_out.outcome, SandboxProbeOutcome::Unreachable);
+        assert!(timed_out.message.contains("in time"), "{}", timed_out.message);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        hung_srv.abort();
+
+        let healthy = spawn_page("200 OK", "").await;
+        assert_eq!(probe_sandbox(&healthy, IRIS).await.outcome, SandboxProbeOutcome::Reachable);
     }
 }
