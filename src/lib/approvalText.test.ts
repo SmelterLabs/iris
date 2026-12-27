@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { approvalLabel, approvalText } from './approvalText';
+import {
+  APPROVAL_CHUNK_CHARS,
+  APPROVAL_CHUNK_THRESHOLD,
+  approvalLabel,
+  approvalText,
+  chunkApprovalSegments,
+  type ApprovalSegment,
+} from './approvalText';
 
 /** The pieces as text: codes in <>, right-to-left stretches in {}. */
 function read(text: string): string {
@@ -104,11 +111,117 @@ describe('approvalText', () => {
     expect(approvalText('\u200B\u200B\u202E'.repeat(30_000)).coded).toBe(90_000);
     expect(performance.now() - started).toBeLessThan(2_000);
   });
+
+  it('keeps emoji selectors, combining marks, and shared-script symbols exact in quantified runs', () => {
+    // BMP symbols preceding emoji+VS16 must not greedily swallow the emoji base and strand U+FE0F.
+    for (const sample of ['\u00A1\u00A9\uFE0F', '\u2192\u26A0\uFE0F', '\u2014\u2714\uFE0F']) {
+      expect(read(sample)).toBe(sample);
+      expect(approvalText(sample).coded).toBe(0);
+    }
+    // Punctuation preceding a letter + combining mark must not strand the mark.
+    for (const sample of ['\u2014e\u0301', '\u300C\u304B\u3099\u300D']) {
+      expect(read(sample)).toBe(sample);
+      expect(approvalText(sample).coded).toBe(0);
+    }
+    // U+204F is in SYMBOLS and scx=Arab; it stays ordinary text outside RTL <bdi> isolation.
+    expect(read('\u0627\u204F\u0628')).toBe('{\u0627}\u204F{\u0628}');
+    expect(read('\u05D0\u05B8\u204F\u05D1')).toBe('{\u05D0\u05B8}\u204F{\u05D1}');
+    // Mathematical alphanumeric symbols and C0/C1 controls remain spelled out as codes.
+    expect(read('rm \u{1D400}\u{1D538}\u{1D7CE} \x1b[31m\x85')).toBe(
+      'rm <U+1D400 U+1D538 U+1D7CE> <U+001B>[31m<U+0085>',
+    );
+    // Pure-ASCII fast path edge cases: 2 vs 3 blanks, trailing newline, backslash on last line.
+    expect(approvalText('\n')).toEqual({ segments: [], coded: 0 });
+    expect(read('a\n\n\n')).toBe('a\n\n');
+    expect(read('a\n\n\n\n')).toBe('a\n[3 blank lines]');
+    expect(read('echo a \\  \n')).toBe('echo a \\  ');
+    expect(read('echo a \\  \nnext')).toBe('echo a \\<U+0020 ×2>\nnext');
+  });
 });
 
 describe('approvalLabel', () => {
   it('writes codes in brackets, also for a line break', () => {
     expect(approvalLabel('terminal')).toBe('terminal');
     expect(approvalLabel('safe\u202E\nread')).toBe('safe[U+202E U+000A]read');
+  });
+});
+
+function flattenChunks(chunks: ApprovalSegment[][]): ApprovalSegment[] {
+  const merged: ApprovalSegment[] = [];
+  for (const chunk of chunks) {
+    for (const seg of chunk) {
+      const last = merged[merged.length - 1];
+      if (last && last.kind === seg.kind && (seg.kind === 'text' || seg.kind === 'rtl')) {
+        last.text += seg.text;
+      } else {
+        merged.push({ ...seg });
+      }
+    }
+  }
+  return merged;
+}
+
+describe('chunkApprovalSegments', () => {
+  it('returns null for short text and collapsed single-segment output', () => {
+    expect(chunkApprovalSegments(approvalText('a'.repeat(APPROVAL_CHUNK_THRESHOLD)).segments)).toBeNull();
+    expect(chunkApprovalSegments(approvalText('\n'.repeat(10_000)).segments)).toBeNull();
+    expect(chunkApprovalSegments(approvalText('\u200B'.repeat(10_000)).segments)).toBeNull();
+  });
+
+  it('groups multi-line ASCII into newline-aligned coalesced ~4 KB chunks', () => {
+    const line = 'echo "step ok" && ls -la /workspace/demo-app\n';
+    const text = line.repeat(500); // ~23 KB
+    const shown = approvalText(text);
+    const chunks = chunkApprovalSegments(shown.segments)!;
+    expect(chunks).not.toBeNull();
+    expect(chunks.length).toBeGreaterThanOrEqual(5);
+    expect(chunks.length).toBeLessThanOrEqual(8);
+    for (let i = 0; i < chunks.length; i += 1) {
+      // Adjacent lines are coalesced into a single text segment per chunk.
+      expect(chunks[i]).toHaveLength(1);
+      expect(chunks[i][0].kind).toBe('text');
+      if (i < chunks.length - 1) expect(chunks[i][0].text.endsWith('\n')).toBe(true);
+    }
+    expect(flattenChunks(chunks)).toEqual(shown.segments);
+  });
+
+  it('keeps mixed Unicode, RTL, and code lines intact at newline boundaries', () => {
+    const line = 'echo "\u65E5\u672C\u8A9E \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u202E#\u202C \u200B"\n';
+    const shown = approvalText(line.repeat(400));
+    const chunks = chunkApprovalSegments(shown.segments)!;
+    expect(chunks).not.toBeNull();
+    for (let i = 0; i < chunks.length - 1; i += 1) {
+      const last = chunks[i][chunks[i].length - 1];
+      expect(last.kind).toBe('text');
+      expect(last.text.endsWith('\n')).toBe(true);
+    }
+    expect(flattenChunks(chunks)).toEqual(shown.segments);
+  });
+
+  it('hard-splits unbroken single lines without tearing surrogates, combining marks, or emoji selectors', () => {
+    const samples = [
+      'a'.repeat(APPROVAL_CHUNK_CHARS - 1) + '\u{1F680}' + 'b'.repeat(2000),
+      'a'.repeat(APPROVAL_CHUNK_CHARS - 1) + 'e\u0301\u0323' + 'b'.repeat(2000),
+      'a'.repeat(APPROVAL_CHUNK_CHARS - 1) + '\u26A0\uFE0F' + 'b'.repeat(2000),
+      'a'.repeat(APPROVAL_CHUNK_CHARS - 1) + '\u{1F44D}\u{1F3FD}' + 'b'.repeat(2000),
+      '\u0627\u0644\u0639\u0631\u0628\u064A\u0629'.repeat(1500),
+    ];
+    for (const sample of samples) {
+      const shown = approvalText(sample);
+      const chunks = chunkApprovalSegments(shown.segments)!;
+      expect(chunks).not.toBeNull();
+      expect(chunks.length).toBeGreaterThan(1);
+      for (const chunk of chunks) {
+        for (const seg of chunk) {
+          const first = seg.text.charCodeAt(0);
+          const last = seg.text.charCodeAt(seg.text.length - 1);
+          expect(first < 0xdc00 || first > 0xdfff).toBe(true);
+          expect(last < 0xd800 || last > 0xdbff).toBe(true);
+          // Never leave a leading combining mark, VS16, or skin-tone modifier stranded on a new chunk.
+          expect(/^[\p{M}\p{Emoji_Modifier}\uFE0F]/u.test(seg.text)).toBe(false);
+        }
+      }
+      expect(flattenChunks(chunks)).toEqual(shown.segments);
+    }
   });
 });

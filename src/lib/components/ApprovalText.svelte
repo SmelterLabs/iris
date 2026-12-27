@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { approvalText } from '../approvalText';
+  import { approvalText, chunkApprovalSegments, type ApprovalSegment } from '../approvalText';
 
   /**
    * Text of an approval request in a box that scrolls when it is long, says so, and reports
@@ -19,6 +19,7 @@
   let { text, command = false, required = true, unread = $bindable(false) }: Props = $props();
 
   const shown = $derived(approvalText(text));
+  const chunks = $derived(chunkApprovalSegments(shown.segments));
 
   let boxEl = $state<HTMLElement | null>(null);
   let linesBelow = $state(0);
@@ -56,7 +57,8 @@
   }
 </script>
 
-{#snippet pieces()}{#each shown.segments as segment}{#if segment.kind === 'text'}{segment.text}{:else if segment.kind === 'rtl'}<bdi>{segment.text}</bdi>{:else if segment.kind === 'gap'}<span class="italic opacity-70" data-approval-gap>{segment.text}</span>{:else}<span class="iris-tint-warn rounded px-1 font-mono" data-approval-code>{segment.text}</span>{/if}{/each}{/snippet}
+{#snippet segmentList(segments: readonly ApprovalSegment[])}{#each segments as segment}{#if segment.kind === 'text'}{segment.text}{:else if segment.kind === 'rtl'}<bdi>{segment.text}</bdi>{:else if segment.kind === 'gap'}<span class="italic opacity-70" data-approval-gap>{segment.text}</span>{:else}<span class="iris-tint-warn rounded px-1 font-mono" data-approval-code>{segment.text}</span>{/if}{/each}{/snippet}
+{#snippet pieces()}{#if chunks}{#each chunks as chunk}<span class="iris-approval-chunk" data-approval-chunk>{#if chunk.length === 1 && chunk[0].kind === 'text'}{chunk[0].text}{:else}{@render segmentList(chunk)}{/if}</span>{/each}{:else}{@render segmentList(shown.segments)}{/if}{/snippet}
 
 <div class="min-w-0 flex-1">
   <!-- One line on purpose: the text keeps its white space, so the markup adds none. -->
@@ -82,3 +84,11 @@
     </p>
   {/if}
 </div>
+
+<style>
+  .iris-approval-chunk {
+    display: block;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 240px;
+  }
+</style>
