@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
@@ -413,14 +413,109 @@ fn build_sessions_query(profile: Option<&str>, query: &SessionListQuery) -> Stri
     build_sessions_query_with(profile, query, "include", None)
 }
 
+const MAX_REMEMBERED_SESSION_PAGE_KEYS: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RememberedActivePages {
+    pages: u32,
+    step: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ActivePageHintKey {
+    host_link_ptr: usize,
+    profile: Option<String>,
+    limit: u32,
+}
+
+struct ActivePageHintEntry {
+    link: Weak<HostLink>,
+    hint: RememberedActivePages,
+}
+
+fn active_page_hints() -> &'static Mutex<HashMap<ActivePageHintKey, ActivePageHintEntry>> {
+    static HINTS: OnceLock<Mutex<HashMap<ActivePageHintKey, ActivePageHintEntry>>> =
+        OnceLock::new();
+    HINTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remembered_active_pages(
+    host_link: &Arc<HostLink>,
+    profile: Option<&str>,
+    limit: u32,
+) -> Option<RememberedActivePages> {
+    let key = ActivePageHintKey {
+        host_link_ptr: Arc::as_ptr(host_link) as usize,
+        profile: profile.map(str::to_string),
+        limit,
+    };
+    let guard = active_page_hints().lock().ok()?;
+    let entry = guard.get(&key)?;
+    let strong = entry.link.upgrade()?;
+    Arc::ptr_eq(&strong, host_link).then_some(entry.hint)
+}
+
+fn remember_active_pages(
+    host_link: &Arc<HostLink>,
+    profile: Option<&str>,
+    limit: u32,
+    hint: RememberedActivePages,
+) {
+    let key = ActivePageHintKey {
+        host_link_ptr: Arc::as_ptr(host_link) as usize,
+        profile: profile.map(str::to_string),
+        limit,
+    };
+    if let Ok(mut guard) = active_page_hints().lock() {
+        guard.retain(|_, entry| entry.link.strong_count() > 0);
+        if guard.len() >= MAX_REMEMBERED_SESSION_PAGE_KEYS && !guard.contains_key(&key) {
+            guard.clear();
+        }
+        guard.insert(
+            key,
+            ActivePageHintEntry {
+                link: Arc::downgrade(host_link),
+                hint,
+            },
+        );
+    }
+}
+
+struct SessionsPage {
+    rows: Vec<Value>,
+    limit: u32,
+    offset: u32,
+    total: Option<u64>,
+    has_more: bool,
+}
+
+fn remaining_active_pages(
+    total: Option<u64>,
+    next_offset: u32,
+    step: u32,
+    pages_left: u32,
+) -> u32 {
+    if step == 0 || pages_left == 0 {
+        return 0;
+    }
+    let Some(total) = total else {
+        return 0;
+    };
+    let remaining_rows = total.saturating_sub(next_offset as u64);
+    if remaining_rows == 0 {
+        return 0;
+    }
+    remaining_rows.div_ceil(step as u64).min(pages_left as u64) as u32
+}
+
 async fn fetch_sessions_page_native(
     state: &AppState,
-    host_link: &std::sync::Arc<crate::session_link::HostLink>,
+    host_link: &Arc<HostLink>,
     profile: Option<&str>,
     path: &str,
     default_limit: u32,
     default_offset: u32,
-) -> Result<(Vec<Value>, u32, u32, bool), String> {
+) -> Result<SessionsPage, String> {
     let raw = match host_link
         .native_http_get_cached(state.gateway.http_client(), path, profile, HTTP_TIMEOUT)
         .await
@@ -444,12 +539,17 @@ async fn fetch_sessions_page_native(
         .and_then(Value::as_u64)
         .map(|n| n as u32)
         .unwrap_or(default_offset);
-    let total = raw
-        .get("total")
-        .and_then(Value::as_u64)
-        .unwrap_or(rows.len() as u64);
-    let has_more = (offset as u64) + (rows.len() as u64) < total;
-    Ok((rows, limit, offset, has_more))
+    let total = raw.get("total").and_then(Value::as_u64);
+    let has_more_from_total = total.is_some_and(|t| (offset as u64) + (rows.len() as u64) < t);
+    let explicit_has_more = raw.get("has_more").and_then(Value::as_bool);
+    let has_more = has_more_from_total || explicit_has_more.unwrap_or(false);
+    Ok(SessionsPage {
+        rows,
+        limit,
+        offset,
+        total,
+        has_more,
+    })
 }
 
 fn row_session_id(row: &Value) -> Option<&str> {
@@ -474,62 +574,109 @@ pub async fn list_sessions_native(
         && query.include_hidden != Some(true);
 
     let (rows, limit, offset, has_more, is_full_unfiltered) = if split_active_archived {
+        let profile_ref = profile.as_deref();
+        let wave1_offsets: Vec<u32> =
+            match remembered_active_pages(&host_link, profile_ref, page_limit) {
+                Some(hint) if hint.pages >= 2 && hint.step > 0 => {
+                    (0..hint.pages.min(MAX_ACTIVE_SESSION_PAGES))
+                        .map(|i| i.saturating_mul(hint.step))
+                        .collect()
+                }
+                _ => vec![0],
+            };
+
+        let fetch_active_batch = |offsets: &[u32]| {
+            let futs = offsets.iter().copied().map(|req_offset| {
+                let path =
+                    build_sessions_query_with(profile_ref, query, "exclude", Some(req_offset));
+                let host_link = Arc::clone(&host_link);
+                async move {
+                    let res = fetch_sessions_page_native(
+                        state,
+                        &host_link,
+                        profile_ref,
+                        &path,
+                        page_limit,
+                        req_offset,
+                    )
+                    .await;
+                    (req_offset, res)
+                }
+            });
+            join_all(futs)
+        };
+
+        // Fetch the most recently active archived sessions alongside the first active wave so
+        // archived chats never consume active-session slots or add a serial round-trip.
+        let archived_path = build_sessions_query_with(profile_ref, query, "only", None);
+        let archived_fut = fetch_sessions_page_native(
+            state,
+            &host_link,
+            profile_ref,
+            &archived_path,
+            page_limit,
+            0,
+        );
+
+        let (wave1_active, archived_res) =
+            tokio::join!(fetch_active_batch(&wave1_offsets), archived_fut);
+
         let mut combined: Vec<Value> = Vec::new();
         let mut seen_ids: HashSet<String> = HashSet::new();
         let mut effective_limit = page_limit;
         let mut active_offset: u32 = 0;
         let mut active_has_more = false;
+        let mut last_total: Option<u64> = None;
+        let mut last_step: u32 = page_limit;
+        let mut pages_consumed: u32 = 0;
+        let mut stopped = false;
 
-        for _ in 0..MAX_ACTIVE_SESSION_PAGES {
-            let path = build_sessions_query_with(
-                profile.as_deref(),
-                query,
-                "exclude",
-                Some(active_offset),
-            );
-            let (page_rows, returned_limit, returned_offset, page_has_more) =
-                fetch_sessions_page_native(
-                    state,
-                    &host_link,
-                    profile.as_deref(),
-                    &path,
-                    page_limit,
-                    active_offset,
-                )
-                .await?;
-            effective_limit = returned_limit;
-            let page_count = page_rows.len() as u32;
-            let mut added = 0usize;
-            for row in page_rows {
-                if let Some(id) = row_session_id(&row) {
-                    if !seen_ids.insert(id.to_string()) {
-                        continue;
-                    }
+        let mut pending_batch = wave1_active;
+        loop {
+            for (req_offset, res) in pending_batch {
+                if stopped || pages_consumed >= MAX_ACTIVE_SESSION_PAGES {
+                    break;
                 }
-                combined.push(row);
-                added += 1;
+                if req_offset != active_offset {
+                    break;
+                }
+                let page = res?;
+                effective_limit = page.limit;
+                let page_count = page.rows.len() as u32;
+                let mut added = 0usize;
+                for row in page.rows {
+                    if let Some(id) = row_session_id(&row) {
+                        if !seen_ids.insert(id.to_string()) {
+                            continue;
+                        }
+                    }
+                    combined.push(row);
+                    added += 1;
+                }
+                active_has_more = page.has_more;
+                last_total = page.total;
+                pages_consumed += 1;
+                if !page.has_more || page_count == 0 || added == 0 {
+                    stopped = true;
+                } else {
+                    last_step = page_count;
+                    active_offset = page.offset.saturating_add(page_count);
+                }
             }
-            active_has_more = page_has_more;
-            if !page_has_more || page_count == 0 || added == 0 {
+            if stopped || !active_has_more || pages_consumed >= MAX_ACTIVE_SESSION_PAGES {
                 break;
             }
-            active_offset = returned_offset.saturating_add(page_count);
+            let pages_left = MAX_ACTIVE_SESSION_PAGES - pages_consumed;
+            let batch_pages =
+                remaining_active_pages(last_total, active_offset, last_step, pages_left).max(1);
+            let batch_offsets: Vec<u32> = (0..batch_pages)
+                .map(|i| active_offset.saturating_add(i.saturating_mul(last_step)))
+                .collect();
+            pending_batch = fetch_active_batch(&batch_offsets).await;
         }
 
-        // Fetch the most recently active archived sessions separately so archived chats
-        // never consume active-session slots while keeping the sidebar Archived toggle instant.
-        let archived_path =
-            build_sessions_query_with(profile.as_deref(), query, "only", None);
-        let (archived_rows, _, _, archived_has_more) = fetch_sessions_page_native(
-            state,
-            &host_link,
-            profile.as_deref(),
-            &archived_path,
-            page_limit,
-            0,
-        )
-        .await?;
-        for row in archived_rows {
+        let archived_page = archived_res?;
+        for row in archived_page.rows {
             if let Some(id) = row_session_id(&row) {
                 if !seen_ids.insert(id.to_string()) {
                     continue;
@@ -537,12 +684,23 @@ pub async fn list_sessions_native(
             }
             combined.push(row);
         }
-        let has_more = active_has_more || archived_has_more;
+
+        remember_active_pages(
+            &host_link,
+            profile_ref,
+            page_limit,
+            RememberedActivePages {
+                pages: pages_consumed.max(1),
+                step: if last_step > 0 { last_step } else { page_limit },
+            },
+        );
+
+        let has_more = active_has_more || archived_page.has_more;
         let is_full_unfiltered = !has_more && query.include_hidden != Some(false);
         (combined, effective_limit, 0, has_more, is_full_unfiltered)
     } else {
         let path = build_sessions_query(profile.as_deref(), query);
-        let (rows, limit, offset, has_more) = fetch_sessions_page_native(
+        let page = fetch_sessions_page_native(
             state,
             &host_link,
             profile.as_deref(),
@@ -551,12 +709,12 @@ pub async fn list_sessions_native(
             query.offset.unwrap_or(0),
         )
         .await?;
-        let is_full_unfiltered = offset == 0
-            && !has_more
+        let is_full_unfiltered = page.offset == 0
+            && !page.has_more
             && query.source.is_none()
             && query.title.is_none()
             && query.include_hidden != Some(false);
-        (rows, limit, offset, has_more, is_full_unfiltered)
+        (page.rows, page.limit, page.offset, page.has_more, is_full_unfiltered)
     };
 
     let sessions = state
@@ -3940,5 +4098,437 @@ mod tests {
         assert!(missing["nextCursor"].is_null());
         assert!(missing["childSessionId"].is_null());
         assert_eq!(missing["messages"], json!([]));
+    }
+
+    struct SessionsMockState {
+        active: Mutex<Vec<Value>>,
+        archived: Mutex<Vec<Value>>,
+        version: std::sync::atomic::AtomicU64,
+        omit_total: std::sync::atomic::AtomicBool,
+        fail_offset: Mutex<Option<u32>>,
+        fail_archived_status: Mutex<Option<u16>>,
+        wave_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+        wave2_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+        barrier_timed_out: std::sync::atomic::AtomicBool,
+        requests: std::sync::atomic::AtomicUsize,
+        status_304s: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SessionsMockState {
+        fn new(active_count: usize, archived_count: usize) -> Arc<Self> {
+            Arc::new(Self {
+                active: Mutex::new((0..active_count).map(|i| Self::row(false, i)).collect()),
+                archived: Mutex::new((0..archived_count).map(|i| Self::row(true, i)).collect()),
+                version: std::sync::atomic::AtomicU64::new(1),
+                omit_total: std::sync::atomic::AtomicBool::new(false),
+                fail_offset: Mutex::new(None),
+                fail_archived_status: Mutex::new(None),
+                wave_barrier: Mutex::new(None),
+                wave2_barrier: Mutex::new(None),
+                barrier_timed_out: std::sync::atomic::AtomicBool::new(false),
+                requests: std::sync::atomic::AtomicUsize::new(0),
+                status_304s: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+
+        fn row(archived: bool, idx: usize) -> Value {
+            let prefix = if archived { "arch" } else { "act" };
+            json!({
+                "id": format!("{prefix}-{idx:03}"),
+                "title": format!("Session {prefix} {idx}"),
+                "started_at": 1_700_000_000_i64 + (10_000 - idx as i64),
+                "last_activity_at": 1_700_000_100_i64 + (10_000 - idx as i64),
+                "message_count": 3,
+                "archived": archived,
+                "source": "local"
+            })
+        }
+
+        fn reset_counts(&self) {
+            use std::sync::atomic::Ordering;
+            self.requests.store(0, Ordering::SeqCst);
+            self.status_304s.store(0, Ordering::SeqCst);
+            self.barrier_timed_out.store(false, Ordering::SeqCst);
+        }
+    }
+
+    async fn spawn_sessions_mock(
+        srv: Arc<SessionsMockState>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::extract::{Query, State};
+        use axum::http::{HeaderMap, HeaderValue, StatusCode};
+        use axum::response::IntoResponse;
+        use std::sync::atomic::Ordering;
+
+        let app = axum::Router::new()
+            .route(
+                "/api/sessions",
+                axum::routing::get(
+                    |State(srv): State<Arc<SessionsMockState>>,
+                     Query(params): Query<HashMap<String, String>>,
+                     headers: HeaderMap| async move {
+                        srv.requests.fetch_add(1, Ordering::SeqCst);
+                        let archived = params
+                            .get("archived")
+                            .map(String::as_str)
+                            .unwrap_or("exclude");
+                        let limit: usize = params
+                            .get("limit")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(100);
+                        let offset: usize = params
+                            .get("offset")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+
+                        let barrier = if archived == "exclude" && offset > 0 {
+                            srv.wave2_barrier
+                                .lock()
+                                .unwrap()
+                                .clone()
+                                .or_else(|| srv.wave_barrier.lock().unwrap().clone())
+                        } else {
+                            srv.wave_barrier.lock().unwrap().clone()
+                        };
+                        if let Some(b) = barrier {
+                            if tokio::time::timeout(Duration::from_secs(2), b.wait())
+                                .await
+                                .is_err()
+                            {
+                                srv.barrier_timed_out.store(true, Ordering::SeqCst);
+                                return (StatusCode::INTERNAL_SERVER_ERROR, "barrier timeout")
+                                    .into_response();
+                            }
+                        }
+
+                        if archived == "only" {
+                            if let Some(code) = *srv.fail_archived_status.lock().unwrap() {
+                                return (
+                                    StatusCode::from_u16(code).unwrap_or(StatusCode::NOT_FOUND),
+                                    "archived failed",
+                                )
+                                    .into_response();
+                            }
+                        } else if *srv.fail_offset.lock().unwrap() == Some(offset as u32) {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, "page failed")
+                                .into_response();
+                        }
+
+                        let ver = srv.version.load(Ordering::SeqCst);
+                        let etag = format!("W/\"v{ver}-{archived}-{offset}-{limit}\"");
+                        if headers
+                            .get("if-none-match")
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v == etag)
+                        {
+                            srv.status_304s.fetch_add(1, Ordering::SeqCst);
+                            let mut resp = StatusCode::NOT_MODIFIED.into_response();
+                            resp.headers_mut()
+                                .insert("etag", HeaderValue::from_str(&etag).unwrap());
+                            return resp;
+                        }
+
+                        let source = if archived == "only" {
+                            srv.archived.lock().unwrap().clone()
+                        } else {
+                            srv.active.lock().unwrap().clone()
+                        };
+                        let total = source.len();
+                        let start = offset.min(total);
+                        let end = (start + limit).min(total);
+                        let rows = source[start..end].to_vec();
+                        let has_more = end < total;
+                        let body = if srv.omit_total.load(Ordering::SeqCst) {
+                            json!({
+                                "sessions": rows,
+                                "limit": limit,
+                                "offset": offset,
+                                "has_more": has_more
+                            })
+                        } else {
+                            json!({
+                                "sessions": rows,
+                                "total": total,
+                                "limit": limit,
+                                "offset": offset
+                            })
+                        };
+                        let mut resp = (StatusCode::OK, axum::Json(body)).into_response();
+                        resp.headers_mut()
+                            .insert("etag", HeaderValue::from_str(&etag).unwrap());
+                        resp
+                    },
+                ),
+            )
+            .with_state(srv);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (origin, server)
+    }
+
+    #[tokio::test]
+    async fn list_sessions_native_warm_refresh_fetches_all_pages_and_archived_in_one_parallel_wave()
+    {
+        use std::sync::atomic::Ordering;
+
+        let srv = SessionsMockState::new(450, 20);
+        let (origin, server) = spawn_sessions_mock(Arc::clone(&srv)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let cfg = state.snapshot_config().unwrap();
+        let q = SessionListQuery { limit: Some(100), ..SessionListQuery::default() };
+
+        let cold = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cold.sessions.len(), 470);
+        assert!(!cold.has_more);
+        assert_eq!(srv.requests.load(Ordering::SeqCst), 6);
+
+        // All 5 remembered active pages + 1 archived page must arrive concurrently in 1 wave.
+        srv.reset_counts();
+        *srv.wave_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(6)));
+        let warm = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!srv.barrier_timed_out.load(Ordering::SeqCst));
+        assert_eq!(srv.requests.load(Ordering::SeqCst), 6);
+        assert_eq!(srv.status_304s.load(Ordering::SeqCst), 6);
+        let cold_ids: Vec<&str> = cold.sessions.iter().map(|s| s.id.as_str()).collect();
+        let warm_ids: Vec<&str> = warm.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(warm_ids, cold_ids);
+        assert_eq!(warm_ids.first().copied(), Some("act-000"));
+        assert_eq!(warm_ids[449], "act-449");
+        assert_eq!(warm_ids[450], "arch-000");
+        assert_eq!(warm_ids.last().copied(), Some("arch-019"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn list_sessions_native_cold_start_uses_two_parallel_waves_via_total() {
+        use std::sync::atomic::Ordering;
+
+        let srv = SessionsMockState::new(420, 15);
+        // Wave 1: offset=0 + archived=only concurrently (2); Wave 2: offsets 100..=400 concurrently (4).
+        *srv.wave_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
+        *srv.wave2_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(4)));
+        let (origin, server) = spawn_sessions_mock(Arc::clone(&srv)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let cfg = state.snapshot_config().unwrap();
+        let q = SessionListQuery { limit: Some(100), ..SessionListQuery::default() };
+
+        let page = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!srv.barrier_timed_out.load(Ordering::SeqCst));
+        assert_eq!(srv.requests.load(Ordering::SeqCst), 6);
+        assert_eq!(page.sessions.len(), 435);
+        assert!(!page.has_more);
+        assert_eq!(page.sessions[0].id, "act-000");
+        assert_eq!(page.sessions[419].id, "act-419");
+        assert_eq!(page.sessions[420].id, "arch-000");
+        assert_eq!(page.sessions[434].id, "arch-014");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn list_sessions_native_adapts_to_growth_and_shrinkage_between_refreshes() {
+        use std::sync::atomic::Ordering;
+
+        let srv = SessionsMockState::new(150, 10);
+        let (origin, server) = spawn_sessions_mock(Arc::clone(&srv)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let cfg = state.snapshot_config().unwrap();
+        let q = SessionListQuery { limit: Some(100), ..SessionListQuery::default() };
+
+        // Initial 150 active (2 pages) + 10 archived.
+        let p1 = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(p1.sessions.len(), 160);
+
+        // Grow to 450 active (5 pages): tail wave catches pages 2..=4 and updates hint to 5.
+        *srv.active.lock().unwrap() = (0..450).map(|i| SessionsMockState::row(false, i)).collect();
+        srv.version.store(2, Ordering::SeqCst);
+        srv.reset_counts();
+        let grown = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(grown.sessions.len(), 460);
+        assert_eq!(grown.sessions[449].id, "act-449");
+        assert_eq!(grown.sessions[450].id, "arch-000");
+        assert_eq!(srv.requests.load(Ordering::SeqCst), 6);
+
+        // Next warm refresh must issue all 6 requests concurrently in 1 wave.
+        srv.reset_counts();
+        *srv.wave_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(6)));
+        let warm_grown = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!srv.barrier_timed_out.load(Ordering::SeqCst));
+        assert_eq!(warm_grown.sessions.len(), 460);
+        assert_eq!(srv.status_304s.load(Ordering::SeqCst), 6);
+        *srv.wave_barrier.lock().unwrap() = None;
+
+        // Shrink to 80 active (1 page) AND fail speculative offset 200 to prove trailing
+        // speculative pages past `!has_more` are ignored cleanly without error or phantoms.
+        *srv.active.lock().unwrap() = (0..80).map(|i| SessionsMockState::row(false, i)).collect();
+        srv.version.store(3, Ordering::SeqCst);
+        *srv.fail_offset.lock().unwrap() = Some(200);
+        srv.reset_counts();
+        let shrunk = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(shrunk.sessions.len(), 90);
+        assert_eq!(shrunk.sessions[79].id, "act-079");
+        assert_eq!(shrunk.sessions[80].id, "arch-000");
+
+        // Remembered hint shrank to 1 active page: next refresh sends ONLY 2 requests.
+        *srv.fail_offset.lock().unwrap() = None;
+        srv.reset_counts();
+        *srv.wave_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
+        let after_shrink = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!srv.barrier_timed_out.load(Ordering::SeqCst));
+        assert_eq!(srv.requests.load(Ordering::SeqCst), 2);
+        assert_eq!(srv.status_304s.load(Ordering::SeqCst), 2);
+        assert_eq!(after_shrink.sessions.len(), 90);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn list_sessions_native_paginates_via_has_more_when_total_is_omitted() {
+        use std::sync::atomic::Ordering;
+
+        let srv = SessionsMockState::new(350, 10);
+        srv.omit_total.store(true, Ordering::SeqCst);
+        let (origin, server) = spawn_sessions_mock(Arc::clone(&srv)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let cfg = state.snapshot_config().unwrap();
+        let q = SessionListQuery { limit: Some(100), ..SessionListQuery::default() };
+
+        let cold = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cold.sessions.len(), 360);
+        assert!(!cold.has_more);
+        assert_eq!(srv.requests.load(Ordering::SeqCst), 5);
+
+        // Once page count is learned, warm 304 refresh runs all 5 requests in 1 parallel wave.
+        srv.reset_counts();
+        *srv.wave_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(5)));
+        let warm = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!srv.barrier_timed_out.load(Ordering::SeqCst));
+        assert_eq!(srv.requests.load(Ordering::SeqCst), 5);
+        assert_eq!(srv.status_304s.load(Ordering::SeqCst), 5);
+        assert_eq!(warm.sessions.len(), 360);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn list_sessions_native_small_account_never_speculates_extra_pages() {
+        use std::sync::atomic::Ordering;
+
+        let srv = SessionsMockState::new(50, 10);
+        *srv.wave_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
+        let (origin, server) = spawn_sessions_mock(Arc::clone(&srv)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let cfg = state.snapshot_config().unwrap();
+        let q = SessionListQuery { limit: Some(100), ..SessionListQuery::default() };
+
+        let first = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!srv.barrier_timed_out.load(Ordering::SeqCst));
+        assert_eq!(srv.requests.load(Ordering::SeqCst), 2);
+        assert_eq!(first.sessions.len(), 60);
+
+        srv.reset_counts();
+        *srv.wave_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
+        let second = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!srv.barrier_timed_out.load(Ordering::SeqCst));
+        assert_eq!(srv.requests.load(Ordering::SeqCst), 2);
+        assert_eq!(srv.status_304s.load(Ordering::SeqCst), 2);
+        assert_eq!(second.sessions.len(), 60);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn list_sessions_native_deduplicates_across_pages_and_archived_preserving_order() {
+        let srv = SessionsMockState::new(0, 0);
+        *srv.active.lock().unwrap() = vec![
+            json!({"id": "s-1", "title": "One", "started_at": 100, "last_activity_at": 100, "message_count": 1}),
+            json!({"id": "s-2", "title": "Two", "started_at": 99, "last_activity_at": 99, "message_count": 1}),
+            json!({"id": "s-2", "title": "Two dup", "started_at": 98, "last_activity_at": 98, "message_count": 1}),
+            json!({"id": "s-3", "title": "Three", "started_at": 97, "last_activity_at": 97, "message_count": 1}),
+        ];
+        *srv.archived.lock().unwrap() = vec![
+            json!({"id": "s-1", "title": "One archived dup", "started_at": 100, "last_activity_at": 100, "message_count": 1, "archived": true}),
+            json!({"id": "s-arch", "title": "Archived", "started_at": 50, "last_activity_at": 50, "message_count": 1, "archived": true}),
+        ];
+        let (origin, server) = spawn_sessions_mock(Arc::clone(&srv)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let cfg = state.snapshot_config().unwrap();
+        let q = SessionListQuery { limit: Some(2), ..SessionListQuery::default() };
+
+        let page = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap()
+            .unwrap();
+        let ids: Vec<&str> = page.sessions.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["s-1", "s-2", "s-3", "s-arch"]);
+        assert_eq!(page.sessions[0].title, "One");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn list_sessions_native_propagates_mid_page_and_archived_errors() {
+        let srv = SessionsMockState::new(350, 10);
+        *srv.fail_offset.lock().unwrap() = Some(200);
+        let (origin, server) = spawn_sessions_mock(Arc::clone(&srv)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let cfg = state.snapshot_config().unwrap();
+        let q = SessionListQuery { limit: Some(100), ..SessionListQuery::default() };
+
+        let err = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap_err();
+        assert!(err.contains("HTTP 500"), "{err}");
+
+        // Archived page error propagates the same way as baseline.
+        *srv.fail_offset.lock().unwrap() = None;
+        *srv.fail_archived_status.lock().unwrap() = Some(404);
+        let arch_err = list_sessions_native(&state, &cfg, "alpha", &q)
+            .await
+            .unwrap_err();
+        assert!(arch_err.contains("HTTP 404"), "{arch_err}");
+        server.abort();
     }
 }
