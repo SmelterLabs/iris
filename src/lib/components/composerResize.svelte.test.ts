@@ -406,4 +406,178 @@ describe('composer auto-grow and top-edge drag resize', () => {
     flushSync();
     expect(textarea.style.height).toBe('');
   });
+
+  it('syncs height at most once per keystroke without 0px collapses or palette geometry reads while palettes are closed', () => {
+    const stage = workspace.querySelector<HTMLElement>('[data-chat-stage]')!;
+    const column = workspace.querySelector<HTMLElement>('.iris-composer-column')!;
+    const stageRect = vi.fn(() => new DOMRect(0, 38, 800, 600));
+    const columnRect = vi.fn(() => new DOMRect(0, 638, 800, 120));
+    stage.getBoundingClientRect = stageRect;
+    column.getBoundingClientRect = columnRect;
+
+    let scrollHeightReads = 0;
+    Object.defineProperty(textarea, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        scrollHeightReads += 1;
+        return linesHeight(textarea.value);
+      },
+    });
+
+    const styleHeightWrites: string[] = [];
+    Object.defineProperty(textarea.style, 'height', {
+      configurable: true,
+      get: () => textarea.style.getPropertyValue('height'),
+      set: (value: string) => {
+        styleHeightWrites.push(value);
+        if (value === '') textarea.style.removeProperty('height');
+        else textarea.style.setProperty('height', value);
+      },
+    });
+
+    try {
+      let text = '';
+      const lines = 10;
+      let keystrokes = 0;
+      for (let i = 0; i < lines; i += 1) {
+        for (const ch of `line ${i}`) {
+          text += ch;
+          keystrokes += 1;
+          textarea.value = text;
+          textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+          flushSync();
+        }
+        if (i < lines - 1) {
+          text += '\n';
+          keystrokes += 1;
+          textarea.value = text;
+          textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertLineBreak' }));
+          flushSync();
+        }
+      }
+
+      // At most 1 scrollHeight read per keystroke (no double sync from $effect, no post-write re-read).
+      expect(scrollHeightReads).toBeLessThanOrEqual(keystrokes);
+      // Never collapses the live flex textarea to 0px while typing forward.
+      expect(styleHeightWrites).not.toContain('0px');
+      // Only writes style.height when the line count actually changes (lines 3..10 = 8 transitions).
+      expect(styleHeightWrites.length).toBeLessThanOrEqual(lines);
+      // Never measures palette geometry while both SlashPalette and MentionPalette are closed.
+      expect(stageRect).not.toHaveBeenCalled();
+      expect(columnRect).not.toHaveBeenCalled();
+      expect(textarea.style.height).toBe(`${linesHeight(text)}px`);
+
+      // Opening the slash palette measures palette max-height immediately.
+      textarea.value = '/';
+      textarea.selectionStart = 1;
+      textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      flushSync();
+      expect(stageRect).toHaveBeenCalled();
+      expect(columnRect).toHaveBeenCalled();
+      expect(column.style.getPropertyValue('--iris-palette-max-h')).toBe('288px');
+    } finally {
+      delete (textarea.style as unknown as Record<string, unknown>).height;
+    }
+  });
+
+  it('locks outer composer minHeight around 0px shrink probes and skips probing when cleared to empty or capped', () => {
+    const composerBox = document.querySelector<HTMLElement>('[data-composer]')!;
+    Object.defineProperty(composerBox, 'offsetHeight', { configurable: true, get: () => 280 });
+
+    const twelveLines = Array.from({ length: 12 }, (_, i) => `Line ${i + 1}`).join('\n');
+    textarea.value = twelveLines;
+    textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+    flushSync();
+    expect(textarea.style.height).toBe(`${linesHeight(twelveLines)}px`);
+
+    const minHeightsDuringZeroProbe: string[] = [];
+    let zeroProbes = 0;
+    Object.defineProperty(textarea.style, 'height', {
+      configurable: true,
+      get: () => textarea.style.getPropertyValue('height'),
+      set: (value: string) => {
+        if (value === '0px') {
+          zeroProbes += 1;
+          minHeightsDuringZeroProbe.push(composerBox.style.minHeight);
+        }
+        if (value === '') textarea.style.removeProperty('height');
+        else textarea.style.setProperty('height', value);
+      },
+    });
+
+    try {
+      // Deleting back to 5 lines shrinks accurately while locking composerBox.style.minHeight.
+      const fiveLines = Array.from({ length: 5 }, (_, i) => `Line ${i + 1}`).join('\n');
+      textarea.value = fiveLines;
+      textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+      flushSync();
+      expect(textarea.style.height).toBe(`${linesHeight(fiveLines)}px`);
+      expect(zeroProbes).toBe(1);
+      expect(minHeightsDuringZeroProbe).toEqual(['280px']);
+      expect(composerBox.style.minHeight).toBe('');
+
+      // Clearing to empty resets to resting height without a 0px collapse probe.
+      zeroProbes = 0;
+      textarea.value = '';
+      textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+      flushSync();
+      expect(textarea.style.height).toBe('');
+      expect(zeroProbes).toBe(0);
+
+      // Once capped at maxHeight with overflow scroll, typing more lines skips scrollHeight probes.
+      const fiftyLines = Array.from({ length: 50 }, (_, i) => `Line ${i + 1}`).join('\n');
+      textarea.value = fiftyLines;
+      textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      flushSync();
+      expect(textarea.style.height).toBe(`${COMPOSER_MAX_HEIGHT_PX}px`);
+      expect(textarea.style.overflowY).toBe('auto');
+
+      let cappedReads = 0;
+      Object.defineProperty(textarea, 'scrollHeight', {
+        configurable: true,
+        get: () => {
+          cappedReads += 1;
+          return linesHeight(textarea.value);
+        },
+      });
+      textarea.value = `${fiftyLines}\nLine 51`;
+      textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      flushSync();
+      expect(cappedReads).toBe(0);
+      expect(textarea.style.height).toBe(`${COMPOSER_MAX_HEIGHT_PX}px`);
+    } finally {
+      delete (textarea.style as unknown as Record<string, unknown>).height;
+    }
+  });
+
+  it('invalidates cached resting height when chat text zoom scale changes', () => {
+    const zoomHost = document.createElement('div');
+    zoomHost.setAttribute('data-zoom-region', 'chat');
+    zoomHost.style.setProperty('--iris-text-scale', '1');
+    workspace.parentElement!.insertBefore(zoomHost, workspace);
+    zoomHost.appendChild(workspace);
+
+    textarea.value = 'a\nb';
+    textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+    flushSync();
+    expect(textarea.style.height).toBe('');
+
+    // Increase chat text zoom and scale typography.
+    zoomHost.style.setProperty('--iris-text-scale', '1.5');
+    textarea.style.lineHeight = '29.25px';
+    textarea.style.paddingTop = '6px';
+    textarea.style.paddingBottom = '6px';
+    textarea.value = 'a\nb\nc';
+    Object.defineProperty(textarea, 'scrollHeight', { configurable: true, get: () => 100 });
+    textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+    flushSync();
+    expect(textarea.style.height).toBe('100px');
+
+    // Deleting back within the zoomed 2-line resting height (ceil(2*29.25 + 12) = 71px) returns to resting.
+    Object.defineProperty(textarea, 'scrollHeight', { configurable: true, get: () => 71 });
+    textarea.value = 'a\nb';
+    textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+    flushSync();
+    expect(textarea.style.height).toBe('');
+  });
 });

@@ -567,63 +567,192 @@
     return inline ? mentionEl : textareaEl;
   }
 
-  function applyResolvedComposerHeight(
-    editor: HTMLElement,
-    result: ComposerHeightResult,
-    minHeight: number,
-    maxHeight: number,
-    prevScrollTop: number,
-  ) {
-    // Leave inline height unset when resting at the default CSS height so
-    // regional text zoom scales the empty composer immediately.
-    const nextHeight = result.resting ? '' : `${result.height}px`;
-    const nextOverflowY = result.overflow ? 'auto' : 'hidden';
-    editor.style.height = nextHeight;
-    editor.style.overflowY = nextOverflowY;
-    if (!result.overflow && editor.scrollHeight <= editor.clientHeight) {
-      editor.scrollTop = 0;
-    } else if (editor.scrollTop !== prevScrollTop) {
-      editor.scrollTop = prevScrollTop;
+  let cachedComposerGeom: {
+    minHeight: number;
+    maxHeight: number;
+    containerHeight: number;
+    zoomScale: string;
+    editor: HTMLElement;
+    lines: number;
+  } | null = null;
+  let lastAppliedHeight: string | null = null;
+  let lastAppliedOverflowY: string | null = null;
+  let lastSyncedEditor: HTMLElement | null = null;
+  let lastSyncedDraft: string | null = null;
+  let lastSyncedLen = 0;
+  let lastSyncedLines = 0;
+
+  function invalidateComposerGeom() {
+    cachedComposerGeom = null;
+  }
+
+  function countLineBreaks(text: string): number {
+    let count = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      if (text.charCodeAt(i) === 10) count += 1;
     }
-    const other = editor === textareaEl ? mentionEl : textareaEl;
-    if (other) {
-      other.style.height = nextHeight;
-      other.style.overflowY = nextOverflowY;
-    }
-    composerMinHeight = minHeight;
-    composerMaxHeight = maxHeight;
-    const grew = result.height > composerCurrentHeight;
-    composerCurrentHeight = result.height;
+    return count;
+  }
+
+  function chatZoomScale(): string {
+    return workspaceEl?.closest<HTMLElement>('[data-zoom-region]')?.style.getPropertyValue('--iris-text-scale') ?? '';
+  }
+
+  function syncPaletteMaxHeight() {
     paletteMaxHeight = newChat
       ? computePaletteMaxHeightBelow(workspaceEl, composerColumnEl)
       : computePaletteMaxHeight(stageEl, composerColumnEl);
-    if (grew && pinnedToBottom && transcriptEl) {
-      transcriptEl.scrollTop = transcriptEl.scrollHeight;
-    }
   }
 
-  function syncComposerHeight(target: HTMLElement | null = activeComposerEditor()) {
-    // Never measure a hidden editor (its scrollHeight is 0 and would clobber the active editor).
-    if (!target || target.hidden) return;
-    const minHeight = measureComposerRestingHeight(target, composerLines);
+  function resolveComposerBounds(target: HTMLElement, forceGeom: boolean): { minHeight: number; maxHeight: number } {
     const containerHeight = workspaceEl?.clientHeight ?? 0;
+    const zoomScale = chatZoomScale();
+    if (
+      !forceGeom &&
+      cachedComposerGeom &&
+      cachedComposerGeom.editor === target &&
+      cachedComposerGeom.lines === composerLines &&
+      cachedComposerGeom.containerHeight === containerHeight &&
+      cachedComposerGeom.zoomScale === zoomScale
+    ) {
+      return cachedComposerGeom;
+    }
+    const minHeight = measureComposerRestingHeight(target, composerLines);
     const overheadHeight = measureWorkspaceOverhead(workspaceEl, target);
     const maxHeight = computeMaxComposerHeight({
       containerHeight,
       overheadHeight,
       minHeight,
     });
+    cachedComposerGeom = { minHeight, maxHeight, containerHeight, zoomScale, editor: target, lines: composerLines };
+    return cachedComposerGeom;
+  }
+
+  function applyResolvedComposerHeight(
+    editor: HTMLElement,
+    result: ComposerHeightResult,
+    minHeight: number,
+    maxHeight: number,
+    prevScrollTop: number,
+    probed = false,
+    updatePalette = false,
+  ) {
+    // Leave inline height unset when resting at the default CSS height so
+    // regional text zoom scales the empty composer immediately.
+    const nextHeight = result.resting ? '' : `${result.height}px`;
+    const nextOverflowY = result.overflow ? 'auto' : 'hidden';
+    if (nextHeight !== lastAppliedHeight || editor.style.height !== nextHeight) {
+      editor.style.height = nextHeight;
+      lastAppliedHeight = nextHeight;
+    }
+    if (nextOverflowY !== lastAppliedOverflowY || editor.style.overflowY !== nextOverflowY) {
+      editor.style.overflowY = nextOverflowY;
+      lastAppliedOverflowY = nextOverflowY;
+    }
+    if (!result.overflow) {
+      if (prevScrollTop !== 0) {
+        if (editor.scrollHeight <= editor.clientHeight) {
+          editor.scrollTop = 0;
+        } else if (probed && editor.scrollTop !== prevScrollTop) {
+          editor.scrollTop = prevScrollTop;
+        }
+      } else if (probed && editor.scrollTop !== 0) {
+        editor.scrollTop = 0;
+      }
+    } else if (probed && editor.scrollTop !== prevScrollTop) {
+      editor.scrollTop = prevScrollTop;
+    }
+    const other = editor === textareaEl ? mentionEl : textareaEl;
+    if (other && (other.style.height !== nextHeight || other.style.overflowY !== nextOverflowY)) {
+      other.style.height = nextHeight;
+      other.style.overflowY = nextOverflowY;
+    }
+    if (composerMinHeight !== minHeight) composerMinHeight = minHeight;
+    if (composerMaxHeight !== maxHeight) composerMaxHeight = maxHeight;
+    const grew = result.height > composerCurrentHeight;
+    if (composerCurrentHeight !== result.height) composerCurrentHeight = result.height;
+    if (updatePalette || showMentionPalette || showSlashPalette) {
+      syncPaletteMaxHeight();
+    }
+    if (grew && pinnedToBottom && transcriptEl) {
+      transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    }
+  }
+
+  function syncComposerHeight(
+    target: HTMLElement | null = activeComposerEditor(),
+    opts: { forceMeasure?: boolean; mayShrink?: boolean; updatePalette?: boolean } = {},
+  ) {
+    // Never measure a hidden editor (its scrollHeight is 0 and would clobber the active editor).
+    if (!target || target.hidden) return;
+    const forceMeasure = Boolean(opts.forceMeasure);
+    const updatePalette = Boolean(opts.updatePalette);
+    const { minHeight, maxHeight } = resolveComposerBounds(target, forceMeasure);
+    const textNow = target instanceof HTMLTextAreaElement ? target.value : (target.textContent ?? '');
+    const lenNow = textNow.length;
+    const linesNow = countLineBreaks(textNow);
+    const editorChanged = target !== lastSyncedEditor;
+    const manualFloorHeight = oneLine ? null : composerManualFloor;
+    const effectiveFloor = manualFloorHeight !== null ? Math.max(minHeight, Math.round(manualFloorHeight)) : minHeight;
+    const strictlyGrowing = !editorChanged && !opts.mayShrink && lenNow > lastSyncedLen && linesNow >= lastSyncedLines;
+    lastSyncedEditor = target;
+    lastSyncedDraft = textNow;
+    lastSyncedLen = lenNow;
+    lastSyncedLines = linesNow;
+
+    // Already capped at maxHeight with overflow scroll and strictly adding text: height cannot change.
+    if (!forceMeasure && strictlyGrowing && composerCurrentHeight >= maxHeight && lastAppliedOverflowY === 'auto') {
+      if (updatePalette) syncPaletteMaxHeight();
+      return;
+    }
+
     const prevScrollTop = target.scrollTop;
+    // Empty drafts always fit at or below minHeight; no 0px collapse probe needed.
+    if (lenNow === 0) {
+      const result = computeComposerHeight({
+        contentHeight: 0,
+        minHeight,
+        maxHeight,
+        manualFloorHeight,
+      });
+      applyResolvedComposerHeight(target, result, minHeight, maxHeight, prevScrollTop, false, updatePalette);
+      return;
+    }
+
+    const needsShrinkProbe =
+      forceMeasure || editorChanged || (!strictlyGrowing && composerCurrentHeight > effectiveFloor);
+    if (!needsShrinkProbe) {
+      // Growing or already at the floor: read scrollHeight directly without collapsing to 0px.
+      const contentHeight = target.scrollHeight;
+      const result = computeComposerHeight({
+        contentHeight,
+        minHeight,
+        maxHeight,
+        manualFloorHeight,
+      });
+      applyResolvedComposerHeight(target, result, minHeight, maxHeight, prevScrollTop, false, updatePalette);
+      return;
+    }
+
+    // Lock the outer composer box height around the 0px shrink probe so the flex column
+    // and transcript above it never resize or relayout mid-measurement.
+    const box = composerEl;
+    const lockHeight = box ? box.offsetHeight : 0;
+    const prevMinHeight = box ? box.style.minHeight : '';
+    if (box && lockHeight > 0) box.style.minHeight = `${lockHeight}px`;
     target.style.height = '0px';
     target.style.overflowY = 'hidden';
     const contentHeight = target.scrollHeight;
+    lastAppliedHeight = '0px';
+    lastAppliedOverflowY = 'hidden';
     const result = computeComposerHeight({
       contentHeight,
       minHeight,
       maxHeight,
-      manualFloorHeight: oneLine ? null : composerManualFloor,
+      manualFloorHeight,
     });
-    applyResolvedComposerHeight(target, result, minHeight, maxHeight, prevScrollTop);
+    applyResolvedComposerHeight(target, result, minHeight, maxHeight, prevScrollTop, true, updatePalette);
+    if (box && lockHeight > 0) box.style.minHeight = prevMinHeight;
   }
 
   function startComposerResize(e: PointerEvent) {
@@ -649,18 +778,17 @@
     if (!composerDrag) return;
     const editor = activeComposerEditor();
     if (!editor) return;
-    const minHeight = measureComposerRestingHeight(editor, composerLines);
-    const containerHeight = workspaceEl?.clientHeight ?? 0;
-    const overheadHeight = measureWorkspaceOverhead(workspaceEl, editor);
-    const maxHeight = computeMaxComposerHeight({
-      containerHeight,
-      overheadHeight,
-      minHeight,
-    });
+    const { minHeight, maxHeight } = resolveComposerBounds(editor, false);
     const prevScrollTop = editor.scrollTop;
+    const box = composerEl;
+    const lockHeight = box ? box.offsetHeight : 0;
+    const prevMinHeight = box ? box.style.minHeight : '';
+    if (box && lockHeight > 0) box.style.minHeight = `${lockHeight}px`;
     editor.style.height = '0px';
     editor.style.overflowY = 'hidden';
     const contentHeight = editor.scrollHeight;
+    lastAppliedHeight = '0px';
+    lastAppliedOverflowY = 'hidden';
     const nextFloor = computeDragFloorHeight({
       startHeight: composerDrag.startHeight,
       startY: composerDrag.startY,
@@ -677,7 +805,8 @@
       maxHeight,
       manualFloorHeight: nextFloor,
     });
-    applyResolvedComposerHeight(editor, result, minHeight, maxHeight, prevScrollTop);
+    applyResolvedComposerHeight(editor, result, minHeight, maxHeight, prevScrollTop, true, true);
+    if (box && lockHeight > 0) box.style.minHeight = prevMinHeight;
   }
 
   function endComposerResize(e: PointerEvent) {
@@ -699,38 +828,31 @@
     composerDrag = null;
     composerDragging = false;
     composerManualFloor = null;
-    syncComposerHeight();
+    syncComposerHeight(activeComposerEditor(), { forceMeasure: true, updatePalette: true });
   }
 
   function handleComposerResizeKeydown(e: KeyboardEvent) {
     const editor = activeComposerEditor();
     if (!editor) return;
-    const minHeight = measureComposerRestingHeight(editor, composerLines);
-    const containerHeight = workspaceEl?.clientHeight ?? 0;
-    const overheadHeight = measureWorkspaceOverhead(workspaceEl, editor);
-    const maxHeight = computeMaxComposerHeight({
-      containerHeight,
-      overheadHeight,
-      minHeight,
-    });
+    const { minHeight, maxHeight } = resolveComposerBounds(editor, true);
     if (e.key === 'ArrowUp') {
       e.preventDefault();
       const base = Math.max(composerCurrentHeight, composerManualFloor ?? minHeight);
       composerManualFloor = Math.min(maxHeight, base + COMPOSER_KEY_STEP_PX);
-      syncComposerHeight(editor);
+      syncComposerHeight(editor, { forceMeasure: true, updatePalette: true });
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       const base = composerManualFloor ?? composerCurrentHeight;
       const next = base - COMPOSER_KEY_STEP_PX;
       composerManualFloor = next <= minHeight ? null : Math.min(maxHeight, next);
-      syncComposerHeight(editor);
+      syncComposerHeight(editor, { forceMeasure: true, updatePalette: true });
     } else if (e.key === 'Home' || e.key === 'Enter') {
       e.preventDefault();
       resetComposerHeight();
     } else if (e.key === 'End') {
       e.preventDefault();
       composerManualFloor = maxHeight;
-      syncComposerHeight(editor);
+      syncComposerHeight(editor, { forceMeasure: true, updatePalette: true });
     }
   }
 
@@ -1567,6 +1689,7 @@
   // Read with the targets the sent message is read with, so a route known by its name alone
   // is a chip in the draft exactly when it will be a pill once sent.
   const draftModelMentions = $derived(extractModelMentions(draft, sentMentionTargets));
+  const draftModelMentionCount = $derived(draftModelMentions.length);
 
   // A textarea cannot host inline elements. Keep it for ordinary drafts and
   // transfer focus and the user's resize when a recognised mention appears.
@@ -1590,7 +1713,7 @@
           renderer.clear();
           rich.replaceChildren();
         }
-        syncComposerHeight(next);
+        syncComposerHeight(next, { forceMeasure: true });
       } else if (!changed) return;
       else {
         syncComposerHeight(show ? rich : plain);
@@ -1606,15 +1729,14 @@
     });
   });
 
-  // Recompute auto-grown / manual floor height whenever the draft, session, editor mode,
-  // manual drag floor, or cards stacked above the composer change.
+  // Recompute composer bounds whenever the session, editor mode, manual drag floor,
+  // or cards stacked above the composer change (never runs on ordinary keystrokes).
   $effect(() => {
-    void draft;
     void viewKey;
     void inline;
     void composerManualFloor;
     void attachments.length;
-    void draftModelMentions.length;
+    void draftModelMentionCount;
     void activeRun?.pendingApproval;
     void externalApproval;
     void expiredApprovalCard;
@@ -1628,7 +1750,29 @@
     void held;
     void needsAutoFork;
     untrack(() => {
-      syncComposerHeight();
+      invalidateComposerGeom();
+      syncComposerHeight(activeComposerEditor(), { forceMeasure: true });
+    });
+  });
+
+  // Sync height on programmatic draft changes (session switch, send clear, autocomplete),
+  // skipping the duplicate pass when oninput already synced the same draft.
+  $effect(() => {
+    const nextDraft = draft;
+    untrack(() => {
+      const editor = activeComposerEditor();
+      if (editor && editor === lastSyncedEditor && nextDraft === lastSyncedDraft) return;
+      syncComposerHeight(editor);
+    });
+  });
+
+  // Measure floating palette max-height only while a palette is actually open.
+  $effect(() => {
+    const open = showMentionPalette || showSlashPalette;
+    void newChat;
+    if (!open) return;
+    untrack(() => {
+      syncPaletteMaxHeight();
     });
   });
 
@@ -1646,9 +1790,13 @@
       if (nextWorkspaceHeight === lastWorkspaceHeight && nextComposerWidth === lastComposerWidth) return;
       lastWorkspaceHeight = nextWorkspaceHeight;
       lastComposerWidth = nextComposerWidth;
-      syncComposerHeight();
+      invalidateComposerGeom();
+      syncComposerHeight(activeComposerEditor(), { forceMeasure: true });
     };
-    const handleWindowResize = () => syncComposerHeight();
+    const handleWindowResize = () => {
+      invalidateComposerGeom();
+      syncComposerHeight(activeComposerEditor(), { forceMeasure: true });
+    };
     window.addEventListener('resize', handleWindowResize);
     if (typeof ResizeObserver === 'undefined') {
       return () => window.removeEventListener('resize', handleWindowResize);
@@ -2154,10 +2302,12 @@
       scroller?.querySelectorAll<HTMLElement>('[data-block-id], [data-activity-block]') ?? [],
     ).find((el) => (el.dataset.blockId ?? el.dataset.activityBlock) === blockId);
     if (!scroller || !block) return;
+    // Un-skip an off-screen content-visibility turn before measuring its exact box.
+    block.scrollIntoView?.({ block: 'center' });
     const ranges = rangesOf(block, phrase);
     const words = ranges[0];
     // First inside a box with a scroll of its own (code, activity), then in the chat.
-    words?.startContainer.parentElement?.scrollIntoView({ block: 'nearest' });
+    words?.startContainer.parentElement?.scrollIntoView?.({ block: 'nearest' });
     const top = (words?.getBoundingClientRect?.() ?? block.getBoundingClientRect()).top;
     scroller.scrollTop += top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3;
     unmarkFound();
@@ -3891,7 +4041,9 @@
             const el = e.currentTarget as HTMLTextAreaElement;
             caret = el.selectionStart;
             onDraftChange(el.value);
-            syncComposerHeight(el);
+            syncComposerHeight(el, {
+              mayShrink: e instanceof InputEvent && e.inputType === 'insertFromPaste',
+            });
             if (!(e instanceof InputEvent && e.isComposing)) requestReveal();
           }}
           onfocus={() => (composerOpen = true)}
@@ -3927,7 +4079,9 @@
             const el = e.currentTarget;
             caret = draftSelection(el).start;
             onDraftChange(draftText(el));
-            syncComposerHeight(el);
+            syncComposerHeight(el, {
+              mayShrink: e instanceof InputEvent && e.inputType === 'insertFromPaste',
+            });
             if (!composing) requestReveal();
           }}
           onfocus={() => (composerOpen = true)}
