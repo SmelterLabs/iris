@@ -64,7 +64,11 @@
     /** Opens or saves a file outside the tab. Replaced in tests. */
     files?: ArtifactFileActions;
     /** Draws the diagrams of a rendered document. Replaced in tests. */
-    drawDiagrams?: (root: HTMLElement, isCurrent: () => boolean) => Promise<number>;
+    drawDiagrams?: (
+      root: HTMLElement,
+      isCurrent: () => boolean,
+      signal?: AbortSignal,
+    ) => Promise<number>;
   }
 
   let {
@@ -72,7 +76,7 @@
     context,
     load = previewWorkspaceFile,
     files = artifactFileActions,
-    drawDiagrams = renderMermaidBlocks,
+    drawDiagrams = (root, isCurrent, signal) => renderMermaidBlocks(root, isCurrent, undefined, { signal }),
   }: Props = $props();
 
   /** Most pictures of one Markdown document that are read from disk. */
@@ -427,13 +431,17 @@
     const current = item;
     if (!root || !html || !current) return;
     const token = loadToken;
-    const isCurrent = () => token === loadToken && root.isConnected;
+    const controller = new AbortController();
+    const isCurrent = () => !controller.signal.aborted && token === loadToken && root.isConnected;
     void tick().then(() => {
       if (!isCurrent()) return;
       showAllowedMedia(root);
-      void drawDiagrams(root, isCurrent);
+      void drawDiagrams(root, isCurrent, controller.signal);
       void loadDocumentImages(root, current, isCurrent);
     });
+    return () => {
+      controller.abort();
+    };
   });
 
   async function loadDocumentImages(root: HTMLElement, owner: ArtifactItem, isCurrent: () => boolean) {

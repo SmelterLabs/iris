@@ -290,6 +290,137 @@ describe('formats', () => {
     expect(view()?.querySelector('h1')?.textContent).toBe('Setup');
   });
 
+  it('aborts the diagram signal on pill switch, theme change, and unmount', async () => {
+    const { applyTheme } = await import('../theme.svelte');
+    applyTheme('dusk');
+    const signals: AbortSignal[] = [];
+    const drawDiagrams = vi.fn(
+      async (_root: HTMLElement, _isCurrent: () => boolean, signal?: AbortSignal) => {
+        if (signal) signals.push(signal);
+        return 0;
+      },
+    );
+    const { load } = loader({
+      'first.md': ok('/workspace/demo-app/first.md', '```mermaid\ngraph TD; A-->B;\n```\n'),
+      'second.md': ok('/workspace/demo-app/second.md', '```mermaid\ngraph TD; C-->D;\n```\n'),
+    });
+    const props = $state({
+      active: true,
+      context: { session: SESSION, sessionIsLocal: true } as RightRailContext,
+      load,
+      files: fileActions(true).files,
+      drawDiagrams,
+    });
+    mounted = mount(ArtifactViewerTab, { target: document.body, props });
+    flushSync();
+
+    open('first.md');
+    await settle();
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+
+    // Theme switch aborts the prior document render and starts a fresh one.
+    applyTheme('morning');
+    await settle();
+    expect(signals[0].aborted).toBe(true);
+    expect(signals).toHaveLength(2);
+    expect(signals[1].aborted).toBe(false);
+
+    // Switching artifact pills aborts the prior render.
+    open('second.md');
+    await settle();
+    expect(signals[1].aborted).toBe(true);
+    expect(signals).toHaveLength(3);
+    expect(signals[2].aborted).toBe(false);
+
+    // Unmounting aborts the active render.
+    unmount(mounted);
+    mounted = null;
+    expect(signals[2].aborted).toBe(true);
+    applyTheme('dusk');
+  });
+
+  it('disconnects lazy Mermaid observers when switching artifacts or unmounting', async () => {
+    const { renderMermaidBlocks } = await import('../artifactRender');
+    const origIO = globalThis.IntersectionObserver;
+    const instances: Array<{
+      observed: Set<Element>;
+      disconnected: boolean;
+      emit: (entries: Array<{ target: Element; isIntersecting: boolean }>) => void;
+    }> = [];
+    const MockIO = function (this: Record<string, unknown>, cb: IntersectionObserverCallback) {
+      const observed = new Set<Element>();
+      const record = {
+        observed,
+        disconnected: false,
+        observe(el: Element) {
+          observed.add(el);
+        },
+        unobserve(el: Element) {
+          observed.delete(el);
+        },
+        disconnect() {
+          record.disconnected = true;
+          observed.clear();
+        },
+        emit(entries: Array<{ target: Element; isIntersecting: boolean }>) {
+          cb(entries as IntersectionObserverEntry[], record as unknown as IntersectionObserver);
+        },
+      };
+      instances.push(record);
+      return record;
+    };
+    globalThis.IntersectionObserver = MockIO as unknown as typeof IntersectionObserver;
+    try {
+      const renderSpy = vi.fn(async (id: string) => ({
+        svg: `<svg id="${id}"><text>ok</text></svg>`,
+        diagramType: 'flowchart',
+      }));
+      const fiveDiagrams = Array.from(
+        { length: 5 },
+        (_, i) => `## D${i}\n\n\`\`\`mermaid\ngraph TD; A${i}-->B${i};\n\`\`\`\n`,
+      ).join('\n');
+      const { load } = loader({
+        'multi.md': ok('/workspace/demo-app/multi.md', fiveDiagrams),
+        'plain.md': ok('/workspace/demo-app/plain.md', '# Plain\n'),
+      });
+      const props = $state({
+        active: true,
+        context: { session: SESSION, sessionIsLocal: true } as RightRailContext,
+        load,
+        files: fileActions(true).files,
+        drawDiagrams: (root: HTMLElement, isCurrent: () => boolean, signal?: AbortSignal) =>
+          renderMermaidBlocks(root, isCurrent, async () => ({ render: renderSpy }) as never, { signal }),
+      });
+      mounted = mount(ArtifactViewerTab, { target: document.body, props });
+      flushSync();
+
+      open('multi.md');
+      await settle();
+      expect(instances).toHaveLength(1);
+      const blocks = [...instances[0].observed];
+      expect(blocks).toHaveLength(5);
+      expect(renderSpy).toHaveBeenCalledTimes(0);
+
+      // Only the first diagram enters the viewport.
+      instances[0].emit(
+        blocks.map((target, idx) => ({ target, isIntersecting: idx === 0 })),
+      );
+      await settle();
+      expect(renderSpy).toHaveBeenCalledTimes(1);
+      expect(view()?.querySelectorAll('.iris-artifact-diagram svg')).toHaveLength(1);
+      expect(instances[0].disconnected).toBe(false);
+
+      // Switching to another artifact disconnects the observer without rendering off-screen diagrams.
+      open('plain.md');
+      await settle();
+      expect(instances[0].disconnected).toBe(true);
+      expect(renderSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.IntersectionObserver = origIO;
+    }
+  });
+
   it('shows a web page in a sandboxed frame with a Preview / Source switch', async () => {
     const page = '<!doctype html><title>Demo</title><h1>Hello</h1><script>1</script>';
     const { load } = loader({ 'index.html': ok('/workspace/demo-app/index.html', page) });

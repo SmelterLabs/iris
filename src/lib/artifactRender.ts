@@ -233,6 +233,85 @@ function diagramNodes(svg: string): Node[] {
   return [...body.childNodes];
 }
 
+export interface RenderMermaidOptions {
+  /** Cancels lazy observation and queued renders when the document goes away. */
+  signal?: AbortSignal;
+  /** Margin around the scroll container where off-screen diagrams begin rendering. */
+  rootMargin?: string;
+  /** Whether to reuse rendered SVGs across renders for the same theme. Defaults on for Mermaid. */
+  cache?: boolean;
+}
+
+const MERMAID_ROOT_MARGIN = '300px 0px';
+export const MAX_MERMAID_CACHE = 64;
+const MAX_CACHED_SVG_CHARS = 512 * 1024;
+
+interface CachedDiagram {
+  id: string;
+  svg: string;
+}
+
+/** Bounded LRU cache of rendered Mermaid SVGs, keyed by theme and diagram source. */
+const mermaidSvgCache = new Map<string, CachedDiagram>();
+
+/** Clear cached Mermaid SVGs. Intended for tests. */
+export function clearMermaidCache(): void {
+  mermaidSvgCache.clear();
+}
+
+function mermaidCacheKey(theme: ThemeName, source: string): string {
+  return `${theme}\0${source}`;
+}
+
+function getCachedDiagram(key: string): CachedDiagram | undefined {
+  const entry = mermaidSvgCache.get(key);
+  if (!entry) return undefined;
+  mermaidSvgCache.delete(key);
+  mermaidSvgCache.set(key, entry);
+  return entry;
+}
+
+function putCachedDiagram(key: string, entry: CachedDiagram): void {
+  if (entry.svg.length > MAX_CACHED_SVG_CHARS) return;
+  mermaidSvgCache.delete(key);
+  mermaidSvgCache.set(key, entry);
+  if (mermaidSvgCache.size > MAX_MERMAID_CACHE) {
+    const oldest = mermaidSvgCache.keys().next().value;
+    if (oldest !== undefined) mermaidSvgCache.delete(oldest);
+  }
+}
+
+function newDiagramId(): string {
+  // A name the document cannot know: its links and styles would otherwise find the drawing.
+  return `iris-diagram-${crypto.getRandomValues(new Uint32Array(3)).join('-')}`;
+}
+
+function mountDiagram(block: HTMLElement, svg: string): void {
+  const figure = document.createElement('div');
+  figure.className = 'iris-artifact-diagram';
+  figure.dataset.diagram = 'mermaid';
+  // Mermaid sanitizes the SVG itself at the strict security level.
+  figure.append(...diagramNodes(svg));
+  block.replaceWith(figure);
+}
+
+function findScrollRoot(root: HTMLElement): Element | null {
+  for (
+    let el = root.parentElement;
+    el && el !== document.body && el !== document.documentElement;
+    el = el.parentElement
+  ) {
+    const overflowY = getComputedStyle(el).overflowY;
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
+      el.scrollHeight > el.clientHeight + 1
+    ) {
+      return el;
+    }
+  }
+  return null;
+}
+
 function addDiagramNote(block: HTMLElement, text: string): void {
   if (!block.isConnected || block.querySelector('.iris-artifact-diagram-note')) return;
   const note = document.createElement('div');
@@ -243,45 +322,215 @@ function addDiagramNote(block: HTMLElement, text: string): void {
 
 /**
  * Draw the Mermaid code blocks of a rendered document in place. A document without one
- * never loads Mermaid. A diagram that cannot be drawn keeps its source, with a note.
- * `isCurrent` says whether the document is still the one on screen.
+ * never loads Mermaid. When `IntersectionObserver` is available, only blocks near the
+ * viewport render upfront; off-screen blocks render lazily as they approach view (or all
+ * at once on `beforeprint`). A diagram that cannot be drawn keeps its source, with a note.
+ * `isCurrent` and `options.signal` stop work and release listeners when the view moves on.
  */
 export async function renderMermaidBlocks(
   root: HTMLElement,
   isCurrent: () => boolean = () => true,
   load: () => Promise<Pick<Mermaid, 'render'>> = loadMermaid,
+  options: RenderMermaidOptions = {},
 ): Promise<number> {
+  const signal = options.signal;
+  const stillCurrent = () => !signal?.aborted && isCurrent() && root.isConnected;
+  if (!stillCurrent()) return 0;
+
   const blocks = findMermaidBlocks(root);
   if (blocks.length === 0) return 0;
-  let mermaid: Pick<Mermaid, 'render'>;
-  try {
-    mermaid = await load();
-  } catch {
-    return 0;
-  }
-  let drawn = 0;
+
+  const sources = new Map<HTMLElement, string>();
+  const pending = new Set<HTMLElement>();
   for (const block of blocks) {
-    if (!isCurrent() || !block.isConnected) break;
+    if (!block.isConnected) continue;
     const source = block.querySelector('code.language-mermaid')?.textContent ?? '';
     if (diagramReachesOut(source)) {
-      addDiagramNote(block, 'This diagram loads files or styles from outside it, so its source is shown instead.');
+      addDiagramNote(
+        block,
+        'This diagram loads files or styles from outside it, so its source is shown instead.',
+      );
       continue;
     }
-    try {
-      // A name the document cannot know: its links and styles would otherwise find the drawing.
-      const id = `iris-diagram-${crypto.getRandomValues(new Uint32Array(3)).join('-')}`;
-      const { svg } = await mermaid.render(id, source);
-      if (!isCurrent() || !block.isConnected) break;
-      const figure = document.createElement('div');
-      figure.className = 'iris-artifact-diagram';
-      figure.dataset.diagram = 'mermaid';
-      // Mermaid sanitizes the SVG itself at the strict security level.
-      figure.append(...diagramNodes(svg));
-      block.replaceWith(figure);
-      drawn += 1;
-    } catch {
-      addDiagramNote(block, 'This diagram could not be drawn. Its source is shown instead.');
-    }
+    sources.set(block, source);
+    pending.add(block);
   }
-  return drawn;
+  if (pending.size === 0) return 0;
+
+  const useCache = options.cache ?? load === loadMermaid;
+  const theme = activeTheme.name;
+  let loadedMermaid: Promise<Pick<Mermaid, 'render'> | null> | null = null;
+  const getMermaid = () => {
+    loadedMermaid ??= load().catch(() => {
+      loadedMermaid = null;
+      return null;
+    });
+    return loadedMermaid;
+  };
+
+  const drawCached = (block: HTMLElement): boolean => {
+    if (!useCache) return false;
+    const source = sources.get(block);
+    if (source === undefined) return false;
+    const cached = getCachedDiagram(mermaidCacheKey(theme, source));
+    if (!cached) return false;
+    mountDiagram(block, cached.svg.replaceAll(cached.id, newDiagramId()));
+    return true;
+  };
+
+  type DrawOutcome = 'drawn' | 'failed' | 'load-failed' | 'skipped' | 'aborted';
+  const drawBlock = async (block: HTMLElement): Promise<DrawOutcome> => {
+    if (!stillCurrent()) return 'aborted';
+    if (!block.isConnected) return 'skipped';
+    if (drawCached(block)) return 'drawn';
+    const mermaid = await getMermaid();
+    if (!mermaid) return 'load-failed';
+    if (!stillCurrent()) return 'aborted';
+    if (!block.isConnected) return 'skipped';
+    const source = sources.get(block) ?? '';
+    try {
+      const id = newDiagramId();
+      const { svg } = await mermaid.render(id, source);
+      if (!stillCurrent()) return 'aborted';
+      if (!block.isConnected) return 'skipped';
+      if (useCache && activeTheme.name === theme) {
+        putCachedDiagram(mermaidCacheKey(theme, source), { id, svg });
+      }
+      mountDiagram(block, svg);
+      return 'drawn';
+    } catch {
+      if (stillCurrent()) {
+        addDiagramNote(block, 'This diagram could not be drawn. Its source is shown instead.');
+      }
+      return 'failed';
+    }
+  };
+
+  if (typeof IntersectionObserver !== 'function') {
+    let drawn = 0;
+    for (const block of pending) {
+      const outcome = await drawBlock(block);
+      if (outcome === 'drawn') drawn += 1;
+      else if (outcome === 'aborted' || outcome === 'load-failed') break;
+    }
+    return drawn;
+  }
+
+  return await new Promise<number>((resolveInitial) => {
+    let disposed = false;
+    let initialSettled = false;
+    let drawn = 0;
+    const queue: HTMLElement[] = [];
+    let draining: Promise<void> | null = null;
+
+    const settleInitial = () => {
+      if (initialSettled) return;
+      initialSettled = true;
+      resolveInitial(drawn);
+    };
+
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      observer.disconnect();
+      pending.clear();
+      queue.length = 0;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('beforeprint', onBeforePrint);
+      }
+      signal?.removeEventListener('abort', dispose);
+      settleInitial();
+    };
+
+    const drain = (): Promise<void> => {
+      draining ??= (async () => {
+        try {
+          while (queue.length > 0) {
+            if (disposed || !stillCurrent()) {
+              dispose();
+              return;
+            }
+            const block = queue.shift()!;
+            const outcome = await drawBlock(block);
+            if (outcome === 'drawn') {
+              drawn += 1;
+            } else if (outcome === 'aborted') {
+              dispose();
+              return;
+            } else if (outcome === 'load-failed') {
+              queue.length = 0;
+              break;
+            }
+          }
+        } finally {
+          draining = null;
+          if (!disposed && pending.size === 0 && queue.length === 0) {
+            dispose();
+          }
+        }
+      })();
+      return draining;
+    };
+
+    const enqueue = (block: HTMLElement) => {
+      if (disposed || !pending.delete(block)) return;
+      observer.unobserve(block);
+      queue.push(block);
+    };
+
+    const onBeforePrint = () => {
+      if (disposed || !stillCurrent()) {
+        dispose();
+        return;
+      }
+      observer.disconnect();
+      const toQueue: HTMLElement[] = [];
+      for (const block of [...pending]) {
+        pending.delete(block);
+        if (!block.isConnected) continue;
+        if (drawCached(block)) {
+          drawn += 1;
+        } else {
+          toQueue.push(block);
+        }
+      }
+      if (toQueue.length > 0) {
+        queue.push(...toQueue);
+        void drain().then(settleInitial);
+      } else if (!draining && queue.length === 0) {
+        dispose();
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (disposed || !stillCurrent()) {
+          dispose();
+          return;
+        }
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          enqueue(entry.target as HTMLElement);
+        }
+        if (queue.length > 0 || draining) {
+          void drain().then(settleInitial);
+        } else {
+          settleInitial();
+        }
+      },
+      {
+        root: findScrollRoot(root),
+        rootMargin: options.rootMargin ?? MERMAID_ROOT_MARGIN,
+      },
+    );
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('beforeprint', onBeforePrint);
+    }
+    signal?.addEventListener('abort', dispose, { once: true });
+
+    for (const block of pending) {
+      observer.observe(block);
+    }
+  });
 }
