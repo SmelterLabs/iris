@@ -49,6 +49,7 @@ MAX_COMMAND_CHARS = 500
 MAX_LABEL_CHARS = 80
 MAX_PREVIEW_CHARS = 200
 MAX_LISTED = 200
+_STORED_BATCH_SIZE = 500
 
 KILL_SOURCE = "iris.stop"
 ACTIONS = ("stop", "pause", "resume")
@@ -158,6 +159,25 @@ class ProfileScope:
         self._db_path = db_path
         self._live = {str(s) for s in live_session_ids if s}
         self._known: dict[str, bool] = {}
+        self._conn: Optional[sqlite3.Connection] = None
+        self._conn_depth = 0
+        self._conn_unavailable = False
+
+    def __enter__(self) -> ProfileScope:
+        self._conn_depth += 1
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._conn_depth = max(0, self._conn_depth - 1)
+        if self._conn_depth == 0:
+            self.close()
+
+    def close(self) -> None:
+        conn = self._conn
+        self._conn = None
+        self._conn_unavailable = False
+        if conn is not None:
+            conn.close()
 
     def _connect(self) -> Optional[sqlite3.Connection]:
         path = self._db_path
@@ -168,35 +188,79 @@ class ProfileScope:
         except sqlite3.Error:
             return None
 
-    def _stored(self, session_id: str) -> bool:
-        if session_id in self._known:
-            return self._known[session_id]
-        found = False
-        conn = self._connect()
+    def _acquire_conn(self) -> tuple[Optional[sqlite3.Connection], bool]:
+        if self._conn_depth > 0:
+            if self._conn is None and not self._conn_unavailable:
+                self._conn = self._connect()
+                if self._conn is None:
+                    self._conn_unavailable = True
+            return self._conn, False
+        return self._connect(), True
+
+    def _load_stored(self, session_ids: Iterable[str]) -> None:
+        missing = list(dict.fromkeys(sid for sid in session_ids if sid and sid not in self._known))
+        if not missing:
+            return
+        found: set[str] = set()
+        conn, should_close = self._acquire_conn()
         if conn is not None:
             try:
-                found = conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone() is not None
+                for start in range(0, len(missing), _STORED_BATCH_SIZE):
+                    chunk = missing[start : start + _STORED_BATCH_SIZE]
+                    placeholders = ",".join("?" * len(chunk))
+                    rows = conn.execute(
+                        f"SELECT id FROM sessions WHERE id IN ({placeholders})",
+                        chunk,
+                    ).fetchall()
+                    found.update(row[0] for row in rows)
             except sqlite3.Error:
-                found = False
+                pass
             finally:
-                conn.close()
-        self._known[session_id] = found
-        return found
+                if should_close:
+                    conn.close()
+        for sid in missing:
+            self._known[sid] = sid in found
+
+    def prefetch(self, candidate_session_ids: Iterable[Iterable[str]]) -> None:
+        if not self._filtering:
+            return
+        needed: list[str] = []
+        for sids in candidate_session_ids:
+            sids_list = list(sids)
+            if not sids_list or any(sid in self._live or self._known.get(sid) is True for sid in sids_list):
+                continue
+            for sid in sids_list:
+                if sid not in self._known:
+                    needed.append(sid)
+        if needed:
+            self._load_stored(needed)
+
+    def _stored(self, session_id: str) -> bool:
+        if not session_id:
+            return False
+        if session_id not in self._known:
+            self._load_stored((session_id,))
+        return self._known[session_id]
 
     def owns(self, proc: Any) -> bool:
         if not self._filtering:
             return True
-        for sid in _session_ids(proc):
-            if sid in self._live or self._stored(sid):
-                return True
-        return False
+        sids = _session_ids(proc)
+        if not sids:
+            return False
+        if any(sid in self._live or self._known.get(sid) is True for sid in sids):
+            return True
+        unknown = [sid for sid in sids if sid not in self._known]
+        if unknown:
+            self._load_stored(unknown)
+        return any(self._known.get(sid) is True for sid in sids)
 
     def lineage(self, session_id: str) -> frozenset[str]:
         """``session_id`` plus the stored sessions it continues by compression. A process keeps
         the id it was spawned under, while the conversation moves on to a new id each time its
         history is compressed."""
         ids = {session_id}
-        conn = self._connect()
+        conn, should_close = self._acquire_conn()
         if conn is None:
             return frozenset(ids)
         try:
@@ -205,18 +269,27 @@ class ProfileScope:
                 row = conn.execute(
                     "SELECT parent_session_id FROM sessions WHERE id = ?", (current,)
                 ).fetchone()
-                parent_id = row[0] if row else None
+                if row is None:
+                    self._known[current] = False
+                    break
+                self._known[current] = True
+                parent_id = row[0]
                 if not parent_id or parent_id in ids:
                     break
                 parent = conn.execute("SELECT end_reason FROM sessions WHERE id = ?", (parent_id,)).fetchone()
-                if parent is None or parent[0] != "compression":
+                if parent is None:
+                    self._known[parent_id] = False
+                    break
+                self._known[parent_id] = True
+                if parent[0] != "compression":
                     break
                 ids.add(parent_id)
                 current = parent_id
         except sqlite3.Error:
             pass
         finally:
-            conn.close()
+            if should_close:
+                conn.close()
         return frozenset(ids)
 
 
@@ -443,7 +516,7 @@ def list_processes(
     scope = scope if scope is not None else current_scope()
     include_exited = params.get("include_exited") is not False
     wanted = params.get("session_id")
-    wanted_ids = scope.lineage(wanted.strip()) if isinstance(wanted, str) and wanted.strip() else None
+    wanted_id = wanted.strip() if isinstance(wanted, str) and wanted.strip() else None
     now = time.time() if now is None else now
 
     try:
@@ -452,7 +525,7 @@ def list_processes(
         logger.warning("iris-gateway-bridge: process registry listing failed: %s", exc)
         return _unsupported({"processes": [], "reason": "process_registry_failed", "message": str(exc)})
 
-    processes: list[dict[str, Any]] = []
+    candidates: list[tuple[Any, list[str]]] = []
     for entry in entries:
         proc_id = entry.get("session_id") if isinstance(entry, dict) else None
         if not isinstance(proc_id, str) or not proc_id:
@@ -461,10 +534,24 @@ def list_processes(
             proc = registry.get(proc_id)
         except Exception:
             proc = None
-        if proc is None or not scope.owns(proc):
+        if proc is None:
             continue
-        if wanted_ids is not None and not wanted_ids.intersection(_session_ids(proc)):
+        if not include_exited and getattr(proc, "exited", False):
             continue
+        candidates.append((proc, _session_ids(proc)))
+
+    owned: list[Any] = []
+    if candidates:
+        with scope:
+            if wanted_id is not None:
+                wanted_ids = scope.lineage(wanted_id)
+                candidates = [(proc, sids) for proc, sids in candidates if wanted_ids.intersection(sids)]
+            if candidates:
+                scope.prefetch(sids for _, sids in candidates)
+                owned = [proc for proc, _ in candidates if scope.owns(proc)]
+
+    processes: list[dict[str, Any]] = []
+    for proc in owned:
         item = describe(registry, proc, psutil=psutil, now=now)
         if not include_exited and item["status"] in ("exited", "killed"):
             continue
