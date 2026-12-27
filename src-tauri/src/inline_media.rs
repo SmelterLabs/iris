@@ -22,7 +22,7 @@ use crate::secret_files::{names_secret, open_checked, OpenError, SecretRule};
 use crate::workspace_files::is_network_path;
 use base64::Engine;
 use directories::BaseDirs;
-use image::{imageops::FilterType, ImageFormat, ImageReader};
+use image::{imageops::FilterType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::Value;
@@ -265,13 +265,31 @@ fn expand_local_path(raw: &str) -> Option<PathBuf> {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static FULL_PIXEL_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn encode_data_url(mime: &str, bytes: &[u8]) -> String {
+    let mut url =
+        String::with_capacity("data:;base64,".len() + mime.len() + bytes.len().div_ceil(3) * 4);
+    url.push_str("data:");
+    url.push_str(mime);
+    url.push_str(";base64,");
+    base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut url);
+    url
+}
+
 /// Encode raster image bytes.
 ///
-/// - `MediaMode::Full`: validates the raster image and returns the original bytes untouched so the
-///   preview dialog always shows true full resolution.
-/// - `MediaMode::Inline`: downscales raster images exceeding `INLINE_MAX_EDGE` or
-///   `INLINE_REENCODE_BYTES` to keep transcript RAM lean.
-/// - Rejects corrupt/unreadable raster images with `Err(...)` instead of forwarding broken bytes.
+/// - `MediaMode::Full`: validates the raster image header and default decode limits, then returns
+///   the original bytes untouched so the preview dialog always shows true full resolution without
+///   decoding every pixel first.
+/// - `MediaMode::Inline`: probes header dimensions first and passes through images within
+///   `INLINE_MAX_EDGE` and `INLINE_REENCODE_BYTES` untouched; only decodes pixels when resizing
+///   or re-encoding is needed to keep transcript RAM lean.
+/// - Rejects corrupt/unreadable raster images and headers exceeding default decode limits with
+///   `Err(...)` instead of forwarding broken bytes.
 fn prepare_image_payload(
     raw: &[u8],
     mime: &str,
@@ -282,44 +300,39 @@ fn prepare_image_payload(
         "image/png" | "image/jpeg" | "image/webp" | "image/bmp"
     );
     if !raster {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
-        return Ok((
-            format!("data:{mime};base64,{encoded}"),
-            None,
-            None,
-            mime.to_string(),
-        ));
+        return Ok((encode_data_url(mime, raw), None, None, mime.to_string()));
     }
 
-    let img = ImageReader::new(Cursor::new(raw))
+    let mut decoder = ImageReader::new(Cursor::new(raw))
         .with_guessed_format()
         .map_err(|_| "Image file is damaged or unreadable.".to_string())?
-        .decode()
+        .into_decoder()
+        .map_err(|_| "Image file is damaged or unreadable.".to_string())?;
+    let mut limits = Limits::default();
+    limits
+        .reserve(decoder.total_bytes())
         .map_err(|_| "Image file is damaged or unreadable.".to_string())?;
 
-    let (w, h) = (img.width(), img.height());
-
-    if mode == MediaMode::Full {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
-        return Ok((
-            format!("data:{mime};base64,{encoded}"),
-            Some(w),
-            Some(h),
-            mime.to_string(),
-        ));
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 {
+        return Err("Image file is damaged or unreadable.".to_string());
     }
 
     let needs_resize = w > INLINE_MAX_EDGE || h > INLINE_MAX_EDGE;
-    let needs_reencode = needs_resize || raw.len() > INLINE_REENCODE_BYTES;
+    let needs_reencode =
+        mode == MediaMode::Inline && (needs_resize || raw.len() > INLINE_REENCODE_BYTES);
     if !needs_reencode {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
-        return Ok((
-            format!("data:{mime};base64,{encoded}"),
-            Some(w),
-            Some(h),
-            mime.to_string(),
-        ));
+        return Ok((encode_data_url(mime, raw), Some(w), Some(h), mime.to_string()));
     }
+
+    #[cfg(test)]
+    FULL_PIXEL_DECODES.with(|count| count.set(count.get() + 1));
+
+    decoder
+        .set_limits(limits)
+        .map_err(|_| "Image file is damaged or unreadable.".to_string())?;
+    let img = DynamicImage::from_decoder(decoder)
+        .map_err(|_| "Image file is damaged or unreadable.".to_string())?;
 
     let target = if needs_resize {
         img.resize(INLINE_MAX_EDGE, INLINE_MAX_EDGE, FilterType::Triangle)
@@ -347,9 +360,8 @@ fn prepare_image_payload(
     } else {
         (buf.as_slice(), out_mime)
     };
-    let encoded = base64::engine::general_purpose::STANDARD.encode(final_bytes);
     Ok((
-        format!("data:{final_mime};base64,{encoded}"),
+        encode_data_url(final_mime, final_bytes),
         Some(w),
         Some(h),
         final_mime.to_string(),
@@ -877,7 +889,7 @@ pub fn open_local_file(cfg: &IrisConfig, agent_id: &str, raw_path: &str) -> Resu
 mod tests {
     use super::*;
     use crate::config::{AgentConfig, HostConfig};
-    use image::{DynamicImage, Rgba, RgbaImage};
+    use image::{Rgb, RgbImage, Rgba, RgbaImage};
     use std::fs;
     use tempfile::tempdir;
 
@@ -1094,5 +1106,224 @@ mod tests {
         for place in ["hermes-home/cache/images/a.png", "demo-app/a.png"] {
             assert_eq!(status(dir.path().join(place)).0, "ok", "{place}");
         }
+    }
+
+    fn reset_full_pixel_decodes() {
+        FULL_PIXEL_DECODES.with(|count| count.set(0));
+    }
+
+    fn full_pixel_decodes() -> usize {
+        FULL_PIXEL_DECODES.with(|count| count.get())
+    }
+
+    fn sample_jpeg(width: u32, height: u32, quality: u8) -> Vec<u8> {
+        let img = RgbImage::from_fn(width, height, |x, y| {
+            Rgb([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8])
+        });
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+            .encode_image(&img)
+            .unwrap();
+        out
+    }
+
+    fn sample_encoded(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(width, height, Rgba([40, 120, 210, 255]));
+        let mut out = Vec::new();
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut out), format)
+            .unwrap();
+        out
+    }
+
+    fn sample_png_header_only(width: u32, height: u32) -> Vec<u8> {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in data {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        }
+        fn chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(12 + body.len());
+            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out.extend_from_slice(&crc32(&out[4..]).to_be_bytes());
+            out
+        }
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        out.extend_from_slice(&chunk(b"IHDR", &ihdr));
+        out.extend_from_slice(&chunk(b"IEND", &[]));
+        out
+    }
+
+    fn sample_animated_webp() -> Vec<u8> {
+        let single = sample_encoded(32, 32, ImageFormat::WebP);
+        let vp8l_chunk = &single[12..];
+        let mut body = Vec::new();
+        body.extend_from_slice(b"WEBP");
+        body.extend_from_slice(b"VP8X");
+        body.extend_from_slice(&10u32.to_le_bytes());
+        body.extend_from_slice(&[0x12, 0, 0, 0, 31, 0, 0, 31, 0, 0]);
+        body.extend_from_slice(b"ANIM");
+        body.extend_from_slice(&6u32.to_le_bytes());
+        body.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        for _ in 0..2 {
+            let mut anmf = Vec::new();
+            anmf.extend_from_slice(&[0, 0, 0, 0, 0, 0, 31, 0, 0, 31, 0, 0, 100, 0, 0, 0]);
+            anmf.extend_from_slice(vp8l_chunk);
+            body.extend_from_slice(b"ANMF");
+            body.extend_from_slice(&(anmf.len() as u32).to_le_bytes());
+            body.extend_from_slice(&anmf);
+            if anmf.len() % 2 == 1 {
+                body.push(0);
+            }
+        }
+        let mut out = Vec::with_capacity(8 + body.len());
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn passthrough_inline_and_full_mode_skip_full_pixel_decode() {
+        let png_1280 = sample_png(1280, 720, 255);
+        let jpg_1200 = sample_jpeg(1200, 800, 80);
+        let webp_320 = sample_encoded(320, 240, ImageFormat::WebP);
+        let anim_webp = sample_animated_webp();
+        let bmp_128 = sample_encoded(128, 128, ImageFormat::Bmp);
+        let png_large = sample_png(2000, 1000, 255);
+        let jpg_large = sample_jpeg(1600, 1200, 85);
+        let gif_bytes = sample_encoded(32, 32, ImageFormat::Gif);
+        let svg_bytes = b"<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'></svg>";
+
+        reset_full_pixel_decodes();
+
+        let raster_passthrough_cases: &[(&[u8], &str, MediaMode, u32, u32)] = &[
+            (&png_1280, "image/png", MediaMode::Inline, 1280, 720),
+            (&jpg_1200, "image/jpeg", MediaMode::Inline, 1200, 800),
+            (&webp_320, "image/webp", MediaMode::Inline, 320, 240),
+            (&anim_webp, "image/webp", MediaMode::Inline, 32, 32),
+            (&bmp_128, "image/bmp", MediaMode::Inline, 128, 128),
+            (&png_large, "image/png", MediaMode::Full, 2000, 1000),
+            (&jpg_large, "image/jpeg", MediaMode::Full, 1600, 1200),
+            (&anim_webp, "image/webp", MediaMode::Full, 32, 32),
+        ];
+        for &(raw, mime, mode, expected_w, expected_h) in raster_passthrough_cases {
+            let (data_url, w, h, out_mime) = prepare_image_payload(raw, mime, mode).unwrap();
+            assert_eq!(out_mime, mime);
+            assert_eq!((w, h), (Some(expected_w), Some(expected_h)));
+            assert_eq!(data_url, encode_data_url(mime, raw));
+        }
+
+        for &(raw, mime) in &[(gif_bytes.as_slice(), "image/gif"), (svg_bytes.as_slice(), "image/svg+xml")] {
+            let (data_url, w, h, out_mime) = prepare_image_payload(raw, mime, MediaMode::Inline).unwrap();
+            assert_eq!(out_mime, mime);
+            assert_eq!((w, h), (None, None));
+            assert_eq!(data_url, encode_data_url(mime, raw));
+        }
+
+        assert_eq!(
+            full_pixel_decodes(),
+            0,
+            "passthrough inline and MediaMode::Full images must not decode pixels"
+        );
+    }
+
+    #[test]
+    fn inline_mode_decodes_when_resize_or_reencode_is_needed() {
+        let wide_png = sample_png(2000, 1000, 255);
+        reset_full_pixel_decodes();
+        let (inline_url, w, h, out_mime) =
+            prepare_image_payload(&wide_png, "image/png", MediaMode::Inline).unwrap();
+        assert_eq!(full_pixel_decodes(), 1);
+        assert_eq!((w, h), (Some(2000), Some(1000)));
+        assert_eq!(out_mime, "image/png");
+        assert_eq!(decode_data_url_dimensions(&inline_url), (1280, 640));
+
+        // Within INLINE_MAX_EDGE, but exceeding INLINE_REENCODE_BYTES (>600 KB) triggers re-encode.
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let noisy = RgbImage::from_fn(700, 600, |x, y| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            Rgb([
+                (x as u8).wrapping_add(seed as u8),
+                (y as u8).wrapping_add((seed >> 8) as u8),
+                ((x ^ y) as u8).wrapping_add((seed >> 16) as u8),
+            ])
+        });
+        let mut heavy_png = Vec::new();
+        DynamicImage::ImageRgb8(noisy)
+            .write_to(&mut Cursor::new(&mut heavy_png), ImageFormat::Png)
+            .unwrap();
+        assert!(heavy_png.len() > INLINE_REENCODE_BYTES);
+
+        reset_full_pixel_decodes();
+        let (reencoded_url, rw, rh, reencoded_mime) =
+            prepare_image_payload(&heavy_png, "image/png", MediaMode::Inline).unwrap();
+        assert_eq!(full_pixel_decodes(), 1);
+        assert_eq!((rw, rh), (Some(700), Some(600)));
+        assert_eq!(reencoded_mime, "image/jpeg");
+        assert_eq!(decode_data_url_dimensions(&reencoded_url), (700, 600));
+
+        // Same >600 KB image in MediaMode::Full skips pixel decode and keeps original PNG bytes.
+        reset_full_pixel_decodes();
+        let (full_url, fw, fh, full_mime) =
+            prepare_image_payload(&heavy_png, "image/png", MediaMode::Full).unwrap();
+        assert_eq!(full_pixel_decodes(), 0);
+        assert_eq!((fw, fh), (Some(700), Some(600)));
+        assert_eq!(full_mime, "image/png");
+        assert_eq!(full_url, encode_data_url("image/png", &heavy_png));
+    }
+
+    #[test]
+    fn rejects_corrupt_truncated_spoofed_unsupported_and_decompression_bomb_headers() {
+        let valid_png = sample_png(64, 64, 255);
+        let valid_jpg = sample_jpeg(64, 64, 80);
+        let bomb_png = sample_png_header_only(20_000, 20_000);
+        let zero_dim_png = sample_png_header_only(0, 100);
+
+        let bad_cases: &[(&str, &[u8], &str)] = &[
+            ("empty", b"", "image/png"),
+            ("plain_text", b"not actually a png", "image/png"),
+            ("spoofed_html", b"<!DOCTYPE html><html><body>hi</body></html>", "image/png"),
+            ("truncated_png_header", &valid_png[..16], "image/png"),
+            ("truncated_jpg_header", &valid_jpg[..16], "image/jpeg"),
+            ("unsupported_tiff_magic", b"II*\x00\x08\x00\x00\x00\x00\x00\x00\x00", "image/png"),
+            ("decompression_bomb_header", &bomb_png, "image/png"),
+            ("zero_dimension_header", &zero_dim_png, "image/png"),
+        ];
+
+        reset_full_pixel_decodes();
+        let dir = tempdir().unwrap();
+        for &(label, raw, mime) in bad_cases {
+            for mode in [MediaMode::Inline, MediaMode::Full] {
+                let err = prepare_image_payload(raw, mime, mode).unwrap_err();
+                assert_eq!(err, "Image file is damaged or unreadable.", "{label} ({mode:?})");
+            }
+            let ext = if mime == "image/jpeg" { "jpg" } else { "png" };
+            let file = dir.path().join(format!("{label}.{ext}"));
+            fs::write(&file, raw).unwrap();
+            for mode in [MediaMode::Inline, MediaMode::Full] {
+                let res = resolve_local_media(file.to_str().unwrap(), mode);
+                assert_eq!(res.status, "unavailable", "{label} ({mode:?})");
+                assert!(res.data_url.is_none(), "{label} ({mode:?})");
+            }
+        }
+        assert_eq!(full_pixel_decodes(), 0);
     }
 }
