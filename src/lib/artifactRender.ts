@@ -46,6 +46,8 @@ for (const [name, language] of Object.entries(EXTRA_LANGUAGES)) {
 
 /** Above this many characters a file is shown without colours, to keep the viewer responsive. */
 export const MAX_HIGHLIGHT_CHARS = 400_000;
+/** Above this many characters on any single line (e.g. minified JSON/JS/CSS) highlighting is skipped. */
+export const MAX_HIGHLIGHT_LINE_CHARS = 2_000;
 /**
  * Above this many characters a source is shown shortened. Text files are read up to 2 MB, so
  * only a web page, which may be 25 MB, gets here: laid out whole it would freeze the window.
@@ -59,6 +61,41 @@ const IS_DATA_CHAR = Array.from({ length: 128 }, (_, code) =>
 
 function escapeHtml(raw: string): string {
   return raw.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+/**
+ * Whether any single line in `source` exceeds `limit` characters (excluding line breaks).
+ * Scans with `indexOf` so no intermediate line array or regex backtracking is allocated.
+ */
+export function hasOversizedLine(source: string, limit = MAX_HIGHLIGHT_LINE_CHARS): boolean {
+  if (source.length <= limit) return false;
+  let start = 0;
+  const len = source.length;
+  while (start < len) {
+    const end = source.indexOf('\n', start);
+    const segmentEnd = end < 0 ? len : end;
+    if (segmentEnd - start > limit) {
+      let lineEnd = segmentEnd;
+      if (lineEnd > start && source.charCodeAt(lineEnd - 1) === 13) {
+        lineEnd -= 1;
+      }
+      if (lineEnd - start > limit) {
+        let crStart = start;
+        while (crStart < lineEnd) {
+          const cr = source.indexOf('\r', crStart);
+          if (cr < 0 || cr >= lineEnd) {
+            if (lineEnd - crStart > limit) return true;
+            break;
+          }
+          if (cr - crStart > limit) return true;
+          crStart = cr + 1;
+        }
+      }
+    }
+    if (end < 0) return false;
+    start = end + 1;
+  }
+  return false;
 }
 
 export interface HighlightedSource {
@@ -124,6 +161,9 @@ export function highlightSourceSlice(
     language !== 'text' && slice.length <= MAX_HIGHLIGHT_CHARS && Boolean(hljs.getLanguage(language));
   if (!canHighlight) {
     return { html: escapeHtml(slice), gutter, lineCount, highlighted: false, shortened };
+  }
+  if (hasOversizedLine(text)) {
+    return { html: escapeHtml(text), gutter, lineCount, highlighted: false, shortened };
   }
   try {
     const html = hljs.highlight(slice, { language, ignoreIllegals: true }).value;
