@@ -3,9 +3,12 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import copy
+import errno
 import importlib
 import json
+import selectors
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -328,3 +331,345 @@ def test_legacy_route_auth_and_native_rpc_use_the_same_operation(monkeypatch):
     assert asyncio.run(handler(Request(True))).status == 200
     assert rpc.rpc_custom_endpoints({"action": "list"}) == {"endpoints": []}
     assert called == [{"action": "list"}, {"action": "list"}]
+
+
+def _make_model_server(bind_host, model_id, *, ipv6=False):
+    hosts_seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hosts_seen.append(self.headers.get("Host"))
+            body = json.dumps({"data": [{"id": model_id}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    cls = type("ThreadingV6HTTPServer", (ThreadingHTTPServer,), {"address_family": socket.AF_INET6}) if ipv6 else ThreadingHTTPServer
+    server = cls((bind_host, 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread, hosts_seen
+
+
+def test_happy_eyeballs_interleaves_families_and_wins_without_blocking_on_stalled_first_address(monkeypatch):
+    """Count-based test: races stalled IPv6 against IPv4 without waiting for IPv6 to time out."""
+    in_progress = getattr(errno, "WSAEWOULDBLOCK", errno.EINPROGRESS)
+    attempts = []
+    blocking_connect_calls = []
+    created = []
+
+    class FakeSocket:
+        def __init__(self, family, kind, protocol):
+            self.family = family
+            self.kind = kind
+            self.protocol = protocol
+            self.blocking = True
+            self.timeout = None
+            self.closed = False
+            self.target = None
+            created.append(self)
+
+        def setblocking(self, flag):
+            self.blocking = flag
+            self.timeout = None if flag else 0.0
+
+        def settimeout(self, value):
+            self.timeout = value
+            self.blocking = value != 0.0
+
+        def gettimeout(self):
+            return self.timeout
+
+        def connect(self, sockaddr):
+            blocking_connect_calls.append(sockaddr)
+            raise TimeoutError("blocking connect must not run on multi-address targets")
+
+        def connect_ex(self, sockaddr):
+            self.target = sockaddr
+            attempts.append((self.family, sockaddr))
+            return in_progress
+
+        def getsockopt(self, level, optname):
+            return 0 if self.family == socket.AF_INET else errno.ETIMEDOUT
+
+        def close(self):
+            self.closed = True
+
+    class FakeSelector:
+        def __init__(self):
+            self.registered = []
+            self.closed = False
+
+        def register(self, fileobj, events, data=None):
+            self.registered.append(fileobj)
+
+        def unregister(self, fileobj):
+            self.registered.remove(fileobj)
+
+        def select(self, timeout=None):
+            ready = [s for s in self.registered if s.family == socket.AF_INET]
+            if ready:
+                return [(types.SimpleNamespace(fileobj=ready[0]), selectors.EVENT_WRITE)]
+            if timeout:
+                time.sleep(min(timeout, 0.01))
+            return []
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(endpoints.socket, "socket", FakeSocket)
+    monkeypatch.setattr(endpoints.selectors, "DefaultSelector", FakeSelector)
+    monkeypatch.setattr(endpoints, "LOOPBACK_STAGGER_SECONDS", 0.005)
+    addresses = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::1", 8080, 0, 0)),
+        (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::1", 8081, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 8080)),
+    ]
+    winner = endpoints._connect_addresses(addresses, time.monotonic() + 5, 3)
+    assert blocking_connect_calls == []
+    # RFC 8305 family interleaving: IPv4 is tried 2nd, before the second IPv6 address.
+    assert [family for family, _ in attempts] == [socket.AF_INET6, socket.AF_INET]
+    assert winner.family == socket.AF_INET
+    assert not winner.closed
+    assert winner.gettimeout() is not None and winner.gettimeout() > 0
+    losers = [s for s in created if s is not winner]
+    assert len(losers) == 1 and losers[0].closed
+
+
+def test_discover_and_status_ipv4_only_localhost_connect_fast_with_exact_contract(monkeypatch):
+    server, thread, hosts_seen = _make_model_server("127.0.0.1", "demo/v4-only")
+    real_socket = socket.socket
+    caller_tid = threading.get_ident()
+    client_sockets = []
+
+    class TrackedSocket(real_socket):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if threading.get_ident() == caller_tid:
+                client_sockets.append(self)
+
+    try:
+        url = f"http://localhost:{server.server_port}/v1"
+        monkeypatch.setattr(endpoints.socket, "socket", TrackedSocket)
+        started = time.monotonic()
+        found = endpoints.discover(url)
+        elapsed = time.monotonic() - started
+        assert found == ["demo/v4-only"]
+        assert elapsed < 0.2
+        assert hosts_seen[-1] == f"localhost:{server.server_port}"
+        assert client_sockets and all(s.fileno() == -1 for s in client_sockets)
+
+        cfg = {"custom_providers": [{"name": "Local V4", "base_url": url, "model": "demo/v4-only"}]}
+        status = endpoints.execute(
+            {"action": "status", "ids": ["custom:local-v4"]},
+            lambda: cfg, lambda _: pytest.fail("unexpected write"), lambda: True,
+        )
+        assert status == {
+            "writable": True,
+            "endpoints": [{
+                "id": "custom:local-v4",
+                "name": "Local V4",
+                "api_url": url,
+                "model": "demo/v4-only",
+                "models": ["demo/v4-only"],
+            }],
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def test_discover_ipv6_only_server_via_literal_and_localhost(monkeypatch):
+    try:
+        server, thread, hosts_seen = _make_model_server("::1", "demo/v6-only", ipv6=True)
+    except OSError:
+        pytest.skip("IPv6 loopback is unavailable on this host")
+    real_socket = socket.socket
+    caller_tid = threading.get_ident()
+    client_sockets = []
+
+    class TrackedSocket(real_socket):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if threading.get_ident() == caller_tid:
+                client_sockets.append(self)
+
+    try:
+        monkeypatch.setattr(endpoints.socket, "socket", TrackedSocket)
+        assert endpoints.discover(f"http://[::1]:{server.server_port}/v1") == ["demo/v6-only"]
+        assert hosts_seen[-1] == f"[::1]:{server.server_port}"
+        v6_addrs = [
+            a for a in socket.getaddrinfo("localhost", server.server_port, type=socket.SOCK_STREAM)
+            if a[0] == socket.AF_INET6
+        ]
+        if v6_addrs:
+            assert endpoints.discover(f"http://localhost:{server.server_port}/v1") == ["demo/v6-only"]
+            assert hosts_seen[-1] == f"localhost:{server.server_port}"
+        assert client_sockets and all(s.fileno() == -1 for s in client_sockets)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def test_single_address_fast_path_skips_selector(monkeypatch):
+    server, thread, _ = _make_model_server("127.0.0.1", "demo/single")
+    selector_calls = []
+    real_selector = selectors.DefaultSelector
+
+    def counted_selector():
+        selector_calls.append(1)
+        return real_selector()
+
+    try:
+        monkeypatch.setattr(endpoints.selectors, "DefaultSelector", counted_selector)
+        assert endpoints.discover(f"http://127.0.0.1:{server.server_port}/v1") == ["demo/single"]
+        assert selector_calls == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def test_closed_port_timeout_dns_failure_and_mixed_batch_close_all_sockets(monkeypatch):
+    in_progress = getattr(errno, "WSAEWOULDBLOCK", errno.EINPROGRESS)
+    timeout_sockets = []
+
+    class HangingSocket:
+        def __init__(self, family, kind, protocol):
+            self.family = family
+            self.closed = False
+            timeout_sockets.append(self)
+
+        def setblocking(self, _flag):
+            pass
+
+        def connect_ex(self, _sockaddr):
+            return in_progress
+
+        def close(self):
+            self.closed = True
+
+    class QuietSelector:
+        def __init__(self):
+            self.closed = False
+
+        def register(self, _sock, _events):
+            pass
+
+        def unregister(self, _sock):
+            pass
+
+        def select(self, timeout=None):
+            if timeout:
+                time.sleep(min(timeout, 0.02))
+            return []
+
+        def close(self):
+            self.closed = True
+
+    with monkeypatch.context() as mp:
+        mp.setattr(endpoints.socket, "socket", HangingSocket)
+        mp.setattr(endpoints.selectors, "DefaultSelector", QuietSelector)
+        mp.setattr(endpoints, "LOOPBACK_STAGGER_SECONDS", 0.01)
+        addrs = [
+            (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::1", 9999, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 9999)),
+        ]
+        started = time.monotonic()
+        with pytest.raises(OSError, match="unavailable"):
+            endpoints._connect_addresses(addrs, started + 5, 0.12)
+        elapsed = time.monotonic() - started
+        assert 0.08 <= elapsed < 0.8
+        assert len(timeout_sockets) == 2 and all(s.closed for s in timeout_sockets)
+
+    # DNS failure returns [] cleanly.
+    with monkeypatch.context() as mp:
+        def fail_dns(*_args, **_kwargs):
+            raise socket.gaierror(11001, "getaddrinfo failed")
+
+        mp.setattr(endpoints.socket, "getaddrinfo", fail_dns)
+        assert endpoints.discover("http://nonexistent.invalid:8080/v1") == []
+
+    # Real closed port + reachable IPv4 server in one mixed status batch; zero leaked sockets.
+    server, thread, _ = _make_model_server("127.0.0.1", "demo/up")
+    probe_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe_sock.bind(("127.0.0.1", 0))
+    closed_port = probe_sock.getsockname()[1]
+    probe_sock.close()
+    real_socket = socket.socket
+    created_on_probe = []
+
+    class TrackingSocket(real_socket):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if threading.current_thread().name.startswith("ThreadPoolExecutor") or threading.current_thread() is threading.main_thread():
+                created_on_probe.append(self)
+
+    try:
+        monkeypatch.setattr(endpoints.socket, "socket", TrackingSocket)
+        monkeypatch.setattr(endpoints, "PROBE_SECONDS", 0.6)
+        cfg = {"custom_providers": [
+            {"name": "Up", "base_url": f"http://localhost:{server.server_port}/v1", "model": "demo/up"},
+            {"name": "Down", "base_url": f"http://localhost:{closed_port}/v1", "model": "demo/down"},
+        ]}
+        result = endpoints.execute(
+            {"action": "status", "ids": ["custom:up", "custom:down"]},
+            lambda: cfg, lambda _: pytest.fail("unexpected write"), lambda: True,
+        )
+        by_id = {row["id"]: row["models"] for row in result["endpoints"]}
+        assert by_id == {"custom:up": ["demo/up"], "custom:down": []}
+        assert created_on_probe and all(s.fileno() == -1 for s in created_on_probe)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def test_https_happy_eyeballs_preserves_sni_hostname_and_blocking_timeout(monkeypatch):
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    listener.settimeout(3)
+    accepted = []
+
+    def accept_one():
+        try:
+            c, _ = listener.accept()
+            accepted.append(c)
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=accept_one, daemon=True)
+    thread.start()
+    wrapped_calls = []
+
+    def fake_getaddrinfo(host, p, type=0):
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::1", p, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", p)),
+        ]
+
+    def fake_wrap_socket(self, sock, server_hostname=None, **_kwargs):
+        wrapped_calls.append((server_hostname, sock.gettimeout()))
+        sock.close()
+        raise OSError("stop after verifying SNI")
+
+    try:
+        monkeypatch.setattr(endpoints.socket, "getaddrinfo", fake_getaddrinfo)
+        monkeypatch.setattr(ssl.SSLContext, "wrap_socket", fake_wrap_socket)
+        assert endpoints.discover(f"https://models.example.test:{port}/v1") == []
+        assert len(wrapped_calls) == 1
+        sni, sock_timeout = wrapped_calls[0]
+        assert sni == "models.example.test"
+        assert sock_timeout is not None and 0 < sock_timeout <= endpoints.PROBE_SECONDS
+    finally:
+        for c in accepted:
+            c.close()
+        listener.close()
+        thread.join(3)
