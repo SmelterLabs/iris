@@ -16,10 +16,14 @@ use crate::local_links;
 use crate::workspace_files::{display_path, is_network_path};
 use directories::BaseDirs;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, SystemTime};
 
 const REFUSED_FOLDERS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".docker"];
 const SECRET_NAMES: &[&str] = &[
@@ -146,10 +150,76 @@ fn is_on_network(path: &Path) -> bool {
     is_network_path(&display_path(path))
 }
 
-/// A path as it is written and with its links resolved.
-fn both_keys(path: &Path) -> Vec<String> {
-    let resolved = if is_on_network(path) { None } else { local_links::canonicalize(path).ok() };
-    [Some(key(path)), resolved.map(|path| key(&path))].into_iter().flatten().collect()
+/// Wider than NTFS (15.6 ms) and Linux coarse mtime ticks (4-10 ms), so two rapid changes
+/// inside the same timestamp tick cannot collide in the cache.
+const RACY_CLEAN_WINDOW: Duration = Duration::from_millis(100);
+const MAX_LINK_WATCH_HOPS: usize = 16;
+
+#[cfg(test)]
+static PROFILES_READ_DIR_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static ROOT_CANONICALIZE_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static SNAPSHOT_REBUILD_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static TARGET_CHECK_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CacheCounters {
+    pub profiles_read_dir: usize,
+    pub root_canonicalize: usize,
+    pub snapshot_rebuilds: usize,
+    pub target_checks: usize,
+}
+
+#[cfg(test)]
+pub(crate) fn reset_cache_counters() {
+    PROFILES_READ_DIR_COUNT.store(0, Ordering::SeqCst);
+    ROOT_CANONICALIZE_COUNT.store(0, Ordering::SeqCst);
+    SNAPSHOT_REBUILD_COUNT.store(0, Ordering::SeqCst);
+    TARGET_CHECK_COUNT.store(0, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(crate) fn cache_counters() -> CacheCounters {
+    CacheCounters {
+        profiles_read_dir: PROFILES_READ_DIR_COUNT.load(Ordering::SeqCst),
+        root_canonicalize: ROOT_CANONICALIZE_COUNT.load(Ordering::SeqCst),
+        snapshot_rebuilds: SNAPSHOT_REBUILD_COUNT.load(Ordering::SeqCst),
+        target_checks: TARGET_CHECK_COUNT.load(Ordering::SeqCst),
+    }
+}
+
+fn canonicalize_root(path: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(test)]
+    ROOT_CANONICALIZE_COUNT.fetch_add(1, Ordering::SeqCst);
+    local_links::canonicalize(path)
+}
+
+fn same_watch_path(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        display_path(a).eq_ignore_ascii_case(&display_path(b))
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+fn push_unique(list: &mut Vec<PathBuf>, path: PathBuf) {
+    if !list.iter().any(|existing| existing == &path) {
+        list.push(path);
+    }
+}
+
+fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        push_unique(&mut out, path);
+    }
+    out
 }
 
 /// The Hermes homes of this account, and in each the homes of its named profiles.
@@ -161,8 +231,9 @@ fn known_hermes_homes() -> Vec<PathBuf> {
     named
 }
 
-fn with_profiles(named: &[PathBuf]) -> Vec<PathBuf> {
-    let mut homes = Vec::new();
+fn seed_hermes_roots(named: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut seeds = Vec::new();
+    let mut profile_dirs = Vec::new();
     for home in named.iter().filter(|home| !is_on_network(home)) {
         // The gateway of a named profile runs in `<main home>/profiles/<name>`.
         let main = home
@@ -170,20 +241,565 @@ fn with_profiles(named: &[PathBuf]) -> Vec<PathBuf> {
             .filter(|folder| folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("profiles")))
             .and_then(Path::parent)
             .unwrap_or(home);
-        homes.extend([home.clone(), main.to_path_buf()]);
-        let profiles = fs::read_dir(main.join("profiles")).into_iter().flatten().flatten();
-        homes.extend(profiles.map(|entry| entry.path()));
+        push_unique(&mut seeds, home.clone());
+        push_unique(&mut seeds, main.to_path_buf());
+        push_unique(&mut profile_dirs, main.join("profiles"));
     }
-    homes
+    (seeds, profile_dirs)
 }
 
 /// Where an Iris of this account keeps its files, unless it was started with another place.
 fn iris_folders() -> Vec<PathBuf> {
     let mut folders = OWN_FOLDERS.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-    folders.extend(crate::config::platform_config_dir());
-    let default = crate::config::default_config_path().ok();
-    folders.extend(default.as_deref().and_then(Path::parent).map(Path::to_path_buf));
-    folders
+    if let Some(platform) = crate::config::platform_config_dir() {
+        push_unique(&mut folders, platform);
+    }
+    if let Ok(override_path) = std::env::var(crate::config::CONFIG_PATH_ENV) {
+        let trimmed = override_path.trim();
+        if !trimmed.is_empty() {
+            if let Some(parent) = Path::new(trimmed).parent().filter(|p| !p.as_os_str().is_empty()) {
+                push_unique(&mut folders, parent.to_path_buf());
+            }
+        }
+    }
+    dedup_paths(folders)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SeedKey {
+    env: [Option<OsString>; 7],
+    cwd: Option<PathBuf>,
+    seed_homes: Vec<PathBuf>,
+    profile_dirs: Vec<PathBuf>,
+    iris_folders: Vec<PathBuf>,
+}
+
+impl SeedKey {
+    fn current() -> Self {
+        let env = [
+            std::env::var_os("HERMES_HOME"),
+            std::env::var_os("LOCALAPPDATA"),
+            std::env::var_os("HOME"),
+            std::env::var_os("USERPROFILE"),
+            std::env::var_os("APPDATA"),
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os(crate::config::CONFIG_PATH_ENV),
+        ];
+        let (seed_homes, profile_dirs) = seed_hermes_roots(&known_hermes_homes());
+        let iris_folders = iris_folders();
+        let has_relative = seed_homes.iter().chain(iris_folders.iter()).any(|p| !p.is_absolute());
+        let cwd = if has_relative { std::env::current_dir().ok() } else { None };
+        Self { env, cwd, seed_homes, profile_dirs, iris_folders }
+    }
+
+    fn explicit(hermes: &[PathBuf], iris: &[PathBuf]) -> Self {
+        let (seed_homes, profile_dirs) = seed_hermes_roots(hermes);
+        Self {
+            env: Default::default(),
+            cwd: None,
+            seed_homes,
+            profile_dirs,
+            iris_folders: dedup_paths(iris.to_vec()),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct StatSig {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    mode: u32,
+    #[cfg(unix)]
+    nlink: u64,
+    #[cfg(unix)]
+    size: u64,
+    #[cfg(unix)]
+    mtime: (i64, i64),
+    #[cfg(unix)]
+    ctime: (i64, i64),
+    #[cfg(windows)]
+    file_attributes: u32,
+    #[cfg(windows)]
+    creation_time: u64,
+    #[cfg(windows)]
+    last_write_time: u64,
+    #[cfg(windows)]
+    file_size: u64,
+    #[cfg(windows)]
+    is_symlink: bool,
+    #[cfg(not(any(unix, windows)))]
+    len: u64,
+    #[cfg(not(any(unix, windows)))]
+    modified: Option<SystemTime>,
+    #[cfg(not(any(unix, windows)))]
+    is_dir: bool,
+    #[cfg(not(any(unix, windows)))]
+    is_symlink: bool,
+}
+
+impl StatSig {
+    fn from_meta(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                dev: meta.dev(),
+                ino: meta.ino(),
+                mode: meta.mode(),
+                nlink: meta.nlink(),
+                size: meta.size(),
+                mtime: (meta.mtime(), meta.mtime_nsec()),
+                ctime: (meta.ctime(), meta.ctime_nsec()),
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            Self {
+                file_attributes: meta.file_attributes(),
+                creation_time: meta.creation_time(),
+                last_write_time: meta.last_write_time(),
+                file_size: meta.file_size(),
+                is_symlink: meta.file_type().is_symlink(),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+                is_dir: meta.file_type().is_dir(),
+                is_symlink: meta.file_type().is_symlink(),
+            }
+        }
+    }
+}
+
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn is_recent(ts: SystemTime, now: SystemTime) -> bool {
+    match now.duration_since(ts) {
+        Ok(age) => age < RACY_CLEAN_WINDOW,
+        Err(_) => true,
+    }
+}
+
+fn metadata_is_racy(meta: &fs::Metadata, now: SystemTime) -> bool {
+    if !meta.modified().is_ok_and(|modified| !is_recent(modified, now)) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let secs = meta.ctime();
+        let nsecs = meta.ctime_nsec().max(0) as u32;
+        if secs >= 0 {
+            let ctime = SystemTime::UNIX_EPOCH + Duration::new(secs as u64, nsecs);
+            if is_recent(ctime, now) {
+                return true;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(created) = meta.created() {
+            if is_recent(created, now) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+struct WatchEntry {
+    path: PathBuf,
+    expected_sig: Option<StatSig>,
+    expected_link: Option<PathBuf>,
+}
+
+struct RootsSnapshot {
+    seed_key: SeedKey,
+    watches: Vec<WatchEntry>,
+    homes: HashSet<String>,
+    linked: HashSet<String>,
+    iris: HashSet<String>,
+}
+
+static ROOTS_CACHE: RwLock<Option<Arc<RootsSnapshot>>> = RwLock::new(None);
+static REBUILD_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Copy)]
+struct WatchOutcome {
+    exists: bool,
+    is_dir: bool,
+    is_link: bool,
+    is_reparse: bool,
+}
+
+struct WatchCollector {
+    now: SystemTime,
+    watches: Vec<WatchEntry>,
+    seen: HashMap<PathBuf, WatchOutcome>,
+    racy: bool,
+}
+
+impl WatchCollector {
+    fn new() -> Self {
+        Self {
+            now: SystemTime::now(),
+            watches: Vec::new(),
+            seen: HashMap::new(),
+            racy: false,
+        }
+    }
+
+    fn watch(&mut self, path: &Path) -> WatchOutcome {
+        if is_on_network(path) {
+            return WatchOutcome { exists: false, is_dir: false, is_link: false, is_reparse: false };
+        }
+        if let Some(&outcome) = self.seen.get(path) {
+            return outcome;
+        }
+        let (entry, outcome) = match fs::symlink_metadata(path) {
+            Err(err) => {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    self.racy = true;
+                }
+                (
+                    WatchEntry { path: path.to_path_buf(), expected_sig: None, expected_link: None },
+                    WatchOutcome { exists: false, is_dir: false, is_link: false, is_reparse: false },
+                )
+            }
+            Ok(meta) => {
+                if metadata_is_racy(&meta, self.now) {
+                    self.racy = true;
+                }
+                let ft = meta.file_type();
+                let is_link = ft.is_symlink();
+                let is_dir = ft.is_dir();
+                let is_reparse = is_reparse_point(&meta);
+                let expected_link = if is_link {
+                    match fs::read_link(path) {
+                        Ok(target) => Some(target),
+                        Err(_) => {
+                            self.racy = true;
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                (
+                    WatchEntry {
+                        path: path.to_path_buf(),
+                        expected_sig: Some(StatSig::from_meta(&meta)),
+                        expected_link,
+                    },
+                    WatchOutcome { exists: true, is_dir, is_link, is_reparse },
+                )
+            }
+        };
+        self.watches.push(entry);
+        self.seen.insert(path.to_path_buf(), outcome);
+        outcome
+    }
+
+    /// Watch intermediate links when a watched entry is a symlink/junction, so repointing a
+    /// chained link invalidates the cache immediately.
+    fn watch_link_chain(&mut self, start: &Path) {
+        let mut cur = start.to_path_buf();
+        for _ in 0..MAX_LINK_WATCH_HOPS {
+            let Ok(target) = fs::read_link(&cur) else {
+                return;
+            };
+            let next = if target.is_absolute() {
+                target
+            } else if let Some(parent) = cur.parent() {
+                parent.join(target)
+            } else {
+                return;
+            };
+            if is_on_network(&next) {
+                return;
+            }
+            let outcome = self.watch(&next);
+            if !outcome.is_link {
+                return;
+            }
+            cur = next;
+        }
+    }
+
+    /// Watch any symlink/junction ancestors above a seed path (zero watches in the common case).
+    fn watch_link_ancestors(&mut self, path: &Path) {
+        if is_on_network(path) {
+            return;
+        }
+        for ancestor in path.ancestors().skip(1) {
+            if ancestor.as_os_str().is_empty() {
+                break;
+            }
+            if fs::symlink_metadata(ancestor).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                self.watch(ancestor);
+                self.watch_link_chain(ancestor);
+            }
+        }
+    }
+}
+
+fn snapshot_valid(snap: &RootsSnapshot) -> bool {
+    for watch in &snap.watches {
+        match fs::symlink_metadata(&watch.path) {
+            Err(_) => {
+                if watch.expected_sig.is_some() {
+                    return false;
+                }
+            }
+            Ok(meta) => {
+                let Some(expected_sig) = &watch.expected_sig else {
+                    return false;
+                };
+                if StatSig::from_meta(&meta) != *expected_sig {
+                    return false;
+                }
+                if let Some(expected_link) = &watch.expected_link {
+                    match fs::read_link(&watch.path) {
+                        Ok(actual) if actual == *expected_link => {}
+                        _ => return false,
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+fn build_roots_snapshot(seed_key: SeedKey, collect_watches: bool) -> (RootsSnapshot, bool) {
+    #[cfg(test)]
+    SNAPSHOT_REBUILD_COUNT.fetch_add(1, Ordering::SeqCst);
+
+    let mut watcher = WatchCollector::new();
+    let mut home_keys = HashSet::new();
+    let mut linked_keys = HashSet::new();
+    let mut iris_keys = HashSet::new();
+    let mut all_homes = Vec::new();
+
+    for home in &seed_key.seed_homes {
+        home_keys.insert(key(home));
+        let outcome = if collect_watches {
+            watcher.watch_link_ancestors(home);
+            watcher.watch(home)
+        } else {
+            match fs::symlink_metadata(home) {
+                Ok(meta) => WatchOutcome {
+                    exists: true,
+                    is_dir: meta.file_type().is_dir(),
+                    is_link: meta.file_type().is_symlink(),
+                    is_reparse: is_reparse_point(&meta),
+                },
+                Err(_) => WatchOutcome { exists: false, is_dir: false, is_link: false, is_reparse: false },
+            }
+        };
+        if outcome.exists {
+            if outcome.is_dir || outcome.is_link {
+                push_unique(&mut all_homes, home.clone());
+            }
+            if collect_watches && outcome.is_link {
+                watcher.watch_link_chain(home);
+            }
+            if let Ok(real) = canonicalize_root(home) {
+                home_keys.insert(key(&real));
+                if collect_watches && !same_watch_path(&real, home) {
+                    watcher.watch(&real);
+                }
+            }
+        }
+    }
+
+    for pdir in &seed_key.profile_dirs {
+        let outcome = if collect_watches {
+            watcher.watch(pdir)
+        } else {
+            match fs::symlink_metadata(pdir) {
+                Ok(meta) => WatchOutcome {
+                    exists: true,
+                    is_dir: meta.file_type().is_dir(),
+                    is_link: meta.file_type().is_symlink(),
+                    is_reparse: is_reparse_point(&meta),
+                },
+                Err(_) => WatchOutcome { exists: false, is_dir: false, is_link: false, is_reparse: false },
+            }
+        };
+        if !outcome.exists {
+            continue;
+        }
+        if collect_watches && outcome.is_link {
+            watcher.watch_link_chain(pdir);
+        }
+        let real_pdir = canonicalize_root(pdir).ok();
+        if collect_watches {
+            if let Some(ref real) = real_pdir {
+                if !same_watch_path(real, pdir) {
+                    watcher.watch(real);
+                }
+            }
+        }
+        #[cfg(test)]
+        PROFILES_READ_DIR_COUNT.fetch_add(1, Ordering::SeqCst);
+        match fs::read_dir(pdir) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    let epath = entry.path();
+                    home_keys.insert(key(&epath));
+                    let eo = if collect_watches {
+                        watcher.watch(&epath)
+                    } else {
+                        match fs::symlink_metadata(&epath) {
+                            Ok(meta) => WatchOutcome {
+                                exists: true,
+                                is_dir: meta.file_type().is_dir(),
+                                is_link: meta.file_type().is_symlink(),
+                                is_reparse: is_reparse_point(&meta),
+                            },
+                            Err(_) => WatchOutcome { exists: false, is_dir: false, is_link: false, is_reparse: false },
+                        }
+                    };
+                    if eo.exists && (eo.is_dir || eo.is_link) {
+                        push_unique(&mut all_homes, epath.clone());
+                    }
+                    if eo.is_link || eo.is_reparse || real_pdir.is_none() {
+                        if collect_watches && eo.is_link {
+                            watcher.watch_link_chain(&epath);
+                        }
+                        if let Ok(real) = canonicalize_root(&epath) {
+                            home_keys.insert(key(&real));
+                            if collect_watches && !same_watch_path(&real, &epath) {
+                                watcher.watch(&real);
+                            }
+                        }
+                    } else if let Some(ref rp) = real_pdir {
+                        home_keys.insert(key(&rp.join(entry.file_name())));
+                    }
+                }
+            }
+            Err(err) => {
+                if collect_watches && err.kind() != std::io::ErrorKind::NotFound {
+                    watcher.racy = true;
+                }
+            }
+        }
+    }
+
+    for home in &all_homes {
+        for name in HERMES_LINKED_FILES {
+            let path = home.join(name);
+            let is_link = fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink());
+            if !is_link {
+                continue;
+            }
+            if collect_watches {
+                watcher.watch(&path);
+                watcher.watch_link_chain(&path);
+            }
+            linked_keys.insert(key(&path));
+            if !is_on_network(&path) {
+                if let Ok(real) = canonicalize_root(&path) {
+                    linked_keys.insert(key(&real));
+                    if collect_watches && !same_watch_path(&real, &path) {
+                        watcher.watch(&real);
+                    }
+                }
+            }
+        }
+    }
+
+    for folder in &seed_key.iris_folders {
+        iris_keys.insert(key(folder));
+        if is_on_network(folder) {
+            continue;
+        }
+        let outcome = if collect_watches {
+            watcher.watch_link_ancestors(folder);
+            watcher.watch(folder)
+        } else {
+            match fs::symlink_metadata(folder) {
+                Ok(meta) => WatchOutcome {
+                    exists: true,
+                    is_dir: meta.file_type().is_dir(),
+                    is_link: meta.file_type().is_symlink(),
+                    is_reparse: is_reparse_point(&meta),
+                },
+                Err(_) => WatchOutcome { exists: false, is_dir: false, is_link: false, is_reparse: false },
+            }
+        };
+        if outcome.exists {
+            if collect_watches && outcome.is_link {
+                watcher.watch_link_chain(folder);
+            }
+            if let Ok(real) = canonicalize_root(folder) {
+                iris_keys.insert(key(&real));
+                if collect_watches && !same_watch_path(&real, folder) {
+                    watcher.watch(&real);
+                }
+            }
+        }
+    }
+
+    let racy = watcher.racy;
+    let snap = RootsSnapshot {
+        seed_key,
+        watches: watcher.watches,
+        homes: home_keys,
+        linked: linked_keys,
+        iris: iris_keys,
+    };
+    (snap, racy)
+}
+
+fn roots_snapshot() -> Arc<RootsSnapshot> {
+    roots_snapshot_for(SeedKey::current())
+}
+
+fn roots_snapshot_for(seed_key: SeedKey) -> Arc<RootsSnapshot> {
+    let cached = ROOTS_CACHE.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    if let Some(snap) = cached {
+        if snap.seed_key == seed_key && snapshot_valid(&snap) {
+            return snap;
+        }
+    }
+    let _rebuild = REBUILD_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cached = ROOTS_CACHE.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    if let Some(snap) = cached {
+        if snap.seed_key == seed_key && snapshot_valid(&snap) {
+            return snap;
+        }
+    }
+    let (snap, racy) = build_roots_snapshot(seed_key, true);
+    let snap = Arc::new(snap);
+    let mut guard = ROOTS_CACHE.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = if racy { None } else { Some(Arc::clone(&snap)) };
+    snap
+}
+
+#[cfg(test)]
+pub(crate) fn clear_roots_cache() {
+    let _rebuild = REBUILD_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *ROOTS_CACHE.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
 /// Whether a place below a Hermes home is one where Hermes keeps, or may keep, keys.
@@ -233,33 +849,41 @@ pub fn shows_iris_keys(path: &str, content: &[u8]) -> bool {
 
 /// The rule for files on this computer, as its folders are now. Make one for each request.
 pub struct SecretRule {
+    base: Arc<RootsSnapshot>,
+    /// Per-request dynamic home checks (`SOUL.md` + companion, `.hermes`). Never shared across calls.
     homes: HashMap<String, bool>,
-    linked: HashSet<String>,
-    iris: HashSet<String>,
 }
 
 impl SecretRule {
     pub fn new() -> Self {
-        Self::with(&known_hermes_homes(), &iris_folders())
+        Self {
+            base: roots_snapshot(),
+            homes: HashMap::new(),
+        }
     }
 
     fn with(hermes: &[PathBuf], iris: &[PathBuf]) -> Self {
-        let homes = with_profiles(hermes);
-        let linked = homes
-            .iter()
-            .flat_map(|home| HERMES_LINKED_FILES.iter().map(|name| home.join(name)))
-            .filter(|path| path.is_symlink())
-            .flat_map(|path| both_keys(&path))
-            .collect();
+        let (snap, _) = build_roots_snapshot(SeedKey::explicit(hermes, iris), false);
         Self {
-            homes: homes.iter().flat_map(|home| both_keys(home)).map(|key| (key, true)).collect(),
-            linked,
-            iris: iris.iter().flat_map(|folder| both_keys(folder)).collect(),
+            base: Arc::new(snap),
+            homes: HashMap::new(),
+        }
+    }
+
+    #[cfg(test)]
+    fn new_cached_with(hermes: &[PathBuf], iris: &[PathBuf]) -> Self {
+        Self {
+            base: roots_snapshot_for(SeedKey::explicit(hermes, iris)),
+            homes: HashMap::new(),
         }
     }
 
     fn is_hermes_home(&mut self, folder: &Path, parts: &[String]) -> bool {
-        *self.homes.entry(parts.join("/")).or_insert_with(|| {
+        let folder_key = parts.join("/");
+        if self.base.homes.contains(&folder_key) {
+            return true;
+        }
+        *self.homes.entry(folder_key).or_insert_with(|| {
             parts.last().is_some_and(|name| name == ".hermes")
                 || (!is_on_network(folder)
                     && local_links::is_file(&folder.join(HERMES_HOME_FILE))
@@ -277,12 +901,14 @@ impl SecretRule {
         };
         IRIS_ACCESS_NAME_STARTS.iter().any(|start| name.starts_with(start))
             || (may_be_iris_keys(name)
-                && (self.iris.contains(&folders.join("/")) || (!is_on_network(path) && file_holds_iris_keys(path))))
+                && (self.base.iris.contains(&folders.join("/")) || (!is_on_network(path) && file_holds_iris_keys(path))))
     }
 
     /// Whether an absolute path is one that is never shown. Ask for the path a request leads to,
     /// and for the one it names when a folder above it could tell more.
     pub fn refuses(&mut self, path: &Path) -> bool {
+        #[cfg(test)]
+        TARGET_CHECK_COUNT.fetch_add(1, Ordering::SeqCst);
         let parts = path_parts(path);
         let Some((_, folders)) = parts.split_last() else {
             return false;
@@ -292,7 +918,7 @@ impl SecretRule {
             // Git's own storage holds every file that was ever committed or staged.
             || folders.iter().any(|folder| folder == ".git")
             || is_in(&format!("/{whole}"), SYSTEM_FOLDERS)
-            || self.linked.contains(&whole)
+            || self.base.linked.contains(&whole)
             || self.is_iris_access(path)
         {
             return true;
@@ -302,8 +928,8 @@ impl SecretRule {
             let above = path_parts(folder);
             !above.is_empty()
                 && above.len() < parts.len()
-                && self.is_hermes_home(folder, &above)
                 && is_hermes_secret(&parts[above.len()..])
+                && self.is_hermes_home(folder, &above)
         })
     }
 }
