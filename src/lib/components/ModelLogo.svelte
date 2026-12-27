@@ -60,6 +60,7 @@
   data-model-logo={display.icon}
   data-model-tint={tint.id}
   data-working={orbiting ? 'true' : 'false'}
+  data-step-motion
 >
   <LabIcon icon={display.icon} label={decorative ? null : (label ?? display.labName)} />
 </span>

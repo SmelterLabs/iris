@@ -325,7 +325,7 @@
     onclick={() => (open = !open)}
   >
     {#if chip.kind === 'running'}
-      <span class="h-1.5 w-1.5 animate-pulse rounded-full iris-dot-accent" aria-hidden="true"></span>
+      <span class="h-1.5 w-1.5 animate-pulse rounded-full iris-dot-accent" data-step-motion aria-hidden="true"></span>
     {:else if chip.kind === 'ended'}
       <span aria-hidden="true">{chip.failed > 0 ? '✕' : '✓'}</span>
     {:else}

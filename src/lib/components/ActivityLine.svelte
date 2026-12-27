@@ -71,7 +71,7 @@
   {#if item.kind === 'tool'}
     <span class="iris-activity-glyph" aria-hidden="true">
       {#if item.state === 'running'}
-        <span class="iris-activity-spinner"></span>
+        <span class="iris-activity-spinner" data-step-motion></span>
       {:else if item.state === 'error'}
         ✕
       {:else if item.state === 'unknown'}

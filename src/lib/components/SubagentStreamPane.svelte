@@ -574,7 +574,7 @@
                 onclick={() => toggleStep(step)}
               >
                 {#if step.state === 'running'}
-                  <span class="iris-stream-spin" role="img" data-step-spinner aria-label="Running"></span>
+                  <span class="iris-stream-spin" role="img" data-step-spinner data-step-motion aria-label="Running"></span>
                 {:else if step.state === 'error'}
                   <span class="iris-stream-mark iris-stream-mark-err" role="img" aria-label="Failed">!</span>
                 {:else if step.state === 'done'}
@@ -651,7 +651,7 @@
         <div class="iris-stream-who">
           <div class="iris-stream-name text-scaled-[13.5px]" data-stream-model>{subagentModelName(worker)}</div>
           <div class="iris-stream-status text-scaled-[11px]" data-stream-status data-subagent-state={look}>
-            <span class="iris-stream-dot iris-stream-dot-{look}" aria-hidden="true"></span>
+            <span class="iris-stream-dot iris-stream-dot-{look}" data-step-motion aria-hidden="true"></span>
             <span>{statusLine}</span>
           </div>
         </div>
@@ -779,7 +779,7 @@
                   data-stream-tail-toggle
                   onclick={toggleTail}
                 >
-                  <span class="iris-stream-spin" aria-hidden="true"></span>
+                  <span class="iris-stream-spin" data-step-motion aria-hidden="true"></span>
                   <span class="iris-stream-step-name text-scaled-[11px]">live log</span>
                   <span class="iris-stream-step-arg">The sub-agent's own output as it runs</span>
                 </button>
@@ -814,7 +814,7 @@
 
         {#if liveWorker}
           <div class="iris-stream-live text-scaled-[12px]" role="status" data-stream-live>
-            <span class="iris-stream-spin" aria-hidden="true"></span>
+            <span class="iris-stream-spin" data-step-motion aria-hidden="true"></span>
             <span>{liveLine}</span>
           </div>
         {:else if view.output}
