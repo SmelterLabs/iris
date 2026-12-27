@@ -110,8 +110,11 @@
     revealSession?: { seq: number; agentId: string; archived?: boolean } | null;
     /** A folder from the file manager is being dragged over the Projects section. */
     folderDropHover?: boolean;
-    /** Reload hosts and sessions. A returned promise settles when the attempt is over. */
-    onRefresh: () => void | Promise<void>;
+    /**
+     * Reload hosts and sessions. A returned promise settles when the attempt is over; for hosts
+     * that were already offline only with `waitForAway`.
+     */
+    onRefresh: (waitForAway?: boolean) => void | Promise<void>;
     onReloadTranscript?: (session: SessionSummary) => void;
     loadingHistory?: boolean;
     onHostFilterChange: (hostId: string | null) => void;
@@ -1721,7 +1724,7 @@
   </div>
 
   <!-- Non-blocking Unreachable Agent Banner -->
-  <OfflineBanner {errors} onRetry={onRefresh} />
+  <OfflineBanner {errors} onRetry={() => onRefresh(true)} />
 
   <!-- The list is also where a folder dragged in from the file manager is dropped. -->
   <div class="relative flex min-h-0 flex-1 flex-col">

@@ -679,6 +679,9 @@ export interface AgentFetchError {
 export interface AllSessionsResponse {
   sessions: SessionSummary[];
   errors: AgentFetchError[];
+  /** Of the one host that was asked for; absent when every host was. */
+  health?: HostHealthStatus;
+  approvals?: GatewayPendingApproval[];
 }
 
 export interface CreateSessionRequest {

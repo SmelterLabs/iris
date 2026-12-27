@@ -80,35 +80,61 @@ impl SessionCacheStore {
     }
 
     pub fn set_host(&self, host_id: &str, sessions: &[NormalizedSession]) {
-        let mut guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
-        guard.insert(host_id.to_string(), sessions.to_vec());
-        self.persist_locked(&guard);
+        self.mutate(|hosts| {
+            hosts.insert(host_id.to_string(), sessions.to_vec());
+            true
+        });
     }
 
     pub fn remove_session(&self, host_id: &str, agent_id: &str, session_id: &str) {
-        let mut guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(list) = guard.get_mut(host_id) {
+        self.mutate(|hosts| {
+            let Some(list) = hosts.get_mut(host_id) else {
+                return false;
+            };
             let before = list.len();
             list.retain(|s| !(s.agent_id == agent_id && s.id == session_id));
-            if list.len() != before {
-                self.persist_locked(&guard);
-            }
-        }
+            list.len() != before
+        });
     }
 
-    fn persist_locked(&self, guard: &BTreeMap<String, Vec<NormalizedSession>>) {
-        if let Some(path) = self.path.as_deref() {
-            let disk = SessionCacheDisk {
-                version: 1,
-                hosts: guard.clone(),
-            };
-            if let Ok(json) = serde_json::to_string(&disk) {
-                let tmp = path.with_extension("json.tmp");
-                if crate::private_files::write(&tmp, json).is_ok() {
-                    let _ = std::fs::rename(&tmp, path);
-                }
+    fn read_disk(path: &Path) -> Option<BTreeMap<String, Vec<NormalizedSession>>> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str::<SessionCacheDisk>(&raw)
+            .ok()
+            .map(|d| d.hosts)
+    }
+
+    /// Applies one host mutation under both the in-process mutex and the shared file lock,
+    /// merging with the latest on-disk map so concurrent per-host refreshes (or desktop +
+    /// `iris-web` sharing a config folder) never overwrite another host's cached rows.
+    fn mutate(&self, apply: impl Fn(&mut BTreeMap<String, Vec<NormalizedSession>>) -> bool) {
+        let mut guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(path) = self.path.as_deref() else {
+            apply(&mut guard);
+            return;
+        };
+        let Ok(_file_lock) = crate::private_files::lock_for_change(path) else {
+            apply(&mut guard);
+            return;
+        };
+        let mut merged = Self::read_disk(path).unwrap_or_else(|| guard.clone());
+        if !apply(&mut merged) {
+            *guard = merged;
+            return;
+        }
+        let disk = SessionCacheDisk {
+            version: 1,
+            hosts: merged.clone(),
+        };
+        if let Ok(json) = serde_json::to_string(&disk) {
+            let tmp = path.with_extension("json.tmp");
+            if crate::private_files::write(&tmp, json).is_ok()
+                && std::fs::rename(&tmp, path).is_err()
+            {
+                let _ = std::fs::remove_file(&tmp);
             }
         }
+        *guard = merged;
     }
 }
 
@@ -671,7 +697,28 @@ pub async fn list_all_sessions_hybrid(
             }
         }
     }
-    AllSessionsResponse { sessions, errors }
+    AllSessionsResponse { sessions, errors, health: None, approvals: None }
+}
+
+/// The sessions, state and open approvals of one host, in one answer: a host that does not answer
+/// holds back only its own, and keeps a browser waiting on one connection instead of three.
+pub async fn list_host_sessions(
+    state: &AppState,
+    mut cfg: IrisConfig,
+    host_id: &str,
+    query: &SessionListQuery,
+) -> Result<AllSessionsResponse, String> {
+    cfg.hosts.retain(|h| h.id == host_id);
+    cfg.agents.retain(|a| a.host_id == host_id);
+    if cfg.hosts.is_empty() && cfg.agents.is_empty() {
+        return Err(format!("unknown host id '{host_id}'"));
+    }
+    let (list, mut health, approvals) = tokio::join!(
+        list_all_sessions_hybrid(state, &cfg, query),
+        all_hosts_health_hybrid(state, &cfg),
+        list_pending_approvals_hybrid(state, &cfg),
+    );
+    Ok(AllSessionsResponse { health: health.pop(), approvals: Some(approvals), ..list })
 }
 
 pub async fn get_session_native(
@@ -3322,6 +3369,293 @@ mod tests {
             }),
         ));
         (state, tickets)
+    }
+
+    /// The fixture's host on this computer, and `host-far`, reached over the HTTP API at `far`.
+    fn with_far_host(state: &AppState, far: &str) -> IrisConfig {
+        let mut cfg = state.snapshot_config().unwrap();
+        let mut host = cfg.hosts[0].clone();
+        host.id = "host-far".into();
+        host.base_url = far.into();
+        host.session_connection = crate::config::SessionConnection::Api;
+        let mut agent = cfg.agents[0].clone();
+        agent.id = "far".into();
+        agent.host_id = host.id.clone();
+        cfg.hosts.push(host);
+        cfg.agents.push(agent);
+        cfg
+    }
+
+    fn cached_row(id: &str) -> NormalizedSession {
+        serde_json::from_value(json!({
+            "id": id, "title": id, "preview": "", "hostId": "host-a", "agentId": "alpha", "agentName": "Alpha",
+            "agentColor": "blue", "projectName": "Demo", "status": "idle", "pinned": false, "archived": false,
+            "createdAt": 1, "updatedAt": 2, "messageCount": 3,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_cached_list_of_one_host_asks_no_other_host() {
+        let far = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        far.set_nonblocking(true).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Its session connection is not open yet, as right after the start of Iris.
+        let state = crate::media_stream::tests::fixture(&dir, "http://127.0.0.1:9");
+        state.session_cache.set_host("host-a", &[cached_row("one")]);
+        let cfg = with_far_host(&state, &format!("http://{}", far.local_addr().unwrap()));
+
+        let near = list_host_sessions(&state, cfg.clone(), "host-a", &SessionListQuery::default()).await.unwrap();
+        assert_eq!(near.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["one"]);
+        assert!(near.errors.is_empty());
+        assert_eq!(near.health.unwrap().status, "connecting");
+        assert!(near.approvals.unwrap().is_empty());
+        assert_eq!(far.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "the other host was asked");
+
+        let unknown = list_host_sessions(&state, cfg, "host-gone", &SessionListQuery::default()).await;
+        assert_eq!(unknown.unwrap_err(), "unknown host id 'host-gone'");
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_host_answers_for_itself_and_a_caller_without_a_host_gets_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::media_stream::tests::fixture(&dir, "http://127.0.0.1:9");
+        state.session_cache.set_host("host-a", &[cached_row("one")]);
+        let cfg = with_far_host(&state, "http://127.0.0.1:1");
+
+        let far = list_host_sessions(&state, cfg.clone(), "host-far", &SessionListQuery::default()).await.unwrap();
+        assert!(far.sessions.is_empty());
+        assert_eq!(far.errors.iter().map(|e| e.agent_id.as_str()).collect::<Vec<_>>(), ["far"]);
+        let health = far.health.unwrap();
+        assert_eq!((health.host_id.as_str(), health.online), ("host-far", false));
+
+        let all = list_all_sessions_hybrid(&state, &cfg, &SessionListQuery::default()).await;
+        assert_eq!((all.sessions.len(), all.errors.len()), (1, 1));
+        let sent = serde_json::to_value(&all).unwrap();
+        assert_eq!((sent.get("health"), sent.get("approvals")), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_list_with_an_agent_missing_is_never_cached_as_the_whole_one() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let failing = Arc::new(AtomicBool::new(false));
+        let fails = Arc::clone(&failing);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let worker = uri.query().is_some_and(|q| q.contains("profile=worker"));
+            let status = if worker && fails.load(Ordering::SeqCst) { 500 } else { 200 };
+            let id = if worker { "of-worker" } else { "of-alpha" };
+            async move {
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap(),
+                    axum::Json(json!({ "sessions": [{ "id": id, "title": id, "started_at": 1 }], "total": 1 })),
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let mut cfg = state.snapshot_config().unwrap();
+        let mut worker = cfg.agents[0].clone();
+        worker.id = "worker".into();
+        worker.profile = Some("worker".into());
+        cfg.agents.push(worker);
+        let cached = || {
+            let mut ids: Vec<String> =
+                state.session_cache.get_host("host-a").unwrap().into_iter().map(|s| s.id).collect();
+            ids.sort();
+            ids
+        };
+
+        let whole = list_host_sessions(&state, cfg.clone(), "host-a", &SessionListQuery::default()).await.unwrap();
+        assert!(whole.errors.is_empty(), "{:?}", whole.errors);
+        assert_eq!(cached(), ["of-alpha", "of-worker"]);
+
+        failing.store(true, Ordering::SeqCst);
+        let part = list_host_sessions(&state, cfg, "host-a", &SessionListQuery::default()).await.unwrap();
+        assert_eq!(part.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["of-alpha"]);
+        assert_eq!(part.errors.iter().map(|e| e.agent_id.as_str()).collect::<Vec<_>>(), ["worker"]);
+        assert_eq!(cached(), ["of-alpha", "of-worker"]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_per_host_refreshes_preserve_every_host_in_session_cache() {
+        use std::sync::Arc;
+        use tokio::sync::Barrier;
+
+        let barrier = Arc::new(Barrier::new(2));
+        let make_server = |session_id: &'static str, gate: Arc<Barrier>| async move {
+            let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+                let gate = Arc::clone(&gate);
+                async move {
+                    if uri.path() == "/api/sessions"
+                        && uri.query().is_some_and(|q| q.contains("archived=exclude"))
+                    {
+                        gate.wait().await;
+                    }
+                    let body = if uri.path() == "/api/status" {
+                        json!({ "status": "ok", "version": "1.0.0" })
+                    } else {
+                        json!({ "sessions": [{ "id": session_id, "title": session_id, "started_at": 1 }], "total": 1 })
+                    };
+                    axum::Json(body)
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let task = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            (origin, task)
+        };
+
+        let (origin_a, server_a) = make_server("from-a", Arc::clone(&barrier)).await;
+        let (origin_b, server_b) = make_server("from-b", Arc::clone(&barrier)).await;
+        let dir = tempfile::tempdir().unwrap();
+
+        // Two local native hosts routed to distinct synthetic servers.
+        use crate::session_link::ticket_client::{
+            DialError, DialWsFuture, HostDialer, HttpTicketGrant, MintHttpFuture,
+        };
+        use crate::session_link::SessionLinks;
+        use crate::EventEmitter;
+        struct FixedDialer(String);
+        impl HostDialer for FixedDialer {
+            fn dial_ws(&self) -> DialWsFuture {
+                Box::pin(async { Err(DialError::Unsupported("unused".into())) })
+            }
+            fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
+                let api_origin = self.0.clone();
+                Box::pin(async move {
+                    Ok(HttpTicketGrant { api_origin, ticket: "t-1".into(), expires_in: 30 })
+                })
+            }
+            fn probe_succeeded(&self) -> bool {
+                true
+            }
+            fn invalidate_channel(&self) {}
+        }
+
+        let mut state = crate::media_stream::tests::fixture(&dir, &origin_a);
+        let oa = origin_a.clone();
+        let ob = origin_b.clone();
+        state.links = Arc::new(SessionLinks::with_dialer_factory(
+            EventEmitter::for_channel(state.web_events.clone()),
+            Arc::new(move |host_id, _| {
+                let o = if host_id == "host-b" { ob.clone() } else { oa.clone() };
+                Arc::new(FixedDialer(o))
+            }),
+        ));
+        let mut cfg = state.snapshot_config().unwrap();
+        let mut host_b = cfg.hosts[0].clone();
+        host_b.id = "host-b".into();
+        host_b.name = "Host B".into();
+        host_b.base_url = origin_b.clone();
+        let mut agent_b = cfg.agents[0].clone();
+        agent_b.id = "beta".into();
+        agent_b.host_id = "host-b".into();
+        cfg.hosts.push(host_b);
+        cfg.agents.push(agent_b);
+
+        let query = SessionListQuery::default();
+        let (res_a, res_b) = tokio::join!(
+            list_host_sessions(&state, cfg.clone(), "host-a", &query),
+            list_host_sessions(&state, cfg.clone(), "host-b", &query),
+        );
+        assert!(res_a.unwrap().errors.is_empty());
+        assert!(res_b.unwrap().errors.is_empty());
+
+        // Reload directly from session-cache.json on disk: both hosts must be present.
+        let reloaded = SessionCacheStore::beside_config(&state.config_path);
+        let ids_a: Vec<String> = reloaded.get_host("host-a").expect("host-a cached").into_iter().map(|s| s.id).collect();
+        let ids_b: Vec<String> = reloaded.get_host("host-b").expect("host-b cached").into_iter().map(|s| s.id).collect();
+        assert_eq!(ids_a, ["from-a"]);
+        assert_eq!(ids_b, ["from-b"]);
+        assert!(!state.config_path.with_file_name("session-cache.json.tmp").exists());
+
+        server_a.abort();
+        server_b.abort();
+    }
+
+    #[test]
+    fn separate_session_cache_stores_do_not_clobber_each_other_across_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        // Two independent stores (mirroring desktop Iris + iris-web sharing one config dir).
+        let store_a = SessionCacheStore::beside_config(&config_path);
+        let store_b = SessionCacheStore::beside_config(&config_path);
+        let mut row_b = cached_row("b-1");
+        row_b.host_id = "host-b".into();
+        row_b.agent_id = "beta".into();
+
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                for i in 0..8 {
+                    store_a.set_host("host-a", &[cached_row(&format!("a-{i}"))]);
+                }
+            });
+            let b = scope.spawn(|| {
+                for i in 0..8 {
+                    let mut row = row_b.clone();
+                    row.id = format!("b-{i}");
+                    store_b.set_host("host-b", &[row]);
+                }
+            });
+            a.join().unwrap();
+            b.join().unwrap();
+        });
+
+        let reloaded = SessionCacheStore::beside_config(&config_path);
+        assert_eq!(reloaded.get_host("host-a").expect("host-a preserved")[0].id, "a-7");
+        assert_eq!(reloaded.get_host("host-b").expect("host-b preserved")[0].id, "b-7");
+        assert!(!dir.path().join("session-cache.json.tmp").exists());
+    }
+
+    #[tokio::test]
+    async fn list_host_sessions_handles_empty_config_zero_agent_host_and_orphan_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::media_stream::tests::fixture(&dir, "http://127.0.0.1:1");
+
+        // Empty host and agent lists reject any hostId cleanly.
+        let mut empty_cfg = state.snapshot_config().unwrap();
+        empty_cfg.hosts.clear();
+        empty_cfg.agents.clear();
+        assert_eq!(
+            list_host_sessions(&state, empty_cfg, "host-a", &SessionListQuery::default())
+                .await
+                .unwrap_err(),
+            "unknown host id 'host-a'"
+        );
+
+        // A configured host with zero agents still reports its health and empty lists.
+        let mut no_agent_cfg = with_far_host(&state, "http://127.0.0.1:1");
+        no_agent_cfg.agents.retain(|a| a.host_id != "host-far");
+        let zero_agent = list_host_sessions(&state, no_agent_cfg, "host-far", &SessionListQuery::default())
+            .await
+            .unwrap();
+        assert!(zero_agent.sessions.is_empty());
+        assert!(zero_agent.errors.is_empty());
+        assert!(zero_agent.approvals.unwrap().is_empty());
+        assert_eq!(zero_agent.health.unwrap().host_id, "host-far");
+
+        // An orphan agent referencing a missing host surfaces an AgentFetchError with health=None.
+        let mut orphan_cfg = state.snapshot_config().unwrap();
+        let mut orphan = orphan_cfg.agents[0].clone();
+        orphan.id = "orphan".into();
+        orphan.host_id = "host-missing".into();
+        orphan_cfg.agents.push(orphan);
+        let orphan_res = list_host_sessions(&state, orphan_cfg, "host-missing", &SessionListQuery::default())
+            .await
+            .unwrap();
+        assert!(orphan_res.sessions.is_empty());
+        assert!(orphan_res.health.is_none());
+        assert_eq!(orphan_res.errors.iter().map(|e| e.agent_id.as_str()).collect::<Vec<_>>(), ["orphan"]);
     }
 
     #[tokio::test]

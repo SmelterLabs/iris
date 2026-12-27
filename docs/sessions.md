@@ -39,7 +39,7 @@ A session is identified everywhere by its **session key**, `<agentId>:<sessionId
 
 ## Loading and refreshing the list
 
-`refreshAll` in `App.svelte` asks every configured agent in parallel for `/api/sessions` (`SESSION_PAGE_LIMIT = 100`), together with host health and the gateway-wide approval list. An agent whose request fails is reported in `fetchErrors` and the others stay usable. On local native hosts, `list_sessions_native` requests `order=recent` (sorting by latest activity rather than creation time), paginates active sessions (`archived=exclude`, up to 5 pages / 500 sessions per agent), and fetches the most recent page of archived sessions (`archived=only`, 100 rows) separately so archived chats never crowd out active ones. Legacy HTTP API hosts return one page per agent.
+`refreshAll` in `App.svelte` asks every configured host on its own and in parallel: `list_all_sessions` with a `hostId` answers with the sessions of that host's agents (`/api/sessions`, `SESSION_PAGE_LIMIT = 100`), its health and its gateway-wide approvals. Each answer shows when it arrives, so [a slow or offline host](#one-host-at-a-time) holds back only its own part. On local native hosts, `list_sessions_native` requests `order=recent` (sorting by latest activity rather than creation time), paginates active sessions (`archived=exclude`, up to 5 pages / 500 sessions per agent), and fetches the most recent page of archived sessions (`archived=only`, 100 rows) separately so archived chats never crowd out active ones. Legacy HTTP API hosts return one page per agent.
 
 `mergeSessionList` (`sessionList.ts`) handles answers that are older than the screen: a session Iris created after the list was requested is kept (`createdHereAtMs`), a session with a running turn keeps the message count Iris already counted (`mergeLiveSummary`), and a title given after the request survives (`reviewTitle`, `renamedAt`). Answers to pin, archive and rename go through `applySessionChange`, which copies only the fields that were asked to change (`withFields`).
 
@@ -47,13 +47,32 @@ The list is read again on launch, `Ctrl+R`, **Refresh all hosts**, pull-to-refre
 
 When a refresh shows that the open session gained messages or activity while no run of its own was streaming, its history is invalidated so the transcript reloads.
 
+### One host at a time
+
+An offline computer takes 4 seconds to be given up on, one that accepts and never answers 20. `askHost` therefore treats an answer as the whole truth about one host and as no news about any other:
+
+| What a refresh changes | With the answer of one host |
+|---|---|
+| Sessions | Those of its agents that answered are replaced (through `mergeSessionList`). Those of other hosts, and of an agent whose request failed, stay on screen. |
+| `fetchErrors` (offline banner), `hostHealth`, listed approvals | Its own entries are replaced, in the configured order. An agent that failed has no listed approvals. |
+| Seen markers, title records, `createdHereAtMs` | Cleaned up for its agents that answered only. |
+| Open session: figures, transcript, skills and models that could not be read | Read again when the answer is from its host. |
+| `loadingSessions`, `firstLoadDone`, scheduled jobs | Wait for every host, except those that were offline already. |
+
+- **One question at a time (`refreshHost`):** while a host is being asked, any number of further refreshes add up to one more question after that answer. A silent host so costs one held request, which matters in a browser: it opens six connections to a server.
+- **Offline hosts (`awayHosts`):** a host found offline is still asked at each refresh, but the refresh is over without it. Only the offline banner's **Retry** waits for it (`refreshAll(true)`).
+- **Changed configuration:** `handleConfigChanged` starts over. Answers to earlier questions are dropped, because their host may have another address or be gone.
+- **Startup cache:** `session-cache.json` is written per host, and only when all agents of the host answered.
+
+Without a `hostId`, `list_all_sessions` answers for all hosts at once, when the slowest has answered.
+
 ## Sidebar layout
 
 - **Frame (`SidebarFrame.svelte`):** owns the pane width and hiding. The saved width (`ui.sidebarWidth`, default 320) is clamped to 240–560 when read and clamped again to the window so the main pane keeps 360 pixels (800 while the workspace rail is open beside the chat: `mainWidth`), without rewriting the saved value. The drag handle uses pointer capture and applies at most one width per animation frame, saving once on release; `Esc` during a drag cancels it. With the handle focused, `←`/`→` move 16 pixels, `Home`/`End` jump to the limits, `Enter` and a double-click restore 320. A hidden sidebar stays mounted, so search text and filters survive. `ui.sidebarCollapsed` is saved.
 - **Compact windows:** when `viewport.compact` is true ([`compactViewport.svelte.ts`](../src/lib/compactViewport.svelte.ts): narrower than 768 px, or shorter than 500 px) the sidebar is a slide-over drawer (`min(86vw, 340px)`, `data-sidebar-drawer`) over a backdrop. The frame's `drawerFooter` snippet is drawn under the list there; the app puts the host pills and the account switcher in it, which the top bar drops in a compact window. On a coarse pointer the row and heading actions are always shown (`pointer-coarse:`) and are not hover-only. A finger scrolls the list, so it does not drag a project heading: there the heading's menu has **Move up** and **Move down** (`order` of `projectMenuItems`), and a button that opens that menu. The compact drawer also has a row that opens the search dialog. The top-bar button and `Ctrl+B` open and close it; selecting a session, starting one or clicking the backdrop closes it. The drawer state is not saved and `ui.sidebarCollapsed` is not touched. A larger window uses the same drawer, without the footer, while the open workspace rail leaves [no room for the sidebar](workspace.md#tight-windows) (the frame's `drawer` prop). Both forms are one element, so the list stays mounted when it changes from one to the other.
 - **Contents (`SessionSidebar.svelte`), top to bottom:** search box and **+ New**; agent chips in an `OverflowRow`; the offline banner; then either the flat **Results** list (while searching) or the **Pinned** section, the **Sessions** section (titled **Projects** when grouped by project) and **Smart Folders**. The Pinned section is always shown and reads "Shift-click a session to pin" when empty.
 - **Collapse state:** `ui.collapsedGroups` holds `<groupBy>:<group key>` per group and `section:pinned` / `section:sessions` for the two section headers, so collapse state is separate per grouping mode. It is capped at 200 entries, oldest dropped first.
-- **Offline banner:** shown while any agent's list failed. **Retry** calls `refreshAll` and stays disabled with a spinner and `Retrying…` until the promise settles and at least `MIN_RETRYING_MS` has passed. Under reduced motion the spinner is a still dot.
+- **Offline banner:** shown while any agent's list failed. **Retry** calls `refreshAll(true)` and stays disabled with a spinner and `Retrying…` until every host answered or was given up on and at least `MIN_RETRYING_MS` has passed. Under reduced motion the spinner is a still dot.
 - **Menus:** the view menu is rendered under `<body>` and placed with `clampPopupPosition`, because the sidebar's backdrop filter would re-base `position: fixed`. The session actions menu and the agent chips' menu are the window's [shared right-click menu](../TECHNICAL-GUIDE.md#interface-contracts); their items come from `contextMenus/sidebar.ts`. An agent chip offers a new session with the agent, the filter toggle, **Move left**, **Move right** and **Reset agent order**, and shortcuts to **Settings → Agents** (default model) and **Settings → Agents & projects**. The view menu opens below its button or above it when there is more room above. Arrow keys move through items (`moveMenuFocus`).
 - **Pull to refresh (`pullToRefresh.ts`):** a one-finger touch drag down from the top of the list past 72 pixels calls `refreshAll`. Touch only, disabled during a project drag, and ignored while a refresh runs. The browser's own pull-to-refresh never fires because the list scrolls inside the window.
 - **Empty states:** "No sessions yet", "No sessions match these filters", "Everything here is pinned…" and "Matching sessions are in Smart Folders below." are chosen by `SessionSidebar.svelte` from what the filters left.
@@ -297,6 +316,7 @@ The optional `iris-gateway-bridge` plugin adds what stock Hermes lacks for sessi
 | Unread | [`unread.test.ts`](../src/lib/unread.test.ts), [`sessionUnreadMenu.svelte.test.ts`](../src/lib/components/sessionUnreadMenu.svelte.test.ts), `session_seen.rs` |
 | Smart Folders | [`smartFolders.test.ts`](../src/lib/smartFolders.test.ts), [`smartFolders.svelte.test.ts`](../src/lib/components/smartFolders.svelte.test.ts) (mounts the app: Settings, six runs across two projects, previews, unread, search, removal, approvals, pins, rename, save failure, reload, every grouping), `config.rs` |
 | Hosts, chips, startup agent, overflow rows, other-projects drawer | [`hostFilter.test.ts`](../src/lib/hostFilter.test.ts), [`overflowRow.test.ts`](../src/lib/overflowRow.test.ts), [`hostFilterSurfaces.svelte.test.ts`](../src/lib/components/hostFilterSurfaces.svelte.test.ts) |
+| Slow and offline hosts | [`slowHost.svelte.test.ts`](../src/slowHost.svelte.test.ts), `native_gateway.rs` (`list_host_sessions`) |
 | Sidebar width, collapse, pull to refresh, offline banner | [`sidebarLayout.test.ts`](../src/lib/sidebarLayout.test.ts), [`pullToRefresh.test.ts`](../src/lib/pullToRefresh.test.ts), [`offlineBanner.svelte.test.ts`](../src/lib/components/offlineBanner.svelte.test.ts) |
 | Running elsewhere | [`remoteRunning.test.ts`](../src/lib/remoteRunning.test.ts), `running_sessions.rs`, `plugins/iris-gateway-bridge/tests/test_running_sessions.py` |
 | Sending into a session as it is, session connection | [`sessions.test.ts`](../src/lib/sessions.test.ts) (`canSendDirectly`, `sessionConnectionAgents`), `session_link/tests.rs` |

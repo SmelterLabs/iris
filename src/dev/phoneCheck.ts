@@ -36,7 +36,9 @@ import {
   sampleWorkers,
   sampleWorkerTranscript,
 } from './phoneFixtures';
-import type { AppBootstrap, HostHealthStatus, JobRecord, PersistedMessage, SessionSummary, StagedAttachment } from '../lib/types';
+import type { AllSessionsResponse, AppBootstrap, HostHealthStatus, JobRecord, PersistedMessage, StagedAttachment } from '../lib/types';
+
+const STUDIO_OFFLINE = { online: false, status: 'offline', error: 'Connection refused (studio.example.test:8642)' };
 
 type Args = Record<string, unknown>;
 type Answer = (args: Args, sample: () => Promise<unknown>) => unknown;
@@ -148,17 +150,16 @@ const answers: Record<string, Answer> = {
   get_hosts_health: async (_args, sample) => {
     const hosts = (await sample()) as HostHealthStatus[];
     if (!scenes.has('offline')) return hosts;
-    return hosts.map((host) =>
-      host.hostId === 'host-studio'
-        ? { ...host, online: false, status: 'offline', error: 'Connection refused (studio.example.test:8642)' }
-        : host,
-    );
+    return hosts.map((host) => (host.hostId === 'host-studio' ? { ...host, ...STUDIO_OFFLINE } : host));
   },
-  list_all_sessions: async (_args, sample) => {
-    const answer = (await sample()) as { sessions: SessionSummary[]; errors: unknown[] };
-    if (!scenes.has('offline')) return answer;
+  list_all_sessions: async ({ hostId }, sample) => {
+    const answer = (await sample()) as AllSessionsResponse;
+    if (scenes.has('calm')) answer.approvals = [];
+    if (!scenes.has('offline') || hostId !== 'host-studio') return answer;
     return {
-      sessions: answer.sessions.filter((session) => session.hostId !== 'host-studio'),
+      sessions: [],
+      health: { ...answer.health, ...STUDIO_OFFLINE },
+      approvals: answer.approvals,
       errors: [
         { agentId: 'agent-gamma', agentName: 'Orion', hostId: 'host-studio', error: 'Connection refused' },
         { agentId: 'agent-epsilon', agentName: 'Infrastructure & Release Operations', hostId: 'host-studio', error: 'Connection refused' },

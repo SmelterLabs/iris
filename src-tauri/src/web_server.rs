@@ -553,7 +553,10 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         // --- Hosts, sessions, messages, models & skills ---
         "get_hosts_health" => map_cmd(super::get_hosts_health(state).await),
         "list_all_sessions" => {
-            map_cmd(super::list_all_sessions(state, opt_arg(&args, "query")?).await)
+            map_cmd(
+                super::list_all_sessions(state, opt_arg(&args, "query")?, opt_arg(&args, "hostId")?)
+                    .await,
+            )
         }
         "list_agent_sessions" => map_cmd(
             super::list_agent_sessions(
@@ -1529,6 +1532,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+        // A browser can ask for the sessions of one host, as the desktop window does.
+        let one_host = client
+            .post(format!("{base}/api/cmd/list_all_sessions"))
+            .json(&json!({ "query": { "limit": 100 }, "hostId": "host-gone" }))
+            .send()
+            .await
+            .unwrap();
+        assert!(one_host.text().await.unwrap().contains("unknown host id 'host-gone'"));
 
         // Web and mobile access is switched from the desktop window only: a browser can
         // neither read nor change it, and asking leaves the config file as it was.

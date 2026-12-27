@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TITLE_FIELDS, mergeSessionList, withFields, type SessionListContext } from './sessionList';
+import { TITLE_FIELDS, mergeSessionList, sameSessions, withFields, type SessionListContext } from './sessionList';
 import type { SessionSummary } from './types';
 
 function session(id: string, over: Partial<SessionSummary> = {}): SessionSummary {
@@ -107,6 +107,18 @@ describe('mergeSessionList', () => {
     );
     expect(merged[0]).toMatchObject({ ...renamed, messageCount: 5 });
     expect(merged[1].title).toBe('Restored');
+  });
+});
+
+describe('sameSessions', () => {
+  it('sees a changed value, an added field, distinct undefined keys, another order and another length', () => {
+    const list = [session('a'), session('b')];
+    expect(sameSessions(list, [session('a'), session('b')])).toBe(true);
+    expect(sameSessions(list, [session('a'), session('b', { messageCount: 1 })])).toBe(false);
+    expect(sameSessions(list, [session('a'), session('b', { reasoningEffort: 'high' })])).toBe(false);
+    expect(sameSessions([session('a', { reasoningEffort: undefined })], [session('a', { titleSource: undefined })])).toBe(false);
+    expect(sameSessions(list, [session('b'), session('a')])).toBe(false);
+    expect(sameSessions(list, [session('a')])).toBe(false);
   });
 });
 

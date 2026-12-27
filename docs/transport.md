@@ -326,7 +326,7 @@ Events are gone for a web page when its stream was down or when it was too slow 
 
 `unsubscribe_run_events` aborts the task. In the web app tasks and keys are shared by all browser clients, so one client unsubscribing stops the stream for the others; they recover through step 5.
 
-**Approvals.** A run waiting for approval is answered with `POST /v1/runs/{id}/approval` and `{ request_id, execution_generation, choice }`. Approvals of turns Iris did not start (another client, a scheduled job) come from the bridge: `list_pending_approvals` asks `GET /api/iris/approvals` on every agent during each list refresh, and `respond_pending_approval` posts to `/api/iris/approvals/respond`. Without the plugin the list is empty. Each listed approval carries the prompt's `timeout_s` as `timeoutSeconds` when the gateway reports it. The gateway sends no event when an approval times out; Iris works the expiry out from the deadline and the run's later events ([approval expiry](conversation.md#approval-expiry)).
+**Approvals.** A run waiting for approval is answered with `POST /v1/runs/{id}/approval` and `{ request_id, execution_generation, choice }`. Approvals of turns Iris did not start (another client, a scheduled job) come from the bridge: `GET /api/iris/approvals` is asked of every agent during each list refresh (`list_all_sessions` with a `hostId`) and when the waiting list opens (`list_pending_approvals`), and `respond_pending_approval` posts to `/api/iris/approvals/respond`. Without the plugin the list is empty. Each listed approval carries the prompt's `timeout_s` as `timeoutSeconds` when the gateway reports it. The gateway sends no event when an approval times out; Iris works the expiry out from the deadline and the run's later events ([approval expiry](conversation.md#approval-expiry)).
 
 ## Session connection (gateways on this computer)
 
@@ -430,7 +430,7 @@ Every gateway route Iris calls, with the backend command that calls it. Bridge r
 | Gateway route | Iris command | Notes |
 |---|---|---|
 | `GET /health`, `GET /health/detailed` | `get_hosts_health`, `settings_test_host_connection` | Status dots, version, active runs, failed platforms |
-| `GET /api/sessions` | `list_all_sessions`, `list_agent_sessions` | `limit`, `offset`, `source`, `title`, `include_hidden`, `include_children` |
+| `GET /api/sessions` | `list_all_sessions`, `list_agent_sessions` | `limit`, `offset`, `source`, `title`, `include_hidden`, `include_children`. `list_all_sessions` with a `hostId` asks [one host](sessions.md#one-host-at-a-time) and adds its `health` and `approvals` |
 | `POST /api/sessions` | `create_session` | Sent with a new session's first message; carries `cwd` |
 | `GET`/`PATCH`/`DELETE /api/sessions/{id}` | `get_session`, `patch_session`, `delete_session` | `PATCH` accepts `title`, `pinned`, `archived`, `hidden`, `unread`, `end_reason` |
 | `POST /api/sessions/{id}/fork` | `fork_session` | |

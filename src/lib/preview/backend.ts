@@ -1030,6 +1030,26 @@ function replaceJob(job: JobRecord): JobRecord {
 
 type Handler = (args: Args) => unknown;
 
+const hostsHealth = () =>
+  state.config.hosts.map((host, index) => ({
+    hostId: host.id,
+    name: host.name,
+    baseUrl: host.baseUrl,
+    online: true,
+    status: 'ok',
+    version: PREVIEW_VERSION,
+    gatewayState: 'running',
+    activeRuns: [...state.runs.values()].filter(
+      (run) =>
+        run.status === 'running' &&
+        state.config.agents.find((a) => a.id === run.agentId)?.hostId === host.id,
+    ).length,
+    latencyMs: 9 + index * 23,
+    hasSecret: !state.tokensCleared.has(host.id),
+    error: null,
+    issues: [],
+  }));
+
 const NO_UPDATE = (channel: unknown) => ({
   channel: channel === 'main' ? 'main' : 'stable',
   currentVersion: PREVIEW_VERSION,
@@ -1360,25 +1380,7 @@ const handlers: Record<string, Handler> = {
   },
 
   // Hosts and connections
-  get_hosts_health: () =>
-    state.config.hosts.map((host, index) => ({
-      hostId: host.id,
-      name: host.name,
-      baseUrl: host.baseUrl,
-      online: true,
-      status: 'ok',
-      version: PREVIEW_VERSION,
-      gatewayState: 'running',
-      activeRuns: [...state.runs.values()].filter(
-        (run) =>
-          run.status === 'running' &&
-          state.config.agents.find((a) => a.id === run.agentId)?.hostId === host.id,
-      ).length,
-      latencyMs: 9 + index * 23,
-      hasSecret: !state.tokensCleared.has(host.id),
-      error: null,
-      issues: [],
-    })),
+  get_hosts_health: () => hostsHealth(),
   get_session_links: () =>
     state.config.agents.map((agent) => ({
       agentId: agent.id,
@@ -1435,10 +1437,11 @@ const handlers: Record<string, Handler> = {
   check_app_updates: ({ channel }) => NO_UPDATE(channel),
 
   // Sessions
-  list_all_sessions: ({ query }) => {
+  list_all_sessions: ({ query, hostId }) => {
     const limit = record(query).limit;
     const byAgent = new Map<string, number>();
     const sessions = [...state.sessions]
+      .filter((s) => !hostId || agentOf(s.agentId).hostId === hostId)
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .filter((s) => {
         const count = byAgent.get(s.agentId) ?? 0;
@@ -1446,7 +1449,13 @@ const handlers: Record<string, Handler> = {
         return typeof limit !== 'number' || count < limit;
       })
       .map(summarize);
-    return { sessions, errors: [] };
+    if (!hostId) return { sessions, errors: [] };
+    return {
+      sessions,
+      errors: [],
+      health: hostsHealth().find((h) => h.hostId === hostId),
+      approvals: clone(state.approvals.filter((a) => a.hostId === hostId)),
+    };
   },
   create_session: ({ agentId, request }) => {
     const agent = agentOf(agentId);

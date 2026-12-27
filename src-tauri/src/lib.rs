@@ -557,9 +557,14 @@ async fn get_hosts_health(state: State<'_, AppState>) -> Result<Vec<HostHealthSt
 async fn list_all_sessions(
     state: State<'_, AppState>,
     query: Option<SessionListQuery>,
+    host_id: Option<String>,
 ) -> Result<AllSessionsResponse, String> {
     let cfg = state.snapshot_config()?;
-    Ok(native_gateway::list_all_sessions_hybrid(&state, &cfg, &query.unwrap_or_default()).await)
+    let query = query.unwrap_or_default();
+    match host_id {
+        Some(host_id) => native_gateway::list_host_sessions(&state, cfg, &host_id, &query).await,
+        None => Ok(native_gateway::list_all_sessions_hybrid(&state, &cfg, &query).await),
+    }
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]

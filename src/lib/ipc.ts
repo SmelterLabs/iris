@@ -252,9 +252,10 @@ export async function listRunningSessions(): Promise<string[]> {
   return invokeCommand<string[]>('list_running_sessions');
 }
 
-export async function listAllSessions(query?: SessionListQuery): Promise<AllSessionsResponse> {
+/** The sessions of every host, or with `hostId` those of one, with its state and its approvals. */
+export async function listAllSessions(query?: SessionListQuery, hostId?: string): Promise<AllSessionsResponse> {
   if (!isTauriRuntime()) return { sessions: [], errors: [] };
-  return invokeCommand<AllSessionsResponse>('list_all_sessions', { query: query ?? null });
+  return invokeCommand<AllSessionsResponse>('list_all_sessions', { query: query ?? null, hostId: hostId ?? null });
 }
 
 export async function createSession(
