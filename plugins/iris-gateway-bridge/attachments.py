@@ -43,13 +43,14 @@ import logging
 import os
 import secrets
 import stat
+import threading
 import time
 import unicodedata
-from collections import deque
+from collections import OrderedDict, deque
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
-from .local_links import LeadsAway, exact, is_link, look, names_elsewhere, realpath
+from .local_links import LeadsAway, exact, is_link_status, look, names_elsewhere, realpath
 from .secret_files import NotAFile, SecretFile, SecretRule, in_refused_folder, names_secret, open_checked
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,8 @@ MAX_SEARCH_LIMIT = 500
 MAX_SCAN = 20000
 MAX_DEPTH = 12
 MAX_QUERY_LENGTH = 512
+SEARCH_CACHE_TTL_SECONDS = 10.0
+SEARCH_CACHE_MAX_ENTRIES = 16
 
 # Folders that hold dependencies, build output or tool state rather than a project's own files.
 SKIPPED_DIRECTORIES = frozenset(
@@ -136,7 +139,10 @@ SKIPPED_DIRECTORIES = frozenset(
 SKIPPED_NESTED_DIRECTORIES = frozenset({("vendor", "bundle")})
 
 _FORBIDDEN_NAME_CHARACTERS = frozenset('\\/:*?"<>|')
+_WINDOWS = os.name == "nt"
 _WINDOWS_HIDDEN_OR_SYSTEM = 0x2 | 0x4
+_UNRESOLVED_SIZE = -1
+_VANISHED_SIZE = -2
 
 
 class AttachmentError(Exception):
@@ -313,14 +319,43 @@ def _flag(value: Any, default: bool) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
-def _is_hidden(entry: Any) -> bool:
-    if entry.name.startswith("."):
-        return True
-    try:
-        attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
-    except OSError:
-        return False
-    return bool(attributes & _WINDOWS_HIDDEN_OR_SYSTEM)
+# (path, folded_path, name, folded_name, is_dir, depth, size)
+# size is None for folders and LeadsAway links, >= 0 for known files, or _UNRESOLVED_SIZE on POSIX.
+_SnapshotEntry = tuple[str, str, str, str, bool, int, Optional[int]]
+
+
+class _SearchSnapshot:
+    __slots__ = ("root_exact", "root_fingerprint", "created_at", "entries", "ranked", "truncated", "scanned", "sizes")
+
+    def __init__(
+        self,
+        root_exact: str,
+        root_fingerprint: tuple[int, int, int],
+        created_at: float,
+        entries: list[_SnapshotEntry],
+        truncated: bool,
+        scanned: int,
+        build_ranked: bool = True,
+    ) -> None:
+        self.root_exact = root_exact
+        self.root_fingerprint = root_fingerprint
+        self.created_at = created_at
+        self.entries = entries
+        self.ranked = sorted(entries, key=lambda row: (row[5], len(row[0]), row[1], row[0])) if build_ranked else []
+        self.truncated = truncated
+        self.scanned = scanned
+        # Lazy POSIX size cache for entries whose stat() was deferred during the walk.
+        self.sizes: dict[str, Optional[int]] = {}
+
+
+_SEARCH_CACHE_LOCK = threading.Lock()
+_SEARCH_CACHE: OrderedDict[tuple[str, bool, int, int], _SearchSnapshot] = OrderedDict()
+
+
+def clear_search_cache() -> None:
+    """Drop all cached project file search snapshots."""
+    with _SEARCH_CACHE_LOCK:
+        _SEARCH_CACHE.clear()
 
 
 def clean_root(raw: Any) -> str:
@@ -358,57 +393,45 @@ def _is_skipped_directory(name: str, parent_name: str) -> bool:
     return folded in SKIPPED_DIRECTORIES or (parent_name.casefold(), folded) in SKIPPED_NESTED_DIRECTORIES
 
 
-def _rank(entry: dict[str, Any], words: list[str]) -> tuple:
-    path = entry["path"]
-    name = entry["name"].casefold()
-    in_name = all(word in name for word in words)
-    return (0 if in_name else 1, path.count("/"), len(path), path.casefold(), path)
-
-
-def search_files(
-    root: Any,
-    query: Any = "",
-    limit: int = DEFAULT_SEARCH_LIMIT,
-    show_hidden: bool = False,
-    max_scan: int = MAX_SCAN,
-    max_depth: int = MAX_DEPTH,
-) -> tuple[list[dict[str, Any]], bool, int]:
-    """Files and folders under ``root`` matching ``query``: ``(entries, truncated, scanned)``.
-
-    Blocking: call from a worker thread. Names and sizes only; no file is opened.
-    """
-    top = clean_root(root)
+def _resolve_size(snapshot: _SearchSnapshot, row: _SnapshotEntry) -> Optional[int]:
+    """Return the byte size for ``row``, resolving deferred POSIX sizes once, or ``_VANISHED_SIZE`` if deleted."""
+    size = row[6]
+    if size != _UNRESOLVED_SIZE:
+        return size
+    path = row[0]
+    cached = snapshot.sizes.get(path, _UNRESOLVED_SIZE)
+    if cached != _UNRESOLVED_SIZE:
+        return cached
     try:
-        # Where the folder really is decides, not the way there.
-        if in_refused_folder(realpath(top)):
-            raise AttachmentError(
-                "Iris does not search folders that usually hold passwords or keys.", 403, "path_denied"
-            )
-        mode = os.stat(top).st_mode
-    except LeadsAway:
-        raise _root_elsewhere() from None
-    except FileNotFoundError:
-        raise AttachmentError("This folder does not exist on the host.", 404, "folder_not_found") from None
-    except PermissionError:
-        raise AttachmentError("The gateway is not allowed to open this folder.", 403, "permission_denied") from None
+        info = os.lstat(os.path.join(snapshot.root_exact, path.replace("/", os.sep)))
     except OSError:
-        raise AttachmentError("This folder cannot be opened on the host.", 400, "invalid_path") from None
-    if not stat.S_ISDIR(mode):
-        raise AttachmentError("This path is a file, not a folder.", 400, "not_a_directory")
+        snapshot.sizes[path] = _VANISHED_SIZE
+        return _VANISHED_SIZE
+    resolved = info.st_size if stat.S_ISREG(info.st_mode) else None
+    snapshot.sizes[path] = resolved
+    return resolved
 
-    words = query.casefold().split() if isinstance(query, str) else []
-    limit = clamp_limit(limit)
-    found: list[dict[str, Any]] = []
+
+def _scan_tree(
+    root_exact: str,
+    show_hidden: bool,
+    max_scan: int,
+    max_depth: int,
+    stop_after: Optional[int] = None,
+) -> tuple[list[_SnapshotEntry], bool, int, bool]:
+    """Walk ``root_exact`` breadth-first. Returns ``(entries, truncated, scanned, complete)``."""
+    entries_out: list[_SnapshotEntry] = []
     scanned = 0
     truncated = False
-    # (absolute folder, its path relative to the root, its name, its depth below the root)
-    pending: deque[tuple[str, str, str, int]] = deque([(exact(top), "", "", 0)])
+    complete = True
+    # (absolute folder, relative path, casefolded relative path, folder name, depth below root)
+    pending: deque[tuple[str, str, str, str, int]] = deque([(root_exact, "", "", "", 0)])
 
     out_of_budget = False
     while pending and not out_of_budget:
-        folder, relative, folder_name, depth = pending.popleft()
-        folders: list[tuple[str, dict[str, Any], str]] = []
-        files: list[tuple[str, dict[str, Any]]] = []
+        folder, relative, relative_folded, folder_name, depth = pending.popleft()
+        folders: list[tuple[str, str, _SnapshotEntry, str]] = []
+        files: list[tuple[str, str, _SnapshotEntry]] = []
         try:
             iterator = os.scandir(folder)
         except PermissionError:
@@ -427,47 +450,230 @@ def search_files(
                     out_of_budget = truncated = True
                     break
                 scanned += 1
+                name = entry.name
+                if not show_hidden and name.startswith("."):
+                    continue
                 try:
-                    if not show_hidden and _is_hidden(entry):
-                        continue
-                    is_dir, is_file, size = look(entry)
-                    if is_dir and _is_skipped_directory(entry.name, folder_name):
-                        continue
-                    path = f"{relative}/{entry.name}" if relative else entry.name
-                    if is_dir:
-                        item = {"path": path, "name": entry.name, "kind": "folder", "size": None}
-                        # A linked folder, or one that usually holds keys, is named but not entered.
-                        closed = is_link(entry) or in_refused_folder(entry.name)
-                        folders.append((entry.name, item, "" if closed else entry.path))
-                    elif is_file:
-                        files.append((entry.name, {"path": path, "name": entry.name, "kind": "file", "size": size}))
+                    if _WINDOWS:
+                        info = entry.stat(follow_symlinks=False)
+                        if not show_hidden and (getattr(info, "st_file_attributes", 0) & _WINDOWS_HIDDEN_OR_SYSTEM):
+                            continue
+                        linked = entry.is_symlink() or is_link_status(info)
+                        if linked:
+                            is_dir, is_file, size = look(entry)
+                        else:
+                            mode = info.st_mode
+                            is_dir = stat.S_ISDIR(mode)
+                            is_file = (not is_dir) and stat.S_ISREG(mode)
+                            size = info.st_size if is_file else None
+                    else:
+                        linked = entry.is_symlink()
+                        if linked:
+                            is_dir, is_file, size = look(entry)
+                        else:
+                            is_dir = entry.is_dir(follow_symlinks=False)
+                            is_file = (not is_dir) and entry.is_file(follow_symlinks=False)
+                            size = _UNRESOLVED_SIZE if is_file else None
                 except OSError:
                     continue
+                if is_dir and _is_skipped_directory(name, folder_name):
+                    continue
+                if not is_dir and not is_file:
+                    continue
+                path = f"{relative}/{name}" if relative else name
+                folded_name = name.casefold()
+                if folded_name == name:
+                    folded_name = name
+                if relative_folded is relative and folded_name is name:
+                    folded_path = path
+                else:
+                    folded_path = f"{relative_folded}/{folded_name}" if relative_folded else folded_name
+                row: _SnapshotEntry = (path, folded_path, name, folded_name, is_dir, depth, size)
+                if is_dir:
+                    # A linked folder, or one that usually holds keys, is named but not entered.
+                    closed = linked or in_refused_folder(name)
+                    folders.append((folded_name, name, row, "" if closed else entry.path))
+                else:
+                    files.append((folded_name, name, row))
 
-        folders.sort(key=lambda row: (row[0].casefold(), row[0]))
-        files.sort(key=lambda row: (row[0].casefold(), row[0]))
-        for name, item, enter in folders:
+        folders.sort(key=lambda item: (item[0], item[1]))
+        files.sort(key=lambda item: (item[0], item[1]))
+        for _, name, row, enter in folders:
             if not enter:
                 continue
             if depth + 1 >= max_depth:
                 truncated = True
             else:
-                pending.append((enter, item["path"], name, depth + 1))
-        for item in [row[1] for row in folders] + [row[1] for row in files]:
-            if words:
-                folded = item["path"].casefold()
-                if not all(word in folded for word in words):
-                    continue
-            found.append(item)
-        if not words and len(found) > limit:
+                pending.append((enter, row[0], row[1], name, depth + 1))
+        for item in folders:
+            entries_out.append(item[2])
+        for item in files:
+            entries_out.append(item[2])
+        if stop_after is not None and len(entries_out) > stop_after:
             # Walk order is the answer order, so nothing later can displace these.
+            if pending and not out_of_budget:
+                complete = False
             break
 
-    if words:
-        found.sort(key=lambda item: _rank(item, words))
-    if len(found) > limit:
-        truncated = True
-    return found[:limit], truncated, scanned
+    return entries_out, truncated, scanned, complete
+
+
+def _query_snapshot(
+    snapshot: _SearchSnapshot, words: list[str], limit: int
+) -> tuple[list[dict[str, Any]], bool, int]:
+    if not words:
+        items: list[dict[str, Any]] = []
+        has_more = False
+        for row in snapshot.entries:
+            size = _resolve_size(snapshot, row)
+            if size == _VANISHED_SIZE:
+                continue
+            if len(items) == limit:
+                has_more = True
+                break
+            items.append({"path": row[0], "name": row[2], "kind": "folder" if row[4] else "file", "size": size})
+        return items, snapshot.truncated or has_more, snapshot.scanned
+
+    in_name: list[dict[str, Any]] = []
+    in_path: list[_SnapshotEntry] = []
+    has_more = False
+
+    if len(words) == 1:
+        word = words[0]
+        for row in snapshot.ranked:
+            if word not in row[1]:
+                continue
+            if word in row[3]:
+                size = _resolve_size(snapshot, row)
+                if size == _VANISHED_SIZE:
+                    continue
+                if len(in_name) == limit:
+                    has_more = True
+                    break
+                in_name.append({"path": row[0], "name": row[2], "kind": "folder" if row[4] else "file", "size": size})
+            elif len(in_name) == limit:
+                if _resolve_size(snapshot, row) != _VANISHED_SIZE:
+                    has_more = True
+                    break
+            elif len(in_path) <= limit or row[6] == _UNRESOLVED_SIZE:
+                in_path.append(row)
+    else:
+        for row in snapshot.ranked:
+            folded_path = row[1]
+            if not all(word in folded_path for word in words):
+                continue
+            folded_name = row[3]
+            if all(word in folded_name for word in words):
+                size = _resolve_size(snapshot, row)
+                if size == _VANISHED_SIZE:
+                    continue
+                if len(in_name) == limit:
+                    has_more = True
+                    break
+                in_name.append({"path": row[0], "name": row[2], "kind": "folder" if row[4] else "file", "size": size})
+            elif len(in_name) == limit:
+                if _resolve_size(snapshot, row) != _VANISHED_SIZE:
+                    has_more = True
+                    break
+            elif len(in_path) <= limit or row[6] == _UNRESOLVED_SIZE:
+                in_path.append(row)
+
+    if not has_more:
+        for row in in_path:
+            size = _resolve_size(snapshot, row)
+            if size == _VANISHED_SIZE:
+                continue
+            if len(in_name) == limit:
+                has_more = True
+                break
+            in_name.append({"path": row[0], "name": row[2], "kind": "folder" if row[4] else "file", "size": size})
+
+    return in_name, snapshot.truncated or has_more, snapshot.scanned
+
+
+def search_files(
+    root: Any,
+    query: Any = "",
+    limit: int = DEFAULT_SEARCH_LIMIT,
+    show_hidden: bool = False,
+    max_scan: int = MAX_SCAN,
+    max_depth: int = MAX_DEPTH,
+) -> tuple[list[dict[str, Any]], bool, int]:
+    """Files and folders under ``root`` matching ``query``: ``(entries, truncated, scanned)``.
+
+    Blocking: call from a worker thread. Names and sizes only; no file is opened.
+    """
+    top = clean_root(root)
+    try:
+        # Where the folder really is decides, not the way there.
+        real_root = realpath(top)
+        if in_refused_folder(real_root):
+            raise AttachmentError(
+                "Iris does not search folders that usually hold passwords or keys.", 403, "path_denied"
+            )
+        root_stat = os.stat(top)
+    except LeadsAway:
+        raise _root_elsewhere() from None
+    except FileNotFoundError:
+        raise AttachmentError("This folder does not exist on the host.", 404, "folder_not_found") from None
+    except PermissionError:
+        raise AttachmentError("The gateway is not allowed to open this folder.", 403, "permission_denied") from None
+    except OSError:
+        raise AttachmentError("This folder cannot be opened on the host.", 400, "invalid_path") from None
+    if not stat.S_ISDIR(root_stat.st_mode):
+        raise AttachmentError("This path is a file, not a folder.", 400, "not_a_directory")
+
+    words = query.casefold().split() if isinstance(query, str) else []
+    limit = clamp_limit(limit)
+    hidden = bool(show_hidden)
+    cache_key = (os.path.normcase(real_root), hidden, max_scan, max_depth)
+    fingerprint = (root_stat.st_dev, root_stat.st_ino, root_stat.st_mtime_ns)
+    now = time.monotonic()
+
+    snapshot: Optional[_SearchSnapshot] = None
+    with _SEARCH_CACHE_LOCK:
+        cached = _SEARCH_CACHE.get(cache_key)
+        if cached is not None:
+            if 0 <= now - cached.created_at <= SEARCH_CACHE_TTL_SECONDS and cached.root_fingerprint == fingerprint:
+                _SEARCH_CACHE.move_to_end(cache_key)
+                snapshot = cached
+            else:
+                del _SEARCH_CACHE[cache_key]
+
+    if snapshot is None:
+        root_exact = exact(top)
+        entries, truncated, scanned, complete = _scan_tree(
+            root_exact,
+            hidden,
+            max_scan,
+            max_depth,
+            stop_after=None if words else limit,
+        )
+        snapshot = _SearchSnapshot(
+            root_exact,
+            fingerprint,
+            time.monotonic(),
+            entries,
+            truncated,
+            scanned,
+            build_ranked=complete or bool(words),
+        )
+        if complete:
+            with _SEARCH_CACHE_LOCK:
+                now_store = snapshot.created_at
+                expired = [
+                    key
+                    for key, value in _SEARCH_CACHE.items()
+                    if not (0 <= now_store - value.created_at <= SEARCH_CACHE_TTL_SECONDS)
+                ]
+                for key in expired:
+                    del _SEARCH_CACHE[key]
+                _SEARCH_CACHE[cache_key] = snapshot
+                _SEARCH_CACHE.move_to_end(cache_key)
+                while len(_SEARCH_CACHE) > SEARCH_CACHE_MAX_ENTRIES:
+                    _SEARCH_CACHE.popitem(last=False)
+
+    return _query_snapshot(snapshot, words, limit)
 
 
 def describe_files(raw_root: Any, raw_query: Any, raw_limit: Any, show_hidden: bool) -> dict[str, Any]:

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import importlib
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -22,6 +24,13 @@ def _load(name: str = "attachments"):
 
 
 at = _load()
+
+
+@pytest.fixture(autouse=True)
+def _clean_search_cache():
+    at.clear_search_cache()
+    yield
+    at.clear_search_cache()
 
 
 def _body(response) -> dict:
@@ -421,6 +430,7 @@ def test_matches_are_ranked_by_name_then_depth_then_length(project):
     ]
     # Every word in the name beats a shallower path that only matches through a folder.
     (project / "src" / "components" / "src-map.txt").write_text("x", encoding="utf-8")
+    at.clear_search_cache()
     assert _paths(at.search_files(str(project), "src")[0])[:2] == ["src", "src/components/src-map.txt"]
 
 
@@ -947,3 +957,272 @@ def test_a_picture_shorter_than_its_header_is_checked_at_the_end(pictures):
     short_text = _call(at.handle_upload, FakeRequest([b"hi"], name="a.png", kind="picture"))
     assert short_text.status == 400 and _body(short_text)["error"]["code"] == "not_a_picture"
     assert [p.name for p in pictures.iterdir()] == [Path(_body(tiny_jpeg)["path"]).name]
+
+
+# --------------------------------------------------------------------------- search snapshot cache
+
+
+def test_search_cache_exact_parity_with_uncached_walk(project):
+    (project / "src" / "components" / "src-map.txt").write_text("abc", encoding="utf-8")
+    (project / "src" / "App.svelte").write_text("<main/>", encoding="utf-8")
+    cases = [
+        ("", 200, False, at.MAX_SCAN, at.MAX_DEPTH),
+        ("", 3, False, at.MAX_SCAN, at.MAX_DEPTH),
+        ("notes", 200, False, at.MAX_SCAN, at.MAX_DEPTH),
+        ("notes", 2, False, at.MAX_SCAN, at.MAX_DEPTH),
+        ("src", 200, False, at.MAX_SCAN, at.MAX_DEPTH),
+        ("src py", 200, False, at.MAX_SCAN, at.MAX_DEPTH),
+        ("BUTTON", 200, False, at.MAX_SCAN, at.MAX_DEPTH),
+        ("nothing-like-this", 200, False, at.MAX_SCAN, at.MAX_DEPTH),
+        ("", 200, True, at.MAX_SCAN, at.MAX_DEPTH),
+        (".env", 200, True, at.MAX_SCAN, at.MAX_DEPTH),
+        ("", 200, False, 5, at.MAX_DEPTH),
+        ("", 200, False, at.MAX_SCAN, 1),
+    ]
+    # First populate cached snapshots, then compare every warm answer against a fresh walk.
+    at.search_files(str(project), "a", show_hidden=False)
+    at.search_files(str(project), "a", show_hidden=True)
+    at.search_files(str(project), "a", show_hidden=False, max_scan=5)
+    at.search_files(str(project), "a", show_hidden=False, max_depth=1)
+
+    warm_results = [
+        at.search_files(str(project), q, limit=lim, show_hidden=hid, max_scan=ms, max_depth=md)
+        for q, lim, hid, ms, md in cases
+    ]
+    for (q, lim, hid, ms, md), warm in zip(cases, warm_results):
+        at.clear_search_cache()
+        fresh = at.search_files(str(project), q, limit=lim, show_hidden=hid, max_scan=ms, max_depth=md)
+        if q == "" and lim < 200:
+            # Empty-query uncached path stops early once limit+1 entries are found, so scanned may be smaller.
+            assert warm[:2] == fresh[:2], (q, lim, hid, ms, md)
+        else:
+            assert warm == fresh, (q, lim, hid, ms, md)
+
+
+def test_search_cache_does_not_rewalk_on_warm_keystrokes(project, monkeypatch):
+    scandir_calls = 0
+    real_scandir = os.scandir
+
+    def counting_scandir(path="."):
+        nonlocal scandir_calls
+        scandir_calls += 1
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", counting_scandir)
+
+    # Keystroke 1 (cold) walks the tree once.
+    first, _, _ = at.search_files(str(project), "n")
+    assert scandir_calls > 0
+    assert first
+
+    # Mutating a returned entry dict must never corrupt the cached snapshot.
+    first[0]["path"] = "corrupted"
+
+    # Keystrokes 2-6 (warm) perform zero directory walks.
+    scandir_calls = 0
+    for q in ("no", "not", "note", "notes", "n"):
+        hits, _, _ = at.search_files(str(project), q)
+        assert hits
+        assert all(entry["path"] != "corrupted" for entry in hits)
+    assert scandir_calls == 0
+
+
+def test_search_empty_query_early_stop_does_not_poison_filtered_queries(project):
+    # limit=3 stops after the top-level folder; the incomplete walk must not be cached as full.
+    top_only, truncated, _ = at.search_files(str(project), "", limit=3)
+    assert _paths(top_only) == ["docs", "src", "vendor"] and truncated is True
+
+    nested, truncated, _ = at.search_files(str(project), "Button")
+    assert _paths(nested) == ["src/components/Button.svelte"] and truncated is False
+
+
+def test_search_cache_ttl_expiration_picks_up_created_and_deleted_files(project, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(at.time, "monotonic", lambda: clock[0])
+
+    scandir_calls = 0
+    real_scandir = os.scandir
+
+    def counting_scandir(path="."):
+        nonlocal scandir_calls
+        scandir_calls += 1
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", counting_scandir)
+
+    # Cold walk caches the snapshot.
+    assert "src/notes-helper.py" in _paths(at.search_files(str(project), "notes")[0])
+    assert scandir_calls > 0
+
+    # Mutate a nested folder (leaves root mtime unchanged).
+    (project / "src" / "components" / "added-later.txt").write_text("hi", encoding="utf-8")
+    (project / "src" / "notes-helper.py").unlink()
+
+    # Still within TTL -> warm hit, zero walks.
+    scandir_calls = 0
+    clock[0] = 1000.0 + at.SEARCH_CACHE_TTL_SECONDS - 0.1
+    within = _paths(at.search_files(str(project), "added-later")[0])
+    assert within == []
+    assert scandir_calls == 0
+
+    # Past TTL -> fresh walk picks up created and deleted files.
+    clock[0] = 1000.0 + at.SEARCH_CACHE_TTL_SECONDS + 0.1
+    assert _paths(at.search_files(str(project), "added-later")[0]) == ["src/components/added-later.txt"]
+    assert scandir_calls > 0
+    assert "src/notes-helper.py" not in _paths(at.search_files(str(project), "notes")[0])
+
+    # A top-level addition updates root mtime and invalidates immediately even within TTL.
+    (project / "brand-new.txt").write_text("new", encoding="utf-8")
+    assert "brand-new.txt" in _paths(at.search_files(str(project), "brand-new")[0])
+
+
+def test_search_cache_evicts_lru_beyond_max_entries(tmp_path, monkeypatch):
+    roots = []
+    for idx in range(at.SEARCH_CACHE_MAX_ENTRIES + 4):
+        folder = tmp_path / f"repo-{idx:02d}"
+        folder.mkdir()
+        (folder / f"file-{idx:02d}.txt").write_text("x", encoding="utf-8")
+        roots.append(folder)
+
+    for folder in roots[: at.SEARCH_CACHE_MAX_ENTRIES]:
+        assert at.search_files(str(folder), "file")[0]
+    assert len(at._SEARCH_CACHE) == at.SEARCH_CACHE_MAX_ENTRIES
+
+    # Touch root 0 so it becomes most-recently-used; roots 1..4 become oldest.
+    assert at.search_files(str(roots[0]), "file")[0]
+
+    for folder in roots[at.SEARCH_CACHE_MAX_ENTRIES :]:
+        assert at.search_files(str(folder), "file")[0]
+    assert len(at._SEARCH_CACHE) == at.SEARCH_CACHE_MAX_ENTRIES
+
+    scandir_calls = 0
+    real_scandir = os.scandir
+
+    def counting_scandir(path="."):
+        nonlocal scandir_calls
+        scandir_calls += 1
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", counting_scandir)
+
+    # Root 0 stayed in cache (0 walks); root 1 was evicted and must re-walk.
+    assert at.search_files(str(roots[0]), "file")[0]
+    assert scandir_calls == 0
+    assert at.search_files(str(roots[1]), "file")[0]
+    assert scandir_calls > 0
+
+
+def test_search_cache_isolates_show_hidden_flag(project, monkeypatch):
+    scandir_calls = 0
+    real_scandir = os.scandir
+
+    def counting_scandir(path="."):
+        nonlocal scandir_calls
+        scandir_calls += 1
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", counting_scandir)
+
+    hidden_off = _paths(at.search_files(str(project), "env", show_hidden=False)[0])
+    assert hidden_off == []
+    assert scandir_calls > 0
+
+    scandir_calls = 0
+    hidden_on = _paths(at.search_files(str(project), "env", show_hidden=True)[0])
+    assert hidden_on == [".env.example"]
+    assert scandir_calls > 0
+
+    # Both variants are now cached independently (0 walks for either).
+    scandir_calls = 0
+    assert _paths(at.search_files(str(project), "config", show_hidden=False)[0]) == []
+    assert ".config/settings.json" in _paths(at.search_files(str(project), "config", show_hidden=True)[0])
+    assert scandir_calls == 0
+
+
+def test_search_cache_preserves_symlink_rejection_and_missing_root(project, tmp_path):
+    elsewhere = tmp_path / "outside"
+    elsewhere.mkdir()
+    (elsewhere / "secret.txt").write_text("nope", encoding="utf-8")
+    try:
+        os.symlink(elsewhere, project / "escape-link", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+
+    # Cold and warm calls both name the link without ever entering it.
+    for q in ("", "escape", "secret"):
+        paths = _paths(at.search_files(str(project), q)[0])
+        assert not [p for p in paths if "secret" in p]
+    assert "escape-link" in _paths(at.search_files(str(project), "escape")[0])
+
+    # Deleting a cached root must fail immediately instead of serving stale entries.
+    disposable = tmp_path / "disposable"
+    disposable.mkdir()
+    (disposable / "a.txt").write_text("a", encoding="utf-8")
+    assert _paths(at.search_files(str(disposable), "a")[0]) == ["a.txt"]
+    shutil.rmtree(disposable)
+    with pytest.raises(at.AttachmentError) as caught:
+        at.search_files(str(disposable), "a")
+    assert (caught.value.status, caught.value.code) == (404, "folder_not_found")
+
+
+def test_search_deferred_posix_stats_only_matched_hits_and_skips_vanished(tmp_path, monkeypatch):
+    root = tmp_path / "posix-demo"
+    for sub in range(4):
+        folder = root / f"pkg_{sub}"
+        folder.mkdir(parents=True)
+        for idx in range(10):
+            (folder / f"item_{sub}_{idx}.ts").write_text(f"body-{sub}-{idx}", encoding="utf-8")
+    (root / "pkg_0" / "target-only.ts").write_text("hello-world", encoding="utf-8")
+    vanishing = root / "pkg_1" / "vanish-me.ts"
+    vanishing.write_text("gone-soon", encoding="utf-8")
+
+    monkeypatch.setattr(at, "_WINDOWS", False)
+    lstat_calls = 0
+    real_lstat = os.lstat
+
+    def counting_lstat(path, *args, **kwargs):
+        nonlocal lstat_calls
+        if str(path).endswith(".ts"):
+            lstat_calls += 1
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", counting_lstat)
+
+    # Cold walk must only lstat the 1 matched file, never all 42 files.
+    entries, truncated, scanned = at.search_files(str(root), "target-only")
+    assert entries == [{"path": "pkg_0/target-only.ts", "name": "target-only.ts", "kind": "file", "size": 11}]
+    assert truncated is False and scanned >= 42
+    assert lstat_calls == 1
+
+    # Warm repeat for the same hit needs 0 lstat calls.
+    lstat_calls = 0
+    assert at.search_files(str(root), "target-only")[0] == entries
+    assert lstat_calls == 0
+
+    # A file deleted before its deferred stat runs is skipped cleanly.
+    vanishing.unlink()
+    assert at.search_files(str(root), "vanish-me")[0] == []
+
+
+def test_search_cache_is_thread_safe_across_concurrent_roots(tmp_path):
+    roots = []
+    for idx in range(10):
+        folder = tmp_path / f"concurrent-{idx}"
+        (folder / "src").mkdir(parents=True)
+        for n in range(15):
+            (folder / "src" / f"mod_{idx}_{n}.py").write_text("pass", encoding="utf-8")
+        roots.append(folder)
+
+    def worker(idx: int):
+        folder = roots[idx % len(roots)]
+        expected_prefix = f"src/mod_{idx % len(roots)}_"
+        for q in ("m", "mo", "mod", f"mod_{idx % len(roots)}_14"):
+            entries, _, _ = at.search_files(str(folder), q)
+            assert entries
+        assert _paths(entries) == [f"{expected_prefix}14.py"]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(worker, i) for i in range(40)]
+        for fut in futures:
+            fut.result()
+    assert len(at._SEARCH_CACHE) <= at.SEARCH_CACHE_MAX_ENTRIES
