@@ -191,3 +191,197 @@ def test_hermes_storage_round_trip(tmp_path, monkeypatch):
         store.messages.append(SID, NewMessage(role="user", content="new turn"))
         req.body["request_id"] = "b" * 32
         assert asyncio.run(forks.handle(adapter, req)).status == 409
+
+
+def _make_indexed_db(inactive_rows=0, *, active_index_sql="CREATE INDEX idx_messages_session_active ON messages(session_id, active, timestamp)"):
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript("""
+        CREATE TABLE sessions(id PRIMARY KEY, source, created_source, parent_session_id, started_at,
+          title, title_source, model, system_prompt, system_prompt_hash, cwd, git_branch, git_repo_root,
+          project_id, profile_name, billing_provider, message_count, tool_call_count, model_config,
+          transcript_revision DEFAULT 0, end_reason);
+        CREATE TABLE messages(
+          id INTEGER PRIMARY KEY,
+          session_id TEXT,
+          role TEXT,
+          content TEXT,
+          tool_call_id TEXT,
+          tool_calls TEXT,
+          timestamp REAL,
+          reasoning TEXT,
+          api_content TEXT,
+          active INTEGER DEFAULT 1,
+          display_kind TEXT,
+          tool_call_uids TEXT,
+          finish_reason TEXT,
+          codex_message_items TEXT
+        );
+        CREATE INDEX idx_messages_session_id ON messages(session_id, id);
+        INSERT INTO sessions(id,source,model,cwd,project_id,system_prompt)
+          VALUES ('sample','cli','model-a','/workspace/demo','demo','private prompt');
+    """)
+    if active_index_sql:
+        conn.execute(active_index_sql)
+    if inactive_rows:
+        blob = "x" * 4096
+        conn.executemany(
+            "INSERT INTO messages(session_id, role, content, timestamp, reasoning, api_content, active, display_kind) "
+            "VALUES (?,?,?,?,?,?,0,'normal')",
+            [(SID, "assistant" if i % 2 else "user", blob, float(i), blob, blob) for i in range(inactive_rows)],
+        )
+    base_ts = float(inactive_rows + 1)
+    conn.executemany(
+        "INSERT INTO messages(session_id, role, content, tool_call_id, tool_calls, timestamp, active, display_kind) "
+        "VALUES (?,?,?,?,?,?,1,?)",
+        [
+            (SID, "user", "prompt", None, None, base_ts, None),
+            (SID, "assistant", "calling tools", None, CALLS, base_ts + 1, None),
+            (SID, "tool", "result two", "two", None, base_ts + 2, None),
+            (SID, "tool", "result one", "one", None, base_ts + 3, None),
+            (SID, "assistant", "done", None, None, base_ts + 4, None),
+            (SID, "assistant", "hidden note", None, None, base_ts + 5, "hidden"),
+            (SID, "user", "   ", None, None, base_ts + 6, None),
+            (SID, "user", json.dumps([{"type": "image_url", "image_url": "https://example.invalid/a.png"}]), None, None, base_ts + 7, None),
+        ],
+    )
+    conn.commit()
+    return conn
+
+
+def test_prefix_uses_active_index_and_skips_inactive_rows_and_late_columns():
+    def measure(inactive_rows):
+        conn = _make_indexed_db(inactive_rows)
+        try:
+            through = conn.execute(
+                "SELECT id FROM messages WHERE session_id=? AND active=1 AND content='done'",
+                (SID,),
+            ).fetchone()["id"]
+            traced = []
+            conn.set_trace_callback(traced.append)
+            vm_ops = 0
+
+            def tick():
+                nonlocal vm_ops
+                vm_ops += 1
+                return 0
+
+            conn.set_progress_handler(tick, 1)
+            result = forks._prefix(conn, SID, through, lambda v: v)
+            conn.set_progress_handler(None, 0)
+            conn.set_trace_callback(None)
+            scan_sql = [s for s in traced if "WHERE session_id=" in s]
+            assert len(scan_sql) == 1
+            assert "display_kind" not in scan_sql[0]
+            assert "CASE WHEN" not in scan_sql[0]
+            assert "content" not in scan_sql[0]
+            eqp = [
+                r["detail"]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN " + scan_sql[0],
+                )
+            ]
+            assert any("idx_messages_session_active" in line for line in eqp), eqp
+            assert not any("idx_messages_session_id" in line for line in eqp), eqp
+            return result, vm_ops
+        finally:
+            conn.close()
+
+    res_small, ops_small = measure(0)
+    res_compacted, ops_compacted = measure(2000)
+    assert len(res_small[0]) == 5 and res_small[1:] == (2, False)
+    assert len(res_compacted[0]) == 5 and res_compacted[1:] == (2, False)
+    assert res_compacted[0] == [2001, 2002, 2003, 2004, 2005]
+    # Active row count is identical (5), so SQLite VM ops must not grow linearly with 2,000 inactive rows.
+    assert ops_compacted - ops_small < 200, f"scanned inactive rows: small={ops_small}, compacted={ops_compacted}"
+
+
+def test_prefix_fails_fast_on_invalid_boundaries_without_range_scan():
+    conn = _make_indexed_db(200)
+    try:
+        inactive_id = 1
+        tool_id = 203
+        hidden_id = 206
+        blank_id = 207
+        for bad_id in (999999, inactive_id, tool_id, hidden_id, blank_id):
+            traced = []
+            conn.set_trace_callback(traced.append)
+            with pytest.raises(forks.Refused) as exc:
+                forks._prefix(conn, SID, bad_id, lambda v: v)
+            conn.set_trace_callback(None)
+            assert str(exc.value) == forks.STALE
+            assert not any("WHERE session_id=" in s for s in traced), traced
+            assert len(traced) == 1, traced
+        # Non-assistant boundary with tool_calls keeps Refused(INCOMPLETE).
+        conn.execute("UPDATE messages SET tool_calls=? WHERE id=201", (CALLS,))
+        with pytest.raises(forks.Refused) as exc:
+            forks._prefix(conn, SID, 201, lambda v: v)
+        assert str(exc.value) == forks.INCOMPLETE
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("display_kind", [
+    "hidden", "failed_turn", "model_switch", "async_delegation_complete", "process_complete",
+])
+def test_prefix_rejects_unforkable_display_kinds_and_accepts_multimodal_boundary(display_kind):
+    conn = _make_indexed_db(10)
+    try:
+        conn.execute("UPDATE messages SET display_kind=? WHERE id=15", (display_kind,))
+        with pytest.raises(forks.Refused) as exc:
+            forks._prefix(conn, SID, 15, lambda v: v)
+        assert str(exc.value) == forks.STALE
+        # Multimodal image-only boundary still decodes and succeeds.
+        conn.execute("UPDATE messages SET display_kind=NULL WHERE id=15")
+        ids, tools, cut_calls = forks._prefix(
+            conn, SID, 18, lambda v: json.loads(v) if isinstance(v, str) and v.startswith("[") else v
+        )
+        assert ids == [11, 12, 13, 14, 15, 16, 17, 18]
+        assert tools == 2 and cut_calls is False
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("index_sql", [
+    None,
+    "CREATE INDEX idx_messages_session_active ON messages(session_id, active) WHERE active = 1 AND role = 'user'",
+    "CREATE INDEX idx_messages_session_active ON messages(timestamp, session_id)",
+])
+def test_prefix_falls_back_cleanly_when_active_index_missing_or_incompatible(index_sql):
+    conn = _make_indexed_db(50, active_index_sql=index_sql)
+    try:
+        traced = []
+        conn.set_trace_callback(traced.append)
+        ids, tools, cut_calls = forks._prefix(conn, SID, 55, lambda v: v)
+        conn.set_trace_callback(None)
+        assert ids == [51, 52, 53, 54, 55]
+        assert tools == 2 and cut_calls is False
+        scan_sql = [s for s in traced if "WHERE session_id=" in s]
+        assert len(scan_sql) == 1
+        assert "INDEXED BY" not in scan_sql[0]
+        assert "display_kind" not in scan_sql[0]
+    finally:
+        conn.close()
+
+
+def test_publish_compacted_session_with_active_index_and_attached_tool_calls():
+    conn = _make_indexed_db(200)
+    try:
+        # Corrupt an inactive row's tool_calls to verify inactive rows are never decoded.
+        conn.execute("UPDATE messages SET tool_calls='{not-json' WHERE id=1")
+        conn.commit()
+        active_count, last_active = conn.execute(
+            "SELECT COUNT(*), MAX(id) FROM messages WHERE session_id=? AND active=1", (SID,)
+        ).fetchone()
+        rev = forks._revision(SCOPE, SID, active_count, last_active, 0)
+        # Cut on the assistant row (id=202) that has attached tool calls.
+        result = publish(conn, 202, rev=rev)
+        assert result["parent_session_id"] == SID
+        assert result["message_count"] == 2
+        rows = list(conn.execute("SELECT role, content, tool_calls FROM messages WHERE session_id=? ORDER BY id", (CHILD,)))
+        assert [(r["role"], r["content"], r["tool_calls"]) for r in rows] == [
+            ("user", "prompt", None),
+            ("assistant", "calling tools", None),
+        ]
+    finally:
+        conn.close()

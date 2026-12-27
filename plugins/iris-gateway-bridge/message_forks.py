@@ -53,37 +53,60 @@ async def _page_revision(adapter, request):
 
 def _prefix(conn, sid, through, decode):
     """Read all active ids up to the physical row, independent of the UI page size."""
+    boundary = conn.execute(
+        "SELECT id, session_id, active, role, display_kind, tool_calls, content FROM messages WHERE id = ?",
+        (through,),
+    ).fetchone()
+    if boundary is None or boundary["session_id"] != sid or boundary["active"] != 1:
+        raise Refused(STALE)
+    boundary_role = boundary["role"]
+    raw_boundary_calls = boundary["tool_calls"]
+    boundary_calls = (json.loads(raw_boundary_calls) or []) if raw_boundary_calls else []
+    if not isinstance(boundary_calls, list) or (boundary_calls and boundary_role != "assistant"):
+        raise Refused(INCOMPLETE)
+    if boundary_role not in ("user", "assistant") or boundary["display_kind"] in (
+        "hidden", "failed_turn", "model_switch", "async_delegation_complete", "process_complete",
+    ):
+        raise Refused(STALE)
+    content = decode(boundary["content"])
+    parts = content if isinstance(content, list) else [content]
+    if not any(
+        (isinstance(p, str) and p.strip()) or
+        (isinstance(p, dict) and (p.get("text") or p.get("image_url"))) for p in parts
+    ):
+        raise Refused(STALE)
+
+    # Prefer idx_messages_session_active (session_id, active, ...) when present so compacted
+    # sessions do not scan inactive rows via idx_messages_session_id, and omit late columns
+    # like display_kind so SQLite never walks overflow chains on non-boundary rows.
+    use_active_index = False
+    for idx in conn.execute("PRAGMA index_list('messages')").fetchall():
+        if idx["name"] == "idx_messages_session_active" and not idx["partial"]:
+            cols = [c["name"] for c in conn.execute("PRAGMA index_info('idx_messages_session_active')").fetchall()]
+            use_active_index = cols[:2] == ["session_id", "active"]
+            break
+    index_hint = " INDEXED BY idx_messages_session_active" if use_active_index else ""
+
     ids = []
     pending = set()
     tools = 0
     for row in conn.execute(
-        """SELECT id, role, display_kind, tool_call_id, tool_calls,
-                  CASE WHEN id=? THEN content END AS boundary_content
-           FROM messages WHERE session_id=? AND active=1 AND id<=? ORDER BY id""",
-        (through, sid, through),
+        f"SELECT id, role, tool_call_id, tool_calls FROM messages{index_hint} "
+        "WHERE session_id=? AND active=1 AND id<=? ORDER BY id",
+        (sid, through),
     ):
         ids.append(row["id"])
-        role = row["role"]
-        calls = json.loads(row["tool_calls"] or "[]") or []
-        if not isinstance(calls, list) or (calls and role != "assistant"):
-            raise Refused(INCOMPLETE)
         if row["id"] == through:
-            if role not in ("user", "assistant") or row["display_kind"] in (
-                "hidden", "failed_turn", "model_switch", "async_delegation_complete", "process_complete",
-            ):
-                raise Refused(STALE)
-            content = decode(row["boundary_content"])
-            parts = content if isinstance(content, list) else [content]
-            if not any(
-                (isinstance(p, str) and p.strip()) or
-                (isinstance(p, dict) and (p.get("text") or p.get("image_url"))) for p in parts
-            ):
-                raise Refused(STALE)
             if pending:
                 raise Refused(INCOMPLETE)
             # Calls attached to a text reply follow its bubble. Do not copy their
             # requests without results, or extend the cut into the next activity.
-            return ids, tools, bool(calls)
+            return ids, tools, bool(boundary_calls)
+        role = row["role"]
+        raw_calls = row["tool_calls"]
+        calls = (json.loads(raw_calls) or []) if raw_calls else []
+        if not isinstance(calls, list) or (calls and role != "assistant"):
+            raise Refused(INCOMPLETE)
         if role == "tool":
             if row["tool_call_id"] not in pending:
                 raise Refused(INCOMPLETE)
