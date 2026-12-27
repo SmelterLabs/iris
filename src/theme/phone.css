@@ -150,6 +150,7 @@
     background: var(--float-surface);
   }
 
+  /* Keep selectors that read --iris-covered-* in sync with KEYBOARD_INSET_SELECTOR in lib/keyboardInset.ts. */
   .iris-settings-surface,
   [data-right-rail='overlay'] {
     bottom: var(--iris-covered-bottom, 0px);
