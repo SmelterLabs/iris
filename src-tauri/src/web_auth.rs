@@ -35,7 +35,7 @@ use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 
@@ -71,6 +71,11 @@ const SEEN_INTERVAL_SECS: u64 = 60 * 60;
 /// How often the devices file is looked at while a request is worked on or an answer is still
 /// being sent, so both end when another process removes their device.
 const REMOVED_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+/// Minimum age a devices file's timestamps must have before `refresh` trusts a matching
+/// metadata fingerprint instead of re-reading. Wider than NTFS (~15.6 ms), Linux coarse
+/// clocks (4–10 ms), and 1–2 s filesystems (ext3, HFS+, NFSv3, FAT32), so two writes in
+/// the same mtime tick can never collide in the fast path.
+const RACY_CLEAN_WINDOW: Duration = Duration::from_secs(2);
 /// How long a browser may take to send the body of the exchange, which is one short line.
 const PAIR_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest life a browser gives a cookie. Renewed while the device is in use, so a
@@ -99,20 +104,41 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     bytes
 }
 
+fn key_hash_bytes(key: &str) -> [u8; 64] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(key.as_bytes());
+    let mut out = [0u8; 64];
+    for (i, &byte) in digest.iter().enumerate() {
+        out[i * 2] = HEX[(byte >> 4) as usize];
+        out[i * 2 + 1] = HEX[(byte & 0x0f) as usize];
+    }
+    out
+}
+
 fn key_hash(key: &str) -> String {
-    Sha256::digest(key.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    String::from_utf8(key_hash_bytes(key).to_vec()).expect("ASCII hex")
+}
+
+fn ct_eq_64(a: &[u8], b: &[u8; 64]) -> bool {
+    let Ok(a): Result<&[u8; 64], _> = a.try_into() else {
+        return false;
+    };
+    let mut acc = subtle::Choice::from(1u8);
+    for (ca, cb) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
+        let wa = u64::from_ne_bytes(ca.try_into().expect("8-byte chunk"));
+        let wb = u64::from_ne_bytes(cb.try_into().expect("8-byte chunk"));
+        acc &= wa.ct_eq(&wb);
+    }
+    bool::from(acc)
 }
 
 /// Which of the `stored` hashes is that of `secret`. For every secret a browser presents:
 /// each hash is compared in constant time, and all of them whether or not one matched.
 fn position_of_secret<'a>(stored: impl IntoIterator<Item = &'a str>, secret: &str) -> Option<usize> {
-    let hash = key_hash(secret);
+    let hash = key_hash_bytes(secret);
     let mut found = None;
     for (index, stored) in stored.into_iter().enumerate() {
-        if bool::from(stored.as_bytes().ct_eq(hash.as_bytes())) {
+        if ct_eq_64(stored.as_bytes(), &hash) {
             found = Some(index);
         }
     }
@@ -207,11 +233,277 @@ impl Strikes {
     }
 }
 
+/// Metadata fingerprint of `web-devices.json` used by `DeviceAuth::refresh` to avoid
+/// re-opening and re-reading an unchanged file on every authenticated request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FileStamp {
+    #[cfg(unix)]
+    Unix {
+        dev: u64,
+        ino: u64,
+        mode: u32,
+        size: u64,
+        mtime: (i64, i64),
+        ctime: (i64, i64),
+    },
+    #[cfg(windows)]
+    WindowsByName {
+        volume_serial: i64,
+        file_id: i64,
+        file_id_128: [u8; 16],
+        file_attributes: u32,
+        creation_time: i64,
+        last_write_time: i64,
+        change_time: i64,
+        end_of_file: i64,
+    },
+    #[cfg(windows)]
+    WindowsMeta {
+        file_attributes: u32,
+        creation_time: u64,
+        last_write_time: u64,
+        file_size: u64,
+    },
+    #[cfg(not(any(unix, windows)))]
+    Generic {
+        len: u64,
+        modified: Option<SystemTime>,
+    },
+}
+
+enum StatOutcome {
+    Settled(FileStamp),
+    NotFound,
+    Uncacheable,
+}
+
+impl FileStamp {
+    fn from_meta(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self::Unix {
+                dev: meta.dev(),
+                ino: meta.ino(),
+                mode: meta.mode(),
+                size: meta.size(),
+                mtime: (meta.mtime(), meta.mtime_nsec()),
+                ctime: (meta.ctime(), meta.ctime_nsec()),
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            Self::WindowsMeta {
+                file_attributes: meta.file_attributes(),
+                creation_time: meta.creation_time(),
+                last_write_time: meta.last_write_time(),
+                file_size: meta.file_size(),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Self::Generic { len: meta.len(), modified: meta.modified().ok() }
+        }
+    }
+}
+
+fn is_recent(ts: SystemTime, now: SystemTime) -> bool {
+    match now.duration_since(ts) {
+        Ok(age) => age < RACY_CLEAN_WINDOW,
+        // Clock moved backward or future timestamp: never trust a cached stat.
+        Err(_) => true,
+    }
+}
+
+fn metadata_is_racy(meta: &std::fs::Metadata, now: SystemTime) -> bool {
+    let Ok(modified) = meta.modified() else {
+        return true;
+    };
+    if is_recent(modified, now) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(secs) = u64::try_from(meta.ctime()) else {
+            return true;
+        };
+        let Ok(nsecs) = u32::try_from(meta.ctime_nsec()) else {
+            return true;
+        };
+        let Some(ctime) = SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nsecs)) else {
+            return true;
+        };
+        if is_recent(ctime, now) {
+            return true;
+        }
+    }
+    #[cfg(windows)]
+    {
+        match meta.created() {
+            Ok(created) if !is_recent(created, now) => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+fn stat_via_std_metadata(path: &Path, now: SystemTime) -> StatOutcome {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() && !metadata_is_racy(&meta, now) => {
+            StatOutcome::Settled(FileStamp::from_meta(&meta))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => StatOutcome::NotFound,
+        _ => StatOutcome::Uncacheable,
+    }
+}
+
+#[cfg(windows)]
+mod win_stat {
+    use super::{is_recent, FileStamp, StatOutcome};
+    use std::ffi::OsStr;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::sync::OnceLock;
+    use std::time::{Duration, SystemTime};
+
+    // Windows 11 24H2+ / Server 2025 `FILE_STAT_BASIC_INFORMATION` (`FileStatBasicInformation = 0`).
+    // Queries file identity, size, and NTFS timestamps in a single kernel call without opening
+    // a file handle.
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileStatBasicInformation {
+        file_id: i64,
+        creation_time: i64,
+        last_access_time: i64,
+        last_write_time: i64,
+        change_time: i64,
+        allocation_size: i64,
+        end_of_file: i64,
+        file_attributes: u32,
+        reparse_tag: u32,
+        number_of_links: u32,
+        device_type: u32,
+        device_characteristics: u32,
+        reserved: u32,
+        volume_serial_number: i64,
+        file_id_128: [u8; 16],
+    }
+
+    type GetFileInfoByNameFn =
+        unsafe extern "system" fn(*const u16, u32, *mut FileStatBasicInformation, u32) -> i32;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+        fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> *const std::ffi::c_void;
+    }
+
+    const FILE_STAT_BASIC_INFORMATION_CLASS: u32 = 0;
+    #[cfg(test)]
+    pub(super) const BASIC_INFO_SIZE: usize = std::mem::size_of::<FileStatBasicInformation>();
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    const WINDOWS_TO_UNIX_EPOCH_SECS: u64 = 11_644_473_600;
+    const TICKS_PER_SEC: u64 = 10_000_000;
+
+    fn get_file_info_by_name() -> Option<GetFileInfoByNameFn> {
+        static FN: OnceLock<Option<GetFileInfoByNameFn>> = OnceLock::new();
+        *FN.get_or_init(|| unsafe {
+            let name: Vec<u16> = OsStr::new("kernelbase.dll").encode_wide().chain(Some(0)).collect();
+            let module = GetModuleHandleW(name.as_ptr());
+            if module == 0 {
+                return None;
+            }
+            let ptr = GetProcAddress(module, b"GetFileInformationByName\0".as_ptr());
+            if ptr.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute::<*const std::ffi::c_void, GetFileInfoByNameFn>(ptr))
+            }
+        })
+    }
+
+    pub(super) fn encode_wide(path: &Path) -> Option<Vec<u16>> {
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.is_empty() || wide.contains(&0) {
+            return None;
+        }
+        wide.push(0);
+        Some(wide)
+    }
+
+    fn filetime_to_system_time(ticks: i64) -> Option<SystemTime> {
+        if ticks <= 0 {
+            return None;
+        }
+        let ticks = ticks as u64;
+        let secs = ticks / TICKS_PER_SEC;
+        let nanos = ((ticks % TICKS_PER_SEC) * 100) as u32;
+        let unix_secs = secs.checked_sub(WINDOWS_TO_UNIX_EPOCH_SECS)?;
+        SystemTime::UNIX_EPOCH.checked_add(Duration::new(unix_secs, nanos))
+    }
+
+    /// Returns `Some(outcome)` when `GetFileInformationByName` answered definitively, or `None`
+    /// when the caller should fall back to `std::fs::metadata` (older Windows, reparse points,
+    /// or filesystems that do not support `FileStatBasicInformation`).
+    pub(super) fn query(path_wide: Option<&[u16]>, now: SystemTime) -> Option<StatOutcome> {
+        let (func, wide) = (get_file_info_by_name()?, path_wide?);
+        let mut info = FileStatBasicInformation::default();
+        let ok = unsafe {
+            func(
+                wide.as_ptr(),
+                FILE_STAT_BASIC_INFORMATION_CLASS,
+                &mut info,
+                std::mem::size_of::<FileStatBasicInformation>() as u32,
+            )
+        };
+        if ok == 0 {
+            return match io::Error::last_os_error().kind() {
+                io::ErrorKind::NotFound => Some(StatOutcome::NotFound),
+                _ => None,
+            };
+        }
+        if (info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            // Follow symlinks/junctions via `std::fs::metadata`, matching `std::fs::read`.
+            return None;
+        }
+        if (info.file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 || info.end_of_file < 0 {
+            return Some(StatOutcome::Uncacheable);
+        }
+        let (Some(modified), Some(changed), Some(created)) = (
+            filetime_to_system_time(info.last_write_time),
+            filetime_to_system_time(info.change_time),
+            filetime_to_system_time(info.creation_time),
+        ) else {
+            return Some(StatOutcome::Uncacheable);
+        };
+        if is_recent(modified, now) || is_recent(changed, now) || is_recent(created, now) {
+            return Some(StatOutcome::Uncacheable);
+        }
+        Some(StatOutcome::Settled(FileStamp::WindowsByName {
+            volume_serial: info.volume_serial_number,
+            file_id: info.file_id,
+            file_id_128: info.file_id_128,
+            file_attributes: info.file_attributes,
+            creation_time: info.creation_time,
+            last_write_time: info.last_write_time,
+            change_time: info.change_time,
+            end_of_file: info.end_of_file,
+        }))
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     devices: Vec<StoredDevice>,
     /// The devices file as this process last read or wrote it; `None` when there was none.
     file: Option<Vec<u8>>,
+    /// Settled stat fingerprint matching `file`; `None` whenever the file was absent, unreadable,
+    /// modified within `RACY_CLEAN_WINDOW`, or changed in-process.
+    file_stamp: Option<FileStamp>,
     /// Ids of the devices removed by this process. They stay out whatever the file says: the
     /// removal may not have been saved, or an older Iris may have written its own list back.
     removed: HashSet<String>,
@@ -252,24 +544,45 @@ pub struct Access {
 
 pub struct DeviceAuth {
     devices_path: PathBuf,
+    #[cfg(windows)]
+    devices_path_wide: Option<Vec<u16>>,
     code_path: PathBuf,
     state: Mutex<Inner>,
     /// Called after the list of devices or the pending code changed.
     changed: Box<dyn Fn() + Send + Sync>,
+    #[cfg(test)]
+    disk_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl DeviceAuth {
     /// The devices paired with the Iris whose config file is `config_path`. A missing
     /// devices file, or one that is not a list of devices, is no devices: everyone pairs again.
     pub fn beside_config(config_path: &Path, changed: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        let devices_path = config_path.with_file_name("web-devices.json");
+        #[cfg(windows)]
+        let devices_path_wide = win_stat::encode_wide(&devices_path);
         let auth = Self {
-            devices_path: config_path.with_file_name("web-devices.json"),
+            devices_path,
+            #[cfg(windows)]
+            devices_path_wide,
             code_path: config_path.with_file_name("web-pairing-code.json"),
             state: Mutex::default(),
             changed: Box::new(changed),
+            #[cfg(test)]
+            disk_reads: std::sync::atomic::AtomicUsize::new(0),
         };
         let _ = auth.refresh(&mut auth.state());
         Arc::new(auth)
+    }
+
+    #[cfg(test)]
+    fn disk_reads(&self) -> usize {
+        self.disk_reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    fn reset_disk_reads(&self) {
+        self.disk_reads.store(0, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -302,10 +615,39 @@ impl DeviceAuth {
             })
     }
 
+    fn stat_devices_file(&self, now: SystemTime) -> StatOutcome {
+        #[cfg(windows)]
+        if let Some(outcome) = win_stat::query(self.devices_path_wide.as_deref(), now) {
+            return outcome;
+        }
+        stat_via_std_metadata(&self.devices_path, now)
+    }
+
     /// Take over the devices file when it is not what this process last read or wrote:
     /// another process changed it. A missing file, or one that is not a list of devices, is
     /// no devices. When it cannot be read the list stays as it was, and that is an error.
     fn refresh(&self, state: &mut Inner) -> Result<(), String> {
+        self.refresh_at(state, SystemTime::now())
+    }
+
+    fn refresh_at(&self, state: &mut Inner, now: SystemTime) -> Result<(), String> {
+        let pre_stamp = match self.stat_devices_file(now) {
+            StatOutcome::Settled(stamp) => {
+                if state.file.is_some() && state.file_stamp.as_ref() == Some(&stamp) {
+                    return Ok(());
+                }
+                Some(stamp)
+            }
+            StatOutcome::NotFound if state.file.is_none() => {
+                state.file_stamp = None;
+                return Ok(());
+            }
+            StatOutcome::NotFound | StatOutcome::Uncacheable => None,
+        };
+
+        #[cfg(test)]
+        self.disk_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
         let mut tries = 0;
         let file = loop {
             match std::fs::read(&self.devices_path) {
@@ -316,10 +658,26 @@ impl DeviceAuth {
                     tries += 1;
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                Err(e) => return Err(format!("Iris could not read {}: {e}", self.devices_path.display())),
+                Err(e) => {
+                    state.file_stamp = None;
+                    return Err(format!("Iris could not read {}: {e}", self.devices_path.display()));
+                }
             }
         };
+
+        // Only cache the stamp when the file was already strictly older than `RACY_CLEAN_WINDOW`
+        // before we read it, `read` succeeded on the first try, and its post-read metadata still
+        // matches identically (ruling out any mid-read edit or rename-replace).
+        let next_stamp = match (&file, pre_stamp) {
+            (Some(_), Some(stamp)) if tries == 0 => match self.stat_devices_file(now) {
+                StatOutcome::Settled(post) if post == stamp => Some(stamp),
+                _ => None,
+            },
+            _ => None,
+        };
+
         if file == state.file {
+            state.file_stamp = next_stamp;
             return Ok(());
         }
         state.devices = file
@@ -328,6 +686,7 @@ impl DeviceAuth {
             .unwrap_or_default()
             .devices;
         state.file = file;
+        state.file_stamp = next_stamp;
         let Inner { devices, removed, .. } = &mut *state;
         devices.retain(|d| !removed.contains(&d.id));
         state.cut_off_removed();
@@ -342,6 +701,7 @@ impl DeviceAuth {
             .and_then(|lock| self.refresh(state).map(|()| lock));
         change(&mut state.devices);
         state.cut_off_removed();
+        state.file_stamp = None;
         let _lock = locked?;
         let saved = Self::write(&self.devices_path, &DevicesFile { devices: state.devices.clone() })?;
         state.file = Some(saved);
@@ -2190,5 +2550,346 @@ mod tests {
             }
         }
         assert_eq!(status(&base, "GET", "/api/events", &[]).await, 200);
+    }
+
+    // --- Metadata fast path for `web-devices.json` -------------------------------------
+
+    fn settled_now(path: &Path) -> SystemTime {
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        modified.max(SystemTime::now()) + RACY_CLEAN_WINDOW + Duration::from_secs(1)
+    }
+
+    #[test]
+    fn refresh_skips_disk_reads_when_settled_file_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth_in(dir.path());
+        // Repeated checks when no devices file exists do not open the missing file again.
+        auth.reset_disk_reads();
+        for _ in 0..50 {
+            assert!(auth.verify(&"A".repeat(KEY_LEN), T0).is_none());
+        }
+        assert_eq!(auth.disk_reads(), 0);
+
+        let keys: Vec<String> = (0..10).map(|n| pair_one(&auth, &format!("Device {n}"))).collect();
+        let file = dir.path().join("web-devices.json");
+        let later = settled_now(&file);
+
+        auth.reset_disk_reads();
+        // First settled refresh reads once and caches the stamp; the next 199 skip disk reads.
+        for _ in 0..200 {
+            let mut state = auth.state();
+            auth.refresh_at(&mut state, later).unwrap();
+        }
+        assert_eq!(auth.disk_reads(), 1);
+        assert_eq!(auth.state().devices.len(), 10);
+
+        // Real-clock `verify()` + `is_removed()` on a fresh `DeviceAuth` also stay on the
+        // fast path once the real racy-clean window has elapsed.
+        std::thread::sleep(RACY_CLEAN_WINDOW + Duration::from_millis(150));
+        let web = auth_in(dir.path());
+        assert_eq!(web.disk_reads(), 1);
+        let access = web.verify(&keys[0], T0).unwrap();
+        for _ in 0..100 {
+            assert!(web.verify(&keys[0], T0).is_some());
+            assert!(!web.is_removed(&access.revoked));
+        }
+        // Only the initial load in `beside_config` touched disk; all 201 hot checks skipped it.
+        assert_eq!(web.disk_reads(), 1);
+    }
+
+    #[test]
+    fn same_tick_same_size_external_revocation_is_never_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("web-devices.json");
+        let desktop = auth_in(dir.path());
+        let phone = pair_one(&desktop, "Phone");
+        let web = auth_in(dir.path());
+
+        // Read while the file is still fresh (< RACY_CLEAN_WINDOW): stamp must NOT be cached.
+        let access = web.verify(&phone, T0).unwrap();
+        assert!(web.state().file_stamp.is_none());
+
+        // Immediately overwrite in-place in the same millisecond with the EXACT same byte length,
+        // replacing both the device's id and hash so `phone` is revoked.
+        let original = std::fs::read_to_string(&file).unwrap();
+        let old_id = id_of(&desktop, "Phone");
+        let replacement_id = if old_id.starts_with('0') {
+            format!("1{}", &old_id[1..])
+        } else {
+            format!("0{}", &old_id[1..])
+        };
+        let old_hash = key_hash(&phone);
+        let replacement_hash = if old_hash.starts_with('0') {
+            format!("1{}", &old_hash[1..])
+        } else {
+            format!("0{}", &old_hash[1..])
+        };
+        let replaced = original
+            .replacen(&old_id, &replacement_id, 1)
+            .replacen(&old_hash, &replacement_hash, 1);
+        assert_eq!(replaced.len(), original.len());
+        std::fs::write(&file, &replaced).unwrap();
+
+        // Caught immediately within the same tick...
+        assert!(web.verify(&phone, T0).is_none());
+        assert!(access.revoked.is_cancelled());
+
+        // ...and even if the reader had NOT checked until after `RACY_CLEAN_WINDOW` elapsed,
+        // a racy read never cached a stamp so it still re-reads and catches the edit.
+        let web_delayed = auth_in(dir.path());
+        std::fs::write(&file, &original).unwrap();
+        let access2 = web_delayed.verify(&phone, T0).unwrap();
+        assert!(web_delayed.state().file_stamp.is_none());
+        std::fs::write(&file, &replaced).unwrap();
+        let much_later = settled_now(&file);
+        web_delayed.refresh_at(&mut web_delayed.state(), much_later).unwrap();
+        assert!(access2.revoked.is_cancelled());
+        assert!(web_delayed.verify(&phone, T0).is_none());
+    }
+
+    #[test]
+    fn settled_cache_catches_external_revocation_atomic_replace_and_same_size_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("web-devices.json");
+        let desktop = auth_in(dir.path());
+        let phone = pair_one(&desktop, "Phone");
+        let tablet = pair_one(&desktop, "Tablet");
+        let web = auth_in(dir.path());
+        let phone_access = web.verify(&phone, T0).unwrap();
+        let tablet_access = web.verify(&tablet, T0).unwrap();
+
+        // Settle and warm the cached stamp.
+        let later = settled_now(&file);
+        web.reset_disk_reads();
+        web.refresh_at(&mut web.state(), later).unwrap();
+        web.refresh_at(&mut web.state(), later).unwrap();
+        assert!(web.state().file_stamp.is_some());
+        assert_eq!(web.disk_reads(), 1);
+
+        // External process removes `phone` via atomic temp+rename.
+        desktop.remove(Some(&id_of(&desktop, "Phone"))).unwrap();
+        assert!(web.verify(&phone, T0).is_none());
+        assert!(phone_access.revoked.is_cancelled());
+        assert!(web.verify(&tablet, T0).is_some());
+        assert!(!tablet_access.revoked.is_cancelled());
+
+        // Settle again, then overwrite in-place with an exact same-byte-length revocation.
+        let later2 = settled_now(&file);
+        web.reset_disk_reads();
+        web.refresh_at(&mut web.state(), later2).unwrap();
+        web.refresh_at(&mut web.state(), later2).unwrap();
+        assert!(web.state().file_stamp.is_some());
+        assert_eq!(web.disk_reads(), 1);
+        let current = std::fs::read_to_string(&file).unwrap();
+        let old_id = id_of(&desktop, "Tablet");
+        let new_id = if old_id.starts_with('a') {
+            format!("b{}", &old_id[1..])
+        } else {
+            format!("a{}", &old_id[1..])
+        };
+        let old_hash = key_hash(&tablet);
+        let new_hash = if old_hash.starts_with('a') {
+            format!("b{}", &old_hash[1..])
+        } else {
+            format!("a{}", &old_hash[1..])
+        };
+        let mutated = current
+            .replacen(&old_id, &new_id, 1)
+            .replacen(&old_hash, &new_hash, 1);
+        assert_eq!(mutated.len(), current.len());
+        std::fs::write(&file, mutated).unwrap();
+        assert!(web.verify(&tablet, T0).is_none());
+        assert!(tablet_access.revoked.is_cancelled());
+    }
+
+    #[test]
+    fn settled_cache_catches_external_deletion_and_recreation() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("web-devices.json");
+        let desktop = auth_in(dir.path());
+        let phone = pair_one(&desktop, "Phone");
+        let web = auth_in(dir.path());
+        let access = web.verify(&phone, T0).unwrap();
+
+        // Warm the settled cache.
+        let later = settled_now(&file);
+        web.reset_disk_reads();
+        web.refresh_at(&mut web.state(), later).unwrap();
+        web.refresh_at(&mut web.state(), later).unwrap();
+        assert!(web.state().file_stamp.is_some());
+        assert_eq!(web.disk_reads(), 1);
+
+        // External deletion revokes immediately and clears the cached stamp.
+        std::fs::remove_file(&file).unwrap();
+        assert!(web.verify(&phone, T0).is_none());
+        assert!(access.revoked.is_cancelled());
+        assert!(web.devices().is_empty());
+        assert!(web.state().file_stamp.is_none());
+
+        // Re-creating the file externally is picked up on the very next check.
+        let replacement = pair_one(&desktop, "Replacement");
+        assert!(web.verify(&replacement, T0).is_some());
+        assert!(web.verify(&phone, T0).is_none());
+    }
+
+    #[test]
+    fn settled_cache_catches_corrupt_json_and_unreadable_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("web-devices.json");
+        let auth = auth_in(dir.path());
+        let phone = pair_one(&auth, "Phone");
+        let access = auth.verify(&phone, T0).unwrap();
+        let valid_bytes = std::fs::read(&file).unwrap();
+
+        // Warm the settled cache.
+        let later = settled_now(&file);
+        auth.refresh_at(&mut auth.state(), later).unwrap();
+        assert!(auth.state().file_stamp.is_some());
+
+        // Corrupt JSON of the exact same byte length revokes everyone immediately.
+        let corrupt = vec![b'{'; valid_bytes.len()];
+        std::fs::write(&file, &corrupt).unwrap();
+        assert!(auth.verify(&phone, T0).is_none());
+        assert!(access.revoked.is_cancelled());
+
+        // Restore valid file, warm cache again, then replace path with a directory.
+        std::fs::write(&file, &valid_bytes).unwrap();
+        assert!(auth.verify(&phone, T0).is_some());
+        let later2 = settled_now(&file);
+        auth.refresh_at(&mut auth.state(), later2).unwrap();
+        assert!(auth.state().file_stamp.is_some());
+
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(auth.verify(&phone, T0).is_none());
+        assert!(auth.state().file_stamp.is_none());
+
+        // Restoring the file lets the device back in.
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, &valid_bytes).unwrap();
+        assert!(auth.verify(&phone, T0).is_some());
+    }
+
+    #[test]
+    fn future_mtime_and_in_process_updates_never_trust_stale_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("web-devices.json");
+        let auth = auth_in(dir.path());
+        let phone = pair_one(&auth, "Phone");
+
+        // Clock skew: `now` earlier than the file's mtime (equivalent to a future mtime).
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let skewed_past = modified.checked_sub(Duration::from_secs(30)).unwrap();
+        auth.reset_disk_reads();
+        for _ in 0..5 {
+            auth.refresh_at(&mut auth.state(), skewed_past).unwrap();
+            assert!(auth.state().file_stamp.is_none());
+        }
+        assert_eq!(auth.disk_reads(), 5);
+
+        // Real future mtime on disk also forces disk reads on every `verify()`.
+        let future = SystemTime::now() + Duration::from_secs(60);
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(future).unwrap();
+        auth.reset_disk_reads();
+        for _ in 0..5 {
+            assert!(auth.verify(&phone, T0).is_some());
+            assert!(auth.state().file_stamp.is_none());
+        }
+        assert_eq!(auth.disk_reads(), 5);
+
+        // An in-process `update` (rename) clears any settled stamp so a subsequent same-tick
+        // external change is still observed.
+        let later = settled_now(&file);
+        auth.refresh_at(&mut auth.state(), later).unwrap();
+        assert!(auth.state().file_stamp.is_some());
+        let id = id_of(&auth, "Phone");
+        auth.rename(&id, "Desk phone").unwrap();
+        assert!(auth.state().file_stamp.is_none());
+    }
+
+    #[test]
+    fn concurrent_verify_and_external_revocation_never_serve_stale_access() {
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("web-devices.json");
+        let desktop = auth_in(dir.path());
+        let keys: Vec<String> = (0..12).map(|n| pair_one(&desktop, &format!("Device {n}"))).collect();
+        let victim_id = id_of(&desktop, "Device 0");
+        let later = settled_now(&file);
+
+        let web = auth_in(dir.path());
+        web.refresh_at(&mut web.state(), later).unwrap();
+        assert!(web.state().file_stamp.is_some());
+        let victim_access = web.verify(&keys[0], T0).unwrap();
+        let revoked_done = AtomicBool::new(false);
+
+        std::thread::scope(|s| {
+            for tid in 0..8 {
+                let web = Arc::clone(&web);
+                let victim_key = keys[0].as_str();
+                let keeper_key = keys[(tid % 11) + 1].as_str();
+                let victim_revoked = victim_access.revoked.clone();
+                let revoked_done = &revoked_done;
+                s.spawn(move || {
+                    for step in 0..200 {
+                        let saw_done = revoked_done.load(Ordering::Acquire);
+                        let victim_ok = web.verify(victim_key, T0).is_some();
+                        let victim_gone = web.is_removed(&victim_revoked);
+                        assert!(web.verify(keeper_key, T0).is_some(), "t{tid} s{step}: keeper refused");
+                        if saw_done {
+                            assert!(!victim_ok, "t{tid} s{step}: revoked device accepted after removal");
+                            assert!(victim_gone, "t{tid} s{step}: revoked token not cancelled");
+                        }
+                    }
+                });
+            }
+            desktop.remove(Some(&victim_id)).unwrap();
+            revoked_done.store(true, Ordering::Release);
+        });
+    }
+
+    #[test]
+    fn ct_eq_64_matches_exact_digest_and_rejects_any_byte_or_length_mismatch() {
+        let digest = key_hash_bytes("secret-key-example");
+        assert!(ct_eq_64(&digest, &digest));
+        assert!(!ct_eq_64(&digest[..63], &digest));
+        assert!(!ct_eq_64(b"", &digest));
+        let mut longer = digest.to_vec();
+        longer.push(b'0');
+        assert!(!ct_eq_64(&longer, &digest));
+        for pos in [0, 7, 8, 31, 32, 63] {
+            let mut mutated = digest;
+            mutated[pos] ^= 1;
+            assert!(!ct_eq_64(&mutated, &digest), "bit flip at byte {pos} matched");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_change_time_rejects_backdated_mtime_and_matches_abi_size() {
+        use std::os::windows::fs::FileTimesExt;
+
+        assert_eq!(win_stat::BASIC_INFO_SIZE, 104);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("web-devices.json");
+        let auth = auth_in(dir.path());
+        let phone = pair_one(&auth, "Phone");
+
+        // Forging old modified/created timestamps still bumps NTFS ChangeTime to now,
+        // so `GetFileInformationByName` keeps the file uncacheable during `RACY_CLEAN_WINDOW`.
+        let old = SystemTime::now() - RACY_CLEAN_WINDOW - Duration::from_secs(60);
+        let times = std::fs::FileTimes::new().set_modified(old).set_created(old);
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_times(times).unwrap();
+
+        let wide = win_stat::encode_wide(&file);
+        if let Some(outcome) = win_stat::query(wide.as_deref(), SystemTime::now()) {
+            assert!(matches!(outcome, StatOutcome::Uncacheable));
+            auth.reset_disk_reads();
+            assert!(auth.verify(&phone, T0).is_some());
+            assert!(auth.state().file_stamp.is_none());
+            assert_eq!(auth.disk_reads(), 1);
+        }
     }
 }
