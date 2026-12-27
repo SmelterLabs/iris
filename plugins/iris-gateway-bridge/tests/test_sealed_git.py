@@ -520,3 +520,275 @@ def test_odd_names_and_links_on_unix(tmp_path, marker):
     (store / "index").symlink_to(tmp_path / "index")
     with pytest.raises(git_changes.GitError):
         git_changes.collect_changes(str(root))
+
+
+# --------------------------------------------------------------------------- launcher, HEAD fast path, spawn counts, concurrency
+
+
+def _touch_exec(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"stub")
+    path.chmod(0o755)
+    return path
+
+
+def _git_subcommand(argv: tuple[str, ...]) -> str:
+    """Extract the git subcommand from argv (skipping leading ``-c k=v`` pairs)."""
+    idx = 1
+    while idx < len(argv):
+        if argv[idx] == "-c":
+            idx += 2
+            continue
+        return argv[idx]
+    return ""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Git for Windows launcher resolution")
+def test_find_git_resolves_windows_launcher_safely(tmp_path, monkeypatch):
+    git_root = tmp_path / "Git"
+    launcher = _touch_exec(git_root / "cmd" / "git.exe")
+    real_mingw = _touch_exec(git_root / "mingw64" / "bin" / "git.exe")
+
+    # Resolves Git/cmd/git.exe directly to sibling mingw64/bin/git.exe and skips relative/UNC entries.
+    decoy_cwd = tmp_path / "repo-cwd"
+    _touch_exec(decoy_cwd / "git.exe")
+    (decoy_cwd / "git.cmd").write_text("@echo decoy\r\n", encoding="utf-8")
+    monkeypatch.chdir(decoy_cwd)
+    monkeypatch.setenv(
+        "PATH",
+        os.pathsep.join(["", ".", r"\tools", r"\\127.0.0.1\share\bin", "//127.0.0.1/share/bin", f'"{launcher.parent}"']),
+    )
+    assert Path(sealed.find_git()) == real_mingw
+
+    # Falls back to ucrt64/mingw32 flavors when mingw64 is absent.
+    real_mingw.unlink()
+    real_ucrt = _touch_exec(git_root / "ucrt64" / "bin" / "git.exe")
+    monkeypatch.setenv("PATH", str(launcher.parent))
+    assert Path(sealed.find_git()) == real_ucrt
+
+    # Respects an earlier custom git.exe on PATH instead of jumping to Git/cmd.
+    custom = _touch_exec(tmp_path / "custom" / "bin" / "git.exe")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(custom.parent), str(launcher.parent)]))
+    assert Path(sealed.find_git()) == custom
+
+    # Respects an earlier non-.exe wrapper (git.cmd) by not rewriting a later cmd/git.exe launcher.
+    wrapper_dir = tmp_path / "wrappers"
+    wrapper_dir.mkdir()
+    (wrapper_dir / "git.cmd").write_text("@echo wrapper\r\n", encoding="utf-8")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(wrapper_dir), str(launcher.parent)]))
+    assert Path(sealed.find_git()) == launcher
+
+    # When launcher itself is a symlink (or reparse point), do not rewrite to sibling flavor.
+    monkeypatch.setattr(sealed, "is_link_status", lambda _info: True)
+    monkeypatch.setenv("PATH", str(launcher.parent) + os.pathsep)
+    assert Path(sealed.find_git()) == launcher
+
+    # When check() rejects a link leading away, skip that PATH entry cleanly.
+    monkeypatch.undo()
+    monkeypatch.setenv("PATH", os.pathsep.join([str(launcher.parent), str(custom.parent)]))
+    orig_check = sealed.check
+
+    def block_launcher(path: str) -> None:
+        if str(launcher.parent).casefold() in path.casefold():
+            raise sealed.LeadsAway("leads away")
+        orig_check(path)
+
+    monkeypatch.setattr(sealed, "check", block_launcher)
+    assert Path(sealed.find_git()) == custom
+
+
+def test_find_git_posix_mode_skips_windows_launcher_rewrite(tmp_path, monkeypatch):
+    cmd_dir = tmp_path / "Git" / "cmd"
+    posix_git = _touch_exec(cmd_dir / "git")
+    _touch_exec(tmp_path / "Git" / "mingw64" / "bin" / "git.exe")
+    monkeypatch.setattr(sealed.os, "name", "posix")
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", str(cmd_dir)]))
+    assert os.path.normcase(sealed.find_git()) == os.path.normcase(str(posix_git))
+
+
+def test_branch_fast_path_handles_edge_cases_and_fallbacks(tmp_path, monkeypatch):
+    # 1. Slashed branch, packed-refs, unborn branch, detached HEAD, linked worktree.
+    slashed = commit_repo(tmp_path / "slashed", {"notes.txt": "one\n"})
+    git(slashed, "checkout", "--quiet", "-b", "feat/sub/topic-1")
+    git(slashed, "pack-refs", "--all")
+    unborn = tmp_path / "unborn"
+    unborn.mkdir()
+    git(unborn, "init", "--quiet", "--initial-branch=main")
+    detached = commit_repo(tmp_path / "detached", {"notes.txt": "one\n"})
+    git(detached, "checkout", "--quiet", "--detach", "HEAD")
+    wt = tmp_path / "worktree-branch"
+    git(slashed, "worktree", "add", "--quiet", "-b", "wt/branch", str(wt))
+
+    spawned: list[str] = []
+    orig_popen = sealed.subprocess.Popen
+
+    def spy_popen(cmd, *args, **kwargs):
+        spawned.append(_git_subcommand(tuple(cmd)))
+        return orig_popen(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(sealed.subprocess, "Popen", spy_popen)
+    for root, expected in (
+        (slashed, "feat/sub/topic-1"),
+        (unborn, "main"),
+        (detached, None),
+        (wt, "wt/branch"),
+    ):
+        spawned.clear()
+        payload = git_changes.collect_changes(str(root))
+        assert payload["status"] == "ok"
+        assert payload["branch"] == expected, (root.name, payload["branch"])
+        assert "symbolic-ref" not in spawned, (root.name, spawned)
+
+    # 2. Fallback conditions: reftable, non-files refstorage, malformed/non-heads HEAD, symlinked HEAD.
+    git_dir = slashed / ".git"
+    assert sealed._read_head_branch(str(git_dir), str(git_dir), []) == "feat/sub/topic-1"
+
+    # Non-files extensions.refstorage forces fallback.
+    reftable_setting = [sealed.Setting(False, b"extensions.refstorage", b"reftable")]
+    assert sealed._read_head_branch(str(git_dir), str(git_dir), reftable_setting) is None
+
+    # Presence of a reftable folder forces fallback.
+    fake_git_dir = tmp_path / "fake-git"
+    fake_git_dir.mkdir()
+    (fake_git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    assert sealed._read_head_branch(str(fake_git_dir), str(fake_git_dir), []) == "main"
+    (fake_git_dir / "reftable").mkdir()
+    assert sealed._read_head_branch(str(fake_git_dir), str(fake_git_dir), []) is None
+    (fake_git_dir / "reftable").rmdir()
+
+    # Malformed / non-heads / wrong-length OID HEAD forces fallback.
+    for bad_head in (
+        "ref: refs/tags/v1\n",
+        "ref: refs/heads/bad..name\n",
+        "ref: refs/heads/bad name\n",
+        "ref: refs/heads/bad.lock\n",
+        "ref: refs/heads/foo.lock/bar\n",
+        "ref: refs/heads/@\n",
+        "ref: refs/heads/main \n",
+        "ref: refs/heads/main\n\n",
+        "ref: refs/heads/main\x00extra\n",
+        "ref: refs/heads/main\nextra\n",
+        "not-an-oid\n",
+    ):
+        (fake_git_dir / "HEAD").write_text(bad_head, encoding="utf-8")
+        assert sealed._read_head_branch(str(fake_git_dir), str(fake_git_dir), []) is None, bad_head
+
+    # Symlinked HEAD forces fallback to git symbolic-ref (and repo.branch() still succeeds).
+    (fake_git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    monkeypatch.setattr(sealed, "is_link_status", lambda _info: True)
+    assert sealed._read_head_branch(str(fake_git_dir), str(fake_git_dir), []) is None
+    spawned.clear()
+    payload = git_changes.collect_changes(str(slashed))
+    assert payload["status"] == "ok" and payload["branch"] == "feat/sub/topic-1"
+    assert "symbolic-ref" in spawned
+
+
+def test_spawn_count_is_reduced_for_changes_diff_and_status(tmp_path, monkeypatch):
+    """Count-based regression gate: holds deduplicated ls-files, HEAD fast path, and check-ignore."""
+    (tmp_path / "demo-app" / "src").mkdir(parents=True)
+    root = commit_repo(tmp_path / "demo-app", {"src/app.ts": "one\n", ".gitignore": "ignored_dir/\nnode_modules/\n"})
+    (root / "src" / "app.ts").write_text("two\n", encoding="utf-8")
+    for idx in range(4):
+        leaf = root / f"untracked_{idx}" / "mid" / "leaf"
+        leaf.mkdir(parents=True)
+        (leaf / f"f{idx}.txt").write_text("new\n", encoding="utf-8")
+    (root / "ignored_dir" / "a" / "b").mkdir(parents=True)
+    (root / "ignored_dir" / "a" / "b" / "x.txt").write_text("ignored\n", encoding="utf-8")
+
+    spawned: list[str] = []
+    orig_popen = sealed.subprocess.Popen
+
+    def spy_popen(cmd, *args, **kwargs):
+        spawned.append(_git_subcommand(tuple(cmd)))
+        return orig_popen(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(sealed.subprocess, "Popen", spy_popen)
+
+    # 1. collect_changes: <= 6 spawns on Windows (was 11), <= 5 on POSIX (was 6).
+    spawned.clear()
+    changes = git_changes.collect_changes(str(root))
+    assert changes["status"] == "ok" and changes["branch"] == "main"
+    assert "symbolic-ref" not in spawned
+    assert spawned.count("ls-files") <= 1, spawned
+    assert spawned.count("check-ignore") == 0, spawned
+    assert len(spawned) <= (6 if os.name == "nt" else 5), spawned
+
+    # 2. read_diff: <= 5 spawns on Windows (was 8), <= 3 on POSIX.
+    spawned.clear()
+    diff = git_changes.read_diff(str(root), "src/app.ts")
+    assert diff["status"] == "ok" and "+two" in diff["diff"]
+    assert len(spawned) <= (5 if os.name == "nt" else 3), spawned
+
+    # 3. describe_git_status (root and subfolder): <= 5 spawns on Windows (was 9), <= 4 on POSIX.
+    for target in (root, root / "src"):
+        spawned.clear()
+        status = file_tree.describe_git_status(str(target))
+        assert status["status"] == "ok"
+        assert spawned.count("ls-files") <= 1, spawned
+        assert len(spawned) <= (5 if os.name == "nt" else 4), spawned
+
+    # 4. Large ignored tree (> _FAST_SCAN_LIMIT dirs) + deep untracked dirs: at most 1 check-ignore.
+    if os.name == "nt":
+        nm = root / "node_modules"
+        for idx in range(sealed._FAST_SCAN_LIMIT + 20):
+            (nm / f"pkg_{idx:03d}").mkdir(parents=True)
+        spawned.clear()
+        assert file_tree.describe_git_status(str(root))["status"] == "ok"
+        assert spawned.count("check-ignore") == 1, spawned
+
+    # 5. Non-repo folder: only 1 rev-parse spawn (never overlaps config --list).
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    spawned.clear()
+    assert git_changes.collect_changes(str(plain))["status"] == "not_repo"
+    assert spawned == ["rev-parse"], spawned
+
+
+def test_hostile_config_and_concurrent_calls_stay_sealed(repo, marker):
+    plant_filter(repo, marker)
+    for key in ("core.fsmonitor", "core.sshCommand", "diff.external", "filter.demo.process"):
+        git(repo, "config", key, leaves(marker))
+    (repo / "notes.txt").write_text("two\n", encoding="utf-8", newline="")
+    marker.unlink(missing_ok=True)
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    def run_all(_idx: int):
+        c = git_changes.collect_changes(str(repo))
+        d = git_changes.read_diff(str(repo), "notes.txt")
+        s = file_tree.describe_git_status(str(repo))
+        return c, d, s
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(run_all, range(6)))
+    first = results[0]
+    for res in results[1:]:
+        assert res == first
+    assert first[0]["status"] == "ok" and first[0]["branch"] == "main"
+    assert "+two" in first[1]["diff"]
+    assert first[2]["status"] == "ok"
+    assert not marker.exists()
+
+
+def test_untracked_line_counting_deduplicates_parent_checks_safely(tmp_path, monkeypatch):
+    root = commit_repo(tmp_path / "demo-app", {"README.md": "# Demo\n"})
+    for sub in ("alpha", "beta"):
+        (root / sub).mkdir()
+        for idx in range(5):
+            (root / sub / f"f{idx}.txt").write_text("a\nb\n", encoding="utf-8")
+
+    checked: list[str] = []
+    orig_check = git_changes.check
+
+    def spy_check(path: str) -> None:
+        checked.append(path)
+        orig_check(path)
+
+    monkeypatch.setattr(git_changes, "check", spy_check)
+    payload = git_changes.collect_changes(str(root))
+    assert payload["status"] == "ok"
+    assert len(payload["untracked_lines"]) == 10
+    assert all(count == 2 for count in payload["untracked_lines"].values())
+    # 1 check in usable_folder + 2 unique parent dirs (alpha, beta), not 10 per-file checks.
+    parent_checks = [p for p in checked if os.path.basename(p) in ("alpha", "beta")]
+    assert len(parent_checks) == 2, parent_checks
