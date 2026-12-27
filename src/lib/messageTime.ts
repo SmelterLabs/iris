@@ -66,12 +66,41 @@ export function validTimeMs(value: number | null | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 }
 
+const YMD: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'numeric', day: 'numeric' };
+const TIME: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
+const WEEKDAY: Intl.DateTimeFormatOptions = { weekday: 'short' };
+const DATE_TIME: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', ...TIME };
+const DATE_YEAR_TIME: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'short', day: 'numeric', ...TIME };
+
+const MS_PER_DAY = 86_400_000;
+const MS_PER_MINUTE = 60_000;
+// Every IANA time zone offset since May 1972 is a whole number of minutes, so timestamps
+// from 1973 onward map cleanly to whole UTC minute buckets and local calendar days.
+const MIN_MINUTE_BUCKET_MS = 100_000_000_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
+const LABEL_CACHE_MAX = 2_048;
+
+interface CalendarDay {
+  day: number;
+  year: number;
+}
+
 // Building an Intl formatter is far more expensive than using one, and a transcript
 // formats hundreds of times with the same handful of shapes.
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
-function formatter(format: MessageTimeFormat, shape: string, options: Intl.DateTimeFormatOptions) {
-  const key = `${format.locale ?? ''}|${format.hour12 ?? ''}|${format.timeZone ?? ''}|${shape}`;
+function formatBaseKey(format: MessageTimeFormat): string {
+  if (!format.locale && format.hour12 === undefined && !format.timeZone) return '||';
+  return `${format.locale ?? ''}|${format.hour12 ?? ''}|${format.timeZone ?? ''}`;
+}
+
+function formatter(
+  format: MessageTimeFormat,
+  shape: string,
+  options: Intl.DateTimeFormatOptions,
+  baseKey = formatBaseKey(format),
+) {
+  const key = `${baseKey}|${shape}`;
   let found = formatters.get(key);
   if (!found) {
     found = new Intl.DateTimeFormat(format.locale, {
@@ -98,36 +127,224 @@ function yesterdayWord(format: MessageTimeFormat): string {
   return word;
 }
 
-/** Calendar day of a moment in the format's time zone, as a day count since the epoch. */
-function dayNumber(ms: number, format: MessageTimeFormat): number {
-  const parts = formatter(format, 'ymd', { year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(ms);
-  const read = (type: string) => Number(parts.find((part) => part.type === type)?.value);
-  return Math.round(Date.UTC(read('year'), read('month') - 1, read('day')) / 86_400_000);
+let defaultGregorian: boolean | null = null;
+const gregorianByLocale = new Map<string, boolean>();
+
+/**
+ * Local `Date` getters match `Intl.DateTimeFormat` calendar math when no explicit time
+ * zone is set and the locale uses the Gregorian calendar with Latin digits.
+ */
+function isGregorianLocale(locale: string | undefined): boolean {
+  if (locale === undefined) {
+    if (defaultGregorian === null) {
+      const resolved = new Intl.DateTimeFormat(undefined, YMD).resolvedOptions();
+      defaultGregorian = resolved.calendar === 'gregory' && resolved.numberingSystem === 'latn';
+    }
+    return defaultGregorian;
+  }
+  let ok = gregorianByLocale.get(locale);
+  if (ok === undefined) {
+    const resolved = new Intl.DateTimeFormat(locale, YMD).resolvedOptions();
+    ok = resolved.calendar === 'gregory' && resolved.numberingSystem === 'latn';
+    gregorianByLocale.set(locale, ok);
+  }
+  return ok;
 }
 
-function yearOf(ms: number, format: MessageTimeFormat): number {
-  const parts = formatter(format, 'ymd', { year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(ms);
-  return Number(parts.find((part) => part.type === 'year')?.value);
+function calendarDayFromParts(ms: number, format: MessageTimeFormat, baseKey: string): CalendarDay {
+  const parts = formatter(format, 'ymd', YMD, baseKey).formatToParts(ms);
+  let year = Number.NaN;
+  let month = Number.NaN;
+  let day = Number.NaN;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (part.type === 'year') year = Number(part.value);
+    else if (part.type === 'month') month = Number(part.value);
+    else if (part.type === 'day') day = Number(part.value);
+  }
+  return {
+    day: Math.round(Date.UTC(year, month - 1, day) / MS_PER_DAY),
+    year,
+  };
 }
 
-const TIME: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
+function putBounded<V>(cache: Map<string, V>, key: string, value: V): V {
+  if (cache.size >= LABEL_CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+  return value;
+}
+
+// Bounded minute-bucket calendar day cache for the `formatToParts` path (explicit time zone
+// or non-Gregorian calendar), covering both `nowMs` and `atMs` across renders and day rollovers.
+const partsDayCache = new Map<string, CalendarDay>();
+
+function calendarDayFromPartsCached(ms: number, format: MessageTimeFormat, baseKey: string): CalendarDay {
+  if (ms >= MIN_MINUTE_BUCKET_MS && ms <= MAX_DATE_MS) {
+    const minute = Math.floor(ms / MS_PER_MINUTE);
+    const key = format.timeZone
+      ? `${format.locale ?? ''}|${format.timeZone}|${minute}`
+      : `${format.locale ?? ''}||${minute}|${new Date(ms).getTimezoneOffset()}`;
+    const cached = partsDayCache.get(key);
+    if (cached !== undefined) return cached;
+    return putBounded(partsDayCache, key, calendarDayFromParts(ms, format, baseKey));
+  }
+  return calendarDayFromParts(ms, format, baseKey);
+}
+
+const weekdayLabels = new Map<string, string>();
+
+function weekdayWord(format: MessageTimeFormat, baseKey: string, weekday: number, atMs: number): string {
+  const key = `${format.locale ?? ''}|${weekday}`;
+  let word = weekdayLabels.get(key);
+  if (word === undefined) {
+    word = formatter(format, 'weekday', WEEKDAY, baseKey).format(atMs);
+    weekdayLabels.set(key, word);
+  }
+  return word;
+}
+
+// Bounded caches for formatted pieces:
+// - `timeLabels` caches time-of-day strings (at most 1,440 wall-clock minutes per locale/clock).
+// - `labelCache` caches minute-bucket date/time strings keyed by shape (`t`, `d`, `y`) so
+//   day rollovers reuse already-formatted labels instead of invalidating the entire transcript.
+const timeLabels = new Map<string, string>();
+const labelCache = new Map<string, string>();
+
+function cachedTimeLabel(
+  atMs: number,
+  format: MessageTimeFormat,
+  baseKey: string,
+  useLocal: boolean,
+  canBucket: boolean,
+  atMinute: number,
+  atOffset: number,
+): string {
+  if (!canBucket) return formatter(format, 'time', TIME, baseKey).format(atMs);
+  if (useLocal) {
+    const minuteOfDay = (((atMinute - atOffset) % 1440) + 1440) % 1440;
+    const key = `${format.locale ?? ''}|${format.hour12 ?? ''}|${minuteOfDay}`;
+    const hit = timeLabels.get(key);
+    if (hit !== undefined) return hit;
+    return putBounded(timeLabels, key, formatter(format, 'time', TIME, baseKey).format(atMs));
+  }
+  const key = format.timeZone
+    ? `${baseKey}|t|${atMinute}`
+    : `${baseKey}|t|${atMinute}|${atOffset}`;
+  const hit = labelCache.get(key);
+  if (hit !== undefined) return hit;
+  return putBounded(labelCache, key, formatter(format, 'time', TIME, baseKey).format(atMs));
+}
+
+function cachedDateLabel(
+  atMs: number,
+  format: MessageTimeFormat,
+  baseKey: string,
+  sameYear: boolean,
+  canBucket: boolean,
+  atMinute: number,
+  atOffset: number,
+): string {
+  const shape = sameYear ? 'date' : 'date-year';
+  const options = sameYear ? DATE_TIME : DATE_YEAR_TIME;
+  if (!canBucket) return formatter(format, shape, options, baseKey).format(atMs);
+  const key = format.timeZone
+    ? `${baseKey}|${sameYear ? 'd' : 'y'}|${atMinute}`
+    : `${baseKey}|${sameYear ? 'd' : 'y'}|${atMinute}|${atOffset}`;
+  const hit = labelCache.get(key);
+  if (hit !== undefined) return hit;
+  return putBounded(labelCache, key, formatter(format, shape, options, baseKey).format(atMs));
+}
 
 /**
  * The short label of a message time, as seen at `nowMs`. Calendar days are compared, not
  * elapsed hours, so 11:50 PM is `Yesterday` ten minutes later.
  */
 export function formatMessageTime(atMs: number, nowMs: number, format: MessageTimeFormat = {}): string {
-  const daysAgo = dayNumber(nowMs, format) - dayNumber(atMs, format);
-  const time = formatter(format, 'time', TIME).format(atMs);
-  if (daysAgo === 0) return time;
-  if (daysAgo === 1) return `${yesterdayWord(format)} ${time}`;
+  const baseKey = formatBaseKey(format);
+  const gregorian = isGregorianLocale(format.locale);
+  const useLocal = !format.timeZone && gregorian;
+
+  let nowDay: number;
+  let nowYear = Number.NaN;
+  let nowDate: Date | null = null;
+  if (useLocal) {
+    nowDate = new Date(nowMs);
+    if (nowMs >= MIN_MINUTE_BUCKET_MS && nowMs <= MAX_DATE_MS) {
+      nowDay = Math.floor((nowMs - nowDate.getTimezoneOffset() * MS_PER_MINUTE) / MS_PER_DAY);
+    } else {
+      nowYear = nowDate.getFullYear();
+      if (Number.isNaN(nowYear) || nowYear < 100) {
+        const nowDY = calendarDayFromParts(nowMs, format, baseKey);
+        nowDay = nowDY.day;
+        nowYear = nowDY.year;
+      } else {
+        nowDay = Math.round(Date.UTC(nowYear, nowDate.getMonth(), nowDate.getDate()) / MS_PER_DAY);
+      }
+    }
+  } else {
+    const nowDY = calendarDayFromPartsCached(nowMs, format, baseKey);
+    nowDay = nowDY.day;
+    nowYear = nowDY.year;
+  }
+
+  const canBucket = atMs >= MIN_MINUTE_BUCKET_MS && atMs <= MAX_DATE_MS && Number.isFinite(nowDay);
+  const atMinute = canBucket ? Math.floor(atMs / MS_PER_MINUTE) : 0;
+  let atDate: Date | null = null;
+  let atOffset = 0;
+  let atDay: number;
+  let atYear = Number.NaN;
+  let weekday = -1;
+  if (useLocal) {
+    atDate = new Date(atMs);
+    if (canBucket) {
+      atOffset = atDate.getTimezoneOffset();
+      atDay = Math.floor((atMs - atOffset * MS_PER_MINUTE) / MS_PER_DAY);
+    } else {
+      atYear = atDate.getFullYear();
+      if (Number.isNaN(atYear) || atYear < 100) {
+        const atDY = calendarDayFromParts(atMs, format, baseKey);
+        atDay = atDY.day;
+        atYear = atDY.year;
+      } else {
+        atDay = Math.round(Date.UTC(atYear, atDate.getMonth(), atDate.getDate()) / MS_PER_DAY);
+      }
+    }
+  } else {
+    if (canBucket && !format.timeZone) atOffset = new Date(atMs).getTimezoneOffset();
+    const atDY = calendarDayFromPartsCached(atMs, format, baseKey);
+    atDay = atDY.day;
+    atYear = atDY.year;
+    if (gregorian && Number.isFinite(atDay) && atYear >= 100) {
+      weekday = (((atDay + 4) % 7) + 7) % 7;
+    }
+  }
+
+  const daysAgo = nowDay - atDay;
+  if (daysAgo === 0) {
+    return cachedTimeLabel(atMs, format, baseKey, useLocal, canBucket, atMinute, atOffset);
+  }
+  if (daysAgo === 1) {
+    return `${yesterdayWord(format)} ${cachedTimeLabel(atMs, format, baseKey, useLocal, canBucket, atMinute, atOffset)}`;
+  }
   if (daysAgo > 1 && daysAgo < 7) {
-    return `${formatter(format, 'weekday', { weekday: 'short' }).format(atMs)} ${time}`;
+    if (useLocal && atDate !== null && weekday < 0) {
+      weekday = atDate.getDay();
+    }
+    const dayName =
+      weekday >= 0
+        ? weekdayWord(format, baseKey, weekday, atMs)
+        : formatter(format, 'weekday', WEEKDAY, baseKey).format(atMs);
+    return `${dayName} ${cachedTimeLabel(atMs, format, baseKey, useLocal, canBucket, atMinute, atOffset)}`;
   }
   // Older than a week, or ahead of this computer's clock by a day or more.
-  return yearOf(atMs, format) === yearOf(nowMs, format)
-    ? formatter(format, 'date', { month: 'short', day: 'numeric', ...TIME }).format(atMs)
-    : formatter(format, 'date-year', { year: 'numeric', month: 'short', day: 'numeric', ...TIME }).format(atMs);
+  if (useLocal) {
+    if (Number.isNaN(atYear) && atDate !== null) atYear = atDate.getFullYear();
+    if (Number.isNaN(nowYear) && nowDate !== null) nowYear = nowDate.getFullYear();
+  }
+  return cachedDateLabel(atMs, format, baseKey, atYear === nowYear, canBucket, atMinute, atOffset);
 }
 
 /** The full date and time with seconds and time zone, shown on hover and focus. */

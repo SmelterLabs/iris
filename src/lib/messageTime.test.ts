@@ -91,6 +91,183 @@ describe('formatMessageTime', () => {
     expect(plain(formatMessageTime(utc('2026-06-09T20:00:00'), utc('2026-06-10T03:00:00'), tokyo))).toBe('5:00 AM');
     expect(label('2026-06-09T20:00:00', '2026-06-10T03:00:00')).toBe('Yesterday 8:00 PM');
   });
+
+  it('matches reference Intl calendar math across DST, boundaries, pre-1970, and non-Gregorian locales', () => {
+    const refFormat = (atMs: number, nowMs: number, format: MessageTimeFormat = {}): string => {
+      const make = (options: Intl.DateTimeFormatOptions) =>
+        new Intl.DateTimeFormat(format.locale, {
+          ...options,
+          ...(format.hour12 === undefined ? {} : { hour12: format.hour12 }),
+          ...(format.timeZone ? { timeZone: format.timeZone } : {}),
+        });
+      const ymd = make({ year: 'numeric', month: 'numeric', day: 'numeric' });
+      const readDay = (ms: number) => {
+        const parts = ymd.formatToParts(ms);
+        const val = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+        return { day: Math.round(Date.UTC(val('year'), val('month') - 1, val('day')) / 86_400_000), year: val('year') };
+      };
+      const nowD = readDay(nowMs);
+      const atD = readDay(atMs);
+      const daysAgo = nowD.day - atD.day;
+      const time = make({ hour: 'numeric', minute: '2-digit' }).format(atMs);
+      if (daysAgo === 0) return time;
+      if (daysAgo === 1) {
+        const raw = new Intl.RelativeTimeFormat(format.locale, { numeric: 'auto' }).format(-1, 'day');
+        const word = raw.charAt(0).toLocaleUpperCase(format.locale) + raw.slice(1);
+        return `${word} ${time}`;
+      }
+      if (daysAgo > 1 && daysAgo < 7) {
+        return `${make({ weekday: 'short' }).format(atMs)} ${time}`;
+      }
+      return atD.year === nowD.year
+        ? make({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(atMs)
+        : make({ year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(atMs);
+    };
+
+    const formats: MessageTimeFormat[] = [
+      {},
+      { locale: 'en-US', hour12: true },
+      { locale: 'en-GB', hour12: false },
+      { locale: 'de-DE' },
+      { locale: 'th-TH' },
+      { locale: 'fa-IR' },
+      { locale: 'ar-EG' },
+      { locale: 'en-US-u-ca-hebrew' },
+      { locale: 'en-US', timeZone: 'America/New_York' },
+      { locale: 'en-US', timeZone: 'Asia/Kolkata' },
+      { locale: 'en-US', timeZone: 'Asia/Kathmandu' },
+      { locale: 'en-US', timeZone: 'Australia/Lord_Howe' },
+    ];
+    const anchors = [
+      Date.UTC(2026, 2, 8, 8, 30, 0), // US spring-forward DST day
+      Date.UTC(2026, 10, 1, 7, 30, 0), // US fall-back DST day
+      Date.UTC(2026, 0, 1, 0, 5, 0), // New Year boundary
+      Date.UTC(2024, 1, 29, 23, 59, 0), // Leap day
+      Date.UTC(1960, 4, 15, 12, 0, 0), // Negative (pre-1970) epoch ms
+      new Date(50, 5, 10, 12, 0, 0).getTime(), // Year < 100
+    ];
+    const offsets = [
+      -86_400_000 * 2,
+      0,
+      59_999.9,
+      60_000,
+      86_400_000 - 1_000,
+      86_400_000,
+      86_400_000 * 3,
+      86_400_000 * 7,
+      86_400_000 * 400,
+    ];
+    for (const fmt of formats) {
+      for (const nowMs of anchors) {
+        for (const off of offsets) {
+          const atMs = nowMs - off;
+          const expected = refFormat(atMs, nowMs, fmt);
+          expect(formatMessageTime(atMs, nowMs, fmt)).toBe(expected);
+          // Warm cache call must stay identical.
+          expect(formatMessageTime(atMs, nowMs, fmt)).toBe(expected);
+        }
+      }
+    }
+  });
+
+  it('throws RangeError for non-finite or out-of-range timestamps just like Intl', () => {
+    const valid = utc(NOW);
+    expect(() => formatMessageTime(Number.NaN, valid)).toThrow(RangeError);
+    expect(() => formatMessageTime(valid, Number.NaN)).toThrow(RangeError);
+    expect(() => formatMessageTime(Number.POSITIVE_INFINITY, valid)).toThrow(RangeError);
+    expect(() => formatMessageTime(valid, 9e15)).toThrow(RangeError);
+  });
+
+  it('avoids formatToParts on the local Gregorian path and reuses bounded minute-bucket labels', () => {
+    const countIntl = (fn: () => void) => {
+      let formatToPartsCalls = 0;
+      let formatCalls = 0;
+      const origFTP = Intl.DateTimeFormat.prototype.formatToParts;
+      const origFormatDesc = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, 'format')!;
+      Intl.DateTimeFormat.prototype.formatToParts = function (...args) {
+        formatToPartsCalls += 1;
+        return origFTP.apply(this, args);
+      };
+      Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', {
+        configurable: true,
+        get() {
+          const bound = origFormatDesc.get!.call(this) as (date?: number | Date) => string;
+          return (date?: number | Date) => {
+            formatCalls += 1;
+            return bound(date);
+          };
+        },
+      });
+      try {
+        fn();
+      } finally {
+        Intl.DateTimeFormat.prototype.formatToParts = origFTP;
+        Object.defineProperty(Intl.DateTimeFormat.prototype, 'format', origFormatDesc);
+      }
+      return { formatToPartsCalls, formatCalls };
+    };
+
+    // Fresh future year (2028) so earlier tests cannot pre-populate these buckets.
+    const baseNow = Date.UTC(2028, 5, 20, 16, 0, 0);
+    const burstOlder = Array.from({ length: 400 }, (_, i) => baseNow - 10 * 86_400_000 - i * 15_000);
+
+    // 1. Local path: 0 formatToParts calls (baseline ran 1,600) and <= 101 .format calls (baseline ran 800).
+    const coldLocal = countIntl(() => {
+      for (const ts of burstOlder) formatMessageTime(ts, baseNow);
+    });
+    expect(coldLocal.formatToPartsCalls).toBe(0);
+    expect(coldLocal.formatCalls).toBeLessThanOrEqual(101);
+
+    // 2. Day rollover in the same year reuses formatted date labels with 0 ICU calls.
+    const nextDayNow = baseNow + 86_400_000;
+    const rolloverLocal = countIntl(() => {
+      for (const ts of burstOlder) formatMessageTime(ts, nextDayNow);
+    });
+    expect(rolloverLocal.formatToPartsCalls).toBe(0);
+    expect(rolloverLocal.formatCalls).toBe(0);
+
+    // 3. Explicit timeZone: single-pass formatToParts + minute cache cuts 480 baseline calls to <= 32 cold / <= 1 rollover.
+    const ny: MessageTimeFormat = { locale: 'en-US', timeZone: 'America/New_York' };
+    const tzOlder = Array.from({ length: 120 }, (_, i) => baseNow - 12 * 86_400_000 - i * 15_000);
+    const coldTz = countIntl(() => {
+      for (const ts of tzOlder) formatMessageTime(ts, baseNow, ny);
+    });
+    expect(coldTz.formatToPartsCalls).toBeLessThanOrEqual(32);
+    expect(coldTz.formatCalls).toBeLessThanOrEqual(31);
+
+    const rolloverTz = countIntl(() => {
+      for (const ts of tzOlder) formatMessageTime(ts, nextDayNow, ny);
+    });
+    expect(rolloverTz.formatToPartsCalls).toBeLessThanOrEqual(1);
+    expect(rolloverTz.formatCalls).toBe(0);
+
+    // 4. Bounded cache stays accurate even after evicting past 2,048 distinct minute entries.
+    const overflowBase = Date.UTC(2028, 8, 15, 12, 0, 0);
+    const firstTs = overflowBase - 20 * 86_400_000;
+    const firstLabel = formatMessageTime(firstTs, overflowBase);
+    for (let i = 1; i <= 2_200; i += 1) {
+      formatMessageTime(firstTs - i * 60_000, overflowBase);
+    }
+    expect(formatMessageTime(firstTs, overflowBase)).toBe(firstLabel);
+
+    // 5. Local timezone offset change misses the minute cache instead of serving a stale entry.
+    const tzChangeTs = Date.UTC(2028, 9, 10, 12, 0, 0);
+    const tzChangeNow = Date.UTC(2028, 9, 25, 12, 0, 0);
+    formatMessageTime(tzChangeTs, tzChangeNow);
+    const origOffset = Date.prototype.getTimezoneOffset;
+    const shiftedOffset = new Date(tzChangeTs).getTimezoneOffset() + 60;
+    Date.prototype.getTimezoneOffset = function () {
+      return shiftedOffset;
+    };
+    try {
+      const afterOffsetChange = countIntl(() => {
+        formatMessageTime(tzChangeTs, tzChangeNow);
+      });
+      expect(afterOffsetChange.formatCalls).toBeGreaterThanOrEqual(1);
+    } finally {
+      Date.prototype.getTimezoneOffset = origOffset;
+    }
+  });
 });
 
 describe('the full time and the machine-readable value', () => {
