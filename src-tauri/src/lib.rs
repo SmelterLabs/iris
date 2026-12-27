@@ -1858,6 +1858,7 @@ pub fn run() {
                 };
                 let main_window = window_builder.build()?;
                 keep_running::watch_close(&main_window);
+                keep_running::watch_window_visibility(&main_window, !start_hidden);
                 // Voice calls on Linux: WebKitGTK captures no microphone until the setting is
                 // on, and refuses a permission request nobody answers. Both are done for this
                 // webview alone, and the request is granted to the Iris page for audio only.
@@ -1930,6 +1931,7 @@ pub fn run() {
         .manage(web_access::PairedDevices::default())
         .manage(web_access::PrivateAddressSeen::default())
         .manage(keep_running::Quitting::default())
+        .manage(keep_running::WindowVisibility::default())
         .invoke_handler(main_webview_only(tauri::generate_handler![
             get_app_bootstrap,
             save_ui_preferences,

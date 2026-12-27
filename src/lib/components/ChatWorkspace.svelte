@@ -3051,6 +3051,7 @@
         <h1
           class="iris-title-naming min-w-0 truncate text-sm italic iris-dim"
           data-title-state="naming"
+          data-step-motion
           title={headerTooltip}
         >
           <span class="sr-only">Naming this session</span>
@@ -3085,7 +3086,7 @@
           onclick={taskHandle.toggle}
         >
           {#if taskHandle.active > 0}
-            <span class="iris-activity-spinner" aria-hidden="true"></span>
+            <span class="iris-activity-spinner" data-step-motion aria-hidden="true"></span>
           {:else}
             <SidebarIcon name="terminal" size={12} />
           {/if}
@@ -3101,6 +3102,7 @@
           role="img"
           aria-label={activeRun?.status === 'waiting_for_approval' ? 'Needs Approval' : 'Streaming'}
           data-header-running
+          data-step-motion
         ></span>
       {:else if isRunning}
         <span
@@ -3112,6 +3114,7 @@
             class="h-1.5 w-1.5 animate-pulse rounded-full {activeRun?.status === 'waiting_for_approval'
               ? 'iris-dot-warn-glow'
               : 'iris-dot-accent'}"
+            data-step-motion
           ></span>
           {activeRun?.status === 'waiting_for_approval' ? 'Needs Approval' : 'Streaming'}
         </span>

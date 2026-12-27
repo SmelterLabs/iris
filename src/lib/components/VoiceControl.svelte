@@ -117,6 +117,7 @@
         class="h-1.5 w-1.5 shrink-0 rounded-full bg-current {call.status === 'listening' && !call.muted
           ? 'animate-pulse'
           : ''}"
+        data-step-motion
         aria-hidden="true"
       ></span>
       <span class="compact:min-w-0 compact:truncate">{label}</span>

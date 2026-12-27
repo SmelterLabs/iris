@@ -19,11 +19,73 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WindowEvent};
 
 /// Given to Iris when it is started at sign-in: it then starts without showing its window.
 pub const START_HIDDEN_ARG: &str = "--hidden";
+/// Emitted to the main webview (`bool`: shown) when the desktop window hides/minimises or returns.
+pub const WINDOW_VISIBLE_EVENT: &str = "iris://window-visible";
 const TRAY_ID: &str = "iris";
 
 /// Set once Quit Iris was chosen, so nothing on the way out is mistaken for "close the window".
 #[derive(Default)]
 pub struct Quitting(AtomicBool);
+
+/// Last visibility value sent to the main webview so resize/focus churn while visible is silent.
+pub struct WindowVisibility(AtomicBool);
+
+impl Default for WindowVisibility {
+    fn default() -> Self {
+        Self(AtomicBool::new(true))
+    }
+}
+
+impl WindowVisibility {
+    pub fn set_initial(&self, shown: bool) {
+        self.0.store(shown, Ordering::SeqCst);
+    }
+
+    /// Record `shown`, returning `Some(shown)` only when it differs from the previous value.
+    pub fn transition(&self, shown: bool) -> Option<bool> {
+        let prev = self.0.swap(shown, Ordering::SeqCst);
+        (prev != shown).then_some(shown)
+    }
+}
+
+/// Whether a window is actually shown on screen (not hidden to the tray and not minimised).
+/// On Windows, minimising reports a `0x0` inner size alongside `is_minimized() == true`.
+pub fn window_is_shown(visible: bool, minimized: bool, size: (u32, u32)) -> bool {
+    visible && !minimized && size.0 > 0 && size.1 > 0
+}
+
+/// Notify the main webview when the window's shown state flips.
+pub fn emit_window_visibility(app: &AppHandle, shown: bool) {
+    if let Some(state) = app.try_state::<WindowVisibility>() {
+        if state.transition(shown).is_some() {
+            let _ = app.emit_to(crate::MAIN_LABEL, WINDOW_VISIBLE_EVENT, shown);
+        }
+    }
+}
+
+/// Watch resize and focus events on the main window so the webview pauses animations when
+/// minimised or hidden (WebView2 keeps `document.visibilityState === 'visible'`).
+pub fn watch_window_visibility(window: &WebviewWindow, initially_shown: bool) {
+    let app = window.app_handle().clone();
+    if let Some(state) = app.try_state::<WindowVisibility>() {
+        state.set_initial(initially_shown);
+    }
+    let watched = window.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::Resized(size) => {
+            let visible = watched.is_visible().unwrap_or(true);
+            let minimized = watched.is_minimized().unwrap_or(false);
+            emit_window_visibility(&app, window_is_shown(visible, minimized, (size.width, size.height)));
+        }
+        WindowEvent::Focused(_) => {
+            let visible = watched.is_visible().unwrap_or(true);
+            let minimized = watched.is_minimized().unwrap_or(false);
+            let size = watched.inner_size().map(|s| (s.width, s.height)).unwrap_or((1, 1));
+            emit_window_visibility(&app, window_is_shown(visible, minimized, size));
+        }
+        _ => {}
+    });
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CloseAction {
@@ -48,6 +110,7 @@ pub fn show_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        emit_window_visibility(app, true);
     }
 }
 
@@ -76,6 +139,7 @@ pub fn watch_close(window: &WebviewWindow) {
         };
         api.prevent_close();
         let _ = closing.hide();
+        emit_window_visibility(&app, false);
         if tell {
             use tauri_plugin_dialog::DialogExt;
             // Remembered first: the notice is for once, even if saving it later fails.
@@ -381,5 +445,36 @@ mod tests {
         let refuses = |_: &[&str]| -> Result<(), String> { Err("Access is denied.".to_string()) };
         assert_eq!(write_login_entry(&entry, true, &refuses), Err("Access is denied.".to_string()));
         assert_eq!(write_login_entry(&entry, false, &refuses), Ok(()));
+    }
+
+    #[test]
+    fn window_visibility_reports_shown_only_when_visible_unminimised_and_non_empty() {
+        assert!(window_is_shown(true, false, (1280, 840)));
+        // Minimised on macOS/Linux (size non-zero) or Windows (size 0x0).
+        assert!(!window_is_shown(true, true, (1280, 840)));
+        assert!(!window_is_shown(true, true, (0, 0)));
+        assert!(!window_is_shown(true, false, (0, 0)));
+        // Hidden to tray or started with --hidden.
+        assert!(!window_is_shown(false, false, (1280, 840)));
+        assert!(!window_is_shown(false, true, (0, 0)));
+    }
+
+    #[test]
+    fn window_visibility_emits_only_on_actual_transitions() {
+        let vis = WindowVisibility::default();
+        // Repeated resize/focus events while visible produce no transition.
+        assert_eq!(vis.transition(true), None);
+        assert_eq!(vis.transition(true), None);
+        // Minimising or hiding transitions once.
+        assert_eq!(vis.transition(false), Some(false));
+        assert_eq!(vis.transition(false), None);
+        // Restoring transitions once.
+        assert_eq!(vis.transition(true), Some(true));
+        assert_eq!(vis.transition(true), None);
+
+        // Starting hidden records false without emitting, then showing transitions to true.
+        vis.set_initial(false);
+        assert_eq!(vis.transition(false), None);
+        assert_eq!(vis.transition(true), Some(true));
     }
 }

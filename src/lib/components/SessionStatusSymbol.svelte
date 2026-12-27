@@ -24,7 +24,7 @@
 {#if symbol === 'read'}
   <span class="slot" data-symbol="read"></span>
 {:else}
-  <span class="slot {symbol}" data-symbol={symbol} role="status" aria-label={label ?? undefined}>
+  <span class="slot {symbol}" data-symbol={symbol} data-step-motion role="status" aria-label={label ?? undefined}>
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
       {#if symbol === 'approval'}
         <rect

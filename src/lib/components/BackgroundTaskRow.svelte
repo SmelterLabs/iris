@@ -98,7 +98,7 @@
       aria-hidden="true"
     >
       {#if indicatorTone === 'running'}
-        <svg class="iris-task-spinner" viewBox="0 0 12 12" width="11" height="11" data-task-spinner>
+        <svg class="iris-task-spinner" viewBox="0 0 12 12" width="11" height="11" data-task-spinner data-step-motion>
           <circle class="iris-task-spinner-track" cx="6" cy="6" r="4.25" fill="none" stroke-width="1.5" />
           <circle
             class="iris-task-spinner-arc"

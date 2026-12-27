@@ -196,6 +196,7 @@
           aria-hidden="true"
           data-agent-pane-spinner={tasks ? undefined : true}
           data-task-pane-spinner={tasks ? true : undefined}
+          data-step-motion
         >
           <circle class="iris-working-spinner-track" cx="6" cy="6" r="4.25" fill="none" stroke-width="1.5" />
           <circle
