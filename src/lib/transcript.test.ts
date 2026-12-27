@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { appendRunSteer, applyRunStreamPayload, createInitialRunState } from './runs';
 import {
   ACTIVITY_DETAIL_LIMIT,
@@ -15,6 +15,7 @@ import {
   foldedVisibleItems,
   formatDuration,
   formatElapsed,
+  formatJsonObjectBounded,
   formatToolArgs,
   formatToolResult,
   highestMessageId,
@@ -711,6 +712,225 @@ describe('activity line text', () => {
     const long = formatToolResult('y'.repeat(ACTIVITY_DETAIL_LIMIT + 500)).body;
     expect(long.length).toBeLessThan(ACTIVITY_DETAIL_LIMIT + 80);
     expect(long).toContain('500 more characters not shown');
+  });
+
+  it('matches JSON.parse + JSON.stringify prefix parity on large tool args and results', () => {
+    const suffixRe = /^\n… [0-9,]+ more characters not shown$/;
+    const bs = String.fromCharCode(92);
+    const cases: Array<[string, string]> = [
+      ['empty_containers', JSON.stringify({ a: {}, b: [], c: [{}], pad: 'x'.repeat(25_000) })],
+      ['numbers_norm', `{"z":-0,"a":1.0,"b":1e+2,"c":1e500,"d":-1e500,"e":0.0000001,"pad":"${'x'.repeat(25_000)}"}`],
+      ['escapes_unicode', `{"s":"${bs}u0041${bs}u000A${bs}u001B${bs}/${bs}"${bs}${bs}${bs}uD83D${bs}uDE00${bs}uD83D ${bs}uDC00","pad":"${'y'.repeat(25_000)}"}`],
+      ['surrogate_boundary_even', `{"s":"${'a'.repeat(ACTIVITY_DETAIL_LIMIT - 10)}😀😀😀😀${'b'.repeat(5_000)}"}`],
+      ['surrogate_boundary_odd', `{"s":"${'a'.repeat(ACTIVITY_DETAIL_LIMIT - 11)}😀😀😀😀${'b'.repeat(5_000)}"}`],
+      ['deep_200', (() => {
+        let s = '{"v":1}';
+        for (let i = 0; i < 200; i += 1) s = `{"n":${s}}`;
+        return `${s}${' '.repeat(20_000)}`;
+      })()],
+      ['huge_single_string', JSON.stringify({ path: '/workspace/demo-app/src/big.ts', content: 'export const x = "ok";\n'.repeat(12_000) })],
+      ['structured_matches', JSON.stringify({ matches: Array.from({ length: 2_000 }, (_, i) => ({ path: `src/f_${i}.ts`, line: i + 1, content: `item_${i}` })) })],
+    ];
+
+    for (const [label, raw] of cases) {
+      const expectedPretty = JSON.stringify(JSON.parse(raw), null, 2);
+      const gotArgs = formatToolArgs(raw);
+      expect(gotArgs.slice(0, ACTIVITY_DETAIL_LIMIT), `${label} args prefix`).toBe(
+        expectedPretty.slice(0, ACTIVITY_DETAIL_LIMIT),
+      );
+      expect(gotArgs.slice(ACTIVITY_DETAIL_LIMIT), `${label} args suffix`).toMatch(suffixRe);
+
+      const gotRes = formatToolResult(raw);
+      expect(gotRes.meta, `${label} result meta`).toBeNull();
+      if (label !== 'huge_single_string') {
+        expect(gotRes.body.slice(0, ACTIVITY_DETAIL_LIMIT), `${label} result prefix`).toBe(
+          expectedPretty.slice(0, ACTIVITY_DETAIL_LIMIT),
+        );
+        expect(gotRes.body.slice(ACTIVITY_DETAIL_LIMIT), `${label} result suffix`).toMatch(suffixRe);
+      } else {
+        const expectedContent = (JSON.parse(raw) as { content: string }).content;
+        expect(gotRes.body.slice(0, ACTIVITY_DETAIL_LIMIT), `${label} content prefix`).toBe(
+          expectedContent.slice(0, ACTIVITY_DETAIL_LIMIT),
+        );
+        expect(gotRes.body.slice(ACTIVITY_DETAIL_LIMIT), `${label} content suffix`).toMatch(suffixRe);
+      }
+    }
+
+    // Small/medium payloads (<= ACTIVITY_DETAIL_LIMIT) stay 100% byte-identical.
+    for (const small of [
+      JSON.stringify({ command: 'pnpm test', cwd: '/workspace/demo-app' }),
+      JSON.stringify({ path: '/workspace/demo-app/src/app.ts', content: 'const n = 1;\n'.repeat(300) }),
+      JSON.stringify({ items: Array.from({ length: 120 }, (_, i) => ({ id: i, ok: true })) }),
+    ]) {
+      const pretty = JSON.stringify(JSON.parse(small), null, 2);
+      const expected = pretty.length <= ACTIVITY_DETAIL_LIMIT
+        ? pretty
+        : `${pretty.slice(0, ACTIVITY_DETAIL_LIMIT)}\n… ${(pretty.length - ACTIVITY_DETAIL_LIMIT).toLocaleString('en-US')} more characters not shown`;
+      expect(formatToolArgs(small)).toBe(expected);
+    }
+  });
+
+  it('extracts metadata and ordered sections from large tool results without full parse', () => {
+    const suffixRe = /^\n… [0-9,]+ more characters not shown$/;
+    const bigOut = 'stdout line: ok\n'.repeat(25_000);
+
+    const term = formatToolResult(
+      JSON.stringify({ output: bigOut, exit_code: 2, cwd: '/workspace/demo-app' }),
+    );
+    expect(term.meta).toBe('exit 2 · /workspace/demo-app');
+    expect(term.body.slice(0, ACTIVITY_DETAIL_LIMIT)).toBe(bigOut.slice(0, ACTIVITY_DETAIL_LIMIT));
+    expect(term.body.slice(ACTIVITY_DETAIL_LIMIT)).toMatch(suffixRe);
+
+    // Out-of-order section keys preserve fixed output -> ... -> content ordering.
+    const reordered = formatToolResult(
+      JSON.stringify({ content: 'c'.repeat(40_000), output: 'first', exit_code: 0 }),
+    );
+    expect(reordered.meta).toBe('exit 0');
+    expect(reordered.body.slice(0, ACTIVITY_DETAIL_LIMIT)).toBe(
+      `first\n\n${'c'.repeat(ACTIVITY_DETAIL_LIMIT - 7)}`,
+    );
+    expect(reordered.body.slice(ACTIVITY_DETAIL_LIMIT)).toMatch(suffixRe);
+
+    // Short output + huge stderr combines sections with [stderr] header.
+    const bigErr = 'err!\n'.repeat(10_000);
+    const combined = formatToolResult(
+      JSON.stringify({ output: 'ok', stderr: bigErr, exit_code: 1, cwd: '/workspace/demo-app' }),
+    );
+    expect(combined.meta).toBe('exit 1 · /workspace/demo-app');
+    expect(combined.body.slice(0, ACTIVITY_DETAIL_LIMIT)).toBe(
+      `ok\n\n[stderr]\n${bigErr}`.slice(0, ACTIVITY_DETAIL_LIMIT),
+    );
+
+    // Empty string section falls through to pretty-printed JSON while keeping meta.
+    const emptyOut = formatToolResult(
+      JSON.stringify({
+        exit_code: 0,
+        output: '',
+        items: Array.from({ length: 1_000 }, (_, i) => ({ id: i, v: 'x'.repeat(25) })),
+      }),
+    );
+    expect(emptyOut.meta).toBe('exit 0');
+    expect(emptyOut.body.startsWith('{\n  "exit_code": 0,')).toBe(true);
+  });
+
+  it('falls back to raw truncated text on non-JSON and malformed large payloads', () => {
+    const bs = String.fromCharCode(92);
+    const plain = 'plain log line\n'.repeat(3_000);
+    expect(formatToolArgs(plain).slice(0, ACTIVITY_DETAIL_LIMIT)).toBe(plain.slice(0, ACTIVITY_DETAIL_LIMIT));
+    expect(formatToolResult(plain)).toEqual({
+      meta: null,
+      body: `${plain.slice(0, ACTIVITY_DETAIL_LIMIT)}\n… ${(plain.length - ACTIVITY_DETAIL_LIMIT).toLocaleString('en-US')} more characters not shown`,
+    });
+
+    const malformed = [
+      `{"content":"${'a'.repeat(30_000)}}`,
+      `{"content":"bad${bs}xescape${'a'.repeat(30_000)}"}`,
+      `{"content":"${'a'.repeat(30_000)}",}`,
+      `{"a":1} {"b":"${'a'.repeat(30_000)}"}`,
+      `{"n":01,"pad":"${'a'.repeat(30_000)}"}`,
+      `{"s":"raw\u0007ctrl${'a'.repeat(30_000)}"}`,
+    ];
+    for (const raw of malformed) {
+      const expected = `${raw.slice(0, ACTIVITY_DETAIL_LIMIT)}\n… ${(raw.length - ACTIVITY_DETAIL_LIMIT).toLocaleString('en-US')} more characters not shown`;
+      expect(formatToolArgs(raw)).toBe(expected);
+      expect(formatToolResult(raw)).toEqual({ meta: null, body: expected });
+    }
+
+    // Exact ACTIVITY_DETAIL_LIMIT boundary: pretty output == limit is not truncated; limit + 1 is.
+    const padPrefix = ' '.repeat(5_000);
+    const exactKeyLen = ACTIVITY_DETAIL_LIMIT - '{\n  "a": ""\n}'.length;
+    const exactRaw = `${padPrefix}{"a":"${'x'.repeat(exactKeyLen)}"}`;
+    const exactPretty = JSON.stringify(JSON.parse(exactRaw), null, 2);
+    expect(exactPretty.length).toBe(ACTIVITY_DETAIL_LIMIT);
+    expect(formatToolArgs(exactRaw)).toBe(exactPretty);
+
+    const overOneRaw = `${padPrefix}{"a":"${'x'.repeat(exactKeyLen + 1)}"}`;
+    const overOneOut = formatToolArgs(overOneRaw);
+    expect(overOneOut.slice(0, ACTIVITY_DETAIL_LIMIT)).toBe(
+      JSON.stringify(JSON.parse(overOneRaw), null, 2).slice(0, ACTIVITY_DETAIL_LIMIT),
+    );
+    expect(overOneOut.slice(ACTIVITY_DETAIL_LIMIT)).toBe('\n… 1 more characters not shown');
+  });
+
+  it('stays bounded on multi-hundred-KB payloads without calling JSON.parse or JSON.stringify', () => {
+    const bigCode = 'export function handleRequest(req: string) { return req.trim(); }\n'.repeat(8_000);
+    const writeArgs = JSON.stringify({ path: '/workspace/demo-app/src/generated.ts', content: bigCode });
+    const structRes = JSON.stringify({
+      matches: Array.from({ length: 6_000 }, (_, i) => ({
+        path: `src/mod_${i}.ts`,
+        line: i + 1,
+        content: `const item_${i} = computeValue(${i});`,
+      })),
+    });
+    const termRes = JSON.stringify({ output: bigCode, exit_code: 0, cwd: '/workspace/demo-app' });
+
+    // Bounded scan inspects only O(ACTIVITY_DETAIL_LIMIT) characters out of >500 KB.
+    const boundedArgs = formatJsonObjectBounded(writeArgs, ACTIVITY_DETAIL_LIMIT);
+    const boundedStruct = formatJsonObjectBounded(structRes, ACTIVITY_DETAIL_LIMIT);
+    expect(boundedArgs?.truncated).toBe(true);
+    expect(boundedStruct?.truncated).toBe(true);
+    expect(boundedArgs!.charsScanned).toBeLessThan(ACTIVITY_DETAIL_LIMIT + 1_000);
+    expect(boundedStruct!.charsScanned).toBeLessThan(ACTIVITY_DETAIL_LIMIT + 1_000);
+    expect(boundedArgs!.charsScanned).toBeLessThan(writeArgs.length / 20);
+    expect(boundedStruct!.charsScanned).toBeLessThan(structRes.length / 20);
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      expect(formatToolArgs(writeArgs).length).toBeGreaterThan(ACTIVITY_DETAIL_LIMIT);
+      expect(formatToolResult(structRes).body.length).toBeGreaterThan(ACTIVITY_DETAIL_LIMIT);
+      const resTerm = formatToolResult(termRes);
+      expect(resTerm.meta).toBe('exit 0 · /workspace/demo-app');
+      expect(resTerm.body.length).toBeGreaterThan(ACTIVITY_DETAIL_LIMIT);
+      expect(parseSpy).toHaveBeenCalledTimes(0);
+      expect(stringifySpy).toHaveBeenCalledTimes(0);
+    } finally {
+      parseSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it('matches JSON.parse + JSON.stringify across 100 seeded randomized valid JSON objects', () => {
+    const suffixRe = /^\n… [0-9,]+ more characters not shown$/;
+    let state = 0x10f00d12;
+    const next = () => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const samples = ['', 'alpha', 'line1\nline2\t"q"\\s/f', '日本語 🚀😀', 'ctrl:\u0001\u001b'];
+    const makeVal = (depth: number): unknown => {
+      const r = next();
+      if (depth >= 3 || r < 0.35) return `${samples[Math.floor(next() * samples.length)]}${'z'.repeat(Math.floor(next() * 180))}`;
+      if (r < 0.5) return Math.round((next() - 0.5) * 1e6) / (next() < 0.5 ? 1 : 100);
+      if (r < 0.6) return next() < 0.5;
+      if (r < 0.68) return null;
+      if (r < 0.76) return next() < 0.5 ? {} : [];
+      if (r < 0.88) return Array.from({ length: Math.floor(next() * 5) + 1 }, () => makeVal(depth + 1));
+      const o: Record<string, unknown> = {};
+      for (let k = 0; k < Math.floor(next() * 4) + 1; k += 1) o[`k_${k}`] = makeVal(depth + 1);
+      return o;
+    };
+
+    for (let i = 0; i < 100; i += 1) {
+      const target = i < 20 ? 500 + Math.floor(next() * 12_000) : 21_000 + Math.floor(next() * 18_000);
+      const obj: Record<string, unknown> = {};
+      let raw = '{}';
+      let idx = 0;
+      while (raw.length < target) {
+        obj[`f_${idx++}`] = makeVal(1);
+        raw = JSON.stringify(obj);
+      }
+      const expectedPretty = JSON.stringify(JSON.parse(raw), null, 2);
+      const got = formatToolArgs(raw);
+      if (expectedPretty.length <= ACTIVITY_DETAIL_LIMIT) {
+        expect(got).toBe(expectedPretty);
+      } else {
+        expect(got.slice(0, ACTIVITY_DETAIL_LIMIT)).toBe(expectedPretty.slice(0, ACTIVITY_DETAIL_LIMIT));
+        expect(got.slice(ACTIVITY_DETAIL_LIMIT)).toMatch(suffixRe);
+      }
+    }
   });
 
   it('describes what a running turn is doing right now', () => {

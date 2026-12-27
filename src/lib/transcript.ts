@@ -465,15 +465,902 @@ export function isToolResultError(raw: string | null | undefined): boolean {
   return false;
 }
 
+const DETAIL_JSON_FAST_THRESHOLD = ACTIVITY_DETAIL_LIMIT;
+const DETAIL_RESULT_TAIL_WINDOW = 4_096;
+const DETAIL_RESULT_CONTAINER_SCAN = 4_096;
+const DETAIL_RESULT_KEY_LIMIT = 128;
+const DETAIL_RESULT_CWD_LIMIT = 4_096;
+const DETAIL_RESULT_SECTION_KEYS = ['output', 'stdout', 'stderr', 'error', 'result', 'content'] as const;
+type DetailResultSectionKey = (typeof DETAIL_RESULT_SECTION_KEYS)[number];
+const DETAIL_RESULT_SECTION_SET: ReadonlySet<string> = new Set(DETAIL_RESULT_SECTION_KEYS);
+
+let detailIndentCache = '  '.repeat(32);
+
+function detailIndent(depth: number): string {
+  const needed = depth * 2;
+  while (detailIndentCache.length < needed) detailIndentCache += detailIndentCache;
+  return detailIndentCache.slice(0, needed);
+}
+
+function formatDetailTruncation(prefix: string, rest: number): string {
+  return `${prefix}\n… ${Math.max(1, rest).toLocaleString('en-US')} more characters not shown`;
+}
+
 function clipDetail(text: string): string {
   if (text.length <= ACTIVITY_DETAIL_LIMIT) return text;
-  const rest = text.length - ACTIVITY_DETAIL_LIMIT;
-  return `${text.slice(0, ACTIVITY_DETAIL_LIMIT)}\n… ${rest.toLocaleString('en-US')} more characters not shown`;
+  return formatDetailTruncation(text.slice(0, ACTIVITY_DETAIL_LIMIT), text.length - ACTIVITY_DETAIL_LIMIT);
+}
+
+function isDetailJsonWs(c: number): boolean {
+  return c === 32 || c === 9 || c === 10 || c === 13;
+}
+
+function isDetailTrimWs(raw: string, i: number): boolean {
+  const c = raw.charCodeAt(i);
+  if (c === 32 || (c >= 9 && c <= 13)) return true;
+  return c >= 160 && /\s/.test(raw[i]);
+}
+
+function skipDetailWs(raw: string, pos: number, end: number): number {
+  while (pos < end && isDetailJsonWs(raw.charCodeAt(pos))) pos += 1;
+  return pos;
+}
+
+function skipDetailWsBack(raw: string, pos: number, min: number): number {
+  while (pos >= min && isDetailJsonWs(raw.charCodeAt(pos))) pos -= 1;
+  return pos;
+}
+
+function detailJsonObjectBounds(raw: string): [number, number] | null {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && isDetailTrimWs(raw, start)) start += 1;
+  while (end > start && isDetailTrimWs(raw, end - 1)) end -= 1;
+  if (end - start < 2) return null;
+  if (raw.charCodeAt(start) !== 123 /* '{' */ || raw.charCodeAt(end - 1) !== 125 /* '}' */) return null;
+  return [start, end];
+}
+
+function isDetailEscapedQuote(raw: string, quotePos: number): boolean {
+  let i = quotePos - 1;
+  let slashes = 0;
+  while (i >= 0 && raw.charCodeAt(i) === 92 /* '\\' */) {
+    slashes += 1;
+    i -= 1;
+  }
+  return (slashes & 1) === 1;
+}
+
+function detailValidTailEnd(raw: string, start: number, end: number): boolean {
+  const last = skipDetailWsBack(raw, end - 2, start + 1);
+  if (last < start + 1) return true; // empty `{}`
+  const c = raw.charCodeAt(last);
+  return (
+    (c === 34 /* '"' */ && !isDetailEscapedQuote(raw, last)) ||
+    c === 125 /* '}' */ ||
+    c === 93 /* ']' */ ||
+    (c >= 48 && c <= 57) ||
+    c === 101 /* 'e' */ ||
+    c === 108 /* 'l' */
+  );
+}
+
+function detailHexVal(c: number): number {
+  if (c >= 48 && c <= 57) return c - 48;
+  if (c >= 65 && c <= 70) return c - 55;
+  if (c >= 97 && c <= 102) return c - 87;
+  return -1;
+}
+
+function detailParseHex4(raw: string, pos: number, end: number): number {
+  if (pos + 4 > end) return -1;
+  const a = detailHexVal(raw.charCodeAt(pos));
+  const b = detailHexVal(raw.charCodeAt(pos + 1));
+  const c = detailHexVal(raw.charCodeAt(pos + 2));
+  const d = detailHexVal(raw.charCodeAt(pos + 3));
+  if ((a | b | c | d) < 0) return -1;
+  return (a << 12) | (b << 8) | (c << 4) | d;
+}
+
+const DETAIL_BS = String.fromCharCode(92);
+
+function detailHex4Lower(cp: number): string {
+  return cp.toString(16).padStart(4, '0');
+}
+
+function detailCanonicalBmp(cp: number): string {
+  switch (cp) {
+    case 8: return `${DETAIL_BS}b`;
+    case 9: return `${DETAIL_BS}t`;
+    case 10: return `${DETAIL_BS}n`;
+    case 12: return `${DETAIL_BS}f`;
+    case 13: return `${DETAIL_BS}r`;
+    case 34: return `${DETAIL_BS}"`;
+    case 92: return `${DETAIL_BS}${DETAIL_BS}`;
+    default:
+      return cp < 0x20 ? `${DETAIL_BS}u${detailHex4Lower(cp)}` : String.fromCharCode(cp);
+  }
+}
+
+function detailScanNumber(raw: string, start: number, end: number): { end: number; needsNorm: boolean } | null {
+  let i = start;
+  let needsNorm = false;
+  if (raw.charCodeAt(i) === 45 /* '-' */) {
+    i += 1;
+    if (i >= end) return null;
+  }
+  const firstDigit = raw.charCodeAt(i);
+  if (firstDigit === 48 /* '0' */) {
+    i += 1;
+    if (i - start === 2) needsNorm = true; // `-0` -> `0`
+  } else if (firstDigit >= 49 && firstDigit <= 57) {
+    i += 1;
+    while (i < end) {
+      const c = raw.charCodeAt(i);
+      if (c < 48 || c > 57) break;
+      i += 1;
+    }
+  } else {
+    return null;
+  }
+  if (i < end && raw.charCodeAt(i) === 46 /* '.' */) {
+    needsNorm = true;
+    i += 1;
+    if (i >= end) return null;
+    const fd = raw.charCodeAt(i);
+    if (fd < 48 || fd > 57) return null;
+    i += 1;
+    while (i < end) {
+      const c = raw.charCodeAt(i);
+      if (c < 48 || c > 57) break;
+      i += 1;
+    }
+  }
+  if (i < end && (raw.charCodeAt(i) === 101 /* 'e' */ || raw.charCodeAt(i) === 69 /* 'E' */)) {
+    needsNorm = true;
+    i += 1;
+    if (i < end && (raw.charCodeAt(i) === 43 /* '+' */ || raw.charCodeAt(i) === 45 /* '-' */)) i += 1;
+    if (i >= end) return null;
+    const ed = raw.charCodeAt(i);
+    if (ed < 48 || ed > 57) return null;
+    i += 1;
+    while (i < end) {
+      const c = raw.charCodeAt(i);
+      if (c < 48 || c > 57) break;
+      i += 1;
+    }
+  }
+  if (i < end) {
+    const next = raw.charCodeAt(i);
+    if (!isDetailJsonWs(next) && next !== 44 && next !== 125 && next !== 93) return null;
+  }
+  if (i - start > 15) needsNorm = true;
+  return { end: i, needsNorm };
+}
+
+export interface BoundedJsonFormatResult {
+  text: string;
+  truncated: boolean;
+  charsScanned: number;
+}
+
+/**
+ * Streams a JSON object directly into 2-space pretty-printed output and stops as soon as
+ * `limit` characters have been emitted, avoiding full `JSON.parse` + `JSON.stringify` on
+ * multi-hundred-KB / multi-MB tool payloads. Validates JSON syntax up to the cut and at
+ * the closing edge; returns `null` on invalid JSON so callers fall back to raw text.
+ *
+ * Note: syntax errors buried strictly after the `limit`-character cut (and before the
+ * validated closing edge) are not inspected so work remains O(limit).
+ */
+export function formatJsonObjectBounded(
+  raw: string,
+  limit = ACTIVITY_DETAIL_LIMIT,
+): BoundedJsonFormatResult | null {
+  const bounds = detailJsonObjectBounds(raw);
+  if (!bounds) return null;
+  const [start, end] = bounds;
+  if (!detailValidTailEnd(raw, start, end)) return null;
+
+  const chunks: string[] = [];
+  let outLen = 0;
+  let exceeded = false;
+  let excess = 0;
+
+  const emit = (s: string): boolean => {
+    if (s.length === 0) return true;
+    if (outLen + s.length <= limit) {
+      chunks.push(s);
+      outLen += s.length;
+      return true;
+    }
+    const take = limit - outLen;
+    if (take > 0) chunks.push(s.slice(0, take));
+    excess = outLen + s.length - limit;
+    outLen = limit;
+    exceeded = true;
+    return false;
+  };
+
+  const emitJsonString = (strStart: number): number => {
+    let p = strStart + 1;
+    if (!emit('"')) return p;
+    while (p < end && !exceeded) {
+      const runStart = p;
+      const maxRun = limit - outLen + 1;
+      while (p < end) {
+        const c = raw.charCodeAt(p);
+        if (c === 34 /* '"' */ || (c >= 0xd800 && c <= 0xdfff)) break;
+        if (c === 92 /* '\\' */) {
+          if (p + 1 >= end) return -1;
+          const esc = raw.charCodeAt(p + 1);
+          if (
+            esc === 34 ||
+            esc === 92 ||
+            esc === 98 ||
+            esc === 102 ||
+            esc === 110 ||
+            esc === 114 ||
+            esc === 116
+          ) {
+            p += 2;
+            if (p - runStart >= maxRun) break;
+            continue;
+          }
+          break;
+        }
+        if (c < 0x20) return -1;
+        p += 1;
+        if (p - runStart >= maxRun) break;
+      }
+      if (p > runStart) {
+        if (!emit(raw.slice(runStart, p))) return p - excess;
+      }
+      if (p >= end) return -1;
+      const c = raw.charCodeAt(p);
+      if (c === 34 /* '"' */) {
+        p += 1;
+        emit('"');
+        return p;
+      }
+      if (c === 92 /* '\\' */) {
+        if (p + 1 >= end) return -1;
+        const esc = raw.charCodeAt(p + 1);
+        if (esc === 47 /* '/' */) {
+          p += 2;
+          if (!emit('/')) return p;
+        } else if (esc === 117 /* 'u' */) {
+          const cp = detailParseHex4(raw, p + 2, end);
+          if (cp < 0) return -1;
+          p += 6;
+          if (cp >= 0xd800 && cp <= 0xdbff) {
+            let low = -1;
+            if (p + 6 <= end && raw.charCodeAt(p) === 92 && raw.charCodeAt(p + 1) === 117) {
+              const cand = detailParseHex4(raw, p + 2, end);
+              if (cand >= 0xdc00 && cand <= 0xdfff) {
+                low = cand;
+                p += 6;
+              }
+            } else if (p < end) {
+              const cand = raw.charCodeAt(p);
+              if (cand >= 0xdc00 && cand <= 0xdfff) {
+                low = cand;
+                p += 1;
+              }
+            }
+            const out = low >= 0 ? String.fromCharCode(cp, low) : `${DETAIL_BS}u${detailHex4Lower(cp)}`;
+            if (!emit(out)) return p;
+          } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+            if (!emit(`${DETAIL_BS}u${detailHex4Lower(cp)}`)) return p;
+          } else {
+            if (!emit(detailCanonicalBmp(cp))) return p;
+          }
+        } else {
+          return -1;
+        }
+      } else {
+        // Literal UTF-16 surrogate in input.
+        if (c <= 0xdbff && p + 1 < end) {
+          const next = raw.charCodeAt(p + 1);
+          if (next >= 0xdc00 && next <= 0xdfff) {
+            p += 2;
+            if (!emit(raw.slice(p - 2, p))) return p;
+            continue;
+          }
+          if (next === 92 && p + 7 <= end && raw.charCodeAt(p + 2) === 117) {
+            const cand = detailParseHex4(raw, p + 3, end);
+            if (cand >= 0xdc00 && cand <= 0xdfff) {
+              p += 7;
+              if (!emit(String.fromCharCode(c, cand))) return p;
+              continue;
+            }
+          }
+        }
+        p += 1;
+        if (!emit(`${DETAIL_BS}u${detailHex4Lower(c)}`)) return p;
+      }
+    }
+    return p;
+  };
+
+  // Explicit container stack (1 = object, 2 = array) avoids recursion overflow on deep JSON.
+  const stack: number[] = [];
+  // 0 = VALUE, 1 = OBJ_KEY, 2 = AFTER_VALUE
+  let expect = 0;
+  let pos = start;
+
+  while (!exceeded) {
+    pos = skipDetailWs(raw, pos, end);
+    if (expect === 0) {
+      if (pos >= end) return null;
+      const c = raw.charCodeAt(pos);
+      if (c === 123 /* '{' */) {
+        pos = skipDetailWs(raw, pos + 1, end);
+        if (pos < end && raw.charCodeAt(pos) === 125 /* '}' */) {
+          pos += 1;
+          emit('{}');
+          expect = 2;
+        } else {
+          stack.push(1);
+          emit(`{\n${detailIndent(stack.length)}`);
+          expect = 1;
+        }
+      } else if (c === 91 /* '[' */) {
+        pos = skipDetailWs(raw, pos + 1, end);
+        if (pos < end && raw.charCodeAt(pos) === 93 /* ']' */) {
+          pos += 1;
+          emit('[]');
+          expect = 2;
+        } else {
+          stack.push(2);
+          emit(`[\n${detailIndent(stack.length)}`);
+          expect = 0;
+        }
+      } else if (c === 34 /* '"' */) {
+        const next = emitJsonString(pos);
+        if (next < 0) return null;
+        pos = next;
+        expect = 2;
+      } else if (c === 116 /* 't' */) {
+        if (!raw.startsWith('true', pos)) return null;
+        pos += 4;
+        if (pos < end) {
+          const next = raw.charCodeAt(pos);
+          if (!isDetailJsonWs(next) && next !== 44 && next !== 125 && next !== 93) return null;
+        }
+        emit('true');
+        expect = 2;
+      } else if (c === 102 /* 'f' */) {
+        if (!raw.startsWith('false', pos)) return null;
+        pos += 5;
+        if (pos < end) {
+          const next = raw.charCodeAt(pos);
+          if (!isDetailJsonWs(next) && next !== 44 && next !== 125 && next !== 93) return null;
+        }
+        emit('false');
+        expect = 2;
+      } else if (c === 110 /* 'n' */) {
+        if (!raw.startsWith('null', pos)) return null;
+        pos += 4;
+        if (pos < end) {
+          const next = raw.charCodeAt(pos);
+          if (!isDetailJsonWs(next) && next !== 44 && next !== 125 && next !== 93) return null;
+        }
+        emit('null');
+        expect = 2;
+      } else if (c === 45 /* '-' */ || (c >= 48 && c <= 57)) {
+        const num = detailScanNumber(raw, pos, end);
+        if (!num) return null;
+        const slice = raw.slice(pos, num.end);
+        pos = num.end;
+        if (num.needsNorm) {
+          const parsed = Number(slice);
+          emit(Number.isFinite(parsed) ? String(parsed) : 'null');
+        } else {
+          emit(slice);
+        }
+        expect = 2;
+      } else {
+        return null;
+      }
+    } else if (expect === 1) {
+      if (pos >= end || raw.charCodeAt(pos) !== 34 /* '"' */) return null;
+      const next = emitJsonString(pos);
+      if (next < 0) return null;
+      pos = next;
+      if (exceeded) break;
+      pos = skipDetailWs(raw, pos, end);
+      if (pos >= end || raw.charCodeAt(pos) !== 58 /* ':' */) return null;
+      pos += 1;
+      emit(': ');
+      expect = 0;
+    } else {
+      if (stack.length === 0) {
+        if (pos !== end) return null;
+        break;
+      }
+      if (pos >= end) return null;
+      const top = stack[stack.length - 1];
+      const c = raw.charCodeAt(pos);
+      if (c === 44 /* ',' */) {
+        pos += 1;
+        emit(`,\n${detailIndent(stack.length)}`);
+        expect = top === 1 ? 1 : 0;
+      } else if ((top === 1 && c === 125 /* '}' */) || (top === 2 && c === 93 /* ']' */)) {
+        pos += 1;
+        stack.pop();
+        emit(`\n${detailIndent(stack.length)}${top === 1 ? '}' : ']'}`);
+        expect = 2;
+      } else {
+        return null;
+      }
+    }
+  }
+
+  const joined = chunks.join('');
+  if (exceeded) {
+    return {
+      text: formatDetailTruncation(joined, Math.max(excess, end - pos)),
+      truncated: true,
+      charsScanned: pos - start,
+    };
+  }
+  return { text: joined, truncated: false, charsScanned: pos - start };
+}
+
+interface DetailDecodedString {
+  value: string;
+  end: number;
+  closed: boolean;
+}
+
+function detailDecodeBoundedString(
+  raw: string,
+  quoteStart: number,
+  end: number,
+  maxDecoded: number,
+): DetailDecodedString | null {
+  let p = quoteStart + 1;
+  const parts: string[] = [];
+  let decodedLen = 0;
+  while (p < end) {
+    const runStart = p;
+    const rem = maxDecoded - decodedLen;
+    while (p < end) {
+      const c = raw.charCodeAt(p);
+      if (c === 34 /* '"' */ || c === 92 /* '\\' */) break;
+      if (c < 0x20) return null;
+      p += 1;
+      if (p - runStart >= rem) break;
+    }
+    if (p > runStart) {
+      parts.push(raw.slice(runStart, p));
+      decodedLen += p - runStart;
+      if (decodedLen >= maxDecoded) {
+        if (p < end && raw.charCodeAt(p) === 34) {
+          return { value: parts.join(''), end: p + 1, closed: true };
+        }
+        return { value: parts.join(''), end: p, closed: false };
+      }
+    }
+    if (p >= end) return null;
+    const c = raw.charCodeAt(p);
+    if (c === 34 /* '"' */) {
+      return { value: parts.join(''), end: p + 1, closed: true };
+    }
+    if (p + 1 >= end) return null;
+    const esc = raw.charCodeAt(p + 1);
+    let ch: string;
+    switch (esc) {
+      case 34: ch = '"'; p += 2; break;
+      case 92: ch = DETAIL_BS; p += 2; break;
+      case 47: ch = '/'; p += 2; break;
+      case 98: ch = '\b'; p += 2; break;
+      case 102: ch = '\f'; p += 2; break;
+      case 110: ch = '\n'; p += 2; break;
+      case 114: ch = '\r'; p += 2; break;
+      case 116: ch = '\t'; p += 2; break;
+      case 117: {
+        const cp = detailParseHex4(raw, p + 2, end);
+        if (cp < 0) return null;
+        ch = String.fromCharCode(cp);
+        p += 6;
+        break;
+      }
+      default:
+        return null;
+    }
+    parts.push(ch);
+    decodedLen += 1;
+    if (decodedLen >= maxDecoded) {
+      if (p < end && raw.charCodeAt(p) === 34) {
+        return { value: parts.join(''), end: p + 1, closed: true };
+      }
+      return { value: parts.join(''), end: p, closed: false };
+    }
+  }
+  return null;
+}
+
+function detailSkipBoundedString(raw: string, quoteStart: number, end: number, maxRaw: number): number {
+  const limit = Math.min(end, quoteStart + 1 + maxRaw);
+  let p = quoteStart + 1;
+  while (p < limit) {
+    const c = raw.charCodeAt(p);
+    if (c === 34 /* '"' */) return p + 1;
+    if (c === 92 /* '\\' */) {
+      if (p + 1 >= end) return -2;
+      const esc = raw.charCodeAt(p + 1);
+      if (esc === 117) {
+        if (detailParseHex4(raw, p + 2, end) < 0) return -2;
+        p += 6;
+      } else if (
+        esc === 34 || esc === 92 || esc === 47 || esc === 98 ||
+        esc === 102 || esc === 110 || esc === 114 || esc === 116
+      ) {
+        p += 2;
+      } else {
+        return -2;
+      }
+      continue;
+    }
+    if (c < 0x20) return -2;
+    p += 1;
+  }
+  return p >= end ? -2 : -1; // -1 = oversized, -2 = invalid
+}
+
+function detailSkipBoundedContainer(raw: string, start: number, end: number, maxRaw: number): number {
+  const limit = Math.min(end, start + maxRaw);
+  let p = start;
+  let depth = 0;
+  let inStr = false;
+  while (p < limit) {
+    const c = raw.charCodeAt(p);
+    if (inStr) {
+      if (c === 34) inStr = false;
+      else if (c === 92) {
+        p += 2;
+        continue;
+      } else if (c < 0x20) {
+        return -2;
+      }
+      p += 1;
+      continue;
+    }
+    if (c === 34) {
+      inStr = true;
+    } else if (c === 123 || c === 91) {
+      depth += 1;
+    } else if (c === 125 || c === 93) {
+      depth -= 1;
+      if (depth === 0) return p + 1;
+      if (depth < 0) return -2;
+    }
+    p += 1;
+  }
+  return p >= end ? -2 : -1;
+}
+
+function detailScanStringBack(raw: string, closePos: number, min: number): number {
+  let p = closePos - 1;
+  while (p >= min) {
+    const c = raw.charCodeAt(p);
+    if (c < 0x20) return -2;
+    if (c === 34 && !isDetailEscapedQuote(raw, p)) return p;
+    p -= 1;
+  }
+  return -1;
+}
+
+function detailScanContainerBack(raw: string, closePos: number, min: number): number {
+  let p = closePos;
+  let depth = 0;
+  while (p >= min) {
+    const c = raw.charCodeAt(p);
+    if (c === 34) {
+      const open = detailScanStringBack(raw, p, min);
+      if (open < 0) return open;
+      p = open - 1;
+      continue;
+    }
+    if (c === 125 || c === 93) {
+      depth += 1;
+    } else if (c === 123 || c === 91) {
+      depth -= 1;
+      if (depth === 0) return p;
+      if (depth < 0) return -2;
+    }
+    p -= 1;
+  }
+  return -1;
+}
+
+function isDetailPrimitiveChar(c: number): boolean {
+  return (
+    (c >= 48 && c <= 57) ||
+    (c >= 97 && c <= 122) ||
+    c === 45 ||
+    c === 43 ||
+    c === 46 ||
+    c === 69
+  );
+}
+
+function detailValidatePrimitive(raw: string, start: number, end: number): 'number' | 'other' | null {
+  const len = end - start;
+  if (len <= 0 || len > 512) return null;
+  const first = raw.charCodeAt(start);
+  if (first === 116) return len === 4 && raw.startsWith('true', start) ? 'other' : null;
+  if (first === 102) return len === 5 && raw.startsWith('false', start) ? 'other' : null;
+  if (first === 110) return len === 4 && raw.startsWith('null', start) ? 'other' : null;
+  const num = detailScanNumber(raw, start, end);
+  return num && num.end === end ? 'number' : null;
+}
+
+interface DetailSectionEntry {
+  value: string;
+  truncated: boolean;
+  stoppedPos: number;
+}
+
+/**
+ * Bounded fast path for `formatToolResult` on payloads larger than `ACTIVITY_DETAIL_LIMIT`.
+ * Reads top-level metadata (`exit_code`, `cwd`) and section strings (`output`, `stdout`,
+ * `stderr`, `error`, `result`, `content`) from the object's head and tail without parsing
+ * multi-megabyte values in the middle, falling back to `formatJsonObjectBounded` when no
+ * non-empty section string is present.
+ */
+function formatLargeToolResult(raw: string): { meta: string | null; body: string } {
+  const bounds = detailJsonObjectBounds(raw);
+  if (!bounds) return { meta: null, body: clipDetail(raw) };
+  const [start, end] = bounds;
+  if (!detailValidTailEnd(raw, start, end)) return { meta: null, body: clipDetail(raw) };
+
+  const bodyEnd = end - 1;
+  let exitCode: number | null = null;
+  let cwd: string | null = null;
+  const sectionMap = new Map<DetailResultSectionKey, DetailSectionEntry>();
+
+  let pos = skipDetailWs(raw, start + 1, bodyEnd);
+  let headStopped = false;
+  let headStopBoundary = pos;
+
+  while (pos < bodyEnd) {
+    if (raw.charCodeAt(pos) !== 34 /* '"' */) return { meta: null, body: clipDetail(raw) };
+    const keyTok = detailDecodeBoundedString(raw, pos, bodyEnd, DETAIL_RESULT_KEY_LIMIT);
+    if (!keyTok || !keyTok.closed) {
+      if (!keyTok) return { meta: null, body: clipDetail(raw) };
+      headStopped = true;
+      headStopBoundary = pos;
+      break;
+    }
+    const colon = skipDetailWs(raw, keyTok.end, bodyEnd);
+    if (colon >= bodyEnd || raw.charCodeAt(colon) !== 58 /* ':' */) {
+      return { meta: null, body: clipDetail(raw) };
+    }
+    const valStart = skipDetailWs(raw, colon + 1, bodyEnd);
+    if (valStart >= bodyEnd) return { meta: null, body: clipDetail(raw) };
+    const key = keyTok.value;
+    const vc = raw.charCodeAt(valStart);
+
+    if (vc === 34 /* '"' */) {
+      if (DETAIL_RESULT_SECTION_SET.has(key)) {
+        const strTok = detailDecodeBoundedString(raw, valStart, bodyEnd, ACTIVITY_DETAIL_LIMIT + 1);
+        if (!strTok) return { meta: null, body: clipDetail(raw) };
+        if (strTok.closed) {
+          if (strTok.value.length > 0) {
+            sectionMap.set(key as DetailResultSectionKey, {
+              value: strTok.value,
+              truncated: false,
+              stoppedPos: strTok.end,
+            });
+          } else {
+            sectionMap.delete(key as DetailResultSectionKey);
+          }
+          pos = skipDetailWs(raw, strTok.end, bodyEnd);
+        } else {
+          sectionMap.set(key as DetailResultSectionKey, {
+            value: strTok.value,
+            truncated: true,
+            stoppedPos: strTok.end,
+          });
+          headStopped = true;
+          headStopBoundary = valStart + 1;
+          break;
+        }
+      } else if (key === 'cwd') {
+        const strTok = detailDecodeBoundedString(raw, valStart, bodyEnd, DETAIL_RESULT_CWD_LIMIT);
+        if (!strTok) return { meta: null, body: clipDetail(raw) };
+        if (strTok.closed) {
+          cwd = strTok.value.length > 0 ? strTok.value : null;
+          pos = skipDetailWs(raw, strTok.end, bodyEnd);
+        } else {
+          headStopped = true;
+          headStopBoundary = valStart + 1;
+          break;
+        }
+      } else {
+        if (key === 'exit_code') exitCode = null;
+        const skipEnd = detailSkipBoundedString(raw, valStart, bodyEnd, DETAIL_RESULT_CONTAINER_SCAN);
+        if (skipEnd === -2) return { meta: null, body: clipDetail(raw) };
+        if (skipEnd === -1) {
+          headStopped = true;
+          headStopBoundary = valStart + 1;
+          break;
+        }
+        pos = skipDetailWs(raw, skipEnd, bodyEnd);
+      }
+    } else if (vc === 123 /* '{' */ || vc === 91 /* '[' */) {
+      if (key === 'exit_code') exitCode = null;
+      else if (key === 'cwd') cwd = null;
+      else if (DETAIL_RESULT_SECTION_SET.has(key)) sectionMap.delete(key as DetailResultSectionKey);
+      const cEnd = detailSkipBoundedContainer(raw, valStart, bodyEnd, DETAIL_RESULT_CONTAINER_SCAN);
+      if (cEnd === -2) return { meta: null, body: clipDetail(raw) };
+      if (cEnd === -1) {
+        headStopped = true;
+        headStopBoundary = valStart + 1;
+        break;
+      }
+      pos = skipDetailWs(raw, cEnd, bodyEnd);
+    } else if (vc === 45 || (vc >= 48 && vc <= 57) || vc === 116 || vc === 102 || vc === 110) {
+      let valEnd = valStart + 1;
+      while (valEnd < bodyEnd) {
+        const c = raw.charCodeAt(valEnd);
+        if (isDetailJsonWs(c) || c === 44 || c === 125 || c === 93) break;
+        valEnd += 1;
+      }
+      const kind = detailValidatePrimitive(raw, valStart, valEnd);
+      if (!kind) return { meta: null, body: clipDetail(raw) };
+      if (key === 'exit_code') {
+        exitCode = kind === 'number' ? Number(raw.slice(valStart, valEnd)) : null;
+      } else if (key === 'cwd') {
+        cwd = null;
+      } else if (DETAIL_RESULT_SECTION_SET.has(key)) {
+        sectionMap.delete(key as DetailResultSectionKey);
+      }
+      pos = skipDetailWs(raw, valEnd, bodyEnd);
+    } else {
+      return { meta: null, body: clipDetail(raw) };
+    }
+
+    if (pos >= bodyEnd) break;
+    if (raw.charCodeAt(pos) !== 44 /* ',' */) return { meta: null, body: clipDetail(raw) };
+    pos = skipDetailWs(raw, pos + 1, bodyEnd);
+    if (pos >= bodyEnd) return { meta: null, body: clipDetail(raw) };
+  }
+
+  let tailBoundaryPos = bodyEnd;
+  if (headStopped) {
+    const tailMin = Math.max(headStopBoundary, bodyEnd - DETAIL_RESULT_TAIL_WINDOW);
+    let back = skipDetailWsBack(raw, bodyEnd - 1, tailMin);
+    const tailProps: Array<{ key: string; kind: 'string' | 'number' | 'other'; strVal?: string; numVal?: number }> = [];
+
+    while (back >= tailMin) {
+      const c = raw.charCodeAt(back);
+      let valStart = -1;
+      const valEnd = back + 1;
+      let kind: 'string' | 'number' | 'other' = 'other';
+      let strVal: string | undefined;
+      let numVal: number | undefined;
+
+      if (c === 34 /* '"' */) {
+        const open = detailScanStringBack(raw, back, tailMin);
+        if (open === -2) return { meta: null, body: clipDetail(raw) };
+        if (open === -1) break;
+        valStart = open;
+        kind = 'string';
+      } else if (c === 125 /* '}' */ || c === 93 /* ']' */) {
+        const open = detailScanContainerBack(raw, back, Math.max(tailMin, back - DETAIL_RESULT_CONTAINER_SCAN));
+        if (open === -2) return { meta: null, body: clipDetail(raw) };
+        if (open === -1) break;
+        valStart = open;
+      } else if (isDetailPrimitiveChar(c)) {
+        let p = back;
+        while (p >= tailMin && isDetailPrimitiveChar(raw.charCodeAt(p))) p -= 1;
+        if (p < tailMin) break;
+        valStart = p + 1;
+        const pKind = detailValidatePrimitive(raw, valStart, valEnd);
+        if (!pKind) return { meta: null, body: clipDetail(raw) };
+        kind = pKind;
+        if (pKind === 'number') numVal = Number(raw.slice(valStart, valEnd));
+      } else {
+        return { meta: null, body: clipDetail(raw) };
+      }
+
+      const colon = skipDetailWsBack(raw, valStart - 1, tailMin);
+      if (colon < tailMin) break;
+      if (raw.charCodeAt(colon) !== 58 /* ':' */) return { meta: null, body: clipDetail(raw) };
+      const keyClose = skipDetailWsBack(raw, colon - 1, tailMin);
+      if (keyClose < tailMin) break;
+      if (raw.charCodeAt(keyClose) !== 34 /* '"' */) return { meta: null, body: clipDetail(raw) };
+      const keyOpen = detailScanStringBack(raw, keyClose, Math.max(tailMin, keyClose - DETAIL_RESULT_KEY_LIMIT));
+      if (keyOpen === -2) return { meta: null, body: clipDetail(raw) };
+      if (keyOpen === -1) break;
+      const keyTok = detailDecodeBoundedString(raw, keyOpen, keyClose + 1, DETAIL_RESULT_KEY_LIMIT);
+      if (!keyTok || !keyTok.closed) return { meta: null, body: clipDetail(raw) };
+
+      if (kind === 'string') {
+        if (keyTok.value === 'cwd' || DETAIL_RESULT_SECTION_SET.has(keyTok.value)) {
+          const decoded = detailDecodeBoundedString(raw, valStart, valEnd, ACTIVITY_DETAIL_LIMIT + 1);
+          if (!decoded || !decoded.closed) return { meta: null, body: clipDetail(raw) };
+          strVal = decoded.value;
+        } else if (detailSkipBoundedString(raw, valStart, valEnd, DETAIL_RESULT_TAIL_WINDOW) !== valEnd) {
+          return { meta: null, body: clipDetail(raw) };
+        }
+      }
+      tailProps.push({ key: keyTok.value, kind, strVal, numVal });
+
+      const sep = skipDetailWsBack(raw, keyOpen - 1, tailMin);
+      if (sep < tailMin) break;
+      const sepCode = raw.charCodeAt(sep);
+      if (sepCode === 44 /* ',' */) {
+        tailBoundaryPos = sep;
+        back = skipDetailWsBack(raw, sep - 1, tailMin);
+        continue;
+      }
+      if (sep === start && sepCode === 123 /* '{' */) break;
+      return { meta: null, body: clipDetail(raw) };
+    }
+
+    for (let i = tailProps.length - 1; i >= 0; i -= 1) {
+      const prop = tailProps[i];
+      if (prop.key === 'exit_code') {
+        exitCode = prop.kind === 'number' ? (prop.numVal ?? null) : null;
+      } else if (prop.key === 'cwd') {
+        cwd = prop.kind === 'string' && prop.strVal ? prop.strVal : null;
+      } else if (DETAIL_RESULT_SECTION_SET.has(prop.key)) {
+        if (prop.kind === 'string' && prop.strVal && prop.strVal.length > 0) {
+          sectionMap.set(prop.key as DetailResultSectionKey, {
+            value: prop.strVal,
+            truncated: false,
+            stoppedPos: bodyEnd,
+          });
+        } else {
+          sectionMap.delete(prop.key as DetailResultSectionKey);
+        }
+      }
+    }
+  }
+
+  const metaParts: string[] = [];
+  if (exitCode !== null) metaParts.push(`exit ${exitCode}`);
+  if (cwd) metaParts.push(cwd);
+  const meta = metaParts.length > 0 ? metaParts.join(' · ') : null;
+
+  const sections: string[] = [];
+  let truncatedStoppedPos = -1;
+  for (const key of DETAIL_RESULT_SECTION_KEYS) {
+    const entry = sectionMap.get(key);
+    if (entry && entry.value.length > 0) {
+      sections.push(key === 'error' || key === 'stderr' ? `[${key}]\n${entry.value}` : entry.value);
+      if (entry.truncated && truncatedStoppedPos === -1) truncatedStoppedPos = entry.stoppedPos;
+    }
+  }
+
+  if (sections.length > 0) {
+    const joined = sections.join('\n\n');
+    if (truncatedStoppedPos >= 0) {
+      const prefix = joined.slice(0, ACTIVITY_DETAIL_LIMIT);
+      const rawTailRest = Math.max(0, tailBoundaryPos - truncatedStoppedPos);
+      const rest = Math.max(1, rawTailRest + (joined.length - ACTIVITY_DETAIL_LIMIT));
+      return { meta, body: formatDetailTruncation(prefix, rest) };
+    }
+    return { meta, body: clipDetail(joined) };
+  }
+
+  const formatted = formatJsonObjectBounded(raw, ACTIVITY_DETAIL_LIMIT);
+  if (!formatted) return { meta: null, body: clipDetail(raw) };
+  return { meta, body: formatted.text };
 }
 
 /** Arguments of a tool call as shown in an expanded line. */
 export function formatToolArgs(raw: string | null): string {
   if (!raw) return '';
+  if (raw.length > DETAIL_JSON_FAST_THRESHOLD) {
+    const formatted = formatJsonObjectBounded(raw, ACTIVITY_DETAIL_LIMIT);
+    return formatted ? formatted.text : clipDetail(raw);
+  }
   const parsed = parseJsonObject(raw);
   return clipDetail(parsed ? JSON.stringify(parsed, null, 2) : raw);
 }
@@ -484,6 +1371,9 @@ export function formatToolArgs(raw: string | null): string {
  */
 export function formatToolResult(raw: string | null): { meta: string | null; body: string } {
   if (!raw) return { meta: null, body: '' };
+  if (raw.length > DETAIL_JSON_FAST_THRESHOLD) {
+    return formatLargeToolResult(raw);
+  }
   const parsed = parseJsonObject(raw);
   if (!parsed) return { meta: null, body: clipDetail(raw) };
 
@@ -493,7 +1383,7 @@ export function formatToolResult(raw: string | null): { meta: string | null; bod
   const meta = metaParts.length > 0 ? metaParts.join(' · ') : null;
 
   const sections: string[] = [];
-  for (const key of ['output', 'stdout', 'stderr', 'error', 'result', 'content'] as const) {
+  for (const key of DETAIL_RESULT_SECTION_KEYS) {
     const val = parsed[key];
     if (typeof val === 'string' && val.length > 0) {
       sections.push(key === 'error' || key === 'stderr' ? `[${key}]\n${val}` : val);
