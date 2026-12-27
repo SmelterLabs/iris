@@ -1686,9 +1686,10 @@ fn unsubscribe_run_events(
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn list_pending_approvals(
     state: State<'_, AppState>,
+    agent_ids: Option<Vec<String>>,
 ) -> Result<Vec<GatewayPendingApproval>, String> {
     let cfg = state.snapshot_config()?;
-    Ok(native_gateway::list_pending_approvals_hybrid(&state, &cfg).await)
+    native_gateway::list_pending_approvals_hybrid_checked(&state, &cfg, agent_ids.as_deref()).await
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]

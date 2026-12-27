@@ -1962,27 +1962,32 @@ impl GatewayClient {
         Self::send_json(req).await
     }
 
-    pub(crate) async fn list_agent_pending_approvals(
+    pub(crate) async fn list_agent_pending_approvals_checked(
         &self,
         cfg: &IrisConfig,
         agent_id: &str,
-    ) -> Vec<GatewayPendingApproval> {
-        let Ok((agent, host, base_url)) = self.resolve_agent(cfg, agent_id) else {
-            return Vec::new();
-        };
+    ) -> Result<Vec<GatewayPendingApproval>, String> {
+        let (agent, host, base_url) = self
+            .resolve_agent(cfg, agent_id)
+            .map_err(|e| e.to_string())?;
         let host_id = agent.host_id.clone();
         let url = format!("{base_url}/api/iris/approvals");
-        let Ok(req) = self.authed_request(&self.http, Method::GET, &url, host) else {
-            return Vec::new();
-        };
-        let Ok(env) = Self::send_json::<RawApprovalsEnvelope>(
+        let req = self
+            .authed_request(&self.http, Method::GET, &url, host)
+            .map_err(|e| e.to_string())?;
+        let env = match Self::send_json::<RawApprovalsEnvelope>(
             req.timeout(Duration::from_secs(4)),
         )
         .await
-        else {
-            return Vec::new();
+        {
+            Ok(env) => env,
+            Err(GatewayError::Api { status, .. }) if matches!(status, 404 | 405 | 501) => {
+                return Ok(Vec::new());
+            }
+            Err(err) => return Err(err.to_string()),
         };
-        env.approvals
+        Ok(env
+            .approvals
             .into_iter()
             .map(|item| GatewayPendingApproval {
                 agent_id: agent_id.to_string(),
@@ -2002,7 +2007,7 @@ impl GatewayClient {
                 },
                 timeout_seconds: item.timeout_s.filter(|s| s.is_finite() && *s > 0.0),
             })
-            .collect()
+            .collect())
     }
 
     pub async fn list_pending_approvals(&self, cfg: &IrisConfig) -> Vec<GatewayPendingApproval> {

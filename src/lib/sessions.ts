@@ -24,6 +24,11 @@ export interface SessionFilterOptions {
 
 const INTERNAL_SOURCES = new Set(['tool', 'subagent', 'delegate']);
 
+/** True for internal worker sessions (`tool`, `subagent`, `delegate`) excluded from the sidebar. */
+export function isInternalSessionSource(source: string | null | undefined): boolean {
+  return INTERNAL_SOURCES.has((source ?? '').trim().toLowerCase());
+}
+
 const AUTOMATED_SOURCES = new Set([
   'cron',
   'oneshot',

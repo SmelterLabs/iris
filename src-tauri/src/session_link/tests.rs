@@ -3852,3 +3852,235 @@ async fn session_op_locks_prunes_entries_after_drop_and_cancellation() {
     }
     assert_eq!(host.ops.len(), 0, "per-session lock table must have 0 leaked entries after 500 sessions");
 }
+
+#[tokio::test]
+async fn sessions_changed_forwards_profile_deltas_and_full_refresh_flag() {
+    let fake = Fake::start(basic(|_, _| None)).await;
+    let (tx, mut events) = broadcast::channel(64);
+    let links = SessionLinks::with_attach(EventEmitter::for_channel(tx), fake.attach());
+    let cfg = two_agent_local_config();
+    let host = links.host_link(&cfg, "host-local").expect("host link");
+    host.ensure_connected().await.expect("connect");
+    let _ = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("ready event")
+        .expect("channel open");
+
+    let delta = json!([{
+        "profile": "default",
+        "seq": 7,
+        "session_ids": ["s-1"],
+        "deleted_ids": ["s-gone"],
+        "full_refresh": false,
+        "tree_changed": true
+    }]);
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": "sessions.changed",
+            "session_id": "",
+            "payload": {
+                "profiles": ["default"],
+                "changes": delta,
+                "full_refresh": false
+            }
+        }
+    })));
+    let ev = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("targeted sessions-changed")
+        .expect("channel open");
+    assert_eq!(ev.event, "iris://sessions-changed");
+    assert_eq!(ev.payload["hostId"], "host-local");
+    assert_eq!(ev.payload["type"], "sessions.changed");
+    assert!(ev.payload["sessionId"].is_null(), "empty session_id must normalize to null");
+    assert_eq!(ev.payload["changes"], delta);
+    assert_eq!(ev.payload["fullRefresh"], false);
+
+    // Legacy empty payload still emits cleanly without `changes`.
+    let _ = fake.push.send(Push::Frame(json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": { "type": "sessions.changed", "payload": {} }
+    })));
+    let legacy = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("legacy sessions-changed")
+        .expect("channel open");
+    assert_eq!(legacy.event, "iris://sessions-changed");
+    assert!(legacy.payload.get("changes").is_none());
+    assert!(legacy.payload.get("fullRefresh").is_none());
+}
+
+#[tokio::test]
+async fn list_pending_approvals_scoped_to_agent_ids_queries_only_requested_agents() {
+    let fake = Fake::start(basic(|method, params| {
+        (method == "plugin.iris-gateway-bridge.approvals").then(|| {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("default");
+            Reply::Ok(json!({
+                "approvals": [{
+                    "session_id": format!("sess-{profile}"),
+                    "request_id": format!("req-{profile}"),
+                    "execution_generation": 1,
+                    "tool": "terminal",
+                    "command": "ls",
+                    "choices": ["once", "deny"]
+                }]
+            }))
+        })
+    }))
+    .await;
+    let (tx, _rx) = broadcast::channel(64);
+    let links = SessionLinks::with_attach(EventEmitter::for_channel(tx), fake.attach());
+    let cfg = two_agent_local_config();
+    let host = links.host_link(&cfg, "host-local").expect("host link");
+    host.ensure_connected().await.expect("connect");
+    let gw = crate::gateway::GatewayClient::new(
+        Arc::new(crate::secrets::MemorySecretStore::default()),
+    );
+
+    // Scoped to one agent: only one RPC is sent, never the sibling profile.
+    let scoped = crate::native_gateway::list_pending_approvals_hybrid_with(
+        &links,
+        &gw,
+        None,
+        &cfg,
+        Some(&["agent-alpha".to_string()]),
+    )
+    .await;
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].agent_id, "agent-alpha");
+    assert_eq!(fake.calls("plugin.iris-gateway-bridge.approvals").len(), 1);
+
+    // Empty scope performs zero RPCs.
+    let empty = crate::native_gateway::list_pending_approvals_hybrid_with(
+        &links,
+        &gw,
+        None,
+        &cfg,
+        Some(&[]),
+    )
+    .await;
+    assert!(empty.is_empty());
+    assert_eq!(fake.calls("plugin.iris-gateway-bridge.approvals").len(), 1);
+
+    // Unscoped queries both agents on the host.
+    let all = crate::native_gateway::list_pending_approvals_hybrid_with(
+        &links, &gw, None, &cfg, None,
+    )
+    .await;
+    assert_eq!(all.len(), 2);
+    assert_eq!(fake.calls("plugin.iris-gateway-bridge.approvals").len(), 3);
+}
+
+#[tokio::test]
+async fn list_pending_approvals_scoped_propagates_rpc_errors_while_unscoped_stays_best_effort() {
+    let fake = Fake::start(basic(|method, params| {
+        (method == "plugin.iris-gateway-bridge.approvals").then(|| {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("default");
+            if profile == "default" {
+                Reply::Refuse(json!({ "code": -32000, "message": "gateway busy" }))
+            } else {
+                Reply::Ok(json!({
+                    "approvals": [{
+                        "session_id": "sess-p1",
+                        "request_id": "req-p1",
+                        "execution_generation": 1,
+                        "tool": "terminal",
+                        "command": "ls",
+                        "choices": ["once", "deny"]
+                    }]
+                }))
+            }
+        })
+    }))
+    .await;
+    let (tx, _rx) = broadcast::channel(64);
+    let links = SessionLinks::with_attach(EventEmitter::for_channel(tx), fake.attach());
+    let cfg = two_agent_local_config();
+    let host = links.host_link(&cfg, "host-local").expect("host link");
+    host.ensure_connected().await.expect("connect");
+    let gw = crate::gateway::GatewayClient::new(
+        Arc::new(crate::secrets::MemorySecretStore::default()),
+    );
+
+    // Scoped call for failing agent returns Err instead of silently returning [] (which would wipe badges).
+    let failed = crate::native_gateway::list_pending_approvals_hybrid_checked_with(
+        &links,
+        &gw,
+        None,
+        &cfg,
+        Some(&["agent-alpha".to_string()]),
+    )
+    .await;
+    assert!(failed.is_err(), "scoped approval RPC error must propagate");
+
+    // Scoped call for healthy sibling still succeeds independently.
+    let sibling = crate::native_gateway::list_pending_approvals_hybrid_checked_with(
+        &links,
+        &gw,
+        None,
+        &cfg,
+        Some(&["agent-beta".to_string()]),
+    )
+    .await
+    .expect("healthy sibling succeeds");
+    assert_eq!(sibling.len(), 1);
+    assert_eq!(sibling[0].agent_id, "agent-beta");
+
+    // Unscoped full poll stays best-effort so one failing agent does not hide sibling approvals.
+    let all = crate::native_gateway::list_pending_approvals_hybrid_checked_with(
+        &links, &gw, None, &cfg, None,
+    )
+    .await
+    .expect("unscoped poll is best-effort");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].agent_id, "agent-beta");
+}
+
+#[tokio::test]
+async fn list_pending_approvals_scoped_falls_back_to_ws_when_bridge_absent() {
+    let fake = Fake::start(basic(|method, params| match method {
+        "plugin.iris-gateway-bridge.approvals" => {
+            Some(Reply::Refuse(json!({ "code": -32601, "message": "method not found" })))
+        }
+        "session.list" => Some(Reply::Ok(json!({
+            "sessions": [{ "session_id": "s-live" }]
+        }))),
+        "approval.pending" => {
+            let sid = params.get("session_id").and_then(Value::as_str).unwrap_or("");
+            Some(Reply::Ok(json!({
+                "approvals": [{
+                    "request_id": format!("req-{sid}"),
+                    "execution_generation": 2,
+                    "tool": "terminal",
+                    "command": "pwd",
+                    "choices": ["once", "deny"]
+                }]
+            })))
+        }
+        _ => None,
+    }))
+    .await;
+    let (tx, _rx) = broadcast::channel(64);
+    let links = SessionLinks::with_attach(EventEmitter::for_channel(tx), fake.attach());
+    let cfg = two_agent_local_config();
+    let host = links.host_link(&cfg, "host-local").expect("host link");
+    host.ensure_connected().await.expect("connect");
+    let gw = crate::gateway::GatewayClient::new(
+        Arc::new(crate::secrets::MemorySecretStore::default()),
+    );
+
+    let ws = crate::native_gateway::list_pending_approvals_hybrid_checked_with(
+        &links,
+        &gw,
+        None,
+        &cfg,
+        Some(&["agent-alpha".to_string()]),
+    )
+    .await
+    .expect("method_not_found falls back to WS");
+    assert_eq!(ws.len(), 1);
+    assert_eq!(ws[0].request_id, "req-s-live");
+}

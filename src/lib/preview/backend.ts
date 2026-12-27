@@ -1418,7 +1418,12 @@ const handlers: Record<string, Handler> = {
     [...state.runs.values()]
       .filter((run) => run.status === 'running')
       .map((run) => `${run.agentId}:${run.sessionId}`),
-  list_pending_approvals: () => clone(state.approvals),
+  list_pending_approvals: (args) => {
+    const ids = Array.isArray(args.agentIds)
+      ? new Set(args.agentIds.filter((v): v is string => typeof v === 'string'))
+      : null;
+    return clone(ids ? state.approvals.filter((a) => ids.has(a.agentId)) : state.approvals);
+  },
   respond_pending_approval: ({ agentId, body }) => {
     const { sessionId, requestId, choice } = record(body);
     const at = state.approvals.findIndex(
