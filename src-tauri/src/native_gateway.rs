@@ -992,6 +992,7 @@ pub(crate) async fn get_session_messages_native_with(
             if let Some(page) = parsed.as_object_mut() {
                 page.insert("forkRevision".into(), json!(NATIVE_FORK_REVISION));
             }
+            crate::gateway::strip_unused_message_columns(&mut parsed);
             return Ok(Some(parsed));
         }
         Err(err @ LinkError::Unavailable(_)) => return Err(map_native_err(err)),

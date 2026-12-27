@@ -1559,6 +1559,7 @@ impl GatewayClient {
                 obj.insert("forkRevision".into(), Value::String(value.into()));
             }
         }
+        strip_unused_message_columns(&mut page);
         Ok(page)
     }
 
@@ -2140,6 +2141,45 @@ fn session_segment(session_id: &str) -> Result<String, GatewayError> {
 
 fn run_segment(run_id: &str) -> Result<String, GatewayError> {
     path_segment("run", run_id).map_err(GatewayError::Http)
+}
+
+/// Provider-internal and database-bookkeeping columns on `GET /api/sessions/{id}/messages`
+/// rows that Iris never reads. Dropped in one place for desktop and web before returning a
+/// page; unknown new columns pass through untouched.
+const UNUSED_MESSAGE_COLUMNS: &[&str] = &[
+    "codex_reasoning_items",
+    "reasoning_details",
+    "api_content",
+    "codex_message_items",
+    "platform_message_id",
+    "effect_disposition",
+    "active",
+    "compacted",
+    "observed",
+];
+
+pub(crate) fn strip_unused_message_columns(page: &mut Value) {
+    fn strip_rows(rows: &mut [Value]) {
+        for row in rows {
+            let Some(obj) = row.as_object_mut() else {
+                continue;
+            };
+            for key in UNUSED_MESSAGE_COLUMNS {
+                obj.remove(*key);
+            }
+        }
+    }
+    match page {
+        Value::Array(rows) => strip_rows(rows),
+        Value::Object(obj) => {
+            for key in ["messages", "data"] {
+                if let Some(rows) = obj.get_mut(key).and_then(Value::as_array_mut) {
+                    strip_rows(rows);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Incremental Server-Sent Events parser supporting LF and CRLF framing,
@@ -4455,6 +4495,123 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&temp_dir);
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn get_session_messages_drops_unused_columns_and_keeps_used_and_unknown_fields() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = test_config(format!("http://{}", listener.local_addr().unwrap()));
+        let client = GatewayClient::new(Arc::new(
+            MemorySecretStore::new().with_secret("iris:host:local", "test-secret"),
+        ));
+        let encrypted_blob = "A".repeat(2_048);
+        let rows: Vec<Value> = (1..=200)
+            .map(|id| {
+                serde_json::json!({
+                    "id": id,
+                    "session_id": "sess-slim",
+                    "role": if id % 2 == 0 { "assistant" } else { "user" },
+                    "content": format!("Reply {id}"),
+                    "display_content": format!("Shown {id}"),
+                    "tool_call_id": serde_json::Value::Null,
+                    "tool_calls": [{"id": format!("c{id}"), "function": {"name": "read_file", "arguments": "{\"active\":true}"}}],
+                    "tool_name": serde_json::Value::Null,
+                    "timestamp": 1_790_000_000 + id,
+                    "token_count": 42,
+                    "finish_reason": "stop",
+                    "reasoning": "thought",
+                    "reasoning_content": "thought",
+                    "display_kind": serde_json::Value::Null,
+                    "display_metadata": {"display_text": "Note", "active": true},
+                    "future_gateway_field": {"version": 2, "label": "keep-me"},
+                    "codex_reasoning_items": encrypted_blob,
+                    "reasoning_details": encrypted_blob,
+                    "api_content": [{"type": "output_text", "text": "raw"}],
+                    "codex_message_items": [{"id": "rs_1"}],
+                    "platform_message_id": "plat-1",
+                    "effect_disposition": "normal",
+                    "active": 1,
+                    "compacted": 0,
+                    "observed": 1
+                })
+            })
+            .collect();
+        let wire_payload = serde_json::json!({
+            "session_id": "sess-slim",
+            "messages": rows,
+            "pagination": {"has_more": true, "next_cursor": "201"}
+        });
+        let raw_bytes = serde_json::to_vec(&wire_payload).unwrap().len();
+        let body = wire_payload.to_string();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _req = read_http_request(&mut socket).await;
+            let rev = "c".repeat(64);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nx-iris-fork-revision: {rev}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let page = client
+            .get_session_messages(&cfg, "agent-root", "sess-slim", Some(200), None, None)
+            .await
+            .unwrap();
+        handle.await.unwrap();
+
+        let slim_bytes = serde_json::to_vec(&page).unwrap().len();
+        // Holds the win by byte count: dropping the 2x 2 KB encrypted blobs cuts >800 KB.
+        assert!(
+            slim_bytes * 2 < raw_bytes,
+            "expected slim page ({slim_bytes} B) to be less than half of raw ({raw_bytes} B)"
+        );
+        assert_eq!(page["session_id"], "sess-slim");
+        assert_eq!(page["forkRevision"], "c".repeat(64));
+        assert_eq!(page["pagination"]["has_more"], true);
+        assert_eq!(page["pagination"]["next_cursor"], "201");
+
+        let msgs = page["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 200);
+        let first = msgs[0].as_object().unwrap();
+        for dropped in UNUSED_MESSAGE_COLUMNS {
+            assert!(!first.contains_key(*dropped), "column {dropped} should be dropped");
+        }
+        for kept in [
+            "id", "session_id", "role", "content", "display_content", "tool_call_id",
+            "tool_calls", "tool_name", "timestamp", "token_count", "finish_reason",
+            "reasoning", "reasoning_content", "display_kind", "display_metadata",
+            "future_gateway_field",
+        ] {
+            assert!(first.contains_key(kept), "column {kept} must be preserved");
+        }
+        // Nested fields with the same key name as a dropped column stay untouched.
+        assert_eq!(first["display_metadata"]["active"], true);
+        assert_eq!(first["future_gateway_field"]["label"], "keep-me");
+    }
+
+    #[test]
+    fn strip_unused_message_columns_handles_data_and_array_shapes() {
+        let mut data_shape = serde_json::json!({
+            "data": [{"id": 1, "role": "user", "content": "hi", "codex_reasoning_items": "enc", "active": 1, "new_col": "ok"}],
+            "active": true
+        });
+        strip_unused_message_columns(&mut data_shape);
+        assert_eq!(data_shape["active"], true, "top-level fields are untouched");
+        let row = data_shape["data"][0].as_object().unwrap();
+        assert!(!row.contains_key("codex_reasoning_items"));
+        assert!(!row.contains_key("active"));
+        assert_eq!(row["new_col"], "ok");
+
+        let mut array_shape = serde_json::json!([
+            {"id": 2, "role": "assistant", "content": "ok", "reasoning_details": "enc", "compacted": 0, "observed": 1, "extra": 7}
+        ]);
+        strip_unused_message_columns(&mut array_shape);
+        let row = array_shape[0].as_object().unwrap();
+        assert!(!row.contains_key("reasoning_details"));
+        assert!(!row.contains_key("compacted"));
+        assert!(!row.contains_key("observed"));
+        assert_eq!(row["extra"], 7);
     }
 }
 

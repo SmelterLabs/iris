@@ -448,7 +448,7 @@ Every gateway route Iris calls, with the backend command that calls it. Bridge r
 | `POST /api/sessions` | `create_session` | Sent with a new session's first message; carries `cwd` |
 | `GET`/`PATCH`/`DELETE /api/sessions/{id}` | `get_session`, `patch_session`, `delete_session` | `PATCH` accepts `title`, `pinned`, `archived`, `hidden`, `unread`, `end_reason` |
 | `POST /api/sessions/{id}/fork` | `fork_session` | |
-| `GET /api/sessions/{id}/messages` | `get_session_messages` | |
+| `GET /api/sessions/{id}/messages` | `get_session_messages` | Drops unused provider-internal and database-bookkeeping columns (`codex_reasoning_items`, `reasoning_details`, `api_content`, `codex_message_items`, `platform_message_id`, `effect_disposition`, `active`, `compacted`, `observed`); unknown new columns pass through |
 | `GET /api/sessions/search` | `search_messages` | Session connection only; `q`, `limit`, `exclude_sources`, `profile`. `404`/`405` means not supported |
 | `GET /v1/skills` | `list_skills` | `/` palette |
 | `GET /api/model/options`, `POST /api/sessions/{id}/model` | `get_model_options`, `set_session_model` | |
