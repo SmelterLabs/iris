@@ -13,10 +13,12 @@
     type SubagentTailResponse,
   } from '../subagents';
   import {
-    buildSubagentStream,
+    collapsedTaskPreview,
     groupSubagentSteps,
     isNearStreamEnd,
     mergeTranscriptPages,
+    overlaySubagentLiveSteps,
+    parseSubagentTranscript,
     transcriptRowsLeftBehind,
     type SubagentStreamStep,
   } from '../subagentStream';
@@ -217,6 +219,7 @@
     // Only the worker and the opening are watched, not every report of the roster.
     if (!open || !inspectedId) return;
     untrack(() => {
+      cancelScrollToEnd();
       const running = inspected ? isSubagentActive(inspected.status) : false;
       following = running;
       sawLive = running;
@@ -364,12 +367,41 @@
 
   const look = $derived(worker ? subagentDisplayState(worker) : 'returned');
   const liveWorker = $derived(worker ? isSubagentActive(worker.status) : false);
-  const view = $derived(
-    worker ? buildSubagentStream(worker, messages, { complete: olderCursor === null }) : null,
+  const completeTranscript = $derived(olderCursor === null);
+  // Decoupled from live roster ticks: only re-parses stored messages when `messages`,
+  // `liveWorker`, or transcript completeness actually change.
+  const parsedTranscript = $derived(
+    parseSubagentTranscript(messages, liveWorker, completeTranscript),
+  );
+  const workerRecentTools = $derived(worker?.recentTools ?? null);
+  const workerToolCount = $derived(worker?.toolCount ?? 0);
+  const mergedSteps = $derived(
+    workerRecentTools !== null
+      ? overlaySubagentLiveSteps(
+          parsedTranscript.steps,
+          workerRecentTools,
+          workerToolCount,
+          liveWorker,
+          completeTranscript,
+        )
+      : [],
+  );
+  const streamTask = $derived(worker ? parsedTranscript.task || worker.goal.trim() : '');
+  const streamReasoning = $derived.by(() => {
+    if (!worker) return '';
+    const liveThought = worker.lastThinking?.trim() ?? '';
+    return liveThought && (liveWorker || !parsedTranscript.reasoning)
+      ? liveThought
+      : parsedTranscript.reasoning;
+  });
+  const streamOutput = $derived(
+    !worker || liveWorker
+      ? ''
+      : parsedTranscript.closingReply || worker.summary?.trim() || parsedTranscript.lastReply,
   );
   /** A step the reader has opened is not folded away under them. */
   const pinnedSteps = $derived(new Set(Object.keys(expanded).filter((id) => expanded[id])));
-  const groups = $derived(groupSubagentSteps(view?.steps ?? [], pinnedSteps));
+  const groups = $derived(groupSubagentSteps(mergedSteps, pinnedSteps));
   const liveLine = $derived(worker && liveWorker ? formatSubagentActivityLine(worker) : '');
   const blocked = $derived(worker ? isApprovalBlockedSummary(worker.summary) : false);
   const statusLine = $derived.by(() => {
@@ -377,7 +409,14 @@
     const label = blocked ? 'Needs approval' : subagentStatusLabel(worker.status);
     return `${label} · ${formatSubagentDuration(worker, secondTick.now)}`;
   });
-  const longTask = $derived((view?.task.length ?? 0) > LONG_TASK_CHARS);
+  const longTask = $derived(streamTask.length > LONG_TASK_CHARS);
+  const renderedTask = $derived(longTask && !taskOpen ? collapsedTaskPreview(streamTask) : streamTask);
+  const stepsScrollKey = $derived.by(() => {
+    const count = mergedSteps.length;
+    if (count === 0) return '0';
+    const last = mergedSteps[count - 1];
+    return `${count}|${last.id}|${last.state}|${last.summary}`;
+  });
 
   // The clock runs only while a running worker's timer is on screen.
   $effect(() => {
@@ -416,18 +455,48 @@
 
   // --- Following the end of the stream ---
 
-  function scrollToEnd() {
+  let scrollRaf: number | null = null;
+
+  function cancelScrollToEnd() {
+    if (scrollRaf !== null) {
+      cancelAnimationFrame(scrollRaf);
+      scrollRaf = null;
+    }
+  }
+
+  function scrollToEndNow() {
+    cancelScrollToEnd();
     if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
   }
 
+  function scheduleScrollToEnd() {
+    if (!scrollEl || scrollRaf !== null) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      scrollEl.scrollTop = scrollEl.scrollHeight;
+      return;
+    }
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = null;
+      if (scrollEl && open && following) scrollEl.scrollTop = scrollEl.scrollHeight;
+    });
+  }
+
+  $effect(() => {
+    if (!open) cancelScrollToEnd();
+    return cancelScrollToEnd;
+  });
+
   /** The reader's own scrolling decides: at the end is following, anywhere else is not. */
   function syncFollow() {
-    if (scrollEl && open) following = isNearStreamEnd(scrollEl);
+    if (scrollEl && open) {
+      following = isNearStreamEnd(scrollEl);
+      if (!following) cancelScrollToEnd();
+    }
   }
 
   function jumpToLatest() {
     following = true;
-    scrollToEnd();
+    scrollToEndNow();
   }
 
   $effect(() => {
@@ -436,14 +505,21 @@
 
   // Whatever arrives is scrolled into view while the end is followed. The answer is the one
   // exception: it is shown from its first line, and there is nothing after it to follow.
+  // Tracks only rendered stream content so metadata-only roster ticks skip forced scroll layouts.
   $effect(() => {
-    void view;
+    void inspectedId;
+    void parsedTranscript;
+    void streamTask;
+    void streamReasoning;
+    void stepsScrollKey;
+    void streamOutput;
     void liveLine;
     void tail?.text;
     void tailError;
     void loadError;
     void footNotice;
-    const answered = Boolean(view?.output);
+    void blocked;
+    const answered = Boolean(streamOutput);
     if (!open || !scrollEl) return;
     untrack(() => {
       const arrived = answered && !hadOutput && sawLive;
@@ -451,12 +527,13 @@
       if (!following) return;
       const head = arrived ? scrollEl?.querySelector<HTMLElement>('[data-stream-output-head]') : null;
       if (scrollEl && head) {
+        cancelScrollToEnd();
         const top = head.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
         scrollEl.scrollTop += top - 8;
         following = false;
         sawLive = false;
       } else {
-        scrollToEnd();
+        scheduleScrollToEnd();
       }
     });
   });
@@ -466,7 +543,7 @@
     const el = flowEl;
     if (!el || !open || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (following) scrollToEnd();
+      if (following) scheduleScrollToEnd();
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -639,7 +716,7 @@
     data-stream-worker={worker?.subagentId ?? ''}
     onkeydown={handleKeydown}
   >
-    {#if worker && view}
+    {#if worker}
       <header class="iris-stream-head">
         <ModelLogo
           model={worker.model}
@@ -673,7 +750,7 @@
       <div class="iris-stream-flow" bind:this={flowEl}>
         <div class="iris-stream-task text-scaled-[12px]" data-stream-task>
           <div class="iris-stream-task-label text-scaled-[9.5px]">Assigned task</div>
-          <div class="iris-stream-task-text" class:iris-stream-task-cut={longTask && !taskOpen}>{view.task}</div>
+          <div class="iris-stream-task-text" class:iris-stream-task-cut={longTask && !taskOpen}>{renderedTask}</div>
           {#if longTask}
             <button
               type="button"
@@ -708,19 +785,19 @@
           </div>
         {/if}
 
-        {#if view.reasoning}
+        {#if streamReasoning}
           <div class="iris-stream-section text-scaled-[10px]">
             <span>Reasoning</span><span>{liveWorker ? 'latest' : 'final'}</span>
           </div>
           <div class="iris-stream-reasoning text-scaled-[12px]" data-stream-reasoning>
-            <ReplyMarkdown text={view.reasoning} {agentId} streaming={liveWorker} {onPreview} />
+            <ReplyMarkdown text={streamReasoning} {agentId} streaming={liveWorker} {onPreview} />
           </div>
         {/if}
 
-        {#if view.steps.length > 0 || (liveWorker && supported)}
+        {#if mergedSteps.length > 0 || (liveWorker && supported)}
           <div class="iris-stream-section text-scaled-[10px]">
             <span>Tool calls</span>
-            <span>{view.steps.length > 0 ? viewport.compact ? 'tap a step' : 'click a step' : 'none yet'}</span>
+            <span>{mergedSteps.length > 0 ? viewport.compact ? 'tap a step' : 'click a step' : 'none yet'}</span>
           </div>
           <div class="iris-stream-steps" data-stream-steps>
             {#if olderCursor && messages}
@@ -817,12 +894,12 @@
             <span class="iris-stream-spin" aria-hidden="true"></span>
             <span>{liveLine}</span>
           </div>
-        {:else if view.output}
+        {:else if streamOutput}
           <div class="iris-stream-section text-scaled-[10px]" data-stream-output-head>
             <span>Returned output</span><span>{formatSubagentDuration(worker, secondTick.now)}</span>
           </div>
           <div class="iris-stream-reply text-scaled-[12.5px]" data-stream-output>
-            <ReplyMarkdown text={view.output} {agentId} {onPreview} />
+            <ReplyMarkdown text={streamOutput} {agentId} {onPreview} />
           </div>
         {:else}
           <div class="iris-stream-note text-scaled-[11px]" data-stream-no-output>

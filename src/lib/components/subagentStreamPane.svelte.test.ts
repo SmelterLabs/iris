@@ -3,7 +3,9 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { secondTick } from '../secondTick.svelte';
 import { subagentInspection } from '../subagentInspection.svelte';
+import { COLLAPSED_TASK_MAX_CHARS } from '../subagentStream';
 import type { SessionSubagentRoster, SubagentApi, SubagentState } from '../subagents';
+import * as transcript from '../transcript';
 import SubagentActivityGroup from './SubagentActivityGroup.svelte';
 import AgentsTab from './AgentsTab.svelte';
 import SubagentStage from './SubagentStage.svelte';
@@ -919,22 +921,30 @@ describe('SubagentStreamPane: following the end', () => {
       })),
     });
 
+  async function nextFrame() {
+    await vi.advanceTimersByTimeAsync(16);
+    flushSync();
+  }
+
   it('keeps the end of a running stream in view as steps arrive', async () => {
     const view = render([worker({ recentTools: [step(1)] })], { api: noTranscript() });
     click(pill('sub-a'));
     await settle();
+    await nextFrame();
     const size = sizeBody(900);
     expect(q('[data-stream-jump]')).toBeNull();
 
     size.grow(1200);
     view.setItems([worker({ toolCount: 2, recentTools: [step(1), step(2)], updatedAt: NOW + 5 })]);
     await settle();
+    await nextFrame();
     expect(size.body.scrollTop).toBe(1200);
 
     // A line of the live log, and a new line of activity, are followed too.
     size.grow(1500);
     view.setItems([worker({ toolCount: 2, recentTools: [step(1), step(2)], lastToolPreview: 'src/other.ts', updatedAt: NOW + 6 })]);
     await settle();
+    await nextFrame();
     expect(size.body.scrollTop).toBe(1500);
   });
 
@@ -942,6 +952,7 @@ describe('SubagentStreamPane: following the end', () => {
     const view = render([worker({ recentTools: [step(1)] })], { api: noTranscript() });
     click(pill('sub-a'));
     await settle();
+    await nextFrame();
     const size = sizeBody(1200);
     size.scrollTo(800);
     expect(q('[data-stream-jump]')).toBeNull();
@@ -954,6 +965,7 @@ describe('SubagentStreamPane: following the end', () => {
     size.grow(1600);
     view.setItems([worker({ toolCount: 2, recentTools: [step(1), step(2)], updatedAt: NOW + 5 })]);
     await settle();
+    await nextFrame();
     expect(size.body.scrollTop).toBe(300);
 
     click(jump);
@@ -962,6 +974,7 @@ describe('SubagentStreamPane: following the end', () => {
     size.grow(1900);
     view.setItems([worker({ toolCount: 3, recentTools: [step(1), step(2), step(3)], updatedAt: NOW + 9 })]);
     await settle();
+    await nextFrame();
     expect(size.body.scrollTop).toBe(1900);
   });
 
@@ -969,6 +982,7 @@ describe('SubagentStreamPane: following the end', () => {
     const view = render([worker({ recentTools: [step(1)] })], { api: noTranscript() });
     click(pill('sub-a'));
     await settle();
+    await nextFrame();
     const size = sizeBody(1200);
     size.scrollTo(100);
     expect(q('[data-stream-jump]')).not.toBeNull();
@@ -977,6 +991,7 @@ describe('SubagentStreamPane: following the end', () => {
     size.grow(1400);
     view.setItems([worker({ toolCount: 2, recentTools: [step(1), step(2)], updatedAt: NOW + 5 })]);
     await settle();
+    await nextFrame();
     expect(size.body.scrollTop).toBe(1400);
   });
 
@@ -1148,5 +1163,194 @@ describe('SubagentStreamPane: Steer, Stop and the live log at the edges', () => 
     const error = q('[data-stream-tail-error]')!;
     expect(error.textContent).toContain('log gone');
     expect(error.textContent).not.toContain('last lines');
+  });
+});
+
+describe('SubagentStreamPane: memoized transcript, gated scroll and bounded collapsed task', () => {
+  it('does not re-run buildHistoryTurns on worker-only ticks, and updates immediately when messages or live status change', async () => {
+    let currentMessages = longTranscript(10);
+    const api = transcriptApi(() => ({ messages: currentMessages }));
+    const spy = vi.spyOn(transcript, 'buildHistoryTurns');
+    try {
+      const baseRecent = [{ tool: 'read_file', preview: 'src/file-10.ts', at: NOW - 1000 }];
+      const view = render([worker({ toolCount: 10, recentTools: baseRecent, lastThinking: 'Initial thought' })], { api });
+      click(pill('sub-a'));
+      await settle();
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      spy.mockClear();
+      // 20 live ticks (thinking, timestamps, tokens, and live tool overlays) within REFRESH_GAP_MS.
+      for (let i = 1; i <= 20; i += 1) {
+        const recent = i % 5 === 0
+          ? [...baseRecent, { tool: 'terminal', preview: `pnpm test ${i}`, at: NOW + i }]
+          : baseRecent;
+        view.setItems([
+          worker({
+            toolCount: i >= 5 ? 11 : 10,
+            recentTools: recent,
+            lastThinking: `Analyzing step ${i}`,
+            inputTokens: 1000 + i * 50,
+            updatedAt: NOW + i * 20,
+          }),
+        ]);
+      }
+      await settle();
+      // Stored transcript was not re-parsed on any worker-only tick.
+      expect(spy).toHaveBeenCalledTimes(0);
+      expect(q('[data-stream-reasoning]')?.textContent?.trim()).toBe('Analyzing step 20');
+      expect(stepNames()).toContain('terminal pnpm test 20');
+
+      // When the gateway returns new stored messages, buildHistoryTurns runs once and updates the pane.
+      currentMessages = longTranscript(12);
+      await vi.advanceTimersByTimeAsync(3000);
+      view.setItems([worker({ toolCount: 12, recentTools: [], updatedAt: NOW + 4000 })]);
+      await settle();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(stepNames()).toContain('search_files src/file-12.ts');
+
+      // Finishing the worker flips openEnded and renders the final output.
+      spy.mockClear();
+      currentMessages = longTranscript(12, 'Final **answer**.');
+      await vi.advanceTimersByTimeAsync(3000);
+      view.setItems([
+        worker({
+          status: 'completed',
+          live: false,
+          acceptingSteer: false,
+          toolCount: 12,
+          recentTools: [],
+          updatedAt: NOW + 8000,
+        }),
+      ]);
+      await settle();
+      expect(spy.mock.calls.length).toBeGreaterThanOrEqual(1);
+      expect(q('[data-stream-output]')?.textContent).toContain('Final answer.');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('skips scrollHeight layout reads on unchanged ticks and coalesces rapid content ticks to one frame', async () => {
+    const api = transcriptApi(() => ({ messages: longTranscript(10) }));
+    const sharedRecent = [{ tool: 'read_file', preview: 'src/file-10.ts', at: NOW - 1000 }];
+    const view = render([worker({ toolCount: 10, recentTools: sharedRecent, lastThinking: 'Steady thought' })], { api });
+    click(pill('sub-a'));
+    await settle();
+    await vi.advanceTimersByTimeAsync(16);
+    flushSync();
+
+    const body = q<HTMLDivElement>('[data-stream-body]')!;
+    let scrollHeight = 1000;
+    let scrollHeightReads = 0;
+    Object.defineProperty(body, 'scrollHeight', {
+      configurable: true,
+      get() {
+        scrollHeightReads += 1;
+        return scrollHeight;
+      },
+    });
+    Object.defineProperty(body, 'clientHeight', { configurable: true, get: () => 400 });
+
+    // 15 metadata-only ticks (timestamps, tokens) cause zero forced scrollHeight reads.
+    for (let i = 1; i <= 15; i += 1) {
+      view.setItems([
+        worker({
+          toolCount: 10,
+          recentTools: sharedRecent,
+          lastThinking: 'Steady thought',
+          inputTokens: 100 + i,
+          outputTokens: 50 + i,
+          updatedAt: NOW + i * 10,
+        }),
+      ]);
+    }
+    await settle();
+    await vi.advanceTimersByTimeAsync(16);
+    flushSync();
+    expect(scrollHeightReads).toBe(0);
+
+    // 10 rapid thinking ticks in one frame do zero sync reads mid-burst, then one read on the frame.
+    scrollHeight = 1450;
+    for (let i = 1; i <= 10; i += 1) {
+      view.setItems([
+        worker({
+          toolCount: 10,
+          recentTools: sharedRecent,
+          lastThinking: `Burst thought ${i}`,
+          updatedAt: NOW + 500 + i,
+        }),
+      ]);
+    }
+    await settle();
+    expect(scrollHeightReads).toBe(0);
+    await vi.advanceTimersByTimeAsync(16);
+    flushSync();
+    expect(scrollHeightReads).toBe(1);
+    expect(body.scrollTop).toBe(1450);
+
+    // Scrolling up cancels any pending frame and keeps the reader in place.
+    scrollHeight = 1800;
+    view.setItems([
+      worker({
+        toolCount: 10,
+        recentTools: sharedRecent,
+        lastThinking: 'Thought before scroll up',
+        updatedAt: NOW + 700,
+      }),
+    ]);
+    body.scrollTop = 200;
+    body.dispatchEvent(new Event('scroll'));
+    flushSync();
+    await vi.advanceTimersByTimeAsync(16);
+    flushSync();
+    expect(body.scrollTop).toBe(200);
+  });
+
+  it('bounds the collapsed task preview safely at surrogate boundaries and reveals exact full text on expand', async () => {
+    const fullTask = `${'A'.repeat(COLLAPSED_TASK_MAX_CHARS - 1)}🚀${'B'.repeat(4000)}`;
+    const api = transcriptApi(() => ({
+      messages: [
+        { id: 1, role: 'user', content: fullTask, timestamp: 100 },
+        { id: 2, role: 'assistant', content: 'Done.', timestamp: 105 },
+      ],
+    }));
+    render([returned({ goal: fullTask })], { api });
+    click(pill('sub-b'));
+    await settle();
+
+    const taskText = () => q('.iris-stream-task-text')?.textContent ?? '';
+    const toggle = () => q<HTMLButtonElement>('[data-stream-task-toggle]')!;
+
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    expect(toggle().textContent?.trim()).toBe('Show the whole task');
+    const collapsed = taskText();
+    expect(collapsed.length).toBe(COLLAPSED_TASK_MAX_CHARS);
+    expect(collapsed.endsWith('…')).toBe(true);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(collapsed)).toBe(false);
+
+    click(toggle());
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(toggle().textContent?.trim()).toBe('Show less');
+    expect(taskText()).toBe(fullTask);
+
+    click(toggle());
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    expect(taskText()).toBe(collapsed);
+  });
+
+  it('keeps the expand toggle for medium-long tasks without truncating them below the cap', async () => {
+    const mediumTask = 'M'.repeat(400);
+    const api = transcriptApi(() => ({
+      messages: [
+        { id: 1, role: 'user', content: mediumTask, timestamp: 100 },
+        { id: 2, role: 'assistant', content: 'Done.', timestamp: 105 },
+      ],
+    }));
+    render([returned({ goal: mediumTask })], { api });
+    click(pill('sub-b'));
+    await settle();
+
+    expect(q('[data-stream-task-toggle]')?.textContent?.trim()).toBe('Show the whole task');
+    expect(q('.iris-stream-task-text')?.textContent).toBe(mediumTask);
   });
 });

@@ -51,6 +51,36 @@ export interface SubagentStreamOptions {
   complete?: boolean;
 }
 
+/** Stored transcript fields parsed from `messages` independently of live roster ticks. */
+export interface ParsedSubagentTranscript {
+  task: string;
+  reasoning: string;
+  lastReply: string;
+  closingReply: string;
+  steps: SubagentStreamStep[];
+}
+
+/**
+ * Character bound for the collapsed task bubble behind `-webkit-line-clamp: 6`.
+ * Exceeds six wrapped lines even on wide panels while avoiding laying out tens of kilobytes of
+ * clipped text.
+ */
+export const COLLAPSED_TASK_MAX_CHARS = 1200;
+
+/**
+ * Returns a surrogate-pair-safe preview of a long task while collapsed.
+ * Tasks within `maxChars` are returned verbatim.
+ */
+export function collapsedTaskPreview(task: string, maxChars = COLLAPSED_TASK_MAX_CHARS): string {
+  if (task.length <= maxChars) return task;
+  let end = maxChars;
+  // Never split a UTF-16 surrogate pair at the slice boundary.
+  if (end > 0 && task.charCodeAt(end - 1) >= 0xd800 && task.charCodeAt(end - 1) <= 0xdbff) {
+    end -= 1;
+  }
+  return `${task.slice(0, end)}…`;
+}
+
 /** The id of a step known from a live event: its tool and the moment it was reported. */
 function liveStepIds(live: readonly SubagentToolStep[]): string[] {
   const seen = new Map<string, number>();
@@ -115,28 +145,15 @@ function alignLiveSteps(
 }
 
 /**
- * What the stream pane shows for one worker.
- *
- * The worker's stored transcript, when the gateway has one, is the source for the task, the
- * reasoning, every tool call with its arguments, result and duration, and the final answer.
- * The roster row (built from live `subagent.*` events) fills in whatever the transcript does
- * not have yet: the steps a running worker has made since the transcript was read, its
- * current thought, and the summary it returned with. Without a transcript (a host on the
- * HTTP API, a gateway without the bridge plugin, a worker that has not stored anything) the
- * view is the roster row alone.
- *
- * Only what is in flight spins. In the transcript that is a call of the newest assistant
- * message with no result yet, and only while no live step is newer than the transcript; of
- * the live steps it is the newest one. A stored call that a newer live step has overtaken
- * has finished, and reads as done until the next read brings its result.
+ * Parses the stored transcript rows of a worker into its task, reasoning, steps and replies.
+ * Separated from live roster overlay so live thinking and metadata ticks reuse the parsed result
+ * without re-running `buildHistoryTurns`.
  */
-export function buildSubagentStream(
-  worker: SubagentState,
+export function parseSubagentTranscript(
   messages: readonly PersistedMessage[] | null,
-  options: SubagentStreamOptions = {},
-): SubagentStreamView {
-  const active = isSubagentActive(worker.status);
-  const complete = options.complete ?? true;
+  active: boolean,
+  complete = true,
+): ParsedSubagentTranscript {
   let task = '';
   let reasoning = '';
   let lastReply = '';
@@ -183,62 +200,115 @@ export function buildSubagentStream(
     }
   }
 
+  return { task, reasoning, lastReply, closingReply, steps };
+}
+
+/**
+ * Overlays steps reported by live `subagent.tool` events that the stored transcript read does not
+ * hold yet, without mutating `storedSteps`.
+ */
+export function overlaySubagentLiveSteps(
+  storedSteps: readonly SubagentStreamStep[],
+  live: readonly SubagentToolStep[],
+  toolCount: number,
+  active: boolean,
+  complete = true,
+): SubagentStreamStep[] {
+  const stored = storedSteps.length;
+  if (live.length === 0) return storedSteps as SubagentStreamStep[];
+
   // Steps the live events reported that the transcript read does not hold yet. Which they
   // are is decided by lining the two lists up, never by counting alone: the transcript may
   // be only the newest page of a long run, and the live list only its last steps.
-  const live = worker.recentTools;
-  const stored = steps.length;
-  if (live.length > 0) {
-    const liveIds = liveStepIds(live);
-    const behindByCount = Math.max(worker.toolCount, live.length) - stored;
-    let fresh: number;
-    if (stored === 0) {
-      fresh = live.length;
+  const liveIds = liveStepIds(live);
+  const behindByCount = Math.max(toolCount, live.length) - stored;
+  let fresh: number;
+  let out: SubagentStreamStep[] | null = null;
+  const copy = () => (out ??= storedSteps.slice());
+
+  if (stored === 0) {
+    fresh = live.length;
+  } else {
+    const hint = complete ? Math.min(Math.max(0, behindByCount), live.length) : null;
+    const offset = alignLiveSteps(storedSteps, live, hint);
+    if (offset === null) {
+      // Not the same run of calls as far as can be told. A whole transcript can still be
+      // counted against; a page of one is the newest there is, and nothing is added.
+      fresh = complete ? Math.min(Math.max(0, behindByCount), live.length) : 0;
     } else {
-      const hint = complete ? Math.min(Math.max(0, behindByCount), live.length) : null;
-      const offset = alignLiveSteps(steps, live, hint);
-      if (offset === null) {
-        // Not the same run of calls as far as can be told. A whole transcript can still be
-        // counted against; a page of one is the newest there is, and nothing is added.
-        fresh = complete ? Math.min(Math.max(0, behindByCount), live.length) : 0;
-      } else {
-        fresh = Math.max(0, offset);
-        // A stored step that was first seen live keeps what was remembered for it.
-        const behind = Math.max(0, -offset);
-        const overlap = Math.min(stored - behind, live.length - fresh);
-        for (let i = 0; i < overlap; i += 1) {
-          steps[stored - 1 - behind - i].liveId = liveIds[live.length - 1 - fresh - i];
+      fresh = Math.max(0, offset);
+      // A stored step that was first seen live keeps what was remembered for it.
+      const behind = Math.max(0, -offset);
+      const overlap = Math.min(stored - behind, live.length - fresh);
+      for (let i = 0; i < overlap; i += 1) {
+        const idx = stored - 1 - behind - i;
+        const liveId = liveIds[live.length - 1 - fresh - i];
+        if (storedSteps[idx].liveId !== liveId) {
+          const arr = copy();
+          arr[idx] = { ...arr[idx], liveId };
         }
-      }
-    }
-    if (fresh > 0) {
-      // The transcript is behind: what it shows as in flight has been answered since, as a
-      // worker starts its next call only once the last one is back.
-      for (const step of steps) if (step.state === 'running') step.state = 'done';
-      for (let index = live.length - fresh; index < live.length; index += 1) {
-        steps.push({
-          id: liveIds[index],
-          name: live[index].tool,
-          summary: oneLine(live[index].preview),
-          // Only the newest reported call of a running worker can still be in flight.
-          state: active && index === live.length - 1 ? 'running' : 'done',
-          durationSec: null,
-          args: null,
-          result: null,
-        });
       }
     }
   }
 
+  if (fresh > 0) {
+    // The transcript is behind: what it shows as in flight has been answered since, as a
+    // worker starts its next call only once the last one is back.
+    const arr = copy();
+    for (let i = 0; i < stored; i += 1) {
+      if (arr[i].state === 'running') arr[i] = { ...arr[i], state: 'done' };
+    }
+    for (let index = live.length - fresh; index < live.length; index += 1) {
+      arr.push({
+        id: liveIds[index],
+        name: live[index].tool,
+        summary: oneLine(live[index].preview),
+        // Only the newest reported call of a running worker can still be in flight.
+        state: active && index === live.length - 1 ? 'running' : 'done',
+        durationSec: null,
+        args: null,
+        result: null,
+      });
+    }
+  }
+
+  return out ?? (storedSteps as SubagentStreamStep[]);
+}
+
+/**
+ * What the stream pane shows for one worker.
+ *
+ * The worker's stored transcript, when the gateway has one, is the source for the task, the
+ * reasoning, every tool call with its arguments, result and duration, and the final answer.
+ * The roster row (built from live `subagent.*` events) fills in whatever the transcript does
+ * not have yet: the steps a running worker has made since the transcript was read, its
+ * current thought, and the summary it returned with. Without a transcript (a host on the
+ * HTTP API, a gateway without the bridge plugin, a worker that has not stored anything) the
+ * view is the roster row alone.
+ *
+ * Only what is in flight spins. In the transcript that is a call of the newest assistant
+ * message with no result yet, and only while no live step is newer than the transcript; of
+ * the live steps it is the newest one. A stored call that a newer live step has overtaken
+ * has finished, and reads as done until the next read brings its result.
+ */
+export function buildSubagentStream(
+  worker: SubagentState,
+  messages: readonly PersistedMessage[] | null,
+  options: SubagentStreamOptions = {},
+): SubagentStreamView {
+  const active = isSubagentActive(worker.status);
+  const complete = options.complete ?? true;
+  const parsed = parseSubagentTranscript(messages, active, complete);
+  const steps = overlaySubagentLiveSteps(parsed.steps, worker.recentTools, worker.toolCount, active, complete);
   // A thought reported live is newer than anything stored while the worker runs.
   const liveThought = worker.lastThinking?.trim() ?? '';
-  if (liveThought && (active || !reasoning)) reasoning = liveThought;
+  const reasoning = liveThought && (active || !parsed.reasoning) ? liveThought : parsed.reasoning;
 
   return {
-    task: task || worker.goal.trim(),
+    task: parsed.task || worker.goal.trim(),
     reasoning,
     steps,
-    output: active ? '' : closingReply || worker.summary?.trim() || lastReply,
+    output: active ? '' : parsed.closingReply || worker.summary?.trim() || parsed.lastReply,
   };
 }
 

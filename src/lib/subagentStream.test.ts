@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { SubagentState } from './subagents';
 import {
   buildSubagentStream,
+  COLLAPSED_TASK_MAX_CHARS,
+  collapsedTaskPreview,
   groupSubagentSteps,
   isNearStreamEnd,
   mergeTranscriptPages,
+  overlaySubagentLiveSteps,
+  parseSubagentTranscript,
   STREAM_FOLLOW_SLACK,
   transcriptRowsLeftBehind,
   type SubagentStreamStep,
@@ -469,5 +473,57 @@ describe('pages of a transcript', () => {
     expect(transcriptRowsLeftBehind([row(1), result(1), row(2)], [result(9), row(2)])!.map((m) => m.content)).toEqual([
       'row 1', 'result 1',
     ]);
+  });
+});
+
+describe('parseSubagentTranscript and overlaySubagentLiveSteps', () => {
+  it('keeps stored steps immutable across repeated live overlays and reuses the array when unchanged', () => {
+    const open = stored.slice(0, 2);
+    const parsed = parseSubagentTranscript(open, true, true);
+    expect(parsed.steps).toHaveLength(1);
+    expect(parsed.steps[0].state).toBe('running');
+    expect(parsed.steps[0].liveId).toBeUndefined();
+
+    // Empty live list returns the exact parsed steps reference without copying.
+    expect(overlaySubagentLiveSteps(parsed.steps, [], 1, true, true)).toBe(parsed.steps);
+
+    // Overlaying an overtaking live step marks the copy done without mutating parsed.steps.
+    const live = [
+      { tool: 'read_file', preview: 'src/transport.ts', at: NOW - 4000 },
+      { tool: 'terminal', preview: 'pnpm test', at: NOW - 500 },
+    ];
+    const overlaid = overlaySubagentLiveSteps(parsed.steps, live, 2, true, true);
+    expect(overlaid.map((s) => [s.name, s.state, s.liveId])).toEqual([
+      ['read_file', 'done', `l:${NOW - 4000}:read_file`],
+      ['terminal', 'running', undefined],
+    ]);
+    // Original parsed steps remain pristine for future live ticks.
+    expect(parsed.steps).toHaveLength(1);
+    expect(parsed.steps[0].state).toBe('running');
+    expect(parsed.steps[0].liveId).toBeUndefined();
+  });
+});
+
+describe('collapsedTaskPreview', () => {
+  it('returns tasks within the cap verbatim and bounds longer ones with an ellipsis', () => {
+    expect(collapsedTaskPreview('Short task')).toBe('Short task');
+    const exact = 'a'.repeat(COLLAPSED_TASK_MAX_CHARS);
+    expect(collapsedTaskPreview(exact)).toBe(exact);
+    const over = 'a'.repeat(COLLAPSED_TASK_MAX_CHARS + 50);
+    const preview = collapsedTaskPreview(over);
+    expect(preview).toBe(`${'a'.repeat(COLLAPSED_TASK_MAX_CHARS)}…`);
+    expect(preview.length).toBe(COLLAPSED_TASK_MAX_CHARS + 1);
+  });
+
+  it('never splits a UTF-16 surrogate pair at the slice boundary', () => {
+    // Emoji straddles the boundary: high surrogate at maxChars - 1, low surrogate at maxChars.
+    const straddling = `${'a'.repeat(COLLAPSED_TASK_MAX_CHARS - 1)}🚀${'b'.repeat(40)}`;
+    const cut = collapsedTaskPreview(straddling);
+    expect(cut).toBe(`${'a'.repeat(COLLAPSED_TASK_MAX_CHARS - 1)}…`);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cut)).toBe(false);
+
+    // Emoji fits completely before the boundary: preserved intact.
+    const fits = `${'a'.repeat(COLLAPSED_TASK_MAX_CHARS - 2)}🚀${'b'.repeat(40)}`;
+    expect(collapsedTaskPreview(fits)).toBe(`${'a'.repeat(COLLAPSED_TASK_MAX_CHARS - 2)}🚀…`);
   });
 });
