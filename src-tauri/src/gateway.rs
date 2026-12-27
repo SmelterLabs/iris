@@ -749,8 +749,20 @@ impl GatewayClient {
         cfg: &IrisConfig,
         cwd_from_fallback: bool,
     ) -> NormalizedSession {
+        self.finish_session_with_projects(raw, agent, cfg, None, cwd_from_fallback)
+    }
+
+    fn finish_session_with_projects(
+        &self,
+        raw: RawSession,
+        agent: &AgentConfig,
+        cfg: &IrisConfig,
+        project_index: Option<&ProjectPathIndex<'_>>,
+        cwd_from_fallback: bool,
+    ) -> NormalizedSession {
         let parent_id = raw.parent_session_id.clone().filter(|p| !p.trim().is_empty());
-        let mut session = normalize_session(raw, agent, cfg, cwd_from_fallback);
+        let mut session =
+            normalize_session_with_projects(raw, agent, cfg, project_index, cwd_from_fallback);
         let choice = match parent_id {
             Some(parent) => self.session_models.inherit(&agent.id, &parent, &session.id),
             None => self.session_models.get(&agent.id, &session.id),
@@ -809,6 +821,7 @@ impl GatewayClient {
             .into_iter()
             .filter_map(|v| serde_json::from_value::<RawSession>(v).ok()?.admit().ok())
             .collect();
+        let project_index = (!raw_list.is_empty()).then(|| ProjectPathIndex::new(cfg));
         if prune_orphans {
             let live_ids: HashSet<&str> = raw_list.iter().map(|s| s.id.as_str()).collect();
             self.prune_orphan_session_cwds(&agent.id, &live_ids);
@@ -821,7 +834,7 @@ impl GatewayClient {
                     apply_local_meta(&mut s, meta);
                 }
                 let from_fallback = self.apply_cached_cwd(&agent.id, &mut s);
-                self.finish_session(s, agent, cfg, from_fallback)
+                self.finish_session_with_projects(s, agent, cfg, project_index.as_ref(), from_fallback)
             })
             .collect())
     }
@@ -1205,6 +1218,7 @@ impl GatewayClient {
             raw.has_more = true;
         }
         raw.data = raw.data.into_iter().filter_map(|s| s.admit().ok()).collect();
+        let project_index = (!raw.data.is_empty()).then(|| ProjectPathIndex::new(cfg));
         let is_full_unfiltered = query.offset.unwrap_or(0) == 0
             && !raw.has_more
             && query.source.is_none()
@@ -1223,7 +1237,7 @@ impl GatewayClient {
                     apply_local_meta(&mut s, meta);
                 }
                 let from_fallback = self.apply_cached_cwd(&agent.id, &mut s);
-                self.finish_session(s, agent, cfg, from_fallback)
+                self.finish_session_with_projects(s, agent, cfg, project_index.as_ref(), from_fallback)
             })
             .collect();
 
@@ -2416,10 +2430,21 @@ struct DerivedProject {
     inferred: bool,
 }
 
+#[allow(dead_code)]
 fn normalize_session(
     raw: RawSession,
     agent: &AgentConfig,
     cfg: &IrisConfig,
+    cwd_from_fallback: bool,
+) -> NormalizedSession {
+    normalize_session_with_projects(raw, agent, cfg, None, cwd_from_fallback)
+}
+
+fn normalize_session_with_projects(
+    raw: RawSession,
+    agent: &AgentConfig,
+    cfg: &IrisConfig,
+    project_index: Option<&ProjectPathIndex<'_>>,
     cwd_from_fallback: bool,
 ) -> NormalizedSession {
     // Use the gateway / read-only state.db folder when present, or the local creation fallback
@@ -2430,11 +2455,12 @@ fn normalize_session(
         .filter(|s| !s.trim().is_empty())
         .or_else(|| raw.git_repo_root.clone().filter(|s| !s.trim().is_empty()));
 
-    let derived = derive_project(
+    let derived = derive_project_with_projects(
         raw.git_repo_root.as_deref(),
         cwd.as_deref(),
         agent.default_project.as_deref(),
         cfg,
+        project_index,
     );
     let project_inferred = derived.inferred || cwd_from_fallback;
 
@@ -2507,11 +2533,99 @@ fn normalize_session(
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static PROJECT_MATCH_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_project_match_probes(count: usize) {
+    PROJECT_MATCH_PROBES.with(|c| c.set(c.get() + count));
+}
+
+/// Pre-normalized project-path index built once per session batch so project resolution
+/// runs in O(path_depth) per session instead of scanning and re-normalizing every
+/// configured project for every session.
+pub(crate) struct ProjectPathIndex<'a> {
+    by_path: HashMap<String, &'a crate::config::ProjectConfig>,
+}
+
+impl<'a> ProjectPathIndex<'a> {
+    pub(crate) fn new(cfg: &'a IrisConfig) -> Self {
+        let mut by_path = HashMap::with_capacity(cfg.projects.len());
+        for project in &cfg.projects {
+            let key = normalize_path_key(&project.path);
+            if !key.is_empty() {
+                // Overwrite earlier duplicates so last-wins matches `Iterator::max_by_key`.
+                by_path.insert(key, project);
+            }
+        }
+        Self { by_path }
+    }
+
+    pub(crate) fn find(&self, path_str: &str) -> Option<&'a crate::config::ProjectConfig> {
+        self.find_with_probes(path_str).0
+    }
+
+    fn find_with_probes(&self, path_str: &str) -> (Option<&'a crate::config::ProjectConfig>, usize) {
+        if self.by_path.is_empty() {
+            return (None, 0);
+        }
+        let norm = normalize_path_key_cow(path_str);
+        if norm.is_empty() {
+            return (None, 0);
+        }
+        let mut probes = 1usize;
+        if let Some(&project) = self.by_path.get(norm.as_ref()) {
+            #[cfg(test)]
+            record_project_match_probes(probes);
+            return (Some(project), probes);
+        }
+        // Walk `/` boundaries from longest prefix down; the first hit is uniquely longest.
+        for (idx, _) in norm.rmatch_indices('/') {
+            if idx == 0 {
+                break;
+            }
+            probes += 1;
+            if let Some(&project) = self.by_path.get(&norm[..idx]) {
+                #[cfg(test)]
+                record_project_match_probes(probes);
+                return (Some(project), probes);
+            }
+        }
+        #[cfg(test)]
+        record_project_match_probes(probes);
+        (None, probes)
+    }
+}
+
+fn lookup_matching_project<'a>(
+    path_str: &str,
+    cfg: &'a IrisConfig,
+    project_index: Option<&ProjectPathIndex<'a>>,
+) -> Option<&'a crate::config::ProjectConfig> {
+    match project_index {
+        Some(index) => index.find(path_str),
+        None => find_matching_project(path_str, cfg),
+    }
+}
+
+#[allow(dead_code)]
 fn derive_project(
     git_repo_root: Option<&str>,
     cwd: Option<&str>,
     agent_default_project: Option<&str>,
     cfg: &IrisConfig,
+) -> DerivedProject {
+    derive_project_with_projects(git_repo_root, cwd, agent_default_project, cfg, None)
+}
+
+fn derive_project_with_projects(
+    git_repo_root: Option<&str>,
+    cwd: Option<&str>,
+    agent_default_project: Option<&str>,
+    cfg: &IrisConfig,
+    project_index: Option<&ProjectPathIndex<'_>>,
 ) -> DerivedProject {
     let cwd = cwd.map(str::trim).filter(|s| !s.is_empty());
     let repo_root = git_repo_root.map(str::trim).filter(|s| !s.is_empty());
@@ -2520,7 +2634,7 @@ fn derive_project(
     // so nested projects inside a parent repository stay in their own project group while
     // unconfigured subfolders still group by git_repo_root.
     if let Some(cwd_path) = cwd {
-        if let Some(project) = find_matching_project(cwd_path, cfg) {
+        if let Some(project) = lookup_matching_project(cwd_path, cfg, project_index) {
             return DerivedProject {
                 name: project.name.clone(),
                 inferred: false,
@@ -2529,8 +2643,14 @@ fn derive_project(
     }
 
     if let Some(path_str) = repo_root.or(cwd) {
+        // If `repo_root` is missing or identical to `cwd`, we already checked `path_str` above.
+        let name = if repo_root.is_some() && repo_root != cwd {
+            derive_project_name_for_path(path_str, cfg, project_index)
+        } else {
+            fallback_project_name_for_path(path_str)
+        };
         return DerivedProject {
-            name: derive_project_name_for_path(path_str, cfg),
+            name,
             inferred: false,
         };
     }
@@ -2540,7 +2660,7 @@ fn derive_project(
         .filter(|s| !s.is_empty())
     {
         return DerivedProject {
-            name: derive_project_name_for_path(default_path, cfg),
+            name: derive_project_name_for_path(default_path, cfg, project_index),
             inferred: true,
         };
     }
@@ -2555,25 +2675,44 @@ pub(crate) fn find_matching_project<'a>(
     path_str: &str,
     cfg: &'a IrisConfig,
 ) -> Option<&'a crate::config::ProjectConfig> {
-    let norm = normalize_path_key(path_str);
+    if cfg.projects.is_empty() {
+        return None;
+    }
+    let norm = normalize_path_key_cow(path_str);
     if norm.is_empty() {
         return None;
     }
     // Match longest configured project root first so nested projects resolve accurately.
-    cfg.projects
-        .iter()
-        .filter(|p| {
-            let p_norm = normalize_path_key(&p.path);
-            !p_norm.is_empty() && (norm == p_norm || norm.starts_with(&format!("{p_norm}/")))
-        })
-        .max_by_key(|p| normalize_path_key(&p.path).len())
+    let mut best: Option<(usize, &'a crate::config::ProjectConfig)> = None;
+    for project in &cfg.projects {
+        #[cfg(test)]
+        record_project_match_probes(1);
+        let p_norm = normalize_path_key_cow(&project.path);
+        if p_norm.is_empty() {
+            continue;
+        }
+        let p_str = p_norm.as_ref();
+        let matches = norm.as_ref() == p_str
+            || (norm.starts_with(p_str) && norm.as_bytes().get(p_str.len()) == Some(&b'/'));
+        if matches && best.is_none_or(|(best_len, _)| p_str.len() >= best_len) {
+            best = Some((p_str.len(), project));
+        }
+    }
+    best.map(|(_, project)| project)
 }
 
-fn derive_project_name_for_path(path_str: &str, cfg: &IrisConfig) -> String {
-    if let Some(project) = find_matching_project(path_str, cfg) {
+fn derive_project_name_for_path(
+    path_str: &str,
+    cfg: &IrisConfig,
+    project_index: Option<&ProjectPathIndex<'_>>,
+) -> String {
+    if let Some(project) = lookup_matching_project(path_str, cfg, project_index) {
         return project.name.clone();
     }
+    fallback_project_name_for_path(path_str)
+}
 
+fn fallback_project_name_for_path(path_str: &str) -> String {
     Path::new(path_str)
         .file_name()
         .and_then(|s| s.to_str())
@@ -2582,11 +2721,29 @@ fn derive_project_name_for_path(path_str: &str, cfg: &IrisConfig) -> String {
         .unwrap_or_else(|| path_str.to_string())
 }
 
+fn normalize_path_key_cow(raw: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = raw.trim().trim_end_matches(|c| c == '/' || c == '\\');
+    if trimmed.is_empty() {
+        return std::borrow::Cow::Borrowed("");
+    }
+    if trimmed.is_ascii() {
+        if !trimmed
+            .bytes()
+            .any(|b| b == b'\\' || b.is_ascii_uppercase())
+        {
+            return std::borrow::Cow::Borrowed(trimmed);
+        }
+        let mut out = String::with_capacity(trimmed.len());
+        for b in trimmed.bytes() {
+            out.push(if b == b'\\' { b'/' } else { b.to_ascii_lowercase() } as char);
+        }
+        return std::borrow::Cow::Owned(out);
+    }
+    std::borrow::Cow::Owned(trimmed.replace('\\', "/").to_lowercase())
+}
+
 fn normalize_path_key(raw: &str) -> String {
-    raw.trim()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_lowercase()
+    normalize_path_key_cow(raw).into_owned()
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -3536,6 +3693,342 @@ mod tests {
             &cfg,
         );
         assert_eq!(ad_hoc.name, "ad-hoc");
+    }
+
+    #[test]
+    fn project_path_index_matches_reference_across_edge_cases_and_fuzz() {
+        fn reference_normalize(raw: &str) -> String {
+            raw.trim()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_lowercase()
+        }
+
+        fn reference_find<'a>(
+            path_str: &str,
+            cfg: &'a IrisConfig,
+        ) -> Option<&'a crate::config::ProjectConfig> {
+            let norm = reference_normalize(path_str);
+            if norm.is_empty() {
+                return None;
+            }
+            cfg.projects
+                .iter()
+                .filter(|p| {
+                    let p_norm = reference_normalize(&p.path);
+                    !p_norm.is_empty()
+                        && (norm == p_norm || norm.starts_with(&format!("{p_norm}/")))
+                })
+                .max_by_key(|p| reference_normalize(&p.path).len())
+        }
+
+        let mut cfg = test_config("http://127.0.0.1:8642".to_string());
+        cfg.projects = vec![
+            ProjectConfig { id: "empty".into(), name: "Empty".into(), path: "   ".into(), default_agent_id: None },
+            ProjectConfig { id: "root-slash".into(), name: "Root".into(), path: "/".into(), default_agent_id: None },
+            ProjectConfig { id: "slashes".into(), name: "Slashes".into(), path: "///\\".into(), default_agent_id: None },
+            ProjectConfig { id: "drive-root".into(), name: "Drive C".into(), path: "C:\\ ".into(), default_agent_id: None },
+            ProjectConfig { id: "win-base".into(), name: "Win Base".into(), path: "C:\\Work\\App".into(), default_agent_id: None },
+            ProjectConfig { id: "win-nested".into(), name: "Win Nested".into(), path: "c:/work/app/packages/ui/".into(), default_agent_id: None },
+            ProjectConfig { id: "posix-dup-first".into(), name: "Dup First".into(), path: "/Work/Demo".into(), default_agent_id: None },
+            ProjectConfig { id: "posix-dup-last".into(), name: "Dup Last".into(), path: " /work/demo/// ".into(), default_agent_id: None },
+            ProjectConfig { id: "inner-double".into(), name: "Inner Double".into(), path: "/work//double".into(), default_agent_id: None },
+            ProjectConfig { id: "unc-share".into(), name: "UNC Share".into(), path: "\\\\Server\\Share\\Repo".into(), default_agent_id: None },
+            ProjectConfig { id: "unicode-tr".into(), name: "Istanbul".into(), path: "/Work/İstanbul/App".into(), default_agent_id: None },
+            ProjectConfig { id: "unicode-de".into(), name: "Strasse".into(), path: "/work/Straße/sub".into(), default_agent_id: None },
+            ProjectConfig { id: "unicode-jp".into(), name: "Cafe JP".into(), path: "/work/Café/日本語".into(), default_agent_id: None },
+        ];
+        // Add nested and sibling projects so randomized queries exercise deep prefix resolution.
+        for i in 0..40usize {
+            let base = if i % 2 == 0 {
+                format!("C:\\Workspace\\Group-{}\\Proj-{i}", i / 5)
+            } else {
+                format!("/workspace/group-{}/proj-{i}/", i / 5)
+            };
+            cfg.projects.push(ProjectConfig {
+                id: format!("p-{i}"),
+                name: format!("Proj {i}"),
+                path: base.clone(),
+                default_agent_id: None,
+            });
+            if i % 4 == 0 {
+                cfg.projects.push(ProjectConfig {
+                    id: format!("p-{i}-sub"),
+                    name: format!("Proj {i} Sub"),
+                    path: format!("{}/nested/pkg", base.trim_end_matches('/')),
+                    default_agent_id: None,
+                });
+            }
+        }
+
+        let index = ProjectPathIndex::new(&cfg);
+        let edge_queries = [
+            "",
+            "   ",
+            "/",
+            "///",
+            "\\",
+            "C:\\ ",
+            "C:/",
+            "c:",
+            "C:\\other",
+            "C:\\Work\\App",
+            "c:/work/app/",
+            "C:\\Work\\App2\\src",
+            "C:\\Work\\App\\packages\\ui\\src\\lib.rs",
+            "/work/demo",
+            "/WORK/DEMO/sub/file",
+            "/work/demo2/sub",
+            "/work/demo//sub",
+            "/work//double/sub",
+            "\\\\server\\share\\repo\\src",
+            "\\\\server\\share\\repo2\\src",
+            "/work/i\u{307}stanbul/app/src",
+            "/WORK/İSTANBUL/APP",
+            "/work/straße/sub/deep",
+            "/work/CAFÉ/日本語/dir",
+            "/unmatched/anywhere/at/all",
+        ];
+        for q in edge_queries {
+            assert_eq!(normalize_path_key(q), reference_normalize(q), "normalize mismatch for {q:?}");
+            let expected = reference_find(q, &cfg).map(|p| (&p.id, &p.name));
+            assert_eq!(index.find(q).map(|p| (&p.id, &p.name)), expected, "index mismatch for {q:?}");
+            assert_eq!(find_matching_project(q, &cfg).map(|p| (&p.id, &p.name)), expected, "linear mismatch for {q:?}");
+        }
+
+        // Deterministic PRNG fuzz over 2,000 randomized paths.
+        let mut rng: u64 = 0x5eed_cafe_1234_5678;
+        let mut next = || -> usize {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng as usize
+        };
+        let suffixes = [
+            "",
+            "/",
+            "\\",
+            "/src/main.rs",
+            "\\nested\\pkg\\a\\b",
+            "2/sibling",
+            "_extra/dir",
+            "//double/slash",
+            "   ",
+            "/Café/İ/sub",
+        ];
+        for _ in 0..2000 {
+            let base = if next() % 5 == 0 {
+                "/unconfigured/area/dir"
+            } else {
+                cfg.projects[next() % cfg.projects.len()].path.as_str()
+            };
+            let suf = suffixes[next() % suffixes.len()];
+            let mut query = format!("{base}{suf}");
+            match next() % 4 {
+                0 => query = query.to_uppercase(),
+                1 => query = query.replace('/', "\\"),
+                2 => query = format!("  {query}  "),
+                _ => {}
+            }
+            assert_eq!(normalize_path_key(&query), reference_normalize(&query));
+            let expected = reference_find(&query, &cfg).map(|p| p.id.as_str());
+            assert_eq!(index.find(&query).map(|p| p.id.as_str()), expected, "fuzz index mismatch for {query:?}");
+            assert_eq!(find_matching_project(&query, &cfg).map(|p| p.id.as_str()), expected, "fuzz linear mismatch for {query:?}");
+        }
+
+        // Empty projects config returns None immediately.
+        let mut empty_cfg = cfg.clone();
+        empty_cfg.projects.clear();
+        let empty_index = ProjectPathIndex::new(&empty_cfg);
+        assert_eq!(empty_index.find_with_probes("/workspace/demo-app"), (None, 0));
+        assert!(find_matching_project("/workspace/demo-app", &empty_cfg).is_none());
+    }
+
+    #[test]
+    fn project_path_index_and_batch_normalization_stay_o_depth_not_o_projects() {
+        // Already-normalized lowercase POSIX paths borrow without allocating a String.
+        assert!(matches!(normalize_path_key_cow("/workspace/demo-app/src"), std::borrow::Cow::Borrowed("/workspace/demo-app/src")));
+        assert!(matches!(normalize_path_key_cow("  /workspace/demo-app/// "), std::borrow::Cow::Borrowed("/workspace/demo-app")));
+
+        let make_cfg = |project_count: usize| -> IrisConfig {
+            let mut cfg = test_config("http://127.0.0.1:8642".to_string());
+            cfg.projects = (0..project_count)
+                .map(|i| ProjectConfig {
+                    id: format!("proj-{i}"),
+                    name: format!("Project {i}"),
+                    path: format!("/workspace/group-{}/proj-{i}", i / 10),
+                    default_agent_id: None,
+                })
+                .collect();
+            cfg
+        };
+
+        let cfg_small = make_cfg(50);
+        let cfg_large = make_cfg(500);
+
+        // Direct index probe count is O(path_depth), independent of project count.
+        let idx_small = ProjectPathIndex::new(&cfg_small);
+        let idx_large = ProjectPathIndex::new(&cfg_large);
+        let (hit_s, probes_s) = idx_small.find_with_probes("/workspace/group-0/proj-7/packages/web/src");
+        let (hit_l, probes_l) = idx_large.find_with_probes("/workspace/group-0/proj-7/packages/web/src");
+        assert_eq!(hit_s.map(|p| p.id.as_str()), Some("proj-7"));
+        assert_eq!(hit_l.map(|p| p.id.as_str()), Some("proj-7"));
+        assert_eq!(probes_s, probes_l);
+        assert!(probes_l <= 5, "expected O(depth) probes, got {probes_l}");
+
+        // Batch `normalize_native_sessions` uses the per-batch index: probe count does not grow
+        // when project count increases 10x (50 -> 500).
+        let raw_values: Vec<Value> = (0..120usize)
+            .map(|i| {
+                let (cwd, repo) = match i % 4 {
+                    0 => (Some(format!("/workspace/group-{}/proj-{}/src/app", (i % 50) / 10, i % 50)), Some(format!("/workspace/group-{}/proj-{}", (i % 50) / 10, i % 50))),
+                    1 => (Some(format!("/tmp/unconfigured/dir-{i}/sub")), Some(format!("/workspace/group-{}/proj-{}", (i % 50) / 10, i % 50))),
+                    2 => (Some(format!("/unmatched/a/b/c/d-{i}")), Some(format!("/unmatched/a/b/c/d-{i}"))),
+                    _ => (None, None),
+                };
+                serde_json::json!({
+                    "id": format!("sess-{i}"),
+                    "title": format!("Session {i}"),
+                    "started_at": 1700000000.0 + i as f64,
+                    "last_active": 1700000100.0 + i as f64,
+                    "message_count": 3,
+                    "cwd": cwd,
+                    "git_repo_root": repo,
+                })
+            })
+            .collect();
+
+        let client = GatewayClient::new(Arc::new(MemorySecretStore::new()));
+        PROJECT_MATCH_PROBES.with(|c| c.set(0));
+        let out_small = client
+            .normalize_native_sessions(&cfg_small, "agent-root", raw_values.clone(), false)
+            .expect("normalize small");
+        let batch_probes_small = PROJECT_MATCH_PROBES.with(|c| c.get());
+
+        PROJECT_MATCH_PROBES.with(|c| c.set(0));
+        let out_large = client
+            .normalize_native_sessions(&cfg_large, "agent-root", raw_values, false)
+            .expect("normalize large");
+        let batch_probes_large = PROJECT_MATCH_PROBES.with(|c| c.get());
+
+        assert_eq!(out_small.len(), 120);
+        assert_eq!(
+            serde_json::to_value(&out_small).expect("serialize small"),
+            serde_json::to_value(&out_large).expect("serialize large"),
+        );
+        assert_eq!(batch_probes_small, batch_probes_large);
+        // Linear scan would probe 120 * 500 = 60,000+ entries; O(depth) stays well under 2,000.
+        assert!(batch_probes_large < 2_000, "expected O(sessions*depth) probes, got {batch_probes_large}");
+    }
+
+    #[tokio::test]
+    async fn list_sessions_uses_project_path_index_with_o_depth_probes() {
+        let rows: Vec<Value> = (0..120usize)
+            .map(|i| {
+                serde_json::json!({
+                    "id": format!("http-sess-{i}"),
+                    "title": format!("HTTP Session {i}"),
+                    "started_at": 1700000000.0 + i as f64,
+                    "last_active": 1700000100.0 + i as f64,
+                    "message_count": 2,
+                    "cwd": if i % 2 == 0 {
+                        format!("/workspace/group-{}/proj-{}/packages/ui", (i % 40) / 10, i % 40)
+                    } else {
+                        format!("/unconfigured/sandbox/dir-{i}/leaf")
+                    },
+                    "git_repo_root": if i % 2 == 0 {
+                        format!("/workspace/group-{}/proj-{}", (i % 40) / 10, i % 40)
+                    } else {
+                        format!("/unconfigured/sandbox/dir-{i}")
+                    },
+                })
+            })
+            .collect();
+        let body = serde_json::json!({
+            "object": "list",
+            "data": rows,
+            "limit": 200,
+            "offset": 0,
+            "has_more": false,
+        })
+        .to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let body_srv = body.clone();
+        let handle = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                read_http_request(&mut socket).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_srv}",
+                    body_srv.len()
+                );
+                socket.write_all(resp.as_bytes()).await.expect("write");
+            }
+        });
+
+        let make_cfg = |project_count: usize| -> IrisConfig {
+            let mut cfg = test_config(format!("http://{addr}"));
+            cfg.projects = (0..project_count)
+                .map(|i| ProjectConfig {
+                    id: format!("proj-{i}"),
+                    name: format!("Project {i}"),
+                    path: format!("/workspace/group-{}/proj-{i}", i / 10),
+                    default_agent_id: None,
+                })
+                .collect();
+            cfg
+        };
+        let cfg_small = make_cfg(50);
+        let cfg_large = make_cfg(500);
+        let client = GatewayClient::new(Arc::new(
+            MemorySecretStore::new().with_secret("iris:host:local", "test-secret"),
+        ));
+        let query = SessionListQuery { limit: Some(200), ..Default::default() };
+
+        PROJECT_MATCH_PROBES.with(|c| c.set(0));
+        let page_small = client.list_sessions(&cfg_small, "agent-root", &query).await.expect("list small");
+        let probes_small = PROJECT_MATCH_PROBES.with(|c| c.get());
+
+        PROJECT_MATCH_PROBES.with(|c| c.set(0));
+        let page_large = client.list_sessions(&cfg_large, "agent-root", &query).await.expect("list large");
+        let probes_large = PROJECT_MATCH_PROBES.with(|c| c.get());
+
+        handle.await.expect("server");
+        assert_eq!(page_small.sessions.len(), 120);
+        assert_eq!(
+            serde_json::to_value(&page_small.sessions).expect("serialize small"),
+            serde_json::to_value(&page_large.sessions).expect("serialize large"),
+        );
+        assert_eq!(probes_small, probes_large);
+        assert!(probes_large < 2_000, "expected O(sessions*depth) probes, got {probes_large}");
+    }
+
+    #[test]
+    fn derive_project_skips_redundant_lookup_when_repo_root_missing_or_matches_cwd() {
+        let cfg = test_config("http://127.0.0.1:8642".to_string());
+        let index = ProjectPathIndex::new(&cfg);
+
+        // cwd misses and git_repo_root is None: lookup runs once (not twice on the same cwd).
+        PROJECT_MATCH_PROBES.with(|c| c.set(0));
+        let d1 = derive_project_with_projects(None, Some("/unmatched/a/b"), None, &cfg, Some(&index));
+        let p1 = PROJECT_MATCH_PROBES.with(|c| c.get());
+        assert_eq!(d1, DerivedProject { name: "b".to_string(), inferred: false });
+        assert_eq!(p1, 3);
+
+        // cwd misses and git_repo_root equals cwd: lookup still runs once.
+        PROJECT_MATCH_PROBES.with(|c| c.set(0));
+        let d2 = derive_project_with_projects(
+            Some(" /unmatched/a/b "),
+            Some("/unmatched/a/b"),
+            None,
+            &cfg,
+            Some(&index),
+        );
+        let p2 = PROJECT_MATCH_PROBES.with(|c| c.get());
+        assert_eq!(d2, DerivedProject { name: "b".to_string(), inferred: false });
+        assert_eq!(p2, 3);
     }
 
     #[tokio::test]
