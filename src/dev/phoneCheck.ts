@@ -225,6 +225,11 @@ const answers: Record<string, Answer> = {
     if (scenes.has('calm')) for (const job of answer.jobs) Object.assign(job, { lastStatus: 'ok', lastError: null });
     return answer;
   },
+  list_agent_jobs: async (_args, sample) => {
+    const jobs = (await sample()) as JobRecord[];
+    if (scenes.has('calm')) for (const job of jobs) Object.assign(job, { lastStatus: 'ok', lastError: null });
+    return jobs;
+  },
   sandboxes_list: (_args, sample) => (scenes.has('sandbox') ? SAMPLE_SANDBOXES : sample()),
 };
 
