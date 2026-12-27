@@ -3096,3 +3096,288 @@ async fn a_chat_is_forked_at_a_message_and_a_refusal_says_what_to_do() {
     assert!(fork(10).await.unwrap_err().contains("may already exist"));
     server.abort();
 }
+
+/// Helper WS mock for `running_session_keys` tests: tracks `session.list` calls and optionally
+/// synchronizes on a barrier before answering.
+async fn start_live_list_ws(
+    handler: Arc<dyn Fn(Option<String>) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> + Send + Sync>,
+) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("ws://{}/api/ws", listener.local_addr().expect("addr"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&calls);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { return };
+            let handler = Arc::clone(&handler);
+            let calls_ref = Arc::clone(&calls_ref);
+            tokio::spawn(async move {
+                let accept = tokio_tungstenite::accept_hdr_async(
+                    stream,
+                    |_req: &Request, mut resp: Response| {
+                        resp.headers_mut().insert(
+                            "Sec-WebSocket-Protocol",
+                            PROTOCOL.parse().expect("header"),
+                        );
+                        Ok(resp)
+                    },
+                );
+                let Ok(socket) = accept.await else { return };
+                let (sink, mut source) = socket.split();
+                let sink = Arc::new(tokio::sync::Mutex::new(sink));
+                while let Some(Ok(Message::Text(text))) = source.next().await {
+                    let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+                        continue;
+                    };
+                    let Some(method) = frame.get("method").and_then(Value::as_str).map(str::to_string) else {
+                        continue;
+                    };
+                    let id = frame.get("id").cloned().unwrap_or(Value::Null);
+                    let params = frame.get("params").cloned().unwrap_or(Value::Null);
+                    let sink = Arc::clone(&sink);
+                    let handler = Arc::clone(&handler);
+                    let calls_ref = Arc::clone(&calls_ref);
+                    tokio::spawn(async move {
+                        if method == "runtime.describe" {
+                            let resp = json!({
+                                "jsonrpc": "2.0", "id": id,
+                                "result": {
+                                    "capabilities": ["durable-admission-v1", "event-replay-v1", "client-identity-v1"],
+                                    "session_create": { "sources": ["cli", "tui"], "parameters": ["cwd", "title"] }
+                                }
+                            });
+                            let _ = sink.lock().await.send(Message::text(resp.to_string())).await;
+                            return;
+                        }
+                        if method != "session.list" {
+                            let resp = json!({ "jsonrpc": "2.0", "id": id, "result": {} });
+                            let _ = sink.lock().await.send(Message::text(resp.to_string())).await;
+                            return;
+                        }
+                        calls_ref.fetch_add(1, Ordering::SeqCst);
+                        let profile = params.get("profile").and_then(Value::as_str).map(str::to_string);
+                        match handler(profile).await {
+                            Some(mut resp) => {
+                                if let Some(obj) = resp.as_object_mut() {
+                                    obj.insert("jsonrpc".into(), json!("2.0"));
+                                    obj.insert("id".into(), id);
+                                }
+                                let _ = sink.lock().await.send(Message::text(resp.to_string())).await;
+                            }
+                            None => {
+                                let _ = sink.lock().await.close().await;
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    });
+    (url, calls)
+}
+
+fn links_over_ws_urls(urls: HashMap<String, String>) -> SessionLinks {
+    let urls = Arc::new(urls);
+    let (tx, _rx) = broadcast::channel(16);
+    let factory: HostDialerFactory = Arc::new(move |host_id, hermes_home| {
+        let url = urls.get(host_id).expect("host url").clone();
+        let attach: AttachFn = Arc::new(move |_| {
+            let url = url.clone();
+            Box::pin(async move {
+                Ok(AttachGrant {
+                    url,
+                    protocols: vec![PROTOCOL.to_string(), "ticket.t".to_string()],
+                })
+            })
+        });
+        Arc::new(LegacyAttachDialer::new(attach, AttachTarget { profile: None, hermes_home }))
+    });
+    SessionLinks::with_dialer_factory(EventEmitter::for_channel(tx), factory)
+}
+
+#[tokio::test]
+async fn running_session_keys_deduplicates_shared_host_and_profile() {
+    let (url_a, calls_a) = start_live_list_ws(Arc::new(|profile| {
+        Box::pin(async move {
+            let sessions = match profile.as_deref() {
+                None => json!([
+                    { "session_id": "live-a-default", "running": true },
+                    { "session_id": "idle-a-default", "running": false }
+                ]),
+                Some("work") => json!([
+                    { "session_id": "live-a-work-1", "running": true },
+                    { "session_id": "live-a-work-2", "running": true }
+                ]),
+                _ => json!([]),
+            };
+            Some(json!({ "result": { "sessions": sessions } }))
+        })
+    }))
+    .await;
+    let (url_b, calls_b) = start_live_list_ws(Arc::new(|_profile| {
+        Box::pin(async move {
+            Some(json!({
+                "result": {
+                    "sessions": [{ "session_id": "live-b-default", "running": true }]
+                }
+            }))
+        })
+    }))
+    .await;
+
+    let mgr = links_over_ws_urls(HashMap::from([
+        ("host-a".to_string(), url_a),
+        ("host-b".to_string(), url_b),
+    ]));
+    mgr.host_link_for("host-a", None).ensure_connected().await.expect("connect a");
+    mgr.host_link_for("host-b", None).ensure_connected().await.expect("connect b");
+    {
+        let mut reg = mgr.agents.lock().unwrap();
+        reg.insert("agent-a1".into(), ("host-a".into(), None));
+        reg.insert("agent-a2".into(), ("host-a".into(), None));
+        reg.insert("agent-a3".into(), ("host-a".into(), Some("work".into())));
+        reg.insert("agent-a4".into(), ("host-a".into(), Some("work".into())));
+        reg.insert("agent-b1".into(), ("host-b".into(), None));
+        reg.insert("agent-b2".into(), ("host-b".into(), None));
+    }
+
+    let mut keys = mgr.running_session_keys().await;
+    keys.sort();
+
+    // Count-based win invariant: 6 agents sharing 3 (host, profile) pairs issue exactly 3 RPCs.
+    assert_eq!(calls_a.load(Ordering::SeqCst), 2);
+    assert_eq!(calls_b.load(Ordering::SeqCst), 1);
+
+    // Multi-agent attribution parity: every agent in a shared group gets its own `<agentId>:<sessionId>` keys.
+    assert_eq!(
+        keys,
+        vec![
+            "agent-a1:live-a-default",
+            "agent-a2:live-a-default",
+            "agent-a3:live-a-work-1",
+            "agent-a3:live-a-work-2",
+            "agent-a4:live-a-work-1",
+            "agent-a4:live-a-work-2",
+            "agent-b1:live-b-default",
+            "agent-b2:live-b-default",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn running_session_keys_queries_distinct_groups_concurrently() {
+    // Deterministic concurrency gate: all 3 unique (host, profile) RPCs must be in flight together.
+    let barrier = Arc::new(tokio::sync::Barrier::new(3));
+    let passed = Arc::new(AtomicUsize::new(0));
+
+    let b1 = Arc::clone(&barrier);
+    let p1 = Arc::clone(&passed);
+    let (url_a, calls_a) = start_live_list_ws(Arc::new(move |profile| {
+        let barrier = Arc::clone(&b1);
+        let passed = Arc::clone(&p1);
+        Box::pin(async move {
+            if tokio::time::timeout(Duration::from_secs(3), barrier.wait()).await.is_ok() {
+                passed.fetch_add(1, Ordering::SeqCst);
+            }
+            let sid = format!("live-a-{}", profile.as_deref().unwrap_or("default"));
+            Some(json!({ "result": { "sessions": [{ "session_id": sid, "running": true }] } }))
+        })
+    }))
+    .await;
+
+    let b2 = Arc::clone(&barrier);
+    let p2 = Arc::clone(&passed);
+    let (url_b, calls_b) = start_live_list_ws(Arc::new(move |_profile| {
+        let barrier = Arc::clone(&b2);
+        let passed = Arc::clone(&p2);
+        Box::pin(async move {
+            if tokio::time::timeout(Duration::from_secs(3), barrier.wait()).await.is_ok() {
+                passed.fetch_add(1, Ordering::SeqCst);
+            }
+            Some(json!({ "result": { "sessions": [{ "session_id": "live-b", "running": true }] } }))
+        })
+    }))
+    .await;
+
+    let mgr = links_over_ws_urls(HashMap::from([
+        ("host-a".to_string(), url_a),
+        ("host-b".to_string(), url_b),
+    ]));
+    mgr.host_link_for("host-a", None).ensure_connected().await.expect("connect a");
+    mgr.host_link_for("host-b", None).ensure_connected().await.expect("connect b");
+    {
+        let mut reg = mgr.agents.lock().unwrap();
+        reg.insert("agent-a1".into(), ("host-a".into(), None));
+        reg.insert("agent-a2".into(), ("host-a".into(), Some("ops".into())));
+        reg.insert("agent-b1".into(), ("host-b".into(), None));
+    }
+
+    let mut keys = mgr.running_session_keys().await;
+    keys.sort();
+    assert_eq!(passed.load(Ordering::SeqCst), 3, "all 3 groups must overlap in flight");
+    assert_eq!(calls_a.load(Ordering::SeqCst), 2);
+    assert_eq!(calls_b.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        keys,
+        vec![
+            "agent-a1:live-a-default",
+            "agent-a2:live-a-ops",
+            "agent-b1:live-b",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn running_session_keys_isolates_errors_hangups_disconnected_and_empty() {
+    // Empty registry returns immediately with zero RPCs.
+    let empty_mgr = links_over_ws_urls(HashMap::new());
+    assert!(empty_mgr.running_session_keys().await.is_empty());
+
+    let (url_err, calls_err) = start_live_list_ws(Arc::new(|_| {
+        Box::pin(async move {
+            Some(json!({ "error": { "code": -32000, "message": "gateway busy" } }))
+        })
+    }))
+    .await;
+    let (url_drop, calls_drop) = start_live_list_ws(Arc::new(|_| Box::pin(async move { None }))).await;
+    let (url_disc, calls_disc) = start_live_list_ws(Arc::new(|_| {
+        Box::pin(async move {
+            Some(json!({ "result": { "sessions": [{ "session_id": "unreachable", "running": true }] } }))
+        })
+    }))
+    .await;
+    let (url_ok, calls_ok) = start_live_list_ws(Arc::new(|_| {
+        Box::pin(async move {
+            Some(json!({ "result": { "sessions": [{ "session_id": "s-ok", "running": true }] } }))
+        })
+    }))
+    .await;
+
+    let mgr = links_over_ws_urls(HashMap::from([
+        ("host-err".to_string(), url_err),
+        ("host-drop".to_string(), url_drop),
+        ("host-disc".to_string(), url_disc),
+        ("host-ok".to_string(), url_ok),
+    ]));
+    mgr.host_link_for("host-err", None).ensure_connected().await.expect("connect err");
+    mgr.host_link_for("host-drop", None).ensure_connected().await.expect("connect drop");
+    let _ = mgr.host_link_for("host-disc", None); // never connected
+    mgr.host_link_for("host-ok", None).ensure_connected().await.expect("connect ok");
+    {
+        let mut reg = mgr.agents.lock().unwrap();
+        reg.insert("err-1".into(), ("host-err".into(), None));
+        reg.insert("err-2".into(), ("host-err".into(), None));
+        reg.insert("drop-1".into(), ("host-drop".into(), None));
+        reg.insert("disc-1".into(), ("host-disc".into(), None));
+        reg.insert("ok-1".into(), ("host-ok".into(), Some("ops".into())));
+        reg.insert("ok-2".into(), ("host-ok".into(), Some("ops".into())));
+    }
+
+    let mut keys = mgr.running_session_keys().await;
+    keys.sort();
+    assert_eq!(keys, vec!["ok-1:s-ok", "ok-2:s-ok"]);
+    assert_eq!(calls_err.load(Ordering::SeqCst), 1);
+    assert_eq!(calls_drop.load(Ordering::SeqCst), 1);
+    assert_eq!(calls_disc.load(Ordering::SeqCst), 0);
+    assert_eq!(calls_ok.load(Ordering::SeqCst), 1);
+}

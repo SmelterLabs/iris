@@ -4670,24 +4670,43 @@ impl SessionLinks {
 
     /// Session keys (`<agentId>:<sessionId>`) with a turn in progress on an open host connection.
     pub async fn running_session_keys(&self) -> Vec<String> {
-        let entries: Vec<(String, Option<String>, Arc<HostLink>)> = {
+        let groups: Vec<(Arc<HostLink>, Option<String>, Vec<String>)> = {
             let reg = self.agents.lock().unwrap_or_else(|p| p.into_inner());
             let hosts = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
-            reg.iter()
-                .filter_map(|(agent_id, (host_id, profile))| {
-                    hosts
-                        .get(host_id)
-                        .map(|h| (agent_id.clone(), profile.clone(), Arc::clone(h)))
-                })
+            let mut by_target: HashMap<(String, Option<String>), (Arc<HostLink>, Vec<String>)> =
+                HashMap::new();
+            for (agent_id, (host_id, profile)) in reg.iter() {
+                if let Some(host) = hosts.get(host_id) {
+                    by_target
+                        .entry((host_id.clone(), profile.clone()))
+                        .or_insert_with(|| (Arc::clone(host), Vec::new()))
+                        .1
+                        .push(agent_id.clone());
+                }
+            }
+            by_target
+                .into_iter()
+                .map(|((_, profile), (host, agent_ids))| (host, profile, agent_ids))
                 .collect()
         };
-        let mut keys = Vec::new();
-        for (agent_id, profile, host) in entries {
-            for id in host.running_sessions_for(profile.as_deref()).await {
-                keys.push(format!("{agent_id}:{id}"));
-            }
+        if groups.is_empty() {
+            return Vec::new();
         }
-        keys
+        let lookups = groups.into_iter().map(|(host, profile, agent_ids)| async move {
+            let ids = host.running_sessions_for(profile.as_deref()).await;
+            let mut out = Vec::with_capacity(agent_ids.len().saturating_mul(ids.len()));
+            for agent_id in agent_ids {
+                for id in &ids {
+                    out.push(format!("{agent_id}:{id}"));
+                }
+            }
+            out
+        });
+        futures_util::future::join_all(lookups)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// Snapshot of active non-terminal runs and open-prompt sessions tracked in memory across
