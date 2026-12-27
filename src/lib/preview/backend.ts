@@ -1379,6 +1379,30 @@ const handlers: Record<string, Handler> = {
       error: null,
       issues: [],
     })),
+  get_host_health: ({ hostId }) => {
+    const id = String(hostId ?? '');
+    const index = state.config.hosts.findIndex((host) => host.id === id);
+    if (index < 0) throw new Error(`unknown host id '${id}'`);
+    const host = state.config.hosts[index];
+    return {
+      hostId: host.id,
+      name: host.name,
+      baseUrl: host.baseUrl,
+      online: true,
+      status: 'ok',
+      version: PREVIEW_VERSION,
+      gatewayState: 'running',
+      activeRuns: [...state.runs.values()].filter(
+        (run) =>
+          run.status === 'running' &&
+          state.config.agents.find((a) => a.id === run.agentId)?.hostId === host.id,
+      ).length,
+      latencyMs: 9 + index * 23,
+      hasSecret: !state.tokensCleared.has(host.id),
+      error: null,
+      issues: [],
+    };
+  },
   get_session_links: () =>
     state.config.agents.map((agent) => ({
       agentId: agent.id,

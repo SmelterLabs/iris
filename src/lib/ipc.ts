@@ -243,6 +243,10 @@ export async function getHostsHealth(): Promise<HostHealthStatus[]> {
   return invokeCommand<HostHealthStatus[]>('get_hosts_health');
 }
 
+export async function getHostHealth(hostId: string): Promise<HostHealthStatus> {
+  return invokeCommand<HostHealthStatus>('get_host_health', { hostId });
+}
+
 /**
  * Session keys (`<agentId>:<sessionId>`) with a turn in progress on their gateway, whoever
  * started it. From the optional gateway bridge plugin; an agent without it contributes none.

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import FolderChooser from '../../components/FolderChooser.svelte';
-  import { getHostsHealth, getSessionLinks } from '../../ipc';
+  import { getHostHealth, getHostsHealth, getSessionLinks } from '../../ipc';
   import { onEventsMissed } from '../../transport';
   import type { HostHealthStatus, SessionLinkStatus } from '../../types';
   import WorkspaceField from '../WorkspaceField.svelte';
@@ -98,7 +98,14 @@
   let removeError = $state<string | null>(null);
   let removing = $state(false);
 
-  let healthRequest = 0;
+  let alive = true;
+  let nextProbeGen = 0;
+  const inFlightHosts = new Set<string>();
+  const hostGenerations = new Map<string, number>();
+  let linksInFlight = false;
+  let bulkHealthInFlight = false;
+  let bulkHealthGen = 0;
+  let singleHostHealthSupported = true;
 
   const hosts = $derived(workspace?.hosts ?? []);
   const agents = $derived(workspace?.agents ?? []);
@@ -113,53 +120,151 @@
     );
   }
 
-  async function refreshHealth() {
-    if (!isOnScreen()) return;
-    const request = ++healthRequest;
+  function isUnknownCommandError(err: unknown): boolean {
+    const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err ?? '');
+    return /unknown command|\bcommand\b.*\bnot found\b/i.test(msg);
+  }
+
+  function pruneHealthState(activeIds: ReadonlySet<string>) {
+    let changed = false;
+    const next: Record<string, HostHealthStatus> = {};
+    for (const [id, status] of Object.entries(health)) {
+      if (activeIds.has(id)) next[id] = status;
+      else changed = true;
+    }
+    if (changed) health = next;
+    for (const id of [...hostGenerations.keys()]) {
+      if (!activeIds.has(id)) hostGenerations.delete(id);
+    }
+    for (const id of [...inFlightHosts]) {
+      if (!activeIds.has(id)) inFlightHosts.delete(id);
+    }
+  }
+
+  async function refreshSessionLinks() {
+    if (!alive || linksInFlight) return;
+    linksInFlight = true;
     try {
-      const [list, links] = await Promise.all([
-        getHostsHealth(),
-        getSessionLinks().catch((): SessionLinkStatus[] => []),
-      ]);
-      if (request !== healthRequest) return;
-      health = Object.fromEntries(list.map((h) => [h.hostId, h]));
+      const links = await getSessionLinks();
+      if (!alive) return;
       sessionLinks = links;
     } catch {
+      // Keep the last known link state; the next tick tries again.
+    } finally {
+      linksInFlight = false;
+    }
+  }
+
+  async function refreshBulkHealth(force = false) {
+    if (!alive) return;
+    if (!force && bulkHealthInFlight) return;
+    const gen = ++bulkHealthGen;
+    bulkHealthInFlight = true;
+    try {
+      const list = await getHostsHealth();
+      if (!alive || gen !== bulkHealthGen) return;
+      const activeIds = new Set(hosts.map((h) => h.id));
+      health = Object.fromEntries(
+        list.filter((h) => activeIds.has(h.hostId)).map((h) => [h.hostId, h]),
+      );
+    } catch {
       // Keep the last known status; the next tick tries again.
+    } finally {
+      if (gen === bulkHealthGen) bulkHealthInFlight = false;
+    }
+  }
+
+  async function probeHost(hostId: string, force = false) {
+    if (!alive) return;
+    if (!force && inFlightHosts.has(hostId)) return;
+    const gen = ++nextProbeGen;
+    hostGenerations.set(hostId, gen);
+    inFlightHosts.add(hostId);
+    try {
+      const status = await getHostHealth(hostId);
+      if (!alive || hostGenerations.get(hostId) !== gen) return;
+      if (!hosts.some((h) => h.id === hostId)) return;
+      health = { ...health, [hostId]: status };
+    } catch (err) {
+      if (!alive || hostGenerations.get(hostId) !== gen) return;
+      if (isUnknownCommandError(err)) {
+        const firstFallback = singleHostHealthSupported;
+        singleHostHealthSupported = false;
+        if (firstFallback) void refreshBulkHealth();
+      }
+      // Keep the last known status; the next tick tries again.
+    } finally {
+      if (hostGenerations.get(hostId) === gen) inFlightHosts.delete(hostId);
+    }
+  }
+
+  function refreshHealth(options?: { forceHostIds?: readonly string[] }) {
+    if (!alive || !isOnScreen()) return;
+    const activeIds = new Set(hosts.map((h) => h.id));
+    pruneHealthState(activeIds);
+    void refreshSessionLinks();
+    if (hosts.length === 0) return;
+    const forced = options?.forceHostIds ? new Set(options.forceHostIds) : null;
+    if (!singleHostHealthSupported) {
+      void refreshBulkHealth(Boolean(forced && forced.size > 0));
+      return;
+    }
+    for (const host of hosts) {
+      void probeHost(host.id, Boolean(forced?.has(host.id)));
     }
   }
 
   onMount(() => {
     void (async () => {
       try {
-        workspace = await getWorkspace();
+        const initial = await getWorkspace();
+        if (!alive) return;
+        workspace = initial;
       } catch (err) {
+        if (!alive) return;
         loadError = parseCommandError(err).message;
       }
-      void refreshHealth();
+      refreshHealth();
     })();
-    const timer = setInterval(() => void refreshHealth(), HEALTH_POLL_MS);
+    const timer = setInterval(() => refreshHealth(), HEALTH_POLL_MS);
     // Another window or device may move a host while it is edited here. The form must know, so
     // that a token is never saved for an address other than the one it was typed for.
     let stopListening: (() => void) | null = null;
-    let gone = false;
     const readAgain = () => {
       getWorkspace().then(
-        (latest) => (workspace = latest),
+        (latest) => {
+          if (!alive) return;
+          const prevById = new Map(hosts.map((h) => [h.id, h]));
+          const changedIds = latest.hosts
+            .filter((h) => {
+              const prev = prevById.get(h.id);
+              return (
+                prev !== undefined &&
+                (prev.baseUrl !== h.baseUrl || prev.sessionConnection !== h.sessionConnection)
+              );
+            })
+            .map((h) => h.id);
+          workspace = latest;
+          pruneHealthState(new Set(latest.hosts.map((h) => h.id)));
+          refreshHealth(changedIds.length > 0 ? { forceHostIds: changedIds } : undefined);
+        },
         () => {},
       );
     };
     const stopMissed = onEventsMissed(readAgain);
     void listenConfigChanged(readAgain).then((stop) => {
-      if (gone) stop();
+      if (!alive) stop();
       else stopListening = stop;
     });
     return () => {
-      gone = true;
+      alive = false;
       stopListening?.();
       stopMissed();
       clearInterval(timer);
-      healthRequest += 1;
+      inFlightHosts.clear();
+      hostGenerations.clear();
+      bulkHealthGen += 1;
+      bulkHealthInFlight = false;
     };
   });
 
@@ -239,7 +344,7 @@
         }
       }
       closeMode();
-      void refreshHealth();
+      refreshHealth(editingId ? { forceHostIds: [editingId] } : undefined);
     } catch (err) {
       const failure = parseCommandError(err);
       errors = failure.fields;
@@ -291,7 +396,7 @@
       workspace = await setHostToken(host.id, token, host.baseUrl);
       tokenNotice = host.tokenSet ? 'The access token was replaced.' : 'The access token was saved.';
       testResult = null;
-      void refreshHealth();
+      refreshHealth({ forceHostIds: [host.id] });
     } catch (err) {
       tokenError = parseCommandError(err).message;
     } finally {
@@ -309,7 +414,7 @@
       workspace = await clearHostToken(host.id);
       tokenNotice = 'The access token was cleared.';
       testResult = null;
-      void refreshHealth();
+      refreshHealth({ forceHostIds: [host.id] });
     } catch (err) {
       tokenError = parseCommandError(err).message;
     } finally {
@@ -335,8 +440,9 @@
         dependents > 0 ? removeChoice : null,
         dependents > 0 && removeChoice === 'reassign' ? reassignTo : null,
       );
+      pruneHealthState(new Set(workspace.hosts.map((h) => h.id)));
       closeMode();
-      void refreshHealth();
+      refreshHealth();
     } catch (err) {
       removeError = parseCommandError(err).message;
     } finally {
