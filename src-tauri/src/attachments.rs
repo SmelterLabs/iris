@@ -269,23 +269,49 @@ fn data_url(mime: &str, bytes: &[u8]) -> String {
     )
 }
 
-fn has_transparency(image: &DynamicImage) -> bool {
-    image.color().has_alpha() && image.to_rgba8().pixels().any(|p| p.0[3] < 255)
+/// Whether any pixel has a non-opaque alpha value, without cloning the pixel buffer for standard formats.
+pub(crate) fn has_transparency(image: &DynamicImage) -> bool {
+    if !image.color().has_alpha() {
+        return false;
+    }
+    match image {
+        DynamicImage::ImageRgba8(buf) => buf.as_raw().chunks_exact(4).any(|px| px[3] < 255),
+        DynamicImage::ImageLumaA8(buf) => buf.as_raw().chunks_exact(2).any(|px| px[1] < 255),
+        DynamicImage::ImageRgba16(buf) => buf.as_raw().chunks_exact(4).any(|px| px[3] < u16::MAX),
+        DynamicImage::ImageLumaA16(buf) => buf.as_raw().chunks_exact(2).any(|px| px[1] < u16::MAX),
+        DynamicImage::ImageRgba32F(buf) => buf.as_raw().chunks_exact(4).any(|px| px[3] < 1.0),
+        _ => image.to_rgba8().pixels().any(|p| p.0[3] < 255),
+    }
 }
 
 /// Encode a picture for transport: PNG when it has transparent pixels, JPEG otherwise.
 pub fn encode_picture(image: &DynamicImage, jpeg_quality: u8) -> Result<(Vec<u8>, &'static str), String> {
+    encode_picture_with_transparency(image, has_transparency(image), jpeg_quality)
+}
+
+pub(crate) fn encode_picture_with_transparency(
+    image: &DynamicImage,
+    transparent: bool,
+    jpeg_quality: u8,
+) -> Result<(Vec<u8>, &'static str), String> {
     let mut out = Vec::new();
-    if has_transparency(image) {
+    if transparent {
         image
             .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
             .map_err(|e| format!("Could not encode the picture: {e}"))?;
         Ok((out, "image/png"))
     } else {
-        let rgb = image.to_rgb8();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, jpeg_quality)
-            .encode_image(&rgb)
-            .map_err(|e| format!("Could not encode the picture: {e}"))?;
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, jpeg_quality);
+        if let Some(rgb) = image.as_rgb8() {
+            encoder
+                .encode_image(rgb)
+                .map_err(|e| format!("Could not encode the picture: {e}"))?;
+        } else {
+            let rgb = image.to_rgb8();
+            encoder
+                .encode_image(&rgb)
+                .map_err(|e| format!("Could not encode the picture: {e}"))?;
+        }
         Ok((out, "image/jpeg"))
     }
 }
@@ -1115,5 +1141,61 @@ mod tests {
         assert_ne!(a, b);
         assert!(is_safe_id(&a) && is_safe_id(&b));
         assert!(!is_safe_id("../x") && !is_safe_id("") && !is_safe_id("a/b"));
+    }
+
+    #[test]
+    fn has_transparency_covers_opaque_and_alpha_formats() {
+        let rgb8 = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([10, 20, 30])));
+        assert!(!has_transparency(&rgb8));
+        assert_eq!(encode_picture(&rgb8, 80).unwrap().1, "image/jpeg");
+
+        let luma8 = DynamicImage::ImageLuma8(image::GrayImage::from_pixel(4, 4, image::Luma([128])));
+        assert!(!has_transparency(&luma8));
+
+        let opaque_rgba8 = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255])));
+        assert!(!has_transparency(&opaque_rgba8));
+        assert_eq!(encode_picture(&opaque_rgba8, 80).unwrap().1, "image/jpeg");
+
+        let mut trans_rgba8_buf = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+        trans_rgba8_buf.put_pixel(3, 3, image::Rgba([10, 20, 30, 254]));
+        let trans_rgba8 = DynamicImage::ImageRgba8(trans_rgba8_buf);
+        assert!(has_transparency(&trans_rgba8));
+        assert_eq!(encode_picture(&trans_rgba8, 80).unwrap().1, "image/png");
+
+        let opaque_la8 = DynamicImage::ImageLumaA8(image::GrayAlphaImage::from_pixel(4, 4, image::LumaA([90, 255])));
+        assert!(!has_transparency(&opaque_la8));
+        assert_eq!(encode_picture(&opaque_la8, 80).unwrap().1, "image/jpeg");
+
+        let mut trans_la8_buf = image::GrayAlphaImage::from_pixel(4, 4, image::LumaA([90, 255]));
+        trans_la8_buf.put_pixel(2, 1, image::LumaA([90, 128]));
+        let trans_la8 = DynamicImage::ImageLumaA8(trans_la8_buf);
+        assert!(has_transparency(&trans_la8));
+        assert_eq!(encode_picture(&trans_la8, 80).unwrap().1, "image/png");
+
+        let opaque_rgba16 = DynamicImage::ImageRgba16(image::ImageBuffer::from_pixel(
+            2,
+            2,
+            image::Rgba([1000u16, 2000, 3000, u16::MAX]),
+        ));
+        assert!(!has_transparency(&opaque_rgba16));
+        let trans_rgba16 = DynamicImage::ImageRgba16(image::ImageBuffer::from_pixel(
+            2,
+            2,
+            image::Rgba([1000u16, 2000, 3000, u16::MAX - 1]),
+        ));
+        assert!(has_transparency(&trans_rgba16));
+
+        let opaque_la16 = DynamicImage::ImageLumaA16(image::ImageBuffer::from_pixel(
+            2,
+            2,
+            image::LumaA([1000u16, u16::MAX]),
+        ));
+        assert!(!has_transparency(&opaque_la16));
+        let trans_la16 = DynamicImage::ImageLumaA16(image::ImageBuffer::from_pixel(
+            2,
+            2,
+            image::LumaA([1000u16, 0]),
+        ));
+        assert!(has_transparency(&trans_la16));
     }
 }

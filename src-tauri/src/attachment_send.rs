@@ -17,7 +17,10 @@
 //! The composed text is returned to the webview, which shows the sent message from it. The same
 //! text comes back from the gateway's history, so a message looks the same live and reloaded.
 
-use crate::attachments::{decode_picture, encode_picture, sniff_image, AttachmentKind, StagedAttachment};
+use crate::attachments::{
+    decode_picture, encode_picture, encode_picture_with_transparency, has_transparency, sniff_image,
+    AttachmentKind, StagedAttachment,
+};
 use crate::local_links;
 use crate::private_files;
 use crate::secret_files::{open_attached, read_attached};
@@ -29,6 +32,8 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 /// The gateway refuses more pictures than this in one message.
 pub const MAX_IMAGES_PER_MESSAGE: usize = 10;
@@ -381,64 +386,241 @@ fn base64_len(raw: usize) -> usize {
     raw.div_ceil(3) * 4
 }
 
-fn reencode(original: &[u8], edge: u32, quality: u8) -> Result<(Vec<u8>, &'static str), String> {
-    let image: DynamicImage = image::load_from_memory(original)
-        .map_err(|e| format!("could not be read as a picture ({e})"))?;
-    let fitted = if image.width().max(image.height()) > edge {
-        image.resize(edge, edge, image::imageops::FilterType::Triangle)
+/// Cap on concurrent workers when decoding or shrinking multiple pictures in one message.
+const MAX_FIT_WORKERS: usize = MAX_IMAGES_PER_MESSAGE;
+
+struct CachedImage {
+    image: DynamicImage,
+    transparent: bool,
+}
+
+fn fit_worker_count(work_items: usize) -> usize {
+    if work_items <= 1 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(MAX_FIT_WORKERS)
+        .min(work_items)
+}
+
+fn decode_and_cache<F>(bytes: &[u8], decode: &F) -> Result<CachedImage, String>
+where
+    F: Fn(&[u8]) -> image::ImageResult<DynamicImage>,
+{
+    let image = decode(bytes).map_err(|e| format!("could not be read as a picture ({e})"))?;
+    let transparent = has_transparency(&image);
+    Ok(CachedImage { image, transparent })
+}
+
+fn encode_at_step(cached: &CachedImage, edge: u32, quality: u8) -> Result<(Vec<u8>, &'static str), String> {
+    if cached.image.width().max(cached.image.height()) > edge {
+        let resized = cached.image.resize(edge, edge, image::imageops::FilterType::Triangle);
+        encode_picture_with_transparency(&resized, cached.transparent, quality)
     } else {
-        image
-    };
-    encode_picture(&fitted, quality)
+        encode_picture_with_transparency(&cached.image, cached.transparent, quality)
+    }
 }
 
 /// Make the pictures fit the request: formats the gateway accepts, and together no more than
 /// `budget` characters of base64. Pictures are sent as they are when possible and shrunk, largest
 /// first, only as far as needed.
 pub fn fit_images(originals: Vec<(String, Vec<u8>)>, budget: usize) -> Result<Vec<FittedImage>, String> {
+    fit_images_with(originals, budget, image::load_from_memory)
+}
+
+fn fit_images_with<F>(
+    originals: Vec<(String, Vec<u8>)>,
+    budget: usize,
+    decode: F,
+) -> Result<Vec<FittedImage>, String>
+where
+    F: Fn(&[u8]) -> image::ImageResult<DynamicImage> + Sync,
+{
     if originals.len() > MAX_IMAGES_PER_MESSAGE {
         return Err(format!(
             "A message can carry at most {MAX_IMAGES_PER_MESSAGE} pictures. Remove {} and send again.",
             originals.len() - MAX_IMAGES_PER_MESSAGE
         ));
     }
-    let mut fitted: Vec<FittedImage> = Vec::with_capacity(originals.len());
+    let count = originals.len();
+    let mut fitted: Vec<Option<FittedImage>> = vec![None; count];
+    let mut cached: Vec<Option<CachedImage>> = (0..count).map(|_| None).collect();
     // Which shrink step each picture has been through; 0 means untouched.
-    let mut step_of: Vec<usize> = Vec::with_capacity(originals.len());
-    for (name, bytes) in &originals {
-        let supported = sniff_image(bytes)
+    let mut step_of: Vec<usize> = vec![0; count];
+    let mut pending: Vec<(usize, String, Vec<u8>)> = Vec::new();
+
+    for (idx, (name, bytes)) in originals.into_iter().enumerate() {
+        let supported = sniff_image(&bytes)
             .map(|(mime, _)| mime)
             .filter(|mime| matches!(*mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp"));
         match supported {
             Some(mime) if bytes.len() <= PASSTHROUGH_IMAGE_BYTES => {
-                fitted.push(FittedImage { name: name.clone(), mime: mime.to_string(), bytes: bytes.clone() });
-                step_of.push(0);
+                fitted[idx] = Some(FittedImage { name, mime: mime.to_string(), bytes });
             }
-            _ => {
-                let (edge, quality) = SHRINK_STEPS[0];
-                let (out, mime) = reencode(bytes, edge, quality).map_err(|e| format!("\"{name}\" {e}."))?;
-                fitted.push(FittedImage { name: name.clone(), mime: mime.to_string(), bytes: out });
-                step_of.push(1);
-            }
+            _ => pending.push((idx, name, bytes)),
         }
     }
 
+    let (edge0, quality0) = SHRINK_STEPS[0];
+    let workers = fit_worker_count(pending.len());
+    if workers <= 1 {
+        for (idx, name, bytes) in pending {
+            let entry = decode_and_cache(&bytes, &decode).map_err(|e| format!("\"{name}\" {e}."))?;
+            drop(bytes);
+            let (out, mime) = encode_at_step(&entry, edge0, quality0).map_err(|e| format!("\"{name}\" {e}."))?;
+            fitted[idx] = Some(FittedImage { name, mime: mime.to_string(), bytes: out });
+            cached[idx] = Some(entry);
+            step_of[idx] = 1;
+        }
+    } else {
+        let slots: Vec<Mutex<Option<(usize, String, Vec<u8>)>>> =
+            pending.into_iter().map(|item| Mutex::new(Some(item))).collect();
+        let results: Vec<Mutex<Option<Result<(usize, FittedImage, CachedImage), String>>>> =
+            (0..slots.len()).map(|_| Mutex::new(None)).collect();
+        let next = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    while !failed.load(Ordering::Relaxed) {
+                        let k = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(slot) = slots.get(k) else { break };
+                        let Some((idx, name, bytes)) = slot.lock().unwrap().take() else { continue };
+                        let outcome = decode_and_cache(&bytes, &decode)
+                            .and_then(|entry| {
+                                let (out, mime) = encode_at_step(&entry, edge0, quality0)?;
+                                Ok((idx, FittedImage { name: name.clone(), mime: mime.to_string(), bytes: out }, entry))
+                            })
+                            .map_err(|e| format!("\"{name}\" {e}."));
+                        drop(bytes);
+                        if outcome.is_err() {
+                            failed.store(true, Ordering::Relaxed);
+                        }
+                        *results[k].lock().unwrap() = Some(outcome);
+                    }
+                });
+            }
+        });
+
+        for slot in results {
+            let Some(outcome) = slot.into_inner().unwrap() else { continue };
+            let (idx, img, entry) = outcome?;
+            fitted[idx] = Some(img);
+            cached[idx] = Some(entry);
+            step_of[idx] = 1;
+        }
+    }
+
+    let mut fitted: Vec<FittedImage> = fitted.into_iter().map(Option::unwrap).collect();
     let total = |list: &[FittedImage]| list.iter().map(|f| base64_len(f.bytes.len())).sum::<usize>();
-    // Shrink whichever picture is largest right now, one step at a time, so a small picture is
-    // only touched once the large ones cannot give any more.
-    while total(&fitted) > budget {
-        let Some(target) = (0..fitted.len())
-            .filter(|&i| step_of[i] < SHRINK_STEPS.len())
-            .max_by_key(|&i| fitted[i].bytes.len())
-        else {
+    // Shrink whichever picture is largest right now, only as far as needed, so a small picture is
+    // only touched once the large ones cannot give any more. Results are computed in parallel
+    // waves from the already-decoded images and committed in exact largest-first serial order.
+    loop {
+        let current_total = total(&fitted);
+        if current_total <= budget {
             break;
+        }
+        let mut candidates: Vec<usize> = (0..fitted.len())
+            .filter(|&i| step_of[i] < SHRINK_STEPS.len())
+            .collect();
+        if candidates.is_empty() {
+            break;
+        }
+        candidates.sort_by_key(|&i| (std::cmp::Reverse(fitted[i].bytes.len()), std::cmp::Reverse(i)));
+
+        let top_size = fitted[candidates[0]].bytes.len();
+        let excess = current_total - budget;
+        let speculative_excess = excess.saturating_mul(2);
+        let max_wave = fit_worker_count(candidates.len());
+        let mut batch: Vec<(usize, u32, u8)> = Vec::new();
+        let mut max_possible_drop: usize = 0;
+        for &idx in &candidates {
+            let provably_needed = batch.is_empty() || max_possible_drop < excess;
+            let speculative_cached = batch.len() < max_wave
+                && max_possible_drop < speculative_excess
+                && cached[idx].is_some()
+                && fitted[idx].bytes.len() >= top_size / 2;
+            if !provably_needed && !speculative_cached {
+                break;
+            }
+            let (edge, quality) = SHRINK_STEPS[step_of[idx]];
+            batch.push((idx, edge, quality));
+            max_possible_drop = max_possible_drop.saturating_add(base64_len(fitted[idx].bytes.len()));
+        }
+
+        let run_item = |idx: usize, edge: u32, quality: u8| match cached[idx].as_ref() {
+            Some(entry) => (idx, None, encode_at_step(entry, edge, quality)),
+            None => match decode_and_cache(&fitted[idx].bytes, &decode) {
+                Ok(entry) => {
+                    let res = encode_at_step(&entry, edge, quality);
+                    (idx, Some(entry), res)
+                }
+                Err(e) => (idx, None, Err(e)),
+            },
         };
-        let (edge, quality) = SHRINK_STEPS[step_of[target]];
-        step_of[target] += 1;
-        if let Ok((out, mime)) = reencode(&originals[target].1, edge, quality) {
-            if out.len() < fitted[target].bytes.len() {
-                fitted[target].bytes = out;
-                fitted[target].mime = mime.to_string();
+        let shrink_workers = fit_worker_count(batch.len());
+        let wave_results: Vec<(usize, Option<CachedImage>, Result<(Vec<u8>, &'static str), String>)> =
+            if shrink_workers <= 1 {
+                batch
+                    .into_iter()
+                    .map(|(idx, edge, quality)| run_item(idx, edge, quality))
+                    .collect()
+            } else {
+                let results: Vec<Mutex<Option<(usize, Option<CachedImage>, Result<(Vec<u8>, &'static str), String>)>>> =
+                    (0..batch.len()).map(|_| Mutex::new(None)).collect();
+                let next = AtomicUsize::new(0);
+                let batch_ref: &[(usize, u32, u8)] = &batch;
+
+                std::thread::scope(|scope| {
+                    for _ in 0..shrink_workers {
+                        scope.spawn(|| loop {
+                            let k = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(&(idx, edge, quality)) = batch_ref.get(k) else { break };
+                            *results[k].lock().unwrap() = Some(run_item(idx, edge, quality));
+                        });
+                    }
+                });
+
+                results
+                    .into_iter()
+                    .filter_map(|slot| slot.into_inner().unwrap())
+                    .collect()
+            };
+
+        let mut ready = Vec::with_capacity(wave_results.len());
+        for (idx, new_cache, res) in wave_results {
+            if let Some(entry) = new_cache {
+                cached[idx] = Some(entry);
+            }
+            ready.push((idx, res));
+        }
+
+        for (idx, res) in ready {
+            if total(&fitted) <= budget {
+                break;
+            }
+            let next_serial = (0..fitted.len())
+                .filter(|&i| step_of[i] < SHRINK_STEPS.len())
+                .max_by_key(|&i| fitted[i].bytes.len());
+            if next_serial != Some(idx) {
+                break;
+            }
+            step_of[idx] += 1;
+            match res {
+                Ok((out, mime)) => {
+                    if out.len() < fitted[idx].bytes.len() {
+                        fitted[idx].bytes = out;
+                        fitted[idx].mime = mime.to_string();
+                    }
+                }
+                Err(_) if cached[idx].is_none() => {
+                    step_of[idx] = SHRINK_STEPS.len();
+                }
+                Err(_) => {}
             }
         }
     }
@@ -1183,6 +1365,170 @@ mod tests {
         let eleven: Vec<(String, Vec<u8>)> = (0..11).map(|i| (format!("p{i}.png"), png.clone())).collect();
         let err = fit_images(eleven, REQUEST_BUDGET).unwrap_err();
         assert!(err.contains("at most 10") && err.contains("Remove 1"), "{err}");
+    }
+
+    fn rgba_picture(width: u32, height: u32, transparent: bool) -> Vec<u8> {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let image = image::RgbaImage::from_fn(width, height, |x, y| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let a = if transparent && x == 0 && y == 0 { 128 } else { 255 };
+            image::Rgba([(seed & 0xff) as u8, ((seed >> 8) & 0xff) as u8, ((seed >> 16) & 0xff) as u8, a])
+        });
+        let mut out = Vec::new();
+        DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn fit_images_decodes_each_picture_at_most_once_across_shrink_steps() {
+        // 2100x80 crosses every SHRINK_STEPS edge (2048, 1568, 1024) while staying fast in debug.
+        let bmp = picture(2100, 80, image::ImageFormat::Bmp);
+        let small_passthrough = picture(32, 32, image::ImageFormat::Png);
+        let wide_passthrough = picture(2100, 80, image::ImageFormat::Png);
+        assert!(wide_passthrough.len() <= PASSTHROUGH_IMAGE_BYTES);
+
+        // First measure the minimum achievable size of one BMP after all 3 shrink steps.
+        let one_step0 = fit_images(vec![("a.bmp".to_string(), bmp.clone())], REQUEST_BUDGET).unwrap();
+        let step0_b64 = base64_len(one_step0[0].bytes.len());
+
+        // Budget tight enough to force all 4 BMPs past step 0 into steps 1 and 2, while leaving
+        // the tiny passthrough untouched (0 decodes for passthrough, 1 decode each for the 4 BMPs).
+        let tight_budget = step0_b64 * 2 + base64_len(small_passthrough.len());
+        let decodes = AtomicUsize::new(0);
+        let inputs = vec![
+            ("b0.bmp".to_string(), bmp.clone()),
+            ("tiny.png".to_string(), small_passthrough.clone()),
+            ("b1.bmp".to_string(), bmp.clone()),
+            ("b2.bmp".to_string(), bmp.clone()),
+            ("b3.bmp".to_string(), bmp.clone()),
+        ];
+        let fitted = fit_images_with(inputs, tight_budget, |bytes| {
+            decodes.fetch_add(1, Ordering::Relaxed);
+            image::load_from_memory(bytes)
+        })
+        .unwrap();
+        assert_eq!(decodes.load(Ordering::Relaxed), 4, "each non-passthrough image must decode once");
+        assert_eq!(fitted[1].bytes, small_passthrough, "small passthrough picture must stay untouched");
+        let total: usize = fitted.iter().map(|f| base64_len(f.bytes.len())).sum();
+        assert!(total <= tight_budget);
+
+        // A passthrough PNG forced to shrink across multiple steps must also decode at most once.
+        let pass_decodes = AtomicUsize::new(0);
+        let pass_tight = base64_len(one_step0[0].bytes.len()) / 2;
+        let _ = fit_images_with(
+            vec![("wide.png".to_string(), wide_passthrough)],
+            pass_tight,
+            |bytes| {
+                pass_decodes.fetch_add(1, Ordering::Relaxed);
+                image::load_from_memory(bytes)
+            },
+        );
+        assert_eq!(
+            pass_decodes.load(Ordering::Relaxed),
+            1,
+            "passthrough picture shrunk across multiple steps must decode only once"
+        );
+    }
+
+    #[test]
+    fn fit_images_preserves_order_and_formats_under_parallel_fit() {
+        let bmp_a = picture(120, 90, image::ImageFormat::Bmp);
+        let bmp_b = picture(90, 120, image::ImageFormat::Bmp);
+        let pass_png = picture(24, 24, image::ImageFormat::Png);
+        let opaque_rgba = rgba_picture(160, 120, false);
+        let trans_rgba = rgba_picture(160, 120, true);
+        let bmp_c = picture(140, 100, image::ImageFormat::Bmp);
+
+        let make_inputs = || {
+            vec![
+                ("0-bmp-a.bmp".to_string(), bmp_a.clone()),
+                ("1-pass.png".to_string(), pass_png.clone()),
+                ("2-bmp-b.bmp".to_string(), bmp_b.clone()),
+                ("3-opaque-rgba.png".to_string(), opaque_rgba.clone()),
+                ("4-trans-rgba.png".to_string(), trans_rgba.clone()),
+                ("5-bmp-c.bmp".to_string(), bmp_c.clone()),
+            ]
+        };
+
+        let first = fit_images(make_inputs(), REQUEST_BUDGET).unwrap();
+        let second = fit_images(make_inputs(), REQUEST_BUDGET).unwrap();
+        assert_eq!(first, second, "parallel fit output must be deterministic");
+        let names: Vec<&str> = first.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "0-bmp-a.bmp",
+                "1-pass.png",
+                "2-bmp-b.bmp",
+                "3-opaque-rgba.png",
+                "4-trans-rgba.png",
+                "5-bmp-c.bmp",
+            ]
+        );
+        assert_eq!(first[0].mime, "image/jpeg");
+        assert_eq!(first[1].bytes, pass_png);
+        assert_eq!(first[2].mime, "image/jpeg");
+        assert_eq!(first[5].mime, "image/jpeg");
+
+        // Force both RGBA fixtures through re-encoding (tight budget) and confirm opaque->JPEG, transparent->PNG.
+        let tiny_budget = base64_len(trans_rgba.len()) + base64_len(opaque_rgba.len()) / 2;
+        let reencoded = fit_images(
+            vec![
+                ("opaque.png".to_string(), opaque_rgba),
+                ("trans.png".to_string(), trans_rgba),
+            ],
+            tiny_budget,
+        )
+        .unwrap();
+        assert_eq!(reencoded[0].mime, "image/jpeg");
+        assert_eq!(reencoded[1].mime, "image/png");
+    }
+
+    #[test]
+    fn fit_images_single_image_fast_path_and_worker_bounds() {
+        assert_eq!(fit_worker_count(0), 1);
+        assert_eq!(fit_worker_count(1), 1);
+        let w = fit_worker_count(MAX_IMAGES_PER_MESSAGE);
+        assert!((1..=MAX_FIT_WORKERS).contains(&w));
+
+        let bmp = picture(2100, 60, image::ImageFormat::Bmp);
+        let decodes = AtomicUsize::new(0);
+        let err = fit_images_with(vec![("solo.bmp".to_string(), bmp)], 1_000, |bytes| {
+            decodes.fetch_add(1, Ordering::Relaxed);
+            image::load_from_memory(bytes)
+        })
+        .unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+        assert_eq!(decodes.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn fit_images_handles_corrupt_pictures_mixed_with_valid_ones() {
+        let bmp = picture(60, 40, image::ImageFormat::Bmp);
+        let mixed = vec![
+            ("ok0.bmp".to_string(), bmp.clone()),
+            ("ok1.bmp".to_string(), bmp.clone()),
+            ("corrupt.bmp".to_string(), vec![1, 2, 3, 4]),
+            ("ok2.bmp".to_string(), bmp),
+        ];
+        let err = fit_images(mixed, REQUEST_BUDGET).unwrap_err();
+        assert!(err.contains("corrupt.bmp") && err.contains("could not be read as a picture"), "{err}");
+
+        // Corrupt bytes with a PNG header <= passthrough size forced to shrink must fail cleanly.
+        let mut fake_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        fake_png.extend(vec![0u8; 4096]);
+        let decodes = AtomicUsize::new(0);
+        let err = fit_images_with(vec![("truncated.png".to_string(), fake_png)], 100, |bytes| {
+            decodes.fetch_add(1, Ordering::Relaxed);
+            image::load_from_memory(bytes)
+        })
+        .unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+        assert_eq!(decodes.load(Ordering::Relaxed), 1, "corrupt passthrough must not retry decoding");
     }
 
     fn staged(kind: AttachmentKind, path: &Path) -> StagedAttachment {
