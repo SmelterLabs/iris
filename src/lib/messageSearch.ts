@@ -127,6 +127,23 @@ export interface MessagePlace {
   itemId: string | null;
 }
 
+const INDEX_ID_SENTINEL = '\0iris-place-idx:';
+const INDEX_ID_PREFIX = `m${INDEX_ID_SENTINEL}`;
+
+/** Whether `msg` unconditionally flushes prior state and opens a new non-empty turn in `buildHistoryTurns`. */
+function startsTurn(msg: PersistedMessage): boolean {
+  if (msg.display_kind === 'hidden' || msg.role !== 'user' || msg.display_kind === 'steer') {
+    return false;
+  }
+  if (msg.display_content !== undefined && msg.display_content !== null) {
+    const displayParts = extractMessageParts(msg.display_content);
+    if (displayParts.text.trim().length > 0 || displayParts.images.length > 0) return true;
+    return extractMessageParts(msg.content).images.length > 0;
+  }
+  const rawParts = extractMessageParts(msg.content);
+  return rawParts.text.trim().length > 0 || rawParts.images.length > 0;
+}
+
 /** Where the transcript shows a message: its bubble, or its line among the agent's activity. */
 export function placeOfMessage(
   messages: readonly PersistedMessage[],
@@ -134,27 +151,68 @@ export function placeOfMessage(
   target: MessageTarget,
 ): MessagePlace | null {
   const msg = messages[index];
-  // The last turn of the chat up to here holds the message; ids do not depend on what follows.
-  const turn = buildHistoryTurns(messages.slice(0, index + 1)).at(-1);
-  if (!msg || !turn) return null;
+  if (!msg) return null;
+
+  // Walk backward to the start of the enclosing turn so we only build one turn instead of
+  // every earlier turn in the chat.
+  let turnStart = index;
+  while (turnStart > 0 && !startsTurn(messages[turnStart])) {
+    turnStart -= 1;
+  }
+
+  const slice = messages.slice(turnStart, index + 1);
+  // Preserve `i${originalIndex}` fallback keys when slicing from `turnStart > 0` and any
+  // message in the turn lacks an `id`.
+  let hasMissingId = false;
+  if (turnStart > 0) {
+    for (let i = 0; i < slice.length; i += 1) {
+      if (slice[i].id === undefined || slice[i].id === null) {
+        hasMissingId = true;
+        break;
+      }
+    }
+  }
+  const turnInput = hasMissingId
+    ? slice.map((entry, offset) =>
+        entry.id !== undefined && entry.id !== null
+          ? entry
+          : { ...entry, id: `${INDEX_ID_SENTINEL}${turnStart + offset}` },
+      )
+    : slice;
+
+  const turn = buildHistoryTurns(turnInput).at(-1);
+  if (!turn) return null;
+
+  const restoreId = (id: string): string =>
+    hasMissingId && id.startsWith(INDEX_ID_PREFIX) ? `i${id.slice(INDEX_ID_PREFIX.length)}` : id;
+
   const words = wordsOf(target.snippet);
   const holds = (text: string) => words.every((word) => text.includes(word));
-  const key = msg.id != null ? `m${msg.id}` : `i${index}`;
+  const key =
+    msg.id !== undefined && msg.id !== null
+      ? `m${msg.id}`
+      : hasMissingId
+        ? `${INDEX_ID_PREFIX}${index}`
+        : `i${index}`;
   const bubble = turn.blocks.find((block) => block.id === key && block.kind !== 'activity');
-  if (bubble && holds(writtenText(msg))) return { blockId: bubble.id, itemId: null };
-  for (const block of [...turn.blocks].reverse()) {
+  if (bubble && holds(writtenText(msg))) {
+    return { blockId: restoreId(bubble.id), itemId: null };
+  }
+  for (let b = turn.blocks.length - 1; b >= 0; b -= 1) {
+    const block = turn.blocks[b];
     if (block.kind !== 'activity') continue;
-    const item = [...block.items].reverse().find((entry) =>
-      holds(
-        squash(
-          entry.kind === 'tool'
-            ? `${entry.name}\n${entry.args ?? ''}\n${entry.result ?? ''}`
-            : `${entry.text}\n${entry.kind === 'status' ? (entry.detail ?? '') : ''}`,
-        ),
-      ),
-    );
-    if (item) return { blockId: block.id, itemId: item.id };
+    for (let j = block.items.length - 1; j >= 0; j -= 1) {
+      const entry = block.items[j];
+      const text = squash(
+        entry.kind === 'tool'
+          ? `${entry.name}\n${entry.args ?? ''}\n${entry.result ?? ''}`
+          : `${entry.text}\n${entry.kind === 'status' ? (entry.detail ?? '') : ''}`,
+      );
+      if (holds(text)) {
+        return { blockId: restoreId(block.id), itemId: restoreId(entry.id) };
+      }
+    }
   }
   const last = bubble ?? turn.blocks.at(-1);
-  return last ? { blockId: last.id, itemId: null } : null;
+  return last ? { blockId: restoreId(last.id), itemId: null } : null;
 }
