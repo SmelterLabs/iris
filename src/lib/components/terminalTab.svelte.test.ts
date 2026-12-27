@@ -66,6 +66,7 @@ const xterm = vi.hoisted(() => {
     cols = 80;
     rows = 24;
     options: Record<string, unknown>;
+    optionWrites: Record<string, number> = {};
     written: string[] = [];
     selection = '';
     cleared = 0;
@@ -75,7 +76,15 @@ const xterm = vi.hoisted(() => {
     private resizeHandlers: Array<(size: { cols: number; rows: number }) => void> = [];
     private selectionHandlers: Array<() => void> = [];
     constructor(options: Record<string, unknown>) {
-      this.options = { ...options };
+      const backing: Record<string, unknown> = { ...options };
+      const writes = this.optionWrites;
+      this.options = new Proxy(backing, {
+        set(target, prop, value) {
+          if (typeof prop === 'string') writes[prop] = (writes[prop] ?? 0) + 1;
+          target[prop as string] = value;
+          return true;
+        },
+      });
       FakeTerminal.instances.push(this);
     }
     loadAddon() {}
@@ -165,7 +174,16 @@ import { confirmDialogState, settleConfirmDialog } from '../confirmDialog.svelte
 import { _resetContextMenuForTest } from '../contextMenu.svelte';
 import { chooseMenuItem, menuItemById, menuLabels, rightClick, shownMenu } from '../contextMenus/menuTestKit';
 import { railRequests } from '../railRequests.svelte';
+import { TERMINAL_THEME_TOKENS, type TerminalTheme } from '../terminal';
 import TerminalTab from './TerminalTab.svelte';
+
+async function readThemeCss(relativePath: string): Promise<string> {
+  const fsModuleId = 'node:fs';
+  const fs = (await import(/* @vite-ignore */ fsModuleId)) as {
+    readFileSync: (path: URL, encoding: 'utf8') => string;
+  };
+  return fs.readFileSync(new URL(relativePath, import.meta.url), 'utf8');
+}
 
 function session(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -811,5 +829,200 @@ describe('TerminalTab text sent from the chat', () => {
     // Ordinary text is left to the terminal's own paste.
     expect(paste('pnpm\trun test\n')).toBe(false);
     expect(terminals()[0].pasted).toHaveLength(2);
+  });
+});
+
+describe('TerminalTab theme resolution and observer hygiene', () => {
+  const root = () => document.documentElement;
+  let themeStyleEl: HTMLStyleElement | null = null;
+
+  function parseThemeTokens(css: string): Record<string, string> {
+    const tokens: Record<string, string> = {};
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const match of stripped.matchAll(/(--[\w-]+):\s*([^;]+);/g)) {
+      tokens[match[1]] = match[2].trim();
+    }
+    return tokens;
+  }
+
+  async function installIrisThemes() {
+    const [duskCss, morningCss] = await Promise.all([
+      readThemeCss('../../theme/dusk.css'),
+      readThemeCss('../../theme/morning.css'),
+    ]);
+    const needed = [...new Set([...Object.values(TERMINAL_THEME_TOKENS), '--font-mono'])];
+    const duskTokens = parseThemeTokens(duskCss);
+    const morningTokens = { ...duskTokens, ...parseThemeTokens(morningCss) };
+    const decls = (tokens: Record<string, string>) =>
+      needed.filter((name) => tokens[name]).map((name) => `${name}: ${tokens[name]};`).join(' ');
+    themeStyleEl = document.createElement('style');
+    themeStyleEl.textContent =
+      `:root, :root[data-theme="dusk"] { ${decls(duskTokens)} }\n` +
+      `:root[data-theme="morning"] { ${decls(morningTokens)} }`;
+    document.head.appendChild(themeStyleEl);
+    root().setAttribute('data-theme', 'dusk');
+    root().classList.add('dark');
+  }
+
+  function expectedThemeFromSingleProbe(): TerminalTheme {
+    const out: TerminalTheme = {};
+    const probe = document.createElement('span');
+    probe.hidden = true;
+    root().appendChild(probe);
+    try {
+      for (const [key, token] of Object.entries(TERMINAL_THEME_TOKENS)) {
+        if (!getComputedStyle(root()).getPropertyValue(token).trim()) continue;
+        probe.style.color = `var(${token})`;
+        const color = getComputedStyle(probe).color.trim();
+        if (color) out[key as keyof typeof TERMINAL_THEME_TOKENS] = color;
+      }
+    } finally {
+      probe.remove();
+    }
+    return out;
+  }
+
+  afterEach(() => {
+    themeStyleEl?.remove();
+    themeStyleEl = null;
+    root().removeAttribute('data-theme');
+    root().classList.remove('dark', 'unrelated-flag');
+    root().style.removeProperty('--iris-covered-top');
+    root().style.removeProperty('--iris-covered-bottom');
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('matches exact single-probe ITheme colors across Dusk and Morning and updates all open sub-tabs', async () => {
+    await installIrisThemes();
+    const expectedDusk = expectedThemeFromSingleProbe();
+    await render();
+    await click('[data-terminal-new]');
+    const [first, second] = terminals();
+
+    expect(first.options.theme).toEqual(expectedDusk);
+    expect(second.options.theme).toEqual(expectedDusk);
+    expect(first.options.minimumContrastRatio).toBe(1);
+    expect(second.options.minimumContrastRatio).toBe(1);
+
+    root().setAttribute('data-theme', 'morning');
+    root().classList.remove('dark');
+    await settle();
+
+    const expectedMorning = expectedThemeFromSingleProbe();
+    expect(expectedMorning).not.toEqual(expectedDusk);
+    expect(first.options.theme).toEqual(expectedMorning);
+    expect(second.options.theme).toEqual(expectedMorning);
+    expect(first.options.minimumContrastRatio).toBe(4.5);
+    expect(second.options.minimumContrastRatio).toBe(4.5);
+    expect(first.optionWrites.theme).toBe(1);
+    expect(first.optionWrites.minimumContrastRatio).toBe(1);
+    // --font-mono did not change between Dusk and Morning, so fontFamily is not rewritten.
+    expect(first.optionWrites.fontFamily ?? 0).toBe(0);
+
+    root().setAttribute('data-theme', 'dusk');
+    root().classList.add('dark');
+    await settle();
+    expect(first.options.theme).toEqual(expectedDusk);
+    expect(first.options.minimumContrastRatio).toBe(1);
+    expect(first.optionWrites.theme).toBe(2);
+  });
+
+  it('ignores unrelated :root inline style mutations such as keyboard inset offsets', async () => {
+    await installIrisThemes();
+    await render();
+    const term = terminals()[0];
+    const getComputedSpy = vi.spyOn(window, 'getComputedStyle');
+
+    for (let i = 1; i <= 30; i += 1) {
+      root().style.setProperty('--iris-covered-bottom', `${i * 10}px`);
+      root().style.setProperty('--iris-covered-top', `${i % 4}px`);
+      await Promise.resolve();
+    }
+    await settle();
+
+    expect(term.optionWrites.theme ?? 0).toBe(0);
+    expect(term.optionWrites.minimumContrastRatio ?? 0).toBe(0);
+    expect(term.optionWrites.fontFamily ?? 0).toBe(0);
+    expect(getComputedSpy).not.toHaveBeenCalled();
+  });
+
+  it('skips redundant xterm theme resets on unrelated class or media changes with identical resolved theme', async () => {
+    await installIrisThemes();
+    const mediaListeners: Array<() => void> = [];
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: (_: string, listener: () => void) => mediaListeners.push(listener),
+      removeEventListener: (_: string, listener: () => void) => {
+        const idx = mediaListeners.indexOf(listener);
+        if (idx >= 0) mediaListeners.splice(idx, 1);
+      },
+    }));
+
+    await render();
+    const term = terminals()[0];
+
+    root().classList.add('unrelated-flag');
+    await settle();
+    for (const listener of mediaListeners) listener();
+    await settle();
+
+    expect(term.optionWrites.theme ?? 0).toBe(0);
+    expect(term.optionWrites.minimumContrastRatio ?? 0).toBe(0);
+    expect(term.optionWrites.fontFamily ?? 0).toBe(0);
+  });
+
+  it('resolves Dusk and Morning with zero DOM probes and batches CSS expressions in a single detached probe pass', async () => {
+    await installIrisThemes();
+    const appendSpy = vi.spyOn(root(), 'appendChild');
+
+    await render();
+    expect(appendSpy).not.toHaveBeenCalled();
+    expect([...root().children].filter((el) => el.tagName === 'SPAN' && (el as HTMLElement).hidden)).toHaveLength(0);
+
+    // Standard Dusk <-> Morning switches also need zero DOM probe nodes.
+    root().setAttribute('data-theme', 'morning');
+    await settle();
+    expect(appendSpy).not.toHaveBeenCalled();
+    appendSpy.mockRestore();
+
+    // When tokens use CSS expressions (var(...) / named colors), all unresolved tokens are
+    // resolved in one detached-then-attached probe batch and removed immediately afterward.
+    const customStyle = document.createElement('style');
+    customStyle.textContent =
+      ':root[data-theme="custom"] { --text: rebeccapurple; --err: crimson; --ok: royalblue; }';
+    document.head.appendChild(customStyle);
+    const events: string[] = [];
+    let preboundInBatch = 0;
+    const origAppendChild = root().appendChild.bind(root());
+    vi.spyOn(root(), 'appendChild').mockImplementation((<T extends Node>(node: T): T => {
+      if (node instanceof HTMLElement && node.tagName === 'SPAN' && node.hidden) {
+        preboundInBatch = [...node.children].filter(
+          (child) => child instanceof HTMLElement && child.style.color.startsWith('var(--'),
+        ).length;
+        events.push('attach:batch');
+      }
+      return origAppendChild(node);
+    }) as typeof root extends () => infer R ? R extends Node ? R['appendChild'] : never : never);
+    const origGetComputedStyle = window.getComputedStyle;
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
+      if (el.parentElement?.hidden && el.parentElement.parentElement === root()) {
+        events.push('read:swatch');
+      }
+      return origGetComputedStyle(el, pseudo);
+    });
+
+    try {
+      root().setAttribute('data-theme', 'custom');
+      await settle();
+      expect(preboundInBatch).toBe(3);
+      expect(events).toEqual(['attach:batch', 'read:swatch', 'read:swatch', 'read:swatch']);
+      expect([...root().children].filter((el) => el.tagName === 'SPAN' && (el as HTMLElement).hidden)).toHaveLength(0);
+      vi.restoreAllMocks();
+      const expectedCustom = expectedThemeFromSingleProbe();
+      expect(terminals()[0].options.theme).toEqual(expectedCustom);
+    } finally {
+      customStyle.remove();
+    }
   });
 });
