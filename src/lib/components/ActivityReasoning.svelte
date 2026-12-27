@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import {
     canScrollBy,
     nextFollowing,
@@ -19,34 +19,136 @@
    *   its end.
    * - Settled: the block starts at its first line and is never moved.
    *
-   * The scroll rules are the activity window's own, from `activityScroll.ts`.
+   * Long text is split into append-only line-aligned blocks so streaming only re-lays out
+   * the active tail block, and scroll/edge sync is coalesced to at most once per animation
+   * frame. The scroll rules are the activity window's own, from `activityScroll.ts`.
    */
   interface Props {
     text: string;
     live: boolean;
   }
 
+  interface ReasoningChunk {
+    id: number;
+    text: string;
+  }
+
+  /** Target size of each sealed paragraph block (split strictly after a newline). */
+  const CHUNK_TARGET_CHARS = 2048;
+  /** Hard split cap when a single line has no newline, avoiding O(N^2) single-block layout. */
+  const CHUNK_HARD_MAX_CHARS = 4096;
+  const APPEND_CHECK_CHARS = 64;
+
   let { text, live }: Props = $props();
 
   let boxEl = $state<HTMLDivElement | null>(null);
-  let textEl = $state<HTMLDivElement | null>(null);
   let following = $state(true);
   let edges = $state<ScrollEdges>({ scrollable: false, above: false, below: false });
   let lastScrollTop = 0;
   /** Time of the last wheel event that belongs to a gesture scrolling this block. */
   let lastWheelInside = Number.NEGATIVE_INFINITY;
+  let rafId: number | null = null;
+
+  function matchesAt(source: string, offset: number, expected: string): boolean {
+    for (let i = 0; i < expected.length; i++) {
+      if (source.charCodeAt(offset + i) !== expected.charCodeAt(i)) return false;
+    }
+    return true;
+  }
+
+  function findSplitEnd(source: string, start: number): number {
+    const remaining = source.length - start;
+    if (remaining <= CHUNK_TARGET_CHARS) return -1;
+    const nl = source.indexOf('\n', start + CHUNK_TARGET_CHARS);
+    if (nl !== -1 && nl - start < CHUNK_HARD_MAX_CHARS) return nl + 1;
+    if (remaining <= CHUNK_HARD_MAX_CHARS) return -1;
+    const cap = start + CHUNK_HARD_MAX_CHARS;
+    const sp = source.lastIndexOf(' ', cap);
+    const split = sp > start + CHUNK_TARGET_CHARS ? sp + 1 : cap;
+    const prev = source.charCodeAt(split - 1);
+    return prev >= 0xd800 && prev <= 0xdbff && split < source.length ? split + 1 : split;
+  }
+
+  // Plain cache so incremental live appends reuse immutable sealed chunks in O(1) without
+  // flattening the growing string or re-laying out earlier paragraphs.
+  let chunkCache = {
+    text: '',
+    sealed: [] as ReasoningChunk[],
+    sealedLen: 0,
+    sealedHead: '',
+    lastSealedTail: '',
+    tail: '',
+    nextId: 0,
+  };
+
+  const blocks = $derived.by(() => {
+    const next = text;
+    if (next === chunkCache.text) {
+      return { sealed: chunkCache.sealed, tail: chunkCache.tail };
+    }
+
+    let sealed = chunkCache.sealed;
+    let sealedLen = chunkCache.sealedLen;
+    let nextId = chunkCache.nextId;
+
+    const canAppend =
+      live &&
+      sealedLen > 0 &&
+      next.length >= chunkCache.text.length &&
+      matchesAt(next, 0, chunkCache.sealedHead) &&
+      matchesAt(next, sealedLen - chunkCache.lastSealedTail.length, chunkCache.lastSealedTail) &&
+      matchesAt(next, sealedLen, chunkCache.tail);
+
+    if (!canAppend) {
+      sealed = [];
+      sealedLen = 0;
+    }
+
+    let cloned = !canAppend;
+    let splitEnd = findSplitEnd(next, sealedLen);
+    while (splitEnd !== -1) {
+      if (!cloned) {
+        sealed = sealed.slice();
+        cloned = true;
+      }
+      sealed.push({ id: nextId++, text: next.slice(sealedLen, splitEnd) });
+      sealedLen = splitEnd;
+      splitEnd = findSplitEnd(next, sealedLen);
+    }
+
+    const tail = sealedLen === 0 ? next : next.slice(sealedLen);
+    const last = sealed.length > 0 ? sealed[sealed.length - 1].text : '';
+    chunkCache = {
+      text: next,
+      sealed,
+      sealedLen,
+      sealedHead: sealed.length > 0 ? sealed[0].text.slice(0, APPEND_CHECK_CHARS) : '',
+      lastSealedTail: last.slice(-APPEND_CHECK_CHARS),
+      tail,
+      nextId,
+    };
+    return { sealed, tail };
+  });
+
+  // Separate deriveds so Svelte skips `{#each}` reconciliation when only the tail grows.
+  const sealedChunks = $derived(blocks.sealed);
+  const tailText = $derived(blocks.tail);
 
   function metrics(el: HTMLElement): ScrollMetrics {
     return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
   }
 
-  function measure() {
-    if (!boxEl) return;
-    const next = scrollEdges(metrics(boxEl));
+  function updateEdges(m: ScrollMetrics) {
+    const next = scrollEdges(m);
     if (next.scrollable !== edges.scrollable || next.above !== edges.above || next.below !== edges.below) {
       edges = next;
     }
     if (!next.scrollable) following = true;
+  }
+
+  function measure() {
+    if (!boxEl) return;
+    updateEdges(metrics(boxEl));
   }
 
   function pinToEnd() {
@@ -72,28 +174,50 @@
     const m = metrics(boxEl);
     following = nextFollowing(following, m, lastScrollTop);
     lastScrollTop = m.scrollTop;
-    measure();
+    updateEdges(m);
   }
+
+  function syncScroll() {
+    rafId = null;
+    if (!boxEl) return;
+    if (live && following) followEnd();
+    else measure();
+  }
+
+  function scheduleSync() {
+    if (typeof requestAnimationFrame === 'undefined') {
+      void tick().then(syncScroll);
+      return;
+    }
+    if (rafId !== null) return;
+    rafId = requestAnimationFrame(syncScroll);
+  }
+
+  function cancelSync() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  onDestroy(cancelSync);
 
   // Follow the newest text of a live step; otherwise only re-read the position.
   $effect(() => {
     const _text = text;
-    const follow = live && following;
-    void tick().then(() => {
-      if (follow) followEnd();
-      else measure();
-    });
+    const _live = live;
+    const _following = following;
+    scheduleSync();
   });
 
-  // Height changes that are not new text: the text size, the chat width.
+  // Box size changes that are not new text: the text size, the chat width.
+  // Observing only `boxEl` avoids firing on every streaming delta once capped at max-height.
   $effect(() => {
-    if (!boxEl || !textEl || typeof ResizeObserver === 'undefined') return;
+    if (!boxEl || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (live && following) followEnd();
-      else measure();
+      scheduleSync();
     });
     observer.observe(boxEl);
-    observer.observe(textEl);
     return () => observer.disconnect();
   });
 
@@ -153,6 +277,19 @@
     data-zoom-scroll={live && following ? 'follow' : 'keep'}
     onscroll={handleScroll}
   >
-    <div bind:this={textEl} class="iris-activity-reasoning-text">{text}</div>
+    <div class="iris-activity-reasoning-text">{#each sealedChunks as chunk (chunk.id)}<span
+      class="iris-activity-reasoning-chunk"
+      data-reasoning-chunk
+    >{chunk.text}</span>{/each}{#if tailText}<span
+      class="iris-activity-reasoning-chunk"
+      data-reasoning-chunk
+    >{tailText}</span>{/if}</div>
   </div>
 </div>
+
+<style>
+  .iris-activity-reasoning-chunk {
+    display: block;
+    contain: layout style paint;
+  }
+</style>

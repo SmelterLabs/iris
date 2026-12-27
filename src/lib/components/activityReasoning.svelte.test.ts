@@ -6,7 +6,7 @@
  * checks what the components do with it.
  */
 import { flushSync, mount, tick, unmount } from 'svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityBlock, ActivityDetailMode, ActivityItem, LiveStatus } from '../transcript';
 import ActivityStream from './ActivityStream.svelte';
 
@@ -64,9 +64,14 @@ function layOut(box: HTMLElement) {
   });
 }
 
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
 async function settle() {
   flushSync();
   await tick();
+  await nextFrame();
   flushSync();
 }
 
@@ -346,5 +351,203 @@ describe('wheel inside the block', () => {
     const zoom = wheel(view.box()!, { ctrlKey: true });
     expect(zoom.event.defaultPrevented).toBe(false);
     expect(zoom.reachedTranscript).toBe(true);
+  });
+});
+
+describe('chunked streaming, rAF coalescing, and bounded collapsed previews', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('keeps sealed chunk DOM nodes stable across live appends and preserves exact text', async () => {
+    const line = 'Inspecting dependency boundaries and checking layout invariants cleanly.\n';
+    let acc = line.repeat(35); // ~2.5 KB, triggers first sealed chunk
+    const view = await render({ block: block([reasoning('r-1', acc)]) });
+    const box = view.box()!;
+    const initialChunks = Array.from(box.querySelectorAll('[data-reasoning-chunk]'));
+    expect(initialChunks.length).toBeGreaterThanOrEqual(2);
+    expect(initialChunks[0].textContent!.endsWith('\n')).toBe(true);
+    const firstChunkEl = initialChunks[0];
+    const firstChunkText = firstChunkEl.textContent;
+
+    for (let i = 0; i < 6; i++) {
+      acc += line.repeat(10);
+      await view.update(() => {
+        view.props.block = block([reasoning('r-1', acc)]);
+      });
+    }
+
+    const afterChunks = Array.from(box.querySelectorAll('[data-reasoning-chunk]'));
+    expect(afterChunks.length).toBeGreaterThan(initialChunks.length);
+    // Earlier sealed block keeps its exact DOM node and text across appends.
+    expect(afterChunks[0]).toBe(firstChunkEl);
+    expect(afterChunks[0].textContent).toBe(firstChunkText);
+    expect(box.textContent).toBe(acc);
+
+    // Non-append replacement rebuilds cleanly with exact text.
+    const replaced = 'Short replacement after reconciliation.';
+    await view.update(() => {
+      view.props.block = block([reasoning('r-1', replaced)]);
+    });
+    expect(box.textContent).toBe(replaced);
+    expect(box.querySelectorAll('[data-reasoning-chunk]')).toHaveLength(1);
+  });
+
+  it('splits pathological long lines without newlines into bounded chunks without losing text', async () => {
+    const noNewline = 'token '.repeat(1500); // 9 KB with no \n
+    const view = await render({ block: block([reasoning('r-1', noNewline)]) });
+    const box = view.box()!;
+    expect(box.querySelectorAll('[data-reasoning-chunk]').length).toBeGreaterThanOrEqual(2);
+    expect(box.textContent).toBe(noNewline);
+  });
+
+  it('coalesces burst deltas into a single animation frame and cancels on unmount', async () => {
+    const scheduled = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextId++;
+      scheduled.set(id, cb);
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      scheduled.delete(id);
+    });
+    const flushFrames = () => {
+      const batch = Array.from(scheduled.entries());
+      scheduled.clear();
+      for (const [, cb] of batch) cb(performance.now());
+      flushSync();
+    };
+
+    document.body.innerHTML = '';
+    transcript = document.createElement('div');
+    transcript.setAttribute('data-transcript-scroll', '');
+    document.body.appendChild(transcript);
+    const props = $state<Props>({
+      block: block([reasoning('r-1', SENTENCE.repeat(4))]),
+      mode: 'compact',
+      choice: undefined,
+      expandedItems: {},
+      live: LIVE,
+      onToggle: () => {},
+      onToggleItem: () => {},
+    });
+    mounted = mount(ActivityStream, { target: transcript, props });
+    flushSync();
+    const box = boxes()[0];
+    layOut(box);
+    flushFrames();
+
+    rafSpy.mockClear();
+    cancelSpy.mockClear();
+    let scrollHeightReads = 0;
+    const origDesc = Object.getOwnPropertyDescriptor(box, 'scrollHeight')!;
+    Object.defineProperty(box, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        scrollHeightReads += 1;
+        return origDesc.get!.call(box);
+      },
+    });
+
+    // Burst 20 deltas within a single frame: only 1 rAF scheduled, 0 sync layout reads.
+    let acc = SENTENCE.repeat(4);
+    for (let i = 0; i < 20; i++) {
+      acc += SENTENCE;
+      props.block = block([reasoning('r-1', acc)]);
+      flushSync();
+    }
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+    expect(scrollHeightReads).toBe(0);
+
+    flushFrames();
+    expect(scrollHeightReads).toBeGreaterThan(0);
+    expect(scrollHeightReads).toBeLessThanOrEqual(3);
+    expect(box.scrollTop).toBe(acc.length - BOX_HEIGHT);
+
+    // Schedule another delta, then unmount mid-stream: pending rAF is cancelled cleanly.
+    props.block = block([reasoning('r-1', acc + SENTENCE)]);
+    flushSync();
+    expect(scheduled.size).toBe(1);
+    const pendingId = Array.from(scheduled.keys())[0];
+    unmount(mounted);
+    mounted = null;
+    expect(cancelSpy).toHaveBeenCalledWith(pendingId);
+    expect(scheduled.size).toBe(0);
+  });
+
+  it('does not force ActivityStream window layout reads on in-place live reasoning deltas', async () => {
+    const prior = Array.from({ length: 15 }, (_, i) => tool(`t-${i}`));
+    let acc = SENTENCE.repeat(4);
+    const view = await render({ block: block([...prior, reasoning('r-1', acc)]) });
+    const win = document.querySelector<HTMLElement>('[data-activity-window]')!;
+    let winScrollHeightReads = 0;
+    Object.defineProperty(win, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        winScrollHeightReads += 1;
+        return 400;
+      },
+    });
+
+    for (let i = 0; i < 15; i++) {
+      acc += SENTENCE;
+      view.props.block = block([...prior, reasoning('r-1', acc)]);
+      flushSync();
+      await tick();
+    }
+    expect(winScrollHeightReads).toBe(0);
+  });
+
+  it('truncates collapsed settled reasoning previews and shows full text when expanded', async () => {
+    const huge = `Lead thought. ${SENTENCE.repeat(360)}`; // ~30 KB
+    const view = await render({
+      block: block([
+        reasoning('r-short', 'Brief   single   line'),
+        reasoning('r-newline', 'Line one\nLine two'),
+        reasoning('r-huge', huge),
+      ], 'completed'),
+      live: null,
+      choice: true,
+    });
+
+    const items = Array.from(document.querySelectorAll('[data-activity-item="reasoning"]'));
+    expect(items).toHaveLength(3);
+    // Short single-line reasoning is not expandable.
+    expect(items[0].querySelector('button')).toBeNull();
+    expect(items[0].querySelector('.iris-activity-summary')!.textContent!.trim()).toBe('Brief single line');
+    // Short multi-line reasoning stays expandable.
+    expect(items[1].querySelector('button')).not.toBeNull();
+    expect(items[1].querySelector('.iris-activity-summary')!.textContent!.trim()).toBe('Line one Line two');
+    // Huge collapsed reasoning is bounded to REASONING_LINE + ellipsis, never 30 KB.
+    const preview = items[2].querySelector('.iris-activity-summary')!.textContent!.trim();
+    expect(items[2].querySelector('button')).not.toBeNull();
+    expect(preview.startsWith('Lead thought. Compare the two')).toBe(true);
+    expect(preview.endsWith('…')).toBe(true);
+    expect(preview.length).toBeLessThanOrEqual(221);
+
+    // Expanding renders the complete 30 KB text from scrollTop = 0.
+    await view.update(() => {
+      view.props.expandedItems = { 'r-huge': true };
+    });
+    const box = view.box()!;
+    expect(box.textContent).toBe(huge);
+    expect(box.scrollTop).toBe(0);
+  });
+
+  it('preserves exact tail preview on folded live reasoning without splitting surrogate pairs', async () => {
+    const emojiEdge = `${'a'.repeat(400)}   ${'🔍'.repeat(5)} ${'b'.repeat(210)}`;
+    const expectedFlat = emojiEdge.replace(/\s+/g, ' ').trim();
+    const view = await render({
+      block: block([reasoning('r-live', emojiEdge)]),
+      expandedItems: { 'r-live': false },
+    });
+    expect(view.box()).toBeNull();
+    const preview = document.querySelector('[data-live-reasoning] .iris-activity-summary')!.textContent!.trim();
+    expect(preview.startsWith('…')).toBe(true);
+    expect(preview.length).toBeLessThanOrEqual(221);
+    // Must end with the exact tail of the live text and never contain a lone surrogate.
+    expect(preview.endsWith(expectedFlat.slice(-200))).toBe(true);
+    expect(/[\uD800-\uDFFF]/.test(preview.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ''))).toBe(false);
   });
 });

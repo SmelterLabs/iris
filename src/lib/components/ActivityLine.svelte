@@ -28,24 +28,125 @@
 
   /** Characters of reasoning shown on its one line; the rest is a click away. */
   const REASONING_LINE = 220;
+  const REASONING_EXPAND_MIN = 80;
 
-  function oneLine(text: string): string {
-    return text.replace(/\s+/g, ' ').trim();
+  function isSpace(code: number): boolean {
+    return (
+      code === 32 ||
+      (code >= 9 && code <= 13) ||
+      code === 0xa0 ||
+      code === 0xfeff ||
+      (code >= 0x2000 && code <= 0x200a) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      code === 0x202f ||
+      code === 0x205f ||
+      code === 0x3000 ||
+      code === 0x1680
+    );
   }
+
+  /**
+   * Collapse whitespace from the start of a reasoning step up to `REASONING_LINE` chars,
+   * computing both its single-line preview and expandability in one bounded pass.
+   */
+  function headReasoningPreview(text: string): { line: string; expandable: boolean } {
+    let out = '';
+    let pendingSpace = false;
+    let hasNewline = false;
+    let truncated = false;
+
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code === 10) hasNewline = true;
+      if (isSpace(code)) {
+        if (out.length > 0) pendingSpace = true;
+        continue;
+      }
+      if (out.length >= REASONING_LINE) {
+        truncated = true;
+        break;
+      }
+      if (pendingSpace) {
+        if (out.length + 1 >= REASONING_LINE) {
+          truncated = true;
+          break;
+        }
+        out += ' ';
+        pendingSpace = false;
+      }
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+        if (out.length + 2 > REASONING_LINE) {
+          truncated = true;
+          break;
+        }
+        out += text[i] + text[++i];
+        continue;
+      }
+      out += text[i];
+    }
+
+    return {
+      line: truncated ? `${out}…` : out,
+      expandable: truncated || out.length > REASONING_EXPAND_MIN || hasNewline,
+    };
+  }
+
+  /**
+   * Collapse whitespace from the end of a live folded reasoning step, scanning only the
+   * trailing window needed for `REASONING_LINE` characters.
+   */
+  function tailReasoningPreview(text: string): string {
+    const chars: string[] = [];
+    let pendingSpace = false;
+    let truncated = false;
+
+    for (let i = text.length - 1; i >= 0; i--) {
+      const code = text.charCodeAt(i);
+      if (isSpace(code)) {
+        if (chars.length > 0) pendingSpace = true;
+        continue;
+      }
+      if (chars.length >= REASONING_LINE) {
+        truncated = true;
+        break;
+      }
+      if (pendingSpace) {
+        chars.push(' ');
+        pendingSpace = false;
+        if (chars.length >= REASONING_LINE) {
+          truncated = true;
+          break;
+        }
+      }
+      chars.push(text[i]);
+    }
+
+    if (truncated && chars.length > 0) {
+      const edge = chars[chars.length - 1].charCodeAt(0);
+      if (edge >= 0xdc00 && edge <= 0xdfff) chars.pop();
+    }
+
+    const tail = chars.reverse().join('');
+    return truncated ? `…${tail}` : tail;
+  }
+
+  const reasoningHead = $derived(
+    item.kind === 'reasoning' && !active ? headReasoningPreview(item.text) : null,
+  );
 
   const reasoningLine = $derived.by(() => {
     if (item.kind !== 'reasoning') return '';
-    const flat = oneLine(item.text);
-    if (flat.length <= REASONING_LINE) return flat;
     // Still arriving with its block closed by the user: follow its end. Otherwise its start.
-    return active && !expanded ? `…${flat.slice(-REASONING_LINE)}` : flat;
+    if (active && !expanded) return tailReasoningPreview(item.text);
+    return reasoningHead ? reasoningHead.line : headReasoningPreview(item.text).line;
   });
 
   const expandable = $derived(
     item.kind === 'tool'
       ? Boolean(item.args || item.result) || item.state === 'unknown'
       : item.kind === 'reasoning'
-        ? active || oneLine(item.text).length > 80 || item.text.includes('\n')
+        ? active || Boolean(reasoningHead?.expandable)
         : item.detail !== null,
   );
 

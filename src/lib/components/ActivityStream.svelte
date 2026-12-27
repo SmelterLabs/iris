@@ -177,11 +177,15 @@
     measure();
   }
 
+  // Scalar counts keep the follow effect from re-running on in-place reasoning text deltas.
+  const itemCount = $derived(block.items.length);
+  const shownCount = $derived(shownItems.length);
+
   // Follow the newest line of a running stream; otherwise only re-read the position.
   $effect(() => {
-    const _count = block.items.length;
+    const _count = itemCount;
     const _last = lastItemId;
-    const _shown = shownItems.length;
+    const _shown = shownCount;
     const follow = running && open && following;
     void tick().then(() => {
       if (follow) followEnd();
