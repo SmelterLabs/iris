@@ -174,7 +174,7 @@ A person can comment on selected words of a Markdown, text or code file and on l
 | [`fileComments.ts`](../src/lib/fileComments.ts) | Anchors, `contentVersion`, finding commented words again (`locateText`) and the message (`commentsMessage`) |
 | [`fileCommentStore.svelte.ts`](../src/lib/fileCommentStore.svelte.ts) | Open comments by session and artifact id, unfinished text included. In memory only, and separate from the shelf, so closing a pill or the rail loses nothing. `moveComments` follows a session to a new key |
 | [`TextComments.svelte`](../src/lib/components/TextComments.svelte), [`commentAnchors.ts`](../src/lib/commentAnchors.ts) | Selection, highlights and placement in documents and sources |
-| [`DiffView.svelte`](../src/lib/components/DiffView.svelte), [`diffLines.ts`](../src/lib/diffLines.ts) | A change with the file's line numbers, 2000 lines at a time |
+| [`DiffView.svelte`](../src/lib/components/DiffView.svelte), [`diffLines.ts`](../src/lib/diffLines.ts), [`diffWindow.ts`](../src/lib/diffWindow.ts) | A change with the file's line numbers; large diffs (> 120 rows) window the mounted rows around the scroll position, and lines over 4,096 characters truncate display until expanded |
 
 - **Rendered text is HTML that Svelte does not own.** `TextComments` renders the comments itself and moves them into the document, and wraps the words in `<mark>`. Every layout first takes both out again (`clearCommentMarks`), and the document element is keyed on its content, so changed content always starts clean. Copy buttons, media and diagrams are left out of the text that offsets count, because they change after rendering.
 - **Line numbers of a source** are one block beside the code. They get gaps as high as the comments, reported by `onGaps`.

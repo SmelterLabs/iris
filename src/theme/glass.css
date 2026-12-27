@@ -578,6 +578,38 @@ select optgroup {
   text-decoration: underline;
 }
 
+.iris-diff-spacer {
+  flex: none;
+  pointer-events: none;
+}
+
+.iris-diff-line-toggle {
+  flex: none;
+  align-self: center;
+  margin-right: 1ch;
+  padding: 0 6px;
+  border: 1px solid var(--glass-hairline-strong);
+  border-radius: var(--g-radius-row);
+  background: var(--glass-option-bg);
+  color: var(--accent-ink);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.iris-diff-line-toggle:hover,
+.iris-diff-line-toggle:focus-visible {
+  color: var(--ink);
+  border-color: var(--glass-selected-edge);
+  outline: none;
+}
+
+.iris-diff-line-toggle:focus-visible {
+  box-shadow: 0 0 0 2px var(--glass-input-focus);
+}
+
 /* Comments on a document or a change. The pane is what a comment's width is measured by, so
    it stays in view beside code that scrolls sideways. */
 .iris-comment-pane {
