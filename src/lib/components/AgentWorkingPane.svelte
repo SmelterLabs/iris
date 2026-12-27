@@ -2,6 +2,14 @@
   import { untrack } from 'svelte';
   import { groupAgentPaneRuns, splitAgentPaneRuns } from '../agentPaneRuns';
   import { chatSubagentMenu } from '../contextMenus/subagents';
+  import {
+    INITIAL_VISIBLE_ROWS,
+    VISIBLE_ROWS_STEP,
+    requiredGroupWindowLimit,
+    requiredWindowLimit,
+    sliceInitialGroupWindow,
+    sliceInitialListWindow,
+  } from '../initialListWindow';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
   import { subagentInspection } from '../subagentInspection.svelte';
   import { isSubagentActive, type SessionSubagentRoster, type SubagentState } from '../subagents';
@@ -92,14 +100,60 @@
   );
 
   let earlierOpen = $state(false);
+  let currentLimit = $state(INITIAL_VISIBLE_ROWS);
+  let earlierLimit = $state(INITIAL_VISIBLE_ROWS);
+
+  let lastSessionKey = untrack(() => sessionKey);
+  let lastInspectedEarlier: string | null = null;
+  $effect.pre(() => {
+    if (sessionKey !== lastSessionKey) {
+      lastSessionKey = sessionKey;
+      currentLimit = INITIAL_VISIBLE_ROWS;
+      earlierLimit = INITIAL_VISIBLE_ROWS;
+      earlierOpen = false;
+      lastInspectedEarlier = null;
+    }
+  });
+
+  const requiredCurrentLimit = $derived(
+    requiredWindowLimit(
+      current,
+      subagentInspection.inspectedId,
+      (worker) => worker.subagentId,
+      (worker) => isSubagentActive(worker.status),
+    ),
+  );
+  const requiredEarlierLimit = $derived(
+    requiredGroupWindowLimit(
+      runs.earlier,
+      (run) => run.items,
+      subagentInspection.inspectedId,
+      (worker) => worker.subagentId,
+    ),
+  );
+  $effect.pre(() => {
+    if (requiredCurrentLimit > currentLimit) currentLimit = requiredCurrentLimit;
+    if (earlierOpen && requiredEarlierLimit > earlierLimit) earlierLimit = requiredEarlierLimit;
+  });
+  const effectiveCurrentLimit = $derived(Math.max(currentLimit, requiredCurrentLimit));
+  const effectiveEarlierLimit = $derived(Math.max(earlierLimit, requiredEarlierLimit));
+  const currentWindow = $derived(
+    sliceInitialListWindow(current, effectiveCurrentLimit, (worker) =>
+      isSubagentActive(worker.status),
+    ),
+  );
+  const earlierWindow = $derived(
+    sliceInitialGroupWindow(
+      runs.earlier,
+      (run) => run.items,
+      runs.earlierCount,
+      effectiveEarlierLimit,
+    ),
+  );
+
   // A worker of an earlier run being inspected opens the group, so the marked row is in
   // view. Closing the group afterwards is left to the user.
-  const inspectedEarlier = $derived.by(() => {
-    const id = subagentInspection.inspectedId;
-    if (!id) return null;
-    return runs.earlier.some((run) => run.items.some((item) => item.subagentId === id)) ? id : null;
-  });
-  let lastInspectedEarlier: string | null = null;
+  const inspectedEarlier = $derived(requiredEarlierLimit > 0 ? subagentInspection.inspectedId : null);
   $effect(() => {
     const id = inspectedEarlier;
     if (id && id !== lastInspectedEarlier) earlierOpen = true;
@@ -230,9 +284,31 @@
       {/if}
     {/snippet}
     {#snippet children()}
-      {#each current as worker (worker.subagentId)}
+      {#each currentWindow.visible as worker (worker.subagentId)}
         {@render workerRow(worker, current)}
       {/each}
+      {#if currentWindow.hiddenCount > 0}
+        <div class="iris-agent-pane-window" data-agent-pane-current-window>
+          <button
+            type="button"
+            class="iris-agent-pane-window-btn iris-focus-ring text-scaled-[10.5px]"
+            data-agent-pane-more-rows
+            onclick={() =>
+              (currentLimit =
+                Math.max(currentLimit, currentWindow.visible.length) + VISIBLE_ROWS_STEP)}
+          >
+            Show more ({currentWindow.hiddenCount.toLocaleString()} remaining)
+          </button>
+          <button
+            type="button"
+            class="iris-agent-pane-window-btn iris-agent-pane-window-all iris-focus-ring text-scaled-[10.5px]"
+            data-agent-pane-all-rows
+            onclick={() => (currentLimit = Number.POSITIVE_INFINITY)}
+          >
+            Show all
+          </button>
+        </div>
+      {/if}
       {#if runs.earlier.length > 0}
         <div class="iris-agent-pane-earlier" data-agent-pane-earlier>
           <button
@@ -241,7 +317,10 @@
             aria-expanded={earlierOpen}
             aria-controls={earlierId}
             data-agent-pane-earlier-toggle
-            onclick={() => (earlierOpen = !earlierOpen)}
+            onclick={() => {
+              earlierOpen = !earlierOpen;
+              if (!earlierOpen) earlierLimit = INITIAL_VISIBLE_ROWS;
+            }}
           >
             <svg viewBox="0 0 8 12" width="6" height="9" aria-hidden="true">
               <path d="M1.5 1.5 6 6l-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
@@ -250,7 +329,8 @@
           </button>
           {#if earlierOpen}
             <div id={earlierId} class="iris-agent-pane-earlier-runs">
-              {#each runs.earlier as run (run.id)}
+              {#each earlierWindow.groups as entry (entry.group.id)}
+                {@const run = entry.group}
                 {@const runSummary = summarizeAgentPane(run.items)}
                 <div
                   class="iris-agent-pane-run"
@@ -263,11 +343,33 @@
                     <span class="iris-agent-pane-run-rule" aria-hidden="true"></span>
                     <span>{runSummary}</span>
                   </div>
-                  {#each run.items as worker (worker.subagentId)}
+                  {#each entry.visibleItems as worker (worker.subagentId)}
                     {@render workerRow(worker, run.items)}
                   {/each}
                 </div>
               {/each}
+              {#if earlierWindow.hiddenCount > 0}
+                <div class="iris-agent-pane-window" data-agent-pane-earlier-window>
+                  <button
+                    type="button"
+                    class="iris-agent-pane-window-btn iris-focus-ring text-scaled-[10.5px]"
+                    data-agent-pane-earlier-more
+                    onclick={() =>
+                      (earlierLimit =
+                        Math.max(earlierLimit, earlierWindow.visibleCount) + VISIBLE_ROWS_STEP)}
+                  >
+                    Show more ({earlierWindow.hiddenCount.toLocaleString()} remaining)
+                  </button>
+                  <button
+                    type="button"
+                    class="iris-agent-pane-window-btn iris-agent-pane-window-all iris-focus-ring text-scaled-[10.5px]"
+                    data-agent-pane-earlier-all
+                    onclick={() => (earlierLimit = Number.POSITIVE_INFINITY)}
+                  >
+                    Show all
+                  </button>
+                </div>
+              {/if}
             </div>
           {/if}
         </div>
@@ -275,3 +377,44 @@
     {/snippet}
   </WorkingPane>
 {/if}
+
+<style>
+  .iris-agent-pane-window {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 2px 1px;
+  }
+  .iris-agent-pane-window-btn {
+    flex: 1;
+    min-width: 0;
+    padding: 3px 6px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--subagent-row-wash);
+    color: var(--text-muted);
+    font-weight: 400;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background 150ms ease,
+      color 150ms ease;
+  }
+  .iris-agent-pane-window-all {
+    flex: none;
+  }
+  .iris-agent-pane-window-btn:hover {
+    background: var(--subagent-row-wash-hover);
+    color: var(--ink);
+  }
+  @media (pointer: coarse) {
+    .iris-agent-pane-window-btn {
+      min-height: 44px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .iris-agent-pane-window-btn {
+      transition: none;
+    }
+  }
+</style>
