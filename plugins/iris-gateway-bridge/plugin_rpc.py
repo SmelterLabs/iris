@@ -498,6 +498,44 @@ def rpc_background_process_control(
     return background_processes.rpc_control(params, _live_session_ids())
 
 
+def rpc_session_search(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import session_search
+
+    _ = session_id
+    raw_q = params.get("q")
+    if not isinstance(raw_q, str) or not raw_q.strip():
+        return {"bridge": {"version": session_search.SEARCH_API_VERSION}, "results": []}
+    raw_limit = params.get("limit")
+    limit = session_search.DEFAULT_LIMIT if raw_limit is None else raw_limit
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("Expected positive integer 'limit'.")
+    source_single = params.get("source")
+    include_sources = (
+        [source_single.strip()]
+        if isinstance(source_single, str) and source_single.strip()
+        else session_search._csv(params.get("sources"))
+    )
+    exclude_sources = session_search._csv(params.get("exclude_sources"))
+    hermes_home = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+    try:
+        return session_search.search_sessions_for_db(
+            hermes_home / "state.db",
+            raw_q,
+            limit=limit,
+            include_sources=include_sources or None,
+            exclude_sources=exclude_sources,
+        )
+    except session_search.FallbackRequired as exc:
+        return {
+            "bridge": {"version": session_search.SEARCH_API_VERSION},
+            "fallback": True,
+            "reason": exc.reason,
+            "results": [],
+        }
+
+
 def rpc_custom_endpoints(params: dict[str, Any], *, session_id: Optional[str] = None) -> dict[str, Any]:
     from . import custom_endpoints
 
@@ -528,6 +566,7 @@ RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("background_processes_list", rpc_background_processes_list),
     ("background_process_log", rpc_background_process_log),
     ("background_process_control", rpc_background_process_control),
+    ("session_search", rpc_session_search),
 )
 
 

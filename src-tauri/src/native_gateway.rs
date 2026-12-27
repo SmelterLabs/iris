@@ -843,6 +843,38 @@ fn message_search_hit(row: &Value, exact: bool) -> Option<MessageSearchHit> {
     })
 }
 
+fn build_bridge_search_path(query: &str, pq: &str) -> String {
+    let mut path = format!(
+        "/api/iris/sessions/search?q={}&limit={MESSAGE_SEARCH_LIMIT}&exclude_sources={MESSAGE_SEARCH_EXCLUDED}",
+        urlencoding_simple(query)
+    );
+    if !pq.is_empty() {
+        path.push('&');
+        path.push_str(pq);
+    }
+    path
+}
+
+fn parse_bridge_search_hits(raw: &Value) -> Option<Vec<MessageSearchHit>> {
+    if raw.get("bridge").is_none()
+        || raw.get("fallback").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let rows = raw.get("results").and_then(Value::as_array)?;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut hits: Vec<MessageSearchHit> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let exact = row.get("exact").and_then(Value::as_bool).unwrap_or(true);
+        if let Some(hit) = message_search_hit(row, exact) {
+            if seen.insert(hit.session_id.clone()) {
+                hits.push(hit);
+            }
+        }
+    }
+    Some(hits)
+}
+
 /// The chats of one agent whose messages hold the words of `query`, exact phrases first.
 /// Includes chats older than the ones the session list shows.
 pub async fn search_messages(
@@ -854,8 +886,70 @@ pub async fn search_messages(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(MessageSearchResult { supported: false, hits: Vec::new() });
     };
+    let trimmed: String = query.trim().chars().take(MESSAGE_SEARCH_MAX_CHARS).collect();
+    if trimmed.is_empty() {
+        return Ok(MessageSearchResult { supported: true, hits: Vec::new() });
+    }
     let pq = profile_query(profile.as_deref());
     let (host_link, profile, pq) = (&host_link, profile.as_deref(), pq.as_str());
+
+    // Fast path 1: optional bridge WS RPC (`plugin.iris-gateway-bridge.session_search`) on live
+    // native links avoids HTTP round trips and stock FTS5 `ORDER BY rank` scans.
+    let mut skip_http_bridge = false;
+    if host_link.is_connected() {
+        match host_link
+            .rpc_call(
+                profile,
+                &bridge_method("session_search"),
+                json!({
+                    "q": trimmed,
+                    "limit": MESSAGE_SEARCH_LIMIT,
+                    "exclude_sources": MESSAGE_SEARCH_EXCLUDED,
+                }),
+                HTTP_TIMEOUT,
+            )
+            .await
+        {
+            Ok(raw) => {
+                if let Some(hits) = parse_bridge_search_hits(&raw) {
+                    return Ok(MessageSearchResult { supported: true, hits });
+                }
+                if raw.get("bridge").is_some() {
+                    skip_http_bridge = true;
+                }
+            }
+            Err(err) if is_method_not_found(&err) => {
+                skip_http_bridge = true;
+            }
+            Err(_) => {}
+        }
+    }
+
+    // Fast path 2: optional bridge HTTP route (`GET /api/iris/sessions/search`).
+    // Falls back transparently to stock `/api/sessions/search` on 404/405/501 or non-bridge replies.
+    if !skip_http_bridge {
+        let bridge_path = build_bridge_search_path(&trimmed, pq);
+        let bridge_resp = host_link
+            .native_http(
+                state.gateway.http_client(),
+                Method::GET,
+                &bridge_path,
+                profile,
+                None,
+                None,
+                HTTP_TIMEOUT,
+            )
+            .await
+            .map_err(map_native_err)?;
+        if (200..300).contains(&bridge_resp.status) {
+            if let Ok(raw) = parse_native_http_json(&bridge_resp, &bridge_path) {
+                if let Some(hits) = parse_bridge_search_hits(&raw) {
+                    return Ok(MessageSearchResult { supported: true, hits });
+                }
+            }
+        }
+    }
+
     let answers = join_all(message_search_queries(query).into_iter().map(|(q, exact)| async move {
         let mut path = format!(
             "/api/sessions/search?q={}&limit={MESSAGE_SEARCH_LIMIT}&exclude_sources={MESSAGE_SEARCH_EXCLUDED}",
@@ -3786,17 +3880,59 @@ mod tests {
         server.abort();
     }
 
+    /// A gateway with independent answers for `/api/iris/sessions/search` and stock `/api/sessions/search`.
+    async fn search_test_gateway(
+        bridge_status: u16,
+        bridge_body: Value,
+        stock_status: u16,
+        stock_body: Value,
+    ) -> (String, std::sync::Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&seen);
+        let app = axum::Router::new().fallback(
+            move |method: axum::http::Method, uri: axum::http::Uri| {
+                log.lock().unwrap().push(format!("{method} {uri}"));
+                let is_bridge = uri.path().ends_with("/api/iris/sessions/search");
+                let status = axum::http::StatusCode::from_u16(if is_bridge {
+                    bridge_status
+                } else {
+                    stock_status
+                })
+                .unwrap();
+                let body = if is_bridge {
+                    bridge_body.clone()
+                } else {
+                    stock_body.clone()
+                };
+                async move { (status, axum::Json(body)) }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (origin, seen, server)
+    }
+
     #[tokio::test]
-    async fn words_are_looked_up_in_messages_as_a_phrase_and_one_by_one() {
-        let (origin, seen, server) = answering_gateway(
+    async fn bridge_session_search_answers_in_one_request_and_preserves_exact_flags() {
+        let (origin, seen, server) = search_test_gateway(
             200,
-            json!({ "results": [
-                { "session_id": "local-9", "title": "Dark mode", "role": "assistant",
-                  "snippet": "...a >>>white<<< >>>flash<<< on load...", "last_active": 300.5, "archived": 1 },
-                { "session_id": "local-4", "title": null, "role": null, "snippet": "Hello",
-                  "last_active": null, "session_started": 200 },
-                { "title": "a row without an id" },
-            ] }),
+            json!({
+                "bridge": { "version": 1 },
+                "results": [
+                    { "session_id": "local-9", "title": "Dark mode", "role": "assistant",
+                      "snippet": "...a >>>white<<< >>>flash<<< on load...", "last_active": 300.5, "archived": true, "exact": true },
+                    { "session_id": "local-7", "title": "Theme notes", "role": "user",
+                      "snippet": "...>>>white<<< then >>>flash<<<...", "last_active": 250.0, "archived": false, "exact": false },
+                    { "session_id": "local-9", "title": "Duplicate ignored", "role": "user", "snippet": "dup", "exact": false },
+                    { "session_id": "local-4", "title": null, "role": null, "snippet": "Session ID: local-4",
+                      "last_active": null, "session_started": 200 },
+                ]
+            }),
+            500,
+            json!({ "detail": "stock route should not be called" }),
         )
         .await;
         let dir = tempfile::tempdir().unwrap();
@@ -3805,7 +3941,6 @@ mod tests {
 
         let found = search_messages(&state, &cfg, "alpha", "  white   flash ").await.unwrap();
         assert!(found.supported);
-        // Both requests found the same two chats: each is listed once, as the phrase match.
         assert_eq!(
             found.hits,
             [
@@ -3819,9 +3954,18 @@ mod tests {
                     exact: true,
                 },
                 MessageSearchHit {
+                    session_id: "local-7".into(),
+                    title: Some("Theme notes".into()),
+                    snippet: "...>>>white<<< then >>>flash<<<...".into(),
+                    role: Some("user".into()),
+                    last_active: Some(250.0),
+                    archived: false,
+                    exact: false,
+                },
+                MessageSearchHit {
                     session_id: "local-4".into(),
                     title: None,
-                    snippet: "Hello".into(),
+                    snippet: "Session ID: local-4".into(),
                     role: None,
                     last_active: Some(200.0),
                     archived: false,
@@ -3829,16 +3973,84 @@ mod tests {
                 },
             ]
         );
-        let mut asked: Vec<String> = seen.lock().unwrap().iter().map(|(line, _)| line.clone()).collect();
-        asked.sort();
+        // Win invariant: 1 single bridge request (never calls stock /api/sessions/search).
         assert_eq!(
-            asked,
-            [
-                "GET /api/sessions/search?q=%22white%20flash%22&limit=30&exclude_sources=tool,subagent,delegate",
-                "GET /api/sessions/search?q=white%20flash&limit=30&exclude_sources=tool,subagent,delegate",
-            ]
+            *seen.lock().unwrap(),
+            ["GET /api/iris/sessions/search?q=white%20%20%20flash&limit=30&exclude_sources=tool,subagent,delegate"]
         );
+
+        // Empty/whitespace query makes zero gateway calls.
+        let empty = search_messages(&state, &cfg, "alpha", "   ").await.unwrap();
+        assert!(empty.supported && empty.hits.is_empty());
+        assert_eq!(seen.lock().unwrap().len(), 1);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn words_are_looked_up_in_messages_as_a_phrase_and_one_by_one() {
+        let stock_payload = json!({ "results": [
+            { "session_id": "local-9", "title": "Dark mode", "role": "assistant",
+              "snippet": "...a >>>white<<< >>>flash<<< on load...", "last_active": 300.5, "archived": 1 },
+            { "session_id": "local-4", "title": null, "role": null, "snippet": "Hello",
+              "last_active": null, "session_started": 200 },
+            { "title": "a row without an id" },
+        ] });
+        for (bridge_status, bridge_body) in [
+            (404, json!({ "detail": "Not Found" })),
+            (405, json!({ "detail": "Method Not Allowed" })),
+            (501, json!({ "error": { "code": "fallback_required" } })),
+            (200, json!({ "bridge": { "version": 1 }, "fallback": true, "results": [] })),
+            (200, json!({ "results": [] })), // missing bridge marker falls back
+        ] {
+            let (origin, seen, server) =
+                search_test_gateway(bridge_status, bridge_body, 200, stock_payload.clone()).await;
+            let dir = tempfile::tempdir().unwrap();
+            let (state, _) = native_fixture(&dir, origin);
+            let cfg = state.snapshot_config().unwrap();
+
+            let found = search_messages(&state, &cfg, "alpha", "  white   flash ").await.unwrap();
+            assert!(found.supported);
+            // Both stock requests found the same two chats: each is listed once, as the phrase match.
+            assert_eq!(
+                found.hits,
+                [
+                    MessageSearchHit {
+                        session_id: "local-9".into(),
+                        title: Some("Dark mode".into()),
+                        snippet: "...a >>>white<<< >>>flash<<< on load...".into(),
+                        role: Some("assistant".into()),
+                        last_active: Some(300.5),
+                        archived: true,
+                        exact: true,
+                    },
+                    MessageSearchHit {
+                        session_id: "local-4".into(),
+                        title: None,
+                        snippet: "Hello".into(),
+                        role: None,
+                        last_active: Some(200.0),
+                        archived: false,
+                        exact: true,
+                    },
+                ]
+            );
+            let mut stock_asked: Vec<String> = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.starts_with("GET /api/sessions/search"))
+                .cloned()
+                .collect();
+            stock_asked.sort();
+            assert_eq!(
+                stock_asked,
+                [
+                    "GET /api/sessions/search?q=%22white%20flash%22&limit=30&exclude_sources=tool,subagent,delegate",
+                    "GET /api/sessions/search?q=white%20flash&limit=30&exclude_sources=tool,subagent,delegate",
+                ]
+            );
+            server.abort();
+        }
     }
 
     #[test]
@@ -3848,6 +4060,12 @@ mod tests {
         assert_eq!(message_search_queries("\"a b\" c"), [("\"a b\" c".to_string(), true)]);
         assert_eq!(message_search_queries(&"x".repeat(900))[0].0.len(), MESSAGE_SEARCH_MAX_CHARS);
         assert_eq!(urlencoding_simple("a&profile=b#c"), "a%26profile%3Db%23c");
+        assert_eq!(
+            build_bridge_search_path("a&b#c \"d\"", "profile=work"),
+            "/api/iris/sessions/search?q=a%26b%23c%20%22d%22&limit=30&exclude_sources=tool,subagent,delegate&profile=work"
+        );
+        assert!(parse_bridge_search_hits(&json!({ "results": [] })).is_none());
+        assert!(parse_bridge_search_hits(&json!({ "bridge": { "version": 1 }, "fallback": true, "results": [] })).is_none());
     }
 
     #[tokio::test]

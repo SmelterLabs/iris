@@ -479,6 +479,7 @@ Every gateway route Iris calls, with the backend command that calls it. Bridge r
 | `GET /api/iris/fs/read` | `file_preview.py` | `preview_workspace_file`, `download_workspace_file` (`download=1`) | Artifacts tab explains |
 | `GET /api/iris/fs/tree`, `GET /api/iris/fs/git-status` | `file_tree.py` | `list_workspace_dir`, `workspace_git_status` | Files tab explains |
 | `GET /api/iris/git/changes`, `GET /api/iris/git/diff` | `git_changes.py` | `get_session_changes`, `get_session_change_diff` | Changes tab explains |
+| `GET /api/iris/sessions/search` (and WS `session_search`) | `session_search.py` | `search_messages` | Falls back transparently to stock `GET /api/sessions/search` |
 
 For agents on the computer Iris runs on, several of these features read the disk directly in Rust (`inline_media.rs`, `workspace_files.rs`, `project_files.rs`, `folders.rs`) and need no bridge.
 

@@ -536,6 +536,13 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
     except Exception as exc:
         logger.warning("iris-gateway-bridge: GPU route unavailable: %s", exc)
     try:
+        # Fast read-only full-text session search (see session_search.py).
+        from . import session_search
+
+        session_search.install(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: session search route unavailable: %s", exc)
+    try:
         # Native WS plugin-rpc-v1 handlers for approvals, fallback chain, account pool, and titles.
         from . import plugin_rpc
 
