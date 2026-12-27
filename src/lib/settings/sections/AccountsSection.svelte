@@ -1,6 +1,6 @@
 <script lang="ts">
   import { viewport } from '../../compactViewport.svelte';
-  import { onMount } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import {
     getAccountPool,
     getModelOptions,
@@ -16,10 +16,10 @@
 
   let { config }: SettingsSectionProps = $props();
 
-  let loading = $state(false);
-  let snapshots = $state<AccountPoolSnapshot[]>([]);
+  let snapshots = $state<Record<string, AccountPoolSnapshot>>({});
   let fallbackModels = $state<Record<string, ModelOptionsResponse>>({});
   let errors = $state<Record<string, string>>({});
+  let loadingByAgent = $state<Record<string, boolean>>({});
   let busyKey = $state<string | null>(null);
   let copiedHostId = $state<string | null>(null);
   let editingKey = $state<string | null>(null);
@@ -32,6 +32,9 @@
     initialIds: string[];
     listEl: HTMLElement;
   } | null>(null);
+
+  let loadGeneration = 0;
+  let destroyed = false;
 
   /** One representative agent per configured host so we query each host's pool once. */
   const hostRepresentatives = $derived.by(() => {
@@ -50,29 +53,65 @@
     return reps;
   });
 
-  async function loadAll() {
-    loading = true;
-    const nextSnapshots: AccountPoolSnapshot[] = [];
-    const nextFallback: Record<string, ModelOptionsResponse> = {};
-    const nextErrors: Record<string, string> = {};
-    await Promise.all(
-      hostRepresentatives.map(async (rep) => {
-        try {
-          const snap = await getAccountPool(rep.agentId);
-          nextSnapshots.push(snap);
-          if (!snap.bridgeAvailable) {
-            const opts = await getModelOptions(rep.agentId).catch(() => null);
-            if (opts) nextFallback[rep.agentId] = opts;
-          }
-        } catch (err) {
-          nextErrors[rep.agentId] = err instanceof Error ? err.message : String(err);
+  const repIdsKey = $derived(hostRepresentatives.map((rep) => rep.agentId).join('\0'));
+  const anyLoading = $derived(hostRepresentatives.some((rep) => Boolean(loadingByAgent[rep.agentId])));
+
+  function isCurrent(gen: number): boolean {
+    return !destroyed && gen === loadGeneration;
+  }
+
+  function clearKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+    if (!(key in record)) return record;
+    const { [key]: _removed, ...rest } = record;
+    return rest;
+  }
+
+  async function loadHost(agentId: string, gen: number) {
+    try {
+      const snap = await getAccountPool(agentId);
+      if (!isCurrent(gen)) return;
+      snapshots = { ...snapshots, [agentId]: snap };
+      errors = clearKey(errors, agentId);
+      if (snap.bridgeAvailable) {
+        fallbackModels = clearKey(fallbackModels, agentId);
+      } else {
+        const opts = await getModelOptions(agentId).catch(() => null);
+        if (!isCurrent(gen)) return;
+        if (opts) {
+          fallbackModels = { ...fallbackModels, [agentId]: opts };
+        } else {
+          fallbackModels = clearKey(fallbackModels, agentId);
         }
-      }),
+      }
+    } catch (err) {
+      if (!isCurrent(gen)) return;
+      snapshots = clearKey(snapshots, agentId);
+      fallbackModels = clearKey(fallbackModels, agentId);
+      errors = { ...errors, [agentId]: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (isCurrent(gen)) {
+        loadingByAgent = clearKey(loadingByAgent, agentId);
+      }
+    }
+  }
+
+  function loadAll() {
+    const gen = ++loadGeneration;
+    const reps = hostRepresentatives;
+    const activeIds = new Set(reps.map((rep) => rep.agentId));
+
+    snapshots = Object.fromEntries(
+      Object.entries(snapshots).filter(([id]) => activeIds.has(id)),
     );
-    snapshots = nextSnapshots;
-    fallbackModels = nextFallback;
-    errors = nextErrors;
-    loading = false;
+    fallbackModels = Object.fromEntries(
+      Object.entries(fallbackModels).filter(([id]) => activeIds.has(id)),
+    );
+    errors = {};
+    loadingByAgent = Object.fromEntries(reps.map((rep) => [rep.agentId, true]));
+
+    for (const rep of reps) {
+      void loadHost(rep.agentId, gen);
+    }
   }
 
   async function copyBridgeHint(hostId: string) {
@@ -80,9 +119,10 @@
       await navigator.clipboard.writeText(
         'Copy plugins/iris-gateway-bridge/ into ~/.hermes/plugins/iris-gateway-bridge/ on this host and run: hermes gateway restart',
       );
+      if (destroyed) return;
       copiedHostId = hostId;
       setTimeout(() => {
-        if (copiedHostId === hostId) copiedHostId = null;
+        if (!destroyed && copiedHostId === hostId) copiedHostId = null;
       }, 2000);
     } catch {
       // Non-fatal clipboard refusal
@@ -90,16 +130,17 @@
   }
 
   function updateHostProvider(agentId: string, updated: ProviderAccountPool) {
-    snapshots = snapshots.map((s) =>
-      s.agentId === agentId
-        ? {
-            ...s,
-            providers: s.providers.map((p) =>
-              p.provider === updated.provider ? updated : p,
-            ),
-          }
-        : s,
-    );
+    const existing = snapshots[agentId];
+    if (!existing) return;
+    snapshots = {
+      ...snapshots,
+      [agentId]: {
+        ...existing,
+        providers: existing.providers.map((p) =>
+          p.provider === updated.provider ? updated : p,
+        ),
+      },
+    };
   }
 
   async function handlePromote(agentId: string, provider: string, credentialId: string) {
@@ -107,11 +148,13 @@
     busyKey = key;
     try {
       const updated = await setAccountPoolPriority(provider, credentialId, agentId);
+      if (destroyed) return;
       updateHostProvider(agentId, updated);
     } catch (err) {
+      if (destroyed) return;
       errors = { ...errors, [agentId]: err instanceof Error ? err.message : String(err) };
     } finally {
-      busyKey = null;
+      if (!destroyed) busyKey = null;
     }
   }
 
@@ -120,11 +163,13 @@
     busyKey = key;
     try {
       const updated = await resetAccountPoolCooldowns(provider, agentId);
+      if (destroyed) return;
       updateHostProvider(agentId, updated);
     } catch (err) {
+      if (destroyed) return;
       errors = { ...errors, [agentId]: err instanceof Error ? err.message : String(err) };
     } finally {
-      busyKey = null;
+      if (!destroyed) busyKey = null;
     }
   }
 
@@ -145,13 +190,15 @@
     busyKey = key;
     try {
       const updated = await renameAccountPoolCredential(provider, credentialId, trimmed, agentId);
+      if (destroyed) return;
       updateHostProvider(agentId, updated);
       editingKey = null;
       editingLabel = '';
     } catch (err) {
+      if (destroyed) return;
       errors = { ...errors, [agentId]: err instanceof Error ? err.message : String(err) };
     } finally {
-      busyKey = null;
+      if (!destroyed) busyKey = null;
     }
   }
 
@@ -159,11 +206,13 @@
     busyKey = `${agentId}:${provider}:order`;
     try {
       const updated = await reorderAccountPoolCredentials(provider, orderedIds, agentId);
+      if (destroyed) return;
       updateHostProvider(agentId, updated);
     } catch (err) {
+      if (destroyed) return;
       errors = { ...errors, [agentId]: err instanceof Error ? err.message : String(err) };
     } finally {
-      busyKey = null;
+      if (!destroyed) busyKey = null;
     }
   }
 
@@ -249,8 +298,17 @@
       .filter((a): a is ProviderAccountPool['accounts'][number] => Boolean(a));
   }
 
-  onMount(() => {
-    void loadAll();
+  $effect(() => {
+    void repIdsKey;
+    untrack(loadAll);
+    return () => {
+      loadGeneration += 1;
+    };
+  });
+
+  onDestroy(() => {
+    destroyed = true;
+    loadGeneration += 1;
   });
 </script>
 
@@ -269,10 +327,11 @@
   <button
     type="button"
     class="iris-control shrink-0 px-3 py-1.5 text-xs disabled:opacity-50"
-    disabled={loading}
+    disabled={hostRepresentatives.length === 0}
+    aria-busy={anyLoading}
     onclick={loadAll}
   >
-    {loading ? 'Refreshing…' : 'Refresh'}
+    Refresh
   </button>
 </div>
 
@@ -280,14 +339,20 @@
   <div class="iris-card px-4 py-3.5 text-xs iris-muted">No hosts are configured yet.</div>
 {:else}
   {#each hostRepresentatives as rep (rep.agentId)}
-    {@const snap = snapshots.find((s) => s.agentId === rep.agentId) ?? null}
+    {@const snap = snapshots[rep.agentId] ?? null}
     {@const hostErr = errors[rep.agentId] ?? null}
-    <div class="iris-card space-y-3 px-4 py-3.5">
-      <div class="text-[13px] font-medium iris-ink">{rep.hostName}</div>
+    {@const hostLoading = Boolean(loadingByAgent[rep.agentId])}
+    <div class="iris-card space-y-3 px-4 py-3.5" data-account-host-id={rep.hostId}>
+      <div class="flex items-center justify-between gap-2">
+        <div class="text-[13px] font-medium iris-ink">{rep.hostName}</div>
+        {#if hostLoading && snap}
+          <span class="text-[11px] iris-muted">Refreshing…</span>
+        {/if}
+      </div>
 
       {#if hostErr}
         <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{hostErr}</p>
-      {:else if !snap && loading}
+      {:else if !snap && hostLoading}
         <p class="text-xs iris-muted">Loading pooled accounts…</p>
       {:else if snap && !snap.bridgeAvailable}
         {@const connected = (fallbackModels[rep.agentId]?.providers ?? []).filter(
