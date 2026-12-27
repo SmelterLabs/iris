@@ -1,3 +1,4 @@
+import { compareTextBase } from './collation';
 import type {
   AgentConfig,
   CreateSessionRequest,
@@ -234,7 +235,7 @@ export function collectUniqueProjects(sessions: SessionSummary[]): string[] {
       set.add(s.projectName.trim());
     }
   }
-  return [...set].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  return [...set].sort(compareTextBase);
 }
 
 export function formatRelativeTime(timestampSec: number, nowSec?: number): string {
@@ -376,13 +377,13 @@ export function compareSessions(
       if (cmp === 0) cmp = a.updatedAt - b.updatedAt;
       break;
     case 'agent':
-      cmp = a.agentName.localeCompare(b.agentName, undefined, { sensitivity: 'base' });
+      cmp = compareTextBase(a.agentName, b.agentName);
       break;
     case 'project':
-      cmp = a.projectName.localeCompare(b.projectName, undefined, { sensitivity: 'base' });
+      cmp = compareTextBase(a.projectName, b.projectName);
       break;
     case 'title':
-      cmp = a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
+      cmp = compareTextBase(a.title, b.title);
       break;
   }
 
@@ -501,14 +502,14 @@ export function organizeSessions(
       if (a.rank !== b.rank) return a.rank - b.rank;
       if (opts.groupBy === 'project' || opts.groupBy === 'agent') {
         if (byName) {
-          const cmp = a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
+          const cmp = compareTextBase(a.label, b.label);
           return opts.direction === 'desc' ? -cmp : cmp;
         }
         if (a.latestUpdated !== b.latestUpdated) {
           return b.latestUpdated - a.latestUpdated;
         }
       }
-      return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
+      return compareTextBase(a.label, b.label);
     })
     .map(([key, bucket], index) => ({
       key,

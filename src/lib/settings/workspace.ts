@@ -4,6 +4,7 @@
  * No Svelte, DOM or IPC here. The Rust commands repeat every validation and are authoritative;
  * these checks exist so an error shows next to its field before a round trip.
  */
+import { compareTextBase } from '../collation';
 import { normalizePathKey, trimEndSlashes } from '../sessions';
 import type {
   AgentConfig,
@@ -545,7 +546,7 @@ export function profileChoices(
   };
   suggested.forEach(add);
   agentsOnHost(agents, hostId).forEach((a) => add(a.profile));
-  return [...seen.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  return [...seen.values()].sort(compareTextBase);
 }
 
 /** Id of the configured project whose folder is exactly this path, if any. */

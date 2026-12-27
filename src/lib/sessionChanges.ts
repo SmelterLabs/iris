@@ -6,6 +6,7 @@
  * Plain TypeScript with no Svelte or DOM dependency (tests in `sessionChanges.test.ts`).
  */
 import type { ChangeBadge, ChangedFile, SessionChanges } from './changes';
+import { compareTextBase } from './collation';
 import { isToolResultError } from './transcript';
 import {
   createCommitTracker,
@@ -1150,9 +1151,7 @@ export function reconcileSessionChanges(
     }
   }
 
-  return [...rowsByKey.values()].sort((a, b) =>
-    a.path.localeCompare(b.path, undefined, { sensitivity: 'base' }),
-  );
+  return [...rowsByKey.values()].sort((a, b) => compareTextBase(a.path, b.path));
 }
 
 // --- Display helpers --------------------------------------------------------------------

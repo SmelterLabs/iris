@@ -1,3 +1,4 @@
+import { compareTextBase } from './collation';
 import { modelMatchesSearch } from './modelDisplay';
 import {
   effortInEffect,
@@ -97,7 +98,7 @@ export function sortProviders(providers: ModelProviderOption[]): ModelProviderOp
     const bConnected = isProviderConnected(b);
     if (aConnected !== bConnected) return aConnected ? -1 : 1;
     if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
-    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    return compareTextBase(a.name, b.name);
   });
 }
 
