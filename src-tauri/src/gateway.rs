@@ -707,7 +707,7 @@ impl GatewayClient {
     ) -> Self {
         // Neither client follows redirects: whoever answers would choose the address and route of
         // the next request.
-        let http = Client::builder()
+        let http = crate::loopback::configure_client(Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(20))
@@ -715,7 +715,7 @@ impl GatewayClient {
             .build()
             .expect("reqwest client builds");
 
-        let stream_http = Client::builder()
+        let stream_http = crate::loopback::configure_client(Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(60))
@@ -1016,7 +1016,7 @@ impl GatewayClient {
     async fn send_json<T: serde::de::DeserializeOwned>(
         req: RequestBuilder,
     ) -> Result<T, GatewayError> {
-        Self::read_json(req.send().await?, MAX_ANSWER_BYTES).await
+        Self::read_json(crate::loopback::send(req).await?, MAX_ANSWER_BYTES).await
     }
 
     async fn read_json<T: serde::de::DeserializeOwned>(
@@ -1072,7 +1072,7 @@ impl GatewayClient {
             req = req.header(AUTHORIZATION, format!("Bearer {tok}"));
         }
 
-        match req.send().await {
+        match crate::loopback::send(req).await {
             Ok(resp) => {
                 let status_code = resp.status();
                 let latency_ms = started.elapsed().as_millis() as u64;
@@ -1393,7 +1393,7 @@ impl GatewayClient {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}/api/sessions/{}", session_segment(session_id)?);
         let req = self.authed_request(&self.http, Method::DELETE, &url, host)?;
-        let resp = req.send().await?;
+        let resp = crate::loopback::send(req).await?;
         let status = resp.status();
         if !status.is_success() {
             let bytes = read_error_body(resp, ERROR_BODY_DEADLINE).await;
@@ -1528,7 +1528,7 @@ impl GatewayClient {
             }
         }
         req = req.query(&params).header(FORK_REVISION, "1");
-        let response = req.send().await?;
+        let response = crate::loopback::send(req).await?;
         let revision = response.headers().get(FORK_REVISION).cloned();
         let mut page: Value = Self::read_json(response, MAX_MESSAGES_BYTES).await?;
         if let Some(obj) = page.as_object_mut() {
@@ -1618,7 +1618,7 @@ impl GatewayClient {
         body: &Value,
     ) -> Result<Value, GatewayError> {
         static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
-        let client = CLIENT.get_or_init(|| Client::builder()
+        let client = CLIENT.get_or_init(|| crate::loopback::configure_client(Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(20))
             .build().expect("endpoint client builds"));
@@ -1644,11 +1644,11 @@ impl GatewayClient {
             .find(|h| h.id == host_id)
             .ok_or_else(|| GatewayError::UnknownHost(host_id.to_string()))?;
         let url = format!("{}{path}", host.base_url.trim_end_matches('/'));
-        let resp = self
-            .authed_request(&self.http, Method::GET, &url, host)?
-            .query(query)
-            .send()
-            .await?;
+        let resp = crate::loopback::send(
+            self.authed_request(&self.http, Method::GET, &url, host)?
+                .query(query),
+        )
+        .await?;
         let status = resp.status().as_u16();
         let bytes = read_body(resp, MAX_ANSWER_BYTES).await?;
         Ok((status, parse_json(&bytes, MAX_ANSWER_BYTES).unwrap_or(Value::Null)))
@@ -1668,11 +1668,11 @@ impl GatewayClient {
     ) -> Result<(u16, Value), GatewayError> {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}{path}");
-        let resp = self
-            .authed_request(&self.http, method, &url, host)?
-            .query(query)
-            .send()
-            .await?;
+        let resp = crate::loopback::send(
+            self.authed_request(&self.http, method, &url, host)?
+                .query(query),
+        )
+        .await?;
         let status = resp.status().as_u16();
         let bytes = read_body(resp, MAX_ANSWER_BYTES).await?;
         Ok((status, parse_json(&bytes, MAX_ANSWER_BYTES).unwrap_or(Value::Null)))
@@ -1690,7 +1690,7 @@ impl GatewayClient {
         // No redirects or whole-transfer deadline. Bound idle reads even on long seeks.
         static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
         let client = CLIENT.get_or_init(|| {
-            Client::builder()
+            crate::loopback::configure_client(Client::builder())
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(5))
                 .read_timeout(Duration::from_secs(20))
@@ -1698,11 +1698,13 @@ impl GatewayClient {
                 .expect("media client builds")
         });
         let url = format!("{base}{route}");
-        Ok(self.authed_request(client, Method::GET, &url, host)?
-            .query(query)
-            .header("Range", range)
-            .header("Accept-Encoding", "identity")
-            .send().await?)
+        Ok(crate::loopback::send(
+            self.authed_request(client, Method::GET, &url, host)?
+                .query(query)
+                .header("Range", range)
+                .header("Accept-Encoding", "identity"),
+        )
+        .await?)
     }
 
     /// Download raw bytes from an agent's base URL, enforcing a strict maximum byte cap so a
@@ -1722,10 +1724,10 @@ impl GatewayClient {
         let stalled = |_| GatewayError::Http("the gateway stopped answering".to_string());
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}{path}");
-        let request = self
-            .authed_request(&self.stream_http, Method::GET, &url, host)?
-            .query(query)
-            .send();
+        let request = crate::loopback::send(
+            self.authed_request(&self.stream_http, Method::GET, &url, host)?
+                .query(query),
+        );
         let mut resp = tokio::time::timeout(IDLE, request).await.map_err(stalled)??;
         let status = resp.status().as_u16();
         let content_type = resp
@@ -1767,13 +1769,13 @@ impl GatewayClient {
     ) -> Result<(u16, Value), GatewayError> {
         let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
         let url = format!("{base_url}{path}");
-        let resp = self
-            .authed_request(&self.stream_http, Method::PUT, &url, host)?
-            .query(query)
-            .header(CONTENT_TYPE, "application/octet-stream")
-            .body(body)
-            .send()
-            .await?;
+        let resp = crate::loopback::send(
+            self.authed_request(&self.stream_http, Method::PUT, &url, host)?
+                .query(query)
+                .header(CONTENT_TYPE, "application/octet-stream")
+                .body(body),
+        )
+        .await?;
         let status = resp.status().as_u16();
         Ok((status, read_upload_answer(resp, UPLOAD_ANSWER_DEADLINE).await?))
     }
@@ -2067,7 +2069,7 @@ impl GatewayClient {
         }
 
         // The stream itself may be silent for as long as a tool runs, but it opens at once.
-        let resp = tokio::time::timeout(STREAM_OPEN_DEADLINE, req.send())
+        let resp = tokio::time::timeout(STREAM_OPEN_DEADLINE, crate::loopback::send(req))
             .await
             .map_err(|_| GatewayError::Stream("the gateway did not answer in time".to_string()))??;
         let status = resp.status();

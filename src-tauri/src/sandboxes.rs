@@ -603,7 +603,7 @@ impl SandboxProbeResult {
 }
 
 fn probe_client(accept_invalid_certs: bool) -> Client {
-    Client::builder()
+    crate::loopback::configure_client(Client::builder())
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(8))
         .danger_accept_invalid_certs(accept_invalid_certs)
@@ -652,13 +652,13 @@ pub async fn probe_sandbox(raw_url: &str, embedder_origin: Option<&str>) -> Sand
     };
     let started = Instant::now();
     let mut untrusted_certificate = false;
-    let response = match probe_client(false).get(&url).send().await {
+    let response = match crate::loopback::send(probe_client(false).get(&url)).await {
         Ok(response) => response,
         Err(first) => {
             // An HTTPS address that only answers once certificate checks are off has a
             // certificate this computer does not trust. Nothing is sent but the request line.
             let retry = if url.starts_with("https://") && !first.is_timeout() {
-                probe_client(true).get(&url).send().await.ok()
+                crate::loopback::send(probe_client(true).get(&url)).await.ok()
             } else {
                 None
             };

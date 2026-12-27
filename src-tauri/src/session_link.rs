@@ -1482,7 +1482,7 @@ impl HostLink {
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .json(payload);
             }
-            let resp = match req.send().await {
+            let resp = match crate::loopback::send(req).await {
                 Ok(resp) => resp,
                 Err(_) if attempt == 0 => {
                     // Transport error (e.g. gateway restarted on a new ephemeral loopback port):
@@ -1771,7 +1771,7 @@ impl HostLink {
         })?;
         let stream = match tokio::time::timeout(
             Duration::from_secs(8),
-            tokio::net::TcpStream::connect(&address),
+            crate::loopback::connect_loopback(&address),
         )
         .await
         {
