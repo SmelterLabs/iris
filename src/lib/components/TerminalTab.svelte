@@ -8,11 +8,14 @@
   import type { RightRailTabProps } from '../rightRailTabs';
   import { matchesShortcut } from '../shortcuts';
   import {
+    TERMINAL_THEME_TOKENS,
     exitNotice,
     fencedCodeBlock,
     terminalStartFolder,
     terminalTabTitle,
     terminalThemeFrom,
+    type TerminalTheme,
+    type TerminalThemeKey,
   } from '../terminal';
   import {
     onTerminalData,
@@ -56,9 +59,21 @@
     hasSelection: boolean;
   }
 
+  interface TerminalAppearance {
+    theme: TerminalTheme;
+    themeSignature: string;
+    contrast: number;
+    fontFamily: string;
+  }
+
   interface View {
     term: Terminal;
     fit: FitAddon;
+    applied: {
+      themeSignature: string;
+      contrast: number;
+      fontFamily: string;
+    };
   }
 
   let phase = $state<'loading' | 'ready' | 'unavailable' | 'failed'>('loading');
@@ -90,23 +105,63 @@
   }
 
   // --- Theme --------------------------------------------------------------------------
-  let probe: HTMLSpanElement | null = null;
+  const terminalThemeKeys = Object.keys(TERMINAL_THEME_TOKENS) as TerminalThemeKey[];
+  const uniqueThemeTokens = [...new Set(Object.values(TERMINAL_THEME_TOKENS))];
+  const HEX_6_RE = /^#([0-9a-f]{6})$/i;
+  const HEX_3_RE = /^#([0-9a-f]{3})$/i;
+  const RGB_SPACE_RE = /^rgb\(\s*(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})(?:\s*\/\s*(0(?:\.\d{1,2})?|1(?:\.0{1,2})?|\.\d{1,2}))?\s*\)$/i;
+  const RGB_COMMA_RE = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0(?:\.\d{1,2})?|1(?:\.0{1,2})?|\.\d{1,2}))?\s*\)$/i;
 
-  /** The color a theme token resolves to right now, read from the page's computed style. */
-  function readTokenColor(token: string): string {
-    const root = document.documentElement;
-    if (!getComputedStyle(root).getPropertyValue(token).trim()) return '';
-    if (!probe) {
-      probe = document.createElement('span');
-      probe.hidden = true;
-      root.appendChild(probe);
+  /**
+   * Fast-path exact CSSOM serialization for literal hex and integer rgb/rgba tokens (covering
+   * every token in Dusk and Morning without touching the DOM). Returns null for any expression
+   * that needs CSS resolution (`var(...)`, `color-mix(...)`, `oklch(...)`, named colors, etc.).
+   */
+  function parseLiteralRgbColor(raw: string): string | null {
+    const hex6 = HEX_6_RE.exec(raw);
+    if (hex6) {
+      const n = parseInt(hex6[1], 16);
+      return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`;
     }
-    probe.style.color = `var(${token})`;
-    return getComputedStyle(probe).color;
+    const hex3 = HEX_3_RE.exec(raw);
+    if (hex3) {
+      const h = hex3[1];
+      return `rgb(${parseInt(h[0] + h[0], 16)}, ${parseInt(h[1] + h[1], 16)}, ${parseInt(h[2] + h[2], 16)})`;
+    }
+    const rgb = RGB_SPACE_RE.exec(raw) ?? RGB_COMMA_RE.exec(raw);
+    if (!rgb) return null;
+    const r = Number(rgb[1]);
+    const g = Number(rgb[2]);
+    const b = Number(rgb[3]);
+    if (r > 255 || g > 255 || b > 255) return null;
+    if (rgb[4] === undefined) return `rgb(${r}, ${g}, ${b})`;
+    const a = Number(rgb[4]);
+    return a >= 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${a})`;
   }
 
-  function currentTheme() {
-    return terminalThemeFrom(readTokenColor);
+  /**
+   * Resolve CSS color expressions in one batched style recalculation by building a detached
+   * hidden container with one swatch per token, attaching once, reading all computed colors,
+   * and removing it immediately so no probe nodes stay on the root element.
+   */
+  function probeTokenColors(tokens: readonly string[], resolved: Map<string, string>) {
+    const container = document.createElement('span');
+    container.hidden = true;
+    const swatches: Array<[string, HTMLSpanElement]> = [];
+    for (const token of tokens) {
+      const swatch = document.createElement('span');
+      swatch.style.color = `var(${token})`;
+      container.appendChild(swatch);
+      swatches.push([token, swatch]);
+    }
+    document.documentElement.appendChild(container);
+    try {
+      for (const [token, swatch] of swatches) {
+        resolved.set(token, getComputedStyle(swatch).color);
+      }
+    } finally {
+      container.remove();
+    }
   }
 
   /** Programs choose colours for a dark terminal; on Morning those too pale to read are darkened. */
@@ -114,8 +169,34 @@
     return document.documentElement.getAttribute(THEME_ATTRIBUTE) === 'morning' ? 4.5 : 1;
   }
 
-  function currentFont(): string {
-    return getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim();
+  function currentFont(rootStyle: CSSStyleDeclaration = getComputedStyle(document.documentElement)): string {
+    return rootStyle.getPropertyValue('--font-mono').trim();
+  }
+
+  function readAppearance(): TerminalAppearance {
+    const rootStyle = getComputedStyle(document.documentElement);
+    const forcedColors =
+      typeof window.matchMedia === 'function' && window.matchMedia('(forced-colors: active)').matches;
+    const resolved = new Map<string, string>();
+    const needsProbe: string[] = [];
+    for (const token of uniqueThemeTokens) {
+      const raw = rootStyle.getPropertyValue(token).trim();
+      if (!raw) continue;
+      const direct = forcedColors ? null : parseLiteralRgbColor(raw);
+      if (direct) resolved.set(token, direct);
+      else needsProbe.push(token);
+    }
+    if (needsProbe.length > 0) {
+      probeTokenColors(needsProbe, resolved);
+    }
+    const theme = terminalThemeFrom((token) => resolved.get(token) ?? '');
+    const themeSignature = terminalThemeKeys.map((key) => theme[key] ?? '').join('\0');
+    return {
+      theme,
+      themeSignature,
+      contrast: currentContrast(),
+      fontFamily: currentFont(rootStyle),
+    };
   }
 
   /** The terminal measures its cells once, when it opens, so its font must be there by then. */
@@ -128,12 +209,21 @@
   }
 
   function applyTheme() {
-    const theme = currentTheme();
-    const fontFamily = currentFont();
+    if (views.size === 0) return;
+    const next = readAppearance();
     for (const view of views.values()) {
-      view.term.options.theme = theme;
-      view.term.options.minimumContrastRatio = currentContrast();
-      if (fontFamily) view.term.options.fontFamily = fontFamily;
+      if (view.applied.themeSignature !== next.themeSignature) {
+        view.term.options.theme = next.theme;
+        view.applied.themeSignature = next.themeSignature;
+      }
+      if (view.applied.contrast !== next.contrast) {
+        view.term.options.minimumContrastRatio = next.contrast;
+        view.applied.contrast = next.contrast;
+      }
+      if (next.fontFamily && view.applied.fontFamily !== next.fontFamily) {
+        view.term.options.fontFamily = next.fontFamily;
+        view.applied.fontFamily = next.fontFamily;
+      }
     }
   }
 
@@ -141,9 +231,11 @@
   function watchTheme() {
     if (typeof MutationObserver !== 'undefined') {
       const observer = new MutationObserver(applyTheme);
+      // Themes change `data-theme` and `class`, never `:root` inline styles (which carry
+      // unrelated layout properties such as keyboard inset offsets).
       observer.observe(document.documentElement, {
         attributes: true,
-        attributeFilter: [THEME_ATTRIBUTE, 'class', 'style'],
+        attributeFilter: [THEME_ATTRIBUTE, 'class'],
       });
       unlisten.push(() => observer.disconnect());
     }
@@ -198,7 +290,6 @@
     for (const stop of unlisten) stop();
     // Closing the rail ends every shell of this tab.
     for (const tab of tabs) endShell(tab);
-    probe?.remove();
   });
 
   // --- Sub-tabs -----------------------------------------------------------------------
@@ -369,18 +460,26 @@
   /** Svelte action: the terminal of the sub-tab `key`, living as long as its element. */
   function terminalView(node: HTMLElement, key: number) {
     if (!xterm || !fitAddon) return {};
-    const fontFamily = currentFont();
+    const appearance = readAppearance();
     const term = new xterm.Terminal({
       allowTransparency: true,
       cursorBlink: true,
       fontSize: 13,
       scrollback: 5000,
-      theme: currentTheme(),
-      minimumContrastRatio: currentContrast(),
-      ...(fontFamily ? { fontFamily } : {}),
+      theme: appearance.theme,
+      minimumContrastRatio: appearance.contrast,
+      ...(appearance.fontFamily ? { fontFamily: appearance.fontFamily } : {}),
     });
     const fit = new fitAddon.FitAddon();
-    const view: View = { term, fit };
+    const view: View = {
+      term,
+      fit,
+      applied: {
+        themeSignature: appearance.themeSignature,
+        contrast: appearance.contrast,
+        fontFamily: appearance.fontFamily,
+      },
+    };
     term.loadAddon(fit);
     term.open(node);
     fitView(node, view);
