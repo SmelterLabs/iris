@@ -12,7 +12,7 @@ function draw(markdown: string): HTMLElement {
 }
 
 const CONTROLS =
-  '.iris-code-block, .iris-code-copy, .iris-media-slot, .iris-artifact-link, [data-artifact-path], [data-reveal-path], [data-remote-media], [data-media-preview-url]';
+  '.iris-code-block, .iris-code-copy, .iris-media-slot, .iris-artifact-link, [data-artifact-path], [data-reveal-path], [data-remote-media], [data-media-preview-url], [data-hljs-pending]';
 
 describe('HTML written in a reply', () => {
   it('never becomes a control of Iris', () => {
@@ -23,6 +23,7 @@ describe('HTML written in a reply', () => {
         '<span class="iris-artifact-link" data-artifact-path="notes.md" data-reveal-path="x">notes</span>',
         '<img data-media-preview-url="https://example.com/a.png" alt="x">',
         '<button data-remote-media="image" data-remote-url="https://example.com/a.png">Load</button>',
+        '<code data-hljs-pending="ts">const x = 1;</code>',
         '<span data-iris-slot="0">x</span>',
       ].join('\n\n'),
     );

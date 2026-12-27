@@ -132,10 +132,51 @@ function decodeMarkdownLocalHref(href: string): string {
 /** Longest language name in the header of a code block. */
 const CODE_LABEL_MAX = 40;
 
+/** Above this many characters a chat code block stays plain escaped text so highlighting cannot stall the UI. */
+export const MAX_HIGHLIGHT_BLOCK_CHARS = 32_000;
+/** Above this many characters on a single line (e.g. minified JSON/JS) highlighting is skipped. */
+export const MAX_HIGHLIGHT_LINE_CHARS = 2_000;
+/**
+ * Total characters highlighted synchronously in one `renderMarkdown` pass. Further highlightable
+ * blocks keep escaped text with `data-hljs-pending` so `ReplyMarkdown` colours them near the viewport.
+ */
+export const MAX_SYNC_HIGHLIGHT_CHARS = 16_000;
+
 /** The language a fence names, as its header shows it: short and plain, so it cannot pass for code. */
 function codeLabel(lang: string): string {
   const plain = lang.replace(/[^\x21-\x7e]/g, '');
   return plain.length > CODE_LABEL_MAX ? `${plain.slice(0, CODE_LABEL_MAX - 1)}…` : plain || 'text';
+}
+
+function hasOversizedLine(code: string): boolean {
+  let start = 0;
+  while (start < code.length) {
+    const end = code.indexOf('\n', start);
+    if (end < 0) return code.length - start > MAX_HIGHLIGHT_LINE_CHARS;
+    if (end - start > MAX_HIGHLIGHT_LINE_CHARS) return true;
+    start = end + 1;
+  }
+  return false;
+}
+
+function canHighlightBlock(code: string): boolean {
+  return code.length > 0 && code.length <= MAX_HIGHLIGHT_BLOCK_CHARS && !hasOversizedLine(code);
+}
+
+/** True when a fenced code token has no matching closing fence yet (e.g. still streaming). */
+function isUnclosedFence(token: Tokens.Code): boolean {
+  if (token.codeBlockStyle === 'indented') return false;
+  const open = /^ {0,3}(`{3,}|~{3,})/.exec(token.raw);
+  if (!open) return false;
+  const fence = open[1];
+  const rest = token.raw.slice(open[0].length);
+  const firstBreak = rest.indexOf('\n');
+  if (firstBreak < 0) return true;
+  const trimmed = rest.slice(firstBreak + 1).replace(/[\r\n]+$/, '');
+  const lastBreak = trimmed.lastIndexOf('\n');
+  const lastLine = (lastBreak < 0 ? trimmed : trimmed.slice(lastBreak + 1)).replace(/\r$/, '');
+  const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lastLine);
+  return !(close && close[1][0] === fence[0] && close[1].length >= fence.length);
 }
 
 /**
@@ -143,6 +184,9 @@ function codeLabel(lang: string): string {
  * inline code inside a link must stay plain code so only the outer destination is actionable.
  */
 let linkDepth = 0;
+/** Per-render state reset around every synchronous `markedInstance.parse` call. */
+let renderStreaming = false;
+let highlightedChars = 0;
 
 const markedInstance = new Marked({
   gfm: true,
@@ -151,17 +195,26 @@ const markedInstance = new Marked({
     code(token: Tokens.Code): string {
       const lang = (token.lang ?? '').trim().split(/\s+/)[0]?.toLowerCase() ?? '';
       let highlighted: string;
+      let pendingAttr = '';
       const displayLang = codeLabel(lang);
       // Marks that make a line read in another order than it runs.
       const code = token.text.replace(/[\u202a-\u202e\u2066-\u2069]/g, '\ufffd');
-      if (lang && hljs.getLanguage(lang)) {
-        highlighted = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+      if (lang && hljs.getLanguage(lang) && canHighlightBlock(code)) {
+        if (renderStreaming && isUnclosedFence(token)) {
+          highlighted = escapeHtml(code);
+        } else if (highlightedChars === 0 || highlightedChars + code.length <= MAX_SYNC_HIGHLIGHT_CHARS) {
+          highlighted = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+          highlightedChars += code.length;
+        } else {
+          highlighted = escapeHtml(code);
+          pendingAttr = ` data-hljs-pending="${escapeHtml(lang)}"`;
+        }
       } else {
         highlighted = escapeHtml(code);
       }
       // Copy and the menu read the code that is on screen (`codeBlock.ts`), so it is not repeated here.
       return slots.place(
-        `<div class="iris-code-block"><div class="iris-code-header"><span class="iris-code-lang">${escapeHtml(displayLang)}</span><button type="button" class="iris-code-copy">Copy</button></div><pre><code class="hljs language-${escapeHtml(displayLang)}">${highlighted}</code></pre></div>`,
+        `<div class="iris-code-block"><div class="iris-code-header"><span class="iris-code-lang">${escapeHtml(displayLang)}</span><button type="button" class="iris-code-copy">Copy</button></div><pre><code class="hljs language-${escapeHtml(displayLang)}"${pendingAttr}>${highlighted}</code></pre></div>`,
         'div',
       );
     },
@@ -277,13 +330,28 @@ function showControls(source: string): string {
   });
 }
 
-function renderUncached(source: string): string {
+function renderUncached(source: string, streaming: boolean): string {
   // Sanitizing needs a document. Without one nothing is trusted to be HTML.
   if (typeof window === 'undefined') return `<p>${escapeHtml(source)}</p>`;
   const text = showControls(source);
   slots = new ReplySlots();
-  const html = sanitizeReplyHtml(markedInstance.parse(text, { async: false }) as string, slots);
+  renderStreaming = streaming;
+  highlightedChars = 0;
+  let parsed: string;
+  try {
+    parsed = markedInstance.parse(text, { async: false }) as string;
+  } finally {
+    renderStreaming = false;
+    highlightedChars = 0;
+  }
+  const html = sanitizeReplyHtml(parsed, slots);
   return html ?? `<p style="white-space:pre-wrap">${escapeHtml(text)}</p>`;
+}
+
+export interface RenderMarkdownOptions {
+  cache?: boolean;
+  /** True while the source is still arriving; skips highlighting unclosed fences until they close or settle. */
+  streaming?: boolean;
 }
 
 /**
@@ -292,9 +360,10 @@ function renderUncached(source: string): string {
  * settled blocks of a streaming reply) costs a map lookup. Pass `cache: false` for
  * text that is still growing, so intermediate states do not fill the cache.
  */
-export function renderMarkdown(source: string, options: { cache?: boolean } = {}): string {
+export function renderMarkdown(source: string, options: RenderMarkdownOptions = {}): string {
   if (!source) return '';
-  if (options.cache === false) return renderUncached(source);
+  const streaming = Boolean(options.streaming);
+  if (options.cache === false || streaming) return renderUncached(source, streaming);
   const hit = renderCache.get(source);
   if (hit !== undefined) {
     // Refresh recency so long-lived entries survive eviction.
@@ -302,13 +371,25 @@ export function renderMarkdown(source: string, options: { cache?: boolean } = {}
     renderCache.set(source, hit);
     return hit;
   }
-  const html = renderUncached(source);
+  const html = renderUncached(source, false);
   renderCache.set(source, html);
   if (renderCache.size > RENDER_CACHE_LIMIT) {
     const oldest = renderCache.keys().next().value;
     if (oldest !== undefined) renderCache.delete(oldest);
   }
   return html;
+}
+
+/** Highlights a deferred `code[data-hljs-pending]` element emitted by `renderMarkdown` when it nears view. */
+export function highlightPendingCodeElement(el: HTMLElement): boolean {
+  const lang = el.dataset.hljsPending;
+  if (!lang) return false;
+  delete el.dataset.hljsPending;
+  if (!hljs.getLanguage(lang)) return false;
+  const code = el.textContent ?? '';
+  if (!canHighlightBlock(code)) return false;
+  el.innerHTML = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+  return true;
 }
 
 /**
