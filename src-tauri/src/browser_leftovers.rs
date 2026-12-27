@@ -54,16 +54,30 @@ fn own_dirs(root: &Path) -> Vec<PathBuf> {
 
 /// Size of the files below `dir`, without following links. What cannot be read counts as nothing.
 fn size_of(dir: &Path) -> u64 {
-    let Ok(entries) = fs::read_dir(dir) else { return 0 };
-    entries
-        .flatten()
-        .filter_map(|entry| fs::symlink_metadata(entry.path()).ok().map(|meta| (entry.path(), meta)))
-        .map(|(path, meta)| match (meta.is_symlink(), meta.is_dir()) {
-            (true, _) => 0,
-            (_, true) => size_of(&path),
-            _ => meta.len(),
-        })
-        .sum()
+    if !is_own_dir(dir) {
+        return 0;
+    }
+    let mut total = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&current) else { continue };
+        for entry in entries.flatten() {
+            // `DirEntry::file_type` and `DirEntry::metadata` never follow symlinks (and on
+            // Windows reuse `WIN32_FIND_DATAW` from `FindNextFileW` without per-file opens).
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if let Ok(meta) = entry.metadata() {
+                if !meta.is_symlink() && !meta.is_dir() {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    total
 }
 
 fn find(root: &Path) -> Option<BrowserLeftovers> {
@@ -164,5 +178,190 @@ mod tests {
         assert_eq!(find(&root), None);
         delete(&root).unwrap();
         assert!(elsewhere.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn size_of_handles_missing_empty_single_file_and_deep_nesting() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(size_of(&temp.path().join("missing")), 0);
+
+        let single = temp.path().join("single.bin");
+        fs::write(&single, b"1234567890").unwrap();
+        assert_eq!(size_of(&single), 0);
+
+        let empty_root = temp.path().join(ROOT_DIR);
+        fs::create_dir_all(empty_root.join("profile")).unwrap();
+        assert_eq!(size_of(&empty_root.join("profile")), 0);
+        assert_eq!(find(&empty_root).unwrap().bytes, 0);
+
+        let deep_root = temp.path().join("deep");
+        let mut cur = deep_root.clone();
+        let mut expected = 0u64;
+        for depth in 0..70 {
+            cur = cur.join("d");
+            fs::create_dir_all(&cur).unwrap();
+            if depth % 10 == 0 {
+                let data = format!("depth-{depth:02}");
+                fs::write(cur.join("f.dat"), &data).unwrap();
+                expected += data.len() as u64;
+            }
+        }
+        fs::write(cur.join("leaf.dat"), b"leaf-bytes").unwrap();
+        expected += 10;
+        assert_eq!(size_of(&deep_root), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_links_and_cycles_are_not_counted_or_followed() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let external = temp.path().join("external");
+        fs::create_dir_all(&external).unwrap();
+        let external_file = external.join("big.bin");
+        fs::write(&external_file, vec![b'z'; 16_384]).unwrap();
+
+        let root = temp.path().join(ROOT_DIR);
+        let profile = root.join("profile");
+        write(profile.join("real.dat"), "12345678");
+        symlink(&external_file, profile.join("file-link")).unwrap();
+        symlink(&external, profile.join("dir-link")).unwrap();
+        symlink(&profile, profile.join("cycle-link")).unwrap();
+        symlink(temp.path().join("gone"), profile.join("broken-link")).unwrap();
+
+        let root_link = temp.path().join("root-link");
+        symlink(&profile, &root_link).unwrap();
+        assert_eq!(size_of(&root_link), 0);
+
+        assert_eq!(size_of(&profile), 8);
+        assert_eq!(find(&root).unwrap().bytes, 8);
+        delete(&root).unwrap();
+        assert!(external_file.exists());
+    }
+
+    #[cfg(windows)]
+    fn make_junction(target: &Path, link: &Path) {
+        let output = std::process::Command::new("cmd")
+            .args(["/D", "/C", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "mklink /J failed: {output:?}");
+    }
+
+    #[cfg(windows)]
+    fn try_windows_symlink(target: &Path, link: &Path, dir: bool) -> bool {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        const PRIVILEGE_NOT_HELD: i32 = 1314;
+        let res = if dir { symlink_dir(target, link) } else { symlink_file(target, link) };
+        match res {
+            Ok(()) => true,
+            Err(err) if err.raw_os_error() == Some(PRIVILEGE_NOT_HELD) => false,
+            Err(err) => panic!("unexpected symlink error: {err}"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_junctions_symlinks_and_cycles_are_not_counted_or_followed() {
+        let temp = tempfile::tempdir().unwrap();
+        let external = temp.path().join("external");
+        fs::create_dir_all(&external).unwrap();
+        let external_file = external.join("big.bin");
+        fs::write(&external_file, vec![b'z'; 16_384]).unwrap();
+
+        // Top-level profile junction is ignored and never deletes the external target.
+        let junc_root = temp.path().join("browser-junc");
+        fs::create_dir_all(&junc_root).unwrap();
+        make_junction(&external, &junc_root.join("profile"));
+        assert_eq!(find(&junc_root), None);
+        delete(&junc_root).unwrap();
+        assert!(external_file.exists());
+
+        // Nested junctions, cycles, broken junctions, and optional symlinks are skipped.
+        let root = temp.path().join(ROOT_DIR);
+        let profile = root.join("profile");
+        write(profile.join("real.dat"), "12345678");
+        make_junction(&external, &profile.join("junc-ext"));
+        make_junction(&profile, &profile.join("junc-cycle"));
+        let vanished = temp.path().join("vanished");
+        fs::create_dir_all(&vanished).unwrap();
+        make_junction(&vanished, &profile.join("junc-broken"));
+        fs::remove_dir(&vanished).unwrap();
+
+        if try_windows_symlink(&external_file, &profile.join("sym-file.bin"), false) {
+            assert!(try_windows_symlink(&external, &profile.join("sym-dir"), true));
+            assert!(try_windows_symlink(&profile, &profile.join("sym-cycle"), true));
+        }
+
+        // A junction passed directly as the root to `size_of` is not followed.
+        let root_junction = temp.path().join("root-junction");
+        make_junction(&profile, &root_junction);
+        assert_eq!(size_of(&root_junction), 0);
+
+        assert_eq!(size_of(&profile), 8);
+        assert_eq!(find(&root).unwrap().bytes, 8);
+        delete(&root).unwrap();
+        assert!(external_file.exists());
+        let _ = fs::remove_dir(&root_junction);
+        let _ = fs::remove_dir(&junc_root.join("profile"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn size_of_reuses_directory_listing_metadata_without_per_file_opens() {
+        #[repr(C)]
+        #[derive(Default)]
+        struct IoCounters {
+            read_op_count: u64,
+            write_op_count: u64,
+            other_op_count: u64,
+            read_transfer_count: u64,
+            write_transfer_count: u64,
+            other_transfer_count: u64,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn GetProcessIoCounters(
+                process: *mut core::ffi::c_void,
+                counters: *mut IoCounters,
+            ) -> i32;
+        }
+
+        fn other_io_ops() -> u64 {
+            let mut counters = IoCounters::default();
+            let ok = unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut counters) };
+            assert_ne!(ok, 0);
+            counters.other_op_count
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("profile").join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        const FILE_COUNT: usize = 1_000;
+        let mut expected = 0u64;
+        for i in 0..FILE_COUNT {
+            let payload = b"cache-entry-payload";
+            fs::write(cache.join(format!("entry_{i:04}.dat")), payload).unwrap();
+            expected += payload.len() as u64;
+        }
+
+        // Take the minimum delta across passes to filter out concurrent test-thread I/O.
+        // Calling `fs::symlink_metadata` per entry performs >= 4,000 kernel metadata I/O ops
+        // (~4/file); reusing `DirEntry` metadata from `FindNextFileW` takes ~25 ops total.
+        let mut min_ops = u64::MAX;
+        for _ in 0..7 {
+            let before = other_io_ops();
+            assert_eq!(size_of(&cache), expected);
+            let delta = other_io_ops().saturating_sub(before);
+            min_ops = min_ops.min(delta);
+        }
+        assert!(
+            min_ops < FILE_COUNT as u64,
+            "expected directory-listing reuse (< 1 I/O op/file for {FILE_COUNT} files), observed {min_ops}"
+        );
     }
 }
