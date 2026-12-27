@@ -236,10 +236,11 @@ async fn handle_events(
     let stream = BroadcastStream::new(rx).filter_map(|item| match item {
         // Only takes up room in the channel (see `WebEvent`).
         Ok(ev) if ev.event.is_empty() => None,
-        Ok(ev) => {
-            let data = serde_json::to_string(&ev.payload).unwrap_or_else(|_| "null".to_string());
-            Some(Ok(Event::default().event(ev.event).data(data)))
-        }
+        Ok(ev) => Some(Ok(
+            Event::default()
+                .event(ev.event.as_ref())
+                .data(ev.payload_json.as_ref()),
+        )),
         // This client was too slow and the oldest events are gone. Told here, between what it has
         // and what comes next, it can hold back the rest until it has asked for them.
         Err(BroadcastStreamRecvError::Lagged(_)) => {
@@ -1754,9 +1755,10 @@ mod tests {
             assert_eq!(ui["chatTextSize"], 130);
         }
         let event = events.try_recv().expect("an event for the change");
-        assert_eq!(event.event, crate::UI_CHANGED_EVENT);
-        assert_eq!(event.payload["by"], "client-1");
-        assert_eq!(event.payload["ui"], stored);
+        assert_eq!(event.event.as_ref(), crate::UI_CHANGED_EVENT);
+        let payload = event.payload_value();
+        assert_eq!(payload["by"], "client-1");
+        assert_eq!(payload["ui"], stored);
 
         // Saving what is already saved writes nothing and tells nobody.
         let before = std::fs::read_to_string(&cfg_path).unwrap();
@@ -1780,10 +1782,11 @@ mod tests {
             .unwrap();
         assert_eq!(defaults.status(), reqwest::StatusCode::OK);
         let event = events.try_recv().expect("an event for the defaults");
-        assert_eq!(event.event, crate::UI_CHANGED_EVENT);
-        assert_eq!(event.payload["by"], Value::Null);
-        assert_eq!(event.payload["ui"]["newSessionDefaults"]["autoName"], false);
-        assert_eq!(event.payload["ui"]["sidebarWidth"], 412);
+        assert_eq!(event.event.as_ref(), crate::UI_CHANGED_EVENT);
+        let payload = event.payload_value();
+        assert_eq!(payload["by"], Value::Null);
+        assert_eq!(payload["ui"]["newSessionDefaults"]["autoName"], false);
+        assert_eq!(payload["ui"]["sidebarWidth"], 412);
 
         server.abort();
     }
@@ -1914,6 +1917,122 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sse_fanout_serializes_once_delivers_identically_and_returns_to_zero_on_disconnect() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Counted<'a, T: Serialize> {
+            inner: &'a T,
+            calls: &'a AtomicUsize,
+        }
+        impl<T: Serialize> Serialize for Counted<'_, T> {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.serialize(s)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        // Startup resume listener must not pin a web_events receiver open.
+        let resume_ctx = crate::restart_resume::RestartResumeContext::from_app_state(&app_state);
+        crate::restart_resume::spawn_startup_resume_listener(
+            resume_ctx,
+            app_state.subscribe_host_link_ready(),
+        );
+        assert_eq!(app_state.web_events.receiver_count(), 0);
+
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(
+            WebContext::from_headless(Arc::clone(&app_state), att_state),
+            None,
+            None,
+            Vec::new(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let emitter = app_state.event_emitter();
+        let calls = AtomicUsize::new(0);
+        let sample = json!({ "seq": 1, "text": "hello\nworld", "nested": { "b": 2, "a": 1 } });
+        emitter.emit("iris://run-event", &Counted { inner: &sample, calls: &calls });
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "0 SSE tabs must trigger 0 web serializations");
+
+        // Connect 5 concurrent SSE tabs.
+        let client = reqwest::Client::new();
+        let mut streams = Vec::new();
+        for _ in 0..5 {
+            let resp = client.get(format!("{base}/api/events")).send().await.unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            streams.push(resp.bytes_stream());
+        }
+        for _ in 0..200 {
+            if app_state.web_events.receiver_count() == 5 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(app_state.web_events.receiver_count(), 5);
+
+        let readers: Vec<_> = streams
+            .into_iter()
+            .map(|mut s| {
+                tokio::spawn(async move {
+                    let mut parser = crate::gateway::SseParser::default();
+                    let mut frames = Vec::new();
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                    while frames.len() < 4 {
+                        let chunk = tokio::time::timeout_at(deadline, s.next())
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .unwrap();
+                        for frame in parser.push(&String::from_utf8_lossy(&chunk)) {
+                            let name = frame.event.unwrap_or_default();
+                            if name != HEARTBEAT_EVENT {
+                                frames.push((name, frame.data));
+                            }
+                        }
+                    }
+                    frames
+                })
+            })
+            .collect();
+
+        let expected_wire = serde_json::to_string(&sample).unwrap();
+        for seq in 0..4u64 {
+            let body = if seq == 0 { sample.clone() } else { json!({ "seq": seq }) };
+            emitter.emit("iris://run-event", &Counted { inner: &body, calls: &calls });
+        }
+        // Exactly 4 serializations total across 5 concurrent SSE tabs (1 per event, not 5).
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+
+        let mut all = Vec::new();
+        for r in readers {
+            all.push(r.await.unwrap());
+        }
+        assert_eq!(all[0][0], ("iris://run-event".to_string(), expected_wire));
+        for tab in &all[1..] {
+            assert_eq!(tab, &all[0], "every SSE tab must receive identical raw wire frames");
+        }
+
+        // All client streams dropped: receiver_count returns cleanly to 0.
+        for _ in 0..100 {
+            if app_state.web_events.receiver_count() == 0 {
+                break;
+            }
+            emitter.emit("iris://ping", &json!({}));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(app_state.web_events.receiver_count(), 0);
+        let before_idle = calls.load(Ordering::SeqCst);
+        emitter.emit("iris://run-event", &Counted { inner: &sample, calls: &calls });
+        assert_eq!(calls.load(Ordering::SeqCst), before_idle);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn projects_are_hidden_and_restored_over_the_web_routes() {
         let dir = tempfile::tempdir().unwrap();
         let cfg_path = dir.path().join("config.json");
@@ -1947,7 +2066,7 @@ mod tests {
         let hidden = call("settings_hide_projects", json!({ "folders": [folder] })).await.unwrap();
         assert_eq!(hidden.status(), reqwest::StatusCode::OK);
         let event = events.try_recv().expect("other clients are told");
-        assert_eq!(event.payload["ui"]["hiddenProjects"][0]["path"], "/work/notes");
+        assert_eq!(event.payload_value()["ui"]["hiddenProjects"][0]["path"], "/work/notes");
         // The older command hides the folder too.
         let removed = call("remove_project", json!({ "projectId": "demo-app" })).await.unwrap();
         assert_eq!(removed.json::<Value>().await.unwrap(), json!([]));

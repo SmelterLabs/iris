@@ -185,10 +185,10 @@ impl Bench {
                 .await
                 .expect("an event in time")
                 .expect("event channel open");
-            if got.event == "iris://host-link-ready" {
+            if got.event.as_ref() == "iris://host-link-ready" {
                 continue;
             }
-            return (got.event, got.payload);
+            return (got.event.to_string(), got.payload_value());
         }
     }
 
@@ -204,7 +204,7 @@ impl Bench {
         while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
             match tokio::time::timeout(rem, self.events.recv()).await {
                 Err(_) => return,
-                Ok(Ok(ev)) if ev.event == "iris://host-link-ready" => continue,
+                Ok(Ok(ev)) if ev.event.as_ref() == "iris://host-link-ready" => continue,
                 Ok(other) => panic!("nothing should have been emitted, got {:?}", other.map(|e| e.event)),
             }
         }
@@ -986,17 +986,19 @@ async fn one_host_socket_serves_two_agents_with_profile_routing() {
                 .await
                 .unwrap()
                 .unwrap();
-            if ev.event == "iris://run-event" {
+            if ev.event.as_ref() == "iris://run-event" {
                 return ev;
             }
         }
     }
     let ev1 = next_run_ev(&mut events).await;
     let ev2 = next_run_ev(&mut events).await;
-    assert_eq!(ev1.payload["agentId"], "agent-alpha");
-    assert_eq!(ev1.payload["frame"]["json"]["delta"], "from-alpha");
-    assert_eq!(ev2.payload["agentId"], "agent-beta");
-    assert_eq!(ev2.payload["frame"]["json"]["delta"], "from-beta");
+    let p1 = ev1.payload_value();
+    let p2 = ev2.payload_value();
+    assert_eq!(p1["agentId"], "agent-alpha");
+    assert_eq!(p1["frame"]["json"]["delta"], "from-alpha");
+    assert_eq!(p2["agentId"], "agent-beta");
+    assert_eq!(p2["frame"]["json"]["delta"], "from-beta");
 
     // Running sessions are collected per profile over the single shared socket.
     let mut running = links.running_session_keys().await;
@@ -1097,11 +1099,11 @@ async fn reconnect_mints_fresh_ticket_from_open_channel_without_reattaching() {
     fake.event("message.start", 1, Some("a1"), json!({}));
     let started = loop {
         let ev = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
-        if ev.event == "iris://run-event" {
+        if ev.event.as_ref() == "iris://run-event" {
             break ev;
         }
     };
-    assert_eq!(started.payload["frame"]["json"]["event"], "message.start");
+    assert_eq!(started.payload_value()["frame"]["json"]["event"], "message.start");
     assert_eq!(attach_runs.load(Ordering::SeqCst), 1);
     assert_eq!(ticket_mints.load(Ordering::SeqCst), 1);
 
@@ -1109,13 +1111,14 @@ async fn reconnect_mints_fresh_ticket_from_open_channel_without_reattaching() {
     let _ = fake.push.send(Push::Hangup);
     let done = loop {
         let ev = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
-        if ev.event == "iris://run-event" {
+        if ev.event.as_ref() == "iris://run-event" {
             break ev;
         }
     };
-    assert_eq!(done.payload["frame"]["json"]["event"], "message.complete");
-    assert_eq!(done.payload["frame"]["json"]["status"], "completed");
-    assert_eq!(done.payload["frame"]["json"]["output"], "Recovered reply");
+    let done_payload = done.payload_value();
+    assert_eq!(done_payload["frame"]["json"]["event"], "message.complete");
+    assert_eq!(done_payload["frame"]["json"]["status"], "completed");
+    assert_eq!(done_payload["frame"]["json"]["output"], "Recovered reply");
     assert_eq!(attach_runs.load(Ordering::SeqCst), 1);
     assert_eq!(ticket_mints.load(Ordering::SeqCst), 2);
 }
@@ -1358,8 +1361,8 @@ async fn global_gateway_push_events_emit_iris_events_for_sessions_and_crons() {
         .await
         .expect("ready event")
         .expect("channel open");
-    assert_eq!(ready.event, "iris://host-link-ready");
-    assert_eq!(ready.payload["hostId"], "host-local");
+    assert_eq!(ready.event.as_ref(), "iris://host-link-ready");
+    assert_eq!(ready.payload_value()["hostId"], "host-local");
 
     // Gateway pushes session list mutation and cron mutation notifications.
     let _ = fake.push.send(Push::Frame(json!({
@@ -1377,16 +1380,17 @@ async fn global_gateway_push_events_emit_iris_events_for_sessions_and_crons() {
         .await
         .expect("sessions-changed")
         .expect("channel open");
-    assert_eq!(ev_sessions.event, "iris://sessions-changed");
-    assert_eq!(ev_sessions.payload["hostId"], "host-local");
-    assert_eq!(ev_sessions.payload["sessionId"], "s-42");
+    assert_eq!(ev_sessions.event.as_ref(), "iris://sessions-changed");
+    let sessions_payload = ev_sessions.payload_value();
+    assert_eq!(sessions_payload["hostId"], "host-local");
+    assert_eq!(sessions_payload["sessionId"], "s-42");
 
     let ev_cron = tokio::time::timeout(Duration::from_secs(5), events.recv())
         .await
         .expect("cron-changed")
         .expect("channel open");
-    assert_eq!(ev_cron.event, "iris://cron-changed");
-    assert_eq!(ev_cron.payload["hostId"], "host-local");
+    assert_eq!(ev_cron.event.as_ref(), "iris://cron-changed");
+    assert_eq!(ev_cron.payload_value()["hostId"], "host-local");
 }
 
 #[tokio::test]
@@ -1883,8 +1887,8 @@ async fn gateway_restart_on_new_port_invalidates_stale_ticket_channel_and_recove
         let rem = ev_deadline.saturating_duration_since(Instant::now());
         match tokio::time::timeout(rem, rx.recv()).await {
             Ok(Ok(ev))
-                if ev.event == "iris://sessions-changed"
-                    && ev.payload["type"] == "host.reconnected" =>
+                if ev.event.as_ref() == "iris://sessions-changed"
+                    && ev.payload_value()["type"] == "host.reconnected" =>
             {
                 saw_reconnected = true;
                 break;

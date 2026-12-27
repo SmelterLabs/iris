@@ -202,8 +202,8 @@ async fn main() {
     #[cfg(not(feature = "desktop"))]
     let ctx = {
         let resume_ctx = iris_lib::restart_resume::RestartResumeContext::from_app_state(&state);
-        let events_rx = state.web_events.subscribe();
-        iris_lib::restart_resume::spawn_startup_resume_listener(resume_ctx, events_rx);
+        let host_link_ready_rx = state.subscribe_host_link_ready();
+        iris_lib::restart_resume::spawn_startup_resume_listener(resume_ctx, host_link_ready_rx);
         if let Ok(cfg) = state.snapshot_config() {
             state.links.warm_local_hosts(&cfg);
         }

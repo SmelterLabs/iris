@@ -20,7 +20,7 @@ use crate::gateway::GatewayClient;
 use crate::native_gateway;
 use crate::running_sessions;
 use crate::session_link::{ModelPick, SessionLinks, SessionTurn};
-use crate::{AppState, EventEmitter, IrisState as State, WebEvent};
+use crate::{AppState, EventEmitter, IrisState as State};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1862,7 +1862,7 @@ pub fn continuation_prompt(
 /// as skipped without sending anything, and the restart notice is still emitted.
 pub fn spawn_startup_resume_listener(
     ctx: RestartResumeContext,
-    mut events: broadcast::Receiver<WebEvent>,
+    mut host_link_ready: broadcast::Receiver<()>,
 ) {
     // Settle any stale `Resuming` entries or orphaned `awaiting_restart` flags left by a prior
     // Iris exit before background listeners or frontend bootstrap inspect the journal.
@@ -1874,8 +1874,8 @@ pub fn spawn_startup_resume_listener(
     let ctx_for_events = ctx.clone();
     tokio::spawn(async move {
         loop {
-            match events.recv().await {
-                Ok(ev) if ev.event == "iris://host-link-ready" => {
+            match host_link_ready.recv().await {
+                Ok(()) => {
                     // Runs whatever `autoResumeAfterRestart` says: with it off, reconciliation
                     // sends nothing but still settles the entries and emits the restart notice.
                     let should_run = ctx_for_events
@@ -1889,7 +1889,6 @@ pub fn spawn_startup_resume_listener(
                         });
                     }
                 }
-                Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
             }
@@ -1961,6 +1960,7 @@ pub async fn run_restart_resume(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::WebEvent;
     use crate::config::{AgentConfig, HostConfig, SessionConnection};
     use crate::secrets::MemorySecretStore;
     use crate::session_link::{AttachGrant, AttachTarget, PROTOCOL};
@@ -2412,10 +2412,11 @@ mod tests {
         // Verify `iris://restart-resume-updated` was emitted with final counts.
         let mut saw_settled_event = false;
         while let Ok(ev) = events.try_recv() {
-            if ev.event == EVENT_RESTART_RESUME_UPDATED && ev.payload["settled"] == true {
-                assert_eq!(ev.payload["resumed"], 1);
-                assert_eq!(ev.payload["skipped"], 2);
-                assert_eq!(ev.payload["failed"], 0);
+            let payload = ev.payload_value();
+            if ev.event.as_ref() == EVENT_RESTART_RESUME_UPDATED && payload["settled"] == true {
+                assert_eq!(payload["resumed"], 1);
+                assert_eq!(payload["skipped"], 2);
+                assert_eq!(payload["failed"], 0);
                 saw_settled_event = true;
             }
         }
@@ -2749,7 +2750,7 @@ mod tests {
 
         let (ws_url, _calls) = start_scripted_ws_gateway(script).await;
         let dir = tempdir().expect("tempdir");
-        let (ctx, rx) = build_test_context(dir.path(), local_test_config(true), ws_url);
+        let (ctx, _rx) = build_test_context(dir.path(), local_test_config(true), ws_url);
 
         ctx.manager
             .write_captured_journal(
@@ -2759,7 +2760,7 @@ mod tests {
             )
             .expect("write");
 
-        spawn_startup_resume_listener(ctx.clone(), rx);
+        spawn_startup_resume_listener(ctx.clone(), ctx.emitter.subscribe_host_link_ready());
         let cfg = ctx.snapshot_config().unwrap();
         let host = ctx.links.host_link(&cfg, "host-local").expect("host");
         host.ensure_connected().await.expect("connect fires iris://host-link-ready");
@@ -2794,7 +2795,7 @@ mod tests {
             });
         let (ws_url, calls) = start_scripted_ws_gateway(script).await;
         let dir = tempdir().expect("tempdir");
-        let (ctx, rx, mut events) =
+        let (ctx, _rx, mut events) =
             build_test_context_with_events(dir.path(), local_test_config(false), ws_url);
         ctx.manager
             .write_captured_journal(
@@ -2808,7 +2809,7 @@ mod tests {
             )
             .expect("write");
 
-        spawn_startup_resume_listener(ctx.clone(), rx);
+        spawn_startup_resume_listener(ctx.clone(), ctx.emitter.subscribe_host_link_ready());
         let cfg = ctx.snapshot_config().unwrap();
         let host = ctx.links.host_link(&cfg, "host-local").expect("host");
         host.ensure_connected().await.expect("connect fires iris://host-link-ready");
@@ -2828,8 +2829,9 @@ mod tests {
 
         let mut notice_tasks = 0;
         while let Ok(ev) = events.try_recv() {
-            if ev.event == EVENT_RESTART_RESUME_UPDATED && ev.payload["settled"] == true {
-                notice_tasks = ev.payload["sessions"][0]["backgroundTasks"]
+            let payload = ev.payload_value();
+            if ev.event.as_ref() == EVENT_RESTART_RESUME_UPDATED && payload["settled"] == true {
+                notice_tasks = payload["sessions"][0]["backgroundTasks"]
                     .as_array()
                     .map_or(0, Vec::len);
             }
@@ -2892,11 +2894,11 @@ mod tests {
 
         let (ws_url, calls) = start_scripted_ws_gateway(script).await;
         let dir = tempdir().expect("tempdir");
-        let (ctx, rx) = build_test_context(dir.path(), local_test_config(true), ws_url);
+        let (ctx, _rx) = build_test_context(dir.path(), local_test_config(true), ws_url);
         let cfg = ctx.snapshot_config().unwrap();
 
         // Start listener BEFORE pre-restart capture (matching a live Iris app).
-        spawn_startup_resume_listener(ctx.clone(), rx);
+        spawn_startup_resume_listener(ctx.clone(), ctx.emitter.subscribe_host_link_ready());
 
         // Watch the running session and capture a gateway-restart journal (starts unarmed).
         let link = ctx.links.link(&cfg, "agent-alpha").expect("link");
@@ -3492,8 +3494,8 @@ mod tests {
         assert!(!calls.lock().unwrap().iter().any(|(m, _)| m == "prompt.submit"));
         let mut event_tasks = 0;
         while let Ok(ev) = events.try_recv() {
-            if ev.event == EVENT_RESTART_RESUME_UPDATED {
-                event_tasks = ev.payload["sessions"][0]["backgroundTasks"]
+            if ev.event.as_ref() == EVENT_RESTART_RESUME_UPDATED {
+                event_tasks = ev.payload_value()["sessions"][0]["backgroundTasks"]
                     .as_array()
                     .map_or(0, Vec::len);
             }

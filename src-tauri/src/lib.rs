@@ -119,32 +119,38 @@ const WEB_EVENT_SLOTS: usize = 256;
 /// events, which push out older ones, so what waits for a slow reader stays within 64 MB, or
 /// within one event if that is larger.
 const WEB_EVENT_SLOT_BYTES: usize = 256 * 1024;
+/// Event name fired when a host session link becomes ready.
+const HOST_LINK_READY_EVENT: &str = "iris://host-link-ready";
 
+/// Pre-serialized event shared across SSE subscribers via `Arc<str>` so each emit serializes
+/// once instead of cloning a `Value` tree and re-encoding per tab.
 /// One without a name is empty: it only takes up a slot, and readers pass over it.
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct WebEvent {
-    pub event: String,
-    pub payload: Value,
+    pub event: Arc<str>,
+    pub payload_json: Arc<str>,
 }
 
-/// Roughly the memory a JSON value takes up.
-fn json_memory(value: &Value) -> usize {
-    std::mem::size_of::<Value>()
-        + match value {
-            Value::String(text) => text.len(),
-            Value::Array(items) => items.iter().map(json_memory).sum(),
-            Value::Object(fields) => fields
-                .iter()
-                .map(|(name, field)| 256 + name.len() + json_memory(field))
-                .sum(),
-            _ => 0,
+impl WebEvent {
+    fn empty() -> Self {
+        Self {
+            event: Arc::from(""),
+            payload_json: Arc::from(""),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn payload_value(&self) -> Value {
+        serde_json::from_str(&self.payload_json).unwrap_or(Value::Null)
+    }
 }
 
 #[derive(Clone)]
 pub struct EventEmitter {
     web_tx: broadcast::Sender<WebEvent>,
+    /// Dedicated wakeup channel for internal listeners watching `iris://host-link-ready` so they
+    /// do not keep a `web_events` receiver open when no browser SSE tab is connected.
+    host_link_ready_tx: broadcast::Sender<()>,
     #[cfg(feature = "desktop")]
     app_handle: Arc<RwLock<Option<AppHandle>>>,
 }
@@ -152,22 +158,37 @@ pub struct EventEmitter {
 impl EventEmitter {
     /// An emitter that feeds only the web event channel (no desktop window yet, or none at all).
     pub fn for_channel(web_tx: broadcast::Sender<WebEvent>) -> Self {
+        let (host_link_ready_tx, _) = broadcast::channel(16);
         Self {
             web_tx,
+            host_link_ready_tx,
             #[cfg(feature = "desktop")]
             app_handle: Arc::new(RwLock::new(None)),
         }
     }
 
+    /// Subscribes to `iris://host-link-ready` signals without subscribing to `web_events`.
+    pub fn subscribe_host_link_ready(&self) -> broadcast::Receiver<()> {
+        self.host_link_ready_tx.subscribe()
+    }
+
     pub fn emit<T: Serialize>(&self, event: &str, payload: &T) {
-        if let Ok(value) = serde_json::to_value(payload) {
-            let extra_slots = (json_memory(&value) / WEB_EVENT_SLOT_BYTES).min(WEB_EVENT_SLOTS - 1);
-            let _ = self.web_tx.send(WebEvent {
-                event: event.to_string(),
-                payload: value,
-            });
-            for _ in 0..extra_slots {
-                let _ = self.web_tx.send(WebEvent::default());
+        if event == HOST_LINK_READY_EVENT && self.host_link_ready_tx.receiver_count() > 0 {
+            let _ = self.host_link_ready_tx.send(());
+        }
+        if self.web_tx.receiver_count() > 0 {
+            if let Ok(json) = serde_json::to_string(payload) {
+                let extra_slots = (json.len() / WEB_EVENT_SLOT_BYTES).min(WEB_EVENT_SLOTS - 1);
+                let _ = self.web_tx.send(WebEvent {
+                    event: Arc::from(event),
+                    payload_json: Arc::from(json),
+                });
+                if extra_slots > 0 {
+                    let pad = WebEvent::empty();
+                    for _ in 0..extra_slots {
+                        let _ = self.web_tx.send(pad.clone());
+                    }
+                }
             }
         }
         #[cfg(feature = "desktop")]
@@ -193,6 +214,7 @@ pub struct AppState {
     pub active_streams: Arc<Mutex<HashMap<String, AbortHandle>>>,
     pub local_model_lock: Arc<tokio::sync::RwLock<()>>,
     pub web_events: broadcast::Sender<WebEvent>,
+    host_link_ready: broadcast::Sender<()>,
     #[cfg(feature = "desktop")]
     pub app_handle: Arc<RwLock<Option<AppHandle>>>,
 }
@@ -214,9 +236,11 @@ impl AppState {
             session_models_path,
         ));
         let (web_events, _) = broadcast::channel(WEB_EVENT_SLOTS);
+        let (host_link_ready, _) = broadcast::channel(16);
         let app_handle = Arc::new(RwLock::new(None));
         let links = Arc::new(session_link::SessionLinks::new(EventEmitter {
             web_tx: web_events.clone(),
+            host_link_ready_tx: host_link_ready.clone(),
             app_handle: Arc::clone(&app_handle),
         }));
         Ok(Self {
@@ -231,6 +255,7 @@ impl AppState {
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             local_model_lock: Default::default(),
             web_events,
+            host_link_ready,
             app_handle,
         })
     }
@@ -255,10 +280,12 @@ impl AppState {
             session_models_path,
         ));
         let (web_events, _) = broadcast::channel(WEB_EVENT_SLOTS);
+        let (host_link_ready, _) = broadcast::channel(16);
         #[cfg(feature = "desktop")]
         let app_handle = Arc::new(RwLock::new(None));
         let links = Arc::new(session_link::SessionLinks::new(EventEmitter {
             web_tx: web_events.clone(),
+            host_link_ready_tx: host_link_ready.clone(),
             #[cfg(feature = "desktop")]
             app_handle: Arc::clone(&app_handle),
         }));
@@ -274,14 +301,20 @@ impl AppState {
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             local_model_lock: Default::default(),
             web_events,
+            host_link_ready,
             #[cfg(feature = "desktop")]
             app_handle,
         })
     }
 
+    pub fn subscribe_host_link_ready(&self) -> broadcast::Receiver<()> {
+        self.host_link_ready.subscribe()
+    }
+
     pub fn event_emitter(&self) -> EventEmitter {
         EventEmitter {
             web_tx: self.web_events.clone(),
+            host_link_ready_tx: self.host_link_ready.clone(),
             #[cfg(feature = "desktop")]
             app_handle: Arc::clone(&self.app_handle),
         }
@@ -1822,7 +1855,7 @@ pub fn run() {
     let startup_links = Arc::clone(&state.links);
     let startup_cfg = state.snapshot_config().ok();
     let startup_resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
-    let startup_events_rx = state.web_events.subscribe();
+    let startup_host_link_ready_rx = state.subscribe_host_link_ready();
 
     builder
         .plugin(tauri_plugin_dialog::init())
@@ -1911,7 +1944,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 restart_resume::spawn_startup_resume_listener(
                     startup_resume_ctx,
-                    startup_events_rx,
+                    startup_host_link_ready_rx,
                 );
                 if let Some(cfg) = startup_cfg {
                     // Start warming local host ticket channels immediately at launch so native-http
@@ -2138,7 +2171,7 @@ mod tests {
             loop {
                 match reader.try_recv() {
                     Ok(ev) if ev.event.is_empty() => {}
-                    Ok(ev) => taken.push(ev.payload["n"].as_u64().unwrap()),
+                    Ok(ev) => taken.push(ev.payload_value()["n"].as_u64().unwrap()),
                     Err(broadcast::error::TryRecvError::Lagged(_)) => {}
                     Err(_) => return taken,
                 }
@@ -2161,6 +2194,89 @@ mod tests {
         let waited = take(&mut slow);
         assert!((32..=64).contains(&waited.len()), "{}", waited.len());
         assert_eq!(waited.last(), Some(&99));
+    }
+
+    struct CountingSerialize<'a, T: Serialize> {
+        inner: &'a T,
+        calls: &'a std::sync::atomic::AtomicUsize,
+    }
+
+    impl<T: Serialize> Serialize for CountingSerialize<'_, T> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.serialize(serializer)
+        }
+    }
+
+    #[test]
+    fn emit_skips_web_serialization_when_zero_receivers_and_restores_on_drop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (tx, _) = broadcast::channel(WEB_EVENT_SLOTS);
+        let emitter = EventEmitter::for_channel(tx.clone());
+        let mut ready_rx = emitter.subscribe_host_link_ready();
+        let calls = AtomicUsize::new(0);
+        let payload = serde_json::json!({ "sessionId": "sess-1", "delta": "hello" });
+        let counted = CountingSerialize { inner: &payload, calls: &calls };
+
+        // Zero web receivers: even with an internal host-link-ready listener, 0 web serializations.
+        assert_eq!(tx.receiver_count(), 0);
+        for _ in 0..50 {
+            emitter.emit("iris://run-event", &counted);
+        }
+        emitter.emit(HOST_LINK_READY_EVENT, &counted);
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "must skip web serialization with 0 receivers");
+        assert!(ready_rx.try_recv().is_ok(), "host-link-ready wakeup still fires with 0 web receivers");
+
+        // Subscribe 5 tabs: each emit serializes exactly once and shares the same Arc<str> buffer.
+        let mut subs: Vec<_> = (0..5).map(|_| tx.subscribe()).collect();
+        assert_eq!(tx.receiver_count(), 5);
+        emitter.emit("iris://run-event", &counted);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "must serialize exactly once for 5 subscribers");
+
+        let received: Vec<WebEvent> = subs.iter_mut().map(|rx| rx.try_recv().unwrap()).collect();
+        for ev in &received[1..] {
+            assert!(Arc::ptr_eq(&received[0].event, &ev.event));
+            assert!(Arc::ptr_eq(&received[0].payload_json, &ev.payload_json));
+            assert_eq!(ev.payload_json.as_ref(), received[0].payload_json.as_ref());
+        }
+
+        // Dropping all web subscribers restores receiver_count to 0 and re-enables the fast path.
+        drop(subs);
+        assert_eq!(tx.receiver_count(), 0);
+        for _ in 0..25 {
+            emitter.emit("iris://run-event", &counted);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "must skip web serialization again after drop");
+    }
+
+    #[test]
+    fn emit_matches_to_value_json_wire_bytes_exactly() {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SampleFrame {
+            agent_id: &'static str,
+            seq: u64,
+            escaped: &'static str,
+            nested: Value,
+            optional_none: Option<String>,
+        }
+
+        let (tx, mut rx) = broadcast::channel(16);
+        let emitter = EventEmitter::for_channel(tx);
+        let frame = SampleFrame {
+            agent_id: "agent-alpha",
+            seq: 42,
+            escaped: "line1\nline2\t\"quoted\" \u{2603}",
+            nested: serde_json::json!({ "z": 1, "a": [true, null, 3.5] }),
+            optional_none: None,
+        };
+
+        let legacy_wire = serde_json::to_string(&serde_json::to_value(&frame).unwrap()).unwrap();
+        emitter.emit("iris://run-event", &frame);
+        let ev = rx.try_recv().expect("received event");
+        assert_eq!(ev.event.as_ref(), "iris://run-event");
+        assert_eq!(ev.payload_json.as_ref(), legacy_wire);
     }
 
     #[test]
