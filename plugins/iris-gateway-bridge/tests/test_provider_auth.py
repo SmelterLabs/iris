@@ -375,3 +375,429 @@ def test_real_access_degrades_when_hermes_is_not_importable():
         assert access.catalog() == []
         assert access.profile_selector() == ""
         assert access.redactor() is None
+        assert access.status_reader() == access.status
+
+
+# --------------------------------------------------------------------------- request-scoped snapshot batching
+
+
+def _install_fake_hermes(monkeypatch, tmp_path: Path, *, extra_plain_count: int = 60):
+    """Install lightweight fake ``hermes_cli`` and ``providers`` modules backed by files under
+    ``tmp_path`` so ``HermesAccess.status_reader()`` can be exercised without Hermes installed."""
+    import contextvars
+    import sys
+    import types
+
+    active_dir: contextvars.ContextVar[Path] = contextvars.ContextVar("fake_hermes_dir", default=tmp_path)
+    counts = {"config": 0, "snapshot": 0, "pool": 0, "get_auth_status": 0, "opens": 0}
+
+    def _read_text(path: Path) -> str:
+        counts["opens"] += 1
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read()
+
+    def _load_dotenv(folder: Path) -> dict[str, str]:
+        env_file = folder / ".env"
+        if not env_file.exists():
+            return {}
+        out: dict[str, str] = {}
+        for line in _read_text(env_file).splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip()
+        return out
+
+    def _load_cfg_file(folder: Path) -> dict:
+        cfg_file = folder / "config.json"
+        if not cfg_file.exists():
+            return {}
+        return json.loads(_read_text(cfg_file))
+
+    def _load_auth_file(folder: Path) -> dict:
+        auth_file = folder / "auth.json"
+        if not auth_file.exists():
+            return {"credential_pool": {}}
+        try:
+            raw = json.loads(_read_text(auth_file))
+            return raw if isinstance(raw, dict) else {"credential_pool": {}}
+        except Exception:
+            return {"credential_pool": {}}
+
+    class BaseProfile:
+        def resolve_api_key_secret(self):
+            return None
+
+        def seed_pool_credentials(self, **kwargs):
+            return []
+
+    class CustomSecretProfile(BaseProfile):
+        def resolve_api_key_secret(self):
+            return ("owned-token-9999", "profile-owned")
+
+    class CustomPoolProfile(BaseProfile):
+        def seed_pool_credentials(self, **kwargs):
+            return [{"source": "profile-seed", "access_token": "seeded-token-9999"}]
+
+    profiles_map = {
+        "custom-secret": CustomSecretProfile(),
+        "custom-seed": CustomPoolProfile(),
+    }
+
+    def get_provider_profile(pid: str):
+        return profiles_map.get(pid, BaseProfile())
+
+    def has_usable_secret(val) -> bool:
+        if not isinstance(val, str):
+            return False
+        cleaned = val.strip()
+        return len(cleaned) >= 4 and cleaned.lower() != "your-api-key-here"
+
+    def prefer_profile_value(name: str, values, fallback):
+        val = str(values.get(name) or "").strip()
+        return val if val else fallback(name)
+
+    def scoped_env_get(name: str):
+        return fake_environ.get(name)
+
+    fake_environ: dict[str, str] = {}
+
+    def current_profile_secret_snapshot():
+        counts["snapshot"] += 1
+        return SimpleNamespace(values=_load_dotenv(active_dir.get()))
+
+    def load_config():
+        counts["config"] += 1
+        return _load_cfg_file(active_dir.get())
+
+    def load_env():
+        return _load_dotenv(active_dir.get())
+
+    def read_credential_pool(provider_id=None):
+        counts["pool"] += 1
+        raw = _load_auth_file(active_dir.get()).get("credential_pool")
+        pool = raw if isinstance(raw, dict) else {}
+        if provider_id is None:
+            return dict(pool)
+        entries = pool.get(provider_id)
+        return list(entries) if isinstance(entries, list) else []
+
+    registry = {
+        "card-oauth": SimpleNamespace(id="card-oauth", name="Card OAuth", auth_type="oauth_device_code", api_key_env_vars=()),
+        "plain-configured": SimpleNamespace(id="plain-configured", name="Plain Configured", auth_type="api_key", api_key_env_vars=("PLAIN_CONFIGURED_KEY",)),
+        "plain-env-fallback": SimpleNamespace(id="plain-env-fallback", name="Plain Env Fallback", auth_type="api_key", api_key_env_vars=("PLAIN_ENV_FALLBACK_KEY",)),
+        "plain-alias": SimpleNamespace(id="plain-configured", name="Plain Alias", auth_type="api_key", api_key_env_vars=("PLAIN_CONFIGURED_KEY",)),
+        "pointer-prov": SimpleNamespace(id="pointer-prov", name="Pointer Provider", auth_type="api_key", api_key_env_vars=("POINTER_DEFAULT_KEY",)),
+        "rotation-prov": SimpleNamespace(id="rotation-prov", name="Rotation Provider", auth_type="api_key", api_key_env_vars=("ROTATION_KEY",)),
+        "pool-prov": SimpleNamespace(id="pool-prov", name="Pool Provider", auth_type="api_key", api_key_env_vars=("POOL_PROV_KEY",)),
+        "placeholder-prov": SimpleNamespace(id="placeholder-prov", name="Placeholder Provider", auth_type="api_key", api_key_env_vars=("PLACEHOLDER_KEY",)),
+        "prefix-prov": SimpleNamespace(id="prefix-prov", name="Prefix Provider", auth_type="api_key", api_key_env_vars=("PREFIX_PROV_KEY",)),
+        "bespoke-prov": SimpleNamespace(id="bespoke-prov", name="Bespoke Provider", auth_type="api_key", api_key_env_vars=("BESPOKE_KEY",)),
+        "custom-secret": SimpleNamespace(id="custom-secret", name="Custom Secret", auth_type="api_key", api_key_env_vars=("CUSTOM_SECRET_KEY",)),
+        "custom-seed": SimpleNamespace(id="custom-seed", name="Custom Seed", auth_type="api_key", api_key_env_vars=("CUSTOM_SEED_KEY",)),
+        "actual": SimpleNamespace(id="actual", name="Actual Local", auth_type="api_key", api_key_env_vars=("ACTUAL_KEY",)),
+        "oauth-reg-only": SimpleNamespace(id="oauth-reg-only", name="OAuth Reg Only", auth_type="oauth_external", api_key_env_vars=()),
+    }
+    for idx in range(extra_plain_count):
+        pid = f"plain-empty-{idx:02d}"
+        registry[pid] = SimpleNamespace(
+            id=pid, name=f"Plain Empty {idx}", auth_type="api_key",
+            api_key_env_vars=(f"PLAIN_EMPTY_{idx:02d}_KEY",),
+        )
+
+    known_prefixes = {"prefix-prov": ("demo-ok-",)}
+
+    def get_auth_status(pid: str):
+        counts["get_auth_status"] += 1
+        if pid == "bespoke-prov":
+            return {"logged_in": True, "source_label": "bespoke-handler"}
+        if pid == "actual":
+            return {"configured": True, "logged_in": True, "key_source": "local-offline"}
+        pconfig = registry.get(pid)
+        if not pconfig or pconfig.auth_type != "api_key":
+            return {"configured": False, "logged_in": False}
+        prof = get_provider_profile(pid)
+        owned = prof.resolve_api_key_secret()
+        if owned is not None:
+            return {"configured": True, "logged_in": True, "key_source": owned[1]}
+        try:
+            cfg = load_config()
+        except Exception:
+            cfg = {}
+        mcfg = cfg.get("model") if isinstance(cfg, dict) else None
+        if isinstance(mcfg, dict) and str(mcfg.get("provider") or "").strip().lower() == pid:
+            ptr = str(mcfg.get("key_env") or mcfg.get("api_key_env") or "").strip()
+            if ptr:
+                vals = current_profile_secret_snapshot().values
+                v = prefer_profile_value(ptr, vals, scoped_env_get)
+                if has_usable_secret(v):
+                    return {"configured": True, "logged_in": True, "key_source": ptr}
+        for ev in pconfig.api_key_env_vars:
+            vals = current_profile_secret_snapshot().values
+            v = prefer_profile_value(ev, vals, scoped_env_get)
+            if has_usable_secret(v):
+                prefixes = known_prefixes.get(pid)
+                if not prefixes or any(v.startswith(p) for p in prefixes):
+                    return {"configured": True, "logged_in": True, "key_source": ev}
+        seeded = prof.seed_pool_credentials()
+        if seeded:
+            return {"configured": True, "logged_in": True, "key_source": f"credential_pool:{pid}"}
+        for ev in pconfig.api_key_env_vars:
+            vals = current_profile_secret_snapshot().values
+            v2 = prefer_profile_value(f"{ev}_2", vals, scoped_env_get)
+            if has_usable_secret(v2):
+                return {"configured": True, "logged_in": True, "key_source": f"credential_pool:{pid}"}
+        entries = read_credential_pool(pid)
+        if entries:
+            return {"configured": True, "logged_in": True, "key_source": f"credential_pool:{pid}"}
+        return {"configured": False, "logged_in": False, "key_source": ""}
+
+    hermes_cli_pkg = types.ModuleType("hermes_cli")
+    web_routers_pkg = types.ModuleType("hermes_cli.web_routers")
+    oauth_mod = types.ModuleType("hermes_cli.web_routers.oauth")
+    oauth_mod._build_oauth_catalog = lambda: [
+        {"id": "card-oauth", "name": "Card OAuth", "flow": "device_code",
+         "cli_command": "hermes auth add card-oauth", "docs_url": "https://example.com/oauth"},
+    ]
+    oauth_mod._start_device_code_flow = lambda *a, **k: None
+    oauth_mod._gc_oauth_sessions = lambda: None
+    oauth_mod._resolve_provider_status = lambda pid, _fn: {"logged_in": True, "source_label": "Card Account"}
+
+    auth_mod = types.ModuleType("hermes_cli.auth")
+    auth_mod.PROVIDER_REGISTRY = registry
+    auth_mod._BESPOKE_STATUS_FUNCTIONS = {"bespoke-prov": "_bespoke"}
+    auth_mod._STATUS_BY_AUTH_TYPE = {"api_key": "get_api_key_provider_status"}
+    auth_mod.KNOWN_PROVIDER_KEY_PREFIXES = known_prefixes
+    auth_mod.has_usable_secret = has_usable_secret
+    auth_mod.read_credential_pool = read_credential_pool
+    auth_mod.get_auth_status = get_auth_status
+
+    cfg_mod = types.ModuleType("hermes_cli.config")
+    cfg_mod.load_config = load_config
+    cfg_mod.load_config_readonly = load_config
+    cfg_mod.load_env = load_env
+    cfg_mod._scoped_environ_get = scoped_env_get
+
+    ss_mod = types.ModuleType("hermes_cli.secret_snapshot")
+    ss_mod.current_profile_secret_snapshot = current_profile_secret_snapshot
+    ss_mod.prefer_profile_value = prefer_profile_value
+
+    cred_mod = types.ModuleType("hermes_cli.credential_lifecycle")
+    cred_mod.save_provider_env_credential = lambda *a, **k: None
+
+    constants_mod = types.ModuleType("hermes_constants")
+    constants_mod.profile_cli_selector = lambda: ""
+
+    providers_pkg = types.ModuleType("providers")
+    providers_pkg.get_provider_profile = get_provider_profile
+    providers_base = types.ModuleType("providers.base")
+    providers_base.ProviderProfile = BaseProfile
+
+    hermes_cli_pkg.auth = auth_mod
+    hermes_cli_pkg.config = cfg_mod
+    hermes_cli_pkg.secret_snapshot = ss_mod
+    hermes_cli_pkg.web_routers = web_routers_pkg
+    web_routers_pkg.oauth = oauth_mod
+    providers_pkg.base = providers_base
+
+    for name, mod in (
+        ("hermes_cli", hermes_cli_pkg),
+        ("hermes_cli.web_routers", web_routers_pkg),
+        ("hermes_cli.web_routers.oauth", oauth_mod),
+        ("hermes_cli.auth", auth_mod),
+        ("hermes_cli.config", cfg_mod),
+        ("hermes_cli.secret_snapshot", ss_mod),
+        ("hermes_cli.credential_lifecycle", cred_mod),
+        ("hermes_constants", constants_mod),
+        ("providers", providers_pkg),
+        ("providers.base", providers_base),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    return SimpleNamespace(
+        counts=counts, active_dir=active_dir, fake_environ=fake_environ,
+        auth_mod=auth_mod, cfg_mod=cfg_mod, ss_mod=ss_mod, providers_base=providers_base,
+    )
+
+
+def test_request_scoped_snapshot_exact_parity_and_open_reduction(monkeypatch, tmp_path):
+    env = _install_fake_hermes(monkeypatch, tmp_path, extra_plain_count=60)
+    (tmp_path / "config.json").write_text(
+        json.dumps({"model": {"provider": "pointer-prov", "key_env": "CUSTOM_PTR_KEY"}}),
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text(
+        "\n".join([
+            "PLAIN_CONFIGURED_KEY=demo-key-1111",
+            "CUSTOM_PTR_KEY=demo-pointer-2222",
+            "ROTATION_KEY_2=demo-rotation-3333",
+            "PLACEHOLDER_KEY=your-api-key-here",
+            "PREFIX_PROV_KEY=wrong-prefix-4444",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "auth.json").write_text(
+        json.dumps({"credential_pool": {"pool-prov": [{"id": "acc-1", "access_token": "demo-pool-5555"}]}}),
+        encoding="utf-8",
+    )
+    env.fake_environ["PLAIN_ENV_FALLBACK_KEY"] = "demo-env-6666"
+
+    access = pa.HermesAccess()
+
+    # Unbatched reference: calling access.status directly per row (origin/main behaviour).
+    env.counts.update({k: 0 for k in env.counts})
+    ref_rows = pa.build_provider_rows(
+        access.catalog(), access.registry(), access.status,
+        device_login_available=access.device_login_available(),
+        api_key_write_available=access.api_key_write_available(),
+        profile_selector=access.profile_selector(), redactor=access.redactor(),
+    )
+    unbatched_opens = env.counts["opens"]
+    unbatched_status_calls = env.counts["get_auth_status"]
+
+    # Batched request-scoped snapshot path.
+    env.counts.update({k: 0 for k in env.counts})
+    batched = pa.collect_provider_auth(access)
+    batched_opens = env.counts["opens"]
+    batched_status_calls = env.counts["get_auth_status"]
+
+    assert batched["providers"] == ref_rows
+    assert json.dumps(batched["providers"], sort_keys=True) == json.dumps(ref_rows, sort_keys=True)
+
+    by_id = {row["id"]: row["status"] for row in batched["providers"]}
+    assert by_id["card-oauth"]["logged_in"] is True
+    assert by_id["plain-configured"] == {"logged_in": True, "source_label": "PLAIN_CONFIGURED_KEY", "expires_at": None, "error": None}
+    assert by_id["plain-env-fallback"]["logged_in"] is True
+    assert by_id["plain-alias"]["logged_in"] is True
+    assert by_id["pointer-prov"] == {"logged_in": True, "source_label": "CUSTOM_PTR_KEY", "expires_at": None, "error": None}
+    assert by_id["rotation-prov"]["logged_in"] is True
+    assert by_id["pool-prov"]["logged_in"] is True
+    assert by_id["placeholder-prov"]["logged_in"] is False
+    assert by_id["prefix-prov"]["logged_in"] is False
+    assert by_id["bespoke-prov"]["logged_in"] is True
+    assert by_id["custom-secret"]["source_label"] == "profile-owned"
+    assert by_id["custom-seed"]["logged_in"] is True
+    assert by_id["actual"]["source_label"] == "local-offline"
+    assert by_id["oauth-reg-only"]["logged_in"] is None
+    assert by_id["plain-empty-00"]["logged_in"] is False
+
+    # Count-based win assertion: fails on origin/main (where all 72 rows reload config/.env/auth).
+    assert unbatched_status_calls >= 70
+    assert batched_status_calls <= 10
+    assert unbatched_opens >= 180
+    assert batched_opens <= 25
+    assert unbatched_opens / max(batched_opens, 1) >= 8.0
+
+
+def test_request_scoped_snapshot_has_zero_cross_request_staleness(monkeypatch, tmp_path):
+    _install_fake_hermes(monkeypatch, tmp_path, extra_plain_count=10)
+    (tmp_path / "config.json").write_text(json.dumps({"model": {}}), encoding="utf-8")
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    (tmp_path / "auth.json").write_text(json.dumps({"credential_pool": {}}), encoding="utf-8")
+
+    access = pa.HermesAccess()
+    first = pa.collect_provider_auth(access)
+    assert pa.find_row(first["providers"], "plain-configured")["status"]["logged_in"] is False
+    assert pa.find_row(first["providers"], "pointer-prov")["status"]["logged_in"] is False
+
+    # Mutate .env and config between two back-to-back requests on the SAME HermesAccess instance.
+    (tmp_path / ".env").write_text("PLAIN_CONFIGURED_KEY=fresh-secret-1111\nPTR_NEW_KEY=fresh-ptr-2222\n", encoding="utf-8")
+    (tmp_path / "config.json").write_text(
+        json.dumps({"model": {"provider": "pointer-prov", "key_env": "PTR_NEW_KEY"}}),
+        encoding="utf-8",
+    )
+    second = pa.collect_provider_auth(access)
+    assert pa.find_row(second["providers"], "plain-configured")["status"]["logged_in"] is True
+    assert pa.find_row(second["providers"], "pointer-prov")["status"]["source_label"] == "PTR_NEW_KEY"
+
+    # Remove the keys again; the third request must immediately reflect sign-out.
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    third = pa.collect_provider_auth(access)
+    assert pa.find_row(third["providers"], "plain-configured")["status"]["logged_in"] is False
+    assert pa.find_row(third["providers"], "pointer-prov")["status"]["logged_in"] is False
+
+
+def test_request_scoped_snapshot_is_thread_safe_across_profiles(monkeypatch, tmp_path):
+    env = _install_fake_hermes(monkeypatch, tmp_path, extra_plain_count=20)
+    dirs = []
+    for idx in range(4):
+        pdir = tmp_path / f"profile-{idx}"
+        pdir.mkdir()
+        (pdir / "config.json").write_text(json.dumps({"model": {}}), encoding="utf-8")
+        (pdir / ".env").write_text(f"PLAIN_EMPTY_{idx:02d}_KEY=profile-secret-{idx:04d}\n", encoding="utf-8")
+        (pdir / "auth.json").write_text(json.dumps({"credential_pool": {}}), encoding="utf-8")
+        dirs.append(pdir)
+
+    access = pa.HermesAccess()
+    errors: list[Exception] = []
+
+    def worker(idx: int):
+        token = env.active_dir.set(dirs[idx])
+        try:
+            for _ in range(4):
+                rows = pa.collect_provider_auth(access)["providers"]
+                for other in range(4):
+                    expected = (other == idx)
+                    got = pa.find_row(rows, f"plain-empty-{other:02d}")["status"]["logged_in"]
+                    assert got is expected
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            env.active_dir.reset(token)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+
+
+def test_request_scoped_snapshot_handles_missing_and_corrupt_files(monkeypatch, tmp_path):
+    _install_fake_hermes(monkeypatch, tmp_path, extra_plain_count=15)
+    access = pa.HermesAccess()
+
+    # Missing config/.env/auth files
+    missing_ref = pa.build_provider_rows(
+        access.catalog(), access.registry(), access.status,
+        device_login_available=True, api_key_write_available=True,
+    )
+    assert pa.collect_provider_auth(access)["providers"] == missing_ref
+
+    # Corrupt config.json + corrupt auth.json + malformed .env
+    (tmp_path / "config.json").write_text("{broken json", encoding="utf-8")
+    (tmp_path / "auth.json").write_text("{broken json", encoding="utf-8")
+    (tmp_path / ".env").write_text("MALFORMED_LINE_WITHOUT_EQUALS\nPLAIN_CONFIGURED_KEY=demo-key-9999\n", encoding="utf-8")
+    corrupt_ref = pa.build_provider_rows(
+        access.catalog(), access.registry(), access.status,
+        device_login_available=True, api_key_write_available=True,
+    )
+    corrupt_got = pa.collect_provider_auth(access)["providers"]
+    assert corrupt_got == corrupt_ref
+    assert pa.find_row(corrupt_got, "plain-configured")["status"]["logged_in"] is True
+
+
+def test_status_reader_falls_back_gracefully_on_overrides_or_layout_drift(monkeypatch, tmp_path):
+    env = _install_fake_hermes(monkeypatch, tmp_path, extra_plain_count=5)
+
+    # Subclass overriding status() keeps its override.
+    class CustomAccess(pa.HermesAccess):
+        def status(self, row):
+            return {"logged_in": True, "source_label": "custom-override"}
+
+    sub = CustomAccess()
+    assert sub.status_reader() == sub.status
+
+    # Instance-level status override keeps its override.
+    inst = pa.HermesAccess()
+    inst.status = lambda row: {"logged_in": False}  # type: ignore[method-assign]
+    assert inst.status_reader() == inst.status
+
+    # Upstream rename / schema drift falls back to self.status cleanly.
+    plain = pa.HermesAccess()
+    monkeypatch.setitem(env.auth_mod._STATUS_BY_AUTH_TYPE, "api_key", "renamed_upstream_helper")
+    assert plain.status_reader() == plain.status
+
+    monkeypatch.setitem(env.auth_mod._STATUS_BY_AUTH_TYPE, "api_key", "get_api_key_provider_status")
+    monkeypatch.setattr(env.auth_mod, "read_credential_pool", lambda *a, **k: "unexpected-non-dict")
+    assert plain.status_reader() == plain.status

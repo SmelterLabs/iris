@@ -307,6 +307,151 @@ class HermesAccess:
 
         return hauth.get_auth_status(row["id"])
 
+    def status_reader(self) -> Callable[[dict[str, Any]], Any]:
+        """Request-scoped status reader that snapshots profile config, secrets, and credential
+        pools once instead of reloading ``config.yaml``, ``.env``, and ``auth.json`` on every
+        plain ``api_key`` registry row. Never caches across requests; falls back to
+        ``self.status`` whenever Hermes's helpers differ or are unavailable."""
+        if type(self).status is not HermesAccess.status or "status" in self.__dict__:
+            return self.status
+        try:
+            from hermes_cli import auth as hauth, config as hcfg, secret_snapshot as hss
+            from providers import get_provider_profile
+            from providers.base import ProviderProfile
+
+            bespoke = getattr(hauth, "_BESPOKE_STATUS_FUNCTIONS", None)
+            by_auth_type = getattr(hauth, "_STATUS_BY_AUTH_TYPE", None)
+            has_usable = getattr(hauth, "has_usable_secret", None)
+            prefer_value = getattr(hss, "prefer_profile_value", None)
+            snapshot_fn = getattr(hss, "current_profile_secret_snapshot", None)
+            scoped_env_get = getattr(hcfg, "_scoped_environ_get", None)
+            read_pool_fn = getattr(hauth, "read_credential_pool", None)
+            default_resolve_secret = getattr(ProviderProfile, "resolve_api_key_secret", None)
+            default_seed_pool = getattr(ProviderProfile, "seed_pool_credentials", None)
+            if not (
+                isinstance(bespoke, dict)
+                and isinstance(by_auth_type, dict)
+                and by_auth_type.get("api_key") == "get_api_key_provider_status"
+                and callable(has_usable)
+                and callable(prefer_value)
+                and callable(snapshot_fn)
+                and callable(scoped_env_get)
+                and callable(read_pool_fn)
+                and default_resolve_secret is not None
+                and default_seed_pool is not None
+            ):
+                return self.status
+
+            load_cfg = getattr(hcfg, "load_config_readonly", None) or hcfg.load_config
+            try:
+                cfg = load_cfg() or {}
+            except Exception:
+                cfg = {}
+            model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
+            model_key_env = (
+                str(model_cfg.get("key_env") or model_cfg.get("api_key_env") or "").strip()
+                if isinstance(model_cfg, dict)
+                else ""
+            )
+            model_pointer_provider = (
+                str(model_cfg.get("provider") or "").strip().lower()
+                if model_key_env and isinstance(model_cfg, dict)
+                else ""
+            )
+
+            load_env = getattr(hcfg, "load_env", None)
+            if callable(load_env):
+                try:
+                    load_env()
+                except Exception:
+                    pass
+            secret_values = snapshot_fn().values
+
+            pool_map = read_pool_fn()
+            if not isinstance(pool_map, dict):
+                return self.status
+            pooled_providers = frozenset(
+                str(k).strip().lower()
+                for k, v in pool_map.items()
+                if v
+            )
+
+            raw_prefixes = getattr(hauth, "KNOWN_PROVIDER_KEY_PREFIXES", None)
+            known_prefixes = frozenset(
+                str(k).strip().lower()
+                for k, v in (raw_prefixes.items() if isinstance(raw_prefixes, dict) else ())
+                if v
+            )
+            registry_objs = {
+                str(pid).strip().lower(): pconfig
+                for pid, pconfig in dict(hauth.PROVIDER_REGISTRY).items()
+            }
+            bespoke_ids = frozenset(str(k).strip().lower() for k in bespoke)
+            singleton_ids = {
+                "actual", "anthropic", "nous", "qwen-oauth",
+                "minimax-oauth", "openai-codex", "xai-oauth",
+            }
+            try:
+                from agent.credential_pool import _TOKENS_SINGLETON_PROVIDERS
+
+                singleton_ids.update(str(k).strip().lower() for k in _TOKENS_SINGLETON_PROVIDERS)
+            except Exception:
+                pass
+        except Exception:
+            return self.status
+
+        def _status(row: dict[str, Any]) -> Any:
+            if "flow" in row:
+                return self.status(row)
+            auth_type = row.get("auth_type") or ""
+            if auth_type.startswith("oauth"):
+                return {}
+            pid = str(row.get("id") or "").strip().lower()
+            pconfig = registry_objs.get(pid)
+            pcid = str(getattr(pconfig, "id", "") or "").strip().lower() if pconfig is not None else ""
+            if (
+                auth_type != "api_key"
+                or not pid
+                or pconfig is None
+                or getattr(pconfig, "auth_type", None) != "api_key"
+                or pid in bespoke_ids
+                or pcid in bespoke_ids
+                or pid == model_pointer_provider
+                or pcid == model_pointer_provider
+            ):
+                return self.status(row)
+            profile = get_provider_profile(pid)
+            if profile is not None and type(profile).resolve_api_key_secret is not default_resolve_secret:
+                return self.status(row)
+
+            env_vars = tuple(getattr(pconfig, "api_key_env_vars", ()) or ())
+            for env_var in env_vars:
+                raw_val = prefer_value(env_var, secret_values, scoped_env_get)
+                cleaned = raw_val.strip() if isinstance(raw_val, str) else ""
+                if not cleaned:
+                    continue
+                if has_usable(cleaned) and pid not in known_prefixes and pcid not in known_prefixes:
+                    return {"configured": True, "logged_in": True, "key_source": env_var}
+                return self.status(row)
+
+            if (
+                pid in singleton_ids
+                or pcid in singleton_ids
+                or pid in pooled_providers
+                or pcid in pooled_providers
+                or pid.startswith("custom:")
+            ):
+                return self.status(row)
+            if profile is not None and type(profile).seed_pool_credentials is not default_seed_pool:
+                return self.status(row)
+            for env_var in env_vars:
+                numbered = prefer_value(f"{env_var}_2", secret_values, scoped_env_get)
+                if isinstance(numbered, str) and numbered.strip():
+                    return self.status(row)
+            return {"configured": False, "logged_in": False}
+
+        return _status
+
     async def start_device_login(self, provider_id: str) -> Any:
         mod = self._oauth_module()
         mod._gc_oauth_sessions()
@@ -341,8 +486,12 @@ def collect_provider_auth(access: Any) -> dict[str, Any]:
     device = bool(access.device_login_available())
     key_write = bool(access.api_key_write_available())
     redactor = access.redactor()
+    catalog = access.catalog()
+    registry = access.registry()
+    reader = getattr(access, "status_reader", None)
+    status_for = reader() if callable(reader) else access.status
     rows = build_provider_rows(
-        access.catalog(), access.registry(), access.status,
+        catalog, registry, status_for,
         device_login_available=device, api_key_write_available=key_write,
         profile_selector=access.profile_selector(), redactor=redactor,
     )
