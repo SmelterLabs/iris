@@ -1523,25 +1523,164 @@ fn complete_entries(output: &GitOutput) -> String {
     String::from_utf8_lossy(&output.bytes[..end]).into_owned()
 }
 
-/// Lines of an untracked text file, which all count as added. `None` for anything that is not a
-/// regular text file of a modest size.
-fn count_untracked_lines(root: &Path, rel: &str) -> Option<u32> {
-    if !is_safe_repo_path(rel) {
-        return None;
-    }
-    let path = root.join(rel);
-    local_links::check(path.parent()?).ok()?;
-    let meta = fs::symlink_metadata(&path).ok()?;
+/// Minimum untracked files before spawning worker threads to count lines.
+const UNTRACKED_PARALLEL_MIN: usize = 8;
+/// Upper bound on worker threads used for untracked line counting.
+const UNTRACKED_MAX_WORKERS: usize = 8;
+/// Stack read buffer size for chunked untracked line counting (covers `BINARY_SNIFF_BYTES`).
+const UNTRACKED_READ_BUF_BYTES: usize = 32 * 1024;
+
+/// Lines of an untracked text file whose parent folder already passed `local_links::check`.
+/// Still checks the file's own `symlink_metadata` so symlinks, folders, oversized files, binary
+/// files (NUL byte in the first `BINARY_SNIFF_BYTES`), and unreadable files return `None`.
+fn count_untracked_file_lines(path: &Path) -> Option<u32> {
+    let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_UNTRACKED_COUNT_BYTES {
         return None;
     }
-    let bytes = fs::read(&path).ok()?;
-    if bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
-        return None;
+    let mut file = File::open(path).ok()?;
+    let mut buf = [0u8; UNTRACKED_READ_BUF_BYTES];
+    let mut total: u64 = 0;
+    let mut newlines: usize = 0;
+    let mut last_byte: Option<u8> = None;
+    loop {
+        let read = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        let chunk = &buf[..read];
+        let checked = usize::try_from(total).unwrap_or(BINARY_SNIFF_BYTES);
+        let sniff_remaining = BINARY_SNIFF_BYTES.saturating_sub(checked);
+        if sniff_remaining > 0 && chunk[..read.min(sniff_remaining)].contains(&0) {
+            return None;
+        }
+        total += read as u64;
+        if total > MAX_UNTRACKED_COUNT_BYTES {
+            return None;
+        }
+        newlines += chunk.iter().filter(|&&b| b == b'\n').count();
+        last_byte = Some(chunk[read - 1]);
     }
-    let newlines = bytes.iter().filter(|b| **b == b'\n').count();
-    let unfinished = usize::from(bytes.last().is_some_and(|b| *b != b'\n'));
+    let unfinished = usize::from(last_byte.is_some_and(|b| b != b'\n'));
     u32::try_from(newlines + unfinished).ok()
+}
+
+/// Lines of up to `MAX_UNTRACKED_COUNTED` untracked text files, which all count as added.
+/// Deduplicates `local_links::check` per unique parent folder for this call only, checks every
+/// file's own `symlink_metadata`, and counts in bounded parallel workers when enough files exist.
+fn count_untracked_lines(
+    root: &Path,
+    entries: &[PorcelainEntry],
+) -> std::collections::HashMap<String, u32> {
+    count_untracked_lines_with(root, entries, |parent| local_links::check(parent).is_ok())
+}
+
+fn count_untracked_lines_with(
+    root: &Path,
+    entries: &[PorcelainEntry],
+    check_parent: impl Fn(&Path) -> bool + Sync,
+) -> std::collections::HashMap<String, u32> {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::OnceLock;
+
+    let mut parent_ids: HashMap<PathBuf, usize> = HashMap::new();
+    let mut parents: Vec<(PathBuf, OnceLock<bool>)> = Vec::new();
+    let mut items: Vec<(&str, PathBuf, usize)> = Vec::new();
+
+    for entry in entries.iter().filter(|entry| entry.index == '?').take(MAX_UNTRACKED_COUNTED) {
+        if !is_safe_repo_path(&entry.path) {
+            continue;
+        }
+        let path = root.join(&entry.path);
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        let parent_id = if let Some(&id) = parent_ids.get(parent) {
+            id
+        } else {
+            let id = parents.len();
+            let owned = parent.to_path_buf();
+            parent_ids.insert(owned.clone(), id);
+            parents.push((owned, OnceLock::new()));
+            id
+        };
+        items.push((entry.path.as_str(), path, parent_id));
+    }
+
+    if items.is_empty() {
+        return HashMap::new();
+    }
+
+    let check_item = |path: &Path, parent_id: usize| -> Option<u32> {
+        let (parent, ok) = &parents[parent_id];
+        if !*ok.get_or_init(|| check_parent(parent)) {
+            return None;
+        }
+        count_untracked_file_lines(path)
+    };
+
+    if items.len() < UNTRACKED_PARALLEL_MIN {
+        let mut out = HashMap::with_capacity(items.len());
+        for (rel, path, parent_id) in items {
+            if let Some(lines) = check_item(&path, parent_id) {
+                out.insert(rel.to_string(), lines);
+            }
+        }
+        return out;
+    }
+
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .min(UNTRACKED_MAX_WORKERS)
+        .min((items.len() / 4).max(1));
+    let next = AtomicUsize::new(0);
+    let items_ref = &items;
+    let check_item_ref = &check_item;
+    let next_ref = &next;
+
+    let mut results = vec![None; items.len()];
+    let batches = std::thread::scope(|scope| {
+        let work = move || {
+            let mut local = Vec::new();
+            loop {
+                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                let Some(&(_, ref path, parent_id)) = items_ref.get(idx) else {
+                    break;
+                };
+                if let Some(lines) = check_item_ref(path, parent_id) {
+                    local.push((idx, lines));
+                }
+            }
+            local
+        };
+        let handles: Vec<_> = (1..workers).map(|_| scope.spawn(work)).collect();
+        let mut all = Vec::with_capacity(workers);
+        all.push(work());
+        for handle in handles {
+            if let Ok(local) = handle.join() {
+                all.push(local);
+            }
+        }
+        all
+    });
+
+    for batch in batches {
+        for (idx, lines) in batch {
+            results[idx] = Some(lines);
+        }
+    }
+
+    let mut out = HashMap::with_capacity(items.len());
+    for ((rel, _, _), lines) in items.into_iter().zip(results) {
+        if let Some(lines) = lines {
+            out.insert(rel.to_string(), lines);
+        }
+    }
+    out
 }
 
 fn git_failure_changes(failure: GitFailure) -> SessionChanges {
@@ -1579,12 +1718,7 @@ pub fn collect_local_changes(cwd: Option<&str>) -> SessionChanges {
         let numstat = repo.diff(&["--numstat", "-z"], &[], MAX_GIT_LIST_BYTES)?;
         let entries = parse_porcelain(&complete_entries(&status));
         let stats = parse_numstat(&complete_entries(&numstat));
-        let untracked_lines = entries
-            .iter()
-            .filter(|entry| entry.index == '?')
-            .take(MAX_UNTRACKED_COUNTED)
-            .filter_map(|entry| Some((entry.path.clone(), count_untracked_lines(&repo.top, &entry.path)?)))
-            .collect();
+        let untracked_lines = count_untracked_lines(&repo.top, &entries);
         let (files, cut) = build_changed_files(entries, &stats, &untracked_lines, MAX_CHANGED_FILES);
         Ok(SessionChanges {
             status: "ok".to_string(),
@@ -3392,5 +3526,289 @@ UU src/conflict.ts\0!! dist/\0";
         let too_long = "x".repeat(MAX_NOTE_BYTES + 1);
         assert!(write_project_note(&path, &too_long).is_err());
         assert!(!path.exists());
+    }
+
+    fn untracked_entry(path: impl Into<String>) -> PorcelainEntry {
+        PorcelainEntry { index: '?', worktree: '?', path: path.into(), old_path: None }
+    }
+
+    #[test]
+    fn count_untracked_lines_deduplicates_parent_checks_and_caps_at_limit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("demo-app");
+        let mut entries = Vec::new();
+        // Mix in tracked and ignored entries that must not consume the untracked cap.
+        entries.push(PorcelainEntry {
+            index: 'M',
+            worktree: ' ',
+            path: "tracked.txt".to_string(),
+            old_path: None,
+        });
+        entries.push(PorcelainEntry {
+            index: '!',
+            worktree: '!',
+            path: "ignored.txt".to_string(),
+            old_path: None,
+        });
+        for i in 0..(MAX_UNTRACKED_COUNTED + 20) {
+            let rel = format!("a/b/c/d/dir_{}/file_{:03}.txt", i % 10, i);
+            let full = root.join(&rel);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            let lines = (i % 7) + 1;
+            let content = "line\n".repeat(lines);
+            fs::write(&full, content).unwrap();
+            entries.push(untracked_entry(rel));
+        }
+
+        let parent_checks = AtomicUsize::new(0);
+        let first = count_untracked_lines_with(&root, &entries, |parent| {
+            parent_checks.fetch_add(1, Ordering::SeqCst);
+            local_links::check(parent).is_ok()
+        });
+
+        // Only the 10 unique parent directories are checked instead of all 300 files.
+        assert_eq!(parent_checks.load(Ordering::SeqCst), 10);
+        assert_eq!(first.len(), MAX_UNTRACKED_COUNTED);
+        assert!(!first.contains_key("tracked.txt"));
+        assert!(!first.contains_key("ignored.txt"));
+        for i in 0..MAX_UNTRACKED_COUNTED {
+            let rel = format!("a/b/c/d/dir_{}/file_{:03}.txt", i % 10, i);
+            assert_eq!(first.get(&rel), Some(&u32::try_from((i % 7) + 1).unwrap()), "{rel}");
+        }
+        for i in MAX_UNTRACKED_COUNTED..(MAX_UNTRACKED_COUNTED + 20) {
+            let rel = format!("a/b/c/d/dir_{}/file_{:03}.txt", i % 10, i);
+            assert!(!first.contains_key(&rel), "past cap: {rel}");
+        }
+
+        // Parallel runs produce identical maps every time.
+        for _ in 0..5 {
+            assert_eq!(count_untracked_lines(&root, &entries), first);
+        }
+    }
+
+    #[test]
+    fn count_untracked_lines_matches_edge_cases_inline_and_parallel() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("demo-app");
+        fs::create_dir_all(root.join("sub")).unwrap();
+
+        // Empty, single-line, multi-line, CRLF, with/without trailing newline.
+        fs::write(root.join("empty.txt"), b"").unwrap();
+        fs::write(root.join("one_no_nl.txt"), b"hello").unwrap();
+        fs::write(root.join("one_nl.txt"), b"hello\n").unwrap();
+        fs::write(root.join("only_nl.txt"), b"\n").unwrap();
+        fs::write(root.join("multi_no_nl.txt"), b"a\nb\nc").unwrap();
+        fs::write(root.join("multi_nl.txt"), b"a\nb\nc\n").unwrap();
+        fs::write(root.join("crlf_nl.txt"), b"a\r\nb\r\n").unwrap();
+        fs::write(root.join("crlf_no_nl.txt"), b"a\r\nb").unwrap();
+
+        // Large multi-chunk files spanning multiple UNTRACKED_READ_BUF_BYTES reads.
+        let big_nl = "alpha beta gamma delta\n".repeat(5000);
+        assert!(big_nl.len() > UNTRACKED_READ_BUF_BYTES * 3);
+        fs::write(root.join("big_nl.txt"), &big_nl).unwrap();
+        let mut big_no_nl = big_nl.clone();
+        big_no_nl.push_str("tail");
+        fs::write(root.join("big_no_nl.txt"), &big_no_nl).unwrap();
+
+        // Binary sniff boundary: NUL inside BINARY_SNIFF_BYTES -> None; after -> counted.
+        fs::write(root.join("bin_zero.bin"), b"\0hello\n").unwrap();
+        let mut nul_at_end = vec![b'a'; BINARY_SNIFF_BYTES];
+        nul_at_end[BINARY_SNIFF_BYTES - 1] = 0;
+        fs::write(root.join("bin_boundary.bin"), &nul_at_end).unwrap();
+        let mut nul_after = vec![b'a'; BINARY_SNIFF_BYTES + 4];
+        nul_after[BINARY_SNIFF_BYTES] = 0;
+        nul_after[BINARY_SNIFF_BYTES + 1] = b'\n';
+        fs::write(root.join("text_nul_after_sniff.txt"), &nul_after).unwrap();
+
+        // Size cap boundary: exact MAX_UNTRACKED_COUNT_BYTES is counted; +1 byte is skipped.
+        let exact_cap = vec![b'x'; MAX_UNTRACKED_COUNT_BYTES as usize];
+        fs::write(root.join("exact_cap.txt"), &exact_cap).unwrap();
+        let over_cap = vec![b'x'; MAX_UNTRACKED_COUNT_BYTES as usize + 1];
+        fs::write(root.join("over_cap.txt"), &over_cap).unwrap();
+
+        // Folder entry, missing file, and unsafe paths.
+        fs::create_dir_all(root.join("a_dir")).unwrap();
+
+        let all_entries = vec![
+            untracked_entry("empty.txt"),
+            untracked_entry("one_no_nl.txt"),
+            untracked_entry("one_nl.txt"),
+            untracked_entry("only_nl.txt"),
+            untracked_entry("multi_no_nl.txt"),
+            untracked_entry("multi_nl.txt"),
+            untracked_entry("crlf_nl.txt"),
+            untracked_entry("crlf_no_nl.txt"),
+            untracked_entry("big_nl.txt"),
+            untracked_entry("big_no_nl.txt"),
+            untracked_entry("bin_zero.bin"),
+            untracked_entry("bin_boundary.bin"),
+            untracked_entry("text_nul_after_sniff.txt"),
+            untracked_entry("exact_cap.txt"),
+            untracked_entry("over_cap.txt"),
+            untracked_entry("a_dir"),
+            untracked_entry("vanished.txt"),
+            untracked_entry("../outside.txt"),
+            untracked_entry("/abs.txt"),
+            untracked_entry(r"\\fileserver\share\x.txt"),
+        ];
+
+        // Parallel path (>= UNTRACKED_PARALLEL_MIN).
+        let got = count_untracked_lines(&root, &all_entries);
+        assert_eq!(got.get("empty.txt"), Some(&0));
+        assert_eq!(got.get("one_no_nl.txt"), Some(&1));
+        assert_eq!(got.get("one_nl.txt"), Some(&1));
+        assert_eq!(got.get("only_nl.txt"), Some(&1));
+        assert_eq!(got.get("multi_no_nl.txt"), Some(&3));
+        assert_eq!(got.get("multi_nl.txt"), Some(&3));
+        assert_eq!(got.get("crlf_nl.txt"), Some(&2));
+        assert_eq!(got.get("crlf_no_nl.txt"), Some(&2));
+        assert_eq!(got.get("big_nl.txt"), Some(&5000));
+        assert_eq!(got.get("big_no_nl.txt"), Some(&5001));
+        assert_eq!(got.get("text_nul_after_sniff.txt"), Some(&2));
+        assert_eq!(got.get("exact_cap.txt"), Some(&1));
+        for skipped in [
+            "bin_zero.bin",
+            "bin_boundary.bin",
+            "over_cap.txt",
+            "a_dir",
+            "vanished.txt",
+            "../outside.txt",
+            "/abs.txt",
+            r"\\fileserver\share\x.txt",
+        ] {
+            assert!(!got.contains_key(skipped), "must skip {skipped}");
+        }
+
+        // Inline fast path (< UNTRACKED_PARALLEL_MIN) matches per-entry results identically.
+        for chunk in all_entries.chunks(3) {
+            let inline = count_untracked_lines(&root, chunk);
+            for entry in chunk {
+                assert_eq!(inline.get(&entry.path), got.get(&entry.path), "{}", entry.path);
+            }
+        }
+    }
+
+    #[test]
+    fn count_untracked_lines_refuses_rejected_parent_dirs_and_caches_refusal() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("demo-app");
+        let refused_dir = root.join("refused");
+        let allowed_dir = root.join("allowed");
+        fs::create_dir_all(&refused_dir).unwrap();
+        fs::create_dir_all(&allowed_dir).unwrap();
+
+        let mut entries = Vec::new();
+        for i in 0..20 {
+            let name = format!("refused/f_{i:02}.txt");
+            fs::write(root.join(&name), "secret\nline2\n").unwrap();
+            entries.push(untracked_entry(name));
+        }
+        for i in 0..10 {
+            let name = format!("allowed/f_{i:02}.txt");
+            fs::write(root.join(&name), "ok\nline2\n").unwrap();
+            entries.push(untracked_entry(name));
+        }
+
+        let checks = AtomicUsize::new(0);
+        let got = count_untracked_lines_with(&root, &entries, |parent| {
+            checks.fetch_add(1, Ordering::SeqCst);
+            parent != refused_dir
+        });
+        assert_eq!(checks.load(Ordering::SeqCst), 2, "checked once per unique parent");
+        assert_eq!(got.len(), 10);
+        for i in 0..20 {
+            assert!(!got.contains_key(&format!("refused/f_{i:02}.txt")));
+        }
+        for i in 0..10 {
+            assert_eq!(got.get(&format!("allowed/f_{i:02}.txt")), Some(&2));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn count_untracked_lines_windows_refuses_symlink_files_and_links_leading_away() {
+        use crate::local_links::tests::{junction_to, link_to, REFUSED_TARGET};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("demo-app");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(root.join("good")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), "outside1\noutside2\n").unwrap();
+        for i in 0..10 {
+            fs::write(root.join(format!("good/ok_{i:02}.txt")), "one\ntwo\n").unwrap();
+        }
+
+        // A local directory junction containing a regular file behaves identically to origin/main.
+        let local_junc = root.join("local_junc");
+        junction_to(&outside, &local_junc);
+        let mut entries: Vec<PorcelainEntry> = (0..10)
+            .map(|i| untracked_entry(format!("good/ok_{i:02}.txt")))
+            .collect();
+        entries.push(untracked_entry("local_junc/secret.txt"));
+        let got = count_untracked_lines(&root, &entries);
+        assert_eq!(got.get("local_junc/secret.txt"), Some(&2));
+
+        // Symlink tests require Developer Mode or symlink privilege on Windows.
+        if !link_to(outside.join("secret.txt"), &root.join("good/escape_file.txt"), false) {
+            return;
+        }
+        link_to(REFUSED_TARGET, &root.join("good/away_file.txt"), false);
+        link_to(REFUSED_TARGET, &root.join("away_dir"), true);
+        link_to(REFUSED_TARGET, &dir.path().join("far"), true);
+        junction_to(&dir.path().join("far"), &root.join("away_junc"));
+
+        let mut sec_entries: Vec<PorcelainEntry> = (0..10)
+            .map(|i| untracked_entry(format!("good/ok_{i:02}.txt")))
+            .collect();
+        sec_entries.push(untracked_entry("good/escape_file.txt"));
+        sec_entries.push(untracked_entry("good/away_file.txt"));
+        for i in 0..20 {
+            sec_entries.push(untracked_entry(format!("away_dir/file_{i:02}.txt")));
+            sec_entries.push(untracked_entry(format!("away_junc/file_{i:02}.txt")));
+        }
+
+        let checks = AtomicUsize::new(0);
+        let sec = count_untracked_lines_with(&root, &sec_entries, |parent| {
+            checks.fetch_add(1, Ordering::SeqCst);
+            local_links::check(parent).is_ok()
+        });
+        // Only 3 unique parent folders: good, away_dir, away_junc.
+        assert_eq!(checks.load(Ordering::SeqCst), 3);
+        assert_eq!(sec.len(), 10);
+        assert!(!sec.contains_key("good/escape_file.txt"));
+        assert!(!sec.contains_key("good/away_file.txt"));
+        for i in 0..20 {
+            assert!(!sec.contains_key(&format!("away_dir/file_{i:02}.txt")));
+            assert!(!sec.contains_key(&format!("away_junc/file_{i:02}.txt")));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn count_untracked_lines_unix_refuses_symlink_files() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("demo-app");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(root.join("good")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), "outside1\noutside2\n").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("good/escape.txt")).unwrap();
+        let mut entries: Vec<PorcelainEntry> = (0..10)
+            .map(|i| {
+                let rel = format!("good/ok_{i:02}.txt");
+                fs::write(root.join(&rel), "one\ntwo\n").unwrap();
+                untracked_entry(rel)
+            })
+            .collect();
+        entries.push(untracked_entry("good/escape.txt"));
+        let got = count_untracked_lines(&root, &entries);
+        assert_eq!(got.len(), 10);
+        assert!(!got.contains_key("good/escape.txt"));
     }
 }
