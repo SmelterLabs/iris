@@ -529,13 +529,7 @@ pub async fn send_turn(
     let store = Arc::clone(&attachments.store);
     let sent = Arc::clone(&attachments.sent);
     let images = blocking(move || {
-        let sent_images: Vec<SentImage> = images
-            .iter()
-            .map(|image| {
-                let hash = image.hash();
-                SentImage { thumbnail: sent.store(&hash, &image.bytes), hash, name: image.name.clone() }
-            })
-            .collect();
+        let sent_images = sent.store_many(&images);
         for item in &staged {
             // A file Iris made that the agent was pointed at by path must stay readable.
             let by_path = on_this_computer && item.kind == AttachmentKind::File;
@@ -704,18 +698,111 @@ pub struct StoredImage {
 }
 
 pub fn stored_images(cache: &SentImageCache, paths: &[String], on_this_computer: bool) -> Vec<StoredImage> {
-    paths
-        .iter()
-        .map(|path| {
-            let hash = hash_from_stored_path(path);
-            let thumbnail = hash.as_deref().and_then(|hash| {
-                cache.thumbnail(hash).or_else(|| {
-                    on_this_computer.then(|| cache.adopt_from_disk(hash, path)).flatten()
-                })
+    stored_images_with(cache, paths, on_this_computer, |hash, path| cache.adopt_from_disk(hash, path))
+}
+
+fn stored_images_with<F>(
+    cache: &SentImageCache,
+    paths: &[String],
+    on_this_computer: bool,
+    adopt_one: F,
+) -> Vec<StoredImage>
+where
+    F: Fn(&str, &str) -> Option<String> + Sync,
+{
+    if paths.len() <= 1 || !on_this_computer {
+        return paths
+            .iter()
+            .map(|path| {
+                let hash = hash_from_stored_path(path);
+                let thumbnail = hash.as_deref().and_then(|hash| {
+                    cache.thumbnail(hash).or_else(|| {
+                        on_this_computer.then(|| adopt_one(hash, path)).flatten()
+                    })
+                });
+                StoredImage { path: path.clone(), hash, thumbnail }
+            })
+            .collect();
+    }
+
+    let mut results: Vec<StoredImage> = Vec::with_capacity(paths.len());
+    let mut miss_groups: Vec<(String, Vec<(usize, &str)>)> = Vec::new();
+    let mut group_for_hash: HashMap<String, usize> = HashMap::new();
+
+    for (idx, path) in paths.iter().enumerate() {
+        let hash = hash_from_stored_path(path);
+        let thumbnail = hash.as_deref().and_then(|h| cache.thumbnail(h));
+        if thumbnail.is_none() {
+            if let Some(ref h) = hash {
+                let group_idx = *group_for_hash.entry(h.clone()).or_insert_with(|| {
+                    let next = miss_groups.len();
+                    miss_groups.push((h.clone(), Vec::new()));
+                    next
+                });
+                miss_groups[group_idx].1.push((idx, path.as_str()));
+            }
+        }
+        results.push(StoredImage { path: path.clone(), hash, thumbnail });
+    }
+
+    if miss_groups.is_empty() {
+        return results;
+    }
+
+    let adopt_group = |hash: &str, entries: &[(usize, &str)]| -> Vec<(usize, Option<String>)> {
+        let mut adopted: Option<String> = None;
+        entries
+            .iter()
+            .map(|&(idx, path)| {
+                let thumb = adopted.clone().or_else(|| {
+                    let fresh = adopt_one(hash, path);
+                    if fresh.is_some() {
+                        adopted = fresh.clone();
+                    }
+                    fresh
+                });
+                (idx, thumb)
+            })
+            .collect()
+    };
+
+    if miss_groups.len() == 1 {
+        let (hash, entries) = &miss_groups[0];
+        for (idx, thumb) in adopt_group(hash, entries) {
+            results[idx].thumbnail = thumb;
+        }
+        return results;
+    }
+
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(crate::attachment_send::MAX_IMAGES_PER_MESSAGE)
+        .min(miss_groups.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let outcomes: Vec<Mutex<Vec<(usize, Option<String>)>>> =
+        (0..miss_groups.len()).map(|_| Mutex::new(Vec::new())).collect();
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let g = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if g >= miss_groups.len() {
+                    break;
+                }
+                let (hash, entries) = &miss_groups[g];
+                let resolved = adopt_group(hash, entries);
+                *outcomes[g].lock().unwrap_or_else(|e| e.into_inner()) = resolved;
             });
-            StoredImage { path: path.clone(), hash, thumbnail }
-        })
-        .collect()
+        }
+    });
+
+    for slot in outcomes {
+        for (idx, thumb) in slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            results[idx].thumbnail = thumb;
+        }
+    }
+    results
 }
 
 /// Thumbnails for the pictures of stored messages. A picture sent from this Iris is in its local
@@ -972,6 +1059,124 @@ mod tests {
         )])
         .unwrap();
         assert!(text.ends_with(&format!("- picture \"shot.png\" (image/png): /cache/images/upload_1.png\n{PICTURES_BLOCK_FOOTER}")));
+    }
+
+    #[test]
+    fn stored_images_parallelizes_local_adoptions_in_order_and_deduplicates_hashes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Barrier;
+
+        let dir = tempdir().unwrap();
+        let make_img = |r: u8, g: u8, b: u8, a: u8, fmt: image::ImageFormat| -> Vec<u8> {
+            let mut img = image::RgbaImage::from_pixel(24, 18, image::Rgba([r, g, b, 255]));
+            img.put_pixel(1, 1, image::Rgba([r, g, b, a]));
+            let mut out = Vec::new();
+            if fmt == image::ImageFormat::Jpeg {
+                image::DynamicImage::ImageRgba8(img)
+                    .to_rgb8()
+                    .write_to(&mut std::io::Cursor::new(&mut out), fmt)
+                    .unwrap();
+            } else {
+                image::DynamicImage::ImageRgba8(img)
+                    .write_to(&mut std::io::Cursor::new(&mut out), fmt)
+                    .unwrap();
+            }
+            out
+        };
+
+        let cached_bytes = make_img(10, 20, 30, 255, image::ImageFormat::Png);
+        let cached_hash = crate::attachment_send::image_hash(&cached_bytes);
+        let cached_path = dir.path().join(format!("api_{cached_hash}.png")).display().to_string();
+
+        let img1 = make_img(200, 40, 40, 255, image::ImageFormat::Png);
+        let h1 = crate::attachment_send::image_hash(&img1);
+        let p1 = dir.path().join(format!("api_{h1}.png"));
+        std::fs::write(&p1, &img1).unwrap();
+        let p1_missing = dir.path().join("missing_sub").join(format!("api_{h1}.png"));
+
+        let img2 = make_img(40, 200, 40, 120, image::ImageFormat::Png);
+        let h2 = crate::attachment_send::image_hash(&img2);
+        let p2 = dir.path().join(format!("api_{h2}.png"));
+        std::fs::write(&p2, &img2).unwrap();
+        let p2_missing = dir.path().join("missing_sub").join(format!("api_{h2}.png"));
+
+        let img3 = make_img(40, 40, 200, 255, image::ImageFormat::Jpeg);
+        let h3 = crate::attachment_send::image_hash(&img3);
+        let p3 = dir.path().join(format!("api_{h3}.jpg"));
+        std::fs::write(&p3, &img3).unwrap();
+
+        let corrupt_bytes = &img1[..16];
+        let h_corrupt = crate::attachment_send::image_hash(corrupt_bytes);
+        let p_corrupt = dir.path().join(format!("api_{h_corrupt}.png"));
+        std::fs::write(&p_corrupt, corrupt_bytes).unwrap();
+
+        // Single-path fast path stays on caller thread.
+        let caller = std::thread::current().id();
+        let solo_cache = SentImageCache::new(&dir.path().join("solo"));
+        let solo = stored_images_with(&solo_cache, &[p1.display().to_string()], true, |h, p| {
+            assert_eq!(std::thread::current().id(), caller, "single path must stay on caller thread");
+            solo_cache.adopt_from_disk(h, p)
+        });
+        assert!(solo[0].thumbnail.is_some());
+
+        // Mixed batch: cached hit, [missing, valid] duplicate hash, [valid, missing] duplicate hash,
+        // distinct uncached images, corrupt image, and non-matching path.
+        let paths = vec![
+            cached_path,
+            p1_missing.display().to_string(),
+            p2.display().to_string(),
+            "/srv/other/not-a-hash.png".to_string(),
+            p3.display().to_string(),
+            p_corrupt.display().to_string(),
+            p1.display().to_string(),
+            p2_missing.display().to_string(),
+        ];
+
+        let par_cache = SentImageCache::new(&dir.path().join("par"));
+        par_cache.store(&cached_hash, &cached_bytes).unwrap();
+        let seq_cache = SentImageCache::new(&dir.path().join("seq"));
+        seq_cache.store(&cached_hash, &cached_bytes).unwrap();
+
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let barrier = Barrier::new(cores.min(2));
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let h2_adopt_calls = AtomicUsize::new(0);
+        let par = stored_images_with(&par_cache, &paths, true, |h, p| {
+            if h == h2 {
+                h2_adopt_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            if h == h2 || h == h3 {
+                barrier.wait();
+            }
+            let res = par_cache.adopt_from_disk(h, p);
+            active.fetch_sub(1, Ordering::SeqCst);
+            res
+        });
+        if cores >= 2 {
+            assert!(peak.load(Ordering::SeqCst) >= 2, "distinct local adoptions must run concurrently");
+        }
+        assert_eq!(h2_adopt_calls.load(Ordering::SeqCst), 1, "duplicate hash after success must not re-adopt");
+
+        let seq: Vec<StoredImage> = paths
+            .iter()
+            .map(|path| {
+                let hash = hash_from_stored_path(path);
+                let thumbnail = hash
+                    .as_deref()
+                    .and_then(|h| seq_cache.thumbnail(h).or_else(|| seq_cache.adopt_from_disk(h, path)));
+                StoredImage { path: path.clone(), hash, thumbnail }
+            })
+            .collect();
+        assert_eq!(par, seq);
+        // Verify exact serial parity on duplicate-hash ordering:
+        assert!(par[1].thumbnail.is_none(), "missing path before valid path stays None");
+        assert!(par[6].thumbnail.is_some(), "valid path later adopts");
+        assert!(par[2].thumbnail.is_some(), "valid path first adopts");
+        assert_eq!(par[7].thumbnail, par[2].thumbnail, "later duplicate reuses adopted thumb");
+        assert!(par[5].thumbnail.is_none(), "corrupt image returns None");
     }
 
     #[test]

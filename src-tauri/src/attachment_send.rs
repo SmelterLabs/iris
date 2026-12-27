@@ -639,6 +639,25 @@ fn picture_data_url(bytes: &[u8], mime: &str) -> String {
     format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
+/// Unique suffix for atomic temporary writes in [`SentImageCache`].
+static SENT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    static SENT_MEMORY_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn sent_cache_worker_count(work_items: usize) -> usize {
+    if work_items <= 1 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(MAX_IMAGES_PER_MESSAGE)
+        .min(work_items)
+}
+
 /// Small pictures of what was sent, kept so the transcript can show them after a reload: the
 /// gateway's history holds only a marker and a path on its own host.
 pub struct SentImageCache {
@@ -654,6 +673,30 @@ impl SentImageCache {
         self.dir.join(format!("{hash}.{role}"))
     }
 
+    /// Write a cache entry atomically via a unique temp file so concurrent writers and readers
+    /// never observe partial files or collide on the same hash.
+    fn write_file(&self, hash: &str, role: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let dest = self.file(hash, role);
+        let seq = SENT_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = self.dir.join(format!(".{hash}.{role}.{}-{seq}.tmp", std::process::id()));
+        if let Err(err) = private_files::write(&tmp, bytes) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        match fs::rename(&tmp, &dest) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                // Content-addressed cache: another concurrent writer may have published the same hash.
+                if dest.is_file() {
+                    Ok(())
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
     fn read(&self, hash: &str, role: &str) -> Option<String> {
         if !is_hash(hash) {
             return None;
@@ -661,6 +704,28 @@ impl SentImageCache {
         let bytes = fs::read(self.file(hash, role)).ok()?;
         let mime = sniff_image(&bytes).map(|(mime, _)| mime)?;
         Some(picture_data_url(&bytes, mime))
+    }
+
+    fn store_image(&self, hash: &str, image: DynamicImage) -> Option<String> {
+        if !is_hash(hash) {
+            return None;
+        }
+        if let Some(existing) = self.read(hash, "thumb") {
+            return Some(existing);
+        }
+        private_files::create_dir_all(&self.dir).ok()?;
+        let (thumb, thumb_mime) =
+            encode_picture(&image.thumbnail(SENT_THUMBNAIL_EDGE, SENT_THUMBNAIL_EDGE), 82).ok()?;
+        self.write_file(hash, "thumb", &thumb).ok()?;
+        let larger = if image.width().max(image.height()) > SENT_PREVIEW_EDGE {
+            image.thumbnail(SENT_PREVIEW_EDGE, SENT_PREVIEW_EDGE)
+        } else {
+            image
+        };
+        if let Ok((preview, _)) = encode_picture(&larger, 86) {
+            let _ = self.write_file(hash, "full", &preview);
+        }
+        Some(picture_data_url(&thumb, thumb_mime))
     }
 
     /// Keep a transcript-sized and a larger copy of a picture. Returns the transcript picture.
@@ -671,20 +736,82 @@ impl SentImageCache {
         if let Some(existing) = self.read(hash, "thumb") {
             return Some(existing);
         }
+        #[cfg(test)]
+        SENT_MEMORY_DECODES.with(|c| c.set(c.get() + 1));
         let image = image::load_from_memory(bytes).ok()?;
-        private_files::create_dir_all(&self.dir).ok()?;
-        let (thumb, thumb_mime) =
-            encode_picture(&image.thumbnail(SENT_THUMBNAIL_EDGE, SENT_THUMBNAIL_EDGE), 82).ok()?;
-        private_files::write(&self.file(hash, "thumb"), &thumb).ok()?;
-        let larger = if image.width().max(image.height()) > SENT_PREVIEW_EDGE {
-            image.thumbnail(SENT_PREVIEW_EDGE, SENT_PREVIEW_EDGE)
-        } else {
-            image
-        };
-        if let Ok((preview, _)) = encode_picture(&larger, 86) {
-            let _ = private_files::write(&self.file(hash, "full"), preview);
+        self.store_image(hash, image)
+    }
+
+    /// Keep local copies for a batch of sent pictures, preserving input order.
+    pub fn store_many(&self, images: &[FittedImage]) -> Vec<SentImage> {
+        self.store_many_with(images, |hash, bytes| self.store(hash, bytes))
+    }
+
+    fn store_many_with<F>(&self, images: &[FittedImage], store_one: F) -> Vec<SentImage>
+    where
+        F: Fn(&str, &[u8]) -> Option<String> + Sync,
+    {
+        if images.len() <= 1 {
+            return images
+                .iter()
+                .map(|image| {
+                    let hash = image.hash();
+                    SentImage { thumbnail: store_one(&hash, &image.bytes), hash, name: image.name.clone() }
+                })
+                .collect();
         }
-        Some(picture_data_url(&thumb, thumb_mime))
+
+        let hashes: Vec<String> = images.iter().map(FittedImage::hash).collect();
+        let mut unique_indices: Vec<usize> = Vec::with_capacity(images.len());
+        let mut slot_for_item: Vec<usize> = Vec::with_capacity(images.len());
+        let mut seen: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::with_capacity(images.len());
+        for (idx, hash) in hashes.iter().enumerate() {
+            let slot = *seen.entry(hash.as_str()).or_insert_with(|| {
+                let next_slot = unique_indices.len();
+                unique_indices.push(idx);
+                next_slot
+            });
+            slot_for_item.push(slot);
+        }
+
+        let unique_thumbs: Vec<Option<String>> = if unique_indices.len() == 1 {
+            let idx = unique_indices[0];
+            vec![store_one(&hashes[idx], &images[idx].bytes)]
+        } else {
+            let workers = sent_cache_worker_count(unique_indices.len());
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let results: Vec<std::sync::Mutex<Option<Option<String>>>> =
+                (0..unique_indices.len()).map(|_| std::sync::Mutex::new(None)).collect();
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| loop {
+                        let u = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if u >= unique_indices.len() {
+                            break;
+                        }
+                        let idx = unique_indices[u];
+                        let thumb = store_one(&hashes[idx], &images[idx].bytes);
+                        *results[u].lock().unwrap_or_else(|e| e.into_inner()) = Some(thumb);
+                    });
+                }
+            });
+            results
+                .into_iter()
+                .map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner()).flatten())
+                .collect()
+        };
+
+        images
+            .iter()
+            .zip(hashes)
+            .zip(slot_for_item)
+            .map(|((image, hash), slot)| SentImage {
+                thumbnail: unique_thumbs[slot].clone(),
+                hash,
+                name: image.name.clone(),
+            })
+            .collect()
     }
 
     pub fn thumbnail(&self, hash: &str) -> Option<String> {
@@ -716,11 +843,7 @@ impl SentImageCache {
             }
         }
         let image = decode_picture(path).ok()?;
-        let mut bytes = Vec::new();
-        image
-            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
-            .ok()?;
-        self.store(hash, &bytes)
+        self.store_image(hash, image)
     }
 
     /// Drop the oldest copies beyond the limit.
@@ -1381,5 +1504,194 @@ mod tests {
         assert_eq!(cache.prune_to(2), 1);
         assert!(cache.thumbnail(&hashes[0]).is_none());
         assert!(cache.thumbnail(&hashes[2]).is_some());
+    }
+
+    fn count_tmp_files(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .map(|rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).count())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn adopt_from_disk_skips_png_roundtrip_and_matches_store_byte_for_byte() {
+        let dir = tempdir().unwrap();
+        let adopt_cache = SentImageCache::new(&dir.path().join("adopt"));
+        let ref_cache = SentImageCache::new(&dir.path().join("ref"));
+
+        let mut trans_rgba = image::RgbaImage::from_pixel(80, 60, image::Rgba([20, 140, 220, 255]));
+        trans_rgba.put_pixel(10, 10, image::Rgba([20, 140, 220, 90]));
+        let mut trans_png = Vec::new();
+        DynamicImage::ImageRgba8(trans_rgba)
+            .write_to(&mut std::io::Cursor::new(&mut trans_png), image::ImageFormat::Png)
+            .unwrap();
+
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("png", picture(90, 60, image::ImageFormat::Png)),
+            ("png", trans_png),
+            ("jpg", picture(100, 75, image::ImageFormat::Jpeg)),
+            ("webp", picture(64, 48, image::ImageFormat::WebP)),
+            ("gif", picture(48, 36, image::ImageFormat::Gif)),
+        ];
+
+        for (i, (ext, bytes)) in cases.iter().enumerate() {
+            let hash = image_hash(bytes);
+            let disk_path = if i % 2 == 0 {
+                let p = dir.path().join(format!("api_{hash}.{ext}"));
+                fs::write(&p, bytes).unwrap();
+                p
+            } else {
+                let digest: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+                let sub = dir.path().join(&digest);
+                fs::create_dir_all(&sub).unwrap();
+                let p = sub.join(format!("upload_{i}.{ext}"));
+                fs::write(&p, bytes).unwrap();
+                p
+            };
+
+            SENT_MEMORY_DECODES.with(|c| c.set(0));
+            let adopted = adopt_cache
+                .adopt_from_disk(&hash, &disk_path.display().to_string())
+                .expect("valid disk image must adopt");
+            assert_eq!(
+                SENT_MEMORY_DECODES.with(|c| c.get()),
+                0,
+                "adopt_from_disk must store decoded image directly without a PNG encode+decode round-trip"
+            );
+
+            // Reference: the old PNG round-trip through `store`.
+            let decoded = decode_picture(&disk_path).unwrap();
+            let mut png_buf = Vec::new();
+            decoded
+                .write_to(&mut std::io::Cursor::new(&mut png_buf), image::ImageFormat::Png)
+                .unwrap();
+            let expected = ref_cache.store(&hash, &png_buf).expect("reference store");
+            assert_eq!(SENT_MEMORY_DECODES.with(|c| c.get()), 1);
+            assert_eq!(adopted, expected, "thumbnail data URL mismatch for .{ext}");
+            assert_eq!(
+                fs::read(adopt_cache.file(&hash, "thumb")).unwrap(),
+                fs::read(ref_cache.file(&hash, "thumb")).unwrap(),
+                ".thumb bytes must match byte-for-byte for .{ext}"
+            );
+            assert_eq!(
+                fs::read(adopt_cache.file(&hash, "full")).unwrap(),
+                fs::read(ref_cache.file(&hash, "full")).unwrap(),
+                ".full bytes must match byte-for-byte for .{ext}"
+            );
+        }
+
+        // Corrupt and non-image files return None and leave no temp or cache files behind.
+        let corrupt = &cases[0].1[..20];
+        let corrupt_hash = image_hash(corrupt);
+        let corrupt_path = dir.path().join(format!("api_{corrupt_hash}.png"));
+        fs::write(&corrupt_path, corrupt).unwrap();
+        assert!(adopt_cache.adopt_from_disk(&corrupt_hash, &corrupt_path.display().to_string()).is_none());
+        assert!(!adopt_cache.file(&corrupt_hash, "thumb").exists());
+
+        let text_bytes = b"not an image";
+        let text_hash = image_hash(text_bytes);
+        let text_path = dir.path().join(format!("api_{text_hash}.png"));
+        fs::write(&text_path, text_bytes).unwrap();
+        assert!(adopt_cache.adopt_from_disk(&text_hash, &text_path.display().to_string()).is_none());
+
+        let oversized_hash = "a".repeat(32);
+        let oversized_path = dir.path().join(format!("api_{oversized_hash}.png"));
+        {
+            let mut f = fs::File::create(&oversized_path).unwrap();
+            std::io::Write::write_all(&mut f, &cases[0].1).unwrap();
+            f.set_len(64 * 1024 * 1024 + 1).unwrap();
+        }
+        assert!(adopt_cache.adopt_from_disk(&oversized_hash, &oversized_path.display().to_string()).is_none());
+        assert!(!adopt_cache.file(&oversized_hash, "thumb").exists());
+        assert_eq!(count_tmp_files(&adopt_cache.dir), 0);
+    }
+
+    #[test]
+    fn store_many_preserves_order_deduplicates_hashes_and_uses_bounded_parallelism() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Barrier;
+
+        let dir = tempdir().unwrap();
+        let cache = SentImageCache::new(&dir.path().join("attachments"));
+        assert!(cache.store_many(&[]).is_empty());
+
+        let img_a = picture(40, 30, image::ImageFormat::Png);
+        let img_b = picture(50, 30, image::ImageFormat::Jpeg);
+        let img_c = picture(32, 32, image::ImageFormat::WebP);
+        let img_d = picture(28, 24, image::ImageFormat::Gif);
+
+        // Single image runs inline on caller thread.
+        let caller = std::thread::current().id();
+        let solo = cache.store_many_with(
+            &[FittedImage { name: "solo.png".into(), mime: "image/png".into(), bytes: img_a.clone() }],
+            |h, b| {
+                assert_eq!(std::thread::current().id(), caller, "single image must stay on caller thread");
+                cache.store(h, b)
+            },
+        );
+        assert_eq!(solo.len(), 1);
+        assert!(solo[0].thumbnail.is_some());
+
+        // Multi-image batch: duplicates deduplicated, bounded parallelism exercised, order preserved.
+        let batch = vec![
+            FittedImage { name: "0-a.png".into(), mime: "image/png".into(), bytes: img_a.clone() },
+            FittedImage { name: "1-b.jpg".into(), mime: "image/jpeg".into(), bytes: img_b.clone() },
+            FittedImage { name: "2-dup-a.png".into(), mime: "image/png".into(), bytes: img_a.clone() },
+            FittedImage { name: "3-corrupt.png".into(), mime: "image/png".into(), bytes: vec![1, 2, 3, 4] },
+            FittedImage { name: "4-c.webp".into(), mime: "image/webp".into(), bytes: img_c.clone() },
+            FittedImage { name: "5-d.gif".into(), mime: "image/gif".into(), bytes: img_d.clone() },
+            FittedImage { name: "6-dup-b.jpg".into(), mime: "image/jpeg".into(), bytes: img_b.clone() },
+        ];
+        let unique_count = 5; // a, b, corrupt, c, d
+        let expected_workers = sent_cache_worker_count(unique_count);
+        let barrier = Barrier::new(expected_workers.min(2));
+        let calls = AtomicUsize::new(0);
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let hash_a = image_hash(&img_a);
+        let hash_b = image_hash(&img_b);
+        let par_cache = SentImageCache::new(&dir.path().join("par"));
+        let par = par_cache.store_many_with(&batch, |h, b| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            if h == hash_a || h == hash_b {
+                barrier.wait();
+            }
+            let out = par_cache.store(h, b);
+            active.fetch_sub(1, Ordering::SeqCst);
+            out
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), unique_count, "duplicate hashes must only store once");
+        if expected_workers >= 2 {
+            assert!(peak.load(Ordering::SeqCst) >= 2, "multi-image store_many must run concurrently");
+        }
+        assert!(peak.load(Ordering::SeqCst) <= MAX_IMAGES_PER_MESSAGE);
+
+        let seq_cache = SentImageCache::new(&dir.path().join("seq"));
+        let seq: Vec<SentImage> = batch
+            .iter()
+            .map(|img| {
+                let hash = img.hash();
+                SentImage { thumbnail: seq_cache.store(&hash, &img.bytes), hash, name: img.name.clone() }
+            })
+            .collect();
+        assert_eq!(par, seq);
+        assert!(par[3].thumbnail.is_none(), "corrupt entry returns None without breaking neighbors");
+        assert_eq!(par[0].thumbnail, par[2].thumbnail);
+        assert_eq!(par[1].thumbnail, par[6].thumbnail);
+        assert_eq!(count_tmp_files(&par_cache.dir), 0);
+
+        // Concurrent direct store calls for the exact same hash must not collide or leave .tmp files.
+        let race_cache = SentImageCache::new(&dir.path().join("race"));
+        let expected_thumb = seq[0].thumbnail.clone();
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| race_cache.store(&hash_a, &img_a)))
+                .collect();
+            for h in handles {
+                assert_eq!(h.join().unwrap(), expected_thumb);
+            }
+        });
+        assert_eq!(count_tmp_files(&race_cache.dir), 0);
     }
 }

@@ -330,6 +330,20 @@ pub fn clean_file_name(raw: &str, fallback: &str) -> String {
     }
 }
 
+/// Cap on concurrent workers when staging a batch of picked or dropped paths.
+const MAX_STAGE_WORKERS: usize = 8;
+
+fn stage_worker_count(work_items: usize) -> usize {
+    if work_items <= 1 {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(MAX_STAGE_WORKERS)
+        .min(work_items)
+}
+
 pub struct AttachmentStore {
     dir: PathBuf,
     counter: AtomicU64,
@@ -460,12 +474,50 @@ impl AttachmentStore {
 
     /// Stage several paths, keeping going after one fails.
     pub fn stage_paths(&self, paths: &[String], source: &str) -> StageOutcome {
+        self.stage_paths_with(paths, |raw| self.stage_path(raw, source))
+    }
+
+    fn stage_paths_with<F>(&self, paths: &[String], stage_one: F) -> StageOutcome
+    where
+        F: Fn(&str) -> Result<Result<StagedAttachment, String>, StageError> + Sync,
+    {
         let mut outcome = StageOutcome::default();
-        for raw in paths {
-            match self.stage_path(raw, source) {
-                Ok(Ok(staged)) => outcome.attachments.push(staged),
-                Ok(Err(folder)) => outcome.folders.push(folder),
-                Err(err) => outcome.errors.push(err),
+        if paths.len() <= 1 {
+            for raw in paths {
+                match stage_one(raw) {
+                    Ok(Ok(staged)) => outcome.attachments.push(staged),
+                    Ok(Err(folder)) => outcome.folders.push(folder),
+                    Err(err) => outcome.errors.push(err),
+                }
+            }
+            return outcome;
+        }
+
+        let workers = stage_worker_count(paths.len());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<Result<Result<StagedAttachment, String>, StageError>>>> =
+            (0..paths.len()).map(|_| std::sync::Mutex::new(None)).collect();
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= paths.len() {
+                        break;
+                    }
+                    let result = stage_one(&paths[idx]);
+                    *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+                });
+            }
+        });
+
+        for slot in slots {
+            if let Some(result) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                match result {
+                    Ok(Ok(staged)) => outcome.attachments.push(staged),
+                    Ok(Err(folder)) => outcome.folders.push(folder),
+                    Err(err) => outcome.errors.push(err),
+                }
             }
         }
         outcome
@@ -1000,6 +1052,178 @@ mod tests {
         assert_eq!(outcome.folders, vec![folder.display().to_string()]);
         let codes: Vec<&str> = outcome.errors.iter().map(|e| e.code.as_str()).collect();
         assert_eq!(codes, vec!["not_found", "invalid_path"]);
+    }
+
+    #[test]
+    fn stage_paths_preserves_input_order_and_uses_bounded_parallelism() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Barrier;
+
+        assert_eq!(stage_worker_count(0), 1);
+        assert_eq!(stage_worker_count(1), 1);
+        assert!((1..=MAX_STAGE_WORKERS).contains(&stage_worker_count(20)));
+
+        let dir = tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path().join("attachments"));
+        let caller = std::thread::current().id();
+        let one = ["/solo.txt".to_string()];
+        let solo = store.stage_paths_with(&one, |raw| {
+            assert_eq!(std::thread::current().id(), caller, "single item must stay on caller thread");
+            Ok(Err(raw.to_string()))
+        });
+        assert_eq!(solo.folders, vec!["/solo.txt".to_string()]);
+
+        let paths: Vec<String> = (0..12).map(|i| format!("/item-{i:02}")).collect();
+        let expected_workers = stage_worker_count(paths.len());
+        let barrier = Barrier::new(expected_workers.min(2));
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let outcome = store.stage_paths_with(&paths, |raw| {
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            if raw == "/item-00" || raw == "/item-01" {
+                barrier.wait();
+            }
+            let result = if raw.ends_with("02") || raw.ends_with("07") {
+                Ok(Err(raw.to_string()))
+            } else if raw.ends_with("04") || raw.ends_with("09") {
+                Err(StageError::new(raw, None, "not_found", format!("missing {raw}")))
+            } else {
+                Ok(Ok(StagedAttachment {
+                    id: format!("id-{raw}"),
+                    name: raw.to_string(),
+                    mime_type: "text/plain".to_string(),
+                    size: 1,
+                    kind: AttachmentKind::Text,
+                    source: "drop".to_string(),
+                    path: raw.to_string(),
+                    owned: false,
+                    width: None,
+                    height: None,
+                    thumbnail: None,
+                    uploaded: None,
+                }))
+            };
+            active.fetch_sub(1, Ordering::SeqCst);
+            result
+        });
+        if expected_workers >= 2 {
+            assert!(peak.load(Ordering::SeqCst) >= 2, "multi-path staging must run concurrently");
+        }
+        assert!(peak.load(Ordering::SeqCst) <= MAX_STAGE_WORKERS);
+        let att_names: Vec<&str> = outcome.attachments.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(
+            att_names,
+            vec!["/item-00", "/item-01", "/item-03", "/item-05", "/item-06", "/item-08", "/item-10", "/item-11"]
+        );
+        assert_eq!(outcome.folders, vec!["/item-02", "/item-07"]);
+        let err_names: Vec<&str> = outcome.errors.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(err_names, vec!["/item-04", "/item-09"]);
+    }
+
+    #[test]
+    fn stage_paths_handles_duplicates_mixed_formats_corrupt_and_oversized_cleanly() {
+        let dir = tempdir().unwrap();
+        let opaque_png = dir.path().join("0_opaque.png");
+        fs::write(&opaque_png, png_bytes(320, 240, 255)).unwrap();
+        let trans_png = dir.path().join("1_trans.png");
+        fs::write(&trans_png, png_bytes(40, 30, 80)).unwrap();
+        let jpg_path = dir.path().join("2_photo.jpg");
+        {
+            let mut out = Vec::new();
+            DynamicImage::ImageRgb8(image::RgbImage::from_pixel(36, 24, image::Rgb([30, 120, 210])))
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Jpeg)
+                .unwrap();
+            fs::write(&jpg_path, out).unwrap();
+        }
+        let webp_path = dir.path().join("3_web.webp");
+        {
+            let mut out = Vec::new();
+            DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(28, 20, image::Rgba([90, 40, 200, 255])))
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::WebP)
+                .unwrap();
+            fs::write(&webp_path, out).unwrap();
+        }
+        let gif_path = dir.path().join("4_anim.gif");
+        {
+            let mut out = Vec::new();
+            DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(20, 16, image::Rgba([20, 180, 90, 255])))
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Gif)
+                .unwrap();
+            fs::write(&gif_path, out).unwrap();
+        }
+        let corrupt_png = dir.path().join("5_corrupt.png");
+        fs::write(&corrupt_png, &png_bytes(12, 12, 255)[..20]).unwrap();
+        let oversized_png = dir.path().join("6_oversized.png");
+        {
+            let mut f = fs::File::create(&oversized_png).unwrap();
+            std::io::Write::write_all(&mut f, &png_bytes(4, 4, 255)).unwrap();
+            f.set_len(MAX_DECODE_BYTES + 1).unwrap();
+        }
+        let notes_txt = dir.path().join("7_notes.txt");
+        fs::write(&notes_txt, "hello world\n").unwrap();
+        let bin_file = dir.path().join("8_data.bin");
+        fs::write(&bin_file, &[0u8, 1, 2, 3, 255]).unwrap();
+        let folder = dir.path().join("9_folder");
+        fs::create_dir_all(&folder).unwrap();
+        let missing = dir.path().join("10_missing.png");
+
+        let paths = vec![
+            opaque_png.display().to_string(),
+            opaque_png.display().to_string(),
+            trans_png.display().to_string(),
+            corrupt_png.display().to_string(),
+            jpg_path.display().to_string(),
+            missing.display().to_string(),
+            webp_path.display().to_string(),
+            oversized_png.display().to_string(),
+            gif_path.display().to_string(),
+            folder.display().to_string(),
+            notes_txt.display().to_string(),
+            bin_file.display().to_string(),
+            "relative.png".to_string(),
+            opaque_png.display().to_string(),
+        ];
+
+        let par_store = AttachmentStore::new(dir.path().join("par_store"));
+        let seq_store = AttachmentStore::new(dir.path().join("seq_store"));
+        let par = par_store.stage_paths(&paths, "drop");
+        let mut seq = StageOutcome::default();
+        for raw in &paths {
+            match seq_store.stage_path(raw, "drop") {
+                Ok(Ok(s)) => seq.attachments.push(s),
+                Ok(Err(f)) => seq.folders.push(f),
+                Err(e) => seq.errors.push(e),
+            }
+        }
+
+        assert_eq!(par.attachments.len(), seq.attachments.len());
+        assert_eq!(par.folders, seq.folders);
+        assert_eq!(par.errors, seq.errors);
+        let unique_ids: HashSet<&str> = par.attachments.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(unique_ids.len(), par.attachments.len(), "duplicate paths must receive unique ids");
+        for (a, b) in par.attachments.iter().zip(seq.attachments.iter()) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.mime_type, b.mime_type);
+            assert_eq!(a.size, b.size);
+            assert_eq!(a.kind, b.kind);
+            assert_eq!(a.path, b.path);
+            assert_eq!((a.width, a.height), (b.width, b.height));
+            assert_eq!(a.thumbnail, b.thumbnail);
+            assert_eq!(par_store.get(&a.id).as_ref(), Some(a));
+        }
+        // Corrupt and oversized images downgrade cleanly to File with no thumbnail.
+        let corrupt_att = par.attachments.iter().find(|a| a.name == "5_corrupt.png").unwrap();
+        assert_eq!(corrupt_att.kind, AttachmentKind::File);
+        assert!(corrupt_att.thumbnail.is_none());
+        let oversized_att = par.attachments.iter().find(|a| a.name == "6_oversized.png").unwrap();
+        assert_eq!(oversized_att.kind, AttachmentKind::File);
+        assert!(oversized_att.thumbnail.is_none());
+        // Transparent PNG keeps PNG thumbnail; opaque PNG uses JPEG.
+        let trans_att = par.attachments.iter().find(|a| a.name == "1_trans.png").unwrap();
+        assert!(trans_att.thumbnail.as_deref().unwrap().starts_with("data:image/png;base64,"));
+        let opaque_thumb = par.attachments[0].thumbnail.as_deref().unwrap();
+        assert!(opaque_thumb.starts_with("data:image/jpeg;base64,"), "unexpected thumb: {opaque_thumb:.40}");
     }
 
     #[test]
