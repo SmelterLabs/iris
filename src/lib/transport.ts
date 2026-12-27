@@ -228,10 +228,15 @@ export const EVENTS_MISSED_EVENT = 'iris://events-missed';
 export const STREAM_STALE_MS = 35_000;
 /** Hidden for at least this long, the stream is replaced on return without asking. */
 export const HIDDEN_RECONNECT_MS = 5_000;
+/** Wait for a burst of browser `online` events to settle before checking the event stream. */
+export const ONLINE_DEBOUNCE_MS = 300;
 const WATCHDOG_INTERVAL_MS = 10_000;
+const EVENT_SOURCE_OPEN = 1;
 
 let lastEventAt = 0;
 let hiddenSince: number | null = null;
+let sawOffline = false;
+let onlineTimer: ReturnType<typeof setTimeout> | null = null;
 let watchdog: ReturnType<typeof setInterval> | null = null;
 let lifecycleAttached = false;
 
@@ -266,11 +271,18 @@ function followNewSession(): boolean {
 }
 whenSignedIn(followNewSession);
 
+function clearOnlineTimer(): void {
+  if (!onlineTimer) return;
+  clearTimeout(onlineTimer);
+  onlineTimer = null;
+}
+
 function openEventSource(replacement: boolean): EventSource {
   streamUrl = eventStreamUrl();
   const es = new EventSource(streamUrl);
   sharedEventSource = es;
   lastEventAt = Date.now();
+  sawOffline = false;
   // The browser reconnects an event stream by itself, but events sent while it was down are
   // gone (the server keeps no replay). Tell the app, so it can ask for what it missed. A
   // stream opened to replace a dead one counts as a reconnect from its first `open`.
@@ -285,17 +297,21 @@ function openEventSource(replacement: boolean): EventSource {
     void askWhyEnded(es).catch(() => {});
   });
   es.addEventListener('open', () => {
+    if (sharedEventSource !== es) return;
     lastEventAt = Date.now();
+    sawOffline = false;
     if (!streamIsDown) return;
     streamIsDown = false;
     notifyMissed();
   });
   es.addEventListener(HEARTBEAT_EVENT, () => {
+    if (sharedEventSource !== es) return;
     lastEventAt = Date.now();
   });
   es.addEventListener(EVENTS_MISSED_EVENT, () => {
+    if (sharedEventSource !== es) return;
     lastEventAt = Date.now();
-    if (sharedEventSource === es) notifyMissed();
+    notifyMissed();
   });
   for (const eventName of eventListeners.keys()) {
     attachEventType(es, eventName);
@@ -318,6 +334,7 @@ function ensureEventSource(): EventSource | null {
  * browser's own reconnect is waiting for nothing.
  */
 function replaceEventSource(): void {
+  clearOnlineTimer();
   if (!sharedEventSource) return;
   sharedEventSource.close();
   sharedEventSource = null;
@@ -346,9 +363,26 @@ function handleVisibility(): void {
   handleReturn();
 }
 
+function handleOffline(): void {
+  sawOffline = true;
+  clearOnlineTimer();
+}
+
+function isStreamHealthy(now: number): boolean {
+  if (!sharedEventSource || sawOffline || streamIsDown) return false;
+  if (sharedEventSource.readyState !== EVENT_SOURCE_OPEN) return false;
+  return !streamIsStale(now);
+}
+
 function handleOnline(): void {
-  // The network changed under the stream: the old connection belongs to the old network.
-  if (sharedEventSource) replaceEventSource();
+  if (!sharedEventSource) return;
+  clearOnlineTimer();
+  onlineTimer = setTimeout(() => {
+    onlineTimer = null;
+    if (!sharedEventSource) return;
+    if (isStreamHealthy(Date.now())) return;
+    replaceEventSource();
+  }, ONLINE_DEBOUNCE_MS);
 }
 
 function attachLifecycle(): void {
@@ -359,6 +393,7 @@ function attachLifecycle(): void {
   document.addEventListener('resume', handleReturn);
   window.addEventListener('pageshow', handleReturn);
   window.addEventListener('online', handleOnline);
+  window.addEventListener('offline', handleOffline);
   // Timers do not run while a page is frozen, so this only ever fires for a page on screen:
   // a stream that died without the page having been hidden.
   watchdog = setInterval(() => {
@@ -374,8 +409,11 @@ function detachLifecycle(): void {
   document.removeEventListener('resume', handleReturn);
   window.removeEventListener('pageshow', handleReturn);
   window.removeEventListener('online', handleOnline);
+  window.removeEventListener('offline', handleOffline);
   if (watchdog) clearInterval(watchdog);
   watchdog = null;
+  clearOnlineTimer();
+  sawOffline = false;
   hiddenSince = null;
 }
 
@@ -409,6 +447,7 @@ function attachEventType(es: EventSource, eventName: string): void {
   if (attachedTypes.has(eventName)) return;
   attachedTypes.add(eventName);
   es.addEventListener(eventName, (ev: Event) => {
+    if (sharedEventSource === es) lastEventAt = Date.now();
     const msg = ev as MessageEvent<string>;
     let payload: unknown = null;
     if (typeof msg.data === 'string' && msg.data.length > 0) {

@@ -4,6 +4,7 @@ import {
   EVENTS_MISSED_EVENT,
   HEARTBEAT_EVENT,
   HIDDEN_RECONNECT_MS,
+  ONLINE_DEBOUNCE_MS,
   STREAM_STALE_MS,
   _resetWebEventSourceForTest,
   listenEvent,
@@ -11,7 +12,11 @@ import {
 } from './transport';
 
 class FakeEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
   static instances: FakeEventSource[] = [];
+  readyState = FakeEventSource.CONNECTING;
   closed = false;
   listeners = new Map<string, Array<(ev: Event) => void>>();
 
@@ -24,12 +29,14 @@ class FakeEventSource {
   }
 
   emit(type: string, data: unknown = null) {
+    if (type === 'open') this.readyState = FakeEventSource.OPEN;
     const ev = { data: JSON.stringify(data) } as unknown as Event;
     for (const fn of this.listeners.get(type) ?? []) fn(ev);
   }
 
   close() {
     this.closed = true;
+    this.readyState = FakeEventSource.CLOSED;
   }
 }
 
@@ -128,8 +135,11 @@ describe('the web event stream on a device that freezes pages', () => {
     expect(FakeEventSource.instances).toHaveLength(1);
   });
 
-  it('replaces the stream when the network comes back', () => {
+  it('replaces the stream when the network comes back after going offline', () => {
+    window.dispatchEvent(new Event('offline'));
     window.dispatchEvent(new Event('online'));
+    expect(FakeEventSource.instances).toHaveLength(1);
+    vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS);
     expect(FakeEventSource.instances).toHaveLength(2);
     latest().emit('open');
     expect(reconnects).toBe(1);

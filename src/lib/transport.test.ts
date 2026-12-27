@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAppBootstrap, listAllJobs, listAllSessions, listenRunEvents } from './ipc';
 import { _resetPreviewBackendForTest } from './preview/backend';
 import {
+  HEARTBEAT_EVENT,
+  ONLINE_DEBOUNCE_MS,
+  STREAM_STALE_MS,
   _resetWebEventSourceForTest,
   _setReloadPageForTest,
   classifyHealthProbe,
@@ -17,8 +20,12 @@ import {
 import type { RunStreamPayload } from './types';
 
 class FakeEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
   static instances: FakeEventSource[] = [];
   url: string;
+  readyState = FakeEventSource.CONNECTING;
   closed = false;
   listeners = new Map<string, Array<(ev: Event) => void>>();
 
@@ -33,7 +40,8 @@ class FakeEventSource {
     this.listeners.set(type, list);
   }
 
-  emit(type: string, data: unknown) {
+  emit(type: string, data: unknown = null) {
+    if (type === 'open') this.readyState = FakeEventSource.OPEN;
     const ev = { data: JSON.stringify(data) } as unknown as Event;
     for (const fn of this.listeners.get(type) ?? []) {
       fn(ev);
@@ -42,6 +50,7 @@ class FakeEventSource {
 
   close() {
     this.closed = true;
+    this.readyState = FakeEventSource.CLOSED;
   }
 }
 
@@ -205,6 +214,158 @@ describe('transport (web backend mode)', () => {
     es.emit('open', null);
     expect(reconnects).toBe(1);
     unlisten();
+  });
+
+  describe('online/offline SSE stream lifecycle', () => {
+    let reconnects = 0;
+    let unlisten: () => void;
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+      reconnects = 0;
+      onEventsMissed(() => {
+        reconnects += 1;
+      });
+      unlisten = await listenEvent('iris://run-event', () => {});
+      FakeEventSource.instances[0].emit('open', null);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('ignores spurious online events (rapid and spaced) while the stream is OPEN and fresh', () => {
+      const first = FakeEventSource.instances[0];
+      // 5 rapid flaps inside the debounce window
+      for (let i = 0; i < 5; i += 1) {
+        window.dispatchEvent(new Event('online'));
+        vi.advanceTimersByTime(100);
+      }
+      vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS);
+      expect(FakeEventSource.instances).toHaveLength(1);
+      expect(first.closed).toBe(false);
+      expect(reconnects).toBe(0);
+
+      // 5 spaced flaps outside the debounce window, kept fresh by heartbeats & app events
+      for (let i = 0; i < 5; i += 1) {
+        vi.advanceTimersByTime(10_000);
+        first.emit(i % 2 === 0 ? HEARTBEAT_EVENT : 'iris://run-event', {});
+        window.dispatchEvent(new Event('online'));
+        vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS + 150);
+      }
+      expect(FakeEventSource.instances).toHaveLength(1);
+      expect(first.closed).toBe(false);
+      expect(reconnects).toBe(0);
+    });
+
+    it('coalesces a rapid offline -> online burst into one reconnect', () => {
+      const first = FakeEventSource.instances[0];
+      for (let i = 0; i < 5; i += 1) {
+        window.dispatchEvent(new Event('offline'));
+        vi.advanceTimersByTime(50);
+        window.dispatchEvent(new Event('online'));
+        vi.advanceTimersByTime(50);
+      }
+      expect(FakeEventSource.instances).toHaveLength(1);
+      vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS);
+      expect(first.closed).toBe(true);
+      expect(FakeEventSource.instances).toHaveLength(2);
+      expect(reconnects).toBe(0);
+      FakeEventSource.instances[1].emit('open', null);
+      expect(reconnects).toBe(1);
+    });
+
+    it('recovers after offline -> online even if readyState still reads OPEN, and cancels pending timer on offline', () => {
+      const first = FakeEventSource.instances[0];
+      window.dispatchEvent(new Event('offline'));
+      window.dispatchEvent(new Event('online'));
+      vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS - 50);
+      // Another offline cancels the pending online timer so nothing opens while offline.
+      window.dispatchEvent(new Event('offline'));
+      vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS * 2);
+      expect(FakeEventSource.instances).toHaveLength(1);
+      expect(first.closed).toBe(false);
+
+      // Once truly back online, the stream is replaced after the debounce window.
+      window.dispatchEvent(new Event('online'));
+      vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS);
+      expect(first.closed).toBe(true);
+      expect(FakeEventSource.instances).toHaveLength(2);
+      FakeEventSource.instances[1].emit('open', null);
+      expect(reconnects).toBe(1);
+    });
+
+    it.each([
+      ['CONNECTING', FakeEventSource.CONNECTING],
+      ['CLOSED', FakeEventSource.CLOSED],
+    ])('replaces a %s stream on online even without an offline event', (_label, state) => {
+      const first = FakeEventSource.instances[0];
+      first.readyState = state;
+      window.dispatchEvent(new Event('online'));
+      vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS);
+      expect(first.closed).toBe(true);
+      expect(FakeEventSource.instances).toHaveLength(2);
+      FakeEventSource.instances[1].emit('open', null);
+      expect(reconnects).toBe(1);
+    });
+
+    it('replaces a half-open stale stream on online even without an offline event', () => {
+      const first = FakeEventSource.instances[0];
+      vi.setSystemTime(Date.now() + STREAM_STALE_MS + 1000);
+      window.dispatchEvent(new Event('online'));
+      vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS);
+      expect(first.closed).toBe(true);
+      expect(FakeEventSource.instances).toHaveLength(2);
+      FakeEventSource.instances[1].emit('open', null);
+      expect(reconnects).toBe(1);
+    });
+
+    it('does not tear down a stream that already self-recovered before a trailing online event', () => {
+      const first = FakeEventSource.instances[0];
+      window.dispatchEvent(new Event('offline'));
+      first.readyState = FakeEventSource.CONNECTING;
+      first.emit('error', null);
+      // Browser EventSource reconnects on its own before the OS online event fires.
+      first.emit('open', null);
+      expect(reconnects).toBe(1);
+
+      window.dispatchEvent(new Event('online'));
+      vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS);
+      expect(FakeEventSource.instances).toHaveLength(1);
+      expect(first.closed).toBe(false);
+      expect(reconnects).toBe(1);
+    });
+
+    it('cancels a pending online timer when the last listener unsubscribes', () => {
+      const first = FakeEventSource.instances[0];
+      window.dispatchEvent(new Event('offline'));
+      window.dispatchEvent(new Event('online'));
+      vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS - 50);
+      unlisten();
+      expect(first.closed).toBe(true);
+
+      vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS * 2);
+      expect(FakeEventSource.instances).toHaveLength(1);
+      expect(reconnects).toBe(0);
+    });
+
+    it('cancels a pending online timer when another path already replaces the stream', () => {
+      const first = FakeEventSource.instances[0];
+      window.dispatchEvent(new Event('offline'));
+      window.dispatchEvent(new Event('online'));
+      vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS - 50);
+      // Watchdog / resume replaces the stream while the online debounce is pending.
+      vi.setSystemTime(Date.now() + STREAM_STALE_MS + 1000);
+      document.dispatchEvent(new Event('resume'));
+      expect(first.closed).toBe(true);
+      expect(FakeEventSource.instances).toHaveLength(2);
+
+      // When the original online debounce window elapses, the new stream stays untouched.
+      vi.advanceTimersByTime(ONLINE_DEBOUNCE_MS * 2);
+      expect(FakeEventSource.instances).toHaveLength(2);
+      expect(FakeEventSource.instances[1].closed).toBe(false);
+    });
   });
 });
 
