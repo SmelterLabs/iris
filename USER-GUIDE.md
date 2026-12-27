@@ -587,6 +587,8 @@ Hermes on each host owns your model providers, logins, API keys and fallback mod
 
 ### Choosing a model for a session
 
+Choose a supported model, then reopen the session model picker and select **Speed → Fast**. The model button shows **Fast**. This requests faster service without lowering reasoning effort and may cost more or use more quota. Choose **Normal** to turn it off. Switching models does not carry Fast over. If the gateway does not advertise Fast for that provider and model, the Speed row stays hidden.
+
 The model button sits in the row under the message box, next to the **+** (Attach), agent and folder buttons. It shows the model's logo and name, followed by the reasoning effort in use (for example **Fable 5.2 · High**). Click it, or type `/model` in the message box, to open the model picker above the message box.
 
 - **Pick a model:** click it. The picker closes and your next message uses that model.

@@ -86,7 +86,7 @@ export function withPendingAgent(pending: PendingSession, agent: AgentConfig): P
 
 function withPendingModel(
   pending: PendingSession,
-  model: (FavoriteModel & { reasoningEffort?: string }) | null,
+  model: (FavoriteModel & { reasoningEffort?: string; fastMode?: boolean }) | null,
   chosen: boolean,
 ): PendingSession {
   const request = { ...pending.request };
@@ -100,6 +100,8 @@ function withPendingModel(
   const next: PendingSession = { ...pending, request, modelChosen: chosen };
   if (model?.reasoningEffort) next.reasoningEffort = model.reasoningEffort;
   else delete next.reasoningEffort;
+  if (model?.fastMode != null) next.fastMode = model.fastMode;
+  else delete next.fastMode;
   return next;
 }
 
@@ -120,7 +122,7 @@ export function startingEffort(
 /** The user picked a model, or (`null`) the agent's own default. Either is their decision. */
 export function withChosenModel(
   pending: PendingSession,
-  model: (FavoriteModel & { reasoningEffort?: string }) | null,
+  model: (FavoriteModel & { reasoningEffort?: string; fastMode?: boolean }) | null,
 ): PendingSession {
   return withPendingModel(pending, model, true);
 }

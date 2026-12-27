@@ -58,6 +58,7 @@
     allowInheritEffort?: boolean;
     /** The reasoning effort sent for the current choice; null when none was sent. */
     reasoningEffort?: string | null;
+    fastMode?: boolean | null;
     /** The level a picked model gets while none was sent: the one the user last chose. */
     usualEffort?: string | null;
     /** Side of the trigger to open on when both sides have room. */
@@ -110,6 +111,7 @@
     showReasoning = false,
     allowInheritEffort = false,
     reasoningEffort = null,
+    fastMode = null,
     usualEffort = null,
     prefer = 'below',
     triggerId,
@@ -182,7 +184,7 @@
   {disabled}
   aria-haspopup="dialog"
   aria-expanded={open}
-  aria-label="{triggerAriaLabel ?? `Model: ${triggerName}. Change model`}{effortLabel
+  aria-label="{triggerAriaLabel ?? `Model: ${triggerName}. Change model`}{fastMode && !serving ? ", Fast mode" : ""}{effortLabel
     ? ` (reasoning effort: ${effortLabel.name})`
     : ''}"
   title={triggerTitle ?? undefined}
@@ -235,6 +237,9 @@
       </span>
     {/if}
   {/if}
+  {#if fastMode && !serving}
+    <span class="shrink-0" data-picker-trigger-fast>Fast</span>
+  {/if}
   {#if effortLabel && !serving}
     <span class="shrink-0 iris-dim" data-picker-trigger-effort title="Reasoning effort: {effortLabel.name}">
       <span aria-hidden="true">·</span>
@@ -254,6 +259,7 @@
   {showReasoning}
   {allowInheritEffort}
   {reasoningEffort}
+  {fastMode}
   {usualEffort}
   {defaultOption}
   {disabledModels}

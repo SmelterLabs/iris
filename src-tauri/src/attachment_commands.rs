@@ -468,6 +468,7 @@ pub async fn send_turn(
         })?;
         let pick = state.gateway.session_model_choice(&agent_id, session_id).map(|choice| {
             crate::session_link::ModelPick {
+                fast_mode: choice.fast_mode(),
                 model: choice.model,
                 provider: choice.provider,
                 effort: choice

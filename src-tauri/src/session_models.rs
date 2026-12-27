@@ -53,6 +53,14 @@ impl SessionModelChoice {
         })
     }
 
+    pub fn fast_mode(&self) -> Option<bool> {
+        match self.model_options.as_ref()?.get("service_tier")?.as_str()? {
+            "priority" => Some(true),
+            "normal" => Some(false),
+            _ => None,
+        }
+    }
+
     /// The reasoning effort the choice is sent with, when it carries one.
     pub fn reasoning_effort(&self) -> Option<String> {
         self.model_options
@@ -316,7 +324,7 @@ mod tests {
             SessionModelChoice::from_request_body(&json!({
                 "provider": "provider-alpha",
                 "model": "alpha-small",
-                "model_options": { "reasoning_effort": "high" },
+                "model_options": { "reasoning_effort": "high", "service_tier": "priority" },
             }))
             .expect("choice"),
         );
@@ -326,6 +334,7 @@ mod tests {
         assert_eq!(sent["model"], "alpha-small");
         assert_eq!(sent["provider"], "provider-alpha");
         assert_eq!(sent["model_options"]["reasoning_effort"], "high");
+        assert_eq!(sent["model_options"]["service_tier"], "priority");
         assert_eq!(sent["input"], "Hi");
         assert_eq!(sent["session_id"], "sess-1");
     }

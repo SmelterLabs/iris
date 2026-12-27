@@ -187,6 +187,8 @@ pub struct NormalizedSession {
     /// model. `None` for a session Iris sends no level for; the gateway reports none itself.
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub fast_mode: Option<bool>,
     pub status: String,
     pub pinned: bool,
     pub archived: bool,
@@ -757,6 +759,7 @@ impl GatewayClient {
         };
         if let Some(choice) = choice {
             session.reasoning_effort = choice.reasoning_effort();
+            session.fast_mode = choice.fast_mode();
             session.model = Some(choice.model);
             // The gateway's provider is the one that billed the last turn, which need not be
             // the one that serves the chosen model, so it is never kept beside the choice.
@@ -2495,6 +2498,7 @@ fn normalize_session(
         model: raw.model,
         provider: raw.billing_provider,
         reasoning_effort: None,
+        fast_mode: None,
         status,
         pinned: raw.pinned,
         archived: raw.archived,

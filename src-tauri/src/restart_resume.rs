@@ -1752,6 +1752,7 @@ async fn reconcile_claimed_entry(
             .session_model_choice(&entry.agent_id, &entry.session_id)
             .map(|choice| ModelPick {
                 effort: choice.reasoning_effort(),
+                fast_mode: choice.fast_mode(),
                 model: choice.model,
                 provider: choice.provider,
             });

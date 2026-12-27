@@ -257,6 +257,7 @@
     loadingModelOptions: boolean;
     /** The reasoning effort sent for this session; null when Iris sent none. */
     reasoningEffort?: string | null;
+    fastMode?: boolean | null;
     /** The reasoning effort level the user last chose, in any session. */
     usualEffort?: string | null;
     /** The roster the agent and folder controls beside the composer choose from. */
@@ -415,6 +416,7 @@
     modelOptions,
     loadingModelOptions,
     reasoningEffort = null,
+    fastMode = null,
     usualEffort = null,
     hosts,
     agents,
@@ -4012,6 +4014,7 @@
               activeLabel="active"
               showReasoning
               {reasoningEffort}
+              {fastMode}
               {usualEffort}
               prefer="above"
               defaultOption={session.localOnly

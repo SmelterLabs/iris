@@ -1142,6 +1142,7 @@ pub struct ModelPick {
     pub model: String,
     pub provider: Option<String>,
     pub effort: Option<String>,
+    pub fast_mode: Option<bool>,
 }
 
 /// A picture sent with a message.
@@ -3438,6 +3439,19 @@ impl HostLink {
             }
         }
 
+        // Speed is a separate session control, not part of the model mutation.
+        // Reapply on submission (including after reconnect); never run on a refused tier.
+        if let Some(fast) = pick.and_then(|p| p.fast_mode) {
+            let mut params = json!({
+                "session_id": session_id, "key": "fast",
+                "value": if fast { "fast" } else { "normal" },
+            });
+            if let Some(profile) = profile {
+                params["profile"] = json!(profile);
+            }
+            conn.call("config.set", params, CALL_TIMEOUT).await?;
+        }
+
         let mut attachments: Vec<Value> = Vec::new();
         for image in &images {
             let (path, mime) = stage_image(&conn, profile, session_id, image).await?;
@@ -4804,6 +4818,11 @@ pub fn pick_from_body(body: &Value) -> Option<ModelPick> {
         model: model.to_string(),
         provider: text(body.get("provider")),
         effort: text(body.pointer("/model_options/reasoning_effort")),
+        fast_mode: match body.pointer("/model_options/service_tier").and_then(Value::as_str) {
+            Some("priority") => Some(true),
+            Some("normal") => Some(false),
+            _ => None,
+        },
     })
 }
 

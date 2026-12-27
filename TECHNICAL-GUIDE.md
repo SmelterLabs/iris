@@ -148,6 +148,8 @@ On Unix, Iris closes what it keeps there to other accounts ([private files](src-
 
 ## Interface contracts
 
+Session speed: the composer checks `capabilities[model].fast === true` on the selected provider. An explicit speed travels with the session choice as `model_options.service_tier` (`priority` or `normal`) over HTTP. Native submissions apply session-scoped `config.set` with key `fast` before `prompt.submit`, including restart recovery. A refusal stops submission; no profile default is written.
+
 [Inline media](docs/conversation.md#inline-media-in-replies) belongs to the mounted reply. A refreshed session summary can reach the same keyed reply repeatedly. Rebuilding a video even from a cached URL resets playback and starts metadata sizing again, so the renderer retains unchanged players. Fullscreen uses the same player and browser controls. Run the [chat media check](src/dev/check_chat_media.py) against the dev server with Python Playwright, Chromium and FFmpeg to verify playback, keyboard focus and scroll across refreshes.
 
 ### Audio and video streaming

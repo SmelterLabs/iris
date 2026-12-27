@@ -48,6 +48,7 @@ export interface PendingSession {
    * in `sessionSetup.ts`).
    */
   reasoningEffort?: string;
+  fastMode?: boolean;
   /**
    * True while the folder was not chosen for this session: `request.cwd` is then the agent's
    * default folder (or absent), and follows the agent when another one is chosen.
@@ -222,6 +223,7 @@ export function pendingRecordsToPersist(
       draft,
       pinned: p.pinned,
       ...(p.reasoningEffort ? { reasoningEffort: p.reasoningEffort } : {}),
+      ...(p.fastMode != null ? { fastMode: p.fastMode } : {}),
       ...(chips.length > 0 ? { attachments: chipsToStore(chips) } : {}),
       ...(p.folderAuto ? { folderAuto: true } : {}),
       ...(p.modelChosen ? { modelChosen: true } : {}),
@@ -280,6 +282,7 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
         draft: typeof rec.draft === 'string' ? rec.draft : '',
         pinned: rec.pinned === true,
         ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(typeof rec.fastMode === 'boolean' ? { fastMode: rec.fastMode } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(rec.folderAuto === true ? { folderAuto: true } : {}),
         ...(modelChosen ? { modelChosen: true } : {}),
@@ -331,6 +334,7 @@ export function restorePendingSessions(
       createdAt: rec.createdAt,
       pinned: rec.pinned,
       ...(rec.reasoningEffort ? { reasoningEffort: rec.reasoningEffort } : {}),
+      ...(rec.fastMode != null ? { fastMode: rec.fastMode } : {}),
       ...(rec.folderAuto ? { folderAuto: true } : {}),
       ...(rec.modelChosen ? { modelChosen: true } : {}),
     });

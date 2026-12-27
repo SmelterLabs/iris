@@ -4584,11 +4584,14 @@
           provider,
           model,
           // A model without a reasoning control is sent no level.
-          ...(level ? { model_options: { reasoning_effort: level } } : {}),
+          ...(level || pending.fastMode != null ? { model_options: {
+            ...(level ? { reasoning_effort: level } : {}),
+            ...(pending.fastMode != null ? { service_tier: pending.fastMode ? 'priority' : 'normal' } : {}),
+          } } : {}),
         });
         // A level the user picked for this session must take effect before the message goes
         // out. A level nobody picked for it must never be the reason a first message fails.
-        if (pending.reasoningEffort) await applied;
+        if (pending.reasoningEffort || pending.fastMode != null) await applied;
         const levelAccepted = await applied.then(
           () => true,
           () => false,
@@ -4612,6 +4615,7 @@
     const real: SessionSummary = {
       ...created,
       reasoningEffort: effort,
+      fastMode: pending.fastMode,
       pinned: created.pinned || pending.pinned,
       updatedAt: Math.max(created.updatedAt, Math.floor(Date.now() / 1000)),
       // The message just sent counts at once; the gateway's own count follows.
@@ -4914,8 +4918,11 @@
       model: selection.model,
     };
     // The session picker reports a level for every model that has one.
-    if (selection.reasoningEffort) {
-      body.model_options = { reasoning_effort: selection.reasoningEffort };
+    if (selection.reasoningEffort || selection.fastMode != null || s.fastMode) {
+      body.model_options = {
+        ...(selection.reasoningEffort ? { reasoning_effort: selection.reasoningEffort } : {}),
+        ...(selection.fastMode != null || s.fastMode ? { service_tier: selection.fastMode ? 'priority' : 'normal' } : {}),
+      };
     }
     await setSessionModel(s.agentId, s.id, body);
     // A model picked by hand ends the fallback marker of the latest turn.
@@ -4927,6 +4934,7 @@
       model: selection.model,
       provider: selection.provider,
       reasoningEffort: selection.reasoningEffort ?? null,
+      fastMode: selection.fastMode ?? false,
     });
   }
 
@@ -5471,6 +5479,7 @@
           loadingSkills={Boolean(loadingSkillsByAgent[selectedSession.agentId])}
           modelOptions={modelOptionsByAgent[selectedSession.agentId] ?? null}
           loadingModelOptions={Boolean(loadingModelsByAgent[selectedSession.agentId])}
+          fastMode={(selectedSession.localOnly ? selectedPending?.fastMode : selectedSession.fastMode) ?? false}
           reasoningEffort={selectedSession.localOnly
             ? startingEffort(findPending(selKey), usualEffort)
             : (selectedSession.reasoningEffort ?? null)}

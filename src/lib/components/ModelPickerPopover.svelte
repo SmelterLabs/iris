@@ -69,6 +69,7 @@
     allowInheritEffort?: boolean;
     /** The level sent for what is being picked for; null when none was sent. */
     reasoningEffort: string | null;
+    fastMode?: boolean | null;
     /** The level a picked model gets while none was sent: the one the user last chose. */
     usualEffort: string | null;
     /** First row for "no specific model"; null when a model must be chosen. */
@@ -106,7 +107,9 @@
     showReasoning,
     allowInheritEffort = false,
     reasoningEffort,
+    fastMode = null,
     usualEffort,
+
     defaultOption,
     disabledModels = [],
     unset = false,
@@ -325,6 +328,11 @@
         )
       : null,
   );
+  const supportsFast = $derived.by(() => {
+    if (fastMode === null || !effort) return false;
+    const caps = providerBySlug.get(effort.provider)?.capabilities?.[effort.model];
+    return !!caps && typeof caps === 'object' && 'fast' in caps && caps.fast === true;
+  });
   /** The one level of the effort control the arrow keys land on. */
   const effortStop = $derived<ReasoningEffort | 'inherit' | null>(
     effort
@@ -424,6 +432,7 @@
     modelId?: string,
     level?: ReasoningEffort | null,
     levelChosen = false,
+    speed = fastMode,
   ) {
     if (saving || localBusy || pending) return;
     if (localModelContext && providerBySlug.get(providerSlug ?? '')?.isUserDefined && (localLoading || localListFailed)) return;
@@ -432,6 +441,8 @@
           provider: providerSlug,
           model: modelId,
           reasoningEffort: showReasoning ? (level ?? undefined) : undefined,
+          ...(supportsFast && speed != null && providerSlug === effort?.provider && modelId === effort.model
+            ? { fastMode: speed } : {}),
           ...(showReasoning && (level || (allowInheritEffort && level === null)) && levelChosen
             ? { effortChosen: true as const } : {}),
         } : null;
@@ -938,6 +949,22 @@
       {/if}
     </div>
 
+    {#if supportsFast && effort}
+      {@const target = effort}
+      <div class="iris-picker-effort iris-hairline-t">
+        <span class="iris-picker-effort-label">Speed</span>
+        <div class="iris-picker-segmented" role="group" aria-label="Response speed">
+          {#each [false, true] as fast}
+            <button type="button" data-nav data-fast={fast} aria-pressed={fastMode === fast}
+              disabled={saving || localBusy || !!pending}
+              onclick={() => pick(target.provider, target.model, target.current, false, fast)}>
+              {fast ? 'Fast' : 'Normal'}
+            </button>
+          {/each}
+        </div>
+        <span class="text-[11px] iris-dim">Fast may cost more.</span>
+      </div>
+    {/if}
     <!-- Reasoning effort of the model in use; a click applies it. -->
     {#if showReasoning}
       <div class="iris-picker-effort iris-hairline-t" data-picker-effort>

@@ -94,7 +94,7 @@ const ALPHA_OPTIONS: ModelOptionsResponse = {
       models: ['beta-one', 'beta-two'],
       capabilities: {
         'beta-one': { reasoning_efforts: ['low', 'medium', 'high'] },
-        'beta-two': { reasoning_efforts: ['none', 'low', 'high', 'max'] },
+        'beta-two': { fast: true, reasoning_efforts: ['none', 'low', 'high', 'max'] },
       },
     }),
   ],
@@ -718,6 +718,22 @@ describe('shared model picker', () => {
       expect(pressedEffort(await openPicker())).toEqual([shown]);
       reset();
     }
+  });
+
+  it('changes speed independently of effort and only for a supported session model', async () => {
+    for (const fastMode of [false, true]) {
+      const props = renderSessionPicker({ fastMode, reasoningEffort: 'high' });
+      const panel = await openPicker();
+      expect(!!trigger().querySelector('[data-picker-trigger-fast]')).toBe(fastMode);
+      buttonByText(panel, fastMode ? 'Normal' : 'Fast').click();
+      await settle();
+      expect(props.onSelect).toHaveBeenCalledExactlyOnceWith({
+        provider: 'provider-beta', model: 'beta-two', reasoningEffort: 'high', fastMode: !fastMode,
+      });
+      reset();
+    }
+    renderSessionPicker({ fastMode: false, currentModel: 'beta-one' });
+    expect((await openPicker()).querySelector('[data-fast]')).toBeNull();
   });
 
   it('applies a level to the model in use at once and closes', async () => {

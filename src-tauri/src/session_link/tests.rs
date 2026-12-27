@@ -328,7 +328,7 @@ fn run_ids_carry_the_admission() {
 #[test]
 fn a_model_choice_is_read_from_the_request_the_interface_sends() {
     let pick = pick_from_body(&json!({ "provider": "provider-a", "model": " model-a ", "model_options": { "reasoning_effort": "high" } })).unwrap();
-    assert_eq!(pick, ModelPick { model: "model-a".into(), provider: Some("provider-a".into()), effort: Some("high".into()) });
+    assert_eq!(pick, ModelPick { model: "model-a".into(), provider: Some("provider-a".into()), effort: Some("high".into()), fast_mode: None });
     assert!(pick_from_body(&json!({ "model": "  " })).is_none());
     assert!(pick_from_body(&json!({ "provider": "provider-a" })).is_none());
 }
@@ -598,6 +598,23 @@ async fn a_question_of_the_agent_is_answered_over_the_connection() {
 }
 
 #[tokio::test]
+async fn speed_is_session_scoped_and_can_be_turned_off() {
+    let fake = Fake::start(basic(|method, _| {
+        (method == "config.set").then(|| Reply::Ok(json!({ "key": "fast" })))
+    })).await;
+    let bench = bench(&fake);
+    for (tier, id) in [("priority", "sub-1"), ("normal", "sub-2")] {
+        let pick = pick_from_body(&json!({"model":"model-a", "model_options":{"service_tier":tier}})).unwrap();
+        bench.link.send_turn(SID, "Hello", Vec::new(), Some(&pick), id).await.unwrap();
+    }
+    let calls = fake.calls("config.set");
+    assert_eq!(calls[0]["session_id"], SID);
+    assert_eq!(calls[0]["key"], "fast");
+    assert_eq!(calls[0]["value"], "fast");
+    assert_eq!(calls[1]["value"], "normal");
+}
+
+#[tokio::test]
 async fn the_session_takes_the_model_chosen_in_iris() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&attempts);
@@ -613,7 +630,7 @@ async fn the_session_takes_the_model_chosen_in_iris() {
     }))
     .await;
     let bench = bench(&fake);
-    let pick = ModelPick { model: "model-b".into(), provider: Some("provider-b".into()), effort: Some("high".into()) };
+    let pick = ModelPick { model: "model-b".into(), provider: Some("provider-b".into()), effort: Some("high".into()), fast_mode: None };
     bench.link.send_turn(SID, "Hello", Vec::new(), Some(&pick), "sub-1").await.expect("send");
 
     let mutations = fake.calls("session.mutate");
@@ -636,7 +653,7 @@ async fn a_message_still_runs_on_the_chosen_model_when_the_session_cannot_be_cha
     }))
     .await;
     let bench = bench(&fake);
-    let pick = ModelPick { model: "model-b".into(), provider: None, effort: None };
+    let pick = ModelPick { model: "model-b".into(), provider: None, effort: None, fast_mode: None };
     bench.link.send_turn(SID, "Hello", Vec::new(), Some(&pick), "sub-1").await.expect("send");
     assert_eq!(fake.calls("prompt.submit")[0]["model_override"], json!({ "model": "model-b" }));
 }

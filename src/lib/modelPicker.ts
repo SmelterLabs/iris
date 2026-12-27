@@ -306,6 +306,7 @@ export interface ModelPickerSelection {
   model: string;
   /** A level the model offers; only sent by pickers that show the reasoning effort control. */
   reasoningEffort?: string;
+  fastMode?: boolean;
   /**
    * True when the level itself was clicked. Absent when it only came along with a click on
    * the model, so the surface can tell a level the user asked for from one that was carried.
