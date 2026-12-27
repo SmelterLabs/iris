@@ -6,9 +6,9 @@
     rawMessagePreview,
     summarizeMessageRoles,
   } from '../environmentTab';
-  import { getSessionMessages } from '../ipc';
+  import { exportSessionMessages, getSessionMessages } from '../ipc';
   import { saveTextAsFile } from '../saveFile';
-  import { readWholeTranscript } from '../sessionTranscript';
+  import { EXPORT_FALLBACK_PAGE_LIMIT, readWholeTranscript } from '../sessionTranscript';
   import {
     DASH,
     formatCompactTokens,
@@ -26,6 +26,8 @@
     onBack: () => void;
     /** Reads one page of stored messages: the newest, or the one before a cursor. Override for tests. */
     loadMessages?: (agentId: string, sessionId: string, beforeCursor: string | null) => Promise<unknown>;
+    /** Optional single-query whole-transcript export loader (`null` falls back to paging). Override for tests. */
+    loadExport?: (agentId: string, sessionId: string) => Promise<unknown | null>;
   }
 
   let {
@@ -34,6 +36,7 @@
     lastUsage,
     onBack,
     loadMessages = defaultLoadMessages,
+    loadExport,
   }: Props = $props();
 
   function defaultLoadMessages(agentId: string, sessionId: string, beforeCursor: string | null): Promise<unknown> {
@@ -102,12 +105,21 @@
     const figures = { metrics, lastUsage };
     exportRun = { key, state: 'busy', text: 'Reading messages…' };
     try {
+      const usingDefaultLoader = loadMessages === defaultLoadMessages;
+      const exportLoader = loadExport ?? (usingDefaultLoader ? exportSessionMessages : undefined);
       const list = target.localOnly
         ? []
         : await readWholeTranscript(
-            (cursor) => loadMessages(target.agentId, target.id, cursor),
+            (cursor) =>
+              usingDefaultLoader
+                ? getSessionMessages(target.agentId, target.id, EXPORT_FALLBACK_PAGE_LIMIT, undefined, cursor)
+                : loadMessages(target.agentId, target.id, cursor),
             (count) => {
               exportRun = { key, state: 'busy', text: `Reading messages… ${count}` };
+            },
+            {
+              loadWhole: exportLoader ? () => exportLoader(target.agentId, target.id) : undefined,
+              pageLimit: usingDefaultLoader ? EXPORT_FALLBACK_PAGE_LIMIT : SESSION_MESSAGES_PAGE_LIMIT,
             },
           );
       const json = buildSessionExportJson({ session: target, ...figures, messages: list });

@@ -451,6 +451,13 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
     except Exception as exc:
         logger.warning("iris-gateway-bridge: message forks unavailable: %s", exc)
     try:
+        # Single-query whole-chat transcript export (see session_export.py).
+        from . import session_export
+
+        session_export.install(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: session export route unavailable: %s", exc)
+    try:
         # Fallback model chain of the profile, and the switches it causes (see model_chain.py).
         from . import model_chain
 

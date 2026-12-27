@@ -820,6 +820,25 @@ async fn get_session_messages(
         .map_err(|e| e.to_string())
 }
 
+/// Optional single-query whole-transcript export via `iris-gateway-bridge`. Returns `None` when
+/// unavailable (or on native hosts that never fall back to `:8642`) so the caller pages instead.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn export_session_messages(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+) -> Result<Option<Value>, String> {
+    let cfg = state.snapshot_config()?;
+    if state.links.host_link_for_agent(&cfg, &agent_id).is_some() {
+        return Ok(None);
+    }
+    state
+        .gateway
+        .export_session_messages(&cfg, &agent_id, &session_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The chats of one agent whose messages hold the words of `query`, where the host can search.
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn search_messages(
@@ -1955,6 +1974,7 @@ pub fn run() {
             rewind_session,
             compress_session,
             get_session_messages,
+            export_session_messages,
             search_messages,
             list_skills,
             get_model_options,

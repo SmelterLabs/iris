@@ -652,6 +652,14 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             )
             .await,
         ),
+        "export_session_messages" => map_cmd(
+            super::export_session_messages(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+            )
+            .await,
+        ),
         "search_messages" => map_cmd(
             super::search_messages(state, req_arg(&args, "agentId")?, req_arg(&args, "query")?).await,
         ),

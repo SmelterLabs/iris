@@ -44,6 +44,7 @@ All routes also exist under `/p/<profile>`.
 | Method and path | Section |
 |---|---|
 | `GET /api/sessions/{id}/messages` (revision header), `POST /api/iris/sessions/{id}/fork-through` | [Message forks](#message-forks) |
+| `GET /api/iris/sessions/{id}/export` | [Session Transcript Export](#session-transcript-export) |
 | `GET /api/sessions` (added fields), `POST /api/sessions` (`cwd`) | [Session Fields](#session-fields) |
 | `GET /api/iris/providers/auth`, `POST /api/iris/providers/{id}/login`, `GET` / `DELETE /api/iris/providers/{id}/login/{session}`, `PUT /api/iris/providers/{id}/api-key` | [Provider Sign-in Routes](#provider-sign-in-routes) |
 | `GET /api/iris/auth/pool`, `POST /api/iris/auth/pool/{provider}/priority`, `/reset`, `/label`, `/order` | [Account Pool Routes](#account-pool-routes) |
@@ -76,6 +77,10 @@ The **Fork from here** button uses an optional extension for Hermes gateways wit
 The bridge checks the routed session, active runs, leases and revision before copying active rows in persisted id order within one write transaction. The copy includes all earlier pages, keeps completed tool pairs and stops before any tool requests attached to the selected reply. It has a new API session id and a branch marker. The original stays open and unchanged. No prompts are submitted and no tools execute. Malformed requests, stale or ineligible rows, incomplete exchanges and unsupported stores fail without calling the whole-chat fork route.
 
 `tests/test_message_forks.py` runs against synthetic SQLite data. When Hermes persistence is importable, it also creates a temporary Hermes store, forks past a page boundary and appends to the child.
+
+## Session Transcript Export
+
+`GET /api/iris/sessions/{id}/export` reads a session's full display transcript (including compression ancestors) in a single read-only query in oldest-first order, projected through the gateway's `_message_response` allow-list. This avoids repeated lineage scans and sequential `before_cursor` round trips during whole-chat exports. It enforces bearer authentication, validates the session id, returns a bridge-typed `404` (`session_not_found`) for unknown sessions, and returns `413` (`export_too_large`) above 50,000 messages or 60 MiB so Iris falls back transparently to paged reads.
 
 ## Provider Sign-in Routes
 

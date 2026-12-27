@@ -522,4 +522,57 @@ describe('ContextUsageDetail', () => {
     await vi.waitFor(() => expect(exportStatus()).toBeNull());
     expect(saveMock.saveTextAsFile).toHaveBeenCalledTimes(1);
   });
+
+  it('uses single-query loadExport in 1 request and falls back to paged loadMessages when null', async () => {
+    const all: PersistedMessage[] = Array.from({ length: 500 }, (_, i) => ({
+      id: i + 1,
+      role: i % 2 ? 'assistant' : 'user',
+      content: `Message ${i + 1}`,
+    }));
+    const loadMessages = pagedChat(500);
+    const loadExport = vi.fn().mockResolvedValueOnce({
+      bridge: { version: 1 },
+      object: 'list',
+      session_id: SESSION.id,
+      data: all,
+      pagination: { limit: null, offset: 0, order: 'oldest', returned: 500, has_more: false, next_cursor: null },
+    });
+    mounted = mount(ContextUsageDetail, {
+      target: document.body,
+      props: { session: SESSION, metrics: METRICS, lastUsage: null, onBack: vi.fn(), loadMessages, loadExport },
+    });
+    await settle();
+
+    exportButton().click();
+    await vi.waitFor(() => expect(saveMock.saveTextAsFile).toHaveBeenCalledTimes(1));
+    const singleExport = JSON.parse(saveMock.saveTextAsFile.mock.calls[0][1]).messages;
+    expect(singleExport).toEqual(all);
+    expect(loadExport).toHaveBeenCalledTimes(1);
+    expect(loadMessages).toHaveBeenCalledTimes(0);
+
+    // When the bridge route is absent (null), transparent fallback produces identical messages.
+    loadExport.mockResolvedValueOnce(null);
+    exportButton().click();
+    await vi.waitFor(() => expect(saveMock.saveTextAsFile).toHaveBeenCalledTimes(2));
+    const fallbackExport = JSON.parse(saveMock.saveTextAsFile.mock.calls[1][1]).messages;
+    expect(fallbackExport).toEqual(singleExport);
+    expect(loadMessages).toHaveBeenCalledTimes(3);
+  });
+
+  it('saves nothing and shows alert when single-query loadExport fails', async () => {
+    const loadMessages = pagedChat(500);
+    const loadExport = vi.fn().mockRejectedValue(new Error('gateway returned HTTP 404: Session not found'));
+    mounted = mount(ContextUsageDetail, {
+      target: document.body,
+      props: { session: SESSION, metrics: METRICS, lastUsage: null, onBack: vi.fn(), loadMessages, loadExport },
+    });
+    await settle();
+
+    exportButton().click();
+    await vi.waitFor(() => expect(exportStatus()?.getAttribute('role')).toBe('alert'));
+    expect(exportStatus()?.textContent).toContain('nothing was saved.');
+    expect(exportStatus()?.textContent).toContain('Session not found');
+    expect(loadMessages).not.toHaveBeenCalled();
+    expect(saveMock.saveTextAsFile).not.toHaveBeenCalled();
+  });
 });

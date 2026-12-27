@@ -176,6 +176,13 @@ describe('the Preview mode backend', () => {
     expect(res.data.some((m) => m.role === 'assistant' && m.content.includes('```ts'))).toBe(true);
     expect(res.data.some((m) => m.role === 'tool')).toBe(true);
     expect(res.data.some((m) => Array.isArray(m.tool_calls))).toBe(true);
+
+    const exported = await call<{ data: Array<{ role: string; content: string }>; pagination: { has_more: boolean } }>(
+      'export_session_messages',
+      { agentId: 'agent-alpha', sessionId: 'session-dark-mode' },
+    );
+    expect(exported.data).toEqual(res.data);
+    expect(exported.pagination.has_more).toBe(false);
   });
 
   it('renames, pins, archives and deletes a session in memory', async () => {

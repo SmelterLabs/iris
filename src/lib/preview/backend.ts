@@ -1539,6 +1539,23 @@ const handlers: Record<string, Handler> = {
       },
     };
   },
+  export_session_messages: ({ agentId, sessionId }) => {
+    const session = findSession(agentId, sessionId);
+    return {
+      bridge: { version: 1 },
+      object: 'list',
+      session_id: session.id,
+      data: clone(session.messages),
+      pagination: {
+        limit: null,
+        offset: 0,
+        order: 'oldest',
+        returned: session.messages.length,
+        has_more: false,
+        next_cursor: null,
+      },
+    };
+  },
   search_messages: ({ agentId, query }): MessageSearchResult => {
     // One host stands for a machine without message search.
     if (agentOf(agentId).hostId === SAMPLE_TASKS_UNSUPPORTED_HOST) return { supported: false, hits: [] };

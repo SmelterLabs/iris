@@ -1540,6 +1540,84 @@ impl GatewayClient {
         Ok(page)
     }
 
+    /// Optional single-query transcript export served by `iris-gateway-bridge`
+    /// (`GET /api/iris/sessions/{id}/export`).
+    ///
+    /// Returns `Ok(None)` when the gateway does not serve the route (`404`/`405`/`501` without
+    /// `iris_bridge_error`) or when the transcript exceeds the single-response cap (`413`), so the
+    /// caller can fall back transparently to paged `before_cursor` reads. Real bridge errors (such
+    /// as `404 session_not_found`, `401`/`403`, `5xx`) and transport failures are returned as `Err`.
+    pub async fn export_session_messages(
+        &self,
+        cfg: &IrisConfig,
+        agent_id: &str,
+        session_id: &str,
+    ) -> Result<Option<Value>, GatewayError> {
+        const FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(30);
+        const CHUNK_IDLE: Duration = Duration::from_secs(20);
+        let stalled = |_| GatewayError::Http("the gateway stopped answering".to_string());
+        let (_agent, host, base_url) = self.resolve_agent(cfg, agent_id)?;
+        let url = format!(
+            "{base_url}/api/iris/sessions/{}/export",
+            session_segment(session_id)?
+        );
+        let request = self
+            .authed_request(&self.stream_http, Method::GET, &url, host)?
+            .send();
+        let mut resp = tokio::time::timeout(FIRST_BYTE_TIMEOUT, request)
+            .await
+            .map_err(stalled)??;
+        let status = resp.status().as_u16();
+        if resp
+            .content_length()
+            .is_some_and(|len| len as usize > MAX_MESSAGES_BYTES)
+        {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = tokio::time::timeout(CHUNK_IDLE, resp.chunk())
+            .await
+            .map_err(stalled)??
+        {
+            if bytes.len().saturating_add(chunk.len()) > MAX_MESSAGES_BYTES {
+                return Ok(None);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if (200..300).contains(&status) {
+            return match parse_json::<Value>(&bytes, MAX_MESSAGES_BYTES) {
+                Ok(val) => Ok(Some(val)),
+                Err(GatewayError::Api { status: 413, .. }) => Ok(None),
+                Err(err) => Err(err),
+            };
+        }
+        let parsed = parse_json::<Value>(&bytes, MAX_MESSAGES_BYTES).unwrap_or(Value::Null);
+        let from_bridge =
+            parsed.pointer("/error/type").and_then(Value::as_str) == Some("iris_bridge_error");
+        let code = parsed.pointer("/error/code").and_then(Value::as_str);
+        if matches!(status, 404 | 405 | 501) && !from_bridge {
+            return Ok(None);
+        }
+        if status == 413 && (!from_bridge || code == Some("export_too_large")) {
+            return Ok(None);
+        }
+        let message = parsed
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let raw = String::from_utf8_lossy(&bytes).trim().to_string();
+                if raw.is_empty() {
+                    format!("HTTP {status}")
+                } else {
+                    raw.chars().take(240).collect()
+                }
+            });
+        Err(GatewayError::Api { status, message })
+    }
+
     pub async fn list_skills(
         &self,
         cfg: &IrisConfig,
@@ -4337,6 +4415,148 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&temp_dir);
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn export_session_messages_handles_bridge_ok_absent_errors_and_drop() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = test_config(format!("http://{}", listener.local_addr().unwrap()));
+        let client = GatewayClient::new(Arc::new(
+            MemorySecretStore::new().with_secret("iris:host:local", "test-secret"),
+        ));
+
+        let handle = tokio::spawn(async move {
+            let responses = [
+                // 0: 200 OK bridge export
+                (
+                    "200 OK",
+                    serde_json::json!({
+                        "bridge": {"version": 1},
+                        "object": "list",
+                        "session_id": "sample",
+                        "data": [{"id": 1, "role": "user", "content": "hello"}],
+                        "pagination": {"has_more": false, "next_cursor": null}
+                    })
+                    .to_string(),
+                    false,
+                ),
+                // 1: 404 plain (bridge plugin absent) -> Ok(None)
+                ("404 Not Found", "404: Not Found".to_string(), false),
+                // 2: 405 Method Not Allowed without bridge error -> Ok(None)
+                ("405 Method Not Allowed", "{}".to_string(), false),
+                // 3: 413 export_too_large from bridge -> Ok(None) (transparent fallback)
+                (
+                    "413 Payload Too Large",
+                    serde_json::json!({
+                        "error": {"message": "too large", "type": "iris_bridge_error", "code": "export_too_large"}
+                    })
+                    .to_string(),
+                    false,
+                ),
+                // 4: 404 session_not_found from bridge -> Err(Api 404)
+                (
+                    "404 Not Found",
+                    serde_json::json!({
+                        "error": {"message": "Session not found: missing", "type": "iris_bridge_error", "code": "session_not_found"}
+                    })
+                    .to_string(),
+                    false,
+                ),
+                // 5: 401 Unauthorized -> Err(Api 401)
+                (
+                    "401 Unauthorized",
+                    serde_json::json!({"error": {"message": "Invalid API key"}}).to_string(),
+                    false,
+                ),
+                // 6: Connection dropped mid-body -> Err(Http/Parse)
+                ("200 OK", "{\"data\":[{\"id\":1".to_string(), true),
+            ];
+            for (index, (status, body, drop_mid)) in responses.into_iter().enumerate() {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                let (head, _) = request.split_once("\r\n\r\n").unwrap();
+                assert!(head.to_lowercase().contains("authorization: bearer test-secret"));
+                let expected_path = if index == 4 {
+                    "GET /p/worker/api/iris/sessions/missing/export "
+                } else {
+                    "GET /p/worker/api/iris/sessions/sample/export "
+                };
+                assert!(head.starts_with(expected_path), "unexpected request: {head}");
+                if drop_mid {
+                    // Advertise 4096 bytes but close socket after a truncated fragment.
+                    let partial = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n{body}"
+                    );
+                    let _ = socket.write_all(partial.as_bytes()).await;
+                    drop(socket);
+                    continue;
+                }
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        // 0: 200 OK
+        let ok = client
+            .export_session_messages(&cfg, "agent-worker", "sample")
+            .await
+            .unwrap()
+            .expect("expected Some payload");
+        assert_eq!(ok["data"][0]["content"], "hello");
+
+        // 1: 404 bridge absent -> None
+        assert!(client
+            .export_session_messages(&cfg, "agent-worker", "sample")
+            .await
+            .unwrap()
+            .is_none());
+
+        // 2: 405 bridge absent -> None
+        assert!(client
+            .export_session_messages(&cfg, "agent-worker", "sample")
+            .await
+            .unwrap()
+            .is_none());
+
+        // 3: 413 export_too_large -> None
+        assert!(client
+            .export_session_messages(&cfg, "agent-worker", "sample")
+            .await
+            .unwrap()
+            .is_none());
+
+        // 4: 404 from bridge (unknown session) -> Err(404)
+        let not_found = client
+            .export_session_messages(&cfg, "agent-worker", "missing")
+            .await
+            .unwrap_err();
+        assert!(matches!(not_found, GatewayError::Api { status: 404, .. }));
+        assert!(not_found.to_string().contains("Session not found: missing"));
+
+        // 5: 401 -> Err(401)
+        let unauth = client
+            .export_session_messages(&cfg, "agent-worker", "sample")
+            .await
+            .unwrap_err();
+        assert!(matches!(unauth, GatewayError::Api { status: 401, .. }));
+
+        // 6: dropped connection mid-export -> clean Err
+        let dropped = client
+            .export_session_messages(&cfg, "agent-worker", "sample")
+            .await
+            .unwrap_err();
+        assert!(!dropped.to_string().is_empty());
+
+        // Invalid session ID rejected locally without network call
+        assert!(client
+            .export_session_messages(&cfg, "agent-worker", "../escape")
+            .await
+            .is_err());
+
+        handle.await.unwrap();
     }
 }
 

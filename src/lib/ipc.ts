@@ -308,6 +308,20 @@ export async function getSessionMessages(
   });
 }
 
+/**
+ * Optional single-query whole-transcript export served by `iris-gateway-bridge`.
+ * Returns `null` when unavailable so callers transparently fall back to paged reads.
+ */
+export async function exportSessionMessages(
+  agentId: string,
+  sessionId: string,
+): Promise<unknown | null> {
+  return invokeCommand<unknown | null>('export_session_messages', {
+    agentId,
+    sessionId,
+  });
+}
+
 /** The chats of one agent whose messages hold the words, older ones than the list included. */
 export async function searchMessages(agentId: string, query: string): Promise<MessageSearchResult> {
   return invokeCommand<MessageSearchResult>('search_messages', { agentId, query });
