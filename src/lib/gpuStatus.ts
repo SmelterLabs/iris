@@ -17,6 +17,7 @@ export interface GpuHost {
 
 export const GPU_STREAMING_INTERVAL_MS = 3000;
 export const GPU_IDLE_INTERVAL_MS = 6000;
+export const GPU_EMPTY_INTERVAL_MS = 300_000;
 
 export function getHostGpus(hostId: string): Promise<GpuDevice[]> {
   return invokeCommand<GpuDevice[]>('get_host_gpus', { hostId });
@@ -70,14 +71,26 @@ export function createGpuPoller(
   read: (hostId: string) => Promise<GpuDevice[]>,
   publish: (hostId: string, devices: GpuDevice[]) => void,
 ) {
-  type Entry = { wanted: boolean; timer?: ReturnType<typeof setTimeout>; pending: boolean; startedAt: number };
+  type Entry = {
+    wanted: boolean;
+    timer?: ReturnType<typeof setTimeout>;
+    pending: boolean;
+    startedAt: number;
+    emptyCount: number;
+  };
   const entries = new Map<string, Entry>();
   let interval = GPU_IDLE_INTERVAL_MS;
+
+  function cadence(entry: Entry): number {
+    if (entry.emptyCount === 0) return interval;
+    if (entry.emptyCount === 1) return Math.max(interval, GPU_IDLE_INTERVAL_MS);
+    return GPU_EMPTY_INTERVAL_MS;
+  }
 
   function schedule(hostId: string, entry: Entry) {
     if (!entry.wanted || entry.pending) return;
     clearTimeout(entry.timer);
-    const delay = Math.max(0, interval - (Date.now() - entry.startedAt));
+    const delay = Math.max(0, cadence(entry) - (Date.now() - entry.startedAt));
     entry.timer = setTimeout(() => run(hostId, entry), delay);
   }
 
@@ -86,8 +99,14 @@ export function createGpuPoller(
     entry.timer = undefined;
     entry.startedAt = Date.now();
     void read(hostId).then(
-      (devices) => { if (entry.wanted) publish(hostId, devices); },
-      () => { if (entry.wanted) publish(hostId, []); },
+      (devices) => {
+        entry.emptyCount = devices.length > 0 ? 0 : Math.min(entry.emptyCount + 1, 2);
+        if (entry.wanted) publish(hostId, devices);
+      },
+      () => {
+        entry.emptyCount = Math.min(entry.emptyCount + 1, 2);
+        if (entry.wanted) publish(hostId, []);
+      },
     ).finally(() => {
       entry.pending = false;
       if (entry.wanted) schedule(hostId, entry);
@@ -100,6 +119,7 @@ export function createGpuPoller(
     refresh(hostId: string) {
       const entry = entries.get(hostId);
       if (!entry?.wanted) return;
+      entry.emptyCount = 0;
       entry.startedAt = 0;
       schedule(hostId, entry);
     },
@@ -115,7 +135,7 @@ export function createGpuPoller(
       }
       for (const hostId of hostIds) {
         if (entries.has(hostId)) continue;
-        const entry: Entry = { wanted: true, pending: false, startedAt: 0 };
+        const entry: Entry = { wanted: true, pending: false, startedAt: 0, emptyCount: 0 };
         entries.set(hostId, entry);
         run(hostId, entry);
       }

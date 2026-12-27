@@ -96,6 +96,55 @@ describe('GPU status bar interaction', () => {
     await vi.advanceTimersByTimeAsync(12000);
     expect(read).toHaveBeenCalledTimes(count);
   });
+
+  it('pauses GPU polling when document is hidden and backs off hosts reporting no GPUs', async () => {
+    vi.useFakeTimers();
+    let isHidden = false;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => isHidden);
+    read.mockResolvedValue([]);
+    const props = $state({
+      density: 'comfortable' as const,
+      sessionActive: true,
+      metrics: null,
+      lastUsage: null,
+      sessionModel: null,
+      liveRate: null,
+      lastRate: null,
+      streaming: true,
+      appVersion: '0.1.0',
+      buildSha: 'unstamped',
+      buildDate: 'unstamped',
+      deployStatus: null,
+      deployCheckedAtMs: null,
+      onOpenUpdate: () => {},
+      gpuHostId: 'host-local',
+      gpuHosts: [{ hostId: 'host-local', name: 'Local' }],
+      gpuFocused: true,
+      hiddenItems: [] as string[],
+    });
+    component = mount(StatusBar, { target: document.body, props });
+    flushSync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Over 1 minute of streaming on a non-GPU host, only 1 retry occurs (2 total vs 20 before).
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    // Hiding the document stops polling even when returning to a GPU host.
+    isHidden = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    await vi.advanceTimersByTimeAsync(360_000);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    // Becoming visible again triggers an immediate fresh probe.
+    isHidden = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('the status bar as a page of Settings', () => {
