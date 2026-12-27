@@ -567,7 +567,11 @@ fn only_the_shared_index_in_use_is_copied_and_within_the_limit() {
     assert!(sealed.status(&repo, &[], 1000).ok().unwrap().bytes.is_empty());
 
     // Everything one reading copies counts together, and what does not fit is refused, not cut.
-    let small = Limits { deadline: limits.deadline, room: Mutex::new(copied[0]) };
+    let small = Limits {
+        deadline: limits.deadline,
+        room: Mutex::new(copied[0]),
+        spawns: AtomicUsize::new(0),
+    };
     assert_eq!(SealedRepo::open(&repo, &small).err(), Some(GitFailure::Failed));
 }
 
@@ -680,4 +684,149 @@ fn an_index_that_is_no_plain_file_is_refused() {
     fs::rename(&index, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, &index).unwrap();
     assert_eq!(collect_local_changes(Some(&text(&repo))).status, "error");
+}
+
+#[cfg(windows)]
+#[test]
+fn resolves_git_for_windows_launcher_to_real_binary_safely() {
+    let dir = tempdir().unwrap();
+    let git_root = dir.path().join("Git");
+    let cmd_dir = git_root.join("cmd");
+    let mingw_bin = git_root.join("mingw64").join("bin");
+    fs::create_dir_all(&cmd_dir).unwrap();
+    fs::create_dir_all(&mingw_bin).unwrap();
+    fs::write(cmd_dir.join("git.exe"), b"launcher").unwrap();
+    let real_mingw = mingw_bin.join("git.exe");
+    fs::write(&real_mingw, b"real").unwrap();
+
+    // Standard Git/cmd/git.exe resolves to sibling mingw64/bin/git.exe, including with trailing slash.
+    let cmd_with_slash = PathBuf::from(format!("{}\\", cmd_dir.display()));
+    let path_std = std::env::join_paths([&cmd_dir]).unwrap();
+    assert_eq!(resolve_real_git_in_path(&path_std).as_deref(), Some(real_mingw.as_path()));
+    let path_slash = std::env::join_paths([&cmd_with_slash]).unwrap();
+    assert_eq!(resolve_real_git_in_path(&path_slash).as_deref(), Some(real_mingw.as_path()));
+
+    // Relative (repo-local) and UNC PATH entries are skipped and never trusted.
+    let path_rel = std::env::join_paths([Path::new("."), Path::new(r"\\192.0.2.1\share\cmd"), &cmd_dir]).unwrap();
+    assert_eq!(resolve_real_git_in_path(&path_rel).as_deref(), Some(real_mingw.as_path()));
+
+    // An earlier custom git.exe or git.cmd on PATH wins (returns None so PATH lookup is preserved).
+    let custom = dir.path().join("custom");
+    fs::create_dir_all(&custom).unwrap();
+    fs::write(custom.join("git.exe"), b"custom").unwrap();
+    let path_custom = std::env::join_paths([&custom, &cmd_dir]).unwrap();
+    assert_eq!(resolve_real_git_in_path(&path_custom), None);
+
+    let wrapper = dir.path().join("wrapper");
+    fs::create_dir_all(&wrapper).unwrap();
+    fs::write(wrapper.join("git.cmd"), b"@echo off").unwrap();
+    let path_wrapper = std::env::join_paths([&wrapper, &cmd_dir]).unwrap();
+    assert_eq!(resolve_real_git_in_path(&path_wrapper), None);
+
+    // ucrt64 sibling resolves when mingw64 is absent; missing real binary falls back cleanly to None.
+    fs::remove_file(&real_mingw).unwrap();
+    assert_eq!(resolve_real_git_in_path(&path_std), None);
+    let ucrt_bin = git_root.join("ucrt64").join("bin");
+    fs::create_dir_all(&ucrt_bin).unwrap();
+    let real_ucrt = ucrt_bin.join("git.exe");
+    fs::write(&real_ucrt, b"real-ucrt").unwrap();
+    assert_eq!(resolve_real_git_in_path(&path_std).as_deref(), Some(real_ucrt.as_path()));
+}
+
+#[test]
+fn repo_local_git_binary_and_hostile_configs_never_run() {
+    let Some((_dir, repo, marker)) = places() else { return };
+    committed_repo(&repo, &[("notes.txt", "one\n")]);
+    // A hostile repository may ship decoy git binaries in its root plus dangerous config keys.
+    for decoy in ["git.exe", "git.cmd", "git.bat"] {
+        fs::write(repo.join(decoy), format!("@echo off\r\n{}\r\n", leaves(&marker))).unwrap();
+    }
+    for key in ["core.sshCommand", "core.hooksPath", "core.fsmonitor", "diff.external"] {
+        git_in(&repo, &["config", key, &leaves(&marker)]);
+    }
+    plant_filter(&repo, "demo", &marker);
+    fs::write(repo.join("notes.txt"), "two\n").unwrap();
+    let _ = fs::remove_file(&marker);
+
+    let listed = changed(&repo);
+    assert!(listed.contains(&"notes.txt".to_string()));
+    assert!(diff_of(&repo, "notes.txt").contains("-one\n+two\n"));
+    assert!(!marker.exists());
+    assert!(plain_git_runs(&repo, &["status"], &marker));
+}
+
+#[test]
+fn unborn_detached_packed_refs_and_slashed_branches_match_git() {
+    let Some((_dir, repo, _)) = places() else { return };
+    fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    fs::write(repo.join("staged.txt"), "one\n").unwrap();
+    fs::write(repo.join("fresh.txt"), "two\n").unwrap();
+    git_in(&repo, &["add", "staged.txt"]);
+
+    // Unborn HEAD (no commits yet).
+    let unborn = collect_local_changes(Some(&text(&repo)));
+    assert_eq!(unborn.status, "ok");
+    assert_eq!(unborn.branch.as_deref(), Some("main"));
+    assert_eq!(changed(&repo), ["fresh.txt", "staged.txt"]);
+    assert!(diff_of(&repo, "staged.txt").contains("+one\n"));
+
+    // Commit on a branch with a slash, then pack refs so refs/heads/* is removed from disk.
+    git_in(&repo, &["commit", "--quiet", "-m", "first"]);
+    git_in(&repo, &["checkout", "--quiet", "-b", "feature/demo-branch"]);
+    git_in(&repo, &["pack-refs", "--all", "--prune"]);
+    assert!(!repo.join(".git/refs/heads/feature/demo-branch").exists());
+    fs::write(repo.join("staged.txt"), "two\n").unwrap();
+    let packed = collect_local_changes(Some(&text(&repo)));
+    assert_eq!(packed.status, "ok");
+    assert_eq!(packed.branch.as_deref(), Some("feature/demo-branch"));
+    assert_eq!(changed(&repo), ["fresh.txt", "staged.txt"]);
+    assert!(diff_of(&repo, "staged.txt").contains("-one\n+two\n"));
+
+    // Detached HEAD reports no branch.
+    git_in(&repo, &["checkout", "--quiet", "--detach", "HEAD"]);
+    let detached = collect_local_changes(Some(&text(&repo)));
+    assert_eq!(detached.status, "ok");
+    assert_eq!(detached.branch, None);
+    assert_eq!(changed(&repo), ["fresh.txt", "staged.txt"]);
+}
+
+/// Count-based regression guard: opening a repo and reading status, diff, and branch reuses the
+/// combined index listing (no second `ls-files`) and plain `HEAD` branch (no `symbolic-ref`).
+#[test]
+fn changes_and_status_reuse_index_listing_and_head_branch() {
+    let Some((_dir, repo, _)) = places() else { return };
+    committed_repo(&repo, &[("notes.txt", "one\n")]);
+    fs::write(repo.join("notes.txt"), "two\n").unwrap();
+
+    let limits = Limits::new(Duration::from_secs(60));
+    let sealed = SealedRepo::open(&repo, &limits).ok().unwrap();
+    let after_open = limits.spawns();
+    let status = sealed.status(&sealed.top, &["--untracked-files=all"], 64 * 1024).ok().unwrap();
+    assert!(status.bytes.starts_with(b" M notes.txt\0"));
+    let after_status = limits.spawns();
+    let diff = sealed.diff(&["--numstat", "-z"], &[], 64 * 1024).ok().unwrap();
+    assert_eq!(diff.exit_code, Some(0));
+    let after_diff = limits.spawns();
+    assert_eq!(sealed.branch().as_deref(), Some("main"));
+    let after_branch = limits.spawns();
+
+    // Reading the branch from plain HEAD spawns zero git processes.
+    assert_eq!(after_branch, after_diff);
+    if cfg!(windows) {
+        // On Windows, `open` already captured top-level submodules in its index scan, so `status`
+        // runs only 1 git process (down from 2) and the whole changes read runs 6 (down from 8).
+        assert_eq!(after_open, 4, "rev-parse + config + ls-files + diff-index");
+        assert_eq!(after_status - after_open, 1, "status reuses cached top-level submodules");
+        assert_eq!(after_branch, 6, "total git calls for changes read");
+    } else {
+        assert_eq!(after_open, 2, "rev-parse + config");
+        assert_eq!(after_branch, 5, "total git calls for changes read without symbolic-ref");
+    }
+
+    // A plain folder outside any repository only runs `rev-parse` (never a wasted `config --list`).
+    let plain_dir = tempdir().unwrap();
+    let non_repo_limits = Limits::new(Duration::from_secs(60));
+    assert_eq!(SealedRepo::open(plain_dir.path(), &non_repo_limits).err(), Some(GitFailure::NotRepo));
+    assert_eq!(non_repo_limits.spawns(), 1);
 }
