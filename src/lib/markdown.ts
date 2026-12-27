@@ -650,3 +650,582 @@ export class ReplyStream {
     return pieces;
   }
 }
+
+/**
+ * Incremental state for a trailing Markdown list (`<ul>`/`<ol>`/task list) or
+ * multi-paragraph `<blockquote>` while a reply is actively streaming.
+ *
+ * Every rendered chunk still runs through `renderUncached` (`markedInstance` +
+ * `sanitizeReplyHtml` / DOMPurify) so sanitization and Iris controls match
+ * `renderMarkdown` byte-for-byte. Any ambiguity (tight->loose transition, nested
+ * sub-lists, multi-line list items, fenced code, raw HTML, link/footnote defs,
+ * non-append edits) fails closed and returns `null` so the caller falls back to
+ * full `renderMarkdown`.
+ */
+export interface StreamingListBlockquoteSnapshot {
+  readonly id: number;
+  readonly tag: 'ul' | 'ol' | 'blockquote';
+  readonly prefixHtml: string;
+  readonly completedItems: readonly string[];
+  readonly pendingHtml: string;
+  readonly remoteMediaVersion: number;
+  readonly hasMediaSlots: boolean;
+  readonly revision: number;
+}
+
+const BULLET_ITEM_RE = /^([-*+]) {1,3}(.*)$/;
+const ORDERED_ITEM_RE = /^(\d{1,9})([.)]) {1,3}(.*)$/;
+const THEMATIC_BREAK_RE = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const TASK_PREFIX_RE = /^\[[ xX]\] /;
+const UNSAFE_BLOCK_LINE_RE =
+  /^(?: {4}|\t| {0,3}(?:`{3,}|~{3,}|>|#{1,6}(?:[ \t]|$)|[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|\||\[[^\]]+\]:|[-*_:=| \t]+$))/;
+const FOOTNOTE_DEF_LINE_RE = /^ {0,3}\[\^[^\]]+\]:/m;
+const FENCE_MARKER_RE = /(?:^|\n) {0,3}(?:`{3,}|~{3,})/;
+const LIST_OPEN_RE = /^<(ul|ol)(?: start="\d+")?>(\n?)/;
+const LIST_CLOSE_RE = /<\/(ul|ol)>\n?$/;
+
+interface ParsedListLine {
+  kind: 'ul' | 'ol';
+  marker: string;
+  start: number | null;
+  content: string;
+}
+
+function parseListLine(line: string): ParsedListLine | null {
+  if (!line || THEMATIC_BREAK_RE.test(line)) return null;
+  const bullet = BULLET_ITEM_RE.exec(line);
+  if (bullet) {
+    return { kind: 'ul', marker: bullet[1], start: null, content: bullet[2] };
+  }
+  const ordered = ORDERED_ITEM_RE.exec(line);
+  if (ordered) {
+    return {
+      kind: 'ol',
+      marker: ordered[2],
+      start: Number.parseInt(ordered[1], 10),
+      content: ordered[3],
+    };
+  }
+  return null;
+}
+
+/** Linear-time check for raw HTML tags/comments outside backtick code spans. */
+function hasRawHtmlOutsideCode(line: string): boolean {
+  if (!line.includes('<')) return false;
+  let i = 0;
+  const len = line.length;
+  while (i < len) {
+    const ch = line.charCodeAt(i);
+    if (ch === 96 /* ` */) {
+      let backslashes = 0;
+      for (let b = i - 1; b >= 0 && line.charCodeAt(b) === 92; b -= 1) backslashes += 1;
+      if (backslashes % 2 === 0) {
+        let ticks = 1;
+        while (i + ticks < len && line.charCodeAt(i + ticks) === 96) ticks += 1;
+        const close = line.indexOf('`'.repeat(ticks), i + ticks);
+        i = close < 0 ? i + ticks : close + ticks;
+        continue;
+      }
+    }
+    if (ch === 60 /* < */ && i + 1 < len) {
+      const next = line.charCodeAt(i + 1);
+      if (
+        (next >= 65 && next <= 90) ||
+        (next >= 97 && next <= 122) ||
+        next === 33 ||
+        next === 47
+      ) {
+        return true;
+      }
+    }
+    i += 1;
+  }
+  return false;
+}
+
+function isSafeListItemContent(content: string, allowEmptyTaskTail: boolean): boolean {
+  if (!content.trim()) return false;
+  if (UNSAFE_BLOCK_LINE_RE.test(content)) return false;
+  const task = TASK_PREFIX_RE.exec(content);
+  if (task) {
+    const rest = content.slice(task[0].length);
+    if (!rest.trim()) {
+      if (!allowEmptyTaskTail) return false;
+    } else if (UNSAFE_BLOCK_LINE_RE.test(rest)) {
+      return false;
+    }
+  }
+  return !hasRawHtmlOutsideCode(content);
+}
+
+function isPartialListMarker(line: string, kind: 'ul' | 'ol', marker: string): boolean {
+  if (!line) return false;
+  if (kind === 'ul') {
+    if (line === marker) return true;
+    return line.startsWith(marker) && /^[-*+] {1,3}$/.test(line);
+  }
+  if (/^\d{1,9}$/.test(line)) return true;
+  const m = /^\d{1,9}([.)]) {0,3}$/.exec(line);
+  return m !== null && m[1] === marker;
+}
+
+function isSafeQuoteLine(stripped: string): boolean {
+  if (UNSAFE_BLOCK_LINE_RE.test(stripped)) return false;
+  return !hasRawHtmlOutsideCode(stripped);
+}
+
+function hasUnsafeAstToken(tokens: readonly Token[] | undefined): boolean {
+  if (!tokens) return false;
+  for (const token of tokens) {
+    if (token.type === 'html' || token.type === 'def') return true;
+    const nested = (token as { tokens?: Token[] }).tokens;
+    if (nested && hasUnsafeAstToken(nested)) return true;
+    if (token.type === 'list') {
+      for (const item of (token as Tokens.List).items) {
+        if (hasUnsafeAstToken(item.tokens)) return true;
+      }
+    } else if (token.type === 'table') {
+      const table = token as Tokens.Table;
+      for (const cell of table.header) {
+        if (hasUnsafeAstToken(cell.tokens)) return true;
+      }
+      for (const row of table.rows) {
+        for (const cell of row) {
+          if (hasUnsafeAstToken(cell.tokens)) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function extractListInnerHtml(html: string, expectedTag: 'ul' | 'ol', keepLeadingNewline: boolean): string | null {
+  const open = LIST_OPEN_RE.exec(html);
+  const close = LIST_CLOSE_RE.exec(html);
+  if (!open || !close || open[1] !== expectedTag || close[1] !== expectedTag) return null;
+  const innerStart = open[0].length - (keepLeadingNewline ? open[2].length : 0);
+  const innerEnd = close.index;
+  if (innerEnd < innerStart) return null;
+  const inner = html.slice(innerStart, innerEnd);
+  if (inner.includes(`</${expectedTag}>`)) return null;
+  return inner;
+}
+
+function renderBlockquoteParagraphs(paragraphs: string[], keepLeadingNewline: boolean): string | null {
+  const md = paragraphs.join('\n\n');
+  if (!md) return '';
+  const html = renderUncached(md);
+  if (!html.startsWith('<p>') || !html.endsWith('</p>\n')) return null;
+  return keepLeadingNewline ? `\n${html}` : html;
+}
+
+/** O(tail-line) pre-check so non-list / non-blockquote replies skip `marked.lexer` entirely. */
+function hasTrailingListOrBlockquoteTail(source: string): boolean {
+  let end = source.length;
+  if (end === 0) return false;
+  if (source.charCodeAt(end - 1) === 10) end -= 1;
+  if (end === 0) return false;
+  const line2Start = source.lastIndexOf('\n', end - 1) + 1;
+  if (line2Start === 0) return false;
+  const line2 = source.slice(line2Start, end);
+  if (!line2) return false;
+  const c2 = line2.charCodeAt(0);
+  const line1End = line2Start - 1;
+  const line1Start = line1End > 0 ? source.lastIndexOf('\n', line1End - 1) + 1 : 0;
+  const line1 = source.slice(line1Start, line1End);
+  if (c2 === 62 /* > */) {
+    if (!line1 || line1.charCodeAt(0) !== 62) return false;
+    const s2 = (line2.charCodeAt(1) === 32 ? line2.slice(2) : line2.slice(1)).trim();
+    const s1 = (line1.charCodeAt(1) === 32 ? line1.slice(2) : line1.slice(1)).trim();
+    return s1 === '' || s2 === '';
+  }
+  if (c2 === 45 || c2 === 42 || c2 === 43 || (c2 >= 48 && c2 <= 57)) {
+    const p2 = parseListLine(line2);
+    if (!p2) return false;
+    const p1 = parseListLine(line1);
+    return p1 !== null && p1.kind === p2.kind && p1.marker === p2.marker;
+  }
+  return false;
+}
+
+/** Checks whether a newly appended delta introduced a non-list/non-quote boundary line. */
+function deltaBreaksBlock(delta: string, kind: 'code' | 'list' | 'blockquote'): boolean {
+  if (kind === 'code') return FENCE_MARKER_RE.test(delta);
+  let pos = 0;
+  while (pos < delta.length) {
+    const nl = delta.indexOf('\n', pos);
+    const line = nl < 0 ? delta.slice(pos) : delta.slice(pos, nl);
+    pos = nl < 0 ? delta.length : nl + 1;
+    if (!line.trim()) continue;
+    if (kind === 'blockquote') {
+      if (line.charCodeAt(0) !== 62) return true;
+    } else {
+      const c = line.charCodeAt(0);
+      const indented = c === 32 || c === 9;
+      if (!indented && !parseListLine(line)) return true;
+    }
+  }
+  return false;
+}
+
+export class StreamingListBlockquote {
+  private nextId = 0;
+  private mode: 'idle' | 'list' | 'blockquote' = 'idle';
+  private id = 0;
+  private tag: 'ul' | 'ol' | 'blockquote' = 'ul';
+  private markerChar = '';
+  private prefixHtml = '';
+  private cursor = 0;
+  private completedItems: string[] = [];
+  private pendingHtml = '';
+  private remoteMediaVersion = 0;
+  private hasMediaSlots = false;
+  private revision = 0;
+  private lastSource = '';
+  private snapshot: StreamingListBlockquoteSnapshot | null = null;
+  private blocked: 'code' | 'list' | 'blockquote' | null = null;
+  private blockedCheckedTo = 0;
+
+  reset(): void {
+    this.mode = 'idle';
+    this.prefixHtml = '';
+    this.cursor = 0;
+    this.completedItems = [];
+    this.pendingHtml = '';
+    this.remoteMediaVersion = 0;
+    this.hasMediaSlots = false;
+    this.revision = 0;
+    this.lastSource = '';
+    this.snapshot = null;
+    this.blocked = null;
+    this.blockedCheckedTo = 0;
+  }
+
+  update(source: string): StreamingListBlockquoteSnapshot | null {
+    if (!source || typeof window === 'undefined' || source.includes('\r')) {
+      this.reset();
+      return null;
+    }
+    if (source === this.lastSource) return this.snapshot;
+
+    const isAppend = this.lastSource.length > 0 && source.startsWith(this.lastSource);
+
+    if (this.mode !== 'idle') {
+      if (!isAppend) {
+        this.reset();
+        this.lastSource = source;
+        return null;
+      }
+      const ok = this.mode === 'list' ? this.advanceList(source) : this.advanceBlockquote(source);
+      if (!ok) {
+        const prevMode = this.mode;
+        const delta = source.slice(this.lastSource.length);
+        this.reset();
+        this.lastSource = source;
+        if (!deltaBreaksBlock(delta, prevMode)) {
+          this.blocked = prevMode;
+          this.blockedCheckedTo = source.length;
+        }
+        return null;
+      }
+      this.lastSource = source;
+      this.revision += 1;
+      this.snapshot = this.buildSnapshot();
+      return this.snapshot;
+    }
+
+    if (!isAppend) {
+      this.blocked = null;
+      this.blockedCheckedTo = 0;
+    } else if (this.blocked !== null) {
+      const delta = source.slice(this.blockedCheckedTo);
+      this.blockedCheckedTo = source.length;
+      if (!deltaBreaksBlock(delta, this.blocked)) {
+        this.lastSource = source;
+        return null;
+      }
+      this.blocked = null;
+    }
+
+    if (!hasTrailingListOrBlockquoteTail(source)) {
+      this.lastSource = source;
+      return null;
+    }
+
+    const entered = this.tryEnter(source);
+    this.lastSource = source;
+    return entered;
+  }
+
+  private recordMedia(html: string): void {
+    if (!html) return;
+    if (html.includes('iris-media-slot')) this.hasMediaSlots = true;
+    if (html.includes('data-remote-media')) this.remoteMediaVersion += 1;
+  }
+
+  private buildSnapshot(): StreamingListBlockquoteSnapshot {
+    return {
+      id: this.id,
+      tag: this.tag,
+      prefixHtml: this.prefixHtml,
+      completedItems: this.completedItems,
+      pendingHtml: this.pendingHtml,
+      remoteMediaVersion: this.remoteMediaVersion,
+      hasMediaSlots: this.hasMediaSlots,
+      revision: this.revision,
+    };
+  }
+
+  private tryEnter(source: string): StreamingListBlockquoteSnapshot | null {
+    const tokens = markedInstance.lexer(showControls(source));
+    if (tokens.length === 0 || Object.keys(tokens.links).length > 0) return null;
+    const last = tokens[tokens.length - 1];
+    if (last.type === 'code') {
+      this.blocked = 'code';
+      this.blockedCheckedTo = source.length;
+      return null;
+    }
+    if (last.type !== 'list' && last.type !== 'blockquote') return null;
+    if (!source.endsWith(last.raw)) return null;
+    if (hasUnsafeAstToken(tokens.slice(0, -1))) return null;
+
+    const containerStart = source.length - last.raw.length;
+    const prefix = source.slice(0, containerStart);
+    if (prefix && FOOTNOTE_DEF_LINE_RE.test(prefix)) return null;
+
+    if (last.type === 'list') {
+      const list = last as Tokens.List;
+      if (list.loose || list.items.length < 2 || (list.ordered && list.start !== 1)) {
+        this.blocked = 'list';
+        this.blockedCheckedTo = source.length;
+        return null;
+      }
+      const nl = last.raw.indexOf('\n');
+      const firstLine = nl < 0 ? last.raw : last.raw.slice(0, nl);
+      const first = parseListLine(firstLine);
+      if (!first || (first.kind === 'ol') !== list.ordered) {
+        this.blocked = 'list';
+        this.blockedCheckedTo = source.length;
+        return null;
+      }
+      this.mode = 'list';
+      this.tag = list.ordered ? 'ol' : 'ul';
+      this.markerChar = first.marker;
+      this.cursor = containerStart;
+      this.completedItems = [];
+      this.pendingHtml = '';
+      this.remoteMediaVersion = 0;
+      this.hasMediaSlots = false;
+      if (!this.advanceList(source) || this.completedItems.length === 0) {
+        this.reset();
+        this.blocked = 'list';
+        this.blockedCheckedTo = source.length;
+        return null;
+      }
+    } else {
+      const quote = last as Tokens.Blockquote;
+      if (
+        !quote.tokens.length ||
+        quote.tokens.some((t) => t.type !== 'paragraph' && t.type !== 'space') ||
+        hasUnsafeAstToken(quote.tokens)
+      ) {
+        this.blocked = 'blockquote';
+        this.blockedCheckedTo = source.length;
+        return null;
+      }
+      this.mode = 'blockquote';
+      this.tag = 'blockquote';
+      this.markerChar = '>';
+      this.cursor = containerStart;
+      this.completedItems = [];
+      this.pendingHtml = '';
+      this.remoteMediaVersion = 0;
+      this.hasMediaSlots = false;
+      if (!this.advanceBlockquote(source) || this.completedItems.length === 0) {
+        this.reset();
+        return null;
+      }
+    }
+
+    this.prefixHtml = prefix ? renderUncached(prefix) : '';
+    this.recordMedia(this.prefixHtml);
+    this.id = ++this.nextId;
+    this.revision = 1;
+    this.snapshot = this.buildSnapshot();
+    return this.snapshot;
+  }
+
+  private advanceList(source: string): boolean {
+    const tail = source.slice(this.cursor);
+    if (!tail) return false;
+    const lines: Array<{ start: number; line: string; hasNl: boolean }> = [];
+    let pos = 0;
+    while (pos < tail.length) {
+      const nl = tail.indexOf('\n', pos);
+      const hasNl = nl >= 0;
+      const lineEnd = hasNl ? nl : tail.length;
+      lines.push({ start: pos, line: tail.slice(pos, lineEnd), hasNl });
+      pos = hasNl ? nl + 1 : tail.length;
+    }
+    if (lines.length === 0) return false;
+
+    const listTag = this.tag as 'ul' | 'ol';
+    const lastIdx = lines.length - 1;
+    for (let i = 0; i < lastIdx; i += 1) {
+      const parsed = parseListLine(lines[i].line);
+      if (
+        !parsed ||
+        parsed.kind !== listTag ||
+        parsed.marker !== this.markerChar ||
+        !isSafeListItemContent(parsed.content, false)
+      ) {
+        return false;
+      }
+    }
+
+    const lastEntry = lines[lastIdx];
+    const lastParsed = parseListLine(lastEntry.line);
+    const lastValid =
+      lastParsed !== null &&
+      lastParsed.kind === listTag &&
+      lastParsed.marker === this.markerChar &&
+      isSafeListItemContent(lastParsed.content, !lastEntry.hasNl);
+
+    let commitCount = 0;
+    if (lastValid) {
+      commitCount = lastIdx;
+    } else if (
+      !lastEntry.hasNl &&
+      lastIdx >= 1 &&
+      isPartialListMarker(lastEntry.line, listTag, this.markerChar)
+    ) {
+      commitCount = lastIdx - 1;
+    } else {
+      return false;
+    }
+
+    if (commitCount > 0 && lastValid) {
+      // Single marked + DOMPurify pass for both newly committed items and the trailing pending item.
+      const combined = extractListInnerHtml(
+        renderUncached(tail),
+        listTag,
+        this.completedItems.length === 0,
+      );
+      if (combined === null) return false;
+      const splitAt = combined.lastIndexOf('<li>');
+      if (splitAt <= 0 || !combined.slice(0, splitAt).endsWith('</li>\n')) return false;
+      const batchHtml = combined.slice(0, splitAt);
+      const pendingHtml = combined.slice(splitAt);
+      this.completedItems.push(batchHtml);
+      this.recordMedia(batchHtml);
+      this.cursor += lines[commitCount].start;
+      this.pendingHtml = pendingHtml;
+      this.recordMedia(pendingHtml);
+      return true;
+    }
+
+    if (commitCount > 0) {
+      const batchMd = lines
+        .slice(0, commitCount)
+        .map((entry) => entry.line)
+        .join('\n');
+      const batchHtml = extractListInnerHtml(
+        renderUncached(batchMd),
+        listTag,
+        this.completedItems.length === 0,
+      );
+      if (batchHtml === null) return false;
+      this.completedItems.push(batchHtml);
+      this.recordMedia(batchHtml);
+      this.cursor += lines[commitCount].start;
+    }
+
+    const pendingMd = source.slice(this.cursor);
+    const pendingHtml = extractListInnerHtml(
+      renderUncached(pendingMd),
+      listTag,
+      this.completedItems.length === 0,
+    );
+    if (pendingHtml === null) return false;
+    this.pendingHtml = pendingHtml;
+    this.recordMedia(pendingHtml);
+    return true;
+  }
+
+  private advanceBlockquote(source: string): boolean {
+    const tail = source.slice(this.cursor);
+    if (!tail) {
+      this.pendingHtml = '';
+      return true;
+    }
+    const completedParas: string[] = [];
+    let currentPara: string[] = [];
+    let committedPos = 0;
+    let pos = 0;
+
+    while (pos < tail.length) {
+      const nl = tail.indexOf('\n', pos);
+      const hasNl = nl >= 0;
+      const lineEnd = hasNl ? nl : tail.length;
+      const nextPos = hasNl ? nl + 1 : tail.length;
+      const line = tail.slice(pos, lineEnd);
+      if (line.charCodeAt(0) !== 62 /* > */ || line.charCodeAt(1) === 9 /* \t */) return false;
+      const stripped = line.charCodeAt(1) === 32 ? line.slice(2) : line.slice(1);
+      if (stripped.trim() === '') {
+        if (hasNl) {
+          if (currentPara.length > 0) {
+            completedParas.push(currentPara.join('\n'));
+            currentPara = [];
+          }
+          committedPos = nextPos;
+        }
+      } else {
+        if (!isSafeQuoteLine(stripped)) return false;
+        currentPara.push(stripped);
+      }
+      pos = nextPos;
+    }
+
+    if (completedParas.length > 0 && currentPara.length > 0) {
+      // Single marked + DOMPurify pass for both completed and pending blockquote paragraphs.
+      const combined = renderBlockquoteParagraphs(
+        [...completedParas, currentPara.join('\n')],
+        this.completedItems.length === 0,
+      );
+      if (combined === null) return false;
+      const splitAt = combined.lastIndexOf('<p>');
+      if (splitAt <= 0 || !combined.slice(0, splitAt).endsWith('</p>\n')) return false;
+      const batchHtml = combined.slice(0, splitAt);
+      const pendingHtml = combined.slice(splitAt);
+      this.completedItems.push(batchHtml);
+      this.recordMedia(batchHtml);
+      if (committedPos > 0) this.cursor += committedPos;
+      this.pendingHtml = pendingHtml;
+      this.recordMedia(pendingHtml);
+      return true;
+    }
+
+    if (completedParas.length > 0) {
+      const batchHtml = renderBlockquoteParagraphs(completedParas, this.completedItems.length === 0);
+      if (batchHtml === null) return false;
+      this.completedItems.push(batchHtml);
+      this.recordMedia(batchHtml);
+    }
+    if (committedPos > 0) {
+      this.cursor += committedPos;
+    }
+
+    if (currentPara.length > 0) {
+      const pendingHtml = renderBlockquoteParagraphs(
+        [currentPara.join('\n')],
+        this.completedItems.length === 0,
+      );
+      if (pendingHtml === null) return false;
+      this.pendingHtml = pendingHtml;
+      this.recordMedia(pendingHtml);
+    } else {
+      this.pendingHtml = '';
+    }
+    return true;
+  }
+}
