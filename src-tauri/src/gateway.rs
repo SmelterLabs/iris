@@ -164,7 +164,7 @@ pub struct SessionListQuery {
     pub include_children: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NormalizedSession {
     pub id: String,

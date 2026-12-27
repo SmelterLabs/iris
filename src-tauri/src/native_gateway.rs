@@ -48,67 +48,109 @@ struct SessionCacheDisk {
     hosts: BTreeMap<String, Vec<NormalizedSession>>,
 }
 
+#[derive(Serialize)]
+struct SessionCacheDiskRef<'a> {
+    version: u32,
+    hosts: &'a BTreeMap<String, Vec<NormalizedSession>>,
+}
+
+struct SessionCacheState {
+    hosts: BTreeMap<String, Vec<NormalizedSession>>,
+    /// True only when `hosts` matches what was last confirmed on disk (loaded cleanly in
+    /// current format or written and renamed without error).
+    persisted: bool,
+}
+
 /// Persisted snapshot of recent session metadata per host (`session-cache.json` beside
 /// `config.json`) so Iris paints a usable chat list immediately at startup while a local
 /// host's ticket channel finishes opening in the background. Holds metadata only; zero secrets.
 pub struct SessionCacheStore {
     path: Option<PathBuf>,
-    hosts: Mutex<BTreeMap<String, Vec<NormalizedSession>>>,
+    state: Mutex<SessionCacheState>,
+    #[cfg(test)]
+    persist_attempts: std::sync::atomic::AtomicUsize,
 }
 
 impl SessionCacheStore {
     pub fn beside_config(config_path: &Path) -> Self {
         let path = config_path.parent().map(|d| d.join("session-cache.json"));
-        let initial = path
+        let loaded = path
             .as_deref()
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|raw| serde_json::from_str::<SessionCacheDisk>(&raw).ok())
-            .map(|d| d.hosts)
-            .unwrap_or_default();
+            .and_then(|raw| serde_json::from_str::<SessionCacheDisk>(&raw).ok());
+        let (hosts, persisted) = match loaded {
+            Some(disk) => (disk.hosts, disk.version == 1),
+            None => (BTreeMap::new(), false),
+        };
         Self {
             path,
-            hosts: Mutex::new(initial),
+            state: Mutex::new(SessionCacheState { hosts, persisted }),
+            #[cfg(test)]
+            persist_attempts: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
+    #[cfg(test)]
+    fn persist_count(&self) -> usize {
+        self.persist_attempts
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn get_host(&self, host_id: &str) -> Option<Vec<NormalizedSession>> {
-        self.hosts
+        self.state
             .lock()
             .ok()
-            .and_then(|m| m.get(host_id).cloned())
+            .and_then(|s| s.hosts.get(host_id).cloned())
             .filter(|rows| !rows.is_empty())
     }
 
     pub fn set_host(&self, host_id: &str, sessions: &[NormalizedSession]) {
-        let mut guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
-        guard.insert(host_id.to_string(), sessions.to_vec());
-        self.persist_locked(&guard);
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let unchanged = guard
+            .hosts
+            .get(host_id)
+            .is_some_and(|existing| existing.as_slice() == sessions);
+        if unchanged && guard.persisted && self.path.as_deref().is_none_or(Path::is_file) {
+            return;
+        }
+        if !unchanged {
+            guard.hosts.insert(host_id.to_string(), sessions.to_vec());
+        }
+        guard.persisted = self.persist_locked(&guard.hosts);
     }
 
     pub fn remove_session(&self, host_id: &str, agent_id: &str, session_id: &str) {
-        let mut guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(list) = guard.get_mut(host_id) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(list) = guard.hosts.get_mut(host_id) {
             let before = list.len();
             list.retain(|s| !(s.agent_id == agent_id && s.id == session_id));
             if list.len() != before {
-                self.persist_locked(&guard);
+                guard.persisted = self.persist_locked(&guard.hosts);
             }
         }
     }
 
-    fn persist_locked(&self, guard: &BTreeMap<String, Vec<NormalizedSession>>) {
-        if let Some(path) = self.path.as_deref() {
-            let disk = SessionCacheDisk {
-                version: 1,
-                hosts: guard.clone(),
-            };
-            if let Ok(json) = serde_json::to_string(&disk) {
-                let tmp = path.with_extension("json.tmp");
-                if crate::private_files::write(&tmp, json).is_ok() {
-                    let _ = std::fs::rename(&tmp, path);
-                }
-            }
+    fn persist_locked(&self, hosts: &BTreeMap<String, Vec<NormalizedSession>>) -> bool {
+        let Some(path) = self.path.as_deref() else {
+            return true;
+        };
+        #[cfg(test)]
+        self.persist_attempts
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let disk = SessionCacheDiskRef { version: 1, hosts };
+        let Ok(json) = serde_json::to_string(&disk) else {
+            return false;
+        };
+        let tmp = path.with_extension("json.tmp");
+        if crate::private_files::write(&tmp, json).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
         }
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        true
     }
 }
 
@@ -3227,6 +3269,297 @@ mod tests {
         reloaded.set_host("host-local", &[]);
         let after_clear = SessionCacheStore::beside_config(&config_path);
         assert!(after_clear.get_host("host-local").is_none());
+    }
+
+    fn sample_cached_session(host_id: &str, id: &str) -> NormalizedSession {
+        NormalizedSession {
+            id: id.into(),
+            title: format!("Title {id}"),
+            preview: format!("Preview {id}"),
+            host_id: host_id.into(),
+            agent_id: "agent-alpha".into(),
+            agent_name: "Alpha".into(),
+            agent_color: "#6366f1".into(),
+            project_name: "demo-app".into(),
+            project_inferred: false,
+            cwd: Some("/workspace/demo-app".into()),
+            git_branch: Some("main".into()),
+            git_repo_root: Some("/workspace/demo-app".into()),
+            model: Some("demo-model".into()),
+            provider: Some("demo-provider".into()),
+            reasoning_effort: Some("medium".into()),
+            status: "idle".into(),
+            pinned: false,
+            archived: false,
+            created_at: 1_700_000_000,
+            updated_at: 1_700_000_100,
+            message_count: 4,
+            source: Some("local".into()),
+            title_origin: "gateway".into(),
+            title_source: Some("auto".into()),
+        }
+    }
+
+    /// Appends a harmless trailing newline to `session-cache.json`. Compact serializer output
+    /// never ends with `\n`, so the sentinel stays intact iff no disk rewrite happened.
+    fn mark_cache_sentinel(cache_path: &Path) {
+        let mut raw = std::fs::read_to_string(cache_path).expect("read cache");
+        if !raw.ends_with('\n') {
+            raw.push('\n');
+            std::fs::write(cache_path, raw).expect("write sentinel");
+        }
+    }
+
+    fn cache_has_sentinel(cache_path: &Path) -> bool {
+        std::fs::read_to_string(cache_path)
+            .map(|raw| raw.ends_with('\n'))
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn session_cache_store_skips_disk_writes_on_unchanged_repeats_and_multihost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join("config.json");
+        let cache_path = dir.path().join("session-cache.json");
+        let store = SessionCacheStore::beside_config(&config_path);
+
+        let host_a: Vec<NormalizedSession> = (0..10)
+            .map(|i| sample_cached_session("host-alpha", &format!("s-a-{i}")))
+            .collect();
+        let host_b: Vec<NormalizedSession> = (0..5)
+            .map(|i| sample_cached_session("host-beta", &format!("s-b-{i}")))
+            .collect();
+
+        store.set_host("host-alpha", &host_a);
+        store.set_host("host-beta", &host_b);
+        assert_eq!(store.persist_count(), 2);
+
+        // 100 unchanged repeats across both hosts must perform zero disk writes.
+        mark_cache_sentinel(&cache_path);
+        for _ in 0..50 {
+            store.set_host("host-alpha", &host_a);
+            store.set_host("host-beta", &host_b);
+        }
+        assert_eq!(store.persist_count(), 2);
+        assert!(cache_has_sentinel(&cache_path));
+
+        // A store reloaded from an existing v1 cache file must also skip unchanged writes.
+        let reloaded = SessionCacheStore::beside_config(&config_path);
+        assert_eq!(reloaded.persist_count(), 0);
+        reloaded.set_host("host-alpha", &host_a);
+        reloaded.set_host("host-beta", &host_b);
+        assert_eq!(reloaded.persist_count(), 0);
+        assert!(cache_has_sentinel(&cache_path));
+
+        // First write of an empty host persists once, then repeated empty writes skip.
+        reloaded.set_host("host-empty", &[]);
+        assert_eq!(reloaded.persist_count(), 1);
+        assert!(!cache_has_sentinel(&cache_path));
+        mark_cache_sentinel(&cache_path);
+        reloaded.set_host("host-empty", &[]);
+        assert_eq!(reloaded.persist_count(), 1);
+        assert!(cache_has_sentinel(&cache_path));
+
+        // Clearing a non-empty host writes immediately, then repeating empty skips.
+        reloaded.set_host("host-alpha", &[]);
+        assert_eq!(reloaded.persist_count(), 2);
+        assert!(!cache_has_sentinel(&cache_path));
+        mark_cache_sentinel(&cache_path);
+        reloaded.set_host("host-alpha", &[]);
+        assert_eq!(reloaded.persist_count(), 2);
+        assert!(cache_has_sentinel(&cache_path));
+    }
+
+    #[test]
+    fn session_cache_store_writes_immediately_on_any_field_order_add_or_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join("config.json");
+        let cache_path = dir.path().join("session-cache.json");
+        let store = SessionCacheStore::beside_config(&config_path);
+
+        let mut cur = sample_cached_session("host-local", "sess-1");
+        // Destructure all fields without `..` so any future field added to NormalizedSession
+        // is visibly accounted for here (and automatically covered by `#[derive(PartialEq)]`).
+        let NormalizedSession {
+            id: _,
+            title: _,
+            preview: _,
+            host_id: _,
+            agent_id: _,
+            agent_name: _,
+            agent_color: _,
+            project_name: _,
+            project_inferred: _,
+            cwd: _,
+            git_branch: _,
+            git_repo_root: _,
+            model: _,
+            provider: _,
+            reasoning_effort: _,
+            status: _,
+            pinned: _,
+            archived: _,
+            created_at: _,
+            updated_at: _,
+            message_count: _,
+            source: _,
+            title_origin: _,
+            title_source: _,
+        } = &cur;
+
+        store.set_host("host-local", std::slice::from_ref(&cur));
+        let mut expected_writes = 1usize;
+        assert_eq!(store.persist_count(), expected_writes);
+
+        let mutations: Vec<(&str, Box<dyn Fn(&mut NormalizedSession)>)> = vec![
+            ("id", Box::new(|s| s.id = "sess-1b".into())),
+            ("title", Box::new(|s| s.title = "Renamed".into())),
+            ("preview", Box::new(|s| s.preview = "New preview".into())),
+            ("host_id", Box::new(|s| s.host_id = "host-other".into())),
+            ("agent_id", Box::new(|s| s.agent_id = "agent-beta".into())),
+            ("agent_name", Box::new(|s| s.agent_name = "Beta".into())),
+            ("agent_color", Box::new(|s| s.agent_color = "#10b981".into())),
+            ("project_name", Box::new(|s| s.project_name = "other-app".into())),
+            ("project_inferred", Box::new(|s| s.project_inferred = !s.project_inferred)),
+            ("cwd", Box::new(|s| s.cwd = Some("/workspace/other-app".into()))),
+            ("git_branch", Box::new(|s| s.git_branch = Some("feat/test".into()))),
+            ("git_repo_root", Box::new(|s| s.git_repo_root = Some("/workspace/other-app".into()))),
+            ("model", Box::new(|s| s.model = Some("other-model".into()))),
+            ("provider", Box::new(|s| s.provider = Some("other-provider".into()))),
+            ("reasoning_effort", Box::new(|s| s.reasoning_effort = Some("high".into()))),
+            ("status", Box::new(|s| s.status = "running".into())),
+            ("pinned", Box::new(|s| s.pinned = !s.pinned)),
+            ("archived", Box::new(|s| s.archived = !s.archived)),
+            ("created_at", Box::new(|s| s.created_at += 1)),
+            ("updated_at", Box::new(|s| s.updated_at += 1)),
+            ("message_count", Box::new(|s| s.message_count += 1)),
+            ("source", Box::new(|s| s.source = Some("api_server".into()))),
+            ("title_origin", Box::new(|s| s.title_origin = "preview".into())),
+            ("title_source", Box::new(|s| s.title_source = Some("user".into()))),
+        ];
+        for (field, mutate) in mutations {
+            mark_cache_sentinel(&cache_path);
+            mutate(&mut cur);
+            store.set_host("host-local", std::slice::from_ref(&cur));
+            expected_writes += 1;
+            assert_eq!(
+                store.persist_count(),
+                expected_writes,
+                "mutation of `{field}` must persist immediately"
+            );
+            assert!(
+                !cache_has_sentinel(&cache_path),
+                "mutation of `{field}` must rewrite session-cache.json"
+            );
+            let reloaded = SessionCacheStore::beside_config(&config_path);
+            assert_eq!(reloaded.get_host("host-local").unwrap(), vec![cur.clone()]);
+        }
+
+        // Add a second session -> writes.
+        let second = sample_cached_session("host-local", "sess-2");
+        mark_cache_sentinel(&cache_path);
+        store.set_host("host-local", &[cur.clone(), second.clone()]);
+        expected_writes += 1;
+        assert_eq!(store.persist_count(), expected_writes);
+        assert!(!cache_has_sentinel(&cache_path));
+
+        // Order swap -> writes immediately.
+        mark_cache_sentinel(&cache_path);
+        store.set_host("host-local", &[second.clone(), cur.clone()]);
+        expected_writes += 1;
+        assert_eq!(store.persist_count(), expected_writes);
+        assert!(!cache_has_sentinel(&cache_path));
+        let reloaded = SessionCacheStore::beside_config(&config_path);
+        assert_eq!(reloaded.get_host("host-local").unwrap()[0].id, "sess-2");
+
+        // Removing a missing session -> 0 writes.
+        mark_cache_sentinel(&cache_path);
+        store.remove_session("host-local", "agent-alpha", "does-not-exist");
+        assert_eq!(store.persist_count(), expected_writes);
+        assert!(cache_has_sentinel(&cache_path));
+
+        // Removing an existing session -> 1 write, then matching set_host -> 0 writes.
+        store.remove_session("host-local", &second.agent_id, &second.id);
+        expected_writes += 1;
+        assert_eq!(store.persist_count(), expected_writes);
+        assert!(!cache_has_sentinel(&cache_path));
+        mark_cache_sentinel(&cache_path);
+        store.set_host("host-local", std::slice::from_ref(&cur));
+        assert_eq!(store.persist_count(), expected_writes);
+        assert!(cache_has_sentinel(&cache_path));
+    }
+
+    #[test]
+    fn session_cache_store_recovers_from_transient_write_failure_and_deleted_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join("config.json");
+        let cache_path = dir.path().join("session-cache.json");
+        let tmp_path = cache_path.with_extension("json.tmp");
+        let store = SessionCacheStore::beside_config(&config_path);
+
+        let s1 = sample_cached_session("host-local", "sess-1");
+        let mut s2 = sample_cached_session("host-local", "sess-2");
+        store.set_host("host-local", &[s1.clone()]);
+        assert_eq!(store.persist_count(), 1);
+
+        // 1. Transient write failure on set_host (block rename by placing a directory at target).
+        std::fs::remove_file(&cache_path).expect("remove cache");
+        std::fs::create_dir(&cache_path).expect("create blocking dir");
+        store.set_host("host-local", &[s1.clone(), s2.clone()]);
+        assert_eq!(store.persist_count(), 2);
+        assert!(!tmp_path.exists(), "failed rename must clean up temp file");
+        assert_eq!(store.get_host("host-local").unwrap().len(), 2);
+
+        // Disk recovers: identical repeat must flush because prior persist failed.
+        std::fs::remove_dir(&cache_path).expect("remove blocking dir");
+        store.set_host("host-local", &[s1.clone(), s2.clone()]);
+        assert_eq!(store.persist_count(), 3);
+        let reloaded = SessionCacheStore::beside_config(&config_path);
+        assert_eq!(reloaded.get_host("host-local").unwrap().len(), 2);
+
+        // Once recovered, unchanged repeat skips again.
+        mark_cache_sentinel(&cache_path);
+        store.set_host("host-local", &[s1.clone(), s2.clone()]);
+        assert_eq!(store.persist_count(), 3);
+        assert!(cache_has_sentinel(&cache_path));
+
+        // 2. Transient write failure on remove_session marks state unpersisted so next set_host flushes.
+        std::fs::remove_file(&cache_path).expect("remove cache");
+        std::fs::create_dir(&cache_path).expect("create blocking dir");
+        store.remove_session("host-local", &s2.agent_id, &s2.id);
+        assert_eq!(store.persist_count(), 4);
+        std::fs::remove_dir(&cache_path).expect("remove blocking dir");
+        store.set_host("host-local", &[s1.clone()]);
+        assert_eq!(store.persist_count(), 5);
+        let reloaded = SessionCacheStore::beside_config(&config_path);
+        assert_eq!(reloaded.get_host("host-local").unwrap(), vec![s1.clone()]);
+
+        // 3. External deletion of session-cache.json is healed on next unchanged set_host.
+        std::fs::remove_file(&cache_path).expect("delete cache externally");
+        assert!(!cache_path.exists());
+        store.set_host("host-local", &[s1.clone()]);
+        assert_eq!(store.persist_count(), 6);
+        assert!(cache_path.is_file());
+        let reloaded = SessionCacheStore::beside_config(&config_path);
+        assert_eq!(reloaded.get_host("host-local").unwrap(), vec![s1.clone()]);
+
+        // 4. Outdated schema version on disk is upgraded on first unchanged set_host.
+        s2.title = "Legacy v0 entry".into();
+        let legacy = serde_json::to_string(&SessionCacheDisk {
+            version: 0,
+            hosts: BTreeMap::from([("host-local".to_string(), vec![s2.clone()])]),
+        })
+        .unwrap();
+        std::fs::write(&cache_path, legacy).expect("write v0 cache");
+        let legacy_store = SessionCacheStore::beside_config(&config_path);
+        legacy_store.set_host("host-local", &[s2.clone()]);
+        assert_eq!(legacy_store.persist_count(), 1);
+        let upgraded: SessionCacheDisk =
+            serde_json::from_str(&std::fs::read_to_string(&cache_path).unwrap()).unwrap();
+        assert_eq!(upgraded.version, 1);
+        // Subsequent unchanged call skips.
+        legacy_store.set_host("host-local", &[s2]);
+        assert_eq!(legacy_store.persist_count(), 1);
     }
 
     #[test]
