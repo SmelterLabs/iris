@@ -468,4 +468,366 @@ describe('transport inside the desktop app', () => {
     expect(isPreviewRuntime()).toBe(false);
     expect(FakeEventSource.instances).toHaveLength(0);
   });
+
+  it('does not queue or throttle concurrent native Tauri commands', async () => {
+    const gates: Array<() => void> = [];
+    const nativeInvoke = vi.fn(
+      (cmd: string) =>
+        new Promise<unknown>((resolve) => {
+          gates.push(() => resolve({ cmd }));
+        }),
+    );
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: nativeInvoke };
+
+    const pending = [
+      invokeCommand('list_skills', { agentId: 'host-local-agent-0' }),
+      invokeCommand('get_model_options', { agentId: 'host-local-agent-0' }),
+      invokeCommand('get_account_pool', { agentId: 'host-local-agent-0' }),
+      invokeCommand('get_delegation_routing', { agentId: 'host-local-agent-0' }),
+    ];
+    expect(nativeInvoke).toHaveBeenCalledTimes(4);
+    gates.forEach((release) => release());
+    await Promise.all(pending);
+  });
+});
+
+describe('web HTTP/1.1 per-host command queue', () => {
+  const originalEventSource = globalThis.EventSource;
+  const originalFetch = globalThis.fetch;
+
+  interface HeldFetch {
+    cmd: string;
+    args: Record<string, unknown>;
+    resolve: (resp?: Response) => void;
+    reject: (err: unknown) => void;
+  }
+
+  const bootstrapPayload = {
+    appVersion: '1.0.0',
+    config: {
+      hosts: [
+        { id: 'host-local', name: 'Local', baseUrl: 'http://127.0.0.1:8642', secretRef: 'env:T' },
+        { id: 'host-b', name: 'Host B', baseUrl: 'http://10.0.0.2:8642', secretRef: 'env:T' },
+        { id: 'host-c', name: 'Host C', baseUrl: 'http://10.0.0.3:8642', secretRef: 'env:T' },
+      ],
+      agents: [
+        { id: 'local-0', hostId: 'host-local', profile: null, name: 'Local 0', color: '#fff' },
+        { id: 'local-1', hostId: 'host-local', profile: 'p1', name: 'Local 1', color: '#fff' },
+        { id: 'b-0', hostId: 'host-b', profile: null, name: 'B 0', color: '#fff' },
+        { id: 'c-0', hostId: 'host-c', profile: null, name: 'C 0', color: '#fff' },
+      ],
+      projects: [],
+    },
+  };
+
+  function installControlledFetch(immediateCommands: Set<string> = new Set()) {
+    const active: HeldFetch[] = [];
+    const started: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+    let peakTotal = 0;
+    const peakByHost = new Map<string, number>();
+    const activeByHost = new Map<string, number>();
+
+    const hostOf = (cmd: string, args: Record<string, unknown>): string | null => {
+      if (typeof args.hostId === 'string') return args.hostId;
+      if (typeof args.agentId === 'string') {
+        if (args.agentId.startsWith('local-')) return 'host-local';
+        if (args.agentId.startsWith('b-')) return 'host-b';
+        if (args.agentId.startsWith('c-')) return 'host-c';
+      }
+      if (cmd === 'get_account_pool' || cmd === 'get_deploy_status' || cmd === 'check_app_updates') {
+        return 'host-local';
+      }
+      return null;
+    };
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/health') return Promise.resolve(healthyWeb());
+      const cmd = decodeURIComponent(url.replace('/api/cmd/', ''));
+      const args = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      started.push({ cmd, args });
+      if (cmd === 'get_app_bootstrap') return Promise.resolve(json(bootstrapPayload));
+      if (immediateCommands.has(cmd)) return Promise.resolve(json({ ok: true, cmd, args }));
+
+      const host = hostOf(cmd, args);
+      if (host) {
+        const next = (activeByHost.get(host) ?? 0) + 1;
+        activeByHost.set(host, next);
+        peakByHost.set(host, Math.max(peakByHost.get(host) ?? 0, next));
+      }
+      return new Promise<Response>((resolve, reject) => {
+        const finish = (cb: () => void) => {
+          const idx = active.indexOf(entry);
+          if (idx >= 0) active.splice(idx, 1);
+          if (host) activeByHost.set(host, Math.max(0, (activeByHost.get(host) ?? 1) - 1));
+          cb();
+        };
+        const entry: HeldFetch = {
+          cmd,
+          args,
+          resolve: (resp = json({ ok: true, cmd, args })) => finish(() => resolve(resp)),
+          reject: (err) => finish(() => reject(err)),
+        };
+        active.push(entry);
+        peakTotal = Math.max(peakTotal, active.length);
+      });
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+    return {
+      active,
+      started,
+      get peakTotal() {
+        return peakTotal;
+      },
+      peakFor: (host: string) => peakByHost.get(host) ?? 0,
+      activeFor: (host: string) => activeByHost.get(host) ?? 0,
+      resolveNext: (cmd?: string) => {
+        const idx = cmd ? active.findIndex((e) => e.cmd === cmd) : 0;
+        if (idx < 0) throw new Error(`No active fetch for ${cmd ?? 'any'}`);
+        active[idx].resolve();
+      },
+      resolveAll: () => {
+        while (active.length > 0) active[0].resolve();
+      },
+    };
+  }
+
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  beforeEach(() => {
+    globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+  });
+
+  afterEach(() => {
+    _resetWebEventSourceForTest();
+    FakeEventSource.instances = [];
+    globalThis.EventSource = originalEventSource;
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('caps in-flight requests per host (max 1 background, max 2 total) across sibling agents and default-local probes', async () => {
+    const net = installControlledFetch(new Set(['get_session_seen', 'save_ui_preferences']));
+
+    // Start pre-bootstrap default-local calls before host topology is known.
+    const prePool = invokeCommand('get_account_pool', { agentId: null });
+    const preDeploy = invokeCommand('get_deploy_status');
+    await invokeCommand('get_app_bootstrap');
+    await flush();
+
+    // Flood the same hung local host across sibling agents and direct hostId.
+    const flood = [
+      prePool,
+      preDeploy,
+      invokeCommand('get_account_pool', { agentId: 'local-0' }),
+      invokeCommand('list_agent_jobs', { agentId: 'local-0' }),
+      invokeCommand('watch_session', { agentId: 'local-0', sessionId: null }),
+      invokeCommand('attachments_capabilities', { agentId: 'local-0' }),
+      invokeCommand('get_delegation_routing', { agentId: 'local-0' }),
+      invokeCommand('list_skills', { agentId: 'local-0' }),
+      invokeCommand('get_model_options', { agentId: 'local-1' }),
+      invokeCommand('get_host_gpus', { hostId: 'host-local' }),
+      invokeCommand('check_app_updates', { channel: 'stable' }),
+    ];
+    await flush();
+
+    // Only 1 background probe to host-local may occupy a browser HTTP/1.1 socket.
+    expect(net.activeFor('host-local')).toBe(1);
+    expect(net.peakFor('host-local')).toBe(1);
+
+    // Server-local commands bypass the queue and finish immediately.
+    await expect(invokeCommand('get_session_seen')).resolves.toEqual({ ok: true, cmd: 'get_session_seen', args: {} });
+    await expect(invokeCommand('save_ui_preferences', { ui: {} })).resolves.toBeTruthy();
+
+    // Interactive commands on the same host may use slot #2, never more than 2 total.
+    const interactive1 = invokeCommand('get_session_messages', { agentId: 'local-0', sessionId: 's1' });
+    const interactive2 = invokeCommand('get_session', { agentId: 'local-1', sessionId: 's2' });
+    await flush();
+    expect(net.activeFor('host-local')).toBe(2);
+    expect(net.peakFor('host-local')).toBe(2);
+
+    // Drain all queued work cleanly.
+    while (net.active.length > 0) {
+      net.resolveAll();
+      await flush();
+    }
+    await Promise.all([...flood, interactive1, interactive2]);
+    expect(net.peakFor('host-local')).toBe(2);
+  });
+
+  it('keeps healthy hosts, urgent controls, and local reads unblocked while other hosts are hung', async () => {
+    const net = installControlledFetch(new Set(['get_session_seen', 'set_active_session_hint']));
+    await invokeCommand('get_app_bootstrap');
+
+    // Two hung hosts each occupy their max 2 sockets (1 background + 1 interactive = 4 global).
+    const hung = [
+      invokeCommand('list_skills', { agentId: 'local-0' }),
+      invokeCommand('get_session_messages', { agentId: 'local-0', sessionId: 's1' }),
+      invokeCommand('get_model_options', { agentId: 'local-1' }),
+      invokeCommand('list_skills', { agentId: 'c-0' }),
+      invokeCommand('get_session_messages', { agentId: 'c-0', sessionId: 's2' }),
+      invokeCommand('get_host_gpus', { hostId: 'host-c' }),
+    ];
+    await flush();
+    expect(net.active).toHaveLength(4);
+    expect(net.peakTotal).toBe(4);
+
+    // Server-local reads and writes still run immediately (socket 6 reserved).
+    await expect(invokeCommand('get_session_seen')).resolves.toBeTruthy();
+    await expect(invokeCommand('set_active_session_hint', { agentId: 'local-0', sessionId: 's1' })).resolves.toBeTruthy();
+
+    // Urgent user control on healthy host-b runs immediately even when 4 gateway slots are busy.
+    const stopHealthy = invokeCommand('stop_run', { agentId: 'b-0', runId: 'run-1' });
+    await flush();
+    expect(net.active.some((e) => e.cmd === 'stop_run' && e.args.agentId === 'b-0')).toBe(true);
+    net.resolveNext('stop_run');
+    await expect(stopHealthy).resolves.toBeTruthy();
+
+    // Drain remaining hung requests.
+    while (net.active.length > 0) {
+      net.resolveAll();
+      await flush();
+    }
+    await Promise.all(hung);
+  });
+
+  it('prioritizes urgent and interactive commands ahead of queued background polls on the same host', async () => {
+    const net = installControlledFetch();
+    await invokeCommand('get_app_bootstrap');
+
+    const bg1 = invokeCommand('list_skills', { agentId: 'b-0' });
+    const bg2 = invokeCommand('get_model_options', { agentId: 'b-0' });
+    const inter1 = invokeCommand('get_session_messages', { agentId: 'b-0', sessionId: 's1' });
+    const inter2 = invokeCommand('get_session', { agentId: 'b-0', sessionId: 's2' });
+    const urgent = invokeCommand('approve_run', { agentId: 'b-0', runId: 'r1', body: {} });
+    await flush();
+
+    // Slot 1 = bg1, Slot 2 = inter1; bg2, inter2 and urgent are queued.
+    expect(net.active.map((e) => e.cmd)).toEqual(['list_skills', 'get_session_messages']);
+
+    // Free slot 2 -> urgent must jump ahead of inter2 and bg2.
+    net.resolveNext('get_session_messages');
+    await flush();
+    expect(net.active.map((e) => e.cmd)).toEqual(['list_skills', 'approve_run']);
+
+    // Free slot 2 again -> inter2 runs before bg2.
+    net.resolveNext('approve_run');
+    await flush();
+    expect(net.active.map((e) => e.cmd)).toEqual(['list_skills', 'get_session']);
+
+    // Free slot 1 (background) -> bg2 can now run.
+    net.resolveNext('list_skills');
+    await flush();
+    expect(net.active.map((e) => e.cmd)).toEqual(['get_session', 'get_model_options']);
+
+    net.resolveAll();
+    await Promise.all([bg1, bg2, inter1, inter2, urgent]);
+  });
+
+  it('deduplicates identical in-flight background polls with cloned results and invalidates after interactive calls', async () => {
+    const net = installControlledFetch();
+    await invokeCommand('get_app_bootstrap');
+
+    const p1 = invokeCommand<{ items: string[] }>('list_skills', { agentId: 'b-0' });
+    const p2 = invokeCommand<{ items: string[] }>('list_skills', { agentId: 'b-0' });
+    await flush();
+
+    expect(net.started.filter((s) => s.cmd === 'list_skills')).toHaveLength(1);
+    net.active[0].resolve(json({ items: ['alpha'] }));
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual({ items: ['alpha'] });
+    expect(r2).toEqual({ items: ['alpha'] });
+    r1.items.push('mutated');
+    expect(r2.items).toEqual(['alpha']);
+
+    // After an interactive mutation on the same host, a new background poll must NOT join the pre-write read.
+    const beforeWrite = invokeCommand('get_deploy_status');
+    await flush();
+    const write = invokeCommand('restart_local_gateway');
+    await flush();
+    const afterWrite = invokeCommand('get_deploy_status');
+    await flush();
+    net.resolveNext('get_deploy_status');
+    net.resolveNext('restart_local_gateway');
+    await flush();
+    expect(net.started.filter((s) => s.cmd === 'get_deploy_status')).toHaveLength(2);
+    net.resolveAll();
+    await Promise.all([beforeWrite, write, afterWrite]);
+  });
+
+  it('releases slots on network drops, aborts, and HTTP errors so the queue never deadlocks', async () => {
+    const net = installControlledFetch();
+    await invokeCommand('get_app_bootstrap');
+
+    const failing1 = invokeCommand('list_skills', { agentId: 'local-0' });
+    const failing2 = invokeCommand('get_session_messages', { agentId: 'local-0', sessionId: 's1' });
+    const failing3 = invokeCommand('get_model_options', { agentId: 'local-0' });
+    const recovery = invokeCommand('get_host_gpus', { hostId: 'host-local' });
+    await flush();
+
+    expect(net.active).toHaveLength(2);
+    net.active[0].reject(new TypeError('Failed to fetch'));
+    await expect(failing1).rejects.toThrow('Failed to fetch');
+    await flush();
+
+    // failing3 (queued background) must have advanced into the freed slot.
+    expect(net.active.some((e) => e.cmd === 'get_model_options')).toBe(true);
+    net.active.find((e) => e.cmd === 'get_session_messages')!.reject(new DOMException('Aborted', 'AbortError'));
+    await expect(failing2).rejects.toThrow('Aborted');
+
+    net.active.find((e) => e.cmd === 'get_model_options')!.resolve(json({ error: 'gateway down' }, 500));
+    await expect(failing3).rejects.toBe('gateway down');
+    await flush();
+
+    // Recovery request after all failures must run and resolve cleanly.
+    expect(net.active.map((e) => e.cmd)).toEqual(['get_host_gpus']);
+    net.resolveAll();
+    await expect(recovery).resolves.toBeTruthy();
+  });
+
+  it('bypasses the HTTP/1.1 connection-pool queue on HTTP/2 and HTTP/3 origins', async () => {
+    vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
+      { name: 'http://localhost/api/health', nextHopProtocol: 'h2' } as PerformanceResourceTiming,
+    ]);
+    const net = installControlledFetch();
+    await invokeCommand('get_app_bootstrap');
+
+    const burst = [
+      invokeCommand('list_skills', { agentId: 'local-0' }),
+      invokeCommand('get_model_options', { agentId: 'local-0' }),
+      invokeCommand('get_account_pool', { agentId: 'local-0' }),
+      invokeCommand('attachments_capabilities', { agentId: 'local-0' }),
+      invokeCommand('get_delegation_routing', { agentId: 'local-0' }),
+      invokeCommand('get_host_gpus', { hostId: 'host-local' }),
+    ];
+    await flush();
+    expect(net.active).toHaveLength(6);
+    net.resolveAll();
+    await Promise.all(burst);
+  });
+
+  it('updates host topology on iris://config-changed SSE events', async () => {
+    const net = installControlledFetch();
+    await invokeCommand('get_app_bootstrap');
+    const unlisten = await listenEvent('iris://config-changed', () => {});
+    FakeEventSource.instances[0].emit('iris://config-changed', {
+      hosts: bootstrapPayload.config.hosts,
+      agents: [
+        ...bootstrapPayload.config.agents,
+        { id: 'b-new', hostId: 'host-b', profile: 'p2', name: 'B New', color: '#fff' },
+      ],
+    });
+
+    const p1 = invokeCommand('list_skills', { agentId: 'b-0' });
+    const p2 = invokeCommand('get_model_options', { agentId: 'b-new' });
+    await flush();
+    // Both b-0 and newly added b-new map to host-b, sharing its 1 background slot.
+    expect(net.active).toHaveLength(1);
+    net.resolveNext();
+    await flush();
+    expect(net.active).toHaveLength(1);
+    net.resolveAll();
+    await Promise.all([p1, p2]);
+    unlisten();
+  });
 });
