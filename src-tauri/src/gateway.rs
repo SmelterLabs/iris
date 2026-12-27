@@ -1048,6 +1048,15 @@ impl GatewayClient {
     }
 
     pub async fn host_health(&self, cfg: &IrisConfig, host_id: &str) -> HostHealthStatus {
+        self.host_health_with_timeout(cfg, host_id, HEALTH_TIMEOUT).await
+    }
+
+    async fn host_health_with_timeout(
+        &self,
+        cfg: &IrisConfig,
+        host_id: &str,
+        timeout: Duration,
+    ) -> HostHealthStatus {
         let Some(host) = cfg.hosts.iter().find(|h| h.id == host_id) else {
             return HostHealthStatus {
                 host_id: host_id.to_string(),
@@ -1079,7 +1088,7 @@ impl GatewayClient {
             (format!("{base}/health"), None)
         };
 
-        let mut req = self.http.get(&url);
+        let mut req = self.http.get(&url).timeout(timeout);
         if let Some(tok) = &token_opt {
             req = req.header(AUTHORIZATION, format!("Bearer {tok}"));
         }
@@ -1130,7 +1139,7 @@ impl GatewayClient {
                         },
                     }
                 } else {
-                    let body = read_error_body(resp, ERROR_BODY_DEADLINE).await;
+                    let body = read_error_body(resp, ERROR_BODY_DEADLINE.min(timeout)).await;
                     let msg = extract_error_message(&body, status_code);
                     HostHealthStatus {
                         host_id: host.id.clone(),
@@ -2761,6 +2770,9 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 /// How long the body of an error answer may take to arrive, as a whole.
 const ERROR_BODY_DEADLINE: Duration = Duration::from_secs(10);
+/// How long a single legacy HTTP health probe may wait before reporting the host offline,
+/// matching `native_gateway::HEALTH_TIMEOUT`.
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Reads the body of an error answer. Stops at `MAX_ERROR_BODY_BYTES` or after `deadline` and
 /// returns what arrived by then; a body that breaks off counts as empty.
@@ -3407,6 +3419,54 @@ mod tests {
             assert_eq!(health.status, status);
             handle.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn host_health_with_timeout_cuts_off_a_hung_gateway() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            read_http_request(&mut socket).await;
+            std::future::pending::<()>().await;
+        });
+        let health = tokio::time::timeout(
+            Duration::from_secs(3),
+            endless_client().host_health_with_timeout(
+                &test_config(base_url),
+                "host-local",
+                Duration::from_millis(150),
+            ),
+        )
+        .await
+        .expect("health probe must respect timeout");
+        assert!(!health.online);
+        assert_eq!(health.status, "offline");
+        assert!(health.error.is_some());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn host_health_enforces_health_timeout_instead_of_client_default() {
+        assert_eq!(HEALTH_TIMEOUT, Duration::from_secs(8));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            read_http_request(&mut socket).await;
+            std::future::pending::<()>().await;
+        });
+        // Default HTTP client timeout is 20 s; HEALTH_TIMEOUT is 8 s.
+        let health = tokio::time::timeout(
+            Duration::from_secs(12),
+            endless_client().host_health(&test_config(base_url), "host-local"),
+        )
+        .await
+        .expect("host_health must time out at HEALTH_TIMEOUT (8 s), not the 20 s client default");
+        assert!(!health.online);
+        assert_eq!(health.status, "offline");
+        assert!(health.error.is_some());
+        server.abort();
     }
 
     #[tokio::test]
