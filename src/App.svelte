@@ -242,7 +242,7 @@
   import { parseProjectPins, pinsForProject } from './lib/projectPins';
   import { parseSavedRequests, requestProject } from './lib/savedRequests';
   import { connectUi } from './lib/uiPreferences';
-  import { overlayRunOnSession } from './lib/sessionStatus';
+  import { keepUnchanged, listedRun, overlayRunOnSession, type ListedRun } from './lib/sessionStatus';
   import { inlineMediaCache } from './lib/inlineMedia';
   import { isPreviewRuntime, onEventsMissed } from './lib/transport';
   import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
@@ -291,6 +291,7 @@
   import { finalTurnRate, liveTurnRate } from './lib/turnTiming';
   import {
     canSendDirectly,
+    formatRelativeTime,
     isOlderApiChat,
     parseProjectOrderMode,
     resolveProjectPathForSession,
@@ -399,6 +400,7 @@
     SessionTurnEvent,
     RunStreamPayload,
     RunUsage,
+    SeenMarker,
     SeenMarkers,
     ProjectOrderMode,
     SessionDensity,
@@ -436,7 +438,8 @@
   }
 
   let hostHealth = $state<HostHealthStatus[]>([]);
-  let sessions = $state<SessionSummary[]>([]);
+  // `$state.raw` only reacts to reference replacement; `readonly` rejects in-place mutation at compile time.
+  let sessions = $state.raw<readonly Readonly<SessionSummary>[]>([]);
   let fetchErrors = $state<AgentFetchError[]>([]);
   let loadingSessions = $state(false);
 
@@ -998,7 +1001,7 @@
   let leftoverCleanupAgents = $state<string[]>([]);
   let localStateLoaded = $state(false);
   /** In-flight requests and names to keep across refreshes; see "Session names" below. */
-  let titleRecords = $state<TitleRecords>({});
+  let titleRecords = $state.raw<Readonly<Record<string, Readonly<TitleRecord>>>>({});
   let titleCapsByAgent = $state<Record<string, TitleCapabilities>>({});
   /** Pending sessions whose first message is being sent; never discarded meanwhile. */
   const sendingPendingKeys = new Set<string>();
@@ -1270,7 +1273,7 @@
 
   // Unread state: the last activity seen per session on this installation (`unread.ts`).
   // Nothing is unread until the stored markers have loaded.
-  let seenMarkers = $state<SeenMarkers>({});
+  let seenMarkers = $state.raw<Readonly<Record<string, Readonly<SeenMarker>>>>({});
   let seenReady = $state(false);
   let windowFocused = $state(typeof document === 'undefined' ? true : document.hasFocus());
   let seenSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1320,20 +1323,34 @@
     );
   }
 
+  let lastListedRuns: Readonly<Record<string, ListedRun>> = {};
+  /**
+   * What the session list shows of each run. `activeRuns` is replaced with every event of any
+   * chat; this stays the same object until one of the values in it changes. Read this, not
+   * `activeRuns`, in anything that is worked out for the whole list.
+   */
+  const listedRuns = $derived.by(() => {
+    const next: Record<string, ListedRun> = {};
+    for (const [key, run] of Object.entries(activeRuns)) {
+      next[key] = keepUnchanged(lastListedRuns[key], listedRun(run));
+    }
+    return (lastListedRuns = keepUnchanged(lastListedRuns, next));
+  });
+
+  /** The sessions something was laid over, as last shown, with the age their row then said. */
+  let lastOverlaid = new Map<string, { session: SessionSummary; age: string }>();
+
   // Overlay live run state and the unread flag onto sidebar session summaries, so working,
-  // waiting and unread sessions surface at once across all hosts.
-  const sessionsWithLiveStatus = $derived.by(() => [
-    ...pendingSummaries,
-    ...sessions.map((s) => {
+  // waiting and unread sessions surface at once across all hosts. A session that shows what it
+  // showed before stays the same object, so its row and the open chat are left alone.
+  const sessionsWithLiveStatus = $derived.by(() => {
+    const previous = lastOverlaid;
+    lastOverlaid = new Map();
+    const listed = sessions.map((s) => {
       const key = sessionKey(s);
-      const run = activeRuns[key];
+      const run = listedRuns[key];
       let live = overlayRunOnSession(s, run);
       live = overlayRemoteRunning(live, remoteRunning.has(key), Boolean(run));
-      // While a turn streams, the time of last activity follows the stream.
-      if (run && !isRunTerminal(run.status)) {
-        const streamedAt = Math.floor(run.updatedAt / 1000);
-        if (streamedAt > live.updatedAt) live = { ...live, updatedAt: streamedAt };
-      }
       // The name shown: the session's own, a placeholder while one is written, or a stand-in.
       const shown = describeSessionTitle(s, titleRecords[key], { hasLiveRun: Boolean(run) });
       if (shown.title !== live.title || shown.pending || shown.provisional || shown.wanted) {
@@ -1345,11 +1362,18 @@
           titleWanted: (shown.wanted && newSessionDefaults.autoName) || undefined,
         };
       }
-      return isSessionUnread(live, seenMarkers[key], key === onScreenSessionKey)
-        ? { ...live, unread: true }
-        : live;
-    }),
-  ]);
+      if (isSessionUnread(live, seenMarkers[key], key === onScreenSessionKey)) {
+        live = { ...live, unread: true };
+      }
+      if (live === s) return s;
+      const age = formatRelativeTime(live.updatedAt);
+      const last = previous.get(key);
+      const session = last?.age === age ? keepUnchanged(last.session, live) : live;
+      lastOverlaid.set(key, { session, age });
+      return session;
+    });
+    return [...pendingSummaries, ...listed];
+  });
 
   const selectedSession = $derived(
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
@@ -1429,7 +1453,7 @@
   /** Least time between two re-reads of a session triggered by tool activity. */
   const SUMMARY_TOOL_INTERVAL_MS = 5000;
 
-  function rawSession(key: string): SessionSummary | undefined {
+  function rawSession(key: string): Readonly<SessionSummary> | undefined {
     return sessions.find((s) => sessionKey(s) === key);
   }
 
@@ -2003,7 +2027,7 @@
     const seenAt = (item: GatewayPendingApproval) => externalApprovalFirstSeen.get(externalApprovalKey(item)) ?? 0;
     for (const item of gatewayApprovals) {
       const key = `${item.agentId}:${item.sessionId}`;
-      if (activeRuns[key]?.pendingApproval) continue;
+      if (listedRuns[key]?.approvalOpen) continue;
       if (closedExternalApprovals[externalApprovalKey(item)]) continue;
       // The one seen first stays on the card, whatever order a later listing has.
       if (!out[key] || seenAt(item) < seenAt(out[key])) out[key] = item;
