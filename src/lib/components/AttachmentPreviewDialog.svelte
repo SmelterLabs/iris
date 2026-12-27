@@ -14,6 +14,53 @@
         details: string[];
         load: () => Promise<PreviewContent>;
       };
+
+  /** Previews above this length split into content-visibility chunks to defer off-screen layout. */
+  export const TEXT_PREVIEW_CHUNK_THRESHOLD = 8192;
+  const TEXT_PREVIEW_CHUNK_TARGET = 4096;
+  const TEXT_PREVIEW_CHUNK_MIN = 1024;
+
+  /**
+   * Splits large text previews into newline-aligned chunks (with a surrogate-pair-safe
+   * hard cap for long single lines), preserving exact concatenation.
+   * Returns `null` when the text is small enough to render directly.
+   */
+  export function chunkPreviewText(
+    text: string,
+    target = TEXT_PREVIEW_CHUNK_TARGET,
+    threshold = TEXT_PREVIEW_CHUNK_THRESHOLD,
+  ): string[] | null {
+    if (text.length <= threshold || target <= 0) return null;
+    const chunks: string[] = [];
+    const minSplit = Math.min(TEXT_PREVIEW_CHUNK_MIN, Math.floor(target / 4));
+    let start = 0;
+    while (start < text.length) {
+      let end = Math.min(text.length, start + target);
+      if (end < text.length) {
+        const nl = text.lastIndexOf('\n', end);
+        if (nl >= start + minSplit) {
+          end = nl + 1;
+        } else {
+          const prev = text.charCodeAt(end - 1);
+          const next = text.charCodeAt(end);
+          if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+            end += 1;
+          }
+          if (end < text.length) {
+            const after = text.charCodeAt(end);
+            if (after === 0x0a) {
+              end += 1;
+            } else if (after === 0x0d && text.charCodeAt(end + 1) === 0x0a) {
+              end += 2;
+            }
+          }
+        }
+      }
+      chunks.push(text.slice(start, end));
+      start = end;
+    }
+    return chunks.length > 1 ? chunks : null;
+  }
 </script>
 
 <script lang="ts">
@@ -31,6 +78,7 @@
   let error = $state<string | null>(null);
   let closeEl = $state<HTMLButtonElement | null>(null);
   let returnFocusTo: HTMLElement | null = null;
+  const textChunks = $derived(content?.kind === 'text' ? chunkPreviewText(content.text) : null);
 
   $effect(() => {
     const current = subject;
@@ -199,7 +247,7 @@
         {:else if content.kind === 'image'}
           <img src={content.url} alt={subject.title} class="mx-auto max-h-[75vh] max-w-full rounded-lg object-contain" />
         {:else if content.kind === 'text'}
-          <pre class="iris-card-subtle whitespace-pre-wrap break-words p-3 font-mono text-[11.5px] leading-relaxed iris-text">{content.text}</pre>
+          <pre class="iris-card-subtle whitespace-pre-wrap break-words p-3 font-mono text-[11.5px] leading-relaxed iris-text">{#if textChunks}{#each textChunks as chunk, index (index)}<span class="iris-preview-chunk" data-preview-chunk>{chunk}</span>{/each}{:else}{content.text}{/if}</pre>
           {#if content.truncated}
             <p class="mt-1.5 text-[11px] iris-dim">Only the beginning is shown. The whole file is sent.</p>
           {/if}
@@ -251,4 +299,9 @@
     cursor: pointer;
   }
   .iris-media-stage button:hover { background: #333; }
+  .iris-preview-chunk {
+    display: block;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 720px;
+  }
 </style>
