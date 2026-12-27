@@ -167,8 +167,10 @@ async function step<T>(path: string, body: unknown): Promise<T> {
 
 async function signInOnce(): Promise<void> {
   watchTouch();
-  const key = await deviceKey();
-  const { challenge } = await step<{ challenge: string }>('challenge', {});
+  const [key, { challenge }] = await Promise.all([
+    deviceKey(),
+    step<{ challenge: string }>('challenge', {}),
+  ]);
   const signature = await sign(key, `iris sign-in\n${window.location.origin}\n${challenge}`);
   const { returnPath, ticket } = await step<{ returnPath: string; ticket: string }>('sign-in', {
     challenge,

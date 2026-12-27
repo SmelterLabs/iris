@@ -1116,10 +1116,10 @@
   }
 
   /** Read the state file and bring back new sessions that still hold a draft or a pin. */
-  async function restoreLocalSessionState(config: IrisConfig) {
+  async function restoreLocalSessionState(config: IrisConfig, preloaded?: Promise<unknown>) {
     let stored = parseLocalSessionState(null);
     try {
-      stored = parseLocalSessionState(await loadLocalSessionState());
+      stored = parseLocalSessionState(await (preloaded ?? loadLocalSessionState()));
     } catch {
       // Start from an empty state.
     }
@@ -2503,7 +2503,7 @@
         anyFailed = true;
       }
     }
-    void refreshSessionLinks();
+    if (warmedHosts.size > 0) void refreshSessionLinks();
     if (anyFailed || hostHealth.some((h) => h.status === 'connecting')) {
       scheduleGatewayRefresh(50);
     }
@@ -2575,18 +2575,26 @@
     }
   }
 
-  async function refreshAll() {
+  async function refreshAll(options?: {
+    prefetched?: {
+      promise: Promise<[HostHealthStatus[], Awaited<ReturnType<typeof listAllSessions>>, GatewayPendingApproval[] | null]>;
+      requestedAtMs: number;
+      revision: number;
+    };
+    skipSessionLinks?: boolean;
+  }) {
     loadingSessions = true;
     actionError = null;
-    void refreshSessionLinks();
-    const requestedAtMs = Date.now();
-    const revision = titleRevision;
+    if (!options?.skipSessionLinks) void refreshSessionLinks();
+    const requestedAtMs = options?.prefetched?.requestedAtMs ?? Date.now();
+    const revision = options?.prefetched?.revision ?? titleRevision;
     try {
-      const [health, sessRes, approvals] = await Promise.all([
-        getHostsHealth(),
-        listAllSessions({ limit: SESSION_PAGE_LIMIT }),
-        listApprovals(),
-      ]);
+      const [health, sessRes, approvals] = await (options?.prefetched?.promise ??
+        Promise.all([
+          getHostsHealth(),
+          listAllSessions({ limit: SESSION_PAGE_LIMIT }),
+          listApprovals(),
+        ]));
       const prevSelected = selectedSession;
       const prevKey = prevSelected ? sessionKey(prevSelected) : null;
       hostHealth = health;
@@ -3046,6 +3054,12 @@
     do {
       missedAgain = false;
       inlineMediaCache.clearStreams();
+      if (!bootstrap) {
+        const inFlight = bootstrapPromise;
+        if (inFlight) await inFlight;
+        if (!bootstrap) await bootstrapStartup();
+        continue;
+      }
       await Promise.allSettled([
         refreshAll(),
         getAppBootstrap().then(({ config }) => {
@@ -3334,6 +3348,98 @@
     void refreshSessionLinks().then(() => openSessionConnections());
   }
 
+  let appUnmounted = false;
+  let sandboxesChanged = false;
+  let bootstrapPromise: Promise<void> | null = null;
+
+  /** Overlap every independent startup read, then apply their results in deterministic order. */
+  function bootstrapStartup(): Promise<void> {
+    if (appUnmounted) return Promise.resolve();
+    if (bootstrapPromise) return bootstrapPromise;
+    bootstrapPromise = (async () => {
+      error = null;
+      try {
+        const requestedAtMs = Date.now();
+        const revision = titleRevision;
+        const bootstrapReq = getAppBootstrap();
+        const sessionsReq = listAllSessions({ limit: SESSION_PAGE_LIMIT });
+        const healthReq = getHostsHealth();
+        const seenReq = getSessionSeen().catch(() => null);
+        const localStateReq = loadLocalSessionState().catch(() => null);
+        const approvalsReq = listApprovals();
+        const linksReq = getSessionLinks().catch(() => null);
+        const sandboxesReq = listSandboxes().catch(() => null);
+        const initialRefreshReq = Promise.all([healthReq, sessionsReq, approvalsReq]);
+        // Prevent unhandled rejections if an earlier await (such as getAppBootstrap) throws.
+        initialRefreshReq.catch(() => {});
+        void sandboxesReq.then((list) => {
+          if (!appUnmounted && list && !sandboxesChanged) agentSandboxes = list;
+        });
+
+        const data = await bootstrapReq;
+        if (appUnmounted) return;
+        // Known once the first command was answered: sample data, or a real backend.
+        previewMode = isPreviewRuntime();
+        bootstrap = data;
+        // The config file's preferences, with this device's own screen arrangement over
+        // them when it keeps one (a browser client). A shared preference changed on another
+        // device is taken over while this one is open.
+        await uiConnection.start(data.config.ui);
+        if (appUnmounted) {
+          uiConnection.stop();
+          return;
+        }
+        ({ hostFilter, agentFilter: sidebarAgentFilter } = resolveStartupView(
+          startupAgentId,
+          hostFilter,
+          data.config.agents,
+        ));
+        void refreshAppUpdateCheck(updateChannel);
+        if (updateCheckTimer) clearInterval(updateCheckTimer);
+        updateCheckTimer = setInterval(() => {
+          void refreshAppUpdateCheck(updateChannel);
+        }, 5 * 60 * 1000);
+        agentSettings = parseAgentSettings(data.config.agentSettings);
+        await restoreLocalSessionState(data.config, localStateReq);
+        if (appUnmounted) return;
+        window.addEventListener('beforeunload', flushLocalSessionState);
+        const rawSeen = await seenReq;
+        if (appUnmounted) return;
+        if (rawSeen !== null) {
+          seenMarkers = parseSeenMarkers(rawSeen);
+        }
+        seenReady = true;
+        const initialLinks = await linksReq;
+        if (appUnmounted) return;
+        if (initialLinks) {
+          connectionAgents = sessionConnectionAgents(initialLinks);
+        }
+        void openSessionConnections();
+        await refreshAll({
+          prefetched: { promise: initialRefreshReq, requestedAtMs, revision },
+          skipSessionLinks: true,
+        });
+        if (appUnmounted) return;
+        void pollRemoteRunning();
+        const initialLink = await takePendingDeepLink();
+        if (appUnmounted) return;
+        startupHasDeepLink = Boolean(initialLink);
+        if (initialLink) {
+          void openDeepLinkTarget(initialLink);
+        }
+        void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
+        void cleanUpEmptyGatewaySessions().catch(() => {
+          // Quiet by design; the next launch looks again.
+        });
+      } catch (err) {
+        error = err instanceof Error ? err.message : String(err);
+      } finally {
+        bootstrapPromise = null;
+      }
+    })();
+    return bootstrapPromise;
+  }
+
   onMount(async () => {
     // Requests of an earlier run may have been settled since; those still open are raised anew.
     void withdrawWaitingAlerts();
@@ -3343,81 +3449,68 @@
       onStep: (region, direction) => nudgeTextZoom(region, { kind: 'step', steps: direction }),
     });
     try {
-      unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
-      unlistenSessionTurns = await listenSessionTurns(handleSessionTurn);
-      unlistenSubagentEvents = await listenSubagentEvents(handleSubagentEvent);
-      unlistenSessionsChanged = await listenSessionsChanged((event) => {
-        if (event?.type === 'host.reconnected') {
-          reconcileActiveRunsAfterReconnect();
-        }
-        scheduleGatewayRefresh(250);
-      });
-      unlistenCronChanged = await listenCronChanged(readJobsSoon);
-      unlistenHostLinkReady = await listenHostLinkReady(() => {
-        void refreshSessionLinks();
-        reconcileActiveRunsAfterReconnect();
-        scheduleGatewayRefresh(50);
-        if (watchedSession) {
-          void refreshSessionSubagents(watchedSession.agentId, watchedSession.id);
-        }
-        void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
-      });
-      unlistenRestartResumeUpdated = await listenRestartResumeUpdated(handleRestartResumeUpdated);
+      // Register all event listeners concurrently before issuing startup reads so no push
+      // event between a read and listener registration can be missed, and web clients settle
+      // health/sign-in once before fanning out commands.
       unlistenStreamReconnect = onEventsMissed(handleEventsMissed);
-      unlistenSandboxes = await listenSandboxesChanged((list) => (agentSandboxes = list));
-      agentSandboxes = await listSandboxes();
-      unlistenDeepLink = await listenDeepLink((target) => {
-        startupHasDeepLink = true;
-        void openDeepLinkTarget(target);
-      });
-      unlistenConfigChanged = await listenConfigChanged(handleConfigChanged);
-      unlistenFolderDrops = await listenFolderDrops(handleFolderDrop);
-      const data = await getAppBootstrap();
-      // Known once the first command was answered: sample data, or a real backend.
-      previewMode = isPreviewRuntime();
-      bootstrap = data;
-      // The config file's preferences, with this device's own screen arrangement over
-      // them when it keeps one (a browser client). A shared preference changed on another
-      // device is taken over while this one is open.
-      await uiConnection.start(data.config.ui);
-      ({ hostFilter, agentFilter: sidebarAgentFilter } = resolveStartupView(
-        startupAgentId,
-        hostFilter,
-        data.config.agents,
-      ));
-      void refreshAppUpdateCheck(updateChannel);
-      if (updateCheckTimer) clearInterval(updateCheckTimer);
-      updateCheckTimer = setInterval(() => {
-        void refreshAppUpdateCheck(updateChannel);
-      }, 5 * 60 * 1000);
-      agentSettings = parseAgentSettings(data.config.agentSettings);
-      await restoreLocalSessionState(data.config);
-      window.addEventListener('beforeunload', flushLocalSessionState);
-      try {
-        seenMarkers = parseSeenMarkers(await getSessionSeen());
-      } catch {
-        // Unreadable markers: every session starts out as read.
+      const listeners = await Promise.all([
+        listenRunEvents(handleRunStreamEvent),
+        listenSessionTurns(handleSessionTurn),
+        listenSubagentEvents(handleSubagentEvent),
+        listenSessionsChanged((event) => {
+          if (event?.type === 'host.reconnected') {
+            reconcileActiveRunsAfterReconnect();
+          }
+          scheduleGatewayRefresh(250);
+        }),
+        listenCronChanged(readJobsSoon),
+        listenHostLinkReady(() => {
+          void refreshSessionLinks();
+          reconcileActiveRunsAfterReconnect();
+          scheduleGatewayRefresh(50);
+          if (watchedSession) {
+            void refreshSessionSubagents(watchedSession.agentId, watchedSession.id);
+          }
+          void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
+        }),
+        listenRestartResumeUpdated(handleRestartResumeUpdated),
+        listenSandboxesChanged((list) => {
+          sandboxesChanged = true;
+          agentSandboxes = list;
+        }),
+        listenDeepLink((target) => {
+          startupHasDeepLink = true;
+          void openDeepLinkTarget(target);
+        }),
+        listenConfigChanged(handleConfigChanged),
+        listenFolderDrops(handleFolderDrop),
+      ]);
+      if (appUnmounted) {
+        for (const stop of listeners) stop();
+        return;
       }
-      seenReady = true;
-      await refreshSessionLinks();
-      void openSessionConnections();
-      await refreshAll();
-      void pollRemoteRunning();
-      const initialLink = await takePendingDeepLink();
-      startupHasDeepLink = Boolean(initialLink);
-      if (initialLink) {
-        void openDeepLinkTarget(initialLink);
-      }
-      void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
-      void cleanUpEmptyGatewaySessions().catch(() => {
-        // Quiet by design; the next launch looks again.
-      });
+      [
+        unlistenRunEvents,
+        unlistenSessionTurns,
+        unlistenSubagentEvents,
+        unlistenSessionsChanged,
+        unlistenCronChanged,
+        unlistenHostLinkReady,
+        unlistenRestartResumeUpdated,
+        unlistenSandboxes,
+        unlistenDeepLink,
+        unlistenConfigChanged,
+        unlistenFolderDrops,
+      ] = listeners;
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
+      return;
     }
+    await bootstrapStartup();
   });
 
   onDestroy(() => {
+    appUnmounted = true;
     window.removeEventListener('iris-endpoints-changed', refreshEndpointModels);
     window.removeEventListener('iris-voice-settings-changed', applyVoiceSettings);
     window.removeEventListener('beforeunload', flushLocalSessionState);

@@ -212,6 +212,38 @@ describe('signing a page in', () => {
     await expect(signIn()).rejects.toThrow('Failed to fetch');
     expect(openPairingPage).not.toHaveBeenCalled();
   });
+
+  it('overlaps device key loading with fetching the sign-in challenge', async () => {
+    let releaseDb!: () => void;
+    let gated = true;
+    const slowDb = {
+      open() {
+        if (!gated) return database.open();
+        gated = false;
+        const opening: Record<string, unknown> = {};
+        releaseDb = () => {
+          const inner = database.open() as Record<string, unknown>;
+          inner.onupgradeneeded = () => {
+            opening.result = inner.result;
+            (opening.onupgradeneeded as () => void)();
+          };
+          inner.onsuccess = () => {
+            opening.result = inner.result;
+            (opening.onsuccess as () => void)();
+          };
+        };
+        return opening;
+      },
+    };
+    vi.stubGlobal('indexedDB', slowDb);
+
+    const pending = signIn();
+    // Challenge must already be requested before IndexedDB finishes opening.
+    await vi.waitFor(() => expect(iris.paths()).toContain('/api/device/challenge'));
+    releaseDb();
+    await pending;
+    expect(iris.given).toBe(1);
+  });
 });
 
 describe('requests of a signed-in page', () => {
