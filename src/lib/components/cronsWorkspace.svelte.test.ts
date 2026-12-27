@@ -487,3 +487,291 @@ describe('filters on a phone', () => {
     expect(root.textContent).toContain('No matching scheduled jobs');
   });
 });
+
+describe('lazy last-run fetching and large-list virtualization', () => {
+  const RAN_AT = '2030-03-14T06:30:00Z';
+  const RAN_TS = Date.parse(RAN_AT) / 1000;
+  const TWO_AGENTS: AgentConfig[] = [
+    ...AGENTS,
+    { id: 'agent-beta', hostId: 'host-local', profile: null, name: 'Beta', color: '#10b981', defaultProject: null },
+  ];
+
+  function makeManyJobs(count: number, agents: AgentConfig[] = AGENTS): JobRecord[] {
+    return Array.from({ length: count }, (_, i) => {
+      const agent = agents[i % agents.length];
+      return {
+        ...JOB_WITH_TZ,
+        id: `job-${i}`,
+        agentId: agent.id,
+        agentName: agent.name,
+        name: `Scheduled monitor #${i}`,
+        lastRunAt: RAN_AT,
+        lastStatus: 'ok',
+      };
+    });
+  }
+
+  function mockSuccessfulRuns(replyFor: (sessionId: string) => string = (s) => `Reply for ${s}`) {
+    ipc.listJobRuns.mockImplementation(async (_agent: string, id: string) => ({
+      supported: true,
+      runs: [{ sessionId: `sess-${id}`, startedAt: RAN_TS - 30, endedAt: RAN_TS - 2, running: false }],
+    }));
+    ipc.getSessionMessages.mockImplementation(async (_agent: string, sessionId: string) => ({
+      data: [{ role: 'assistant', content: replyFor(sessionId) }],
+    }));
+  }
+
+  function scrollContainer(root: HTMLElement): HTMLDivElement {
+    return root.querySelector<HTMLDivElement>('.overflow-y-auto')!;
+  }
+
+  function setViewportHeight(el: HTMLElement, height: number) {
+    Object.defineProperty(el, 'clientHeight', { value: height, configurable: true });
+    Object.defineProperty(el, 'clientWidth', { value: 1200, configurable: true });
+  }
+
+  async function scrollTo(root: HTMLElement, top: number) {
+    const el = scrollContainer(root);
+    setViewportHeight(el, 800);
+    el.scrollTop = top;
+    el.dispatchEvent(new Event('scroll'));
+    flushSync();
+    await tick();
+    await new Promise((r) => setTimeout(r, 90));
+    await settle();
+    await settle();
+  }
+
+  it('windows 200 jobs and fetches last-run RPCs only for the visible viewport window', async () => {
+    ipc.listAllJobs.mockResolvedValue({ jobs: makeManyJobs(200), errors: [] });
+    mockSuccessfulRuns();
+    const root = renderCrons();
+    await settle();
+    await settle();
+
+    expect(root.querySelector('[data-crons-virtualized="true"]')).not.toBeNull();
+    const mountedCards = root.querySelectorAll('[data-job]').length;
+    expect(mountedCards).toBeGreaterThan(0);
+    expect(mountedCards).toBeLessThanOrEqual(16);
+
+    // Count-based win guard: never issue 200 eager listJobRuns / getSessionMessages calls.
+    expect(ipc.listJobRuns.mock.calls.length).toBeGreaterThan(0);
+    expect(ipc.listJobRuns.mock.calls.length).toBeLessThanOrEqual(12);
+    expect(ipc.getSessionMessages.mock.calls.length).toBe(ipc.listJobRuns.mock.calls.length);
+    expect(root.querySelector('[data-job="job-0"]')?.textContent).toContain('Reply for sess-job-0');
+    expect(root.querySelector('[data-job="job-199"]')).toBeNull();
+  });
+
+  it('bypasses virtualization for small lists (<= 40 jobs) while still lazy-fetching only visible rows', async () => {
+    ipc.listAllJobs.mockResolvedValue({ jobs: makeManyJobs(15), errors: [] });
+    mockSuccessfulRuns();
+    const root = renderCrons();
+    await settle();
+    await settle();
+
+    expect(root.querySelector('[data-crons-virtualized]')).toBeNull();
+    expect(root.querySelectorAll('[data-job]').length).toBe(15);
+    expect(ipc.listJobRuns.mock.calls.length).toBeGreaterThan(0);
+    expect(ipc.listJobRuns.mock.calls.length).toBeLessThan(15);
+  });
+
+  it('fetches newly visible jobs on scroll and serves previously fetched jobs from cache on scroll back', async () => {
+    ipc.listAllJobs.mockResolvedValue({ jobs: makeManyJobs(100), errors: [] });
+    mockSuccessfulRuns();
+    const root = renderCrons();
+    await settle();
+    await settle();
+
+    const initialCalls = ipc.listJobRuns.mock.calls.length;
+    expect(initialCalls).toBeLessThanOrEqual(12);
+
+    // Scroll into the middle of the list (~job-45..52).
+    await scrollTo(root, 6500);
+    const visibleIds = [...root.querySelectorAll('[data-job]')].map((el) => el.getAttribute('data-job'));
+    expect(visibleIds).not.toContain('job-0');
+    expect(visibleIds.some((id) => id === 'job-48' || id === 'job-49' || id === 'job-50')).toBe(true);
+    expect(ipc.listJobRuns.mock.calls.length).toBeGreaterThan(initialCalls);
+    const midId = visibleIds[Math.floor(visibleIds.length / 2)]!;
+    expect(root.querySelector(`[data-job="${midId}"]`)?.textContent).toContain(`Reply for sess-${midId}`);
+
+    // Scrolling back to the top uses the cache with zero additional RPCs.
+    const callsAfterMid = ipc.listJobRuns.mock.calls.length;
+    await scrollTo(root, 0);
+    expect(ipc.listJobRuns.mock.calls.length).toBe(callsAfterMid);
+    expect(root.querySelector('[data-job="job-0"]')?.textContent).toContain('Reply for sess-job-0');
+  });
+
+  it('refetches only changed visible jobs on cron-changed and skips unchanged and off-screen jobs', async () => {
+    let onCronChanged: (() => void) | null = null;
+    ipc.listenCronChanged.mockImplementation(async (cb: () => void) => {
+      onCronChanged = cb;
+      return () => {};
+    });
+    const jobs = makeManyJobs(100);
+    ipc.listAllJobs.mockResolvedValue({ jobs, errors: [] });
+    mockSuccessfulRuns();
+    const root = renderCrons();
+    await settle();
+    await settle();
+
+    ipc.listJobRuns.mockClear();
+    ipc.getSessionMessages.mockClear();
+
+    // Mutate one visible job (job-1) and one off-screen job (job-80).
+    const newIso = '2030-03-15T06:30:00Z';
+    const newTs = Date.parse(newIso) / 1000;
+    const updated = jobs.map((j) =>
+      j.id === 'job-1' || j.id === 'job-80' ? { ...j, lastRunAt: newIso } : j,
+    );
+    ipc.listAllJobs.mockResolvedValue({ jobs: updated, errors: [] });
+    ipc.listJobRuns.mockImplementation(async (_agent: string, id: string) => ({
+      supported: true,
+      runs: [{ sessionId: `sess-new-${id}`, startedAt: newTs - 30, endedAt: newTs - 2, running: false }],
+    }));
+    ipc.getSessionMessages.mockImplementation(async (_agent: string, sessionId: string) => ({
+      data: [{ role: 'assistant', content: `Fresh reply ${sessionId}` }],
+    }));
+
+    onCronChanged!();
+    await new Promise((r) => setTimeout(r, 300));
+    await settle();
+    await settle();
+
+    // Only job-1 (changed AND visible) was refetched; unchanged visible jobs & off-screen job-80 were skipped.
+    expect(ipc.listJobRuns.mock.calls.map((c) => c[1])).toEqual(['job-1']);
+    expect(root.querySelector('[data-job="job-1"]')?.textContent).toContain('Fresh reply sess-new-job-1');
+
+    // Scrolling to job-80 fetches its updated run on demand.
+    ipc.listJobRuns.mockClear();
+    await scrollTo(root, 11000);
+    expect(ipc.listJobRuns.mock.calls.map((c) => c[1])).toContain('job-80');
+    expect(root.querySelector('[data-job="job-80"]')?.textContent).toContain('Fresh reply sess-new-job-80');
+  });
+
+  it('retries failed last-run fetches on online reconnect, refresh, and scroll re-entry without caching permanently', async () => {
+    ipc.listAllJobs.mockResolvedValue({ jobs: makeManyJobs(60), errors: [] });
+    ipc.listJobRuns.mockRejectedValue(new Error('network dropped'));
+    const root = renderCrons();
+    await settle();
+    await settle();
+
+    expect(root.querySelector('[data-job="job-0"]')?.textContent).toContain('Run history could not be read');
+    const failedCalls = ipc.listJobRuns.mock.calls.length;
+    expect(failedCalls).toBeLessThanOrEqual(12);
+
+    // Restore connectivity and trigger browser online event -> visible failed jobs retry automatically.
+    mockSuccessfulRuns();
+    window.dispatchEvent(new Event('online'));
+    await settle();
+    await settle();
+    expect(root.querySelector('[data-job="job-0"]')?.textContent).toContain('Reply for sess-job-0');
+    expect(root.querySelector('[data-job="job-0"]')?.textContent).not.toContain('Run history could not be read');
+
+    // Now fail a scrolled section, scroll away, restore, and scroll back -> retries on re-entry.
+    ipc.listJobRuns.mockRejectedValue(new Error('transient drop'));
+    await scrollTo(root, 6500);
+    const midId = [...root.querySelectorAll('[data-job]')][3]!.getAttribute('data-job')!;
+    expect(root.querySelector(`[data-job="${midId}"]`)?.textContent).toContain('Run history could not be read');
+
+    await scrollTo(root, 0);
+    mockSuccessfulRuns();
+    await scrollTo(root, 6500);
+    expect(root.querySelector(`[data-job="${midId}"]`)?.textContent).toContain(`Reply for sess-${midId}`);
+  });
+
+  it('cancels stale in-flight fetches when switching agent filter and drops their follow-up messages RPC', async () => {
+    ipc.listAllJobs.mockResolvedValue({ jobs: makeManyJobs(20, TWO_AGENTS), errors: [] });
+    const alphaResolvers: Array<(v: unknown) => void> = [];
+    ipc.listJobRuns.mockImplementation((agentId: string, id: string) => {
+      if (agentId === 'agent-alpha') {
+        return new Promise((resolve) => alphaResolvers.push(resolve));
+      }
+      return Promise.resolve({
+        supported: true,
+        runs: [{ sessionId: `sess-${id}`, startedAt: RAN_TS - 30, endedAt: RAN_TS - 2, running: false }],
+      });
+    });
+    ipc.getSessionMessages.mockImplementation(async (_agent: string, sessionId: string) => ({
+      data: [{ role: 'assistant', content: `Reply ${sessionId}` }],
+    }));
+
+    const root = renderCrons({ agents: TWO_AGENTS });
+    await settle();
+    expect(alphaResolvers.length).toBeGreaterThan(0);
+
+    // Switch agent filter to agent-beta while agent-alpha fetches are still in flight.
+    typeInto(root.querySelector<HTMLSelectElement>('select[aria-label="Agent"]')!, 'agent-beta');
+    await settle();
+    await settle();
+
+    // Beta jobs loaded immediately without waiting for alpha.
+    expect(root.querySelector('[data-job="job-1"]')?.textContent).toContain('Reply sess-job-1');
+
+    // Resolving abandoned alpha promises must not trigger getSessionMessages for alpha.
+    ipc.getSessionMessages.mockClear();
+    alphaResolvers.forEach((resolve) =>
+      resolve({
+        supported: true,
+        runs: [{ sessionId: 'sess-stale-alpha', startedAt: RAN_TS - 30, endedAt: RAN_TS - 2, running: false }],
+      }),
+    );
+    await settle();
+    expect(ipc.getSessionMessages).not.toHaveBeenCalled();
+  });
+
+  it('preserves Pause, Run Now, and search filtering on a virtualized list', async () => {
+    ipc.listAllJobs.mockResolvedValue({ jobs: makeManyJobs(60), errors: [] });
+    mockSuccessfulRuns();
+    const root = renderCrons();
+    await settle();
+    await settle();
+
+    expect(root.querySelector('[data-crons-virtualized="true"]')).not.toBeNull();
+    const firstRow = root.querySelector<HTMLElement>('[data-job="job-0"]')!;
+    buttonByText(firstRow, 'Pause').click();
+    await settle();
+    expect(ipc.pauseJob).toHaveBeenCalledWith('agent-alpha', 'job-0');
+
+    // Narrowing via search drops below threshold, disables virtualization, and shows the matched off-screen job.
+    typeInto(root.querySelector<HTMLInputElement>('input[placeholder="Search jobs…"]')!, '#55');
+    await settle();
+    await settle();
+    expect(root.querySelector('[data-crons-virtualized]')).toBeNull();
+    expect([...root.querySelectorAll('[data-job]')].map((el) => el.getAttribute('data-job'))).toEqual(['job-55']);
+    expect(root.querySelector('[data-job="job-55"]')?.textContent).toContain('Reply for sess-job-55');
+  });
+
+  it('refetches when lastStatus changes and retries a failed getSessionMessages call on refresh', async () => {
+    const job: JobRecord = { ...JOB_WITH_TZ, id: 'job-s', lastRunAt: RAN_AT, lastStatus: null };
+    ipc.listAllJobs.mockResolvedValue({ jobs: [job], errors: [] });
+    ipc.listJobRuns.mockResolvedValue({
+      supported: true,
+      runs: [{ sessionId: 'sess-s', startedAt: RAN_TS - 30, endedAt: RAN_TS - 2, running: false }],
+    });
+    ipc.getSessionMessages.mockRejectedValue(new Error('temporary read error'));
+
+    const root = renderCrons({ onOpenRun: vi.fn() });
+    await settle();
+    await settle();
+    expect(ipc.listJobRuns).toHaveBeenCalledTimes(1);
+    expect(ipc.getSessionMessages).not.toHaveBeenCalled();
+
+    // Status transitions from null to ok at the same lastRunAt -> fingerprint changes and fetches messages.
+    ipc.listAllJobs.mockResolvedValue({ jobs: [{ ...job, lastStatus: 'ok' }], errors: [] });
+    buttonByText(root, '↻ Refresh').click();
+    await settle();
+    await settle();
+    expect(ipc.listJobRuns).toHaveBeenCalledTimes(2);
+    expect(ipc.getSessionMessages).toHaveBeenCalledTimes(1);
+    // Still shows Open run even when message snippet fetch failed.
+    expect(root.querySelector('[data-job="job-s"]')?.textContent).toContain('Open run');
+
+    // Next Refresh retries the failed snippet fetch and populates the reply line.
+    ipc.getSessionMessages.mockResolvedValue({ data: [{ role: 'assistant', content: 'Recovered reply line.' }] });
+    buttonByText(root, '↻ Refresh').click();
+    await settle();
+    await settle();
+    expect(ipc.listJobRuns).toHaveBeenCalledTimes(3);
+    expect(root.querySelector('[data-job="job-s"]')?.textContent).toContain('Recovered reply line.');
+  });
+});

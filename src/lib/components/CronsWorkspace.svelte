@@ -9,6 +9,14 @@
     runResultLine,
     type JobVerdict,
   } from '../chatJobs';
+  import {
+    computeCronWindow,
+    CRON_COMPACT_ROW_HEIGHT,
+    CRON_DEFAULT_ROW_HEIGHT,
+    jobRunFingerprint,
+    shouldFetchJobRun,
+    type CachedLastRun,
+  } from '../cronListWindow';
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
   import { openContextMenu } from '../contextMenu.svelte';
   import {
@@ -175,68 +183,308 @@
     return failedFirst(matching);
   });
 
-  // --- The last run of each job --------------------------------------------------------------
+  // --- Viewport windowing and lazy last-run loading ------------------------------------------
 
-  /** What the run history says about the run at `lastRunAt`. */
-  interface LastRun {
-    lastRunAt: string;
-    history: 'read' | 'unsupported' | 'failed';
-    /** A run was found; `sessionId` is null when it left no chat. */
-    run: { sessionId: string | null } | null;
-    /** The first line of its reply. */
-    line: string | null;
+  let listScrollEl = $state<HTMLDivElement | null>(null);
+  let scrollTop = $state(0);
+  let fetchScrollTop = $state(0);
+  let viewportHeight = $state(0);
+  let viewportWidth = $state(0);
+  const measuredHeights = new Map<string, number>();
+  let heightsVersion = $state(0);
+  const cardKeyByNode = new WeakMap<Element, string>();
+  let scrollFetchTimer: ReturnType<typeof setTimeout> | null = null;
+  const SCROLL_FETCH_DEBOUNCE_MS = 60;
+
+  const defaultRowHeight = $derived(
+    viewportWidth > 0 && viewportWidth < 640 ? CRON_COMPACT_ROW_HEIGHT : CRON_DEFAULT_ROW_HEIGHT,
+  );
+  const filteredJobKeys = $derived(filteredJobs.map(jobKey));
+  const renderWindow = $derived.by(() => {
+    void heightsVersion;
+    return computeCronWindow({
+      keys: filteredJobKeys,
+      heights: measuredHeights,
+      scrollTop,
+      viewportHeight,
+      defaultRowHeight,
+    });
+  });
+  const renderedJobs = $derived(
+    renderWindow.virtualized
+      ? filteredJobs.slice(renderWindow.renderStart, renderWindow.renderEnd)
+      : filteredJobs,
+  );
+  const fetchWindowJobs = $derived.by(() => {
+    void heightsVersion;
+    const win =
+      fetchScrollTop === scrollTop
+        ? renderWindow
+        : computeCronWindow({
+            keys: filteredJobKeys,
+            heights: measuredHeights,
+            scrollTop: fetchScrollTop,
+            viewportHeight,
+            defaultRowHeight,
+          });
+    const slice = filteredJobs.slice(win.fetchStart, win.fetchEnd);
+    if (editingJob) {
+      const ek = jobKey(editingJob);
+      if (!slice.some((j) => jobKey(j) === ek)) {
+        const current = filteredJobs.find((j) => jobKey(j) === ek);
+        if (current) slice.push(current);
+      }
+    }
+    return slice;
+  });
+
+  function handleListScroll() {
+    if (!listScrollEl) return;
+    const next = listScrollEl.scrollTop;
+    if (listScrollEl.clientHeight > 0 && listScrollEl.clientHeight !== viewportHeight) {
+      viewportHeight = listScrollEl.clientHeight;
+    }
+    if (listScrollEl.clientWidth > 0 && listScrollEl.clientWidth !== viewportWidth) {
+      viewportWidth = listScrollEl.clientWidth;
+    }
+    if (next === scrollTop) return;
+    scrollTop = next;
+    if (scrollFetchTimer) clearTimeout(scrollFetchTimer);
+    scrollFetchTimer = setTimeout(() => {
+      scrollFetchTimer = null;
+      fetchScrollTop = next;
+    }, SCROLL_FETCH_DEBOUNCE_MS);
   }
 
-  let lastRuns = $state<Record<string, LastRun>>({});
+  let cardResizeObserver: ResizeObserver | null = null;
+  function ensureCardResizeObserver(): ResizeObserver | null {
+    if (cardResizeObserver || typeof ResizeObserver === 'undefined') return cardResizeObserver;
+    cardResizeObserver = new ResizeObserver((entries) => {
+      if (closed) return;
+      let changed = false;
+      let anchorDelta = 0;
+      const win = renderWindow;
+      const keys = filteredJobKeys;
+      for (const entry of entries) {
+        const key = cardKeyByNode.get(entry.target);
+        if (!key) continue;
+        const box = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+        const h = Math.round(box);
+        if (h <= 0) continue;
+        const prev = measuredHeights.get(key);
+        if (prev !== undefined && Math.abs(prev - h) < 2) continue;
+        if (win.virtualized && scrollTop > 0) {
+          for (let i = win.renderStart; i < win.visibleStart; i++) {
+            if (keys[i] === key) {
+              anchorDelta += h - (prev ?? defaultRowHeight);
+              break;
+            }
+          }
+        }
+        measuredHeights.set(key, h);
+        changed = true;
+      }
+      if (anchorDelta !== 0 && listScrollEl) {
+        listScrollEl.scrollTop += anchorDelta;
+        scrollTop = listScrollEl.scrollTop;
+      }
+      if (changed) heightsVersion += 1;
+    });
+    return cardResizeObserver;
+  }
+
+  function trackCardHeight(node: HTMLElement, key: string) {
+    cardKeyByNode.set(node, key);
+    const ro = ensureCardResizeObserver();
+    ro?.observe(node);
+    return {
+      update(nextKey: string) {
+        cardKeyByNode.set(node, nextKey);
+      },
+      destroy() {
+        ro?.unobserve(node);
+        cardKeyByNode.delete(node);
+      },
+    };
+  }
+
+  $effect(() => {
+    const el = listScrollEl;
+    if (!el) return;
+    const syncSize = () => {
+      const h = Math.round(el.clientHeight);
+      const w = Math.round(el.clientWidth);
+      if (h !== viewportHeight) viewportHeight = h;
+      if (w !== viewportWidth) viewportWidth = w;
+    };
+    syncSize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  let lastRuns = $state<Record<string, CachedLastRun>>({});
   /** How many histories are read at once. */
   const RUN_READERS = 4;
-  /** Bumped by every read of the list and by leaving the page, which ends the reads of the one before. */
+  /** Bumped on close or host/agent switch so stale in-flight fetches are dropped immediately. */
   let runsGeneration = 0;
+  let genWorkers = 0;
+  /** Bumped on refresh and reconnect so failed visible fetches retry without spin-looping. */
+  let retryEpoch = $state(0);
   let closed = false;
+  let desiredRuns = new Map<string, { job: JobRecord; fingerprint: string }>();
+  const inFlightRuns = new Map<string, string>();
 
-  async function readLastRun(job: JobRecord, lastRunAt: string, ended: () => boolean): Promise<LastRun> {
-    const found: LastRun = { lastRunAt, history: 'read', run: null, line: null };
+  function cancelInFlightRuns() {
+    runsGeneration += 1;
+    genWorkers = 0;
+    inFlightRuns.clear();
+  }
+
+  let prevScope = '\0';
+  $effect(() => {
+    const scope = `${hostFilter}\0${agentFilter}`;
+    void search;
+    void statusFilter;
+    void focusedJob;
+    untrack(() => {
+      if (scrollFetchTimer) {
+        clearTimeout(scrollFetchTimer);
+        scrollFetchTimer = null;
+      }
+      if (listScrollEl && listScrollEl.scrollTop !== 0) listScrollEl.scrollTop = 0;
+      scrollTop = 0;
+      fetchScrollTop = 0;
+      if (scope !== prevScope) {
+        prevScope = scope;
+        cancelInFlightRuns();
+      }
+    });
+  });
+
+  async function readLastRun(
+    job: JobRecord,
+    fingerprint: string,
+    epoch: number,
+    isActive: () => boolean,
+  ): Promise<CachedLastRun | null> {
+    const found: CachedLastRun = { fingerprint, history: 'read', run: null, line: null };
     try {
       const history = await listJobRuns(job.agentId, job.id);
+      if (!isActive()) return null;
       if (!history.supported) return { ...found, history: 'unsupported' };
       found.run = runOfLastResult(job, history.runs);
     } catch {
-      return { ...found, history: 'failed' };
+      if (!isActive()) return null;
+      return { ...found, history: 'failed', failedEpoch: epoch };
     }
-    if (!ended() && found.run?.sessionId && lastRunVerdict(job)?.verdict === 'ok') {
+    if (found.run?.sessionId && lastRunVerdict(job)?.verdict === 'ok') {
+      if (!isActive()) return null;
       try {
         const raw = await getSessionMessages(job.agentId, found.run.sessionId, 1);
+        if (!isActive()) return null;
         found.line = runResultLine(messagesFromResponse(raw));
       } catch {
-        // The run can still be opened; its row says that it finished.
+        // The run can still be opened; mark so a later reconnect/refresh can retry the reply line.
+        found.lineFailed = true;
+        found.failedEpoch = epoch;
       }
     }
     return found;
   }
 
-  /** Read the last run of every job that has a new one. */
-  async function readLastRuns() {
-    if (closed) return;
-    const generation = ++runsGeneration;
-    const ended = () => generation !== runsGeneration;
-    const waiting = jobs.filter((job) => {
-      const known = lastRuns[jobKey(job)];
-      return job.lastRunAt && (known?.lastRunAt !== job.lastRunAt || known.history === 'failed');
-    });
-    const reader = async () => {
-      for (let job = waiting.shift(); job; job = waiting.shift()) {
-        const found = await readLastRun(job, job.lastRunAt!, ended);
-        if (ended()) return;
-        lastRuns[jobKey(job)] = found;
+  function pickNextWantedRun(epoch: number): { key: string; job: JobRecord; fingerprint: string } | null {
+    for (const [key, entry] of desiredRuns) {
+      if (inFlightRuns.get(key) === entry.fingerprint) continue;
+      if (shouldFetchJobRun(entry.job, lastRuns[key], epoch)) {
+        return { key, job: entry.job, fingerprint: entry.fingerprint };
       }
-    };
-    await Promise.all(Array.from({ length: RUN_READERS }, reader));
+    }
+    return null;
   }
 
-  /** The run history of the job's present `lastRunAt`; undefined until it is read. */
-  function lastRunOf(job: JobRecord): LastRun | undefined {
+  function pumpRunWorkers(epoch: number) {
+    if (closed) return;
+    const generation = runsGeneration;
+    while (genWorkers < RUN_READERS) {
+      const next = pickNextWantedRun(epoch);
+      if (!next) break;
+      inFlightRuns.set(next.key, next.fingerprint);
+      genWorkers += 1;
+      void (async () => {
+        try {
+          let current: { key: string; job: JobRecord; fingerprint: string } | null = next;
+          while (current && !closed && generation === runsGeneration) {
+            const { key, job, fingerprint } = current;
+            const isActive = () =>
+              !closed &&
+              generation === runsGeneration &&
+              desiredRuns.get(key)?.fingerprint === fingerprint;
+            const found = await readLastRun(job, fingerprint, retryEpoch, isActive);
+            if (generation === runsGeneration && inFlightRuns.get(key) === fingerprint) {
+              inFlightRuns.delete(key);
+            }
+            if (found && !closed && generation === runsGeneration) {
+              lastRuns[key] = found;
+            }
+            if (closed || generation !== runsGeneration) break;
+            current = pickNextWantedRun(retryEpoch);
+            if (current) inFlightRuns.set(current.key, current.fingerprint);
+          }
+        } finally {
+          if (generation === runsGeneration) genWorkers -= 1;
+        }
+      })();
+    }
+  }
+
+  function syncVisibleLastRuns(wantedJobs: readonly JobRecord[], epoch: number) {
+    if (closed) return;
+    const nextDesired = new Map<string, { job: JobRecord; fingerprint: string }>();
+    for (const job of wantedJobs) {
+      const fp = jobRunFingerprint(job);
+      if (!fp) continue;
+      nextDesired.set(jobKey(job), { job, fingerprint: fp });
+    }
+    desiredRuns = nextDesired;
+    // Clear failed entries once they scroll out of view so scrolling back retries them cleanly.
+    for (const key of Object.keys(lastRuns)) {
+      if (nextDesired.has(key)) continue;
+      const cached = lastRuns[key];
+      if (cached && (cached.history === 'failed' || cached.lineFailed)) {
+        delete lastRuns[key];
+      }
+    }
+    pumpRunWorkers(epoch);
+  }
+
+  $effect(() => {
+    const wanted = fetchWindowJobs;
+    const epoch = retryEpoch;
+    untrack(() => syncVisibleLastRuns(wanted, epoch));
+  });
+
+  function pruneLastRuns(currentJobs: readonly JobRecord[]) {
+    const live = new Set(currentJobs.map(jobKey));
+    for (const key of Object.keys(lastRuns)) {
+      if (!live.has(key)) delete lastRuns[key];
+    }
+    for (const key of measuredHeights.keys()) {
+      if (!live.has(key)) measuredHeights.delete(key);
+    }
+  }
+
+  function handleOnline() {
+    if (!closed) retryEpoch += 1;
+  }
+
+  /** The run history of the job's present run fingerprint; undefined until it is read. */
+  function lastRunOf(job: JobRecord): CachedLastRun | undefined {
+    const fp = jobRunFingerprint(job);
+    if (!fp) return undefined;
     const known = lastRuns[jobKey(job)];
-    return known && known.lastRunAt === job.lastRunAt ? known : undefined;
+    return known && known.fingerprint === fp ? known : undefined;
   }
 
   const VERDICT: Record<JobVerdict, { mark: string; spoken: string; ink: string }> = {
@@ -270,10 +518,13 @@
     feedback = null;
     try {
       const res = await listAllJobs();
+      if (closed) return;
       jobs = res.jobs;
       errors = res.errors;
-      void readLastRuns();
+      retryEpoch += 1;
+      if (res.errors.length === 0) pruneLastRuns(res.jobs);
     } catch (err) {
+      if (closed) return;
       feedback = { kind: 'err', text: err instanceof Error ? err.message : String(err) };
     } finally {
       loading = false;
@@ -424,14 +675,18 @@
 
   onDestroy(() => {
     closed = true;
-    runsGeneration += 1;
+    cancelInFlightRuns();
+    desiredRuns.clear();
+    cardResizeObserver?.disconnect();
+    cardResizeObserver = null;
     unlistenCronChanged?.();
     stopMissed();
     if (cronPushTimer) clearTimeout(cronPushTimer);
+    if (scrollFetchTimer) clearTimeout(scrollFetchTimer);
   });
 </script>
 
-<svelte:window onkeydown={handleModalKeydown} />
+<svelte:window onkeydown={handleModalKeydown} ononline={handleOnline} />
 
 <div class="flex min-h-0 flex-1 flex-col bg-transparent" data-phone-ui>
   <!-- Header & Filter Strip. In a compact window it is one row of flex items: the title with the
@@ -558,7 +813,11 @@
   {/if}
 
   <!-- Job Rows -->
-  <div class="flex-1 overflow-y-auto px-5 py-4 compact:px-3 compact:py-3">
+  <div
+    bind:this={listScrollEl}
+    onscroll={handleListScroll}
+    class="flex-1 overflow-y-auto px-5 py-4 compact:px-3 compact:py-3"
+  >
     {#if loading && jobs.length === 0}
       <div class="space-y-2">
         {#each [1, 2, 3, 4] as _}
@@ -578,16 +837,23 @@
         {/if}
       </div>
     {:else}
-      <div class="space-y-2.5">
-        {#each filteredJobs as job (jobKey(job))}
+      <div
+        class={renderWindow.virtualized ? 'flex flex-col gap-2.5' : 'space-y-2.5'}
+        style:padding-top={renderWindow.topSpacerPx > 0 ? `${renderWindow.topSpacerPx}px` : undefined}
+        style:padding-bottom={renderWindow.bottomSpacerPx > 0 ? `${renderWindow.bottomSpacerPx}px` : undefined}
+        data-crons-virtualized={renderWindow.virtualized ? 'true' : undefined}
+      >
+        {#each renderedJobs as job (jobKey(job))}
+          {@const key = jobKey(job)}
           {@const paused = isJobPaused(job)}
-          {@const isBusy = busyKey === jobKey(job)}
+          {@const isBusy = busyKey === key}
           {@const color = agentColorFor(job.agentId)}
           {@const failed = jobLastRunFailed(job)}
           {@const schedule = describeJobSchedule(job)}
           {@const verdict = lastRunVerdict(job)}
           {@const lastRun = lastRunOf(job)}
           <div
+            use:trackCardHeight={key}
             class="iris-card iris-card-hover p-3.5 {isBusy ? 'opacity-60' : ''}"
             data-job={job.id}
           >
