@@ -59,6 +59,7 @@ python -m pytest scripts/tests
 ### Before a merge
 
 - While working, run the tests for what you changed. The pull request runs the full set on GitHub, and a change merges only after every check there has passed.
+- When the change is ready, `gh pr merge --auto --squash` lets GitHub merge it by itself once every check has passed.
 - Reviewers follow [REVIEW.md](REVIEW.md).
 - When a check fails, find the cause and fix it. Never delete, skip or loosen a test to make it pass, and never merge around a failed check.
 
