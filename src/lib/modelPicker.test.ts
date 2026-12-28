@@ -37,6 +37,12 @@ function provider(overrides: Partial<ModelProviderOption> & { slug: string }): M
 }
 
 describe('Fast mode routes', () => {
+  it('uses the gateway fast flag before legacy flags or route guesses', () => {
+    const future = provider({ slug: 'other', capabilities: { new: { fast: true } } });
+    const restricted = provider({ slug: 'openai', capabilities: { 'gpt-6': { fast: false, fast_mode: true } } });
+    expect(supportsFast(future, 'new')).toBe(true);
+    expect(supportsFast(restricted, 'gpt-6')).toBe(false);
+  });
   it.each([
     ['openai-codex', 'gpt-6.3-astra-900k', true], ['openai', 'gpt-5-codex', false],
     ['openai-api', 'o3', true], ['xai', 'grok-4.6-reasoning', true], ['xai', 'grok-4', false],
