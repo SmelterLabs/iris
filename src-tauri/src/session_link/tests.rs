@@ -3479,7 +3479,7 @@ async fn same_session_attach_and_set_model_stay_serialized() {
         .await
         .expect("resume entered");
     let h2 = Arc::clone(&host);
-    let pick_b = ModelPick { model: "model-b".into(), provider: None, effort: None };
+    let pick_b = ModelPick { model: "model-b".into(), provider: None, effort: None, fast: None };
     let mutate_task = tokio::spawn(async move {
         h2.set_model("agent-alpha", None, SID, &pick_b).await
     });
@@ -3495,7 +3495,7 @@ async fn same_session_attach_and_set_model_stay_serialized() {
     let resumes_before = resume_calls.load(Ordering::SeqCst);
     hold_mutate.store(true, Ordering::SeqCst);
     let h3 = Arc::clone(&host);
-    let pick_c = ModelPick { model: "model-c".into(), provider: None, effort: None };
+    let pick_c = ModelPick { model: "model-c".into(), provider: None, effort: None, fast: None };
     let mutate_task2 = tokio::spawn(async move {
         h3.set_model("agent-alpha", None, SID, &pick_c).await
     });
@@ -3760,7 +3760,7 @@ async fn slow_or_failing_session_does_not_block_healthy_siblings() {
     // Part A: slow `set_model` on `hol-slow` must not block `attach_session` on `hol-healthy`.
     host.attach_session("agent-alpha", None, "hol-slow").await.unwrap();
     let host_slow = Arc::clone(&host);
-    let pick = ModelPick { model: "model-b".into(), provider: None, effort: None };
+    let pick = ModelPick { model: "model-b".into(), provider: None, effort: None, fast: None };
     let slow_task = tokio::spawn(async move {
         host_slow.set_model("agent-alpha", None, "hol-slow", &pick).await
     });

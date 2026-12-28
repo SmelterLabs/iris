@@ -895,7 +895,7 @@ pub async fn capture_before_restart(
     };
 
     let mut collected: Collected = BTreeMap::new();
-    let mut record = |collected: &mut Collected,
+    let record = |collected: &mut Collected,
                       agent_id: &str,
                       host_id: &str,
                       session_id: &str,
