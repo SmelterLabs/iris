@@ -4781,12 +4781,11 @@
         {/if}
         <!-- On a phone held upright the setup controls take a line of their own, where names
              shorten and scrolling sideways is only the last resort; the send actions follow
-             on the next line (app.css, "The two rows of the message box"). Elsewhere a
-             control that does not fit moves to a second line, names intact. While a turn runs
-             there are three buttons, which take that line in a narrow chat, as the controls
-             of a voice call do on a phone. -->
-        <div class="flex items-center justify-between gap-2 {isRunning || (viewport.compact && voice?.call.active) ? 'flex-wrap' : 'max-sm:flex-wrap'}" data-composer-bar>
-          <div class="flex min-w-0 max-w-full items-center max-sm:w-full max-sm:overflow-x-auto max-sm:[scrollbar-width:none]" data-composer-setup>
+             on the next line (app.css, "The two rows of the message box"). Elsewhere the
+             send actions move to a second line when the strip has no room to be read beside
+             them (glass.css). -->
+        <div class="flex flex-wrap items-center justify-between gap-2" data-composer-bar>
+          <div class="flex min-w-0 max-w-full items-center overflow-x-auto [scrollbar-width:none] max-sm:w-full" data-composer-setup>
             <AttachMenu
               bind:open={attachMenuOpen}
               entries={attachMenuEntries}
@@ -4864,8 +4863,8 @@
               placeholder="Model"
               triggerSize="dense"
               showProvider={false}
-              triggerClass="iris-control inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
-              triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
+              triggerClass="iris-control inline-flex min-w-0 max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
+              triggerOpenClass="iris-control-active inline-flex min-w-0 max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
               triggerAriaLabel={fallbackSentence
                 ? `Session model: ${composerModelName}. ${fallbackSentence}. Change model`
                 : `Session model: ${composerModelName}. Change model`}

@@ -467,17 +467,18 @@ describe('in the composer', () => {
     expect(popover()!.textContent).not.toMatch(/85|170k/);
   });
 
-  it('keeps the row on one line: the setup controls give way, the ring and Send do not', () => {
+  it('lets the setup controls give way, and moves the ring and Send to a second line before they are covered', () => {
     renderChat({ sessionMetrics: metrics() });
     const row = actions().parentElement!;
     expect(row.classList.contains('flex')).toBe(true);
-    expect(row.classList.contains('flex-wrap')).toBe(false);
+    expect(row.classList.contains('flex-wrap')).toBe(true);
     // The right-hand group never shrinks, and the ring's own box does not either.
     expect(actions().classList.contains('shrink-0')).toBe(true);
     expect(ring().parentElement!.classList.contains('shrink-0')).toBe(true);
     // The left-hand group is the one that gives way.
     const left = row.firstElementChild as HTMLElement;
     expect(left.classList.contains('min-w-0')).toBe(true);
+    expect(left.classList.contains('overflow-x-auto')).toBe(true);
     expect(left.contains(ring())).toBe(false);
   });
 });
