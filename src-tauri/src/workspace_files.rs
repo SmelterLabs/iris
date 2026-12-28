@@ -1584,8 +1584,18 @@ pub fn collect_local_changes(cwd: Option<&str>) -> SessionChanges {
             let numstat = numstat.join().unwrap_or(Err(GitFailure::Failed));
             (status, numstat, branch)
         });
-        let status = status?;
-        let numstat = numstat?;
+        // Both can run a filter program of the user, and Git LFS fails when two of it store the same
+        // file at the same moment. The one that failed is run once more, now by itself.
+        let status = match status {
+            Err(GitFailure::Failed) => repo.status(&repo.top, &["--untracked-files=all"], MAX_GIT_LIST_BYTES)?,
+            other => other?,
+        };
+        let numstat = match numstat? {
+            failed if !failed.truncated && failed.exit_code != Some(0) => {
+                repo.diff(&["--numstat", "-z"], &[], MAX_GIT_LIST_BYTES)?
+            }
+            read => read,
+        };
         let entries = parse_porcelain(&complete_entries(&status));
         let stats = parse_numstat(&complete_entries(&numstat));
         let untracked_lines = entries
