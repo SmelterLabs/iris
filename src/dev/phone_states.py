@@ -446,6 +446,18 @@ def _(i):
     i.send("[approve] Publish the dashboard")
 
 
+@state("chat-approval-file", CONVERSATION)
+def _(i):
+    i.chat("Regex for ISO dates")
+    i.send("[write] Correct the project notes")
+
+
+@state("chat-approval-silent", CONVERSATION)
+def _(i):
+    i.chat("Regex for ISO dates")
+    i.send("[silent] Clear the build folder")
+
+
 @state("chat-question", CONVERSATION, typing=True)
 def _(i):
     i.chat("Regex for ISO dates")

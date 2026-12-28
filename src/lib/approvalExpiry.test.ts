@@ -4,6 +4,7 @@ import {
   applyApprovalAnswer,
   applyPolledRunStatus,
   applyRunStreamPayload,
+  appendRunSteer,
   buildApprovalResponseBody,
   couldAllowQueued,
   createInitialRunState,
@@ -12,6 +13,7 @@ import {
   isAlreadyResolvedResponse,
   isApprovalAlreadySettled,
   isSameApproval,
+  noteMissedPart,
 } from './runs';
 import {
   expiredApprovalCopy,
@@ -456,5 +458,85 @@ describe('approval expiry wording', () => {
     });
     expect(expiredApprovalCopy(approval, { reason: 'moved_on', at: 0 }).title).toBe('No longer waiting');
     expect(expiredApprovalCopy(approval, { reason: 'not_pending', at: 0 }).detail).toContain('already expired');
+  });
+});
+
+describe('what the agent wrote before the call that waits', () => {
+  const play = (events: Array<Record<string, unknown>>, from = newRun()) =>
+    events.reduce<ActiveRunState>((run, body, i) => step(run, body, T0 + 10 * (i + 1)), from);
+  const text = (delta: string) => ({ event: 'message.delta', delta });
+  const thought = (delta: string) => ({ event: 'reasoning.delta', delta });
+  const start = (id: string, tool = 'terminal') => ({ event: 'tool.started', tool, tool_call_id: id });
+  const end = (id: string) => ({ event: 'tool.completed', tool: 'terminal', tool_call_id: id });
+  const ask = (id: string, extra = {}) => ({ event: 'approval.request', request_id: id, command: `run ${id}`, ...extra });
+  const said = (events: Array<Record<string, unknown>>, from?: ActiveRunState) =>
+    play(events, from).pendingApproval?.agentSaid;
+
+  it('is the last reply text of the turn, before reasoning', () => {
+    expect(said([text('First.'), start('a'), end('a'), text('Now the '), text('notes.'), thought('Hm.'), start('b'), ask('1')]))
+      .toEqual({ reply: 'Now the notes.', reasoning: 'Hm.' });
+    expect(said([text('Clearing up.'), start('a'), end('a'), start('b'), ask('1')])?.reply).toBe('Clearing up.');
+    expect(said([{ event: 'message.interim', text: 'A remark.' }, start('a'), ask('1')])?.reply).toBe('A remark.');
+    expect(said([thought('Only a thought.'), start('a'), ask('1')])).toEqual({ reply: null, reasoning: 'Only a thought.' });
+  });
+
+  it('is nothing when the agent wrote nothing in this turn, whatever an earlier one said', () => {
+    const earlier = play([text('From the turn before.'), { event: 'run.completed', output: 'From the turn before.' }]);
+    expect(earlier.content).toContain('before');
+    expect(said([text(' \n'), start('a'), ask('1')])).toEqual({ reply: null, reasoning: null });
+  });
+
+  it('keeps the end of a very long text', () => {
+    const reply = said([text(`${'x'.repeat(9000)} so I edit it.`), start('a'), ask('1')])!.reply!;
+    expect(reply.length).toBe(4000);
+    expect(reply).toMatch(/^…x+ so I edit it\.$/);
+  });
+
+  it('belongs to the request it came with, also in the queue', () => {
+    let run = play([text('Both at once.'), start('a'), start('b'), ask('1', { tool_call_id: 'a' }), ask('2', { tool_call_id: 'b' })]);
+    expect(run.pendingApproval?.agentSaid?.reply).toBe('Both at once.');
+    expect(run.queuedApprovals?.[0].agentSaid?.reply).toBe('Both at once.');
+
+    run = play([text('For a.'), start('a'), text('For b.'), start('b'), ask('1', { tool_call_id: 'a' }), ask('2', { tool_call_id: 'b' })]);
+    expect(run.pendingApproval?.agentSaid?.reply).toBe('For a.');
+    run = applyApprovalAnswer(run, run.pendingApproval!, { refused: false, answeredBefore: false }, T0 + 900);
+    expect(run.pendingApproval?.requestId).toBe('2');
+    expect(run.pendingApproval?.agentSaid?.reply).toBe('For b.');
+  });
+
+  it('is left out when it cannot be known', () => {
+    // Which of two calls waits, after different texts; no call at all; one Iris never saw.
+    expect(said([text('For a.'), start('a'), text('For b.'), start('b'), ask('1')])).toBeNull();
+    expect(said([text('Hello.'), ask('1')])).toBeNull();
+    expect(said([text('Hello.'), start('a'), ask('1', { tool_call_id: 'z' })])).toBeNull();
+    // The request can be a sub-agent's.
+    expect(said([text('I delegate.'), start('a', 'delegate_task'), ask('1')])).toBeNull();
+    expect(said([text('I delegate.'), { event: 'subagent.start', subagent_id: 's', goal: 'Look' }, start('a'), ask('1')])).toBeNull();
+    // Part of the turn was not seen.
+    expect(said([start('a'), ask('1')], { ...newRun(), joined: true })).toBeNull();
+    expect(said([start('a'), ask('1')], noteMissedPart(play([text('Before the gap.')])))).toBeNull();
+    expect(said([ask('1')], noteMissedPart(play([text('Old.'), start('a')])))).toBeNull();
+  });
+
+  it('does not reach back past a message that redirected the agent', () => {
+    const steered = appendRunSteer(play([text('I clear the build folder.')]), 'Leave it, fix the notes', T0 + 50);
+    expect(said([start('a'), ask('1')], steered)).toBeNull();
+    expect(said([thought('The notes, then.'), start('a'), ask('1')], steered))
+      .toEqual({ reply: null, reasoning: 'The notes, then.' });
+    expect(said([text('Now the notes.'), start('a'), ask('1')], steered)?.reply).toBe('Now the notes.');
+    // Sent while the request already waits, it changes nothing about it.
+    const waiting = play([text('Clearing up.'), start('a'), ask('1')]);
+    expect(appendRunSteer(waiting, 'Hurry', T0 + 90).pendingApproval?.agentSaid?.reply).toBe('Clearing up.');
+  });
+
+  it('stays when the same request is sent or read again', () => {
+    const run = play([text('Clearing up.'), start('a'), ask('1', { timeout_s: 300 })]);
+    expect(said([ask('1')], noteMissedPart(run))?.reply).toBe('Clearing up.');
+    const polled = applyPolledRunStatus(
+      run,
+      { status: 'waiting_for_approval', approval: { request_id: '1', command: 'run 1' } },
+      T0 + 500,
+    );
+    expect(polled.pendingApproval?.agentSaid?.reply).toBe('Clearing up.');
   });
 });

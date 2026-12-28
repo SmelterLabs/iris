@@ -49,7 +49,9 @@ function approval(extra: Partial<RunApprovalRequest> = {}): RunApprovalRequest {
   };
 }
 
-function render(props: Partial<{ approval: RunApprovalRequest; submitting: boolean }> = {}) {
+function render(
+  props: Partial<{ approval: RunApprovalRequest; submitting: boolean; reasoningShown: boolean; mayBeSubagent: boolean }> = {},
+) {
   const target = document.createElement('div');
   document.body.appendChild(target);
   const onRespond = vi.fn(async () => {});
@@ -61,6 +63,8 @@ function render(props: Partial<{ approval: RunApprovalRequest; submitting: boole
       props: {
         approval: props.approval ?? approval(),
         submitting: props.submitting ?? false,
+        reasoningShown: props.reasoningShown,
+        mayBeSubagent: props.mayBeSubagent,
         onRespond,
         onExpire,
         onDismiss,
@@ -179,6 +183,62 @@ describe('ApprovalCard', () => {
     expect(buttons(target)).toEqual(['Copy', 'Dismiss']);
     expect(target.textContent).toContain('already expired or was answered elsewhere');
     expect(onExpire).not.toHaveBeenCalled();
+  });
+});
+
+describe('what is asked, and why', () => {
+  const POLICY = 'Write to protected agent-instruction file(s): AGENTS.md. These files steer future agent behavior.';
+  const PATCH = 'patch (replace) /workspace/demo-app/AGENTS.md\n@@ -1,2 +1,3 @@\n keep\n-old\n+new\n+more';
+  const said = (target: HTMLElement) => target.querySelector('[data-approval-said]');
+  const follows = (a: Element, b: Element) =>
+    Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  it('puts the summary first, then the words of the agent, the patch and the policy', () => {
+    const { target } = render({
+      approval: approval({ command: PATCH, description: POLICY, agentSaid: { reply: 'The notes are old.', reasoning: null } }),
+    });
+    const parts = [
+      target.querySelector('[data-approval-summary]')!,
+      said(target)!,
+      target.querySelector('[data-approval-text="command"]')!,
+      target.querySelector('[data-approval-text="description"]')!,
+    ];
+    expect(parts[0].textContent?.trim()).toBe('Edit AGENTS.md in …/demo-app: 2 lines added, 1 removed');
+    expect(parts[1].textContent).toContain('What the agent said');
+    expect(parts[1].textContent).toContain('The notes are old.');
+    expect(parts[2].textContent).toBe(PATCH);
+    expect(parts[3].textContent).toBe(POLICY);
+    for (let i = 1; i < parts.length; i += 1) expect(follows(parts[i - 1], parts[i])).toBe(true);
+  });
+
+  it('keeps the description on top of a command, and invents no summary', () => {
+    const { target } = render();
+    expect(target.querySelector('[data-approval-summary]')).toBeNull();
+    expect(said(target)).toBeNull();
+    const description = target.querySelector('[data-approval-text="description"]')!;
+    expect(follows(description, target.querySelector('[data-approval-text="command"]')!)).toBe(true);
+  });
+
+  it('shows the words of the agent as plain text with hidden characters spelled out', () => {
+    const reply = `**Safe** [docs](https://example.test) <b>ok</b>${String.fromCodePoint(0x202e)}`;
+    const { target } = render({ approval: approval({ agentSaid: { reply, reasoning: null } }) });
+    expect(said(target)!.querySelector('a, b, strong')).toBeNull();
+    expect(said(target)!.textContent).toContain('**Safe** [docs](https://example.test) <b>ok</b>U+202E');
+  });
+
+  it('quotes reasoning only where the chat shows it, under its own label', () => {
+    const request = approval({ agentSaid: { reply: null, reasoning: 'The folder is stale.' } });
+    expect(said(render({ approval: request }).target)).toBeNull();
+    const shown = said(render({ approval: request, reasoningShown: true }).target)!;
+    expect(shown.textContent).toContain('What the agent was thinking');
+    expect(shown.textContent).not.toContain('What the agent said');
+  });
+
+  it('says so when the agent wrote nothing, and stays silent when that is not known', () => {
+    const silent = approval({ agentSaid: { reply: null, reasoning: null } });
+    expect(said(render({ approval: silent }).target)!.textContent?.trim()).toBe('The agent gave no reason');
+    expect(said(render({ approval: approval({ agentSaid: null }) }).target)).toBeNull();
+    expect(said(render({ approval: silent, mayBeSubagent: true }).target)).toBeNull();
   });
 });
 
@@ -346,6 +406,23 @@ describe('what the user reads on the card', () => {
     const more = target.querySelector('[data-approval-why] [data-approval-more]')!;
     expect(more.textContent).toMatch(/more lines below\s*$/);
     expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
+  });
+
+  it('the words of the agent are not required reading, a policy below a summary is', () => {
+    const { target } = render({ approval: approval({ agentSaid: { reply: steps(40), reasoning: null } }) });
+    expect(target.querySelector('[data-approval-said] [data-approval-more]')!.textContent).toMatch(/more lines below\s*$/);
+    expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
+
+    const write = render({
+      approval: approval({
+        command: 'write_file (new file) /workspace/demo-app/AGENTS.md\n@@ -0,0 +1 @@\n+hello',
+        description: `Write to protected agent-instruction file(s): AGENTS.md. ${steps(20)}`,
+      }),
+    }).target;
+    expect(write.querySelector('[data-approval-summary]')).not.toBeNull();
+    expect(enabled(write)).toEqual(['Deny']);
+    scrollTo(box(write, 'description'), 14 * LINE);
+    expect(enabled(write)).toEqual(['Deny', ...ALLOW]);
   });
 
   it('spells out hidden characters everywhere, with a note, and copies the command as it was sent', () => {

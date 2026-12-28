@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Approvals say what and why:** When an agent wants to change a protected file, the card starts with one plain line, such as *Edit AGENTS.md in …/demo-app: 2 lines added, 1 removed*. Under **What the agent said** it quotes the last thing the agent wrote before it asked, for commands as well, or says that the agent gave no reason. The full command or change is still there, and the gateway's explanation has moved below it in small type.
 - **The Sandbox tab closes when the agent is done:** A Sandbox tab that an agent's tool opened now closes when the agent gives the sandbox back, also in a chat you are not looking at, so the chat no longer shows what another job does there. Name the tool in **Settings → Sandboxes → Edit → Close when an agent uses these tools**. Without it, the tab closes after the agent's next reply that does not use the sandbox. A tab you opened yourself stays; click **Sandbox** at the top of the rail to keep one an agent opened.
 
 ## [0.5.0] - 2026-12-25

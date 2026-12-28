@@ -294,7 +294,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](docs/conversation.md#approvals)
 
-- **Approval card** — Approve Once, Allow Session, Always Allow and Deny on a card above the composer.
+- **Approval card** — Approve Once, Allow Session, Always Allow and Deny on a card above the composer, with one line that says what a file write changes and the agent's own words before it asked. [Details](docs/conversation.md#approvals)
 - **Approval countdown and expiry** — time left while the agent waits; an approval that ran out turns into an **Approval expired** notice with only Dismiss and stops counting as waiting. [Details](docs/conversation.md#approval-expiry)
 - **Gateway-wide approvals** — approvals from other clients and scheduled jobs appear and can be answered (needs the bridge plugin).
 - **Approval pill and jump** — the top bar counts pending approvals; the pill opens the one waiting session, or the waiting list when there are more. Ctrl+Shift+A goes to the next waiting session each time, soonest deadline first.
