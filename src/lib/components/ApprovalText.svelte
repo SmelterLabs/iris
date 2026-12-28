@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { approvalText } from '../approvalText';
 
   /**
@@ -17,13 +17,20 @@
     look?: 'plain' | 'summary' | 'quote' | 'quiet';
     /** A heading; the way to the rest of the text then stands beside it, which saves a line. */
     label?: string;
-    /** The allow buttons wait until the end was in view. */
-    required?: boolean;
     /** There is text below that was never in view. */
     unread?: boolean;
+    /** How many lines of it. */
+    unreadLines?: number;
   }
 
-  let { text, command = false, look = 'plain', label, required = true, unread = $bindable(false) }: Props = $props();
+  let {
+    text,
+    command = false,
+    look = 'plain',
+    label,
+    unread = $bindable(false),
+    unreadLines = $bindable(0),
+  }: Props = $props();
 
   const LOOKS = {
     plain: 'max-h-40 text-xs iris-muted',
@@ -36,6 +43,8 @@
 
   let boxEl = $state<HTMLElement | null>(null);
   let linesBelow = $state(0);
+  /** The height `showRest` gave the box: a share of the window, so that it shrinks with it. */
+  let grownTo = $state<string | null>(null);
   let seen = false;
 
   function lineHeight(box: HTMLElement): number {
@@ -49,6 +58,7 @@
     // A box without a height is not on screen: nothing of it was seen yet.
     if (linesBelow === 0 && boxEl.clientHeight > 0) seen = true;
     unread = linesBelow > 0 && !seen;
+    unreadLines = unread ? linesBelow : 0;
   }
 
   $effect(() => {
@@ -68,6 +78,21 @@
     boxEl.scrollTop += Math.max(line, boxEl.clientHeight - line);
     measure();
   }
+
+  /** Opens the box by up to `room` pixels; without room for that, moves on to the unread part. */
+  export function showRest(room: number) {
+    if (!boxEl) return;
+    const hidden = boxEl.scrollHeight - boxEl.clientHeight;
+    if (hidden > 0 && room >= Math.min(hidden, 2 * lineHeight(boxEl))) {
+      const height = Math.ceil(boxEl.clientHeight + Math.min(hidden, room));
+      grownTo = `${(height / window.innerHeight) * 100}vh`;
+      void tick().then(measure);
+    } else {
+      showMore();
+    }
+    // On a phone the area around the card scrolls: what was opened has to be on screen.
+    void tick().then(() => boxEl?.scrollIntoView?.({ block: 'nearest' }));
+  }
 </script>
 
 {#snippet pieces()}{#each shown.segments as segment}{#if segment.kind === 'text'}{segment.text}{:else if segment.kind === 'rtl'}<bdi>{segment.text}</bdi>{:else if segment.kind === 'gap'}<span class="italic opacity-70" data-approval-gap>{segment.text}</span>{:else}<span class="iris-tint-warn rounded px-1 font-mono" data-approval-code>{segment.text}</span>{/if}{/each}{/snippet}
@@ -80,7 +105,7 @@
       onclick={showMore}
       data-approval-more
     >
-      ↓ {linesBelow} more {linesBelow === 1 ? 'line' : 'lines'} below{required && unread ? ' · read to the end to allow' : ''}
+      ↓ {linesBelow} more {linesBelow === 1 ? 'line' : 'lines'} below
     </button>
   {/if}
 {/snippet}
@@ -94,9 +119,9 @@
   {/if}
   <!-- One line on purpose: the text keeps its white space, so the markup adds none. -->
   {#if command}
-    <pre bind:this={boxEl} dir="ltr" onscroll={measure} data-approval-text="command" class="max-h-28 overflow-auto font-mono text-scaled-[11px] leading-relaxed whitespace-pre-wrap break-all iris-ink">{@render pieces()}</pre>
+    <pre bind:this={boxEl} dir="ltr" onscroll={measure} data-approval-text="command" style:max-height={grownTo} class="scroll-mt-4 max-h-28 overflow-auto font-mono text-scaled-[11px] leading-relaxed whitespace-pre-wrap break-all iris-ink">{@render pieces()}</pre>
   {:else}
-    <p bind:this={boxEl} dir="ltr" onscroll={measure} data-approval-text={look === 'summary' || look === 'quote' ? look : 'description'} class="overflow-auto leading-relaxed whitespace-pre-line [overflow-wrap:anywhere] {LOOKS[look]}">{@render pieces()}</p>
+    <p bind:this={boxEl} dir="ltr" onscroll={measure} data-approval-text={look === 'summary' || look === 'quote' ? look : 'description'} style:max-height={grownTo} class="scroll-mt-4 overflow-auto leading-relaxed whitespace-pre-line [overflow-wrap:anywhere] {LOOKS[look]}">{@render pieces()}</p>
   {/if}
   {#if !label}{@render more()}{/if}
   {#if shown.coded > 0}

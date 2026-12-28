@@ -408,6 +408,7 @@ export function expireRunApproval(
   if (!current || !isSameApproval(current, approval)) return run;
   const next: ActiveRunState = { ...run };
   moveApprovalToExpired(next, current, reason, nowMs);
+  releaseSteers(next);
   if (!hasOpenModelBlocker(next) && run.timing.paused && !run.timing.sawGatewayTimestamp) {
     next.timing = advanceRunTiming(run.timing, 'resume', nowMs, 0, nowMs);
   }
@@ -427,6 +428,11 @@ export class ApprovalAnswerLog {
     const before = this.sent.has(key);
     this.sent.add(key);
     return before;
+  }
+
+  /** Whether an answer for this request was sent, or is on its way. */
+  has(agentId: string, runId: string, requestId: string | null): boolean {
+    return this.sent.has(ApprovalAnswerLog.key(agentId, runId, requestId));
   }
 
   /**
@@ -580,6 +586,7 @@ export function clearAnsweredApproval(
   next.answerUnconfirmed = true;
   if (!same) return next;
   closeOpenApproval(next);
+  releaseSteers(next);
   if (!hasOpenModelBlocker(next) && run.timing.paused && !run.timing.sawGatewayTimestamp) {
     next.timing = advanceRunTiming(run.timing, 'resume', nowMs, 0, nowMs);
   }
@@ -736,9 +743,29 @@ export function appendRunSteer(
         text,
         at: nowMs,
         ...(attachments.length > 0 ? { attachments } : {}),
+        // An open approval blocks the agent inside a tool call; it reads this when that returns.
+        ...(run.pendingApproval
+          ? { heldBy: run.toolCalls.filter((call) => call.status === 'running').map((call) => call.id) }
+          : {}),
       },
     ],
   };
+}
+
+/**
+ * Marks steers that waited behind an approval as read (mutates `next`). The gateway does not
+ * announce it, so it is read from what they waited for: no approval is open, and the tool calls
+ * of that moment have ended.
+ */
+function releaseSteers(next: ActiveRunState): void {
+  if (next.pendingApproval || !next.parts.some((part) => part.kind === 'steer' && part.heldBy)) return;
+  const running = new Set(next.toolCalls.filter((call) => call.status === 'running').map((call) => call.id));
+  next.parts = next.parts.map((part) => {
+    if (part.kind !== 'steer' || !part.heldBy) return part;
+    if (!isRunTerminal(next.status) && part.heldBy.some((id) => running.has(id))) return part;
+    const { heldBy: _read, ...rest } = part;
+    return rest;
+  });
 }
 
 const START_EVENTS = new Set(['run.started', 'message.start']);
@@ -903,6 +930,7 @@ export function applyRunStreamPayload(
     const reason = approvalPassedBy(open, next, eventName, data, nowMs);
     if (reason) moveApprovalToExpired(next, open, reason, nowMs);
   }
+  releaseSteers(next);
   next.timing = advanceRunTimingFromEvent(prev, next, eventName, data, nowMs);
   return next;
 }
@@ -1121,7 +1149,7 @@ function applyRunEventBody(
     }
 
     case 'run.steered': {
-      next.status = 'running';
+      next.status = next.pendingApproval ? 'waiting_for_approval' : 'running';
       return;
     }
 
@@ -1343,5 +1371,6 @@ export function applyPolledRunStatus(
   }
 
   next.pendingSteer = asString(polled.pending_steer) ?? prev.pendingSteer;
+  releaseSteers(next);
   return next;
 }

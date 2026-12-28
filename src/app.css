@@ -1425,6 +1425,13 @@
     flex: 1 1 auto;
   }
 
+  /* While an approval waits there are three ways to send: the two about it have a line of their
+     own, and Stop keeps its place. */
+  [data-composer-actions]:has([data-deny-send-button]) > :is([data-steer-button], [data-deny-send-button]) {
+    order: -1;
+    flex: 1 1 calc(50% - 5px);
+  }
+
   [data-composer-actions] [data-stop-button] {
     margin-left: auto;
   }

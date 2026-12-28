@@ -183,6 +183,8 @@
     SkillInfo,
   } from '../types';
   import type { HeldMessage } from '../heldMessages';
+  import type { DenyAndSendResult } from '../denyAndSend';
+  import { CARD_GUARD_MS } from '../approvalExpiry';
   import type { SessionMetricsView } from '../statusBar';
   import ActivityStream from './ActivityStream.svelte';
   import ContextRing from './ContextRing.svelte';
@@ -308,6 +310,13 @@
     onSend: (text: string, attachments: ChatAttachment[]) => Promise<void>;
     /** Steer the running turn; chips are passed only when the host takes them with a steer. */
     onSteer: (text: string, attachments?: ChatAttachment[]) => Promise<void>;
+    /**
+     * Send the message to the running turn, then deny `approval`, the request on the card. Rejects
+     * when the message was not sent. Whoever holds the draft clears it. Without it, not offered.
+     */
+    onDenyAndSend?:
+      | ((approval: RunApprovalRequest, text: string, attachments: ChatAttachment[]) => Promise<DenyAndSendResult>)
+      | null;
     onStop: () => Promise<void>;
     /** The message this chat holds until the agent has finished. */
     held?: HeldMessage | null;
@@ -444,6 +453,7 @@
     railAttachments = null,
     onSend,
     onSteer,
+    onDenyAndSend = null,
     onStop,
     held = null,
     onHold = null,
@@ -534,6 +544,45 @@
     liveApprovalCard || openQuestion ? null : (activeRun?.expiredApproval ?? expiredExternalApproval ?? null),
   );
   let composerError = $state<string | null>(null);
+
+  /** The running turn waits for this approval: a message reaches the agent only after an answer. */
+  const blockingApproval = $derived(
+    activeRun && !isRunTerminal(activeRun.status) ? (activeRun.pendingApproval ?? null) : null,
+  );
+  /**
+   * The request a message can deny. Without an id the gateway decides which request an answer is
+   * for, so with others waiting it could be another one.
+   */
+  const deniableApproval = $derived(
+    onDenyAndSend &&
+      blockingApproval?.choices.includes('deny') &&
+      (blockingApproval.requestId || !activeRun?.queuedApprovals?.length)
+      ? blockingApproval
+      : null,
+  );
+  /** What became of the message, or why Enter did nothing. */
+  let approvalNote = $state<{ kind: 'choose' | 'waiting' | 'settled'; text: string } | null>(null);
+  /** The request that was on the card while the message box was still empty. */
+  let messageBegunFor: unknown = null;
+  let approvalShownAt = 0;
+  $effect(() => {
+    void liveApprovalKey;
+    approvalShownAt = Date.now();
+  });
+  $effect(() => {
+    const key = liveApprovalKey;
+    if (draft === '' && attachments.length === 0) messageBegunFor = key;
+  });
+  $effect(() => {
+    void session.id;
+    void session.agentId;
+    untrack(() => (approvalNote = null));
+  });
+  $effect(() => {
+    if (approvalNote?.kind === 'choose' && (draft === '' || !blockingApproval)) approvalNote = null;
+    if (approvalNote?.kind === 'waiting' && !blockingApproval) approvalNote = null;
+    if (approvalNote?.kind === 'settled' && (blockingApproval || !isRunning)) approvalNote = null;
+  });
 
   let slashIndex = $state(0);
   let workspaceEl = $state<HTMLDivElement | null>(null);
@@ -3401,8 +3450,66 @@
     }
   }
 
+  /**
+   * "Deny & send". The message goes first; the request on the card is denied once the gateway took
+   * it, so the agent finds the message as soon as its tool call returns.
+   */
+  async function handleDenyAndSend() {
+    const approval = deniableApproval;
+    if (!approval || !onDenyAndSend || steering || approving || stopSend) return;
+    // The button stands where another one was a moment ago.
+    if (Date.now() - approvalShownAt < CARD_GUARD_MS) return;
+    const trimmed = draft.trim();
+    const carried = canSteerAttachments ? [...attachments] : [];
+    if (!trimmed && carried.length === 0) return;
+    composerError = sendBlocker(carried);
+    approvalNote = null;
+    if (composerError) return;
+    const key = viewKey;
+    steering = true;
+    approving = true;
+    try {
+      const result = await onDenyAndSend(approval, trimmed, carried);
+      if (carried.length > 0) saveRecents(rememberRecentFiles(recents, carried, Date.now()));
+      if (viewKey !== key) return;
+      if (viewport.compact) restComposer();
+      if (result.outcome === 'deny-failed') {
+        composerError = `Your message was sent, but the request was not denied, so the agent is still waiting. Answer it on the card. ${result.reason}`;
+      } else if (result.outcome === 'settled') {
+        approvalNote = { kind: 'settled', text: 'Your message was sent. The request had already stopped waiting, so it was not denied.' };
+      } else if (result.remaining > 0) {
+        approvalNote = {
+          kind: 'waiting',
+          text: `Denied, and your message was sent. The agent reads it once you have answered the ${result.remaining === 1 ? 'other request' : `${result.remaining} other requests`}.`,
+        };
+      }
+    } catch (err) {
+      if (viewKey === key) composerError = err instanceof Error ? err.message : String(err);
+    } finally {
+      steering = false;
+      approving = false;
+    }
+  }
+
+  /**
+   * Enter while an approval waits. It takes the labelled main action, but only for a message begun
+   * with this request in view: one begun before it was meant as something else.
+   */
+  function handleApprovalEnter(repeated: boolean) {
+    if (repeated || steering || (!draft.trim() && attachments.length === 0)) return;
+    if (messageBegunFor !== liveApprovalKey || Date.now() - approvalShownAt < CARD_GUARD_MS) {
+      approvalNote = {
+        kind: 'choose',
+        text: 'The agent asked for your approval while you were writing. Nothing was sent: choose Deny & send or Send after I answer.',
+      };
+      return;
+    }
+    void handleDenyAndSend();
+  }
+
   async function handleSubmit() {
     composerError = null;
+    approvalNote = null;
     const trimmed = draft.trim();
     if (!trimmed && attachments.length === 0) return;
 
@@ -3430,10 +3537,13 @@
         steering = true;
         try {
           await onSteer(trimmed);
-          onDraftChange('');
-          if (viewport.compact) restComposer();
+          // Another chat may be open by now, with a draft of its own.
+          if (viewKey === steerKey) {
+            onDraftChange('');
+            if (viewport.compact) restComposer();
+          }
         } catch (err) {
-          composerError = err instanceof Error ? err.message : String(err);
+          if (viewKey === steerKey) composerError = err instanceof Error ? err.message : String(err);
         } finally {
           steering = false;
         }
@@ -3773,7 +3883,9 @@
 
     if (matchesShortcut(e, 'composer.send')) {
       e.preventDefault();
-      void handleSubmit();
+      const command = attachments.length === 0 && parseBuiltinCommand(draft.trim());
+      if (deniableApproval && !command) handleApprovalEnter(e.repeat);
+      else void handleSubmit();
     }
   }
 </script>
@@ -4159,7 +4271,11 @@
                   <span class="sr-only select-none">You</span>
                   {#if block.steer}
                     <div class="mb-1 select-none text-right text-scaled-[10px] font-semibold uppercase tracking-wider iris-accent-ink" data-steer-label>
-                      Steer
+                      {block.waitsFor === 'approval'
+                        ? 'Steer · waiting for your approval'
+                        : block.waitsFor === 'step'
+                          ? 'Steer · waiting for this step'
+                          : 'Steer'}
                     </div>
                   {/if}
                   {#if block.images.length > 0 || block.pictures.length > 0}
@@ -4489,6 +4605,7 @@
             waiting={activeRun?.pendingApproval ? (activeRun.queuedApprovals?.length ?? 0) : 0}
             reasoningShown={activityDetail !== 'hidden'}
             mayBeSubagent={subagentRoster?.items.some((item) => isSubagentActive(item.status)) ?? false}
+            room={() => (transcriptEl?.clientHeight ?? 0) - 56}
             onRespond={handleApprovalResponse}
             onExpire={() => onApprovalExpired?.(card)}
             onDismiss={() => onDismissApproval?.(card)}
@@ -4547,6 +4664,12 @@
           >
             ×
           </button>
+        </div>
+      {/if}
+
+      {#if approvalNote}
+        <div class="iris-tint-info mb-2 rounded-lg px-3 py-1.5 text-xs" role="status" data-approval-note>
+          {approvalNote.text}
         </div>
       {/if}
 
@@ -4735,7 +4858,11 @@
           onselect={trackCaret}
           onpaste={handlePaste}
           rows="2"
-          placeholder={isRunning
+          placeholder={deniableApproval
+            ? viewport.compact
+              ? 'Reply to deny and say why…'
+              : 'The agent is waiting for your approval. Reply to deny and tell it why…'
+            : isRunning
             ? viewport.compact
               ? 'Send a correction…'
               : 'Steer this run…'
@@ -4748,7 +4875,7 @@
           contenteditable="plaintext-only"
           role="textbox"
           aria-multiline="true"
-          aria-label={isRunning ? 'Steer this run' : `Message ${session.agentName}`}
+          aria-label={deniableApproval ? 'The agent is waiting for your approval. Reply to deny and tell it why' : isRunning ? 'Steer this run' : `Message ${session.agentName}`}
           tabindex="0"
           oninput={(e) => {
             const el = e.currentTarget;
@@ -4898,7 +5025,7 @@
             {/if}
           </div>
 
-          <div class="ml-auto flex shrink-0 items-center gap-1.5" data-composer-actions>
+          <div class="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5" data-composer-actions>
             {#if oneLine && isRunning}
               {@render stopButton()}
             {:else if oneLine}
@@ -4942,12 +5069,36 @@
                 onclick={() => void handleSubmit()}
                 title={attachments.length > 0 && !canSteerAttachments
                   ? 'Steer with the text only; attachments stay for a normal message'
-                  : 'Inject steering guidance mid-turn'}
-                aria-label={viewport.compact && steering ? 'Steering…' : undefined}
+                  : blockingApproval
+                    ? 'The agent reads this after you have answered the approval request'
+                    : 'Inject steering guidance mid-turn'}
+                aria-label={viewport.compact && steering
+                  ? 'Steering…'
+                  : viewport.compact && blockingApproval
+                    ? 'Send after I answer'
+                    : undefined}
                 data-steer-button
               >
-                {steering && !viewport.compact ? 'Steering…' : 'Steer'}
+                {#if blockingApproval}
+                  {viewport.compact ? 'After I answer' : 'Send after I answer'}
+                {:else}
+                  {steering && !viewport.compact ? 'Steering…' : 'Steer'}
+                {/if}
               </button>
+              {#if deniableApproval}
+                <button
+                  type="button"
+                  disabled={steering || approving || stopSend !== null || attachBusy > 0 || (!draft.trim() && !(canSteerAttachments && attachments.length > 0))}
+                  class="iris-btn-primary whitespace-nowrap px-3 py-1 text-xs font-medium disabled:opacity-40"
+                  onclick={() => void handleDenyAndSend()}
+                  title={activeRun?.queuedApprovals?.length
+                    ? `Deny this request and send your message. ${activeRun.queuedApprovals.length} more ${activeRun.queuedApprovals.length === 1 ? 'request waits' : 'requests wait'} for an answer`
+                    : 'Deny this request, so that the agent reads your message now'}
+                  data-deny-send-button
+                >
+                  {steering && approving ? 'Sending…' : 'Deny & send'}
+                </button>
+              {/if}
             {/if}
             {#if isRunning}
               {@render stopButton()}
