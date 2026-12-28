@@ -449,6 +449,7 @@ describe('what the user reads on the card', () => {
     vi.advanceTimersByTime(CARD_GUARD_MS);
     expect(target.querySelector('[data-approval-more]')?.textContent).toContain('14 more lines below');
     expect(enabled(target)).toEqual(['Deny']);
+    expect(target.querySelector('[data-approval-unread]')?.textContent).toContain('Scroll the text above to its end');
     // Also when the click gets past the disabled state.
     button(target, 'Approve Once').disabled = false;
     button(target, 'Approve Once').click();
@@ -457,6 +458,7 @@ describe('what the user reads on the card', () => {
     scrollTo(box(target, name), 14 * LINE);
     expect(target.querySelector('[data-approval-more]')).toBeNull();
     expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
+    expect(target.querySelector('[data-approval-unread]')).toBeNull();
     // Scrolling back up does not take it away.
     scrollTo(box(target, name), 0);
     expect(enabled(target)).toEqual(['Deny', ...ALLOW]);

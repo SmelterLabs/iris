@@ -77,6 +77,9 @@
       <p class="mt-2 text-xs iris-muted">Open the chat to see what it asks for.</p>
     {/if}
 
+    {#if canApprove && unread && !off}
+      <p class="mt-2.5 text-right text-xs font-medium iris-warn-ink" data-approval-unread>Scroll the text above to its end to approve.</p>
+    {/if}
     <div class="mt-2.5 flex flex-wrap items-center justify-end gap-2">
       {#if canDeny}
         <button type="button" class="iris-btn-danger mr-auto {BUTTON}" disabled={off} onclick={() => onAnswer('deny')}>
@@ -92,7 +95,6 @@
           type="button"
           class="iris-btn-warn-solid {BUTTON}"
           disabled={off || unread}
-          title={unread ? 'Read the text above to its end first' : undefined}
           onclick={() => onAnswer('once')}
         >
           {sending === 'once' ? 'Sending…' : 'Approve Once'}

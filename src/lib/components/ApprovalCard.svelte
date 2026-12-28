@@ -305,6 +305,10 @@
     </div>
   {/if}
 
+  {#if !expiry && orderedChoices.some((choice) => !canAnswer(choice))}
+    <p class="mt-3 text-right text-xs font-medium iris-warn-ink" data-approval-unread>Scroll the text above to its end to approve.</p>
+  {/if}
+
   <!-- Actions -->
   <!-- On a phone held upright: Deny and Approve Once share the first line, the wider scopes the
        second. A phone on its side has the width for one line, and no height for two. -->
@@ -327,7 +331,6 @@
         <button
           type="button"
           disabled={submitting || !canAnswer(choice)}
-          title={canAnswer(choice) ? undefined : 'Read the text above to its end first'}
           class="px-3.5 py-1.5 text-xs disabled:opacity-50 compact:flex-1 compact:px-2 compact:text-sm max-md:last:odd:col-span-2 {choice === 'deny' || choice === 'once'
             ? 'compact:min-h-12.5'
             : 'compact:min-h-11'} {choice === 'deny' ? 'mr-auto compact:mr-0' : ''} {buttonStyle(choice)}"
