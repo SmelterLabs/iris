@@ -47,13 +47,27 @@ function lower(value: string | null | undefined): string {
   return (value ?? '').trim().toLowerCase();
 }
 
-export function chatJobStatus(job: JobRecord): ChatJobStatus {
-  if (job.running) return 'running';
+/**
+ * Why the job has no run ahead, whether or not a run is still going: it used up its runs
+ * (`ended`; the gateway also turns such a job off) or it is paused. Null for a live schedule.
+ */
+export function jobStopped(job: JobRecord): 'ended' | 'paused' | null {
   const state = lower(job.state);
   if (state === 'completed') return 'ended';
-  if (!job.enabled || state === 'paused') return 'paused';
-  return 'scheduled';
+  return !job.enabled || state === 'paused' ? 'paused' : null;
 }
+
+/** The one status every screen shows for a job. */
+export function chatJobStatus(job: JobRecord): ChatJobStatus {
+  return job.running ? 'running' : (jobStopped(job) ?? 'scheduled');
+}
+
+export const JOB_STATUS_LABEL: Record<ChatJobStatus, string> = {
+  running: 'Running',
+  scheduled: 'Scheduled',
+  paused: 'Paused',
+  ended: 'Finished',
+};
 
 /** The last finished run failed, or the gateway holds the job in its error state. */
 export function jobLastRunFailed(job: JobRecord): boolean {

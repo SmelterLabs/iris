@@ -194,7 +194,28 @@ describe('ChatJobsChip', () => {
     await settle();
     const row = document.querySelector('[data-chat-job="job-1"]')!;
     expect(row.getAttribute('data-status')).toBe('ended');
+    expect(row.textContent).toContain('Finished');
+    expect(row.textContent).not.toContain('Paused');
     expect(row.querySelector('[data-last-result="ok"]')?.textContent).toBe('ok');
+  });
+
+  it('says Finished with the error of a finished job that failed, and Paused for a paused or disabled one', async () => {
+    const lastRunAt = new Date().toISOString();
+    ipc.listAgentJobs.mockResolvedValue([
+      job({ id: 'live' }),
+      job({ id: 'failed', enabled: false, state: 'completed', nextRunAt: null, lastRunAt, lastStatus: 'error', lastError: 'disk full' }),
+      job({ id: 'paused', enabled: false, state: 'paused' }),
+      job({ id: 'disabled', enabled: false, state: null }),
+    ]);
+    render();
+    await settle();
+    chipEl()!.click();
+    await settle();
+    const text = (id: string) => document.querySelector(`[data-chat-job="${id}"]`)!.textContent;
+    expect(text('failed')).toContain('Finished');
+    expect(text('failed')).toContain('error: disk full');
+    expect(text('paused')).toContain('Paused');
+    expect(text('disabled')).toContain('Paused');
   });
 
   it('starts over for another chat without re-fetching jobs on the same agent', async () => {
