@@ -177,7 +177,8 @@
 
     <div class="iris-hairline-t my-1 compact:hidden" role="separator"></div>
     <div class="px-2 pb-1 pt-0.5 text-[10.5px] leading-snug iris-dim compact:hidden">
-      Drop files anywhere on the chat, or paste them into the message.
+      Drop files anywhere on the chat, or paste them into the message. In the message, type / for
+      skills and commands, @ for models and files.
     </div>
   </div>
 {/if}

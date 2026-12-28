@@ -295,7 +295,7 @@ export function registerChatMenus(actions: () => ChatMenuActions): () => void {
         const code = codeBlockText(element);
         if (code === null) return null;
         const act = actions();
-        const language = element.querySelector('.iris-code-lang')?.textContent?.trim() ?? '';
+        const language = element.getAttribute('data-language') ?? '';
         const toTerminal = act.sendToTerminal;
         const save = act.saveAsFile;
         return [
