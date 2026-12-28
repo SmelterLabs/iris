@@ -452,6 +452,24 @@ def _(i):
     i.send("[write] Correct the project notes")
 
 
+@state("chat-approval-file-read", CONVERSATION)
+def _(i):
+    i.chat("Regex for ISO dates")
+    i.send("[write] Correct the project notes")
+    i.page.locator("[data-approval-show-rest]").wait_for()
+    for _ in range(12):
+        if not i.page.locator("[data-approval-show-rest]").count():
+            break
+        i.press("[data-approval-show-rest]")
+
+
+@state("chat-approval-writing", CONVERSATION, typing=True)
+def _(i):
+    i.chat("Regex for ISO dates")
+    i.send("[approve] Publish the dashboard")
+    i.write("Why does this delete files on the web server?")
+
+
 @state("chat-approval-silent", CONVERSATION)
 def _(i):
     i.chat("Regex for ISO dates")

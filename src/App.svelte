@@ -35,6 +35,7 @@
     storeHeldMessage,
     type HeldMessage,
   } from './lib/heldMessages';
+  import { ApprovalReplacedError, denyAndSend, type DenyAndSendResult } from './lib/denyAndSend';
   import { showSandbox, type SandboxConfig } from './lib/sandboxes';
   import { listSandboxes, listenSandboxesChanged } from './lib/sandboxesIpc';
   import RailToggleButton from './lib/components/RailToggleButton.svelte';
@@ -5372,6 +5373,43 @@
     };
   }
 
+  /**
+   * Send the message and deny `approval`, the request that was on the card. The message leaves the
+   * box as soon as the gateway took it, whatever becomes of the refusal and whichever chat is
+   * open by then: it is never sent twice.
+   */
+  async function handleDenyAndSend(
+    s: SessionSummary,
+    approval: RunApprovalRequest,
+    text: string,
+    attachments: ChatAttachment[],
+  ): Promise<DenyAndSendResult> {
+    const key = sessionKey(s);
+    const runId = activeRuns[key]?.runId;
+    const typed = draftsBySession[key];
+    return denyAndSend({
+      isOpen: () => {
+        streamCoalescer.flushKey(key);
+        const run = activeRuns[key];
+        return (
+          run?.runId === runId &&
+          Boolean(run?.pendingApproval && isSameApproval(run.pendingApproval, approval)) &&
+          !approvalAnswers.has(s.agentId, approval.runId, approval.requestId)
+        );
+      },
+      send: async () => {
+        await handleSteerTurn(s, text, attachments);
+        if (draftsBySession[key] === typed) draftsBySession = { ...draftsBySession, [key]: '' };
+        patchAttachments(key, (later) => later.filter((chip) => !attachments.some((sent) => sent.id === chip.id)));
+      },
+      deny: () => handleApproveTurn(s, approval, 'deny'),
+      remaining: () => {
+        const run = activeRuns[key];
+        return run?.pendingApproval ? 1 + (run.queuedApprovals?.length ?? 0) : 0;
+      },
+    });
+  }
+
   async function handleStopTurn(s: SessionSummary) {
     const key = sessionKey(s);
     streamCoalescer.flushKey(key);
@@ -5411,7 +5449,7 @@
     const run = activeRuns[key];
     const replaced = 'The approval request changed before your answer was sent. Nothing was sent: check the request shown now.';
     if (run?.pendingApproval) {
-      if (!isSameApproval(run.pendingApproval, approval)) throw new Error(replaced);
+      if (!isSameApproval(run.pendingApproval, approval)) throw new ApprovalReplacedError(replaced);
       let polled: Record<string, unknown> | null = null;
       if (run.pendingApproval.executionGeneration == null || !run.pendingApproval.requestId) {
         try {
@@ -5421,7 +5459,7 @@
         }
         // Read again: requests may have arrived or ended during the lookup.
         const now = activeRuns[key];
-        if (!now?.pendingApproval || !isSameApproval(now.pendingApproval, approval)) throw new Error(replaced);
+        if (!now?.pendingApproval || !isSameApproval(now.pendingApproval, approval)) throw new ApprovalReplacedError(replaced);
         if (!approval.requestId && !polled && choice !== 'deny') {
           throw new Error(
             'This gateway does not say which request an answer is for, and it could not be asked what is waiting. Nothing was sent: try again.',
@@ -5456,7 +5494,7 @@
 
     const ext = externalApprovalsBySession[key];
     if (!ext) return false;
-    if (ext.requestId !== approval.requestId) throw new Error(replaced);
+    if (ext.requestId !== approval.requestId) throw new ApprovalReplacedError(replaced);
     if (ext.executionGeneration === null) {
       throw new Error('Pending approval is missing execution_generation; refresh and try again.');
     }
@@ -6130,6 +6168,7 @@
           {railAttachments}
           onSend={(text, atts) => handleSendTurn(selectedSession, text, atts)}
           onSteer={(text, atts) => handleSteerTurn(selectedSession, text, atts)}
+          onDenyAndSend={(approval, text, atts) => handleDenyAndSend(selectedSession, approval, text, atts)}
           onStop={() => handleStopTurn(selectedSession)}
           held={heldBySession[selKey] ?? null}
           onHold={(text, atts) => handleHold(selKey, text, atts)}

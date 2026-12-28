@@ -174,6 +174,8 @@ export interface UserBlock {
   matchText: string;
   /** A course correction sent while the turn was running. */
   steer: boolean;
+  /** A steer the agent has not read yet: it waits for an approval, or for the step after it. */
+  waitsFor?: 'approval' | 'step';
   /**
    * When the message was sent, in milliseconds since the epoch: the gateway's time for a
    * stored message, this computer's for one sent from here. Null when no time is known.
@@ -1669,7 +1671,11 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
   const tools = new Map(run.toolCalls.map((call) => [call.id, call]));
   // Text that may still grow: the newest part of a run that has not ended.
   const growing = isRunTerminal(run.status) ? null : (run.parts[run.parts.length - 1] ?? null);
-  (stateOnly ? [] : orderLikeStored(run.parts)).forEach((part) => {
+  // A steer that still waits is in no stored transcript yet, so it is shown here in any case.
+  const parts = stateOnly
+    ? run.parts.filter((part) => part.kind === 'steer' && part.heldBy)
+    : orderLikeStored(run.parts);
+  parts.forEach((part) => {
     const at = typeof part.at === 'number' ? part.at / 1000 : null;
     switch (part.kind) {
       case 'text':
@@ -1702,6 +1708,9 @@ export function buildLiveTurn(run: ActiveRunState): Turn {
           pictures: view.pictures,
           matchText: part.text,
           steer: true,
+          ...(part.heldBy && !isRunTerminal(run.status)
+            ? { waitsFor: run.pendingApproval ? ('approval' as const) : ('step' as const) }
+            : {}),
           atMs: validTimeMs(part.at),
         });
         open.lastAt = at ?? open.lastAt;

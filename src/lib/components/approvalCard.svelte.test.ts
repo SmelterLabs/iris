@@ -50,7 +50,7 @@ function approval(extra: Partial<RunApprovalRequest> = {}): RunApprovalRequest {
 }
 
 function render(
-  props: Partial<{ approval: RunApprovalRequest; submitting: boolean; reasoningShown: boolean; mayBeSubagent: boolean }> = {},
+  props: Partial<{ approval: RunApprovalRequest; submitting: boolean; reasoningShown: boolean; mayBeSubagent: boolean; room: () => number }> = {},
 ) {
   const target = document.createElement('div');
   document.body.appendChild(target);
@@ -65,6 +65,7 @@ function render(
         submitting: props.submitting ?? false,
         reasoningShown: props.reasoningShown,
         mayBeSubagent: props.mayBeSubagent,
+        room: props.room,
         onRespond,
         onExpire,
         onDismiss,
@@ -385,8 +386,10 @@ describe('what the user reads on the card', () => {
 
   const box = (target: HTMLElement, name: string) =>
     target.querySelector<HTMLElement>(`[data-approval-text="${name}"]`)!;
+  /** The answers the card takes: an allow button is there only once everything was read. */
   const enabled = (target: HTMLElement) =>
-    ['Deny', ...ALLOW].filter((label) => !button(target, label).disabled);
+    ['Deny', ...ALLOW].filter((label) => button(target, label) && !button(target, label).disabled);
+  const rest = (target: HTMLElement) => target.querySelector<HTMLButtonElement>('[data-approval-show-rest]');
   function scrollTo(el: HTMLElement, top: number) {
     el.scrollTop = top;
     el.dispatchEvent(new Event('scroll'));
@@ -450,18 +453,77 @@ describe('what the user reads on the card', () => {
     expect(target.querySelector('[data-approval-more]')?.textContent).toContain('14 more lines below');
     expect(enabled(target)).toEqual(['Deny']);
     expect(target.querySelector('[data-approval-unread]')?.textContent).toContain('Scroll the text above to its end');
-    // Also when the click gets past the disabled state.
-    button(target, 'Approve Once').disabled = false;
-    button(target, 'Approve Once').click();
-    expect(onRespond).not.toHaveBeenCalled();
+    // One active button that says what to do stands for every allow button.
+    expect(ALLOW.map((label) => button(target, label))).toEqual([undefined, undefined, undefined]);
+    expect(rest(target)!.textContent?.trim()).toBe('Show the rest (14 lines)');
+    expect(rest(target)!.disabled).toBe(false);
+    const hint = document.getElementById(rest(target)!.getAttribute('aria-describedby')!);
+    expect(hint?.textContent).toContain('Scroll the text above to its end to approve');
 
     scrollTo(box(target, name), 14 * LINE);
     expect(target.querySelector('[data-approval-more]')).toBeNull();
     expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
     expect(target.querySelector('[data-approval-unread]')).toBeNull();
+    expect(rest(target)).toBeNull();
+    expect(target.querySelector('[data-approval-read-status]')!.textContent).toContain('You can now approve it');
+    // The second half of a double click lands on the button that has just appeared.
+    button(target, 'Approve Once').click();
+    vi.advanceTimersByTime(CARD_GUARD_MS - 1);
+    button(target, 'Always Allow').click();
+    expect(onRespond).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    button(target, 'Approve Once').click();
+    expect(onRespond).toHaveBeenCalledTimes(1);
     // Scrolling back up does not take it away.
     scrollTo(box(target, name), 0);
     expect(enabled(target)).toEqual(['Deny', ...ALLOW]);
+  });
+
+  it('moves on to the unread part with the button when the text has no room to open', async () => {
+    const { target, onRespond } = render({ approval: approval({ command: steps(20) }) });
+    vi.advanceTimersByTime(CARD_GUARD_MS);
+    rest(target)!.focus();
+    for (let i = 0; i < 9 && rest(target); i += 1) {
+      rest(target)!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+    }
+    expect(rest(target)).toBeNull();
+    expect(box(target, 'command').scrollTop + BOX).toBeGreaterThanOrEqual(20 * LINE);
+    // The focus stays in the row, on none of the answers: a held key approves nothing.
+    expect(document.activeElement).toBe(target.querySelector('[data-approval-actions]'));
+    vi.advanceTimersByTime(CARD_GUARD_MS);
+    expect(onRespond).not.toHaveBeenCalled();
+  });
+
+  it('opens the whole text at once where there is room, and allows only after the guard', async () => {
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      const max = parseFloat((this as HTMLElement).style.maxHeight);
+      return Math.min(linesOf(this) * LINE, max ? (max / 100) * window.innerHeight + 1 : BOX);
+    });
+    const { target, onRespond } = render({ approval: approval({ command: steps(20) }), room: () => 1000 });
+    vi.advanceTimersByTime(CARD_GUARD_MS);
+    rest(target)!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(rest(target)).toBeNull();
+    expect(box(target, 'command').scrollTop).toBe(0);
+    button(target, 'Approve Once').click();
+    expect(onRespond).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(CARD_GUARD_MS);
+    button(target, 'Approve Once').click();
+    expect(onRespond).toHaveBeenCalledWith(expect.anything(), 'once');
+  });
+
+  it('counts the lines of both texts, and opens the one that stands first', async () => {
+    const { target } = render({ approval: approval({ command: steps(20), description: steps(10) }) });
+    expect(rest(target)!.textContent?.trim()).toBe('Show the rest (18 lines)');
+    rest(target)!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(box(target, 'description').scrollTop).toBeGreaterThan(0);
+    expect(box(target, 'command').scrollTop).toBe(0);
+    expect(rest(target)!.textContent?.trim()).toBe('Show the rest (14 lines)');
   });
 
   it('pages down to the end without skipping a line, and can be denied at any time', () => {

@@ -1245,7 +1245,18 @@ export type RunPart =
   | { kind: 'text'; id: string; text: string; at?: number; endAt?: number }
   | { kind: 'reasoning'; id: string; text: string; at?: number }
   | { kind: 'note'; id: string; text: string; at?: number }
-  | { kind: 'steer'; id: string; text: string; at?: number; attachments?: ChatAttachment[] }
+  | {
+      kind: 'steer';
+      id: string;
+      text: string;
+      at?: number;
+      attachments?: ChatAttachment[];
+      /**
+       * Sent while an approval was open, and not read yet: the tool calls it waits for. Removed
+       * once they have ended and no approval is open.
+       */
+      heldBy?: string[];
+    }
   | { kind: 'tool'; id: string; at?: number };
 
 export type ActiveRunStatus =

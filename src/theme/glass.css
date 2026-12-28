@@ -1146,6 +1146,11 @@ select optgroup {
     font-weight: 600;
   }
 
+  /* One button more while an approval waits: closer together, so that Stop stays on the line. */
+  .iris-composer [data-composer-actions]:has([data-deny-send-button]) > :is(.iris-btn-primary, .iris-btn-info, .iris-btn-danger) {
+    padding-inline: calc(11px * var(--iris-text-scale, 1));
+  }
+
   .iris-composer [data-composer-actions] > [data-voice-start] {
     width: calc(36px * var(--iris-text-scale, 1));
     height: calc(36px * var(--iris-text-scale, 1));

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { RunApprovalExpiry, RunApprovalRequest } from '../types';
   import { approvalLabel } from '../approvalText';
   import { approvalSummary } from '../approvalSummary';
@@ -22,6 +23,8 @@
     reasoningShown?: boolean;
     /** A sub-agent works, and the request may be its own: the chat's agent is not quoted. */
     mayBeSubagent?: boolean;
+    /** Pixels the card may grow by to show more of a long request. */
+    room?: () => number;
     /** Answers `approval`, the request the buttons were drawn for. */
     onRespond: (approval: RunApprovalRequest, choice: string) => Promise<void>;
     /** Called once when the deadline passes while the card is on screen. */
@@ -36,14 +39,22 @@
     waiting = 0,
     reasoningShown = false,
     mayBeSubagent = false,
+    room = () => 0,
     onRespond,
     onExpire,
     onDismiss,
   }: Props = $props();
 
   const shownAt = Date.now();
+  /** When the allow buttons took the place of "Show the rest". */
+  let allowShownAt = shownAt;
   let commandUnread = $state(false);
   let descriptionUnread = $state(false);
+  let commandLines = $state(0);
+  let descriptionLines = $state(0);
+  let commandText = $state<ReturnType<typeof ApprovalText> | null>(null);
+  let descriptionText = $state<ReturnType<typeof ApprovalText> | null>(null);
+  let actionsEl = $state<HTMLElement | null>(null);
   /**
    * Part of what is asked was never on screen. The description counts as much as the command:
    * for a scheduled job the gateway puts the script in it and only a label in the command.
@@ -51,6 +62,32 @@
   const unread = $derived(
     Boolean((approval.command && commandUnread) || (approval.description && descriptionUnread)),
   );
+
+  const unreadLines = $derived(
+    (approval.command ? commandLines : 0) + (approval.description ? descriptionLines : 0),
+  );
+  const showRestLabel = $derived(`Show the rest (${unreadLines} ${unreadLines === 1 ? 'line' : 'lines'})`);
+  /** Something was unread on this card: its end is then announced. */
+  let hadUnread = $state(false);
+
+  // The allow buttons appear where "Show the rest" was: a double click there must not allow.
+  // Before the update, so that no click falls between the new buttons and the guard.
+  $effect.pre(() => {
+    if (unread) hadUnread = true;
+    else allowShownAt = Date.now();
+  });
+
+  /** Opens the first text, as they stand on the card, that was not read to its end. */
+  async function showRest() {
+    const first = summary ? commandUnread : !descriptionUnread;
+    const next = first ? commandText : descriptionText;
+    const focused = actionsEl?.contains(document.activeElement);
+    next?.showRest(room());
+    await tick();
+    await tick();
+    // The button that had the focus is gone: keep the place, without landing on an allow button.
+    if (focused && !unread) actionsEl?.focus();
+  }
 
   /** Only a refusal can be given without having seen all of what is asked. */
   function canAnswer(choice: string): boolean {
@@ -66,6 +103,8 @@
     if (!words.reasoning) return { label: 'The agent gave no reason', text: null };
     return reasoningShown ? { label: 'What the agent was thinking', text: words.reasoning } : null;
   });
+
+  const restHintId = $props.id();
 
   let copied = $state(false);
   let activeChoice = $state<string | null>(null);
@@ -146,9 +185,12 @@
     };
     return [...approval.choices].sort((a, b) => rank(a) - rank(b));
   });
+  /** While part of the request is unread, one button to read on stands for every allow choice. */
+  const shownChoices = $derived(orderedChoices.filter((choice) => canAnswer(choice)));
 
   async function handleClick(choice: string) {
     if (expiry || !canAnswer(choice) || Date.now() - shownAt < CARD_GUARD_MS) return;
+    if (choice !== 'deny' && Date.now() - allowShownAt < CARD_GUARD_MS) return;
     activeChoice = choice;
     try {
       await onRespond(approval, choice);
@@ -169,11 +211,32 @@
   }
 </script>
 
+{#snippet timeLeft()}
+  <span
+    class="iris-pill inline-flex shrink-0 items-center gap-1 px-2 py-0.5 font-mono text-scaled-[11px] tabular-nums {lastMinute
+      ? 'iris-warn-ink'
+      : 'iris-muted'}"
+    title="The agent goes on without this action if nobody answers in time."
+  >
+    <svg viewBox="0 0 16 16" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.25" />
+      <path d="M8 4.75V8l2.25 1.5" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    <span data-approval-countdown>{countdown}</span>
+  </span>
+{/snippet}
+
 {#snippet description(look: 'plain' | 'quiet')}
   {#if approval.description}
     <div class="mt-2">
       {#key approval.description}
-        <ApprovalText text={approval.description} {look} bind:unread={descriptionUnread} />
+        <ApprovalText
+          bind:this={descriptionText}
+          text={approval.description}
+          {look}
+          bind:unread={descriptionUnread}
+          bind:unreadLines={descriptionLines}
+        />
       {/key}
     </div>
   {/if}
@@ -222,20 +285,7 @@
       {#if waiting > 0 && !expiry}
         <span class="iris-pill px-2 py-0.5 text-scaled-[11px] iris-muted" data-approval-waiting>{waiting} more waiting</span>
       {/if}
-      {#if countdown}
-        <span
-          class="iris-pill inline-flex items-center gap-1 px-2 py-0.5 font-mono text-scaled-[11px] tabular-nums {lastMinute
-            ? 'iris-warn-ink'
-            : 'iris-muted'}"
-          title="The agent goes on without this action if nobody answers in time."
-        >
-          <svg viewBox="0 0 16 16" class="h-3 w-3 shrink-0" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-            <circle cx="8" cy="8" r="6.25" />
-            <path d="M8 4.75V8l2.25 1.5" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span data-approval-countdown>{countdown}</span>
-        </span>
-      {/if}
+      {#if countdown && !viewport.compact}{@render timeLeft()}{/if}
       {#if approval.reason && !expiry}
         <span class="iris-tint-warn shrink-0 rounded-full px-2 py-0.5 text-scaled-[10px] font-medium">
           {approvalLabel(approval.reason)}
@@ -250,7 +300,7 @@
   {:else if summary}
     <div class="mt-2" data-approval-summary>
       {#key summary}
-        <ApprovalText text={summary} look="summary" required={false} />
+        <ApprovalText text={summary} look="summary" />
       {/key}
     </div>
   {:else}
@@ -262,7 +312,7 @@
     <div class="mt-2 border-l-2 pl-2.5" style="border-color: var(--glass-hairline);" data-approval-said>
       {#if said.text}
         {#key said.text}
-          <ApprovalText text={said.text} label={said.label} look="quote" required={false} />
+          <ApprovalText text={said.text} label={said.label} look="quote" />
         {/key}
       {:else}
         <p class="text-scaled-[11px] iris-dim">{said.label}</p>
@@ -278,7 +328,13 @@
       style="background: var(--glass-code-bg); box-shadow: inset 0 0 0 1px var(--glass-hairline);"
     >
       {#key approval.command}
-        <ApprovalText text={approval.command} command bind:unread={commandUnread} />
+        <ApprovalText
+          bind:this={commandText}
+          text={approval.command}
+          command
+          bind:unread={commandUnread}
+          bind:unreadLines={commandLines}
+        />
       {/key}
       <button
         type="button"
@@ -300,20 +356,30 @@
     <div class="mt-2 flex items-baseline gap-1.5 text-xs" data-approval-why>
       <span class="shrink-0 font-medium iris-text">Why you are asked</span>
       {#key approval.why}
-        <ApprovalText text={approval.why} required={false} />
+        <ApprovalText text={approval.why} />
       {/key}
     </div>
   {/if}
 
-  {#if !expiry && orderedChoices.some((choice) => !canAnswer(choice))}
-    <p class="mt-3 text-right text-xs font-medium iris-warn-ink" data-approval-unread>Scroll the text above to its end to approve.</p>
+  <!-- On a phone a tall card scrolls with its end in view, so the time left stands there. -->
+  {#if !expiry && (unread || (countdown && viewport.compact && !viewport.short))}
+    <div class="mt-3 flex items-center justify-between gap-2">
+      {#if countdown && viewport.compact}{@render timeLeft()}{/if}
+      {#if orderedChoices.some((choice) => !canAnswer(choice))}
+        <p id={restHintId} class="ml-auto text-right text-xs font-medium iris-warn-ink" data-approval-unread>Scroll the text above to its end to approve.</p>
+      {/if}
+    </div>
   {/if}
 
   <!-- Actions -->
   <!-- On a phone held upright: Deny and Approve Once share the first line, the wider scopes the
        second. A phone on its side has the width for one line, and no height for two. -->
   <div
-    class="mt-3 gap-2 {expiry
+    bind:this={actionsEl}
+    tabindex="-1"
+    role="group"
+    aria-label="Your answer"
+    class="mt-3 gap-2 focus:outline-none {expiry
       ? 'flex justify-end'
       : 'flex flex-wrap items-center justify-end max-md:grid max-md:grid-cols-[3fr_5fr]'}"
     data-approval-actions
@@ -327,10 +393,12 @@
         Dismiss
       </button>
     {:else}
-      {#each orderedChoices as choice (choice)}
+      <!-- On its side a phone has no height for a line more, but width in this one. -->
+      {#if countdown && viewport.short && !unread}{@render timeLeft()}{/if}
+      {#each shownChoices as choice (choice)}
         <button
           type="button"
-          disabled={submitting || !canAnswer(choice)}
+          disabled={submitting}
           class="px-3.5 py-1.5 text-xs disabled:opacity-50 compact:flex-1 compact:px-2 compact:text-sm max-md:last:odd:col-span-2 {choice === 'deny' || choice === 'once'
             ? 'compact:min-h-12.5'
             : 'compact:min-h-11'} {choice === 'deny' ? 'mr-auto compact:mr-0' : ''} {buttonStyle(choice)}"
@@ -339,6 +407,20 @@
           {submitting && activeChoice === choice ? 'Sending…' : labelForChoice(choice)}
         </button>
       {/each}
+      {#if unread && orderedChoices.some((choice) => choice !== 'deny')}
+        <button
+          type="button"
+          class="iris-btn-warn px-3.5 py-1.5 text-xs compact:min-h-12.5 compact:flex-1 compact:px-2 compact:text-sm"
+          aria-describedby={restHintId}
+          onclick={() => void showRest()}
+          data-approval-show-rest
+        >
+          {showRestLabel}
+        </button>
+      {/if}
     {/if}
   </div>
+  <p class="sr-only" role="status" data-approval-read-status>
+    {hadUnread && !unread && !expiry ? 'You have seen the whole request. You can now approve it.' : ''}
+  </p>
 </div>
