@@ -396,6 +396,8 @@ python -m pytest scripts/tests
 python scripts/check_private_terms.py
 ```
 
+Every pull request runs these on GitHub ([ci.yml](.github/workflows/ci.yml), [security.yml](.github/workflows/security.yml)): the frontend and Python tests on Linux, the backend on Windows, the web server on Linux, and scans for leaked keys and common security mistakes. The gateway contract check is not among them, because it compares Iris with an installed Hermes: run it here after changing how Iris talks to a gateway. The scan for leaked keys reads the whole history; an invented key in a test that it flags is listed in [.gitleaksignore](.gitleaksignore). Reviewers follow [REVIEW.md](REVIEW.md).
+
 Tests listen on `127.0.0.1` only. Windows Firewall asks about any program that listens beyond this computer, and asks again for every newly built test program. The one test that has to, which checks that no other program can take Iris's port, is therefore skipped on Windows. Run it there before a release and after changing how Iris listens ([web_access.rs](src-tauri/src/web_access.rs), [web_connections.rs](src-tauri/src/web_connections.rs)). It works whether the firewall request is allowed or refused:
 
 ```sh
