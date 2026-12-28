@@ -328,7 +328,7 @@ fn run_ids_carry_the_admission() {
 #[test]
 fn a_model_choice_is_read_from_the_request_the_interface_sends() {
     let pick = pick_from_body(&json!({ "provider": "provider-a", "model": " model-a ", "model_options": { "reasoning_effort": "high" } })).unwrap();
-    assert_eq!(pick, ModelPick { model: "model-a".into(), provider: Some("provider-a".into()), effort: Some("high".into()) });
+    assert_eq!(pick, ModelPick { model: "model-a".into(), provider: Some("provider-a".into()), effort: Some("high".into()), fast: None });
     assert!(pick_from_body(&json!({ "model": "  " })).is_none());
     assert!(pick_from_body(&json!({ "provider": "provider-a" })).is_none());
 }
@@ -613,7 +613,7 @@ async fn the_session_takes_the_model_chosen_in_iris() {
     }))
     .await;
     let bench = bench(&fake);
-    let pick = ModelPick { model: "model-b".into(), provider: Some("provider-b".into()), effort: Some("high".into()) };
+    let pick = ModelPick { model: "model-b".into(), provider: Some("provider-b".into()), effort: Some("high".into()), fast: None };
     bench.link.send_turn(SID, "Hello", Vec::new(), Some(&pick), "sub-1").await.expect("send");
 
     let mutations = fake.calls("session.mutate");
@@ -630,13 +630,41 @@ async fn the_session_takes_the_model_chosen_in_iris() {
 }
 
 #[tokio::test]
+async fn speed_changes_are_session_scoped_and_do_not_reselect_the_model() {
+    let fake = Fake::start(basic(|method, p| {
+        (method == "config.set").then(|| Reply::Ok(json!({
+            "key": "service_tier", "scope": "session", "value": p["value"]
+        })))
+    })).await;
+    let bench = bench(&fake);
+    for fast in [true, false] {
+        let pick = pick_from_body(&json!({"model":"model-a", "provider":"provider-a", "model_options":{"fast":fast}})).unwrap();
+        bench.link.set_model(SID, &pick).await.unwrap();
+    }
+    assert_eq!(fake.calls("config.set"), vec![
+        json!({"session_id":SID,"key":"service_tier","value":"priority"}),
+        json!({"session_id":SID,"key":"service_tier","value":"normal"}),
+    ]);
+    assert!(fake.calls("session.mutate").is_empty());
+}
+
+#[tokio::test]
+async fn unconfirmed_speed_never_sends_a_turn() {
+    let fake = Fake::start(basic(|_, _| None)).await;
+    let bench = bench(&fake);
+    let pick = pick_from_body(&json!({"model":"model-a", "provider":"provider-a", "model_options":{"fast":true}})).unwrap();
+    assert!(bench.link.send_turn(SID, "Hello", Vec::new(), Some(&pick), "sub-1").await.is_err());
+    assert!(fake.calls("prompt.submit").is_empty());
+}
+
+#[tokio::test]
 async fn a_message_still_runs_on_the_chosen_model_when_the_session_cannot_be_changed() {
     let fake = Fake::start(basic(|method, _| {
         (method == "session.mutate").then(|| Reply::Refuse(json!({ "reason": "unsupported_control" })))
     }))
     .await;
     let bench = bench(&fake);
-    let pick = ModelPick { model: "model-b".into(), provider: None, effort: None };
+    let pick = ModelPick { model: "model-b".into(), provider: None, effort: None, fast: None };
     bench.link.send_turn(SID, "Hello", Vec::new(), Some(&pick), "sub-1").await.expect("send");
     assert_eq!(fake.calls("prompt.submit")[0]["model_override"], json!({ "model": "model-b" }));
 }

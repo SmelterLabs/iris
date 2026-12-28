@@ -3382,6 +3382,7 @@ mod tests {
             model: Some("demo-model".into()),
             provider: Some("demo-provider".into()),
             reasoning_effort: None,
+            fast: None,
             status: "idle".into(),
             pinned: true,
             archived: false,

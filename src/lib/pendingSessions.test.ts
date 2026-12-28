@@ -294,7 +294,7 @@ describe('what survives a restart', () => {
   });
 
   it('round-trips through the stored shape', () => {
-    const a = pending('a', { reasoningEffort: 'high' });
+    const a = pending('a', { reasoningEffort: 'high', fast: true });
     const stored = parseLocalSessionState(
       JSON.parse(
         JSON.stringify({
@@ -307,6 +307,7 @@ describe('what survives a restart', () => {
     );
     const restored = restorePendingSessions(stored.pendingSessions, agents);
     expect(restored.pending).toEqual([a]);
+    expect(restored.pending[0].fast).toBe(true);
     expect(resolveReasoningEffort(restored.pending[0].reasoningEffort)).toBe('high');
     expect(stored.orphanedSessions).toEqual([{ agentId: 'agent-alpha', sessionId: 'sess-9' }]);
     expect(stored.leftoverCleanupAgents).toEqual(['agent-alpha']);

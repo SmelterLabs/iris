@@ -748,7 +748,7 @@ export function previewModelOptions(): ModelOptionsResponse {
         models: ['gpt-6.2-sol', 'gpt-6.1-terra'],
         featuredModels: ['gpt-6.2-sol'],
         capabilities: {
-          'gpt-6.2-sol': { reasoning: true, reasoning_efforts: ['none', 'low', 'medium', 'high', 'xhigh'] },
+          'gpt-6.2-sol': { fast: true, reasoning: true, reasoning_efforts: ['none', 'low', 'medium', 'high', 'xhigh'] },
           'gpt-6.1-terra': { reasoning: true, reasoning_efforts: ['low', 'medium', 'high'] },
         },
         authType: 'api_key',

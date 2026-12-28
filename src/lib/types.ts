@@ -417,6 +417,7 @@ export interface SessionSummary {
    * Absent or null for a session Iris sends no level for.
    */
   reasoningEffort?: string | null;
+  fast?: boolean | null;
   status: SessionStatus;
   pinned: boolean;
   archived: boolean;
@@ -468,6 +469,7 @@ export interface PendingSessionRecord {
   pinned: boolean;
   /** Absent when no level was chosen, which reads as the default level (`reasoningEffort.ts`). */
   reasoningEffort?: string;
+  fast?: boolean;
   /** Chips of the draft. Files are named by id; their content stays in the staging folder. */
   attachments?: ChatAttachment[];
   /** The folder follows the agent's default folder (see `PendingSession.folderAuto`). */

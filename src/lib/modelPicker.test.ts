@@ -19,6 +19,7 @@ import {
   resolvePickerEffort,
   resolvePickerSelection,
   sortProviders,
+  supportsFast,
   toggleFavorite,
 } from './modelPicker';
 import type { FavoriteModel, ModelOptionsResponse, ModelProviderOption } from './types';
@@ -34,6 +35,28 @@ function provider(overrides: Partial<ModelProviderOption> & { slug: string }): M
     ...overrides,
   };
 }
+
+describe('Fast mode routes', () => {
+  it('uses the gateway fast flag before legacy flags or route guesses', () => {
+    const future = provider({ slug: 'other', capabilities: { new: { fast: true } } });
+    const restricted = provider({ slug: 'openai', capabilities: { 'gpt-6': { fast: false, fast_mode: true } } });
+    expect(supportsFast(future, 'new')).toBe(true);
+    expect(supportsFast(restricted, 'gpt-6')).toBe(false);
+  });
+  it.each([
+    ['openai-codex', 'gpt-6.3-astra-900k', true], ['openai', 'gpt-5-codex', false],
+    ['openai-api', 'o3', true], ['xai', 'grok-4.6-reasoning', true], ['xai', 'grok-4', false],
+    ['anthropic', 'anthropic/claude-opus-5.5', true], ['anthropic', 'claude-opus-4-7', false],
+    ['anthropic', 'claude-fable-5-2', true], ['openrouter', 'openai/gpt-6.2-sol', false],
+  ] as const)('%s / %s', (slug, model, expected) => {
+    expect(supportsFast(provider({ slug }), model)).toBe(expected);
+  });
+  it('respects route and catalog constraints', () => {
+    expect(supportsFast(provider({slug: 'openai', apiUrl: 'https://proxy.example'}), 'gpt-6')).toBe(false);
+    expect(supportsFast(provider({slug: 'openai', capabilities: {'gpt-6': {fast_mode: false}}}), 'gpt-6')).toBe(false);
+    expect(supportsFast(provider({slug: 'other', capabilities: {new: {fast_mode: true}}}), 'new')).toBe(true);
+  });
+});
 
 const manyModels = Array.from({ length: 60 }, (_, i) => `bulk-model-${i + 1}`);
 

@@ -300,8 +300,36 @@ export function hasColdUnavailableFavorite(
   });
 }
 
+
+/** Match Hermes resolve_fast_mode_overrides when an older catalog omits the capability. */
+export function supportsFast(provider: ModelProviderOption | undefined, model: string): boolean {
+  if (!provider) return false;
+  const caps = provider.capabilities?.[model];
+  if (caps && typeof caps === 'object') {
+    if ('fast' in caps && typeof caps.fast === 'boolean') return caps.fast;
+    if ('fast_mode' in caps && typeof caps.fast_mode === 'boolean') return caps.fast_mode;
+  }
+  const id = model.trim().toLowerCase().split(':')[0].split('/').pop() ?? '';
+  const host = provider.apiUrl ? URL.parse(provider.apiUrl)?.hostname : '';
+  if (host === undefined) return false;
+  if (provider.slug === 'anthropic') {
+    return (!host || host === 'api.anthropic.com') &&
+      /^claude-(opus-(4-8|5|5-5)|fable-5-2|mythos-5-2)$/.test(id.replace(/(\d)\.(\d)/g, '$1-$2').replace(/-\d{8}$/, ''));
+  }
+  if (provider.slug === 'xai') {
+    return (!host || host === 'api.x.ai') && /^grok-4\.6(-|$)/.test(id.replaceAll('_', '-'));
+  }
+  if (!/^(gpt-|o1|o3|o4)/.test(id) || id.includes('codex')) return false;
+  if (provider.slug === 'openai-codex') return !host || host === 'chatgpt.com';
+  if (!['openai', 'openai-api', 'custom'].includes(provider.slug)) return false;
+  if (!host) return provider.slug !== 'custom';
+  if (host === 'eu.api.openai.com') return /^gpt-(6\.2-(astra|sol)|6\.1-(sol|terra)|6-luna)$/.test(id.replace(/-\d+k$/, ''));
+  return host === 'api.openai.com' || host === 'us.api.openai.com';
+}
+
 /** What a picker reports when a model row is chosen. */
 export interface ModelPickerSelection {
+  fast?: boolean;
   provider: string;
   model: string;
   /** A level the model offers; only sent by pickers that show the reasoning effort control. */

@@ -1069,8 +1069,12 @@ async fn set_session_model(
         if let Some(pick) = session_link::pick_from_body(&body) {
             // When the session cannot be changed right now, the next message carries the
             // choice instead.
-            let _ = link.set_model(&session_id, &pick).await;
+            let result = link.set_model(&session_id, &pick).await;
+            if pick.fast.is_some() {
+                result.map_err(|_| "Gateway could not confirm session speed. Check gateway support and retry.".to_string())?;
+            }
         }
+        state.gateway.remember_session_model(&agent_id, &session_id, &body);
         return Ok(serde_json::json!({ "ok": true }));
     }
     state

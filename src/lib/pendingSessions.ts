@@ -48,6 +48,7 @@ export interface PendingSession {
    * in `sessionSetup.ts`).
    */
   reasoningEffort?: string;
+  fast?: boolean;
   /**
    * True while the folder was not chosen for this session: `request.cwd` is then the agent's
    * default folder (or absent), and follows the agent when another one is chosen.
@@ -106,6 +107,7 @@ export function buildPendingSummary(
     gitBranch: null,
     model: pending.request.model ?? null,
     provider: pending.request.provider ?? null,
+    fast: pending.fast,
     status: 'idle',
     pinned: pending.pinned,
     archived: false,
@@ -222,6 +224,7 @@ export function pendingRecordsToPersist(
       draft,
       pinned: p.pinned,
       ...(p.reasoningEffort ? { reasoningEffort: p.reasoningEffort } : {}),
+      ...(typeof p.fast === 'boolean' ? { fast: p.fast } : {}),
       ...(chips.length > 0 ? { attachments: chipsToStore(chips) } : {}),
       ...(p.folderAuto ? { folderAuto: true } : {}),
       ...(p.modelChosen ? { modelChosen: true } : {}),
@@ -339,6 +342,7 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
         draft: typeof rec.draft === 'string' ? rec.draft : '',
         pinned: rec.pinned === true,
         ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(typeof rec.fast === 'boolean' ? { fast: rec.fast } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(rec.folderAuto === true ? { folderAuto: true } : {}),
         ...(modelChosen ? { modelChosen: true } : {}),
@@ -390,6 +394,7 @@ export function restorePendingSessions(
       createdAt: rec.createdAt,
       pinned: rec.pinned,
       ...(rec.reasoningEffort ? { reasoningEffort: rec.reasoningEffort } : {}),
+      ...(typeof rec.fast === 'boolean' ? { fast: rec.fast } : {}),
       ...(rec.folderAuto ? { folderAuto: true } : {}),
       ...(rec.modelChosen ? { modelChosen: true } : {}),
     });

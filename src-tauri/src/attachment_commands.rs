@@ -466,18 +466,8 @@ pub async fn send_turn(
         let link = state.links.link(&cfg, &agent_id).ok_or_else(|| {
             crate::session_link::format_native_unavailable_error("host transport unavailable")
         })?;
-        let pick = state.gateway.session_model_choice(&agent_id, session_id).map(|choice| {
-            crate::session_link::ModelPick {
-                model: choice.model,
-                provider: choice.provider,
-                effort: choice
-                    .model_options
-                    .as_ref()
-                    .and_then(|options| options.get("reasoning_effort"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-            }
-        });
+        let pick = state.gateway.session_model_choice(&agent_id, session_id)
+            .map(crate::session_link::ModelPick::from);
         let pictures = images
             .iter()
             .map(|image| crate::session_link::OutgoingImage {

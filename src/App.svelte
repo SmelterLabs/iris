@@ -5204,11 +5204,14 @@
           provider,
           model,
           // A model without a reasoning control is sent no level.
-          ...(level ? { model_options: { reasoning_effort: level } } : {}),
+          ...(level || pending.fast !== undefined ? { model_options: {
+            ...(level ? { reasoning_effort: level } : {}),
+            ...(pending.fast !== undefined ? { fast: pending.fast } : {}),
+          } } : {}),
         });
         // A level the user picked for this session must take effect before the message goes
         // out. A level nobody picked for it must never be the reason a first message fails.
-        if (pending.reasoningEffort) await applied;
+        if (pending.reasoningEffort || pending.fast !== undefined) await applied;
         const levelAccepted = await applied.then(
           () => true,
           () => false,
@@ -5232,6 +5235,7 @@
     const real: SessionSummary = {
       ...created,
       reasoningEffort: effort,
+      fast: pending.fast,
       pinned: created.pinned || pending.pinned,
       updatedAt: Math.max(created.updatedAt, Math.floor(Date.now() / 1000)),
       // The message just sent counts at once; the gateway's own count follows.
@@ -5528,6 +5532,11 @@
     if (selection?.effortChosen) {
       usualEffort = parseReasoningEffort(selection.reasoningEffort) ?? usualEffort;
     }
+    // Effort changes keep speed. A different route never inherits a paid speed choice.
+    if (selection && selection.fast === undefined && s.fast != null) {
+      const same = selection.provider === s.provider && selection.model === s.model;
+      selection = { ...selection, fast: same && s.fast };
+    }
     if (s.localOnly) {
       // Choosing a model is not content: it is kept with the new session and sent on creation.
       // No selection means the agent's own default, which is a decision too.
@@ -5540,8 +5549,11 @@
       model: selection.model,
     };
     // The session picker reports a level for every model that has one.
-    if (selection.reasoningEffort) {
-      body.model_options = { reasoning_effort: selection.reasoningEffort };
+    if (selection.reasoningEffort || selection.fast !== undefined) {
+      body.model_options = {
+        ...(selection.reasoningEffort ? { reasoning_effort: selection.reasoningEffort } : {}),
+        ...(selection.fast !== undefined ? { fast: selection.fast } : {}),
+      };
     }
     await setSessionModel(s.agentId, s.id, body);
     // A model picked by hand ends the fallback marker of the latest turn.
@@ -5553,6 +5565,7 @@
       model: selection.model,
       provider: selection.provider,
       reasoningEffort: selection.reasoningEffort ?? null,
+      fast: selection.fast,
     });
   }
 
