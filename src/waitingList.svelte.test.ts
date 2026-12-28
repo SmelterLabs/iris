@@ -230,7 +230,9 @@ it('allows a long command only once its end was in view, and denies it from the 
       await settle();
     };
     const states = () => [0, 1].map((row) => [button(row, 'Deny').disabled, button(row, 'Approve Once').disabled]);
+    const hints = () => items(popover()!).map((row) => row.querySelector('[data-approval-unread]') !== null);
     expect(states()).toEqual([[false, true], [false, true]]);
+    expect(hints()).toEqual([true, true]);
     await scrollTo(200);
     button(0, 'Approve Once').click();
     await settle();
@@ -238,6 +240,7 @@ it('allows a long command only once its end was in view, and denies it from the 
     await scrollTo(400);
     // Only the command that was read.
     expect(states()).toEqual([[false, false], [false, true]]);
+    expect(hints()).toEqual([false, true]);
     button(1, 'Deny').click();
     await settle();
     button(0, 'Approve Once').click();

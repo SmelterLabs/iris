@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **A gray approve button says why:** The allow buttons of an approval work only after its text was read to the end, but the buttons themselves did not say so. A line above them now does, in the chat and in the waiting list.
 - **A finished scheduled job says Finished:** A job that had used up its runs was shown as **Paused** in **Schedules**. It now says **Finished** there and in the chat's list of scheduled jobs (which said **Ended**), and the **Paused** filter lists only paused jobs; finished ones are under **All states**. A finished job no longer offers **Run Now**, **Pause** or **Resume**, which the gateway refuses. In **Schedules**, a paused job whose run is still going now says **Running** until it ends, as in the chat.
 - **Changes load in projects that use Git LFS:** The **Changes** tab could say *Git could not be run in this folder*, or leave out how many lines changed, although nothing was wrong. It happened now and then, because Git LFS fails when two reads store the same file at once. Iris now reads again when that happens.
 
