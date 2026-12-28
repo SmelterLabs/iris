@@ -10,13 +10,27 @@
     text: string;
     /** A command: fixed width, broken anywhere. */
     command?: boolean;
+    /**
+     * `summary`: the line that says what is asked. `quote`: the agent's own words, a few lines
+     * at a time. `quiet`: text that stands behind the rest.
+     */
+    look?: 'plain' | 'summary' | 'quote' | 'quiet';
+    /** A heading; the way to the rest of the text then stands beside it, which saves a line. */
+    label?: string;
     /** The allow buttons wait until the end was in view. */
     required?: boolean;
     /** There is text below that was never in view. */
     unread?: boolean;
   }
 
-  let { text, command = false, required = true, unread = $bindable(false) }: Props = $props();
+  let { text, command = false, look = 'plain', label, required = true, unread = $bindable(false) }: Props = $props();
+
+  const LOOKS = {
+    plain: 'max-h-40 text-xs iris-muted',
+    summary: 'max-h-40 text-scaled-[13px] font-medium iris-ink',
+    quote: 'max-h-[3lh] compact:max-h-[2lh] text-xs iris-muted',
+    quiet: 'max-h-40 text-scaled-[11px] iris-dim',
+  };
 
   const shown = $derived(approvalText(text));
 
@@ -58,23 +72,33 @@
 
 {#snippet pieces()}{#each shown.segments as segment}{#if segment.kind === 'text'}{segment.text}{:else if segment.kind === 'rtl'}<bdi>{segment.text}</bdi>{:else if segment.kind === 'gap'}<span class="italic opacity-70" data-approval-gap>{segment.text}</span>{:else}<span class="iris-tint-warn rounded px-1 font-mono" data-approval-code>{segment.text}</span>{/if}{/each}{/snippet}
 
-<div class="min-w-0 flex-1">
-  <!-- One line on purpose: the text keeps its white space, so the markup adds none. -->
-  {#if command}
-    <pre bind:this={boxEl} dir="ltr" onscroll={measure} data-approval-text="command" class="max-h-28 overflow-auto font-mono text-scaled-[11px] leading-relaxed whitespace-pre-wrap break-all iris-ink">{@render pieces()}</pre>
-  {:else}
-    <p bind:this={boxEl} dir="ltr" onscroll={measure} data-approval-text="description" class="max-h-40 overflow-auto text-xs leading-relaxed whitespace-pre-line [overflow-wrap:anywhere] iris-muted">{@render pieces()}</p>
-  {/if}
+{#snippet more()}
   {#if linesBelow > 0}
     <button
       type="button"
-      class="iris-wash-hover mt-1 rounded px-1.5 py-0.5 text-scaled-[11px] font-medium iris-warn-ink"
+      class="iris-wash-hover rounded px-1.5 py-0.5 text-scaled-[11px] font-medium iris-warn-ink {label ? 'iris-tap shrink-0' : 'mt-1'}"
       onclick={showMore}
       data-approval-more
     >
       ↓ {linesBelow} more {linesBelow === 1 ? 'line' : 'lines'} below{required && unread ? ' · read to the end to allow' : ''}
     </button>
   {/if}
+{/snippet}
+
+<div class="min-w-0 flex-1">
+  {#if label}
+    <div class="flex items-baseline justify-between gap-2">
+      <span class="text-scaled-[11px] iris-dim">{label}</span>
+      {@render more()}
+    </div>
+  {/if}
+  <!-- One line on purpose: the text keeps its white space, so the markup adds none. -->
+  {#if command}
+    <pre bind:this={boxEl} dir="ltr" onscroll={measure} data-approval-text="command" class="max-h-28 overflow-auto font-mono text-scaled-[11px] leading-relaxed whitespace-pre-wrap break-all iris-ink">{@render pieces()}</pre>
+  {:else}
+    <p bind:this={boxEl} dir="ltr" onscroll={measure} data-approval-text={look === 'summary' || look === 'quote' ? look : 'description'} class="overflow-auto leading-relaxed whitespace-pre-line [overflow-wrap:anywhere] {LOOKS[look]}">{@render pieces()}</p>
+  {/if}
+  {#if !label}{@render more()}{/if}
   {#if shown.coded > 0}
     <p class="mt-1 text-scaled-[11px] iris-warn-ink" data-approval-coded>
       {shown.coded === 1 ? '1 character that would not show' : `${shown.coded} characters that would not show`} as written

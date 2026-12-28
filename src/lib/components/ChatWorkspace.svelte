@@ -222,7 +222,7 @@
   import type { TaskPaneHandle } from './BackgroundTasksWorkingPane.svelte';
   import { effortText } from '../reasoningEffort';
   import SubagentActivityGroup from './SubagentActivityGroup.svelte';
-  import type { SessionSubagentRoster } from '../subagents';
+  import { isSubagentActive, type SessionSubagentRoster } from '../subagents';
   import { anchorSubagentBatchesToTurns, groupSubagentBatches } from '../subagentView';
 
   interface Props {
@@ -4487,6 +4487,8 @@
             approval={card}
             submitting={approving}
             waiting={activeRun?.pendingApproval ? (activeRun.queuedApprovals?.length ?? 0) : 0}
+            reasoningShown={activityDetail !== 'hidden'}
+            mayBeSubagent={subagentRoster?.items.some((item) => isSubagentActive(item.status)) ?? false}
             onRespond={handleApprovalResponse}
             onExpire={() => onApprovalExpired?.(card)}
             onDismiss={() => onDismissApproval?.(card)}

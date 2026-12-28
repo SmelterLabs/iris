@@ -20,7 +20,8 @@
  *     install      show the banner that offers to install the app
  *
  * A message with one of these words gets a turn that stays as it is, for as long as it is
- * looked at: `[work]` a tool that keeps running, `[approve]` a command to approve,
+ * looked at: `[work]` a tool that keeps running, `[approve]` a command to approve, `[write]` a protected file to
+ * approve, `[silent]` a command asked for without a word,
  * `[question]` a question with choices, `[fail]` a turn that ends in an error.
  */
 import { mount } from 'svelte';
@@ -81,14 +82,60 @@ setInterval(() => emit('iris://heartbeat', null), 10_000);
 let turns = 0;
 
 function heldTurn(agentId: unknown, text: string): string | null {
-  const kind = /\[(work|approve|question|fail)\]/.exec(text)?.[1];
+  const kind = /\[(work|approve|write|silent|question|fail)\]/.exec(text)?.[1];
   if (!kind) return null;
   turns += 1;
   const runId = `phone-run-${turns}`;
-  const frames: Args[] = [
-    { event: 'run.started' },
-    { event: 'message.delta', delta: 'Reading the settings first. ' },
-  ];
+  const frames: Args[] = [{ event: 'run.started' }];
+  if (kind === 'write') {
+    frames.push({
+      event: 'message.delta',
+      delta:
+        'The check command in the project notes is out of date: the old script was removed last week, and every new session trips over it. I will point the notes at the new command and add the one that runs a single test, so nobody has to look either of them up again. Nothing else in the file changes, and the build section keeps its order. After that I run the checks once with the new command to be sure.',
+    });
+  } else if (kind !== 'silent') {
+    frames.push({ event: 'message.delta', delta: 'Reading the settings first. ' });
+  }
+  if (kind === 'write') {
+    const path = '/workspace/customer-facing-analytics-dashboard/AGENTS.md';
+    frames.push(
+      { event: 'tool.started', tool: 'patch', tool_call_id: `${runId}-call`, preview: path },
+      {
+        event: 'approval.request',
+        request_id: `${runId}-approval`,
+        command: [
+          `patch (replace) ${path}`,
+          '@@ -12,7 +12,8 @@',
+          ' ## Checks',
+          ' ',
+          ' Run these before you open a pull request:',
+          '-- `pnpm run lint-and-test`',
+          '+- `pnpm run check`',
+          '+- `pnpm run test -- <file>` for a single test file',
+          ' ',
+          ' ## Build',
+          ' ',
+        ].join('\n'),
+        description:
+          'Write to protected agent-instruction file(s): AGENTS.md. These files steer future agent behavior; approval is always required (not bypassed by auto-approve).',
+        choices: ['once', 'deny'],
+        timeout_s: 3600,
+      },
+    );
+  }
+  if (kind === 'silent') {
+    frames.push(
+      { event: 'tool.started', tool: 'terminal', tool_call_id: `${runId}-call`, preview: 'rm -rf build/' },
+      {
+        event: 'approval.request',
+        request_id: `${runId}-approval`,
+        command: 'rm -rf build/',
+        description: 'Recursive delete of a folder',
+        choices: ['once', 'session', 'always', 'deny'],
+        timeout_s: 3600,
+      },
+    );
+  }
   if (kind === 'work' || kind === 'approve') {
     frames.push({
       event: 'tool.started',

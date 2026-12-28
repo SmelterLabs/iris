@@ -1132,6 +1132,15 @@ export interface RunToolCall {
   startedAt: number;
 }
 
+/**
+ * The last things the agent wrote in the turn before the tool call that waits for approval. Its
+ * own claim, never a fact about the request. Both null: it wrote nothing.
+ */
+export interface ApprovalAgentWords {
+  reply: string | null;
+  reasoning: string | null;
+}
+
 export interface RunApprovalRequest {
   runId: string;
   requestId: string | null;
@@ -1163,6 +1172,8 @@ export interface RunApprovalRequest {
    * wait is over.
    */
   gatedToolCallIds?: string[];
+  /** What the agent wrote before the call that waits. Absent or null: not known. */
+  agentSaid?: ApprovalAgentWords | null;
   /** Set once the gateway stopped waiting for an answer to this request. */
   expired?: RunApprovalExpiry | null;
 }

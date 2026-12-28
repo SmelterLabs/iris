@@ -1,6 +1,7 @@
 import type {
   ActiveRunState,
   ActiveRunStatus,
+  ApprovalAgentWords,
   ChatAttachment,
   RunApprovalExpiry,
   RunApprovalRequest,
@@ -121,6 +122,7 @@ function capDetail(text: string): string {
 export const LIVE_RUN_LIMIT = 64 * 1024 * 1024;
 const LIVE_EVENT_SIZE = 32;
 const LIVE_STEP_SIZE = 512;
+const LEFT_OUT_PART = 'This run has sent more than Iris shows of a live run. What follows is left out here.';
 
 /** What the change from `prev` to `next` adds to the text and steps of a run. */
 function liveGrowth(prev: ActiveRunState, next: ActiveRunState): number {
@@ -181,7 +183,7 @@ function limitLiveRun(prev: ActiveRunState, next: ActiveRunState, nowMs: number)
           {
             kind: 'note',
             id: `note-${prev.parts.length}`,
-            text: 'This run has sent more than Iris shows of a live run. What follows is left out here.',
+            text: LEFT_OUT_PART,
             at: nowMs,
           },
         ];
@@ -268,6 +270,45 @@ function parseApproval(
   };
 }
 
+/** The end of a long text: what the agent wrote last stands closest to the call. */
+function capWords(text: string): string {
+  return text.length <= LIVE_DETAIL_LIMIT ? text : `…${text.slice(1 - LIVE_DETAIL_LIMIT)}`;
+}
+
+/** Tools during which a sub-agent works, whose requests reach the same chat. */
+const DELEGATING_TOOLS = new Set(['subagent', 'delegate_task']);
+
+/**
+ * What the agent wrote in this turn before the call that waits on a new request. Null when that
+ * is not known: the call is not in the timeline, the request may be a sub-agent's, the calls it
+ * may be about follow different texts, or part of the turn did not reach this window.
+ */
+function agentWordsBefore(run: ActiveRunState, callIds: string[]): ApprovalAgentWords | null {
+  const calls = callIds.map((id) => run.parts.findIndex((part) => part.kind === 'tool' && part.id === id));
+  if (calls.length === 0 || calls.includes(-1)) return null;
+  if (run.toolCalls.some((call) => callIds.includes(call.id) && DELEGATING_TOOLS.has(call.tool))) return null;
+
+  const last = Math.max(...calls);
+  const isGap = (part: RunPart) =>
+    part.kind === 'note' && (part.text === MISSED_PART || part.text === LEFT_OUT_PART);
+  // After a gap, a call that looks like it still runs may be over.
+  if (run.parts.slice(Math.min(...calls)).some(isGap)) return null;
+  const isWords = (part: RunPart) =>
+    (part.kind === 'text' || part.kind === 'note' || part.kind === 'reasoning') && part.text.trim() !== '';
+  if (run.parts.slice(Math.min(...calls), last).some(isWords)) return null;
+
+  const words: ApprovalAgentWords = { reply: null, reasoning: null };
+  for (let i = Math.min(...calls) - 1; i >= 0 && words.reply === null; i -= 1) {
+    const part = run.parts[i];
+    if (isGap(part)) return null;
+    if (!isWords(part) || !('text' in part)) continue;
+    if (part.kind === 'reasoning') words.reasoning ??= capWords(part.text.trim());
+    else words.reply = capWords(part.text.trim());
+  }
+  // The start of a turn followed from the middle was not seen.
+  return words.reply === null && run.joined ? null : words;
+}
+
 /** True when both describe the same request. */
 export function isSameApproval(a: RunApprovalRequest, b: RunApprovalRequest): boolean {
   return a.requestId ? a.requestId === b.requestId : a === b;
@@ -289,7 +330,8 @@ export function couldAllowQueued(run: ActiveRunState, choice: string): boolean {
 function addApproval(next: ActiveRunState, request: RunApprovalRequest): void {
   const open = next.pendingApproval;
   if (!open || isSameApproval(open, request)) {
-    next.pendingApproval = request;
+    // Sent again (after a reconnect), it is still about the same call.
+    next.pendingApproval = open?.agentSaid ? { ...request, agentSaid: open.agentSaid } : request;
     return;
   }
   const queue = next.queuedApprovals ?? [];
@@ -320,6 +362,7 @@ function keepApprovalClock(
     requestedAt: previous.requestedAt ?? fresh.requestedAt,
     expiresAt: previous.expiresAt ?? fresh.expiresAt,
     gatedToolCallIds: previous.gatedToolCallIds ?? fresh.gatedToolCallIds,
+    agentSaid: previous.agentSaid ?? null,
   };
 }
 
@@ -1033,7 +1076,9 @@ function applyRunEventBody(
 
     case 'approval.request': {
       next.status = 'waiting_for_approval';
-      addApproval(next, parseApproval(prev.runId, data, nowMs, prev.toolCalls));
+      const request = parseApproval(prev.runId, data, nowMs, prev.toolCalls);
+      // Read now: what the agent writes later is not why it asked.
+      addApproval(next, { ...request, agentSaid: agentWordsBefore(prev, request.gatedToolCallIds ?? []) });
       // A newer request replaces the notice of one that expired.
       next.expiredApproval = null;
       return;

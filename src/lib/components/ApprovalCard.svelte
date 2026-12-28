@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { RunApprovalExpiry, RunApprovalRequest } from '../types';
   import { approvalLabel } from '../approvalText';
+  import { approvalSummary } from '../approvalSummary';
   import { viewport } from '../compactViewport.svelte';
   import ApprovalText from './ApprovalText.svelte';
   import {
@@ -17,6 +18,10 @@
     submitting: boolean;
     /** How many further requests wait behind this one. */
     waiting?: number;
+    /** The chat shows the agent's reasoning, so the card may quote it. */
+    reasoningShown?: boolean;
+    /** A sub-agent works, and the request may be its own: the chat's agent is not quoted. */
+    mayBeSubagent?: boolean;
     /** Answers `approval`, the request the buttons were drawn for. */
     onRespond: (approval: RunApprovalRequest, choice: string) => Promise<void>;
     /** Called once when the deadline passes while the card is on screen. */
@@ -25,7 +30,16 @@
     onDismiss?: () => void;
   }
 
-  let { approval, submitting, waiting = 0, onRespond, onExpire, onDismiss }: Props = $props();
+  let {
+    approval,
+    submitting,
+    waiting = 0,
+    reasoningShown = false,
+    mayBeSubagent = false,
+    onRespond,
+    onExpire,
+    onDismiss,
+  }: Props = $props();
 
   const shownAt = Date.now();
   let commandUnread = $state(false);
@@ -42,6 +56,16 @@
   function canAnswer(choice: string): boolean {
     return choice === 'deny' || !unread;
   }
+
+  const summary = $derived(approvalSummary(approval));
+  /** The agent's own words, what they are, or that there are none; null when that is not known. */
+  const said = $derived.by((): { label: string; text: string | null } | null => {
+    const words = mayBeSubagent ? null : approval.agentSaid;
+    if (!words) return null;
+    if (words.reply) return { label: 'What the agent said', text: words.reply };
+    if (!words.reasoning) return { label: 'The agent gave no reason', text: null };
+    return reasoningShown ? { label: 'What the agent was thinking', text: words.reasoning } : null;
+  });
 
   let copied = $state(false);
   let activeChoice = $state<string | null>(null);
@@ -145,6 +169,16 @@
   }
 </script>
 
+{#snippet description(look: 'plain' | 'quiet')}
+  {#if approval.description}
+    <div class="mt-2">
+      {#key approval.description}
+        <ApprovalText text={approval.description} {look} bind:unread={descriptionUnread} />
+      {/key}
+    </div>
+  {/if}
+{/snippet}
+
 <div
   class="iris-approval-card mb-2.5 overflow-hidden px-4 py-3"
   class:iris-approval-card-expired={Boolean(expiry)}
@@ -210,14 +244,29 @@
     </div>
   </div>
 
-  <!-- Description -->
+  <!-- What is asked: read from the request, else the gateway's own description. -->
   {#if copy}
     <p class="mt-2 text-xs leading-relaxed iris-muted" data-approval-expired-detail>{copy.detail}</p>
-  {:else if approval.description}
-    <div class="mt-2">
-      {#key approval.description}
-        <ApprovalText text={approval.description} bind:unread={descriptionUnread} />
+  {:else if summary}
+    <div class="mt-2" data-approval-summary>
+      {#key summary}
+        <ApprovalText text={summary} look="summary" required={false} />
       {/key}
+    </div>
+  {:else}
+    {@render description('plain')}
+  {/if}
+
+  <!-- The agent's own words: a claim, set apart from what the card knows. -->
+  {#if said && !expiry}
+    <div class="mt-2 border-l-2 pl-2.5" style="border-color: var(--glass-hairline);" data-approval-said>
+      {#if said.text}
+        {#key said.text}
+          <ApprovalText text={said.text} label={said.label} look="quote" required={false} />
+        {/key}
+      {:else}
+        <p class="text-scaled-[11px] iris-dim">{said.label}</p>
+      {/if}
     </div>
   {/if}
 
@@ -240,6 +289,10 @@
         {copied ? 'Copied' : 'Copy'}
       </button>
     </div>
+  {/if}
+
+  {#if summary && !copy}
+    {@render description('quiet')}
   {/if}
 
   <!-- Why the gateway asked -->
