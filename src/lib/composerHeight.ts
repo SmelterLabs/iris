@@ -2,7 +2,7 @@
 export const COMPOSER_MAX_HEIGHT_PX = 672;
 
 /** Fallback resting 2-line editor height at 100% text scale (`calc(2lh + 2 * var(--spacing))`). */
-export const COMPOSER_DEFAULT_HEIGHT_PX = 47;
+export const COMPOSER_DEFAULT_HEIGHT_PX = 57;
 
 /** Minimum vertical space reserved for the transcript above the composer on shorter windows. */
 export const COMPOSER_MIN_TRANSCRIPT_PX = 160;

@@ -9,6 +9,7 @@
   } from '../inlineMedia';
   import { openLocalMedia, resolveInlineMedia } from '../inlineMediaIpc';
   import {
+    dressCodeBlock,
     highlightPendingCodeElement,
     renderMarkdown,
     ReplyStream,
@@ -123,6 +124,7 @@
         drawnCode.nodes = body.childNodes.length;
       }
       if (open.rest) body.insertAdjacentHTML('beforeend', open.rest);
+      if (block) dressCodeBlock(block, open.marks);
     } catch {
       clearDrawnCode();
       reply.reset();

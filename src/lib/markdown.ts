@@ -148,6 +148,84 @@ function codeLabel(lang: string): string {
   return plain.length > CODE_LABEL_MAX ? `${plain.slice(0, CODE_LABEL_MAX - 1)}…` : plain || 'text';
 }
 
+/** How a language is written in the header; any other keeps the name the fence gives it. */
+const LANGUAGE_NAMES = new Map(
+  Object.entries({
+    bash: 'Shell', sh: 'Shell', shell: 'Shell', css: 'CSS', diff: 'Diff', go: 'Go',
+    javascript: 'JavaScript', js: 'JavaScript', json: 'JSON', markdown: 'Markdown', md: 'Markdown',
+    mermaid: 'Mermaid', powershell: 'PowerShell', ps1: 'PowerShell', pwsh: 'PowerShell',
+    python: 'Python', py: 'Python', rust: 'Rust', rs: 'Rust', sql: 'SQL', svelte: 'Svelte',
+    typescript: 'TypeScript', ts: 'TypeScript', html: 'HTML', xml: 'XML', yaml: 'YAML', yml: 'YAML',
+  }),
+);
+/** Fences that name no language: the header has nothing to say about them. */
+const PLAIN_LABELS = new Set(['text', 'txt', 'plain', 'plaintext', 'ascii']);
+
+/** The characters that draw lines and boxes, and with them the arrows between boxes. */
+const LINE_ART = /[\u2500-\u257f]/;
+const LINE_ART_RUN = /[\u2500-\u257f\u2190-\u2193\u25b2\u25b6\u25ba\u25bc\u25c0\u25c4]+/g;
+/** The upper corners of a box. A file tree has none. */
+const BOX_CORNER = /[\u250c-\u2513\u2552-\u2557\u256d\u256e]/;
+
+/** What a code block is besides its code, as the attributes that show it. */
+export interface CodeMarks {
+  /** `diagram`: boxes drawn in text. `lines`: other line art, such as a file tree. */
+  art: 'diagram' | 'lines' | null;
+  /** The numbers beside the code, one per line; empty for none. */
+  numbers: string;
+}
+
+let numberColumn = '1';
+let numberCount = 1;
+/** `1\n2\n3`: kept from one call to the next, because a block that is written asks at every delta. */
+function lineNumbers(count: number): string {
+  if (count < numberCount) {
+    numberColumn = '1';
+    numberCount = 1;
+  }
+  while (numberCount < count) numberColumn += `\n${++numberCount}`;
+  return numberColumn;
+}
+
+/** The lines of a diff have numbers of their own, which these would be taken for. */
+function isNumbered(label: string): boolean {
+  return !PLAIN_LABELS.has(label) && label !== 'diff';
+}
+
+function codeMarks(label: string, code: string): CodeMarks {
+  if (PLAIN_LABELS.has(label)) {
+    const art = !LINE_ART.test(code) ? null : BOX_CORNER.test(code) ? 'diagram' : 'lines';
+    return { art, numbers: '' };
+  }
+  let count = 1;
+  if (isNumbered(label)) for (let at = code.indexOf('\n'); at >= 0; at = code.indexOf('\n', at + 1)) count += 1;
+  return { art: null, numbers: count > 1 ? lineNumbers(count) : '' };
+}
+
+/** What the header calls a block. */
+function codeTitle(label: string, art: CodeMarks['art']): string {
+  return art === 'diagram' ? 'Diagram' : (LANGUAGE_NAMES.get(label) ?? label);
+}
+
+/** Brings the frame of a block that is still written up to date with its code. */
+export function dressCodeBlock(block: Element, { art, numbers }: CodeMarks): void {
+  if ((block.getAttribute('data-art') ?? null) !== art) {
+    if (art) block.setAttribute('data-art', art);
+    else block.removeAttribute('data-art');
+    const title = block.querySelector('.iris-code-lang');
+    if (title) title.textContent = codeTitle(block.getAttribute('data-language') ?? 'text', art);
+  }
+  const column = block.querySelector(':scope > pre > .iris-code-numbers');
+  if (column && column.getAttribute('data-numbers') !== numbers) column.setAttribute('data-numbers', numbers);
+}
+
+/** Plain text, with its line art marked so that it can be drawn apart from the words. */
+function plainHtml(code: string): string {
+  const html = escapeHtml(code);
+  if (!canHighlightBlock(code) || !LINE_ART.test(code)) return html;
+  return html.replace(LINE_ART_RUN, (run) => `<span class="iris-code-art">${run}</span>`);
+}
+
 function hasOversizedLine(code: string): boolean {
   let start = 0;
   while (start < code.length) {
@@ -189,15 +267,21 @@ function readFence(token: Tokens.Code): { lang: string; label: string; code: str
 /** `complete`: nothing is open at the end of `code`, so what follows is highlighted on its own. */
 function highlight(code: string, lang: string): { html: string; complete: boolean } {
   if (!lang || !hljs.getLanguage(lang) || !canHighlightBlock(code)) {
-    return { html: escapeHtml(code), complete: true };
+    return { html: PLAIN_LABELS.has(codeLabel(lang)) ? plainHtml(code) : escapeHtml(code), complete: true };
   }
   const result = hljs.highlight(code, { language: lang, ignoreIllegals: true });
   return { html: sanitizeCodeHtml(result.value), complete: !result._top?.parent };
 }
 
 /** Copy and the menu read the code that is on screen (`codeBlock.ts`), so it is not repeated here. */
-function codeBlock(label: string, codeHtml: string, pendingAttr = ''): string {
-  return `<div class="iris-code-block"><div class="iris-code-header"><span class="iris-code-lang">${escapeHtml(label)}</span><button type="button" class="iris-code-copy">Copy</button></div><pre><code class="hljs language-${escapeHtml(label)}"${pendingAttr}>${codeHtml}</code></pre></div>`;
+function codeBlock(label: string, code: string, codeHtml: string, pendingAttr = ''): string {
+  const { art, numbers } = codeMarks(label, code);
+  const artAttr = art ? ` data-art="${art}"` : '';
+  // The numbers are drawn from an attribute: they are no text, so no copy or selection takes them.
+  const column = isNumbered(label)
+    ? `<span class="iris-code-numbers" aria-hidden="true" data-numbers="${numbers}"></span>`
+    : '';
+  return `<div class="iris-code-block" data-language="${escapeHtml(label)}"${artAttr}><div class="iris-code-header"><span class="iris-code-lang">${escapeHtml(codeTitle(label, art))}</span><button type="button" class="iris-code-copy">Copy</button></div><pre>${column}<code class="hljs language-${escapeHtml(label)}"${pendingAttr}>${codeHtml}</code></pre></div>`;
 }
 
 /**
@@ -228,9 +312,9 @@ const markedInstance = new Marked({
           pendingAttr = ` data-hljs-pending="${escapeHtml(lang)}"`;
         }
       } else {
-        highlighted = escapeHtml(code);
+        highlighted = highlight(code, lang).html;
       }
-      return slots.place(codeBlock(label, highlighted, pendingAttr), 'div');
+      return slots.place(codeBlock(label, code, highlighted, pendingAttr), 'div');
     },
     html(token: Tokens.HTML | Tokens.Tag): string {
       return closedHtml(token.text);
@@ -414,6 +498,8 @@ export interface OpenCodeHtml {
   lines: string[];
   /** HTML of what follows them. */
   rest: string;
+  /** What the frame shows about the code so far, for `dressCodeBlock`. */
+  marks: CodeMarks;
 }
 
 /** From this many characters on, the first lines of an open code block are set aside. */
@@ -462,7 +548,7 @@ class OpenCode {
         this.tryAt = open.length * 1.25;
       }
     }
-    return { frame: codeBlock(label, ''), lines: this.lines, rest };
+    return { frame: codeBlock(label, '', ''), lines: this.lines, rest, marks: codeMarks(label, code) };
   }
 }
 
@@ -479,6 +565,7 @@ export function joinPieces(pieces: ReplyPiece[]): string {
       const code = block.content.querySelector('code');
       if (!code) return piece.frame;
       code.innerHTML = piece.lines.join('') + piece.rest;
+      dressCodeBlock(block.content.firstElementChild!, piece.marks);
       return block.innerHTML;
     })
     .join('');

@@ -2,7 +2,12 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHECK_SESSION } from '../../dev/chatWidthFixtures';
-import { COMPOSER_MAX_HEIGHT_PX, COMPOSER_MIN_TRANSCRIPT_PX } from '../composerHeight';
+import {
+  COMPOSER_DEFAULT_HEIGHT_PX,
+  COMPOSER_KEY_STEP_PX,
+  COMPOSER_MAX_HEIGHT_PX,
+  COMPOSER_MIN_TRANSCRIPT_PX,
+} from '../composerHeight';
 import ChatWorkspace from './ChatWorkspace.svelte';
 
 const LINE_HEIGHT = 19.5;
@@ -395,7 +400,7 @@ describe('composer auto-grow and top-edge drag resize', () => {
 
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
     flushSync();
-    expect(textarea.style.height).toBe('71px');
+    expect(textarea.style.height).toBe(`${COMPOSER_DEFAULT_HEIGHT_PX + COMPOSER_KEY_STEP_PX}px`);
     expect(column.style.getPropertyValue('--iris-palette-max-h')).toBe('168px');
 
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));

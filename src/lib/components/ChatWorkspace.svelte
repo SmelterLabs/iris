@@ -3672,8 +3672,8 @@
     newChat
       ? 'h-[calc(3lh+2*var(--spacing))] min-h-[calc(3lh+2*var(--spacing))] text-scaled-[15px]'
       : oneLine
-        ? 'h-[calc(1lh+6*var(--spacing))] min-h-[calc(1lh+6*var(--spacing))] text-xs'
-        : 'h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] text-xs',
+        ? 'h-[calc(1lh+6*var(--spacing))] min-h-[calc(1lh+6*var(--spacing))] text-scaled-[15px]'
+        : 'h-[calc(2lh+2*var(--spacing))] min-h-[calc(2lh+2*var(--spacing))] text-scaled-[15px]',
   );
 
   // The agent and folder controls take the look of the model picker's trigger beside them.
@@ -4738,11 +4738,9 @@
           placeholder={isRunning
             ? viewport.compact
               ? 'Send a correction…'
-              : 'Type course-correction and press Enter to steer this run…'
-            : viewport.compact
-              ? `Message ${session.agentName}…`
-              : `Message ${session.agentName}… (type / for skills & commands, @ for models & files, paste or drop files)`}
-          class="{editorSize} max-h-[672px] w-full resize-none overflow-y-hidden bg-transparent px-2 py-1 leading-relaxed iris-ink placeholder:opacity-55 focus:outline-none compact:text-base"
+              : 'Steer this run…'
+            : `Message ${session.agentName}…`}
+          class="{editorSize} max-h-[672px] w-full resize-none overflow-y-hidden bg-transparent px-2 py-1 leading-relaxed iris-ink focus:outline-none compact:text-base"
         ></textarea>
         <div
           bind:this={mentionEl}
@@ -4783,12 +4781,11 @@
         {/if}
         <!-- On a phone held upright the setup controls take a line of their own, where names
              shorten and scrolling sideways is only the last resort; the send actions follow
-             on the next line (app.css, "The two rows of the message box"). Elsewhere a
-             control that does not fit moves to a second line, names intact. While a turn runs
-             there are three buttons, which take that line in a narrow chat, as the controls
-             of a voice call do on a phone. -->
-        <div class="iris-hairline-t mt-1 flex items-center justify-between gap-2 pt-1.5 {isRunning || (viewport.compact && voice?.call.active) ? 'flex-wrap' : 'max-sm:flex-wrap'}" data-composer-bar>
-          <div class="flex min-w-0 items-center gap-1.5 sm:flex-wrap max-sm:w-full max-sm:overflow-x-auto max-sm:[scrollbar-width:none]" data-composer-setup>
+             on the next line (app.css, "The two rows of the message box"). Elsewhere the
+             send actions move to a second line when the strip has no room to be read beside
+             them (glass.css). -->
+        <div class="flex flex-wrap items-center justify-between gap-2" data-composer-bar>
+          <div class="flex min-w-0 max-w-full items-center overflow-x-auto [scrollbar-width:none] max-sm:w-full" data-composer-setup>
             <AttachMenu
               bind:open={attachMenuOpen}
               entries={attachMenuEntries}
@@ -4866,8 +4863,8 @@
               placeholder="Model"
               triggerSize="dense"
               showProvider={false}
-              triggerClass="iris-control inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
-              triggerOpenClass="iris-control-active inline-flex max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
+              triggerClass="iris-control inline-flex min-w-0 max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
+              triggerOpenClass="iris-control-active inline-flex min-w-0 max-w-55 items-center gap-1 px-2 py-1 text-scaled-[11px] compact:px-2.5 compact:py-2 compact:text-scaled-[12.5px]"
               triggerAriaLabel={fallbackSentence
                 ? `Session model: ${composerModelName}. ${fallbackSentence}. Change model`
                 : `Session model: ${composerModelName}. Change model`}
@@ -4886,6 +4883,7 @@
                 class="iris-control shrink-0 px-2 py-1 text-scaled-[11px] compact:py-2"
                 class:iris-control-active={session.fast === true}
                 aria-label="Fast mode"
+                data-fast-toggle
                 aria-pressed={session.fast === true}
                 title="Fast mode for this session. May cost more or use your limits faster."
                 disabled={savingModel || isRunning}
@@ -4900,7 +4898,7 @@
             {/if}
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5 {isRunning ? 'ml-auto' : 'max-sm:ml-auto'}" data-composer-actions>
+          <div class="ml-auto flex shrink-0 items-center gap-1.5" data-composer-actions>
             {#if oneLine && isRunning}
               {@render stopButton()}
             {:else if oneLine}

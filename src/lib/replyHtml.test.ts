@@ -126,10 +126,45 @@ describe('a code block in a reply', () => {
 
   it('has a short plain language name', () => {
     const label = (info: string) => draw(`\`\`\`${info}\nx\n\`\`\``).querySelector('.iris-code-lang')!.textContent!;
-    expect(label('ts title=x')).toBe('ts');
+    expect(label('ts title=x')).toBe('TypeScript');
+    expect(label('zig')).toBe('zig');
     expect(label('')).toBe('text');
     expect(label('x'.repeat(500))).toHaveLength(40);
     expect(label('a\u202eb')).toBe('ab');
+  });
+});
+
+describe('what a code block shows about its code', () => {
+  const block = (markdown: string) => draw(markdown).querySelector('.iris-code-block')!;
+  const numbers = (el: Element) => el.querySelector('.iris-code-numbers')?.getAttribute('data-numbers') ?? null;
+
+  it('marks a diagram and its lines, and leaves the text as written', () => {
+    const drawing = '┌─────┐    ┌─────┐\n│ one │ ─→ │ two │\n└─────┘    └─────┘';
+    const el = block(`\`\`\`text\n${drawing}\n\`\`\``);
+    expect(el.getAttribute('data-art')).toBe('diagram');
+    expect(el.querySelector('.iris-code-lang')!.textContent).toBe('Diagram');
+    expect([...el.querySelectorAll('.iris-code-art')].map((run) => run.textContent)).toContain('─→');
+    expect(codeBlockText(el)).toBe(drawing);
+    expect(numbers(el)).toBeNull();
+  });
+
+  it('does not take a file tree or plain text for a diagram', () => {
+    expect(block('```\nsrc\n├── lib\n└── app\n```').getAttribute('data-art')).toBe('lines');
+    expect(block('```\njust words → here\n```').hasAttribute('data-art')).toBe(false);
+    expect(block('```ts\nconst a = "┌─┐";\n```').hasAttribute('data-art')).toBe(false);
+  });
+
+  it('numbers code of more than one line, outside its text, and never a diff', () => {
+    const el = block('```ts\nlet a = 1;\nlet b = 2;\nlet c = 3;\n```');
+    expect(numbers(el)).toBe('1\n2\n3');
+    expect(codeBlockText(el)).toBe('let a = 1;\nlet b = 2;\nlet c = 3;');
+    expect(el.querySelector('pre')!.textContent).toBe(codeBlockText(el));
+    expect(numbers(block('```ts\nlet a = 1;\n```'))).toBe('');
+    expect(numbers(block('```diff\n- a\n+ b\n```'))).toBeNull();
+  });
+
+  it('keeps the language as written for a file name', () => {
+    expect(block('```ts\nx\n```').getAttribute('data-language')).toBe('ts');
   });
 });
 
