@@ -1047,6 +1047,9 @@ mod tests {
         run_git(copy, &["clone", origin.path().to_str().unwrap(), "."]).unwrap();
 
         // Add a local commit ahead of origin/main that also touches the gateway plugin.
+        run_git(copy, &["config", "user.name", "Test"]).unwrap();
+        run_git(copy, &["config", "user.email", "test@example.invalid"]).unwrap();
+        run_git(copy, &["config", "commit.gpgSign", "false"]).unwrap();
         let plugin_dir = copy.join("plugins").join("iris-gateway-bridge");
         std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::write(plugin_dir.join("__init__.py"), "VERSION = 99\n").unwrap();
