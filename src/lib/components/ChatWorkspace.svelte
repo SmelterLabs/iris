@@ -579,7 +579,8 @@
     untrack(() => (approvalNote = null));
   });
   $effect(() => {
-    if (approvalNote?.kind === 'choose' && (draft === '' || !blockingApproval)) approvalNote = null;
+    const empty = draft === '' && attachments.length === 0;
+    if (approvalNote?.kind === 'choose' && (empty || !blockingApproval)) approvalNote = null;
     if (approvalNote?.kind === 'waiting' && !blockingApproval) approvalNote = null;
     if (approvalNote?.kind === 'settled' && (blockingApproval || !isRunning)) approvalNote = null;
   });
@@ -3497,6 +3498,11 @@
    */
   function handleApprovalEnter(repeated: boolean) {
     if (repeated || steering || (!draft.trim() && attachments.length === 0)) return;
+    if (!draft.trim() && !canSteerAttachments) {
+      // Only chips, and they cannot go to a running turn: the notice above them says what can be done.
+      keptChipsFor = null;
+      return;
+    }
     if (messageBegunFor !== liveApprovalKey || Date.now() - approvalShownAt < CARD_GUARD_MS) {
       approvalNote = {
         kind: 'choose',

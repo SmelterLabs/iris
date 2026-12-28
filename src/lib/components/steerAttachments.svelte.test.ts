@@ -218,6 +218,47 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+describe('Enter with attachments only, when an approval appeared after they were attached', () => {
+  const approval = {
+    runId: 'run-1', requestId: 'req-1', executionGeneration: 1, tool: 'terminal', command: 'rm -rf build',
+    description: null, reason: null, choices: ['once', 'deny'],
+  } as unknown as NonNullable<ActiveRunState['pendingApproval']>;
+
+  async function askWhileAttached(steerAttachments: boolean) {
+    const view = renderComposer({ attachments: [picture], steerAttachments });
+    const onDenyAndSend = vi.fn();
+    Object.assign(view.props, { onDenyAndSend });
+    await settle();
+    view.props.activeRun = { ...runningRun(), status: 'waiting_for_approval', pendingApproval: approval };
+    await settle();
+    return { ...view, onDenyAndSend };
+  }
+
+  it('sends nothing and keeps saying why until the box is empty', async () => {
+    const { state, onSteer, onDenyAndSend } = await askWhileAttached(true);
+    enter();
+    await settle();
+    expect(q('[data-approval-note]')?.textContent).toContain('Nothing was sent');
+    expect(onSteer).not.toHaveBeenCalled();
+    expect(onDenyAndSend).not.toHaveBeenCalled();
+    state.chips = [];
+    await settle();
+    expect(q('[data-approval-note]')).toBeNull();
+  });
+
+  it('points to the attachments note where the host cannot take them', async () => {
+    const { onSteer, onDenyAndSend } = await askWhileAttached(false);
+    click(q('[data-steer-keep]'));
+    expect(q(NOTE)).toBeNull();
+    enter();
+    await settle();
+    expect(q(NOTE)).not.toBeNull();
+    expect(q('[data-approval-note]')).toBeNull();
+    expect(onSteer).not.toHaveBeenCalled();
+    expect(onDenyAndSend).not.toHaveBeenCalled();
+  });
+});
+
 describe('steering on a gateway that takes attachments', () => {
   it('steers with a picture alone, and clears the chip once the steer is accepted', async () => {
     const { state, onSteer, onSend } = renderComposer({ attachments: [picture], steerAttachments: true });
