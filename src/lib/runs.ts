@@ -281,7 +281,8 @@ const DELEGATING_TOOLS = new Set(['subagent', 'delegate_task']);
 /**
  * What the agent wrote in this turn before the call that waits on a new request. Null when that
  * is not known: the call is not in the timeline, the request may be a sub-agent's, the calls it
- * may be about follow different texts, or part of the turn did not reach this window.
+ * may be about follow different texts, the user redirected the agent and it wrote nothing since,
+ * or part of the turn did not reach this window.
  */
 function agentWordsBefore(run: ActiveRunState, callIds: string[]): ApprovalAgentWords | null {
   const calls = callIds.map((id) => run.parts.findIndex((part) => part.kind === 'tool' && part.id === id));
@@ -301,6 +302,9 @@ function agentWordsBefore(run: ActiveRunState, callIds: string[]): ApprovalAgent
   for (let i = Math.min(...calls) - 1; i >= 0 && words.reply === null; i -= 1) {
     const part = run.parts[i];
     if (isGap(part)) return null;
+    // What came before the user redirected the agent does not explain what it does now. Whether
+    // the agent had read the message by then is not known, so this is not "wrote nothing" either.
+    if (part.kind === 'steer') return words.reasoning === null ? null : words;
     if (!isWords(part) || !('text' in part)) continue;
     if (part.kind === 'reasoning') words.reasoning ??= capWords(part.text.trim());
     else words.reply = capWords(part.text.trim());

@@ -4,6 +4,7 @@ import {
   applyApprovalAnswer,
   applyPolledRunStatus,
   applyRunStreamPayload,
+  appendRunSteer,
   buildApprovalResponseBody,
   couldAllowQueued,
   createInitialRunState,
@@ -515,6 +516,17 @@ describe('what the agent wrote before the call that waits', () => {
     expect(said([start('a'), ask('1')], { ...newRun(), joined: true })).toBeNull();
     expect(said([start('a'), ask('1')], noteMissedPart(play([text('Before the gap.')])))).toBeNull();
     expect(said([ask('1')], noteMissedPart(play([text('Old.'), start('a')])))).toBeNull();
+  });
+
+  it('does not reach back past a message that redirected the agent', () => {
+    const steered = appendRunSteer(play([text('I clear the build folder.')]), 'Leave it, fix the notes', T0 + 50);
+    expect(said([start('a'), ask('1')], steered)).toBeNull();
+    expect(said([thought('The notes, then.'), start('a'), ask('1')], steered))
+      .toEqual({ reply: null, reasoning: 'The notes, then.' });
+    expect(said([text('Now the notes.'), start('a'), ask('1')], steered)?.reply).toBe('Now the notes.');
+    // Sent while the request already waits, it changes nothing about it.
+    const waiting = play([text('Clearing up.'), start('a'), ask('1')]);
+    expect(appendRunSteer(waiting, 'Hurry', T0 + 90).pendingApproval?.agentSaid?.reply).toBe('Clearing up.');
   });
 
   it('stays when the same request is sent or read again', () => {
