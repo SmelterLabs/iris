@@ -47,6 +47,24 @@ jobs:
       - run: python -m pytest -q plugins/iris-gateway-bridge/tests
       - run: python -m pytest -q scripts/tests
 
+  # The web server without the desktop app, on the system it is usually hosted on.
+  rust-web:
+    name: web server (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            src-tauri/target
+          key: cargo-web-linux-${{ hashFiles('src-tauri/Cargo.lock') }}
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features web --lib --bin iris-web
+
   # Iris ships for Windows, and much of the backend is Windows-only code.
   rust-windows:
     name: backend (windows)

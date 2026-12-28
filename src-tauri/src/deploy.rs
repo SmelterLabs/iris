@@ -3274,10 +3274,11 @@ mod tests {
         assert!(message.starts_with("Gateway restart failed: "), "{message}");
         assert!(message.contains("gateway-boom"), "{message}");
 
-        let refused = spawn_gateway_restart_command(
-            "echo Refusing to restart the gateway: 2 live session(s) would be interrupted. && exit 1",
-        )
-        .expect("spawn");
+        // `sh` takes a bare parenthesis for syntax, and `cmd` would print quotes.
+        let refusal = "Refusing to restart the gateway: 2 live session(s) would be interrupted.";
+        let refusal = if cfg!(windows) { refusal.to_string() } else { format!("'{refusal}'") };
+        let refused =
+            spawn_gateway_restart_command(&format!("echo {refusal} && exit 1")).expect("spawn");
         assert_eq!(
             wait_for_command(&refused),
             CommandState::Refused { live_sessions: 2 }

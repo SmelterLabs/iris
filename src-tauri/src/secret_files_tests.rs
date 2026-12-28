@@ -288,9 +288,24 @@ impl Drop for EnvGuard {
     }
 }
 
+/// Runs in a process of its own: the cache and its counters are the program's, and every other test
+/// that makes a rule at the same moment uses them too.
 #[test]
 fn stat_validated_cache_reuses_roots_without_rescanning_while_checking_every_target() {
-    let _lock = ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    const ALONE: &str = "IRIS_TEST_SECRET_FILES_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "secret_files::tests::stat_validated_cache_reuses_roots_without_rescanning_while_checking_every_target",
+            ])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && output.contains("1 passed"), "{output}");
+        return;
+    }
     let dir = tempdir().unwrap();
     let home = dir.path().join("hermes-home");
     for idx in 0..7 {

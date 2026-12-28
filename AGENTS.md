@@ -56,6 +56,12 @@ python -m pytest plugins/iris-gateway-bridge/tests
 python -m pytest scripts/tests
 ```
 
+### Before a merge
+
+- While working, run the tests for what you changed. The pull request runs the full set on GitHub, and a change merges only after every check there has passed.
+- Reviewers follow [REVIEW.md](REVIEW.md).
+- When a check fails, find the cause and fix it. Never delete, skip or loosen a test to make it pass, and never merge around a failed check.
+
 ## Engineering Guardrails
 
 - **Publish only what `scripts/build_release.py` produced:** an installer from `pnpm run tauri build` contains the builder's user name and folders. Follow the [release steps](TECHNICAL-GUIDE.md#release-installer).
