@@ -414,7 +414,7 @@ def describe_capabilities(hermes: HermesAccess) -> dict[str, Any]:
 async def generate_title(hermes: HermesAccess, payload: Any) -> dict[str, Any]:
     """The ``POST /api/iris/titles`` answer. ``title`` is null when the model gave nothing usable."""
     request = parse_request(payload)
-    call_llm = hermes.call_llm()
+    call_llm = await asyncio.to_thread(hermes.call_llm)
     if call_llm is None:
         raise TitleError("This gateway cannot run a title request.", 503, "titling_unavailable")
     try:
@@ -465,7 +465,7 @@ def _denied(adapter: Any, request: Any) -> Any:
 async def handle_capabilities(adapter: Any, request: Any, hermes: Optional[HermesAccess] = None) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
-    return _json(describe_capabilities(hermes or HermesAccess()))
+    return _json(await asyncio.to_thread(describe_capabilities, hermes or HermesAccess()))
 
 
 async def handle_generate(adapter: Any, request: Any, hermes: Optional[HermesAccess] = None) -> Any:

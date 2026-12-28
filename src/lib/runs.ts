@@ -12,6 +12,7 @@ import type {
   RunToolCall,
   RunUsage,
   SentImage,
+  SessionSummary,
 } from './types';
 import { isApprovalPastDeadline, movedOnReason } from './approvalExpiry';
 import {
@@ -31,6 +32,19 @@ export const TERMINAL_RUN_STATUSES = new Set<ActiveRunStatus>([
 
 export function isRunTerminal(status: ActiveRunStatus): boolean {
   return TERMINAL_RUN_STATUSES.has(status);
+}
+
+/**
+ * What an effect watches to read again when a chat may have changed, without reading for every
+ * streamed piece: a running turn replaces the chat's summary object on each of its events. This
+ * changes with that object while no turn runs, and with each finished tool call while one does.
+ */
+export function chatReadMark(
+  session: SessionSummary | null,
+  run: ActiveRunState | null | undefined,
+): SessionSummary | number | null {
+  if (!run || isRunTerminal(run.status)) return session;
+  return run.toolCalls.filter((call) => call.status !== 'running').length;
 }
 
 export function createInitialRunState(params: {

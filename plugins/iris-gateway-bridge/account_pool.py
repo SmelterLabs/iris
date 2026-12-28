@@ -15,14 +15,17 @@ Security rules:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import functools
 import json
 import logging
+import threading
 import time
 from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
+_POOL_WRITE_LOCK = threading.Lock()
 
 BRIDGE_API_VERSION = 1
 ROUTE_PREFIX = "/api/iris/auth/pool"
@@ -203,28 +206,29 @@ def promote_credential(
         read_pool = read_pool or r_fn
         write_pool = write_pool or w_fn
 
-    raw_entries = read_pool(provider_id)
-    if not isinstance(raw_entries, list) or not raw_entries:
-        raise KeyError(f"No credential pool found for provider '{provider_id}'.")
+    with _POOL_WRITE_LOCK:
+        raw_entries = read_pool(provider_id)
+        if not isinstance(raw_entries, list) or not raw_entries:
+            raise KeyError(f"No credential pool found for provider '{provider_id}'.")
 
-    entries = [dict(e) for e in raw_entries if isinstance(e, dict)]
-    if not any(str(e.get("id") or "").strip() == credential_id for e in entries):
-        raise KeyError(f"Credential '{credential_id}' not found in provider '{provider_id}'.")
+        entries = [dict(e) for e in raw_entries if isinstance(e, dict)]
+        if not any(str(e.get("id") or "").strip() == credential_id for e in entries):
+            raise KeyError(f"Credential '{credential_id}' not found in provider '{provider_id}'.")
 
-    ordered = sorted(
-        enumerate(entries),
-        key=lambda pair: (
-            0 if str(pair[1].get("id") or "").strip() == credential_id else 1,
-            pair[1].get("priority") if isinstance(pair[1].get("priority"), int) else 999,
-            pair[0],
-        ),
-    )
-    updated: list[dict[str, Any]] = []
-    for new_prio, (_, entry) in enumerate(ordered):
-        entry["priority"] = new_prio
-        updated.append(entry)
+        ordered = sorted(
+            enumerate(entries),
+            key=lambda pair: (
+                0 if str(pair[1].get("id") or "").strip() == credential_id else 1,
+                pair[1].get("priority") if isinstance(pair[1].get("priority"), int) else 999,
+                pair[0],
+            ),
+        )
+        updated: list[dict[str, Any]] = []
+        for new_prio, (_, entry) in enumerate(ordered):
+            entry["priority"] = new_prio
+            updated.append(entry)
 
-    persisted = write_pool(provider_id, updated)
+        persisted = write_pool(provider_id, updated)
     return {
         "bridge_api_version": BRIDGE_API_VERSION,
         "provider": provider_id,
@@ -243,35 +247,36 @@ def reset_provider_cooldowns(
         read_pool = read_pool or r_fn
         write_pool = write_pool or w_fn
 
-    raw_entries = read_pool(provider_id)
-    if not isinstance(raw_entries, list) or not raw_entries:
-        raise KeyError(f"No credential pool found for provider '{provider_id}'.")
+    with _POOL_WRITE_LOCK:
+        raw_entries = read_pool(provider_id)
+        if not isinstance(raw_entries, list) or not raw_entries:
+            raise KeyError(f"No credential pool found for provider '{provider_id}'.")
 
-    now = time.time()
-    cleared_ids: list[str] = []
-    updated: list[dict[str, Any]] = []
-    for raw in raw_entries:
-        if not isinstance(raw, dict):
-            continue
-        entry = dict(raw)
-        cid = str(entry.get("id") or "").strip()
-        if cid:
-            cleared_ids.append(cid)
-        for field in (
-            "last_status",
-            "last_status_at",
-            "last_error_code",
-            "last_error_reason",
-            "last_error_message",
-            "last_error_reset_at",
-            "cooldown_until",
-        ):
-            if field in entry:
-                entry[field] = None
-        entry["status_cleared_at"] = now
-        updated.append(entry)
+        now = time.time()
+        cleared_ids: list[str] = []
+        updated: list[dict[str, Any]] = []
+        for raw in raw_entries:
+            if not isinstance(raw, dict):
+                continue
+            entry = dict(raw)
+            cid = str(entry.get("id") or "").strip()
+            if cid:
+                cleared_ids.append(cid)
+            for field in (
+                "last_status",
+                "last_status_at",
+                "last_error_code",
+                "last_error_reason",
+                "last_error_message",
+                "last_error_reset_at",
+                "cooldown_until",
+            ):
+                if field in entry:
+                    entry[field] = None
+            entry["status_cleared_at"] = now
+            updated.append(entry)
 
-    persisted = write_pool(provider_id, updated, status_cleared_ids=cleared_ids)
+        persisted = write_pool(provider_id, updated, status_cleared_ids=cleared_ids)
     return {
         "bridge_api_version": BRIDGE_API_VERSION,
         "provider": provider_id,
@@ -297,24 +302,25 @@ def rename_credential(
         read_pool = read_pool or r_fn
         write_pool = write_pool or w_fn
 
-    raw_entries = read_pool(provider_id)
-    if not isinstance(raw_entries, list) or not raw_entries:
-        raise KeyError(f"No credential pool found for provider '{provider_id}'.")
+    with _POOL_WRITE_LOCK:
+        raw_entries = read_pool(provider_id)
+        if not isinstance(raw_entries, list) or not raw_entries:
+            raise KeyError(f"No credential pool found for provider '{provider_id}'.")
 
-    found = False
-    updated: list[dict[str, Any]] = []
-    for raw in raw_entries:
-        if not isinstance(raw, dict):
-            continue
-        entry = dict(raw)
-        if str(entry.get("id") or "").strip() == credential_id:
-            entry["label"] = cleaned
-            found = True
-        updated.append(entry)
-    if not found:
-        raise KeyError(f"Credential '{credential_id}' not found in provider '{provider_id}'.")
+        found = False
+        updated: list[dict[str, Any]] = []
+        for raw in raw_entries:
+            if not isinstance(raw, dict):
+                continue
+            entry = dict(raw)
+            if str(entry.get("id") or "").strip() == credential_id:
+                entry["label"] = cleaned
+                found = True
+            updated.append(entry)
+        if not found:
+            raise KeyError(f"Credential '{credential_id}' not found in provider '{provider_id}'.")
 
-    persisted = write_pool(provider_id, updated)
+        persisted = write_pool(provider_id, updated)
     return {
         "bridge_api_version": BRIDGE_API_VERSION,
         "provider": provider_id,
@@ -336,25 +342,26 @@ def reorder_credentials(
         read_pool = read_pool or r_fn
         write_pool = write_pool or w_fn
 
-    raw_entries = read_pool(provider_id)
-    if not isinstance(raw_entries, list) or not raw_entries:
-        raise KeyError(f"No credential pool found for provider '{provider_id}'.")
+    with _POOL_WRITE_LOCK:
+        raw_entries = read_pool(provider_id)
+        if not isinstance(raw_entries, list) or not raw_entries:
+            raise KeyError(f"No credential pool found for provider '{provider_id}'.")
 
-    entries = [dict(e) for e in raw_entries if isinstance(e, dict)]
-    rank = {cid.strip(): idx for idx, cid in enumerate(ordered_ids) if isinstance(cid, str) and cid.strip()}
-    ordered = sorted(
-        enumerate(entries),
-        key=lambda pair: (
-            rank.get(str(pair[1].get("id") or "").strip(), len(rank) + pair[0]),
-            pair[0],
-        ),
-    )
-    updated: list[dict[str, Any]] = []
-    for new_prio, (_, entry) in enumerate(ordered):
-        entry["priority"] = new_prio
-        updated.append(entry)
+        entries = [dict(e) for e in raw_entries if isinstance(e, dict)]
+        rank = {cid.strip(): idx for idx, cid in enumerate(ordered_ids) if isinstance(cid, str) and cid.strip()}
+        ordered = sorted(
+            enumerate(entries),
+            key=lambda pair: (
+                rank.get(str(pair[1].get("id") or "").strip(), len(rank) + pair[0]),
+                pair[0],
+            ),
+        )
+        updated: list[dict[str, Any]] = []
+        for new_prio, (_, entry) in enumerate(ordered):
+            entry["priority"] = new_prio
+            updated.append(entry)
 
-    persisted = write_pool(provider_id, updated)
+        persisted = write_pool(provider_id, updated)
     return {
         "bridge_api_version": BRIDGE_API_VERSION,
         "provider": provider_id,
@@ -368,7 +375,7 @@ async def handle_list_pool(adapter: Any, request: Any) -> Any:
     if denied is not None:
         return denied
     try:
-        return _json(list_pool_payload())
+        return _json(await asyncio.to_thread(list_pool_payload))
     except Exception as exc:
         return _error(f"Could not read credential pool: {exc}", 501, "pool_unavailable")
 
@@ -388,7 +395,7 @@ async def handle_set_priority(adapter: Any, request: Any) -> Any:
     if not cred_id:
         return _error("Missing credential id.", 400, "invalid_credential_id")
     try:
-        return _json(promote_credential(provider_id, cred_id))
+        return _json(await asyncio.to_thread(promote_credential, provider_id, cred_id))
     except KeyError as exc:
         return _error(str(exc), 404, "not_found")
     except Exception as exc:
@@ -403,7 +410,7 @@ async def handle_reset_cooldowns(adapter: Any, request: Any) -> Any:
     if not provider_id:
         return _error("Missing provider id.", 400, "invalid_provider")
     try:
-        return _json(reset_provider_cooldowns(provider_id))
+        return _json(await asyncio.to_thread(reset_provider_cooldowns, provider_id))
     except KeyError as exc:
         return _error(str(exc), 404, "not_found")
     except Exception as exc:
@@ -428,7 +435,7 @@ async def handle_rename_credential(adapter: Any, request: Any) -> Any:
     if not label:
         return _error("Account name cannot be empty.", 400, "invalid_label")
     try:
-        return _json(rename_credential(provider_id, cred_id, label))
+        return _json(await asyncio.to_thread(rename_credential, provider_id, cred_id, label))
     except ValueError as exc:
         return _error(str(exc), 400, "invalid_label")
     except KeyError as exc:
@@ -452,7 +459,7 @@ async def handle_reorder_credentials(adapter: Any, request: Any) -> Any:
     if not isinstance(order, list) or not all(isinstance(x, str) for x in order):
         return _error("Missing or invalid order list.", 400, "invalid_order")
     try:
-        return _json(reorder_credentials(provider_id, order))
+        return _json(await asyncio.to_thread(reorder_credentials, provider_id, order))
     except ValueError as exc:
         return _error(str(exc), 400, "invalid_order")
     except KeyError as exc:

@@ -5,6 +5,7 @@ import {
   buildPendingSummary,
   cleanupEmptySessions,
   countMessagesInResponse,
+  createPendingRecordsSelector,
   hasComposerContent,
   isEmptyPendingSession,
   isSessionGoneError,
@@ -611,5 +612,75 @@ describe('attachments of a draft', () => {
       pendingSessions: [{ ...record, attachments: [{ id: 'x' }, 'nonsense', { ...attachment, id: 'att-2' }] }],
     });
     expect(stored.pendingSessions[0].attachments?.map((c) => c.id)).toEqual(['att-2']);
+  });
+});
+
+describe('createPendingRecordsSelector', () => {
+  it('returns the same empty array reference when no pending sessions exist', () => {
+    const selector = createPendingRecordsSelector();
+    const first = selector.empty();
+    const second = selector.select([], { 'agent-alpha:sess-1': 'typing' }, {});
+    expect(first).toEqual([]);
+    expect(second).toBe(first);
+  });
+
+  it('returns the exact same reference when drafts or attachments of non-pending chats change', () => {
+    const selector = createPendingRecordsSelector();
+    const a = pending('a');
+    const pendingKey = sessionKeyOf(a);
+    const list = [a];
+    const pendingAtts = [attachment];
+
+    const first = selector.select(list, { [pendingKey]: 'unsent' }, { [pendingKey]: pendingAtts });
+    const afterOtherDraft = selector.select(
+      list,
+      { [pendingKey]: 'unsent', 'agent-alpha:existing-1': 'hello world' },
+      { [pendingKey]: pendingAtts },
+    );
+    const afterOtherAttachment = selector.select(
+      list,
+      { [pendingKey]: 'unsent', 'agent-alpha:existing-1': 'hello world!' },
+      { [pendingKey]: pendingAtts, 'agent-alpha:existing-1': [attachment] },
+    );
+
+    expect(afterOtherDraft).toBe(first);
+    expect(afterOtherAttachment).toBe(first);
+    expect(first).toHaveLength(1);
+    expect(first[0].draft).toBe('unsent');
+  });
+
+  it('recomputes when a pending session draft, attachment, or metadata changes', () => {
+    const selector = createPendingRecordsSelector();
+    const a = pending('a');
+    const key = sessionKeyOf(a);
+    const list = [a];
+
+    const first = selector.select(list, { [key]: 'v1' }, {});
+    const afterDraft = selector.select(list, { [key]: 'v2' }, {});
+    expect(afterDraft).not.toBe(first);
+    expect(afterDraft[0].draft).toBe('v2');
+
+    const afterAttach = selector.select(list, { [key]: 'v2' }, { [key]: [attachment] });
+    expect(afterAttach).not.toBe(afterDraft);
+    expect(afterAttach[0].attachments).toHaveLength(1);
+
+    const pinnedList = [{ ...a, pinned: true }];
+    const afterPin = selector.select(pinnedList, { [key]: 'v2' }, { [key]: [attachment] });
+    expect(afterPin).not.toBe(afterAttach);
+    expect(afterPin[0].pinned).toBe(true);
+  });
+
+  it('keeps the shared empty reference for empty unpinned pending sessions and whitespace drafts', () => {
+    const selector = createPendingRecordsSelector();
+    const a = pending('a');
+    const key = sessionKeyOf(a);
+    const emptyRef = selector.empty();
+
+    expect(selector.select([a], {}, {})).toBe(emptyRef);
+    expect(selector.select([a], { [key]: '   \n ' }, {})).toBe(emptyRef);
+
+    const withText = selector.select([a], { [key]: 'real text' }, {});
+    expect(withText).toHaveLength(1);
+    expect(selector.select([a], { [key]: '' }, {})).toBe(emptyRef);
   });
 });

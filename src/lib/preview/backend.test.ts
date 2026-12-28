@@ -657,6 +657,18 @@ describe('the Preview mode backend', () => {
     expect(previewCommandNames()).toEqual(expect.arrayContaining(startup));
   });
 
+  it('returns single-host health and rejects unknown host ids', async () => {
+    const all = await call<Array<{ hostId: string; online: boolean; latencyMs: number }>>('get_hosts_health');
+    expect(all.length).toBeGreaterThan(0);
+    const first = await call<{ hostId: string; online: boolean; latencyMs: number }>('get_host_health', {
+      hostId: all[0].hostId,
+    });
+    expect(first).toEqual(all[0]);
+    await expect(call('get_host_health', { hostId: 'host-missing' })).rejects.toThrow(
+      /unknown host id 'host-missing'/,
+    );
+  });
+
   it('supplies per-host GPU fixtures and omits unknown hosts', async () => {
     const local = await call<GpuDevice[]>('get_host_gpus', { hostId: 'host-local' });
     const remote = await call<GpuDevice[]>('get_host_gpus', { hostId: 'host-studio' });

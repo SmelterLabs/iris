@@ -1032,6 +1032,26 @@ function replaceJob(job: JobRecord): JobRecord {
 
 type Handler = (args: Args) => unknown;
 
+const hostsHealth = () =>
+  state.config.hosts.map((host, index) => ({
+    hostId: host.id,
+    name: host.name,
+    baseUrl: host.baseUrl,
+    online: true,
+    status: 'ok',
+    version: PREVIEW_VERSION,
+    gatewayState: 'running',
+    activeRuns: [...state.runs.values()].filter(
+      (run) =>
+        run.status === 'running' &&
+        state.config.agents.find((a) => a.id === run.agentId)?.hostId === host.id,
+    ).length,
+    latencyMs: 9 + index * 23,
+    hasSecret: !state.tokensCleared.has(host.id),
+    error: null,
+    issues: [],
+  }));
+
 const NO_UPDATE = (channel: unknown) => ({
   channel: channel === 'main' ? 'main' : 'stable',
   currentVersion: PREVIEW_VERSION,
@@ -1362,8 +1382,13 @@ const handlers: Record<string, Handler> = {
   },
 
   // Hosts and connections
-  get_hosts_health: () =>
-    state.config.hosts.map((host, index) => ({
+  get_hosts_health: () => hostsHealth(),
+  get_host_health: ({ hostId }) => {
+    const id = String(hostId ?? '');
+    const index = state.config.hosts.findIndex((host) => host.id === id);
+    if (index < 0) throw new Error(`unknown host id '${id}'`);
+    const host = state.config.hosts[index];
+    return {
       hostId: host.id,
       name: host.name,
       baseUrl: host.baseUrl,
@@ -1380,7 +1405,8 @@ const handlers: Record<string, Handler> = {
       hasSecret: !state.tokensCleared.has(host.id),
       error: null,
       issues: [],
-    })),
+    };
+  },
   get_session_links: () =>
     state.config.agents.map((agent) => ({
       agentId: agent.id,
@@ -1394,7 +1420,12 @@ const handlers: Record<string, Handler> = {
     [...state.runs.values()]
       .filter((run) => run.status === 'running')
       .map((run) => `${run.agentId}:${run.sessionId}`),
-  list_pending_approvals: () => clone(state.approvals),
+  list_pending_approvals: (args) => {
+    const ids = Array.isArray(args.agentIds)
+      ? new Set(args.agentIds.filter((v): v is string => typeof v === 'string'))
+      : null;
+    return clone(ids ? state.approvals.filter((a) => ids.has(a.agentId)) : state.approvals);
+  },
   respond_pending_approval: ({ agentId, body }) => {
     const { sessionId, requestId, choice } = record(body);
     const at = state.approvals.findIndex(
@@ -1437,10 +1468,11 @@ const handlers: Record<string, Handler> = {
   check_app_updates: ({ channel }) => NO_UPDATE(channel),
 
   // Sessions
-  list_all_sessions: ({ query }) => {
+  list_all_sessions: ({ query, hostId }) => {
     const limit = record(query).limit;
     const byAgent = new Map<string, number>();
     const sessions = [...state.sessions]
+      .filter((s) => !hostId || agentOf(s.agentId).hostId === hostId)
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .filter((s) => {
         const count = byAgent.get(s.agentId) ?? 0;
@@ -1448,7 +1480,13 @@ const handlers: Record<string, Handler> = {
         return typeof limit !== 'number' || count < limit;
       })
       .map(summarize);
-    return { sessions, errors: [] };
+    if (!hostId) return { sessions, errors: [] };
+    return {
+      sessions,
+      errors: [],
+      health: hostsHealth().find((h) => h.hostId === hostId),
+      approvals: clone(state.approvals.filter((a) => a.hostId === hostId)),
+    };
   },
   create_session: ({ agentId, request }) => {
     const agent = agentOf(agentId);
@@ -1839,6 +1877,39 @@ const handlers: Record<string, Handler> = {
     };
     const mode = selected === 'auto' ? (engines['gpt-live'].available ? 'gpt-live' : 'chained') : selected;
     return { ok: true, selected, mode, greeting: true, ...engines[mode as keyof typeof engines], engines };
+  },
+  get_agent_models_bundle: ({ agentIds }) => {
+    const ids = Array.isArray(agentIds) ? agentIds.map(String) : [];
+    const catalogs: unknown[] = [];
+    const catalogKeys: string[] = [];
+    const agents = ids.map((id) => {
+      let modelOptionsIndex: number | null = null;
+      let modelOptionsError: string | null = null;
+      try {
+        const opts = previewOptionsFor(id);
+        const key = JSON.stringify(opts);
+        const existing = catalogKeys.indexOf(key);
+        if (existing >= 0) {
+          modelOptionsIndex = existing;
+        } else {
+          catalogs.push(opts);
+          catalogKeys.push(key);
+          modelOptionsIndex = catalogs.length - 1;
+        }
+      } catch (err) {
+        modelOptionsError = err instanceof Error ? err.message : String(err);
+      }
+      return {
+        agentId: id,
+        modelOptionsIndex,
+        modelOptionsError,
+        fallbackChain: handlers.get_agent_fallback_chain({ agentId: id }),
+        delegationDefaults: handlers.get_agent_delegation_defaults({ agentId: id }),
+        toolRoutes: handlers.get_agent_tool_routes({ agentId: id }),
+        delegationRouting: handlers.get_delegation_routing({ agentId: id }),
+      };
+    });
+    return { catalogs, agents };
   },
   get_agent_fallback_chain: ({ agentId }) => ({
     bridgeAvailable: true,

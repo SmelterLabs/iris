@@ -554,6 +554,35 @@ export interface GatewayToolRoutes {
   availableScopes: ToolRouteAvailableScopes;
 }
 
+/** Wire entry returned inside `AgentModelsBundleResponse` (model catalog indexed into `catalogs`). */
+export interface AgentModelsBundleWireEntry {
+  agentId: string;
+  modelOptionsIndex?: number | null;
+  modelOptions?: ModelOptionsResponse | null;
+  modelOptionsError?: string | null;
+  fallbackChain?: GatewayFallbackChain | null;
+  delegationDefaults?: GatewayDelegationDefaults | null;
+  toolRoutes?: GatewayToolRoutes | null;
+  delegationRouting?: DelegationRoutingResponse | null;
+}
+
+/** Wire payload of `get_agent_models_bundle`. */
+export interface AgentModelsBundleResponse {
+  catalogs: ModelOptionsResponse[];
+  agents: AgentModelsBundleWireEntry[];
+}
+
+/** Hydrated per-agent state returned by `getAgentModelsBundle`. */
+export interface AgentModelsBundleItem {
+  agentId: string;
+  modelOptions: ModelOptionsResponse | null;
+  modelOptionsError: string | null;
+  fallbackChain: GatewayFallbackChain | null;
+  delegationDefaults: GatewayDelegationDefaults | null;
+  toolRoutes: GatewayToolRoutes | null;
+  delegationRouting: DelegationRoutingResponse | null;
+}
+
 /** One switch from a model that could not answer to the next model of the chain, or a temporary tool-route switch. */
 export interface ModelSwitchEvent {
   seq: number;
@@ -681,6 +710,9 @@ export interface AgentFetchError {
 export interface AllSessionsResponse {
   sessions: SessionSummary[];
   errors: AgentFetchError[];
+  /** Of the one host that was asked for; absent when every host was. */
+  health?: HostHealthStatus;
+  approvals?: GatewayPendingApproval[];
 }
 
 export interface CreateSessionRequest {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { agentColorStyle } from '../agentColor';
-  import { onDestroy, tick, untrack, type Snippet } from 'svelte';
+  import { flushSync, onDestroy, tick, untrack, type Snippet } from 'svelte';
   import {
     addChips,
     applyUploadProgress,
@@ -72,7 +72,9 @@
   import { appendBlockToDraft, isLocalBaseUrl } from '../terminal';
   import { getDelegationRouting, setDelegationBackend } from '../delegationIpc';
   import { highlightRanges, rangesOf } from '../findInPage';
-  import { getSessionMessages } from '../ipc';
+  import { getSessionMessages, type GatewayPushEvent } from '../ipc';
+  import { TranscriptCache, type TranscriptFingerprint } from '../transcriptCache';
+  import { hasBackendRuntime, listenEvent, onEventsMissed } from '../transport';
   import { findSearchHit, markedPhrase, placeOfMessage, type MessageTarget } from '../messageSearch';
   import {
     extractModelMentions,
@@ -137,6 +139,7 @@
     describeTurnAnnouncement,
     findLiveTurnInHistory,
     highestMessageId,
+    historyTurnTimes,
     isOwnRun,
     liveMatchContext,
     liveTurnId,
@@ -148,6 +151,15 @@
     type SavedBoundary,
     type Turn,
   } from '../transcript';
+  import {
+    EARLY_MOUNT_THRESHOLD_PX,
+    INTERACTION_DEFER_MS,
+    anchoredScrollTop,
+    findWindowStartIndex,
+    initialWindowStart,
+    nextWindowStart,
+    transcriptKeyFlushAction,
+  } from '../turnWindow';
   import { describeSessionFolder, type FolderChoice } from '../sessionSetup';
   import type {
     ActiveRunState,
@@ -567,63 +579,192 @@
     return inline ? mentionEl : textareaEl;
   }
 
-  function applyResolvedComposerHeight(
-    editor: HTMLElement,
-    result: ComposerHeightResult,
-    minHeight: number,
-    maxHeight: number,
-    prevScrollTop: number,
-  ) {
-    // Leave inline height unset when resting at the default CSS height so
-    // regional text zoom scales the empty composer immediately.
-    const nextHeight = result.resting ? '' : `${result.height}px`;
-    const nextOverflowY = result.overflow ? 'auto' : 'hidden';
-    editor.style.height = nextHeight;
-    editor.style.overflowY = nextOverflowY;
-    if (!result.overflow && editor.scrollHeight <= editor.clientHeight) {
-      editor.scrollTop = 0;
-    } else if (editor.scrollTop !== prevScrollTop) {
-      editor.scrollTop = prevScrollTop;
+  let cachedComposerGeom: {
+    minHeight: number;
+    maxHeight: number;
+    containerHeight: number;
+    zoomScale: string;
+    editor: HTMLElement;
+    lines: number;
+  } | null = null;
+  let lastAppliedHeight: string | null = null;
+  let lastAppliedOverflowY: string | null = null;
+  let lastSyncedEditor: HTMLElement | null = null;
+  let lastSyncedDraft: string | null = null;
+  let lastSyncedLen = 0;
+  let lastSyncedLines = 0;
+
+  function invalidateComposerGeom() {
+    cachedComposerGeom = null;
+  }
+
+  function countLineBreaks(text: string): number {
+    let count = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      if (text.charCodeAt(i) === 10) count += 1;
     }
-    const other = editor === textareaEl ? mentionEl : textareaEl;
-    if (other) {
-      other.style.height = nextHeight;
-      other.style.overflowY = nextOverflowY;
-    }
-    composerMinHeight = minHeight;
-    composerMaxHeight = maxHeight;
-    const grew = result.height > composerCurrentHeight;
-    composerCurrentHeight = result.height;
+    return count;
+  }
+
+  function chatZoomScale(): string {
+    return workspaceEl?.closest<HTMLElement>('[data-zoom-region]')?.style.getPropertyValue('--iris-text-scale') ?? '';
+  }
+
+  function syncPaletteMaxHeight() {
     paletteMaxHeight = newChat
       ? computePaletteMaxHeightBelow(workspaceEl, composerColumnEl)
       : computePaletteMaxHeight(stageEl, composerColumnEl);
-    if (grew && pinnedToBottom && transcriptEl) {
-      transcriptEl.scrollTop = transcriptEl.scrollHeight;
-    }
   }
 
-  function syncComposerHeight(target: HTMLElement | null = activeComposerEditor()) {
-    // Never measure a hidden editor (its scrollHeight is 0 and would clobber the active editor).
-    if (!target || target.hidden) return;
-    const minHeight = measureComposerRestingHeight(target, composerLines);
+  function resolveComposerBounds(target: HTMLElement, forceGeom: boolean): { minHeight: number; maxHeight: number } {
     const containerHeight = workspaceEl?.clientHeight ?? 0;
+    const zoomScale = chatZoomScale();
+    if (
+      !forceGeom &&
+      cachedComposerGeom &&
+      cachedComposerGeom.editor === target &&
+      cachedComposerGeom.lines === composerLines &&
+      cachedComposerGeom.containerHeight === containerHeight &&
+      cachedComposerGeom.zoomScale === zoomScale
+    ) {
+      return cachedComposerGeom;
+    }
+    const minHeight = measureComposerRestingHeight(target, composerLines);
     const overheadHeight = measureWorkspaceOverhead(workspaceEl, target);
     const maxHeight = computeMaxComposerHeight({
       containerHeight,
       overheadHeight,
       minHeight,
     });
+    cachedComposerGeom = { minHeight, maxHeight, containerHeight, zoomScale, editor: target, lines: composerLines };
+    return cachedComposerGeom;
+  }
+
+  function applyResolvedComposerHeight(
+    editor: HTMLElement,
+    result: ComposerHeightResult,
+    minHeight: number,
+    maxHeight: number,
+    prevScrollTop: number,
+    probed = false,
+    updatePalette = false,
+  ) {
+    // Leave inline height unset when resting at the default CSS height so
+    // regional text zoom scales the empty composer immediately.
+    const nextHeight = result.resting ? '' : `${result.height}px`;
+    const nextOverflowY = result.overflow ? 'auto' : 'hidden';
+    if (nextHeight !== lastAppliedHeight || editor.style.height !== nextHeight) {
+      editor.style.height = nextHeight;
+      lastAppliedHeight = nextHeight;
+    }
+    if (nextOverflowY !== lastAppliedOverflowY || editor.style.overflowY !== nextOverflowY) {
+      editor.style.overflowY = nextOverflowY;
+      lastAppliedOverflowY = nextOverflowY;
+    }
+    if (!result.overflow) {
+      if (prevScrollTop !== 0) {
+        if (editor.scrollHeight <= editor.clientHeight) {
+          editor.scrollTop = 0;
+        } else if (probed && editor.scrollTop !== prevScrollTop) {
+          editor.scrollTop = prevScrollTop;
+        }
+      } else if (probed && editor.scrollTop !== 0) {
+        editor.scrollTop = 0;
+      }
+    } else if (probed && editor.scrollTop !== prevScrollTop) {
+      editor.scrollTop = prevScrollTop;
+    }
+    const other = editor === textareaEl ? mentionEl : textareaEl;
+    if (other && (other.style.height !== nextHeight || other.style.overflowY !== nextOverflowY)) {
+      other.style.height = nextHeight;
+      other.style.overflowY = nextOverflowY;
+    }
+    if (composerMinHeight !== minHeight) composerMinHeight = minHeight;
+    if (composerMaxHeight !== maxHeight) composerMaxHeight = maxHeight;
+    const grew = result.height > composerCurrentHeight;
+    if (composerCurrentHeight !== result.height) composerCurrentHeight = result.height;
+    if (updatePalette || showMentionPalette || showSlashPalette) {
+      syncPaletteMaxHeight();
+    }
+    if (grew && pinnedToBottom && transcriptEl) {
+      transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    }
+  }
+
+  function syncComposerHeight(
+    target: HTMLElement | null = activeComposerEditor(),
+    opts: { forceMeasure?: boolean; mayShrink?: boolean; updatePalette?: boolean } = {},
+  ) {
+    // Never measure a hidden editor (its scrollHeight is 0 and would clobber the active editor).
+    if (!target || target.hidden) return;
+    const forceMeasure = Boolean(opts.forceMeasure);
+    const updatePalette = Boolean(opts.updatePalette);
+    const { minHeight, maxHeight } = resolveComposerBounds(target, forceMeasure);
+    const textNow = target instanceof HTMLTextAreaElement ? target.value : (target.textContent ?? '');
+    const lenNow = textNow.length;
+    const linesNow = countLineBreaks(textNow);
+    const editorChanged = target !== lastSyncedEditor;
+    const manualFloorHeight = oneLine ? null : composerManualFloor;
+    const effectiveFloor = manualFloorHeight !== null ? Math.max(minHeight, Math.round(manualFloorHeight)) : minHeight;
+    const strictlyGrowing = !editorChanged && !opts.mayShrink && lenNow > lastSyncedLen && linesNow >= lastSyncedLines;
+    lastSyncedEditor = target;
+    lastSyncedDraft = textNow;
+    lastSyncedLen = lenNow;
+    lastSyncedLines = linesNow;
+
+    // Already capped at maxHeight with overflow scroll and strictly adding text: height cannot change.
+    if (!forceMeasure && strictlyGrowing && composerCurrentHeight >= maxHeight && lastAppliedOverflowY === 'auto') {
+      if (updatePalette) syncPaletteMaxHeight();
+      return;
+    }
+
     const prevScrollTop = target.scrollTop;
+    // Empty drafts always fit at or below minHeight; no 0px collapse probe needed.
+    if (lenNow === 0) {
+      const result = computeComposerHeight({
+        contentHeight: 0,
+        minHeight,
+        maxHeight,
+        manualFloorHeight,
+      });
+      applyResolvedComposerHeight(target, result, minHeight, maxHeight, prevScrollTop, false, updatePalette);
+      return;
+    }
+
+    const needsShrinkProbe =
+      forceMeasure || editorChanged || (!strictlyGrowing && composerCurrentHeight > effectiveFloor);
+    if (!needsShrinkProbe) {
+      // Growing or already at the floor: read scrollHeight directly without collapsing to 0px.
+      const contentHeight = target.scrollHeight;
+      const result = computeComposerHeight({
+        contentHeight,
+        minHeight,
+        maxHeight,
+        manualFloorHeight,
+      });
+      applyResolvedComposerHeight(target, result, minHeight, maxHeight, prevScrollTop, false, updatePalette);
+      return;
+    }
+
+    // Lock the outer composer box height around the 0px shrink probe so the flex column
+    // and transcript above it never resize or relayout mid-measurement.
+    const box = composerEl;
+    const lockHeight = box ? box.offsetHeight : 0;
+    const prevMinHeight = box ? box.style.minHeight : '';
+    if (box && lockHeight > 0) box.style.minHeight = `${lockHeight}px`;
     target.style.height = '0px';
     target.style.overflowY = 'hidden';
     const contentHeight = target.scrollHeight;
+    lastAppliedHeight = '0px';
+    lastAppliedOverflowY = 'hidden';
     const result = computeComposerHeight({
       contentHeight,
       minHeight,
       maxHeight,
-      manualFloorHeight: oneLine ? null : composerManualFloor,
+      manualFloorHeight,
     });
-    applyResolvedComposerHeight(target, result, minHeight, maxHeight, prevScrollTop);
+    applyResolvedComposerHeight(target, result, minHeight, maxHeight, prevScrollTop, true, updatePalette);
+    if (box && lockHeight > 0) box.style.minHeight = prevMinHeight;
   }
 
   function startComposerResize(e: PointerEvent) {
@@ -649,18 +790,17 @@
     if (!composerDrag) return;
     const editor = activeComposerEditor();
     if (!editor) return;
-    const minHeight = measureComposerRestingHeight(editor, composerLines);
-    const containerHeight = workspaceEl?.clientHeight ?? 0;
-    const overheadHeight = measureWorkspaceOverhead(workspaceEl, editor);
-    const maxHeight = computeMaxComposerHeight({
-      containerHeight,
-      overheadHeight,
-      minHeight,
-    });
+    const { minHeight, maxHeight } = resolveComposerBounds(editor, false);
     const prevScrollTop = editor.scrollTop;
+    const box = composerEl;
+    const lockHeight = box ? box.offsetHeight : 0;
+    const prevMinHeight = box ? box.style.minHeight : '';
+    if (box && lockHeight > 0) box.style.minHeight = `${lockHeight}px`;
     editor.style.height = '0px';
     editor.style.overflowY = 'hidden';
     const contentHeight = editor.scrollHeight;
+    lastAppliedHeight = '0px';
+    lastAppliedOverflowY = 'hidden';
     const nextFloor = computeDragFloorHeight({
       startHeight: composerDrag.startHeight,
       startY: composerDrag.startY,
@@ -677,7 +817,8 @@
       maxHeight,
       manualFloorHeight: nextFloor,
     });
-    applyResolvedComposerHeight(editor, result, minHeight, maxHeight, prevScrollTop);
+    applyResolvedComposerHeight(editor, result, minHeight, maxHeight, prevScrollTop, true, true);
+    if (box && lockHeight > 0) box.style.minHeight = prevMinHeight;
   }
 
   function endComposerResize(e: PointerEvent) {
@@ -699,38 +840,31 @@
     composerDrag = null;
     composerDragging = false;
     composerManualFloor = null;
-    syncComposerHeight();
+    syncComposerHeight(activeComposerEditor(), { forceMeasure: true, updatePalette: true });
   }
 
   function handleComposerResizeKeydown(e: KeyboardEvent) {
     const editor = activeComposerEditor();
     if (!editor) return;
-    const minHeight = measureComposerRestingHeight(editor, composerLines);
-    const containerHeight = workspaceEl?.clientHeight ?? 0;
-    const overheadHeight = measureWorkspaceOverhead(workspaceEl, editor);
-    const maxHeight = computeMaxComposerHeight({
-      containerHeight,
-      overheadHeight,
-      minHeight,
-    });
+    const { minHeight, maxHeight } = resolveComposerBounds(editor, true);
     if (e.key === 'ArrowUp') {
       e.preventDefault();
       const base = Math.max(composerCurrentHeight, composerManualFloor ?? minHeight);
       composerManualFloor = Math.min(maxHeight, base + COMPOSER_KEY_STEP_PX);
-      syncComposerHeight(editor);
+      syncComposerHeight(editor, { forceMeasure: true, updatePalette: true });
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       const base = composerManualFloor ?? composerCurrentHeight;
       const next = base - COMPOSER_KEY_STEP_PX;
       composerManualFloor = next <= minHeight ? null : Math.min(maxHeight, next);
-      syncComposerHeight(editor);
+      syncComposerHeight(editor, { forceMeasure: true, updatePalette: true });
     } else if (e.key === 'Home' || e.key === 'Enter') {
       e.preventDefault();
       resetComposerHeight();
     } else if (e.key === 'End') {
       e.preventDefault();
       composerManualFloor = maxHeight;
-      syncComposerHeight(editor);
+      syncComposerHeight(editor, { forceMeasure: true, updatePalette: true });
     }
   }
 
@@ -836,6 +970,13 @@
   /** Thumbnails of pictures stored messages name by path; null when Iris has no copy. */
   let storedThumbs = $state<Record<string, string | null>>({});
 
+  // Which chat is shown, as plain values. The summary object is replaced on every stream event of
+  // a running turn (status, activity, time), so an effect, or a child with one, that asks the
+  // backend must read these: `session.agentId` or `session.id` would ask again for each piece.
+  const shownAgentId = $derived(session.agentId);
+  const shownSessionId = $derived(session.id);
+  /** The summary object while no turn runs: what the host said is asked again as it is read again. */
+  const settledSession = $derived(isRunning ? null : session);
   const sessionFolder = $derived(session.cwd?.trim() || null);
   // In a browser, files come from the browser's own device (see `attachDeviceFiles`).
   const inBrowser = attachesFromBrowser();
@@ -875,35 +1016,75 @@
     }
   }
 
-  // What the agent's host can do. Asked again whenever the menu opens, so installing the
-  // bridge plugin on a host shows up without a restart.
-  const capsByAgent = new Map<string, HostCapabilities>();
-  function refreshCaps(agentId: string) {
+  const currentHostId = $derived(session.hostId);
+  const currentAgentId = $derived(session.agentId);
+  /** Bumped on reconnect or host/agent config change so agent-scoped caches reload. */
+  let agentMetaRevision = $state(0);
+
+  function agentCacheKey(hostId: string, agentId: string): string {
+    return `${hostId}\0${agentId}`;
+  }
+
+  // What the agent's host can do. Keyed by agent + host so same-agent chat switches reuse it;
+  // asked again whenever the menu opens so installing the bridge plugin shows up without a restart.
+  const capsByAgent = new Map<string, { hostId: string; caps: HostCapabilities }>();
+  const routingByAgent = new Map<string, DelegationRoutingResponse>();
+
+  function invalidateAgentCaches(targetHostId?: string) {
+    if (targetHostId) {
+      const prefix = `${targetHostId}\0`;
+      for (const [agentId, entry] of [...capsByAgent.entries()]) {
+        if (entry.hostId === targetHostId) capsByAgent.delete(agentId);
+      }
+      for (const key of [...routingByAgent.keys()]) {
+        if (key.startsWith(prefix)) routingByAgent.delete(key);
+      }
+    } else {
+      capsByAgent.clear();
+      routingByAgent.clear();
+    }
+    if (!targetHostId || untrack(() => currentHostId) === targetHostId) {
+      agentMetaRevision += 1;
+    }
+  }
+
+  function refreshCaps(hostId: string, agentId: string) {
+    const rev = untrack(() => agentMetaRevision);
     getHostCapabilities(agentId)
       .then((found) => {
-        capsByAgent.set(agentId, found);
-        if (session.agentId === agentId) caps = found;
+        if (untrack(() => agentMetaRevision) === rev) capsByAgent.set(agentId, { hostId, caps: found });
+        if (currentHostId === hostId && currentAgentId === agentId) caps = found;
       })
       .catch(() => {
         // Unknown capabilities leave the host-dependent entries out.
       });
   }
   $effect(() => {
-    const agentId = session.agentId;
-    caps = capsByAgent.get(agentId) ?? null;
-    refreshCaps(agentId);
+    const hostId = currentHostId;
+    const agentId = currentAgentId;
+    void agentMetaRevision;
+    const entry = capsByAgent.get(agentId);
+    const hit = entry && entry.hostId === hostId ? entry.caps : null;
+    caps = hit;
+    if (!hit) {
+      // Retry missed capabilities when a refreshed session arrives after an outage.
+      void session;
+      untrack(() => refreshCaps(hostId, agentId));
+    }
   });
   $effect(() => {
-    if (attachMenuOpen) untrack(() => refreshCaps(session.agentId));
+    if (attachMenuOpen) untrack(() => refreshCaps(currentHostId, currentAgentId));
   });
 
   // Whether the model accepts pictures, asked only while pictures are attached.
   const visionByModel = new Map<string, boolean | null>();
+  const servingProvider = $derived(activeRun?.servedProvider ?? session.provider);
+  const servingModel = $derived(activeRun?.servedModel ?? session.model);
   $effect(() => {
     const hasImages = attachments.some((c) => c.kind === 'image');
-    const provider = activeRun?.servedProvider ?? session.provider;
-    const model = activeRun?.servedModel ?? session.model;
-    const agentId = session.agentId;
+    const provider = servingProvider;
+    const model = servingModel;
+    const agentId = shownAgentId;
     if (!hasImages || !provider || !model || !caps?.visionLookup) {
       modelVision = null;
       return;
@@ -976,7 +1157,7 @@
     const chips = attachments;
     // `caps` is the signal; the per-agent map is read so a stale value never applies to a new agent.
     if (!caps) return;
-    const hostCaps = capsByAgent.get(agentId);
+    const hostCaps = capsByAgent.get(agentId)?.caps;
     if (!hostCaps) return;
     const waiting = chips.filter((chip) => chip.status === 'ready' && needsUpload(chip, agentId, hostCaps));
     if (waiting.length === 0) return;
@@ -992,7 +1173,7 @@
 
   /** Add chips to a session, apply the rules, and start the uploads a remote host needs. */
   function addToSession(key: string, agentId: string, incoming: ChatAttachment[], problems: Rejection[] = []) {
-    const hostCaps = capsByAgent.get(agentId) ?? null;
+    const hostCaps = capsByAgent.get(agentId)?.caps ?? null;
     let added: ChatAttachment[] = [];
     let rejected: Rejection[] = [];
     onAttachmentsPatch(key, (chips) => {
@@ -1022,7 +1203,7 @@
   ) {
     const incoming = outcome.attachments.map((staged) => ({ ...chipFromStaged(staged), source }));
     const problems: Rejection[] = outcome.errors.map((e) => ({ name: e.name, message: e.message }));
-    const local = capsByAgent.get(agentId)?.local ?? false;
+    const local = capsByAgent.get(agentId)?.caps.local ?? false;
     for (const folder of outcome.folders) {
       // A folder is never copied: the agent is pointed at it, which needs it on the same computer.
       if (local) incoming.push(chipFromHostPath(folder, true, source));
@@ -1492,10 +1673,19 @@
   });
 
   $effect(() => {
-    const agentId = session.agentId;
+    const hostId = currentHostId;
+    const agentId = currentAgentId;
+    const rev = agentMetaRevision;
+    const key = agentCacheKey(hostId, agentId);
+    const cached = routingByAgent.get(key);
+    if (cached) {
+      delegationRouting = cached;
+      return;
+    }
     let cancelled = false;
     getDelegationRouting(agentId)
       .then((res) => {
+        if (untrack(() => agentMetaRevision) === rev) routingByAgent.set(key, res);
         if (!cancelled) delegationRouting = res;
       })
       .catch(() => {
@@ -1515,7 +1705,9 @@
     composerError = null;
     try {
       await setDelegationBackend(session.agentId, 'iris_models');
-      delegationRouting = await getDelegationRouting(session.agentId);
+      const refreshed = await getDelegationRouting(session.agentId);
+      routingByAgent.set(agentCacheKey(session.hostId, session.agentId), refreshed);
+      delegationRouting = refreshed;
       if (turns.length > 0) {
         routingEnabledMidSession = true;
       }
@@ -1530,6 +1722,7 @@
     if (applyingModelRoutingNow || isRunning) return;
     applyingModelRoutingNow = true;
     composerError = null;
+    transcriptCache.deleteSession(session.hostId, session.agentId, session.id);
     try {
       await onSend('/delegation iris_models --now', []);
       routingEnabledMidSession = false;
@@ -1571,6 +1764,7 @@
   // Read with the targets the sent message is read with, so a route known by its name alone
   // is a chip in the draft exactly when it will be a pill once sent.
   const draftModelMentions = $derived(extractModelMentions(draft, sentMentionTargets));
+  const draftModelMentionCount = $derived(draftModelMentions.length);
 
   // A textarea cannot host inline elements. Keep it for ordinary drafts and
   // transfer focus and the user's resize when a recognised mention appears.
@@ -1594,7 +1788,7 @@
           renderer.clear();
           rich.replaceChildren();
         }
-        syncComposerHeight(next);
+        syncComposerHeight(next, { forceMeasure: true });
       } else if (!changed) return;
       else {
         syncComposerHeight(show ? rich : plain);
@@ -1610,15 +1804,14 @@
     });
   });
 
-  // Recompute auto-grown / manual floor height whenever the draft, session, editor mode,
-  // manual drag floor, or cards stacked above the composer change.
+  // Recompute composer bounds whenever the session, editor mode, manual drag floor,
+  // or cards stacked above the composer change (never runs on ordinary keystrokes).
   $effect(() => {
-    void draft;
     void viewKey;
     void inline;
     void composerManualFloor;
     void attachments.length;
-    void draftModelMentions.length;
+    void draftModelMentionCount;
     void activeRun?.pendingApproval;
     void externalApproval;
     void expiredApprovalCard;
@@ -1632,7 +1825,29 @@
     void held;
     void needsAutoFork;
     untrack(() => {
-      syncComposerHeight();
+      invalidateComposerGeom();
+      syncComposerHeight(activeComposerEditor(), { forceMeasure: true });
+    });
+  });
+
+  // Sync height on programmatic draft changes (session switch, send clear, autocomplete),
+  // skipping the duplicate pass when oninput already synced the same draft.
+  $effect(() => {
+    const nextDraft = draft;
+    untrack(() => {
+      const editor = activeComposerEditor();
+      if (editor && editor === lastSyncedEditor && nextDraft === lastSyncedDraft) return;
+      syncComposerHeight(editor);
+    });
+  });
+
+  // Measure floating palette max-height only while a palette is actually open.
+  $effect(() => {
+    const open = showMentionPalette || showSlashPalette;
+    void newChat;
+    if (!open) return;
+    untrack(() => {
+      syncPaletteMaxHeight();
     });
   });
 
@@ -1650,9 +1865,13 @@
       if (nextWorkspaceHeight === lastWorkspaceHeight && nextComposerWidth === lastComposerWidth) return;
       lastWorkspaceHeight = nextWorkspaceHeight;
       lastComposerWidth = nextComposerWidth;
-      syncComposerHeight();
+      invalidateComposerGeom();
+      syncComposerHeight(activeComposerEditor(), { forceMeasure: true });
     };
-    const handleWindowResize = () => syncComposerHeight();
+    const handleWindowResize = () => {
+      invalidateComposerGeom();
+      syncComposerHeight(activeComposerEditor(), { forceMeasure: true });
+    };
     window.addEventListener('resize', handleWindowResize);
     if (typeof ResizeObserver === 'undefined') {
       return () => window.removeEventListener('resize', handleWindowResize);
@@ -1669,7 +1888,7 @@
   $effect(() => {
     const query = mentionQuery?.query ?? null;
     const folder = sessionFolder;
-    const agentId = session.agentId;
+    const agentId = shownAgentId;
     if (query === null || !folder || !showMentionPalette || !canSearchProjectFiles) {
       mentionItems = [];
       mentionLoading = false;
@@ -1735,6 +1954,27 @@
 
   function handleWindowKeydown(e: KeyboardEvent) {
     if (e.defaultPrevented) return;
+    if (hiddenTurnCount > 0) {
+      const target = e.target;
+      const inEditable =
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      const inTranscript = target instanceof Node && Boolean(transcriptEl?.contains(target));
+      const hasModal = Boolean(document.querySelector('[aria-modal="true"]'));
+      const action = transcriptKeyFlushAction(e, { inEditable, inTranscript, hasModal });
+      if (action === 'flush') {
+        flushTurnWindow();
+      } else if (
+        action === 'chunk' &&
+        transcriptEl &&
+        transcriptEl.scrollTop <= Math.max(EARLY_MOUNT_THRESHOLD_PX, transcriptEl.clientHeight * 2)
+      ) {
+        mountOlderTurnChunk();
+      }
+    }
     const openMenu = matchesShortcut(e, 'composer.openAttachMenu');
     // In a browser the screen Iris could capture is the server's.
     const screenshot = !openMenu && !inBrowser && matchesShortcut(e, 'composer.screenshot');
@@ -1776,11 +2016,7 @@
     lastSessionKey = key;
   });
 
-  // The history depends on which session is shown, not on the summary object: that object is
-  // replaced on every stream event of a running turn (status, counts, title), and reading it
-  // directly here would fetch the whole history again each time.
-  const historyAgentId = $derived(session.agentId);
-  const historySessionId = $derived(session.id);
+  // Plain like `shownAgentId`: the history is fetched for a chat, not for each stream event.
   const historyLocalOnly = $derived(Boolean(session.localOnly));
   let forkRevision = $state<string | null>(null);
   let forkError = $state<string | null>(null);
@@ -1884,13 +2120,21 @@
     options: { keepBottom?: boolean; until?: (page: PersistedMessage[]) => boolean } = {},
   ): Promise<boolean> {
     const cursor = nextHistoryCursor;
-    const aid = historyAgentId;
-    const sid = historySessionId;
+    const aid = shownAgentId;
+    const sid = shownSessionId;
     const loadKey = `${aid}:${sid}`;
-    if (!cursor || !hasMoreHistory || loadingOlderHistory || loadingHistory || historyLocalOnly) {
+    if (
+      !cursor ||
+      !hasMoreHistory ||
+      loadingOlderHistory ||
+      loadingHistory ||
+      historyLocalOnly ||
+      (!options.until && hiddenTurnCount > 0)
+    ) {
       return false;
     }
     const seq = ++olderLoadSeq;
+    const fetchEpoch = transcriptCache.epoch;
     loadingOlderHistory = true;
     olderHistoryError = null;
     try {
@@ -1931,6 +2175,24 @@
       nextHistoryCursor = nextCursor;
       hasMoreHistory = nextCursor !== null && page.hasMore && older.length > 0;
       if (older.length > 0) {
+        if (!isSessionLiveForCache()) {
+          const fp = currentFingerprint(untrack(() => currentHostId), aid, sid, untrack(() => historyVersion));
+          const existing = transcriptCache.get(fp);
+          if (existing) {
+            transcriptCache.set(
+              existing.fingerprint,
+              {
+                items: messages,
+                nextCursor: nextHistoryCursor,
+                hasMore: hasMoreHistory,
+                olderPagesLoaded,
+                forkRevision,
+                loadedAtMs: historyLoadedAtMs ?? existing.loadedAtMs,
+              },
+              fetchEpoch,
+            );
+          }
+        }
         onOlderHistoryLoaded?.({
           sessionKey: loadKey,
           messages,
@@ -1967,6 +2229,7 @@
     for (let i = 0; i < maxPages; i += 1) {
       if (
         loadedSessionKey !== loadKey ||
+        hiddenTurnCount > 0 ||
         !hasMoreHistory ||
         !transcriptEl ||
         transcriptEl.clientHeight <= 0 ||
@@ -1979,18 +2242,194 @@
     }
   }
 
+  const transcriptCache = new TranscriptCache();
+
+  function currentFingerprint(
+    hostId: string,
+    agentId: string,
+    sessionId: string,
+    version: number,
+  ): TranscriptFingerprint {
+    return untrack(() => ({
+      hostId,
+      agentId,
+      sessionId,
+      updatedAt: session.updatedAt,
+      messageCount: session.messageCount,
+      preview: session.preview,
+      historyVersion: version,
+    }));
+  }
+
+  function isSessionLiveForCache(): boolean {
+    return untrack(
+      () =>
+        sending ||
+        isRunning ||
+        activeRun !== null ||
+        externalApproval !== null ||
+        session.status === 'running' ||
+        session.status === 'needs_approval',
+    );
+  }
+
+  // Invalidate cached transcripts and agent metadata on reconnects, push mutations, config changes,
+  // or returning to a backgrounded tab so stale history is never served.
+  $effect(() => {
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    const stopMissed = onEventsMissed(() => {
+      transcriptCache.clear();
+      invalidateAgentCaches();
+    });
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        transcriptCache.clear();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const register = (promise: Promise<() => void>) => {
+      void promise
+        .then((stop) => {
+          if (disposed) stop();
+          else unlisteners.push(stop);
+        })
+        .catch(() => {});
+    };
+    if (hasBackendRuntime()) {
+      register(
+        listenEvent<GatewayPushEvent>('iris://sessions-changed', ({ payload }) => {
+          if (payload?.type === 'host.reconnected') {
+            if (payload.hostId) {
+              transcriptCache.deleteByHost(payload.hostId);
+              invalidateAgentCaches(payload.hostId);
+            } else {
+              transcriptCache.clear();
+              invalidateAgentCaches();
+            }
+            return;
+          }
+          if (payload?.sessionId && payload?.hostId) {
+            transcriptCache.deleteBySessionId(payload.hostId, payload.sessionId);
+          } else if (payload?.hostId) {
+            transcriptCache.deleteByHost(payload.hostId);
+          } else {
+            transcriptCache.clear();
+          }
+        }),
+      );
+      register(
+        listenEvent<GatewayPushEvent>('iris://host-link-ready', ({ payload }) => {
+          if (payload?.hostId) {
+            transcriptCache.deleteByHost(payload.hostId);
+            invalidateAgentCaches(payload.hostId);
+          } else {
+            transcriptCache.clear();
+            invalidateAgentCaches();
+          }
+        }),
+      );
+      register(
+        listenEvent('iris://config-changed', () => {
+          transcriptCache.clear();
+          invalidateAgentCaches();
+        }),
+      );
+    }
+    return () => {
+      disposed = true;
+      stopMissed();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      for (const stop of unlisteners) stop();
+    };
+  });
+
+  // Purge any cached snapshot immediately if the open session starts running or needs approval.
+  $effect(() => {
+    if (
+      sending ||
+      isRunning ||
+      activeRun !== null ||
+      externalApproval !== null ||
+      session.status === 'running' ||
+      session.status === 'needs_approval'
+    ) {
+      transcriptCache.deleteSession(session.hostId, session.agentId, session.id);
+    }
+  });
+
   // Load persisted messages whenever session or historyVersion changes
   $effect(() => {
-    const aid = historyAgentId;
-    const sid = historySessionId;
+    const hid = currentHostId;
+    const aid = shownAgentId;
+    const sid = shownSessionId;
     const _ver = historyVersion;
     const loadKey = `${aid}:${sid}`;
+    const isSameSessionReload = loadedSessionKey === loadKey;
     forkError = null;
     forkRevision = null;
     // A fork asked for after a reload is a new one, not a retry.
     retryFork = null;
+    // A new session that has not been created on the gateway yet has no history to load.
+    if (historyLocalOnly) {
+      messages = [];
+      loadedSessionKey = null;
+      nextHistoryCursor = null;
+      hasMoreHistory = false;
+      loadingOlderHistory = false;
+      olderHistoryError = null;
+      olderPagesLoaded = false;
+      olderLoadSeq += 1;
+      loadingHistory = false;
+      historyError = null;
+      return;
+    }
+    const fp = currentFingerprint(hid, aid, sid, _ver);
+    const sessionLive = isSessionLiveForCache();
+    if (!isSameSessionReload && !sessionLive) {
+      const cached = transcriptCache.get(fp);
+      if (cached) {
+        messages = cached.items;
+        nextHistoryCursor = cached.nextCursor;
+        hasMoreHistory = cached.hasMore;
+        loadingOlderHistory = false;
+        olderHistoryError = null;
+        olderPagesLoaded = cached.olderPagesLoaded;
+        olderLoadSeq += 1;
+        forkRevision = cached.forkRevision;
+        loadedSessionKey = loadKey;
+        historyLoadedAtMs = cached.loadedAtMs;
+        loadingHistory = false;
+        historyError = null;
+        pinnedToBottom = true;
+        const loadedMessages = cached.items;
+        const loadedTurns = untrack(() => historyTurns);
+        onHistoryLoaded?.({
+          sessionKey: loadKey,
+          messages: loadedMessages,
+          historyTurns: loadedTurns,
+          anchorId: null,
+          anchorTurnCount: null,
+          hasMore: cached.hasMore,
+          nextCursor: cached.nextCursor,
+        });
+        let cancelled = false;
+        tick().then(() => {
+          if (cancelled) return;
+          scrollToBottom(false);
+          if (hasMoreHistory) {
+            void fillViewportWithOlderHistory(loadKey, MAX_INITIAL_AUTO_FILL_PAGES);
+          }
+        });
+        return () => {
+          cancelled = true;
+        };
+      }
+    } else {
+      transcriptCache.deleteSession(hid, aid, sid);
+    }
     // Keep the last good transcript during a reload, never across sessions.
-    if (loadedSessionKey !== loadKey || historyLocalOnly) {
+    if (!isSameSessionReload) {
       messages = [];
       loadedSessionKey = null;
       nextHistoryCursor = null;
@@ -2000,13 +2439,8 @@
       olderPagesLoaded = false;
       olderLoadSeq += 1;
     }
-    // A new session that has not been created on the gateway yet has no history to load.
-    if (historyLocalOnly) {
-      loadingHistory = false;
-      historyError = null;
-      return;
-    }
     let cancelled = false;
+    const fetchEpoch = transcriptCache.epoch;
     loadingHistory = true;
     historyError = null;
 
@@ -2055,9 +2489,24 @@
         // Opening a session starts at its end. Reloading the session in view (after a
         // turn, or from the session menu) keeps the reading position.
         loadedSessionKey = loadKey;
-        historyLoadedAtMs = Date.now();
+        const loadedAt = Date.now();
+        historyLoadedAtMs = loadedAt;
         if (firstLoad) pinnedToBottom = true;
         const loadedMessages = messages;
+        if (!sessionLive && !isSessionLiveForCache()) {
+          transcriptCache.set(
+            fp,
+            {
+              items: loadedMessages,
+              nextCursor: nextHistoryCursor,
+              hasMore: hasMoreHistory,
+              olderPagesLoaded,
+              forkRevision,
+              loadedAtMs: loadedAt,
+            },
+            fetchEpoch,
+          );
+        }
         const loadedTurns = buildHistoryTurns(loadedMessages);
         const currentRun = untrack(() => activeRun);
         let runAnchor: SendAnchor | null = null;
@@ -2122,12 +2571,15 @@
   });
 
   async function seekMessage(target: MessageTarget) {
-    if (loadedSessionKey !== `${historyAgentId}:${historySessionId}`) {
+    if (loadedSessionKey !== `${shownAgentId}:${shownSessionId}`) {
       // The notice above the chat already says that its messages could not be read.
       if (historyError !== null) onMessageRevealed?.();
       return;
     }
     revealProblem = null;
+    cancelTurnBackfill();
+    turnWindowSession = viewKey;
+    turnWindowStartId = null;
     let index = findSearchHit(messages, target);
     if (index === -1 && hasMoreHistory && !olderHistoryError) {
       await loadOlderHistory({ until: (page) => findSearchHit(page, target) !== -1 });
@@ -2158,10 +2610,12 @@
       scroller?.querySelectorAll<HTMLElement>('[data-block-id], [data-activity-block]') ?? [],
     ).find((el) => (el.dataset.blockId ?? el.dataset.activityBlock) === blockId);
     if (!scroller || !block) return;
+    // Un-skip an off-screen content-visibility turn before measuring its exact box.
+    block.scrollIntoView?.({ block: 'center' });
     const ranges = rangesOf(block, phrase);
     const words = ranges[0];
     // First inside a box with a scroll of its own (code, activity), then in the chat.
-    words?.startContainer.parentElement?.scrollIntoView({ block: 'nearest' });
+    words?.startContainer.parentElement?.scrollIntoView?.({ block: 'nearest' });
     const top = (words?.getBoundingClientRect?.() ?? block.getBoundingClientRect()).top;
     scroller.scrollTop += top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3;
     unmarkFound();
@@ -2283,12 +2737,351 @@
         // The pictures stay shown as named placeholders.
       });
   });
+  const historyTurnStarts = $derived(historyTurnTimes(messages));
   const liveContext = $derived.by((): LiveMatchContext | null => {
     if (!activeRun) return null;
     if (!anchorByRun.has(activeRun.runId)) rememberRunAnchor(activeRun.runId, anchorFor(activeRun));
-    return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId)?.id ?? null, messages);
+    return liveMatchContext(activeRun, anchorByRun.get(activeRun.runId)?.id ?? null, messages, historyTurnStarts);
   });
   const turns = $derived(mergeTurns(historyTurns, liveTurn, liveContext, ephemeralTurns));
+  const hasTurns = $derived(turns.length > 0);
+
+  // Progressive turn mounting: render the newest turns for frame 1 on dense chats, then
+  // backfill older turns in idle/frame chunks while keeping the viewport anchored.
+  let turnWindowSession = $state<string | null>(null);
+  let turnWindowStartId = $state<string | null>(null);
+  let holdOverflowAnchor = $state(false);
+  let cancelBackfillHandle: (() => void) | null = null;
+  let cancelOverflowAnchorRelease: (() => void) | null = null;
+  let cancelAnchoredScrollClear: (() => void) | null = null;
+  let anchoredScrollExpected: number | null = null;
+  let backfillGen = 0;
+  let adjustingTurnWindow = false;
+  let transcriptTouchActive = false;
+  let transcriptPointerActive = false;
+  let interactUntilMs = 0;
+
+  function clearAnchoredScrollExpectation() {
+    anchoredScrollExpected = null;
+    cancelAnchoredScrollClear?.();
+    cancelAnchoredScrollClear = null;
+  }
+
+  function cancelTurnBackfill() {
+    backfillGen += 1;
+    cancelBackfillHandle?.();
+    cancelBackfillHandle = null;
+  }
+
+  function scheduleOverflowAnchorRelease() {
+    cancelOverflowAnchorRelease?.();
+    if (typeof window.requestAnimationFrame === 'function') {
+      let id: number | null = window.requestAnimationFrame(() => {
+        id = null;
+        cancelOverflowAnchorRelease = null;
+        holdOverflowAnchor = false;
+      });
+      cancelOverflowAnchorRelease = () => {
+        if (id !== null) window.cancelAnimationFrame(id);
+        id = null;
+      };
+    } else {
+      let id: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+        id = null;
+        cancelOverflowAnchorRelease = null;
+        holdOverflowAnchor = false;
+      }, 0);
+      cancelOverflowAnchorRelease = () => {
+        if (id !== null) clearTimeout(id);
+        id = null;
+      };
+    }
+  }
+
+  function interactionDeferMs(): number {
+    if (transcriptTouchActive || transcriptPointerActive) return INTERACTION_DEFER_MS;
+    const remaining = interactUntilMs - Date.now();
+    return remaining > 0 ? Math.max(16, remaining) : 0;
+  }
+
+  const renderedStartIndex = $derived.by(() => {
+    if (revealMessage !== null) return 0;
+    if (turnWindowSession === viewKey) {
+      return findWindowStartIndex(turns, turnWindowStartId);
+    }
+    return initialWindowStart(turns);
+  });
+  const renderedTurns = $derived(renderedStartIndex === 0 ? turns : turns.slice(renderedStartIndex));
+  const hiddenTurnCount = $derived(renderedStartIndex);
+
+  function scheduleBackfillStep(isFirstStep: boolean, run: () => void): () => void {
+    let raf1: number | null = null;
+    let raf2: number | null = null;
+    let idleId: number | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const scheduleIdle = () => {
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(
+          () => {
+            idleId = null;
+            run();
+          },
+          { timeout: 120 },
+        );
+      } else {
+        timerId = setTimeout(() => {
+          timerId = null;
+          run();
+        }, 16);
+      }
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      raf1 = window.requestAnimationFrame(() => {
+        raf1 = null;
+        if (isFirstStep) {
+          // Wait one extra frame so the first-paint slice commits before backfill begins.
+          raf2 = window.requestAnimationFrame(() => {
+            raf2 = null;
+            scheduleIdle();
+          });
+        } else {
+          scheduleIdle();
+        }
+      });
+    } else {
+      timerId = setTimeout(() => {
+        timerId = null;
+        run();
+      }, 16);
+    }
+    return () => {
+      if (raf1 !== null) window.cancelAnimationFrame(raf1);
+      if (raf2 !== null) window.cancelAnimationFrame(raf2);
+      if (idleId !== null && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId);
+      }
+      if (timerId !== null) clearTimeout(timerId);
+    };
+  }
+
+  function applyTurnWindowStart(nextStartId: string | null): number {
+    const scroller = transcriptEl;
+    const before = scroller
+      ? {
+          scrollHeight: scroller.scrollHeight,
+          scrollTop: scroller.scrollTop,
+          clientHeight: scroller.clientHeight,
+        }
+      : null;
+    const pinned = pinnedToBottom;
+    cancelOverflowAnchorRelease?.();
+    cancelOverflowAnchorRelease = null;
+    adjustingTurnWindow = true;
+    try {
+      flushSync(() => {
+        if (scroller) holdOverflowAnchor = true;
+        turnWindowSession = viewKey;
+        turnWindowStartId = nextStartId;
+      });
+      if (!scroller || !before) return 0;
+      const afterHeight = scroller.scrollHeight;
+      const nextTop = anchoredScrollTop(before, afterHeight, pinned);
+      if (nextTop !== null) {
+        const prevActual = scroller.scrollTop;
+        scroller.scrollTop = nextTop;
+        const applied = scroller.scrollTop;
+        if (Math.abs(applied - prevActual) > 0.5) {
+          clearAnchoredScrollExpectation();
+          anchoredScrollExpected = applied;
+          if (typeof window.requestAnimationFrame === 'function') {
+            let id: number | null = window.requestAnimationFrame(() => {
+              id = null;
+              anchoredScrollExpected = null;
+              cancelAnchoredScrollClear = null;
+            });
+            cancelAnchoredScrollClear = () => {
+              if (id !== null) window.cancelAnimationFrame(id);
+              id = null;
+            };
+          } else {
+            let id: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+              id = null;
+              anchoredScrollExpected = null;
+              cancelAnchoredScrollClear = null;
+            }, 32);
+            cancelAnchoredScrollClear = () => {
+              if (id !== null) clearTimeout(id);
+              id = null;
+            };
+          }
+        }
+      }
+      return afterHeight - before.scrollHeight;
+    } finally {
+      adjustingTurnWindow = false;
+      if (nextStartId === null && holdOverflowAnchor) {
+        scheduleOverflowAnchorRelease();
+      }
+    }
+  }
+
+  function mountOlderTurnChunk(): number {
+    const currentStart = renderedStartIndex;
+    if (currentStart <= 0) return 0;
+    const nextStart = nextWindowStart(turns, currentStart);
+    const nextId = nextStart === 0 ? null : turns[nextStart].id;
+    if (nextId === null) cancelTurnBackfill();
+    return applyTurnWindowStart(nextId);
+  }
+
+  function flushTurnWindow() {
+    cancelTurnBackfill();
+    if (renderedStartIndex > 0) {
+      applyTurnWindowStart(null);
+    } else {
+      turnWindowSession = viewKey;
+      turnWindowStartId = null;
+    }
+  }
+
+  // While older turns are still unmounted, watch passive touch/pointer/wheel/selection
+  // activity so idle backfill waits until an active drag or momentum gesture settles.
+  $effect(() => {
+    const scroller = transcriptEl;
+    if (!scroller || hiddenTurnCount === 0) {
+      transcriptTouchActive = false;
+      transcriptPointerActive = false;
+      interactUntilMs = 0;
+      return;
+    }
+    const onTouchStart = () => {
+      transcriptTouchActive = true;
+      clearAnchoredScrollExpectation();
+    };
+    const onTouchEnd = (e: Event) => {
+      const remaining = (e as TouchEvent).touches?.length ?? 0;
+      if (remaining > 0) return;
+      if (transcriptTouchActive) {
+        transcriptTouchActive = false;
+        interactUntilMs = Math.max(interactUntilMs, Date.now() + INTERACTION_DEFER_MS);
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
+      transcriptPointerActive = true;
+      clearAnchoredScrollExpectation();
+    };
+    const onPointerEnd = () => {
+      transcriptPointerActive = false;
+    };
+    const onWheel = () => {
+      clearAnchoredScrollExpectation();
+      interactUntilMs = Math.max(interactUntilMs, Date.now() + INTERACTION_DEFER_MS);
+    };
+    const onSelectionChange = () => {
+      const sel = window.getSelection?.();
+      if (!sel) return;
+      if (
+        (sel.anchorNode && scroller.contains(sel.anchorNode)) ||
+        (sel.focusNode && scroller.contains(sel.focusNode))
+      ) {
+        interactUntilMs = Math.max(interactUntilMs, Date.now() + INTERACTION_DEFER_MS);
+      }
+    };
+    const passive: AddEventListenerOptions = { passive: true };
+    scroller.addEventListener('touchstart', onTouchStart, passive);
+    scroller.addEventListener('pointerdown', onPointerDown, passive);
+    scroller.addEventListener('wheel', onWheel, passive);
+    window.addEventListener('touchend', onTouchEnd, passive);
+    window.addEventListener('touchcancel', onTouchEnd, passive);
+    window.addEventListener('pointerup', onPointerEnd, passive);
+    window.addEventListener('pointercancel', onPointerEnd, passive);
+    window.addEventListener('blur', onPointerEnd);
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      scroller.removeEventListener('touchstart', onTouchStart);
+      scroller.removeEventListener('pointerdown', onPointerDown);
+      scroller.removeEventListener('wheel', onWheel);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
+      window.removeEventListener('blur', onPointerEnd);
+      document.removeEventListener('selectionchange', onSelectionChange);
+      transcriptTouchActive = false;
+      transcriptPointerActive = false;
+      interactUntilMs = 0;
+    };
+  });
+
+  $effect(() => {
+    const key = viewKey;
+    untrack(() => {
+      if (turnWindowSession !== key) {
+        cancelTurnBackfill();
+        clearAnchoredScrollExpectation();
+        cancelOverflowAnchorRelease?.();
+        cancelOverflowAnchorRelease = null;
+        holdOverflowAnchor = false;
+        turnWindowSession = null;
+        turnWindowStartId = null;
+      }
+    });
+    return () => {
+      cancelTurnBackfill();
+      clearAnchoredScrollExpectation();
+      cancelOverflowAnchorRelease?.();
+      cancelOverflowAnchorRelease = null;
+    };
+  });
+
+  $effect(() => {
+    const key = viewKey;
+    const loading = loadingHistory;
+    const reveal = revealMessage;
+    const currentStart = renderedStartIndex;
+    const ready = hasTurns;
+    if (reveal !== null) {
+      untrack(() => {
+        cancelTurnBackfill();
+        turnWindowSession = key;
+        turnWindowStartId = null;
+      });
+      return;
+    }
+    if (loading || !ready) return;
+    if (currentStart === 0) {
+      untrack(() => {
+        cancelTurnBackfill();
+        turnWindowSession = key;
+        turnWindowStartId = null;
+      });
+      return;
+    }
+    const startId = untrack(() => turns[currentStart].id);
+    const isFirstStep = untrack(() => turnWindowSession !== key);
+    untrack(() => {
+      turnWindowSession = key;
+      turnWindowStartId = startId;
+    });
+    const gen = ++backfillGen;
+    cancelBackfillHandle?.();
+    const attemptBackfill = () => {
+      cancelBackfillHandle = null;
+      if (gen !== backfillGen || viewKey !== key) return;
+      const deferMs = interactionDeferMs();
+      if (deferMs > 0) {
+        const timerId = setTimeout(attemptBackfill, deferMs);
+        cancelBackfillHandle = () => clearTimeout(timerId);
+        return;
+      }
+      mountOlderTurnChunk();
+    };
+    cancelBackfillHandle = scheduleBackfillStep(isFirstStep, attemptBackfill);
+    return () => {
+      cancelTurnBackfill();
+    };
+  });
   /**
    * Nothing has been said in this chat: the message box is larger and stands in the middle,
    * with the saved requests and ideas under it. The first message, shown at once, ends that.
@@ -2478,12 +3271,32 @@
   }
 
   function handleTranscriptScroll() {
-    if (!transcriptEl) return;
+    if (!transcriptEl || adjustingTurnWindow) return;
+    if (
+      anchoredScrollExpected !== null &&
+      Math.abs(transcriptEl.scrollTop - anchoredScrollExpected) <= 1.5
+    ) {
+      clearAnchoredScrollExpectation();
+      return;
+    }
+    clearAnchoredScrollExpectation();
     pinnedToBottom = isNearScrollEnd(
       transcriptEl.scrollHeight,
       transcriptEl.scrollTop,
       transcriptEl.clientHeight,
     );
+    if (hiddenTurnCount > 0) {
+      let mounted = 0;
+      if (!pinnedToBottom || transcriptEl.scrollTop <= TOP_LOAD_THRESHOLD_PX) {
+        const earlyThreshold = Math.max(EARLY_MOUNT_THRESHOLD_PX, transcriptEl.clientHeight);
+        while (hiddenTurnCount > 0 && transcriptEl.scrollTop <= earlyThreshold && mounted < 4) {
+          const grew = mountOlderTurnChunk();
+          mounted += 1;
+          if (grew <= 0) break;
+        }
+      }
+      if (hiddenTurnCount > 0 || mounted > 0) return;
+    }
     if (
       hasMoreHistory &&
       !loadingOlderHistory &&
@@ -2664,6 +3477,7 @@
     }
 
     const originKey = `${session.agentId}:${session.id}`;
+    transcriptCache.deleteSession(session.hostId, session.agentId, session.id);
     sending = true;
     const currentAttachments = [...attachments];
     pendingSend = {
@@ -2998,7 +3812,13 @@
   </button>
 {/snippet}
 
-<svelte:window onkeydown={handleWindowKeydown} onclick={handleWindowClick} />
+<svelte:window
+  onkeydown={handleWindowKeydown}
+  onclick={handleWindowClick}
+  onbeforeprint={() => {
+    if (hiddenTurnCount > 0) flushTurnWindow();
+  }}
+/>
 
 <!-- Files dragged in from the file manager are followed by the app shell, which finds this
      area by its `data-folder-drop` mark and hands the dropped paths over. In a browser there
@@ -3170,9 +3990,9 @@
 
     {#if !session.localOnly}
       <ChatJobsChip
-        agentId={session.agentId}
-        hostId={session.hostId}
-        sessionId={session.id}
+        agentId={shownAgentId}
+        hostId={currentHostId}
+        sessionId={shownSessionId}
         turnActive={isRunning || session.status === 'running' || session.status === 'needs_approval'}
         {jobToolsDone}
         onOpenInCrons={onOpenJobInCrons}
@@ -3270,6 +4090,7 @@
   <div
     bind:this={transcriptEl}
     class="iris-chat-scroll-gutter relative flex-1 overflow-y-auto bg-transparent py-4"
+    style:overflow-anchor={hiddenTurnCount > 0 || holdOverflowAnchor ? 'none' : undefined}
     data-zoom-scroll="follow"
     data-transcript-scroll
     onscroll={handleTranscriptScroll}
@@ -3285,7 +4106,7 @@
       <!-- A turn is: the user's bubble, an unboxed activity stream, the reply bubble. Stored
            turns and the turn in progress are the same structure and render the same way. -->
       <div class="iris-chat-column space-y-4" data-zoom-anchors>
-        {#if hasMoreHistory || loadingOlderHistory || olderHistoryError}
+        {#if hiddenTurnCount === 0 && (hasMoreHistory || loadingOlderHistory || olderHistoryError)}
           <div class="flex items-center justify-center py-1" data-older-history-bar>
             {#if loadingOlderHistory}
               <span class="text-scaled-[11px] iris-muted">Loading earlier messages…</span>
@@ -3312,7 +4133,7 @@
           </div>
         {/if}
         {@render spokenRows(spokenByTurn.get(null))}
-        {#each turns as turn, turnIndex (turn.id)}
+        {#each renderedTurns as turn, turnIndex (turn.id)}
           {@const tail = tailBlock(turn)}
           <div class="space-y-2.5" data-turn={turn.id} data-turn-outcome={turn.outcome}>
             {#each turn.blocks as block, blockIndex (block.id)}
@@ -3437,7 +4258,7 @@
                     ? block.tokenCount
                     : isLastReplyInTurn && turn === liveTurn
                       ? usageTotalTokens(activeRun?.usage)
-                      : !turn.ephemeral && isLastReplyInTurn && turnIndex === turns.length - 1
+                      : !turn.ephemeral && isLastReplyInTurn && turnIndex === renderedTurns.length - 1
                         ? (usageTotalTokens(lastUsage) ??
                           (sessionMetrics?.bridgeAvailable &&
                           sessionMetrics.source !== 'none' &&
@@ -3895,7 +4716,9 @@
             const el = e.currentTarget as HTMLTextAreaElement;
             caret = el.selectionStart;
             onDraftChange(el.value);
-            syncComposerHeight(el);
+            syncComposerHeight(el, {
+              mayShrink: e instanceof InputEvent && e.inputType === 'insertFromPaste',
+            });
             if (!(e instanceof InputEvent && e.isComposing)) requestReveal();
           }}
           onfocus={() => (composerOpen = true)}
@@ -3931,7 +4754,9 @@
             const el = e.currentTarget;
             caret = draftSelection(el).start;
             onDraftChange(draftText(el));
-            syncComposerHeight(el);
+            syncComposerHeight(el, {
+              mayShrink: e instanceof InputEvent && e.inputType === 'insertFromPaste',
+            });
             if (!composing) requestReveal();
           }}
           onfocus={() => (composerOpen = true)}
@@ -4165,7 +4990,7 @@
 
 <ProjectFilePicker
   open={projectPickerOpen && sessionFolder !== null}
-  agentId={session.agentId}
+  agentId={shownAgentId}
   root={sessionFolder ?? ''}
   {hostName}
   attached={attachedHostPaths}

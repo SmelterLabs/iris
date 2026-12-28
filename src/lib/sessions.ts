@@ -24,6 +24,11 @@ export interface SessionFilterOptions {
 
 const INTERNAL_SOURCES = new Set(['tool', 'subagent', 'delegate']);
 
+/** True for internal worker sessions (`tool`, `subagent`, `delegate`) excluded from the sidebar. */
+export function isInternalSessionSource(source: string | null | undefined): boolean {
+  return INTERNAL_SOURCES.has((source ?? '').trim().toLowerCase());
+}
+
 const AUTOMATED_SOURCES = new Set([
   'cron',
   'oneshot',
@@ -271,6 +276,14 @@ export function localeWeekStartDay(): number {
   return 1;
 }
 
+const LOCALE_WEEK_START = localeWeekStartDay();
+
+// Building a formatter costs far more than using it, and one is needed for every session older
+// than this month. They are given the local calendar day as a UTC one: a formatter keeps the
+// time zone it was built in, and this computer can move to another while Iris runs.
+const MONTH_NAME = new Intl.DateTimeFormat(undefined, { month: 'long', timeZone: 'UTC' });
+const MONTH_AND_YEAR = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
 /**
  * Calendar range a timestamp falls in, relative to now: earlier today, yesterday,
  * earlier this week, last week, earlier this month, then one range per month (with the
@@ -299,10 +312,9 @@ export function calendarBucket(
   if (monthsAgo <= 0) return { key: 'this-month', label: 'Earlier this month', rank: 4 };
 
   const sameYear = d.getFullYear() === now.getFullYear();
-  const label = new Intl.DateTimeFormat(
-    undefined,
-    sameYear ? { month: 'long' } : { month: 'long', year: 'numeric' },
-  ).format(d);
+  const label = (sameYear ? MONTH_NAME : MONTH_AND_YEAR).format(
+    Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()),
+  );
   return { key: `month-${d.getFullYear()}-${d.getMonth() + 1}`, label, rank: 4 + monthsAgo };
 }
 
@@ -426,7 +438,7 @@ export function organizeSessions(
     return [{ key: 'all', label: 'All Sessions', sessions: sorted, headless: true }];
   }
 
-  const weekStartsOn = opts.weekStartsOn ?? localeWeekStartDay();
+  const weekStartsOn = opts.weekStartsOn ?? LOCALE_WEEK_START;
   const recentCutoff =
     opts.groupBy === 'updated'
       ? recentRunCutoff(

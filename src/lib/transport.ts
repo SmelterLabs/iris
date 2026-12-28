@@ -66,6 +66,22 @@ export function classifyHealthProbe(status: number, body: string): BrowserBacken
 
 /** Whether the server said that its pages sign in (device pairing is on). */
 let signsIn = false;
+/** True when the browser reached `iris-web` over HTTP/2 or HTTP/3 (no 6-connection pool cap). */
+let browserMultiplexed = false;
+
+function detectMultiplexedProtocol(): boolean {
+  if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+    return false;
+  }
+  const entries = performance.getEntriesByType('resource');
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i] as PerformanceResourceTiming;
+    if (!entry.name.endsWith('/api/health')) continue;
+    const proto = (entry.nextHopProtocol ?? '').toLowerCase();
+    return proto === 'h2' || proto === 'h2c' || proto.startsWith('h3');
+  }
+  return false;
+}
 
 async function probeBrowserBackend(): Promise<BrowserBackend | 'unknown'> {
   const controller = typeof AbortController === 'undefined' ? null : new AbortController();
@@ -81,7 +97,11 @@ async function probeBrowserBackend(): Promise<BrowserBackend | 'unknown'> {
     });
     if (resp.type === 'opaqueredirect' || resp.redirected) return 'unknown';
     signsIn = resp.headers.has(SIGN_IN_HEADER);
-    return classifyHealthProbe(resp.status, await resp.text());
+    const outcome = classifyHealthProbe(resp.status, await resp.text());
+    if (outcome === 'web') {
+      browserMultiplexed = detectMultiplexedProtocol();
+    }
+    return outcome;
   } catch {
     // No answer at all says nothing about what is mounted here.
     return 'unknown';
@@ -135,24 +155,303 @@ function loadPreviewBackend(): Promise<PreviewBackend> {
   return previewBackend;
 }
 
-export async function invokeCommand<T>(
+// --- HTTP/1.1 browser connection-pool scheduler -----------------------------------------------
+// Browsers allow at most 6 concurrent HTTP/1.1 connections per origin, and `/api/events` holds
+// one of them permanently. Without per-host limits, repeated calls to a hung gateway fill the
+// remaining 5 sockets and stall unrelated local commands and healthy hosts for 20+ seconds.
+
+type CommandPriority = 'urgent' | 'interactive' | 'background';
+
+const PRIORITY_RANK: Record<CommandPriority, number> = {
+  urgent: 0,
+  interactive: 1,
+  background: 2,
+};
+
+const LOCAL_HOST_BUCKET = 'host:__local__';
+const MULTI_HOST_BUCKET = '__multi__';
+const EXTERNAL_BUCKET = '__external__';
+
+/** Leaves at least 1 of the 5 non-SSE HTTP/1.1 sockets free for server-local and urgent calls. */
+const MAX_GATEWAY_INFLIGHT = 4;
+const MAX_TOTAL_GATEWAY_INFLIGHT = 5;
+
+/** Commands that carry `hostId`/`agentId` only as a local config or state key (no gateway I/O). */
+const LOCAL_ONLY_COMMANDS = new Set([
+  'set_host_secret',
+  'delete_host_secret',
+  'check_host_secret',
+  'settings_update_host',
+  'settings_remove_host',
+  'settings_set_host_token',
+  'settings_clear_host_token',
+  'settings_list_host_profiles',
+  'settings_restore_project',
+  'settings_update_agent',
+  'settings_remove_agent',
+  'get_folder_start_dir',
+  'remember_folder_start_dir',
+  'set_active_session_hint',
+  'unsubscribe_run_events',
+]);
+
+/** Commands that target the local/default gateway when `agentId` is omitted or null. */
+const LOCAL_HOST_DEFAULT_COMMANDS = new Set([
+  'get_deploy_status',
+  'restart_local_gateway',
+  'interrupt_gateway_restart',
+  'check_app_updates',
+  'apply_app_update',
+  'get_account_pool',
+  'set_account_pool_priority',
+  'reset_account_pool_cooldowns',
+  'rename_account_pool_credential',
+  'reorder_account_pool_credentials',
+]);
+
+/** Commands that fan out across every configured host on the server. */
+const MULTI_HOST_COMMANDS = new Set([
+  'list_all_sessions',
+  'get_hosts_health',
+  'list_pending_approvals',
+  'run_restart_resume',
+  'list_all_jobs',
+  'list_running_sessions',
+  'list_all_background_tasks',
+]);
+
+/** Commands that contact external URLs (sandbox tests, unconfigured host tests). */
+const EXTERNAL_COMMANDS = new Set([
+  'sandboxes_test_connection',
+  'settings_test_host_connection',
+]);
+
+/** User-triggered run/approval control commands that jump ahead of queued traffic. */
+const URGENT_COMMANDS = new Set([
+  'stop_run',
+  'approve_run',
+  'respond_pending_approval',
+  'answer_run_question',
+  'steer_run',
+  'stop_subagent',
+  'steer_subagent',
+  'control_background_task',
+  'interrupt_gateway_restart',
+]);
+
+/**
+ * Idempotent background probes/polls. Limited to 1 concurrent request per host so interactive
+ * commands always keep a slot, and identical in-flight calls coalesce onto one HTTP request.
+ */
+const BACKGROUND_READ_COMMANDS = new Set([
+  'list_skills',
+  'get_model_options',
+  'get_account_pool',
+  'attachments_capabilities',
+  'attachments_model_vision',
+  'get_delegation_routing',
+  'get_host_gpus',
+  'get_title_capabilities',
+  'get_deploy_status',
+  'check_app_updates',
+  'get_session_metrics',
+  'get_session_model_events',
+  'get_provider_auth',
+  'get_agent_fallback_chain',
+  'get_agent_delegation_defaults',
+  'get_agent_tool_routes',
+  'list_background_tasks',
+  'list_all_background_tasks',
+  'list_session_subagents',
+  'list_agent_jobs',
+  'list_all_jobs',
+  'list_running_sessions',
+  'watch_session',
+]);
+
+const LOOPBACK_URL_RE = /^https?:\/\/(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]|::1)(:|\/|$)/i;
+
+const agentHostMap = new Map<string, string>();
+let localHostId: string | null = null;
+
+interface BucketUsage {
+  total: number;
+  bg: number;
+}
+
+interface QueueWaiter {
+  bucket: string;
+  priority: CommandPriority;
+  grant: () => void;
+}
+
+const bucketUsage = new Map<string, BucketUsage>();
+let totalGatewayInflight = 0;
+const queueWaiters: QueueWaiter[] = [];
+const inflightReads = new Map<string, { bucket: string; promise: Promise<unknown>; shared: boolean }>();
+
+function syncHostTopology(payload: unknown): void {
+  if (!payload || typeof payload !== 'object') return;
+  const root = payload as Record<string, unknown>;
+  const cfg =
+    root.config && typeof root.config === 'object'
+      ? (root.config as Record<string, unknown>)
+      : root;
+  const hosts = Array.isArray(cfg.hosts) ? cfg.hosts : null;
+  const agents = Array.isArray(cfg.agents) ? cfg.agents : null;
+  if (!hosts && !agents) return;
+
+  if (hosts) {
+    let loopbackId: string | null = null;
+    let firstId: string | null = null;
+    for (const entry of hosts) {
+      if (!entry || typeof entry !== 'object') continue;
+      const h = entry as { id?: unknown; baseUrl?: unknown };
+      if (typeof h.id !== 'string' || !h.id) continue;
+      firstId ??= h.id;
+      if (!loopbackId && typeof h.baseUrl === 'string' && LOOPBACK_URL_RE.test(h.baseUrl.trim())) {
+        loopbackId = h.id;
+      }
+    }
+    localHostId = loopbackId ?? firstId;
+  }
+  if (agents) {
+    agentHostMap.clear();
+    for (const entry of agents) {
+      if (!entry || typeof entry !== 'object') continue;
+      const a = entry as { id?: unknown; hostId?: unknown };
+      if (typeof a.id === 'string' && a.id && typeof a.hostId === 'string' && a.hostId) {
+        agentHostMap.set(a.id, a.hostId);
+      }
+    }
+  }
+}
+
+function hostBucketFor(hostId: string): string {
+  return hostId === localHostId ? LOCAL_HOST_BUCKET : `host:${hostId}`;
+}
+
+function classifyWebCommand(
   cmd: string,
-  args?: Record<string, unknown>,
-): Promise<T> {
-  if (isTauriRuntime()) {
-    return invoke<T>(cmd, args);
+  args: Record<string, unknown>,
+): { bucket: string | null; priority: CommandPriority } {
+  const priority: CommandPriority = URGENT_COMMANDS.has(cmd)
+    ? 'urgent'
+    : BACKGROUND_READ_COMMANDS.has(cmd)
+      ? 'background'
+      : 'interactive';
+
+  if (LOCAL_ONLY_COMMANDS.has(cmd)) {
+    return { bucket: null, priority };
   }
-  if (!isBrowserPage()) {
-    throw new Error(`No Iris backend runtime available for '${cmd}'.`);
+  const rawHostId = typeof args.hostId === 'string' && args.hostId.length > 0 ? args.hostId : null;
+  if (rawHostId) {
+    return { bucket: hostBucketFor(rawHostId), priority };
   }
-  if ((await resolveBrowserBackend()) === 'preview') {
-    const backend = await loadPreviewBackend();
-    return backend.handlePreviewCommand(cmd, args ?? {}) as Promise<T>;
+  const rawAgentId = typeof args.agentId === 'string' && args.agentId.length > 0 ? args.agentId : null;
+  if (rawAgentId) {
+    const resolvedHost = agentHostMap.get(rawAgentId);
+    return { bucket: resolvedHost ? hostBucketFor(resolvedHost) : `agent:${rawAgentId}`, priority };
   }
+  if (LOCAL_HOST_DEFAULT_COMMANDS.has(cmd)) {
+    return { bucket: LOCAL_HOST_BUCKET, priority };
+  }
+  if (MULTI_HOST_COMMANDS.has(cmd)) {
+    return { bucket: MULTI_HOST_BUCKET, priority };
+  }
+  if (EXTERNAL_COMMANDS.has(cmd)) {
+    return { bucket: EXTERNAL_BUCKET, priority };
+  }
+  return { bucket: null, priority };
+}
+
+function bucketLimits(bucket: string): { maxTotal: number; maxBg: number } {
+  if (bucket === EXTERNAL_BUCKET) return { maxTotal: 1, maxBg: 1 };
+  if (bucket === MULTI_HOST_BUCKET) return { maxTotal: 3, maxBg: 1 };
+  return { maxTotal: 2, maxBg: 1 };
+}
+
+function canStartInBucket(bucket: string, priority: CommandPriority): boolean {
+  const globalLimit = priority === 'urgent' ? MAX_TOTAL_GATEWAY_INFLIGHT : MAX_GATEWAY_INFLIGHT;
+  if (totalGatewayInflight >= globalLimit) return false;
+  const usage = bucketUsage.get(bucket);
+  if (!usage) return true;
+  const limits = bucketLimits(bucket);
+  if (usage.total >= limits.maxTotal) return false;
+  if (priority === 'background' && usage.bg >= limits.maxBg) return false;
+  return true;
+}
+
+function takeSlot(bucket: string, priority: CommandPriority): void {
+  totalGatewayInflight += 1;
+  const usage = bucketUsage.get(bucket);
+  const bgInc = priority === 'background' ? 1 : 0;
+  if (usage) {
+    usage.total += 1;
+    usage.bg += bgInc;
+  } else {
+    bucketUsage.set(bucket, { total: 1, bg: bgInc });
+  }
+}
+
+function pumpCommandQueue(): void {
+  for (let tier = 0; tier <= 2; tier += 1) {
+    for (let i = 0; i < queueWaiters.length; ) {
+      const waiter = queueWaiters[i];
+      if (PRIORITY_RANK[waiter.priority] !== tier || !canStartInBucket(waiter.bucket, waiter.priority)) {
+        i += 1;
+        continue;
+      }
+      queueWaiters.splice(i, 1);
+      takeSlot(waiter.bucket, waiter.priority);
+      waiter.grant();
+    }
+  }
+}
+
+function acquireCommandSlot(bucket: string, priority: CommandPriority): Promise<void> | null {
+  if (canStartInBucket(bucket, priority)) {
+    takeSlot(bucket, priority);
+    return null;
+  }
+  return new Promise<void>((resolve) => {
+    queueWaiters.push({ bucket, priority, grant: resolve });
+  });
+}
+
+function releaseCommandSlot(bucket: string, priority: CommandPriority): void {
+  totalGatewayInflight = Math.max(0, totalGatewayInflight - 1);
+  const usage = bucketUsage.get(bucket);
+  if (usage) {
+    usage.total = Math.max(0, usage.total - 1);
+    if (priority === 'background') {
+      usage.bg = Math.max(0, usage.bg - 1);
+    }
+    if (usage.total === 0) {
+      bucketUsage.delete(bucket);
+    }
+  }
+  pumpCommandQueue();
+}
+
+function invalidateInflightReads(bucket: string): void {
+  for (const [key, entry] of inflightReads) {
+    if (entry.bucket === bucket || entry.bucket === MULTI_HOST_BUCKET) {
+      inflightReads.delete(key);
+    }
+  }
+}
+
+function cloneCommandResult<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  return structuredClone(value);
+}
+
+async function postWebCommand<T>(cmd: string, body: string): Promise<T> {
   const resp = await signedFetch(`/api/cmd/${encodeURIComponent(cmd)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(args ?? {}),
+    body,
   });
   const text = await resp.text();
   let parsed: unknown = null;
@@ -175,7 +474,67 @@ export async function invokeCommand<T>(
   }
   // A command the server answered settles it: this origin has an Iris API.
   browserBackend ??= 'web';
+  if (cmd === 'get_app_bootstrap' || cmd.startsWith('settings_')) {
+    syncHostTopology(parsed);
+  }
   return parsed as T;
+}
+
+export async function invokeCommand<T>(
+  cmd: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  if (isTauriRuntime()) {
+    return invoke<T>(cmd, args);
+  }
+  if (!isBrowserPage()) {
+    throw new Error(`No Iris backend runtime available for '${cmd}'.`);
+  }
+  if ((await resolveBrowserBackend()) === 'preview') {
+    const backend = await loadPreviewBackend();
+    return backend.handlePreviewCommand(cmd, args ?? {}) as Promise<T>;
+  }
+  const payload = args ?? {};
+  const body = JSON.stringify(payload);
+  if (browserMultiplexed) {
+    return postWebCommand<T>(cmd, body);
+  }
+  const { bucket, priority } = classifyWebCommand(cmd, payload);
+  if (!bucket) {
+    return postWebCommand<T>(cmd, body);
+  }
+  if (priority === 'background') {
+    const dedupeKey = `${cmd}\0${body}`;
+    const existing = inflightReads.get(dedupeKey);
+    if (existing) {
+      existing.shared = true;
+      return existing.promise.then((value) => cloneCommandResult(value as T));
+    }
+    let entry: { bucket: string; promise: Promise<unknown>; shared: boolean } | undefined;
+    const run = (async (): Promise<T> => {
+      const wait = acquireCommandSlot(bucket, priority);
+      if (wait) await wait;
+      try {
+        return await postWebCommand<T>(cmd, body);
+      } finally {
+        if (inflightReads.get(dedupeKey) === entry) {
+          inflightReads.delete(dedupeKey);
+        }
+        releaseCommandSlot(bucket, priority);
+      }
+    })();
+    entry = { bucket, promise: run, shared: false };
+    inflightReads.set(dedupeKey, entry);
+    return run.then((value) => (entry?.shared ? cloneCommandResult(value) : value));
+  }
+  invalidateInflightReads(bucket);
+  const wait = acquireCommandSlot(bucket, priority);
+  if (wait) await wait;
+  try {
+    return await postWebCommand<T>(cmd, body);
+  } finally {
+    releaseCommandSlot(bucket, priority);
+  }
 }
 
 /**
@@ -213,8 +572,8 @@ export function readCommandError(err: unknown): unknown {
 type EventHandler = (event: { payload: unknown }) => void;
 
 let sharedEventSource: EventSource | null = null;
-/** The address the stream was opened with. It belongs to one session of this page. */
-let streamUrl = '';
+/** The base stream address (without cursor params), for detecting a new sign-in session. */
+let streamBaseUrl = '';
 /** Whether the stream has ended, or was opened to replace one that did, and is not back yet. */
 let streamIsDown = false;
 const eventListeners = new Map<string, Set<EventHandler>>();
@@ -224,16 +583,70 @@ const attachedTypes = new Set<string>();
 export const HEARTBEAT_EVENT = 'iris://heartbeat';
 /** The server sends this event in place of those this page was too slow to receive. */
 export const EVENTS_MISSED_EVENT = 'iris://events-missed';
+/** The server sends this event after any replayed frames to confirm cursor catch-up. */
+export const SYNC_EVENT = 'iris://sync';
 /** With a heartbeat every 10 s, this long without any event means the stream is dead. */
 export const STREAM_STALE_MS = 35_000;
-/** Hidden for at least this long, the stream is replaced on return without asking. */
+/** Hidden for at least this long without a live heartbeat/event, the stream is replaced on return. */
 export const HIDDEN_RECONNECT_MS = 5_000;
 const WATCHDOG_INTERVAL_MS = 10_000;
+/** Fail-closed ceiling when waiting for `iris://sync` after a cursor reconnect opens. */
+export const SYNC_TIMEOUT_MS = 2_000;
 
 let lastEventAt = 0;
+let lastEpoch: string | null = null;
+let lastSeq = 0;
+let awaitingSync = false;
+let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let hiddenSince: number | null = null;
 let watchdog: ReturnType<typeof setInterval> | null = null;
 let lifecycleAttached = false;
+
+function parseJsonObject(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseEventId(lastEventId: string | undefined): { epoch: string; seq: number } | null {
+  if (!lastEventId) return null;
+  const sep = lastEventId.lastIndexOf(':');
+  if (sep <= 0) return null;
+  const epoch = lastEventId.slice(0, sep);
+  const seq = Number(lastEventId.slice(sep + 1));
+  if (!Number.isSafeInteger(seq) || seq < 0) return null;
+  return { epoch, seq };
+}
+
+function clearSyncWait(): void {
+  awaitingSync = false;
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+}
+
+function failClosedMissed(): void {
+  clearSyncWait();
+  if (!streamIsDown) return;
+  streamIsDown = false;
+  lastEpoch = null;
+  lastSeq = 0;
+  notifyMissed();
+}
+
+function buildEventStreamUrl(withCursor: boolean): string {
+  const base = eventStreamUrl();
+  if (!withCursor || lastEpoch === null) return base;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}after_seq=${lastSeq}&epoch=${encodeURIComponent(lastEpoch)}`;
+}
 
 function notifyMissed(): void {
   for (const fn of [...missedListeners]) {
@@ -260,23 +673,26 @@ async function askWhyEnded(es: EventSource): Promise<void> {
  * left alone.
  */
 function followNewSession(): boolean {
-  if (!sharedEventSource || !streamIsDown || streamUrl === eventStreamUrl()) return false;
+  if (!sharedEventSource || !streamIsDown || streamBaseUrl === eventStreamUrl()) return false;
   replaceEventSource();
   return true;
 }
 whenSignedIn(followNewSession);
 
 function openEventSource(replacement: boolean): EventSource {
-  streamUrl = eventStreamUrl();
-  const es = new EventSource(streamUrl);
+  streamBaseUrl = eventStreamUrl();
+  const url = buildEventStreamUrl(replacement);
+  const es = new EventSource(url);
   sharedEventSource = es;
   lastEventAt = Date.now();
-  // The browser reconnects an event stream by itself, but events sent while it was down are
-  // gone (the server keeps no replay). Tell the app, so it can ask for what it missed. A
-  // stream opened to replace a dead one counts as a reconnect from its first `open`.
+  // A stream opened to replace a dead or suspended one counts as a reconnect from its first
+  // `open`. When the server supports cursor replay (`iris://sync`), `caughtUp: true` proves
+  // zero gap (or complete in-ring replay); any mismatch, overflow, or older server fails closed
+  // into `notifyMissed()`.
   streamIsDown = replacement;
   es.addEventListener('error', () => {
     if (sharedEventSource !== es) return;
+    clearSyncWait();
     streamIsDown = true;
     if (followNewSession()) return;
     // The stream also ends when this device is removed on the computer, and is refused after
@@ -285,17 +701,65 @@ function openEventSource(replacement: boolean): EventSource {
     void askWhyEnded(es).catch(() => {});
   });
   es.addEventListener('open', () => {
+    if (sharedEventSource !== es) return;
     lastEventAt = Date.now();
     if (!streamIsDown) return;
+    if (lastEpoch !== null) {
+      awaitingSync = true;
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        if (sharedEventSource === es && awaitingSync) failClosedMissed();
+      }, SYNC_TIMEOUT_MS);
+      return;
+    }
     streamIsDown = false;
     notifyMissed();
   });
-  es.addEventListener(HEARTBEAT_EVENT, () => {
+  es.addEventListener(SYNC_EVENT, (ev: Event) => {
+    if (sharedEventSource !== es) return;
     lastEventAt = Date.now();
+    const msg = ev as MessageEvent<string>;
+    const data = parseJsonObject(msg.data);
+    const epoch = typeof data?.epoch === 'string' && data.epoch.length > 0 ? data.epoch : null;
+    const seq = typeof data?.seq === 'number' && Number.isSafeInteger(data.seq) && data.seq >= 0 ? data.seq : null;
+    const caughtUp = data?.caughtUp === true;
+    if (epoch && seq !== null) {
+      lastEpoch = epoch;
+      lastSeq = seq;
+    } else {
+      lastEpoch = null;
+      lastSeq = 0;
+    }
+    if (awaitingSync) {
+      clearSyncWait();
+      streamIsDown = false;
+      if (!caughtUp) notifyMissed();
+      return;
+    }
+    if (streamIsDown) {
+      streamIsDown = false;
+      if (!caughtUp) notifyMissed();
+    }
+  });
+  es.addEventListener(HEARTBEAT_EVENT, (ev: Event) => {
+    if (sharedEventSource !== es) return;
+    lastEventAt = Date.now();
+    const msg = ev as MessageEvent<string>;
+    const data = parseJsonObject(msg.data);
+    const epoch = typeof data?.epoch === 'string' && data.epoch.length > 0 ? data.epoch : null;
+    const seq = typeof data?.seq === 'number' && Number.isSafeInteger(data.seq) && data.seq >= 0 ? data.seq : null;
+    if (epoch && seq !== null && lastEpoch === epoch && seq > lastSeq) {
+      lastSeq = seq;
+    } else if (awaitingSync && (!epoch || seq === null)) {
+      failClosedMissed();
+    }
   });
   es.addEventListener(EVENTS_MISSED_EVENT, () => {
+    if (sharedEventSource !== es) return;
     lastEventAt = Date.now();
-    if (sharedEventSource === es) notifyMissed();
+    clearSyncWait();
+    streamIsDown = false;
+    notifyMissed();
   });
   for (const eventName of eventListeners.keys()) {
     attachEventType(es, eventName);
@@ -319,6 +783,7 @@ function ensureEventSource(): EventSource | null {
  */
 function replaceEventSource(): void {
   if (!sharedEventSource) return;
+  clearSyncWait();
   sharedEventSource.close();
   sharedEventSource = null;
   attachedTypes.clear();
@@ -329,13 +794,26 @@ function streamIsStale(now: number): boolean {
   return now - lastEventAt > STREAM_STALE_MS;
 }
 
+function streamIsOpen(es: EventSource): boolean {
+  return !streamIsDown && (typeof es.readyState !== 'number' || es.readyState === 1);
+}
+
 function handleReturn(): void {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   const now = Date.now();
-  const hiddenFor = hiddenSince === null ? 0 : now - hiddenSince;
+  const hiddenAt = hiddenSince;
+  const hiddenFor = hiddenAt === null ? 0 : now - hiddenAt;
   hiddenSince = null;
   if (!sharedEventSource) return;
-  if (hiddenFor >= HIDDEN_RECONNECT_MS || streamIsStale(now)) replaceEventSource();
+  if (streamIsStale(now) || !streamIsOpen(sharedEventSource)) {
+    replaceEventSource();
+    return;
+  }
+  if (hiddenFor >= HIDDEN_RECONNECT_MS) {
+    // If the live stream delivered a heartbeat or event while hidden, the socket stayed open.
+    if (hiddenAt !== null && lastEventAt > hiddenAt) return;
+    replaceEventSource();
+  }
 }
 
 function handleVisibility(): void {
@@ -409,7 +887,19 @@ function attachEventType(es: EventSource, eventName: string): void {
   if (attachedTypes.has(eventName)) return;
   attachedTypes.add(eventName);
   es.addEventListener(eventName, (ev: Event) => {
+    if (sharedEventSource !== es) return;
     const msg = ev as MessageEvent<string>;
+    lastEventAt = Date.now();
+    const id = parseEventId(msg.lastEventId);
+    if (id) {
+      if (lastEpoch === id.epoch && id.seq <= lastSeq) return;
+      if (lastEpoch === null || lastEpoch === id.epoch) {
+        lastEpoch = id.epoch;
+        lastSeq = id.seq;
+      }
+    } else if (awaitingSync) {
+      failClosedMissed();
+    }
     let payload: unknown = null;
     if (typeof msg.data === 'string' && msg.data.length > 0) {
       try {
@@ -417,6 +907,9 @@ function attachEventType(es: EventSource, eventName: string): void {
       } catch {
         payload = msg.data;
       }
+    }
+    if (eventName === 'iris://config-changed') {
+      syncHostTopology(payload);
     }
     const set = eventListeners.get(eventName);
     if (!set) return;
@@ -432,8 +925,13 @@ function attachEventType(es: EventSource, eventName: string): void {
 
 function maybeCloseEventSource(): void {
   if (eventListeners.size > 0 || !sharedEventSource) return;
+  clearSyncWait();
   sharedEventSource.close();
   sharedEventSource = null;
+  streamBaseUrl = '';
+  streamIsDown = false;
+  lastEpoch = null;
+  lastSeq = 0;
   attachedTypes.clear();
   detachLifecycle();
 }
@@ -475,10 +973,16 @@ export async function listenEvent<T>(
 
 /** Test-only helper: tear down the shared EventSource and forget which backend answers. */
 export function _resetWebEventSourceForTest(): void {
+  clearSyncWait();
   if (sharedEventSource) {
     sharedEventSource.close();
     sharedEventSource = null;
   }
+  streamBaseUrl = '';
+  streamIsDown = false;
+  lastEventAt = 0;
+  lastEpoch = null;
+  lastSeq = 0;
   eventListeners.clear();
   attachedTypes.clear();
   missedListeners.clear();
@@ -487,5 +991,12 @@ export function _resetWebEventSourceForTest(): void {
   browserBackendProbe = null;
   previewBackend = null;
   signsIn = false;
+  browserMultiplexed = false;
+  agentHostMap.clear();
+  localHostId = null;
+  bucketUsage.clear();
+  totalGatewayInflight = 0;
+  queueWaiters.length = 0;
+  inflightReads.clear();
   _resetSignInForTest();
 }

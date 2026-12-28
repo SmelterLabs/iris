@@ -5,6 +5,7 @@ import type { AgentConfig, HostConfig, JobRecord } from '../types';
 
 const ipc = vi.hoisted(() => ({
   listAllJobs: vi.fn(),
+  listAgentJobs: vi.fn(),
   createJob: vi.fn(),
   patchJob: vi.fn(),
   deleteJob: vi.fn(),
@@ -88,6 +89,7 @@ function buttonByText(root: ParentNode, label: string): HTMLButtonElement {
 
 beforeEach(() => {
   ipc.listAllJobs.mockReset().mockResolvedValue({ jobs: [JOB_WITH_TZ], errors: [] });
+  ipc.listAgentJobs.mockReset().mockResolvedValue([JOB_WITH_TZ]);
   ipc.createJob.mockReset().mockResolvedValue({});
   ipc.patchJob.mockReset().mockResolvedValue({});
   ipc.deleteJob.mockReset().mockResolvedValue({});
@@ -173,7 +175,7 @@ describe('CronsWorkspace opened on one job', () => {
   const OTHER: JobRecord = { ...JOB_WITH_TZ, id: 'job-other', name: 'Evening digest', running: true };
 
   it('shows only that job until Show all jobs, and takes the request once', async () => {
-    ipc.listAllJobs.mockResolvedValue({ jobs: [JOB_WITH_TZ, OTHER], errors: [] });
+    ipc.listAgentJobs.mockResolvedValue([JOB_WITH_TZ, OTHER]);
     const taken = vi.fn();
     const target = document.createElement('div');
     document.body.appendChild(target);
@@ -232,7 +234,7 @@ describe('the last result of a job', () => {
   const result = (root: HTMLElement, id: string) => row(root, id).querySelector<HTMLElement>('[data-last-run]');
 
   it('lists a failed job first, in red with the reason, one click from its run', async () => {
-    ipc.listAllJobs.mockResolvedValue({ jobs: [DONE, FAILED], errors: [] });
+    ipc.listAgentJobs.mockResolvedValue([DONE, FAILED]);
     ipc.listJobRuns.mockImplementation(async (_agent: string, id: string) => runs(`run-of-${id}`));
     ipc.getSessionMessages.mockResolvedValue({ data: [{ role: 'assistant', content: '**No new advisories.**' }] });
     const onOpenRun = vi.fn();
@@ -252,7 +254,7 @@ describe('the last result of a job', () => {
   });
 
   it('keeps the paused state of a job whose last run failed', async () => {
-    ipc.listAllJobs.mockResolvedValue({ jobs: [{ ...FAILED, enabled: false, state: 'paused' }], errors: [] });
+    ipc.listAgentJobs.mockResolvedValue([{ ...FAILED, enabled: false, state: 'paused' }]);
     const root = renderCrons();
     await settle();
     expect(row(root, 'job-failed').textContent).toContain('Last run failed');
@@ -261,7 +263,7 @@ describe('the last result of a job', () => {
 
   it('says when there is no run history, no chat or no known end, and guesses nothing', async () => {
     const UNKNOWN = { ...DONE, id: 'job-unknown', lastStatus: null };
-    ipc.listAllJobs.mockResolvedValue({ jobs: [DONE, FAILED, UNKNOWN, JOB_WITH_TZ], errors: [] });
+    ipc.listAgentJobs.mockResolvedValue([DONE, FAILED, UNKNOWN, JOB_WITH_TZ]);
     ipc.listJobRuns.mockImplementation(async (_agent: string, id: string) => {
       if (id === 'job-done') return { supported: false, runs: [] };
       if (id === 'job-failed') return runs(null);
@@ -282,7 +284,7 @@ describe('the last result of a job', () => {
 
   it('asks for nothing more once the page is closed', async () => {
     const jobs = Array.from({ length: 9 }, (_, i) => ({ ...DONE, id: `job-${i}` }));
-    ipc.listAllJobs.mockResolvedValue({ jobs, errors: [] });
+    ipc.listAgentJobs.mockResolvedValue(jobs);
     const answers: Array<(value: unknown) => void> = [];
     ipc.listJobRuns.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
     renderCrons();
@@ -297,24 +299,24 @@ describe('the last result of a job', () => {
 
   it('asks for no history when the list arrives after the page is closed', async () => {
     let answer!: (value: unknown) => void;
-    ipc.listAllJobs.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    ipc.listAgentJobs.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     renderCrons();
     await settle();
     unmount(mounted.pop()!);
-    answer({ jobs: [DONE], errors: [] });
+    answer([DONE]);
     await settle();
     expect(ipc.listJobRuns).not.toHaveBeenCalled();
   });
 
   it('reads the history again only after another run', async () => {
-    ipc.listAllJobs.mockResolvedValue({ jobs: [DONE], errors: [] });
+    ipc.listAgentJobs.mockResolvedValue([DONE]);
     ipc.listJobRuns.mockResolvedValue(runs('run-1'));
     const root = renderCrons();
     await settle();
     buttonByText(root, '↻ Refresh').click();
     await settle();
     expect(ipc.listJobRuns).toHaveBeenCalledTimes(1);
-    ipc.listAllJobs.mockResolvedValue({ jobs: [{ ...DONE, lastRunAt: '2030-03-15T06:30:00Z' }], errors: [] });
+    ipc.listAgentJobs.mockResolvedValue([{ ...DONE, lastRunAt: '2030-03-15T06:30:00Z' }]);
     buttonByText(root, '↻ Refresh').click();
     await settle();
     expect(ipc.listJobRuns).toHaveBeenCalledTimes(2);
@@ -418,7 +420,7 @@ describe('the day and time picker', () => {
 
   it('keeps an interval as it is until its setting changes', async () => {
     const interval = { ...JOB_WITH_TZ, timezone: null, scheduleDisplay: 'every 120m', schedule: { kind: 'interval', minutes: 120 } };
-    ipc.listAllJobs.mockResolvedValue({ jobs: [interval], errors: [] });
+    ipc.listAgentJobs.mockResolvedValue([interval]);
     const root = renderCrons();
     await settle();
     await openEdit(root);
@@ -436,7 +438,7 @@ describe('the day and time picker', () => {
 
   it('sends what is typed under Custom, even when it matches the interval of the job', async () => {
     const interval = { ...JOB_WITH_TZ, timezone: null, scheduleDisplay: 'every 2h', schedule: { kind: 'interval', minutes: 120 } };
-    ipc.listAllJobs.mockResolvedValue({ jobs: [interval], errors: [] });
+    ipc.listAgentJobs.mockResolvedValue([interval]);
     const root = renderCrons();
     await settle();
     await openEdit(root);
@@ -454,7 +456,7 @@ describe('the day and time picker', () => {
       ...JOB_WITH_TZ, timezone: null, scheduleDisplay: 'once at 2030-01-01 09:00',
       schedule: { kind: 'once', run_at: '2030-01-01T09:00:00+00:00' },
     };
-    ipc.listAllJobs.mockResolvedValue({ jobs: [once], errors: [] });
+    ipc.listAgentJobs.mockResolvedValue([once]);
     const root = renderCrons();
     await settle();
     await openEdit(root);
@@ -485,5 +487,181 @@ describe('filters on a phone', () => {
     typeInto(state, 'paused');
     expect(toggle.textContent?.trim()).toBe('Filters (1)');
     expect(root.textContent).toContain('No matching scheduled jobs');
+  });
+});
+
+describe('progressive per-agent loading', () => {
+  const MULTI_HOSTS: HostConfig[] = [
+    { id: 'host-a', name: 'Host A', baseUrl: 'http://127.0.0.1:15001', secretRef: 'iris:host:a' },
+    { id: 'host-b', name: 'Host B', baseUrl: 'http://127.0.0.1:15002', secretRef: 'iris:host:b' },
+    { id: 'host-c', name: 'Host C', baseUrl: 'http://127.0.0.1:15003', secretRef: 'iris:host:c' },
+    { id: 'host-hung', name: 'Host Hung', baseUrl: 'http://127.0.0.1:15004', secretRef: 'iris:host:hung' },
+  ];
+  const MULTI_AGENTS: AgentConfig[] = [
+    { id: 'agent-a', hostId: 'host-a', profile: null, name: 'Alpha', color: '#6366f1', defaultProject: null },
+    { id: 'agent-b', hostId: 'host-b', profile: null, name: 'Beta', color: '#10b981', defaultProject: null },
+    { id: 'agent-c', hostId: 'host-c', profile: null, name: 'Gamma', color: '#f59e0b', defaultProject: null },
+    { id: 'agent-hung', hostId: 'host-hung', profile: null, name: 'Hung', color: '#ef4444', defaultProject: null },
+  ];
+  const jobFor = (agent: AgentConfig, id: string, name: string, extra: Partial<JobRecord> = {}): JobRecord => ({
+    ...JOB_WITH_TZ,
+    id,
+    hostId: agent.hostId,
+    agentId: agent.id,
+    agentName: agent.name,
+    name,
+    ...extra,
+  });
+
+  it('renders healthy agents immediately in canonical order while a hung agent stays pending, then isolates its error', async () => {
+    let rejectHung!: (err: Error) => void;
+    ipc.listAgentJobs.mockImplementation((agentId: string) => {
+      if (agentId === 'agent-hung') return new Promise((_, reject) => (rejectHung = reject));
+      const agent = MULTI_AGENTS.find((a) => a.id === agentId)!;
+      return Promise.resolve([jobFor(agent, `job-${agentId}`, `Job ${agent.name}`)]);
+    });
+
+    const root = renderCrons({ hosts: MULTI_HOSTS, agents: MULTI_AGENTS });
+    await settle();
+
+    // Count-based win check: fans out per agent instead of blocking on bulk listAllJobs.
+    expect(ipc.listAllJobs).not.toHaveBeenCalled();
+    expect(ipc.listAgentJobs).toHaveBeenCalledTimes(4);
+    expect([...root.querySelectorAll('[data-job]')].map((el) => el.getAttribute('data-job'))).toEqual([
+      'job-agent-a',
+      'job-agent-b',
+      'job-agent-c',
+    ]);
+    expect(root.querySelector('[data-crons-pending]')?.textContent).toContain('Checking Hung');
+    expect(root.textContent).not.toContain('Could not read jobs');
+
+    // Once the hung host fails, its warning appears without wiping healthy jobs.
+    rejectHung(new Error('request timed out'));
+    await settle();
+    expect([...root.querySelectorAll('[data-job]')].map((el) => el.getAttribute('data-job'))).toEqual([
+      'job-agent-a',
+      'job-agent-b',
+      'job-agent-c',
+    ]);
+    expect(root.querySelector('[data-crons-pending]')).toBeNull();
+    expect(root.textContent).toContain('Could not read jobs from 1 agent: Hung');
+  });
+
+  it('keeps distinct per-agent attribution with zero duplicates when two agents share one host', async () => {
+    const sharedAgents: AgentConfig[] = [
+      { id: 'agent-alpha', hostId: 'host-local', profile: 'default', name: 'Alpha', color: '#6366f1', defaultProject: null },
+      { id: 'agent-beta', hostId: 'host-local', profile: 'work', name: 'Beta', color: '#10b981', defaultProject: null },
+    ];
+    ipc.listAgentJobs.mockImplementation(async (agentId: string) => {
+      const agent = sharedAgents.find((a) => a.id === agentId)!;
+      return [jobFor(agent, `shared-${agentId}`, `${agent.name} report`)];
+    });
+
+    const root = renderCrons({ hosts: HOSTS, agents: sharedAgents });
+    await settle();
+
+    expect(ipc.listAgentJobs).toHaveBeenCalledTimes(2);
+    expect([...root.querySelectorAll('[data-job]')].map((el) => el.getAttribute('data-job'))).toEqual([
+      'shared-agent-alpha',
+      'shared-agent-beta',
+    ]);
+    expect(root.textContent).toContain('2 of 2 jobs across 1 host');
+
+    typeInto(root.querySelector<HTMLSelectElement>('select[aria-label="Agent"]')!, 'agent-beta');
+    expect([...root.querySelectorAll('[data-job]')].map((el) => el.getAttribute('data-job'))).toEqual([
+      'shared-agent-beta',
+    ]);
+  });
+
+  it('allows Refresh while one host is hung and discards stale generation results', async () => {
+    const twoHosts = [MULTI_HOSTS[0], MULTI_HOSTS[3]];
+    const twoAgents = [MULTI_AGENTS[0], MULTI_AGENTS[3]];
+    let gen = 0;
+    const hungResolvers: Array<{ resolve: (v: JobRecord[]) => void; reject: (e: Error) => void }> = [];
+    ipc.listAgentJobs.mockImplementation((agentId: string) => {
+      if (agentId === 'agent-a') {
+        gen += 1;
+        return Promise.resolve([jobFor(twoAgents[0], 'job-a', gen === 1 ? 'First version' : 'Refreshed version')]);
+      }
+      return new Promise<JobRecord[]>((resolve, reject) => hungResolvers.push({ resolve, reject }));
+    });
+
+    const root = renderCrons({ hosts: twoHosts, agents: twoAgents });
+    await settle();
+    expect(root.textContent).toContain('First version');
+    expect(hungResolvers).toHaveLength(1);
+
+    // Refresh stays clickable while agent-hung is pending and updates healthy agents immediately.
+    const refreshBtn = buttonByText(root, '↻ Refresh');
+    expect(refreshBtn.disabled).toBe(false);
+    refreshBtn.click();
+    await settle();
+    expect(root.textContent).toContain('Refreshed version');
+    expect(hungResolvers).toHaveLength(2);
+
+    // Stale generation #1 rejection must be discarded and not clear pending for generation #2.
+    hungResolvers[0].reject(new Error('stale timeout'));
+    await settle();
+    expect(root.textContent).not.toContain('Could not read jobs');
+    expect(root.querySelector('[data-crons-pending]')?.textContent).toContain('Checking Hung');
+
+    // Generation #2 resolution lands cleanly.
+    hungResolvers[1].resolve([jobFor(twoAgents[1], 'job-hung-ok', 'Recovered job')]);
+    await settle();
+    expect(root.querySelector('[data-crons-pending]')).toBeNull();
+    expect(root.textContent).toContain('Recovered job');
+    expect(root.textContent).toContain('Refreshed version');
+  });
+
+  it('reloads only the acted-on agent on row actions so a hung host never blocks Pause', async () => {
+    const twoHosts = [MULTI_HOSTS[0], MULTI_HOSTS[3]];
+    const twoAgents = [MULTI_AGENTS[0], MULTI_AGENTS[3]];
+    ipc.listAgentJobs.mockImplementation((agentId: string) => {
+      if (agentId === 'agent-hung') return new Promise(() => {});
+      return Promise.resolve([jobFor(twoAgents[0], 'job-a', 'Healthy job')]);
+    });
+    const root = renderCrons({ hosts: twoHosts, agents: twoAgents });
+    await settle();
+    ipc.listAgentJobs.mockClear();
+
+    buttonByText(root, 'Pause').click();
+    await settle();
+    expect(ipc.pauseJob).toHaveBeenCalledWith('agent-a', 'job-a');
+    expect(ipc.listAgentJobs).toHaveBeenCalledTimes(1);
+    expect(ipc.listAgentJobs).toHaveBeenCalledWith('agent-a');
+  });
+
+  it('shows per-agent errors cleanly when all hosts are unreachable', async () => {
+    const twoHosts = [MULTI_HOSTS[0], MULTI_HOSTS[1]];
+    const twoAgents = [MULTI_AGENTS[0], MULTI_AGENTS[1]];
+    ipc.listAgentJobs.mockRejectedValue(new Error('connection refused'));
+
+    const root = renderCrons({ hosts: twoHosts, agents: twoAgents });
+    await settle();
+
+    expect(root.querySelector('[data-crons-pending]')).toBeNull();
+    expect(root.querySelectorAll('[data-job]')).toHaveLength(0);
+    expect(root.textContent).toContain('Could not read jobs from 2 agents: Alpha, Beta');
+    expect(root.textContent).toContain('No matching scheduled jobs');
+  });
+
+  it('safely discards late resolves and rejects after unmount mid-load', async () => {
+    const twoHosts = [MULTI_HOSTS[0], MULTI_HOSTS[1]];
+    const twoAgents = [MULTI_AGENTS[0], MULTI_AGENTS[1]];
+    let resolveA!: (v: JobRecord[]) => void;
+    let rejectB!: (e: Error) => void;
+    ipc.listAgentJobs.mockImplementation((agentId: string) =>
+      agentId === 'agent-a'
+        ? new Promise<JobRecord[]>((r) => (resolveA = r))
+        : new Promise<JobRecord[]>((_, rej) => (rejectB = rej)),
+    );
+    renderCrons({ hosts: twoHosts, agents: twoAgents });
+    await settle();
+    unmount(mounted.pop()!);
+
+    resolveA([jobFor(twoAgents[0], 'job-late', 'Late job', { lastRunAt: '2030-03-14T06:30:00Z' })]);
+    rejectB(new Error('late failure'));
+    await settle();
+    expect(ipc.listJobRuns).not.toHaveBeenCalled();
   });
 });

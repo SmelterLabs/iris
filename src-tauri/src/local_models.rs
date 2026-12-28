@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, fs, net::{IpAddr, SocketAddr}, path::Path, process::{Child, Command, Stdio}, time::Duration};
-use tokio::{net::TcpStream, time::{sleep, timeout, Instant}};
+use tokio::time::{sleep, timeout, Instant};
 
 const POLL: Duration = Duration::from_millis(500);
 /// Budget of one loopback port or model-list check. Windows retries a refused loopback connection
@@ -319,11 +319,7 @@ async fn verify_entry(state: &AppState, cfg: &IrisConfig, entry: &Entry) -> Resu
 enum Probe { Down, Served(String), Unknown }
 
 async fn port(addr: SocketAddr) -> Option<bool> {
-    match timeout(PROBE, TcpStream::connect(addr)).await {
-        Ok(Ok(_)) => Some(true),
-        Ok(Err(err)) if err.kind() == std::io::ErrorKind::ConnectionRefused => Some(false),
-        _ => None,
-    }
+    crate::loopback::probe_port(addr, PROBE).await
 }
 
 async fn probe(base: &str) -> Probe {
@@ -364,15 +360,7 @@ async fn probe_all(urls: HashSet<&str>) -> HashMap<&str, Probe> {
 
 /// Whether another app listens on `number` on either loopback address; `None` when unverifiable.
 async fn conflict_listener(number: u16) -> Option<bool> {
-    let (v4, v6) = tokio::join!(
-        port(SocketAddr::from(([127, 0, 0, 1], number))),
-        port(SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], number))),
-    );
-    match (v4, v6) {
-        (Some(true), _) | (_, Some(true)) => Some(true),
-        (Some(false), Some(false)) => Some(false),
-        _ => None,
-    }
+    crate::loopback::probe_any_loopback(number, PROBE).await
 }
 
 /// Whether a turn on `model` uses a server of the GPU group. A turn whose model is not known is

@@ -34,6 +34,7 @@ import json
 import logging
 import os
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
@@ -198,13 +199,28 @@ def _complete_entries(data: bytes, truncated: bool) -> str:
     return _text(data)
 
 
-def count_untracked_lines(root: str, rel: str) -> Optional[int]:
+def count_untracked_lines(
+    root: str, rel: str, checked_dirs: Optional[dict[str, bool]] = None
+) -> Optional[int]:
     """Lines of an untracked text file, which all count as added."""
     if not is_safe_repo_path(rel):
         return None
     path = os.path.join(root, rel)
+    parent = os.path.dirname(path)
     try:
-        check(os.path.dirname(path))
+        if checked_dirs is not None:
+            allowed = checked_dirs.get(parent)
+            if allowed is None:
+                try:
+                    check(parent)
+                    allowed = True
+                except OSError:
+                    allowed = False
+                checked_dirs[parent] = allowed
+            if not allowed:
+                return None
+        else:
+            check(parent)
         info = os.lstat(path)
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_UNTRACKED_COUNT_BYTES:
             return None
@@ -237,19 +253,24 @@ def collect_changes(raw_cwd: Any) -> dict[str, Any]:
         return {"status": "no_folder"}
     try:
         with open_repo(folder, Limits(GIT_TIMEOUT_SECONDS)) as repo:
-            root, branch = repo.top, repo.branch()
-            status = repo.status(root, ("--untracked-files=all",), MAX_LIST_BYTES)
-            numstat = repo.diff(("--numstat", "-z"), (), MAX_LIST_BYTES)
+            root = repo.top
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="iris-git-changes") as pool:
+                numstat_future = pool.submit(repo.diff, ("--numstat", "-z"), (), MAX_LIST_BYTES)
+                branch_future = None if repo.has_cached_branch else pool.submit(repo.branch)
+                status = repo.status(root, ("--untracked-files=all",), MAX_LIST_BYTES)
+                porcelain = _complete_entries(status.data, status.truncated)
+                untracked_lines: dict[str, int] = {}
+                checked_dirs: dict[str, bool] = {}
+                for rel in _untracked_paths(porcelain)[:MAX_UNTRACKED_COUNTED]:
+                    lines = count_untracked_lines(root, rel, checked_dirs)
+                    if lines is not None:
+                        untracked_lines[rel] = lines
+                numstat = numstat_future.result()
+                branch = repo.branch() if branch_future is None else branch_future.result()
     except GitFailure as failure:
         if failure.kind in (NOT_INSTALLED, NOT_REPO):
             return {"status": "no_git" if failure.kind == NOT_INSTALLED else "not_repo"}
         raise refusal(failure) from None
-    porcelain = _complete_entries(status.data, status.truncated)
-    untracked_lines: dict[str, int] = {}
-    for rel in _untracked_paths(porcelain)[:MAX_UNTRACKED_COUNTED]:
-        lines = count_untracked_lines(root, rel)
-        if lines is not None:
-            untracked_lines[rel] = lines
     return {
         "status": "ok",
         # With the separator git uses, on every platform.

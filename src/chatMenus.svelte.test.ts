@@ -20,7 +20,7 @@ vi.mock('./lib/saveFile', { spy: true });
 const PICTURE = 'data:image/png;base64,iVBORw0KGgo=';
 const REPLY = 'Run the **checks** first:\n\n```sh\npnpm run check\n```\n\nThen tag the release.';
 const sessions: SessionSummary[] = [{
-  id: 'first', title: 'First', hostId: 'host-local', agentId: 'agent-alpha', agentName: 'Alpha',
+  id: 'first', title: 'First', hostId: 'host-local', agentId: 'local-root', agentName: 'Alpha',
   agentColor: '#6366f1', projectName: 'Demo', cwd: null, gitBranch: 'main', model: null,
   provider: null, preview: '', status: 'idle', pinned: false, archived: false,
   createdAt: 1, updatedAt: 1, messageCount: 2, source: 'api_server',
@@ -133,7 +133,7 @@ it('forks at a message when the gateway checks the message itself', async () => 
   expect(item('Fork from here').getAttribute('aria-disabled')).not.toBe('true');
   await choose('Fork from here');
   expect(ipc.forkThroughMessage).toHaveBeenCalledExactlyOnceWith(
-    'agent-alpha', 'first', 2, 'gateway', expect.stringMatching(/^[0-9a-f]{32}$/),
+    'local-root', 'first', 2, 'gateway', expect.stringMatching(/^[0-9a-f]{32}$/),
   );
 });
 
@@ -153,7 +153,7 @@ it('forks from the message through the existing fork when the gateway supports i
   expect(item('Fork from here').getAttribute('aria-disabled')).toBeNull();
   await choose('Fork from here');
   expect(ipc.forkThroughMessage).toHaveBeenCalledExactlyOnceWith(
-    'agent-alpha', 'first', 2, revision, expect.stringMatching(/^[0-9a-f]{32}$/),
+    'local-root', 'first', 2, revision, expect.stringMatching(/^[0-9a-f]{32}$/),
   );
 });
 

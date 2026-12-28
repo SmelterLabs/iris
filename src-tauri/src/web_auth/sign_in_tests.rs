@@ -142,6 +142,10 @@ fn a_paired_browser_signs_in_and_its_session_opens_what_it_is_for() {
     let events = |token: &str| format!("{EVENTS_ROUTE}?session={token}");
     assert!(auth.has_session(&id, &request("/api/cmd/x", Some(&session))));
     assert!(auth.has_session(&id, &request(&events(&stream), None)));
+    assert!(auth.has_session(
+        &id,
+        &request(&format!("{EVENTS_ROUTE}?session={stream}&after_seq=5&epoch=boot-1"), None)
+    ));
     // The token in the address of the event stream is good for nothing else, and the other
     // way round.
     assert!(!auth.has_session(&id, &request("/api/cmd/x", Some(&stream))));

@@ -45,8 +45,9 @@ vi.mock('../ipc', () => ({
 }));
 
 import { getSubagentTranscript } from '../ipc';
-import SubagentCompareModal from './SubagentCompareModal.svelte';
+import SubagentCompareModal, { COMPARE_ROW_PREVIEW_LIMIT } from './SubagentCompareModal.svelte';
 import SubagentComparePicker from './SubagentComparePicker.svelte';
+import compareModalSource from './SubagentCompareModal.svelte?raw';
 import statusDotSource from './SubagentStatusDot.svelte?raw';
 
 const readTranscript = vi.mocked(getSubagentTranscript);
@@ -740,6 +741,128 @@ describe('SubagentCompareModal transcript', () => {
     expect(document.querySelector(`[data-compare-worker="sub-a"] [data-compare-answer]`)!.textContent).toContain(
       'Detailed answer from sub-a',
     );
+  });
+
+  it('renders rows up to the preview limit verbatim with no toggle button', async () => {
+    const exact = 'x'.repeat(COMPARE_ROW_PREVIEW_LIMIT);
+    gateway.read = async (_a, _s, subagentId) =>
+      page(subagentId, [
+        row(1, 'user', 'Short prompt'),
+        row(2, 'tool', exact),
+        row(3, 'assistant', 'Done'),
+      ]);
+    await open(WORKERS);
+    tab('transcript').click();
+    flushSync();
+
+    expect(document.querySelectorAll('[data-compare-row-toggle]')).toHaveLength(0);
+    expect(rowTexts(0)).toEqual(['Short prompt', exact, 'Done']);
+  });
+
+  it('collapses oversized rows behind an accessible toggle scoped per worker and resets on tab/session switch', async () => {
+    const giant = 'line-of-tool-output\n'.repeat(2_200); // 44,000 chars
+    gateway.read = async (_a, _s, subagentId) =>
+      page(subagentId, [
+        row(1, 'user', 'Check files'),
+        row(2, 'tool', `${subagentId}:${giant}`),
+        row(3, 'assistant', 'Final verdict'),
+      ]);
+    const props = $state({
+      agentId: 'agent-alpha',
+      sessionId: 'sess-1',
+      workers: WORKERS,
+      nativeSupported: true,
+      onClose: () => {},
+    });
+    mounted = mount(SubagentCompareModal, { target: document.body, props });
+    await settle();
+    tab('transcript').click();
+    flushSync();
+
+    const pane0Row = document.querySelectorAll('[data-compare-pane="0"] [data-compare-row]')[1];
+    const pane1Row = document.querySelectorAll('[data-compare-pane="1"] [data-compare-row]')[1];
+    const body0 = () => pane0Row.querySelector('[data-compare-row-body]')!.textContent!;
+    const body1 = () => pane1Row.querySelector('[data-compare-row-body]')!.textContent!;
+    const toggle0 = () => pane0Row.querySelector<HTMLButtonElement>('[data-compare-row-toggle]')!;
+    const toggle1 = () => pane1Row.querySelector<HTMLButtonElement>('[data-compare-row-toggle]')!;
+
+    // Count-based regression guard: collapsed DOM text stays bounded near COMPARE_ROW_PREVIEW_LIMIT.
+    expect(body0().length).toBeLessThanOrEqual(COMPARE_ROW_PREVIEW_LIMIT + 1);
+    expect(body0().endsWith('…')).toBe(true);
+    expect(toggle0().getAttribute('aria-expanded')).toBe('false');
+    expect(toggle0().textContent).toContain('Show full message (43 KB)');
+
+    // Expanding column 1 reveals exact full text without affecting column 2.
+    toggle0().click();
+    flushSync();
+    expect(body0()).toBe(`sub-opus:${giant}`);
+    expect(toggle0().getAttribute('aria-expanded')).toBe('true');
+    expect(toggle0().textContent?.trim()).toBe('Collapse');
+    expect(body1().length).toBeLessThanOrEqual(COMPARE_ROW_PREVIEW_LIMIT + 1);
+    expect(toggle1().getAttribute('aria-expanded')).toBe('false');
+
+    // Clicking Collapse restores the bounded preview.
+    toggle0().click();
+    flushSync();
+    expect(body0().length).toBeLessThanOrEqual(COMPARE_ROW_PREVIEW_LIMIT + 1);
+    expect(toggle0().getAttribute('aria-expanded')).toBe('false');
+
+    // Switching tabs clears expanded state cleanly.
+    toggle0().click();
+    flushSync();
+    expect(toggle0().getAttribute('aria-expanded')).toBe('true');
+    tab('answer').click();
+    flushSync();
+    tab('transcript').click();
+    flushSync();
+    const reopenedToggle0 = document.querySelectorAll(
+      '[data-compare-pane="0"] [data-compare-row]',
+    )[1].querySelector<HTMLButtonElement>('[data-compare-row-toggle]')!;
+    expect(reopenedToggle0.getAttribute('aria-expanded')).toBe('false');
+
+    // Switching sessionId while mounted also resets expanded state.
+    reopenedToggle0.click();
+    flushSync();
+    expect(reopenedToggle0.getAttribute('aria-expanded')).toBe('true');
+    props.sessionId = 'sess-2';
+    flushSync();
+    expect(reopenedToggle0.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('truncates oversized rows safely on UTF-16 surrogate-pair boundaries', async () => {
+    const rocket = String.fromCodePoint(0x1f680);
+    const straddling = 'a'.repeat(COMPARE_ROW_PREVIEW_LIMIT - 1) + rocket + 'b'.repeat(200);
+    const aligned = 'c'.repeat(COMPARE_ROW_PREVIEW_LIMIT - 2) + rocket + 'd'.repeat(200);
+    gateway.read = async (_a, _s, subagentId) =>
+      page(subagentId, [row(1, 'tool', straddling), row(2, 'tool', aligned)]);
+    await open(WORKERS);
+    tab('transcript').click();
+    flushSync();
+
+    const rows = document.querySelectorAll('[data-compare-pane="0"] [data-compare-row]');
+    const hasLoneSurrogate = (s: string) =>
+      /[\uD800-\uDFFF]/.test(s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ''));
+
+    const preview0 = rows[0].querySelector('[data-compare-row-body]')!.textContent!;
+    expect(hasLoneSurrogate(preview0)).toBe(false);
+    expect(preview0).toBe(`${'a'.repeat(COMPARE_ROW_PREVIEW_LIMIT - 1)}…`);
+
+    const preview1 = rows[1].querySelector('[data-compare-row-body]')!.textContent!;
+    expect(hasLoneSurrogate(preview1)).toBe(false);
+    expect(preview1).toBe(`${'c'.repeat(COMPARE_ROW_PREVIEW_LIMIT - 2)}${rocket}…`);
+
+    // Expanding restores the full string including the emoji.
+    rows[0].querySelector<HTMLButtonElement>('[data-compare-row-toggle]')!.click();
+    flushSync();
+    expect(rows[0].querySelector('[data-compare-row-body]')!.textContent).toBe(straddling);
+  });
+
+  it('keeps content-visibility:auto and layout containment on transcript rows', () => {
+    expect(compareModalSource).toMatch(/\[data-compare-row\]\s*\{[^}]*content-visibility:\s*auto;/);
+    expect(compareModalSource).toMatch(
+      /\[data-compare-row\]\s*\{[^}]*contain-intrinsic-block-size:\s*auto\s+120px;/,
+    );
+    expect(compareModalSource).toMatch(/\[data-compare-scroll\]\s*\{[^}]*contain:\s*layout\s+style;/);
   });
 });
 

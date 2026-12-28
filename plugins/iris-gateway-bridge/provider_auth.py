@@ -404,10 +404,16 @@ async def handle_login_start(adapter: Any, request: Any, access: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
     provider_id = _text(request.match_info.get("provider_id")).lower()
-    redactor = access.redactor()
-    if not access.device_login_available():
+
+    def _prepare() -> tuple[Optional[Callable[[str], str]], bool, list[dict[str, Any]]]:
+        redactor = access.redactor()
+        if not access.device_login_available():
+            return redactor, False, []
+        return redactor, True, access.catalog()
+
+    redactor, available, catalog = await asyncio.to_thread(_prepare)
+    if not available:
         return _error("Device-code sign-in is not available on this gateway.", 501, "device_login_unavailable")
-    catalog = await asyncio.to_thread(access.catalog)
     card = next((c for c in catalog if str(c.get("id") or "").lower() == provider_id), None)
     if card is None:
         return _error(f"Unknown provider {provider_id}.", 404, "unknown_provider")
@@ -424,44 +430,58 @@ async def handle_login_start(adapter: Any, request: Any, access: Any) -> Any:
     return _json(body)
 
 
-def _owned_session(access: Any, request: Any) -> tuple[Optional[dict[str, Any]], str]:
-    provider_id = _text(request.match_info.get("provider_id")).lower()
-    session_id = _text(request.match_info.get("session_id"))
+def _owned_session(access: Any, provider_id: str, session_id: str) -> Optional[dict[str, Any]]:
     try:
         sess = access.get_session(session_id)
     except Exception:
         sess = None
     if not isinstance(sess, dict) or str(sess.get("provider") or "").lower() != provider_id:
-        return None, session_id
-    return sess, session_id
+        return None
+    return sess
 
 
 async def handle_login_poll(adapter: Any, request: Any, access: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
-    sess, _ = _owned_session(access, request)
-    if sess is None:
+    provider_id = _text(request.match_info.get("provider_id")).lower()
+    session_id = _text(request.match_info.get("session_id"))
+
+    def _poll() -> Optional[dict[str, Any]]:
+        sess = _owned_session(access, provider_id, session_id)
+        return session_view(sess, access.redactor()) if sess is not None else None
+
+    view = await asyncio.to_thread(_poll)
+    if view is None:
         return _error("Sign-in session not found or expired.", 404, "login_session_not_found")
-    return _json(session_view(sess, access.redactor()))
+    return _json(view)
 
 
 async def handle_login_cancel(adapter: Any, request: Any, access: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
-    sess, session_id = _owned_session(access, request)
-    if sess is None:
-        return _json({"ok": False})
-    try:
-        return _json({"ok": bool(access.cancel_session(session_id))})
-    except Exception as exc:
-        return _upstream_error(exc, access.redactor())
+    provider_id = _text(request.match_info.get("provider_id")).lower()
+    session_id = _text(request.match_info.get("session_id"))
+
+    def _cancel() -> tuple[Optional[bool], Optional[Exception], Optional[Callable[[str], str]]]:
+        sess = _owned_session(access, provider_id, session_id)
+        if sess is None:
+            return False, None, None
+        try:
+            return bool(access.cancel_session(session_id)), None, None
+        except Exception as exc:
+            return None, exc, access.redactor()
+
+    ok, exc, redactor = await asyncio.to_thread(_cancel)
+    if exc is not None:
+        return _upstream_error(exc, redactor)
+    return _json({"ok": bool(ok)})
 
 
 async def handle_set_api_key(adapter: Any, request: Any, access: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
     provider_id = _text(request.match_info.get("provider_id")).lower()
-    if not access.api_key_write_available():
+    if not await asyncio.to_thread(access.api_key_write_available):
         return _error("Storing API keys is not available on this gateway.", 501, "api_key_write_unavailable")
     try:
         payload = await request.json()

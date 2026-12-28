@@ -1,7 +1,14 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { BackgroundTaskApi } from '../backgroundTasks';
   import { provideRailTabActions } from '../contextMenus/rightRail';
   import { chatSubagentMenu } from '../contextMenus/subagents';
+  import {
+    INITIAL_VISIBLE_ROWS,
+    VISIBLE_ROWS_STEP,
+    requiredWindowLimit,
+    sliceInitialListWindow,
+  } from '../initialListWindow';
   import type { RightRailTabProps } from '../rightRailTabs';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
   import { subagentInspection } from '../subagentInspection.svelte';
@@ -21,11 +28,40 @@
   let tasksPanel = $state<{ reload: () => Promise<void> } | null>(null);
 
   const session = $derived(context.session);
+  const sessionIdentity = $derived(
+    session ? `${session.hostId}::${subagentSessionKey(session.agentId, session.id)}` : null,
+  );
   const roster = $derived(context.subagents ?? null);
   const items = $derived(roster?.items ?? []);
   const supported = $derived(roster ? roster.supported : true);
   const summary = $derived(summarizeSubagentBatch(items));
   const hasAnyActive = $derived(items.some((item) => isSubagentActive(item.status)));
+
+  let visibleLimit = $state(INITIAL_VISIBLE_ROWS);
+  let lastSessionIdentity = untrack(() => sessionIdentity);
+  $effect.pre(() => {
+    const next = sessionIdentity;
+    if (next !== lastSessionIdentity) {
+      lastSessionIdentity = next;
+      visibleLimit = INITIAL_VISIBLE_ROWS;
+    }
+  });
+
+  const requiredLimit = $derived(
+    requiredWindowLimit(
+      items,
+      subagentInspection.inspectedId,
+      (worker) => worker.subagentId,
+      (worker) => isSubagentActive(worker.status),
+    ),
+  );
+  $effect.pre(() => {
+    if (requiredLimit > visibleLimit) visibleLimit = requiredLimit;
+  });
+  const effectiveLimit = $derived(Math.max(visibleLimit, requiredLimit));
+  const rosterWindow = $derived(
+    sliceInitialListWindow(items, effectiveLimit, (worker) => isSubagentActive(worker.status)),
+  );
 
   const detail = $derived(active && items.some((item) => item.subagentId === subagentInspection.inspectedId));
 
@@ -130,7 +166,7 @@
       {:else}
         <!-- The same compact rows as the agent pane in the chat. -->
         <div class="flex flex-col gap-0.5">
-          {#each items as worker (worker.subagentId)}
+          {#each rosterWindow.visible as worker (worker.subagentId)}
             <SubagentRow
               {worker}
               selected={false}
@@ -145,6 +181,28 @@
               onclick={() => subagentInspection.select(worker.subagentId)}
             />
           {/each}
+          {#if rosterWindow.hiddenCount > 0}
+            <div class="mt-1 flex items-center gap-1 px-0.5" data-rail-subagents-window>
+              <button
+                type="button"
+                class="iris-control iris-focus-ring flex-1 px-1.5 py-0.5 text-scaled-[10.5px]"
+                data-rail-subagents-more
+                onclick={() =>
+                  (visibleLimit =
+                    Math.max(visibleLimit, rosterWindow.visible.length) + VISIBLE_ROWS_STEP)}
+              >
+                Show more ({rosterWindow.hiddenCount.toLocaleString()} remaining)
+              </button>
+              <button
+                type="button"
+                class="iris-control iris-focus-ring shrink-0 px-1.5 py-0.5 text-scaled-[10.5px]"
+                data-rail-subagents-all
+                onclick={() => (visibleLimit = Number.POSITIVE_INFINITY)}
+              >
+                Show all
+              </button>
+            </div>
+          {/if}
         </div>
       {/if}
     </div>

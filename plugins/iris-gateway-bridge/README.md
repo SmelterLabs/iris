@@ -59,6 +59,7 @@ All routes also exist under `/p/<profile>`.
 | `GET /api/iris/attachments/capabilities`, `PUT` / `DELETE /api/iris/attachments/uploads`, `GET /api/iris/fs/files`, `GET /api/iris/models/vision`, `GET /api/iris/media` | [Attachment Routes](#attachment-routes) |
 | `GET` / `PUT /api/iris/model/fallback`, `GET /api/iris/sessions/{id}/model-events` | [Fallback Model Chain Routes](#fallback-model-chain-routes) |
 | `GET` / `PUT /api/iris/delegation/defaults` | [Sub-agent Default Model Routes](#sub-agent-default-model-routes) |
+| `GET /api/iris/sessions/search` | [Session Search Route](#session-search-route) |
 
 ## Session Fields
 
@@ -136,7 +137,7 @@ Lets Iris act as one approval center for every turn that waits for a tool approv
 
 ## GPU Status Route
 
-`GET /api/iris/system/gpu` is a read-only, authenticated host-level route. The gateway uses the installed NVIDIA driver utility with a two-second timeout, running the probe off its event loop. The response is `{"gpus": [...]}`, with one object per supported device containing `index`, `name`, `utilization` (percent), `memoryUsedBytes`, `memoryTotalBytes`, and `temperature` (degrees Celsius or null). A missing driver, unavailable utility or unsupported readings produce an empty list. The route accepts no device selection or executable input.
+`GET /api/iris/system/gpu` is a read-only, authenticated host-level route. The gateway reads NVIDIA telemetry through a persistent NVML library handle (re-initializing automatically on driver errors), falling back to the installed `nvidia-smi` utility with a two-second timeout when NVML is unavailable and caching empty probes for five minutes on hosts without supported GPUs, running the probe off its event loop. The response is `{"gpus": [...]}`, with one object per supported device containing `index`, `name`, `utilization` (percent), `memoryUsedBytes`, `memoryTotalBytes`, and `temperature` (degrees Celsius or null). A missing driver, unavailable utility or unsupported readings produce an empty list. The route accepts no device selection or executable input.
 
 ## Session Metrics Route
 
@@ -421,6 +422,14 @@ When a local gateway has not yet synced `0.9.0`, Iris falls back to native WS `a
 `POST /api/iris/model/custom-endpoints` and native `plugin.iris-gateway-bridge.custom_endpoints` share the same profile-scoped operation. The action is `list`, `save` (optional existing `id`, `name`, `api_url`, `model`), `delete` (existing `id`), `discover` (`api_url`) or `status` (saved endpoint `ids`). List and mutation replies contain `writable` and the allow-listed `endpoints`; loopback entries of the profile's named `providers` mapping are included with `read_only: true` and cannot be saved or deleted. Discovery returns `models`; status returns the selected endpoints with their discovered models. Both transports require the gateway's authorization. The bridge uses Hermes's `custom_providers` configuration, makes no changes to credentials and issues no model lifecycle commands.
 
 Probes use the gateway's network perspective, access only HTTP(S) model lists without credentials, and refuse redirects and unsupported destination addresses. A missing model or failed probe can be handled by saving the exact model ID manually. A model ID cannot add an environment reference; see [Environment references](#environment-references-in-model-settings).
+
+## Session Search Route
+
+`GET /api/iris/sessions/search` (and native WS `plugin.iris-gateway-bridge.session_search`) runs read-only full-text search against the active profile's `state.db` (`?mode=ro`, `PRAGMA query_only = ON`) behind the gateway's bearer check. Instead of scanning every matching posting for global BM25 `rank`, it streams `(m.id, m.session_id)` in native `messages_fts.rowid DESC` order, stops as soon as `limit` distinct compression lineages are found, and fetches session metadata and FTS5 `>>>...<<<` snippets in batched `WHERE id IN (...)` queries.
+
+- Query parameters match stock `/api/sessions/search`: `q`, `limit` (default `30`, max `100`), `source`, `sources`, and `exclude_sources`.
+- Multi-word unquoted queries search exact adjacent phrases first (`exact: true`) and then exact words (`exact: false`), with bounded prefix backfill only when exact hits do not fill `limit`, all in a single request.
+- CJK queries, missing or stale/rebuilding FTS indexes, and unsupported stores answer `501` (`fallback_required`) on HTTP or `fallback: true` over WS RPC so Iris falls back transparently to stock `/api/sessions/search`.
 
 ## Tests
 

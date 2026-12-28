@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createGpuPoller, describeGpu, gpuTone, GPU_IDLE_INTERVAL_MS, GPU_STREAMING_INTERVAL_MS, type GpuDevice } from './gpuStatus';
+import { createGpuPoller, describeGpu, gpuTone, GPU_EMPTY_INTERVAL_MS, GPU_IDLE_INTERVAL_MS, GPU_STREAMING_INTERVAL_MS, type GpuDevice } from './gpuStatus';
 
 const gb = 1024 ** 3;
 const device: GpuDevice = {
@@ -98,6 +98,50 @@ describe('GPU polling scope', () => {
     finish([device]);
     await vi.advanceTimersByTimeAsync(0);
     expect(publish.mock.calls).toEqual([['new-host', [device]]]);
+    poll.setTargets([], GPU_IDLE_INTERVAL_MS);
+  });
+
+  it('backs off empty hosts after one retry and resumes immediately on refresh or device discovery', async () => {
+    vi.useFakeTimers();
+    let available: GpuDevice[] = [];
+    const read = vi.fn(async (_id: string) => available);
+    const publish = vi.fn();
+    const poll = createGpuPoller(read, publish);
+
+    // Even while streaming (3 s cadence), empty hosts retry once at 6 s, then wait 5 minutes.
+    poll.setTargets(['host-no-gpu'], GPU_STREAMING_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(GPU_IDLE_INTERVAL_MS - 1);
+    expect(read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    // Toggling streaming/idle does not wake an empty backed-off host during the 5-minute window.
+    poll.setTargets(['host-no-gpu'], GPU_IDLE_INTERVAL_MS);
+    poll.setTargets(['host-no-gpu'], GPU_STREAMING_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(GPU_EMPTY_INTERVAL_MS - 1);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    // Once the backoff elapses, discovering a GPU resumes normal live cadence immediately.
+    available = [device];
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(publish).toHaveBeenLastCalledWith('host-no-gpu', [device]);
+
+    await vi.advanceTimersByTimeAsync(GPU_STREAMING_INTERVAL_MS);
+    expect(read).toHaveBeenCalledTimes(4);
+
+    // Manual refresh bypasses empty backoff immediately.
+    available = [];
+    await vi.advanceTimersByTimeAsync(GPU_STREAMING_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(GPU_IDLE_INTERVAL_MS);
+    const backedOffCount = read.mock.calls.length;
+    poll.refresh('host-no-gpu');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(backedOffCount + 1);
+
     poll.setTargets([], GPU_IDLE_INTERVAL_MS);
   });
 });

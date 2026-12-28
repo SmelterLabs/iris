@@ -4,6 +4,7 @@ import App from './App.svelte';
 import { installContextMenu, registerMenuArea } from './lib/contextMenu.svelte';
 import { followKeyboardInset } from './lib/keyboardInset';
 import { editableArea, selectionArea } from './lib/contextMenus/editable';
+import { registerServiceWorker } from './lib/serviceWorker';
 
 const target = document.getElementById('app');
 if (!target) {
@@ -16,5 +17,6 @@ registerMenuArea(editableArea);
 registerMenuArea(selectionArea);
 
 followKeyboardInset();
+registerServiceWorker();
 
 mount(App, { target });

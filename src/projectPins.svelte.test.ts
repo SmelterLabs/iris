@@ -16,7 +16,7 @@ vi.mock('./lib/artifactsIpc', async (original) => ({
 }));
 
 const chat = (id: string, cwd: string): SessionSummary => ({
-  id, title: id, hostId: 'host-local', agentId: 'agent-alpha', agentName: 'Alpha', agentColor: '#6366f1',
+  id, title: id, hostId: 'host-local', agentId: 'local-root', agentName: 'Alpha', agentColor: '#6366f1',
   projectName: cwd.split('/').pop()!, cwd, gitBranch: 'main', model: null, provider: null, preview: '',
   status: 'idle', pinned: false, archived: false, createdAt: 1, updatedAt: 1, messageCount: 0, source: 'api_server',
 });
@@ -77,7 +77,7 @@ it('keeps a pinned document for every chat of the project, after a restart too',
   const saved = await until(() => vi.mocked(ipc.saveUiPreferences).mock.calls.at(-1)?.[0].projectPins?.length
     ? (JSON.parse(JSON.stringify(vi.mocked(ipc.saveUiPreferences).mock.calls.at(-1)![0])) as UiPreferences)
     : null);
-  expect(saved.projectPins).toMatchObject([{ projectPath: '/work/notes', path: '/work/notes/brief.md', agentId: 'agent-alpha' }]);
+  expect(saved.projectPins).toMatchObject([{ projectPath: '/work/notes', path: '/work/notes/brief.md', agentId: 'local-root' }]);
   const before = (await vi.mocked(ipc.getAppBootstrap).mock.results[0].value) as AppBootstrap;
 
   await stop();

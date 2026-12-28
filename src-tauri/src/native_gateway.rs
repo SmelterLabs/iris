@@ -80,35 +80,61 @@ impl SessionCacheStore {
     }
 
     pub fn set_host(&self, host_id: &str, sessions: &[NormalizedSession]) {
-        let mut guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
-        guard.insert(host_id.to_string(), sessions.to_vec());
-        self.persist_locked(&guard);
+        self.mutate(|hosts| {
+            hosts.insert(host_id.to_string(), sessions.to_vec());
+            true
+        });
     }
 
     pub fn remove_session(&self, host_id: &str, agent_id: &str, session_id: &str) {
-        let mut guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(list) = guard.get_mut(host_id) {
+        self.mutate(|hosts| {
+            let Some(list) = hosts.get_mut(host_id) else {
+                return false;
+            };
             let before = list.len();
             list.retain(|s| !(s.agent_id == agent_id && s.id == session_id));
-            if list.len() != before {
-                self.persist_locked(&guard);
-            }
-        }
+            list.len() != before
+        });
     }
 
-    fn persist_locked(&self, guard: &BTreeMap<String, Vec<NormalizedSession>>) {
-        if let Some(path) = self.path.as_deref() {
-            let disk = SessionCacheDisk {
-                version: 1,
-                hosts: guard.clone(),
-            };
-            if let Ok(json) = serde_json::to_string(&disk) {
-                let tmp = path.with_extension("json.tmp");
-                if crate::private_files::write(&tmp, json).is_ok() {
-                    let _ = std::fs::rename(&tmp, path);
-                }
+    fn read_disk(path: &Path) -> Option<BTreeMap<String, Vec<NormalizedSession>>> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str::<SessionCacheDisk>(&raw)
+            .ok()
+            .map(|d| d.hosts)
+    }
+
+    /// Applies one host mutation under both the in-process mutex and the shared file lock,
+    /// merging with the latest on-disk map so concurrent per-host refreshes (or desktop +
+    /// `iris-web` sharing a config folder) never overwrite another host's cached rows.
+    fn mutate(&self, apply: impl Fn(&mut BTreeMap<String, Vec<NormalizedSession>>) -> bool) {
+        let mut guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(path) = self.path.as_deref() else {
+            apply(&mut guard);
+            return;
+        };
+        let Ok(_file_lock) = crate::private_files::lock_for_change(path) else {
+            apply(&mut guard);
+            return;
+        };
+        let mut merged = Self::read_disk(path).unwrap_or_else(|| guard.clone());
+        if !apply(&mut merged) {
+            *guard = merged;
+            return;
+        }
+        let disk = SessionCacheDisk {
+            version: 1,
+            hosts: merged.clone(),
+        };
+        if let Ok(json) = serde_json::to_string(&disk) {
+            let tmp = path.with_extension("json.tmp");
+            if crate::private_files::write(&tmp, json).is_ok()
+                && std::fs::rename(&tmp, path).is_err()
+            {
+                let _ = std::fs::remove_file(&tmp);
             }
         }
+        *guard = merged;
     }
 }
 
@@ -671,7 +697,34 @@ pub async fn list_all_sessions_hybrid(
             }
         }
     }
-    AllSessionsResponse { sessions, errors }
+    AllSessionsResponse { sessions, errors, health: None, approvals: None }
+}
+
+/// The sessions, state and open approvals of one host, in one answer: a host that does not answer
+/// holds back only its own, and keeps a browser waiting on one connection instead of three.
+pub async fn list_host_sessions(
+    state: &AppState,
+    mut cfg: IrisConfig,
+    host_id: &str,
+    query: &SessionListQuery,
+) -> Result<AllSessionsResponse, String> {
+    cfg.hosts.retain(|h| h.id == host_id);
+    cfg.agents.retain(|a| a.host_id == host_id);
+    if cfg.hosts.is_empty() && cfg.agents.is_empty() {
+        return Err(format!("unknown host id '{host_id}'"));
+    }
+    let (list, mut health, approvals) = tokio::join!(
+        list_all_sessions_hybrid(state, &cfg, query),
+        all_hosts_health_hybrid(state, &cfg),
+        list_pending_approvals_hybrid_with(
+            &state.links,
+            &state.gateway,
+            Some(&state.session_cache),
+            &cfg,
+            None,
+        ),
+    );
+    Ok(AllSessionsResponse { health: health.pop(), approvals: Some(approvals), ..list })
 }
 
 pub async fn get_session_native(
@@ -796,6 +849,38 @@ fn message_search_hit(row: &Value, exact: bool) -> Option<MessageSearchHit> {
     })
 }
 
+fn build_bridge_search_path(query: &str, pq: &str) -> String {
+    let mut path = format!(
+        "/api/iris/sessions/search?q={}&limit={MESSAGE_SEARCH_LIMIT}&exclude_sources={MESSAGE_SEARCH_EXCLUDED}",
+        urlencoding_simple(query)
+    );
+    if !pq.is_empty() {
+        path.push('&');
+        path.push_str(pq);
+    }
+    path
+}
+
+fn parse_bridge_search_hits(raw: &Value) -> Option<Vec<MessageSearchHit>> {
+    if raw.get("bridge").is_none()
+        || raw.get("fallback").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let rows = raw.get("results").and_then(Value::as_array)?;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut hits: Vec<MessageSearchHit> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let exact = row.get("exact").and_then(Value::as_bool).unwrap_or(true);
+        if let Some(hit) = message_search_hit(row, exact) {
+            if seen.insert(hit.session_id.clone()) {
+                hits.push(hit);
+            }
+        }
+    }
+    Some(hits)
+}
+
 /// The chats of one agent whose messages hold the words of `query`, exact phrases first.
 /// Includes chats older than the ones the session list shows.
 pub async fn search_messages(
@@ -807,8 +892,70 @@ pub async fn search_messages(
     let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
         return Ok(MessageSearchResult { supported: false, hits: Vec::new() });
     };
+    let trimmed: String = query.trim().chars().take(MESSAGE_SEARCH_MAX_CHARS).collect();
+    if trimmed.is_empty() {
+        return Ok(MessageSearchResult { supported: true, hits: Vec::new() });
+    }
     let pq = profile_query(profile.as_deref());
     let (host_link, profile, pq) = (&host_link, profile.as_deref(), pq.as_str());
+
+    // Fast path 1: optional bridge WS RPC (`plugin.iris-gateway-bridge.session_search`) on live
+    // native links avoids HTTP round trips and stock FTS5 `ORDER BY rank` scans.
+    let mut skip_http_bridge = false;
+    if host_link.is_connected() {
+        match host_link
+            .rpc_call(
+                profile,
+                &bridge_method("session_search"),
+                json!({
+                    "q": trimmed,
+                    "limit": MESSAGE_SEARCH_LIMIT,
+                    "exclude_sources": MESSAGE_SEARCH_EXCLUDED,
+                }),
+                HTTP_TIMEOUT,
+            )
+            .await
+        {
+            Ok(raw) => {
+                if let Some(hits) = parse_bridge_search_hits(&raw) {
+                    return Ok(MessageSearchResult { supported: true, hits });
+                }
+                if raw.get("bridge").is_some() {
+                    skip_http_bridge = true;
+                }
+            }
+            Err(err) if is_method_not_found(&err) => {
+                skip_http_bridge = true;
+            }
+            Err(_) => {}
+        }
+    }
+
+    // Fast path 2: optional bridge HTTP route (`GET /api/iris/sessions/search`).
+    // Falls back transparently to stock `/api/sessions/search` on 404/405/501 or non-bridge replies.
+    if !skip_http_bridge {
+        let bridge_path = build_bridge_search_path(&trimmed, pq);
+        let bridge_resp = host_link
+            .native_http(
+                state.gateway.http_client(),
+                Method::GET,
+                &bridge_path,
+                profile,
+                None,
+                None,
+                HTTP_TIMEOUT,
+            )
+            .await
+            .map_err(map_native_err)?;
+        if (200..300).contains(&bridge_resp.status) {
+            if let Ok(raw) = parse_native_http_json(&bridge_resp, &bridge_path) {
+                if let Some(hits) = parse_bridge_search_hits(&raw) {
+                    return Ok(MessageSearchResult { supported: true, hits });
+                }
+            }
+        }
+    }
+
     let answers = join_all(message_search_queries(query).into_iter().map(|(q, exact)| async move {
         let mut path = format!(
             "/api/sessions/search?q={}&limit={MESSAGE_SEARCH_LIMIT}&exclude_sources={MESSAGE_SEARCH_EXCLUDED}",
@@ -945,6 +1092,7 @@ pub(crate) async fn get_session_messages_native_with(
             if let Some(page) = parsed.as_object_mut() {
                 page.insert("forkRevision".into(), json!(NATIVE_FORK_REVISION));
             }
+            crate::gateway::strip_unused_message_columns(&mut parsed);
             return Ok(Some(parsed));
         }
         Err(err @ LinkError::Unavailable(_)) => return Err(map_native_err(err)),
@@ -1943,15 +2091,17 @@ pub async fn set_provider_api_key_native(
 // Gap #1: Gateway-wide pending approvals (`plugin-rpc-v1` + WS `approval.pending`)
 // ---------------------------------------------------------------------------------------
 
-pub async fn list_pending_approvals_hybrid(
+pub async fn list_pending_approvals_hybrid_checked(
     state: &AppState,
     cfg: &IrisConfig,
-) -> Vec<GatewayPendingApproval> {
-    list_pending_approvals_hybrid_with(
+    agent_ids: Option<&[String]>,
+) -> Result<Vec<GatewayPendingApproval>, String> {
+    list_pending_approvals_hybrid_checked_with(
         &state.links,
         &state.gateway,
         Some(&state.session_cache),
         cfg,
+        agent_ids,
     )
     .await
 }
@@ -1961,67 +2111,94 @@ pub(crate) async fn list_pending_approvals_hybrid_with(
     gateway: &crate::gateway::GatewayClient,
     session_cache: Option<&SessionCacheStore>,
     cfg: &IrisConfig,
+    agent_ids: Option<&[String]>,
 ) -> Vec<GatewayPendingApproval> {
-    let mut out = Vec::new();
-    let futs = cfg.agents.iter().map(|agent| {
-        let agent_id = agent.id.clone();
-        let host_id = agent.host_id.clone();
-        async move {
-            if let Some((host_link, profile)) = links.host_link_for_agent(cfg, &agent_id) {
-                let (link_state, _, _, _) = host_link.host_status();
-                if !host_link.is_connected()
-                    && matches!(link_state.as_str(), "idle" | "connecting")
-                    && session_cache.is_some_and(|c| c.get_host(&host_id).is_some())
-                {
-                    return Vec::new();
-                }
-                // Try `plugin.iris-gateway-bridge.approvals` first (covers cron/messaging too).
-                return match host_link
-                    .rpc_call(
-                        profile.as_deref(),
-                        &bridge_method("approvals"),
-                        json!({}),
-                        Duration::from_secs(4),
-                    )
-                    .await
-                {
-                    Ok(val) => parse_pending_approvals(&agent_id, &host_id, &val),
-                    Err(err) if is_method_not_found(&err) => {
-                        // Native WS fallback: inspect live sessions via `session.list(scope="live")`
-                        // -> `approval.pending` for each running session.
-                        collect_ws_pending_approvals(
-                            &host_link,
-                            profile.as_deref(),
-                            &agent_id,
-                            &host_id,
-                        )
-                        .await
-                    }
-                    Err(_) => Vec::new(),
-                };
-            }
-            // Explicit LegacyHttpApi host (remote or switched to older mode): use `:8642` bridge route.
-            gateway
-                .list_agent_pending_approvals(cfg, &agent_id)
-                .await
-        }
-    });
-    for mut list in join_all(futs).await {
-        out.append(&mut list);
-    }
-    out
+    list_pending_approvals_hybrid_checked_with(links, gateway, session_cache, cfg, agent_ids)
+        .await
+        .unwrap_or_default()
 }
 
-async fn collect_ws_pending_approvals(
+pub(crate) async fn list_pending_approvals_hybrid_checked_with(
+    links: &crate::session_link::SessionLinks,
+    gateway: &crate::gateway::GatewayClient,
+    session_cache: Option<&SessionCacheStore>,
+    cfg: &IrisConfig,
+    agent_ids: Option<&[String]>,
+) -> Result<Vec<GatewayPendingApproval>, String> {
+    let scope: Option<HashSet<&str>> =
+        agent_ids.map(|ids| ids.iter().map(String::as_str).collect());
+    if scope.as_ref().is_some_and(HashSet::is_empty) {
+        return Ok(Vec::new());
+    }
+    let strict = scope.is_some();
+    let mut out = Vec::new();
+    let futs = cfg
+        .agents
+        .iter()
+        .filter(|agent| scope.as_ref().is_none_or(|s| s.contains(agent.id.as_str())))
+        .map(|agent| {
+            let agent_id = agent.id.clone();
+            let host_id = agent.host_id.clone();
+            async move {
+                if let Some((host_link, profile)) = links.host_link_for_agent(cfg, &agent_id) {
+                    let (link_state, _, _, _) = host_link.host_status();
+                    if !host_link.is_connected()
+                        && matches!(link_state.as_str(), "idle" | "connecting")
+                        && session_cache.is_some_and(|c| c.get_host(&host_id).is_some())
+                    {
+                        return Err(format!("host {host_id} session link is not connected"));
+                    }
+                    // Try `plugin.iris-gateway-bridge.approvals` first (covers cron/messaging too).
+                    return match host_link
+                        .rpc_call(
+                            profile.as_deref(),
+                            &bridge_method("approvals"),
+                            json!({}),
+                            Duration::from_secs(4),
+                        )
+                        .await
+                    {
+                        Ok(val) => Ok(parse_pending_approvals(&agent_id, &host_id, &val)),
+                        Err(err) if is_method_not_found(&err) => {
+                            // Native WS fallback: inspect live sessions via `session.list(scope="live")`
+                            // -> `approval.pending` for each running session.
+                            collect_ws_pending_approvals_checked(
+                                &host_link,
+                                profile.as_deref(),
+                                &agent_id,
+                                &host_id,
+                            )
+                            .await
+                        }
+                        Err(err) => Err(map_native_err(err)),
+                    };
+                }
+                // Explicit LegacyHttpApi host (remote or switched to older mode): use `:8642` bridge route.
+                gateway
+                    .list_agent_pending_approvals_checked(cfg, &agent_id)
+                    .await
+            }
+        });
+    for result in join_all(futs).await {
+        match result {
+            Ok(mut list) => out.append(&mut list),
+            Err(err) if strict => return Err(err),
+            Err(_) => {}
+        }
+    }
+    Ok(out)
+}
+
+async fn collect_ws_pending_approvals_checked(
     host_link: &std::sync::Arc<HostLink>,
     profile: Option<&str>,
     agent_id: &str,
     host_id: &str,
-) -> Vec<GatewayPendingApproval> {
+) -> Result<Vec<GatewayPendingApproval>, String> {
     if !host_link.is_connected() {
-        return Vec::new();
+        return Err(format!("host {host_id} session link is not connected"));
     }
-    let Ok(list) = host_link
+    let list = host_link
         .rpc_call(
             profile,
             "session.list",
@@ -2029,9 +2206,7 @@ async fn collect_ws_pending_approvals(
             Duration::from_secs(4),
         )
         .await
-    else {
-        return Vec::new();
-    };
+        .map_err(map_native_err)?;
     let sids: Vec<String> = list
         .get("sessions")
         .and_then(Value::as_array)
@@ -2043,7 +2218,7 @@ async fn collect_ws_pending_approvals(
         .unwrap_or_default();
     let mut out = Vec::new();
     for sid in sids {
-        if let Ok(val) = host_link
+        match host_link
             .rpc_call(
                 profile,
                 "approval.pending",
@@ -2052,49 +2227,53 @@ async fn collect_ws_pending_approvals(
             )
             .await
         {
-            if let Some(items) = val.get("approvals").and_then(Value::as_array) {
-                for item in items {
-                    let Some(request_id) = item.get("request_id").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    out.push(GatewayPendingApproval {
-                        agent_id: agent_id.to_string(),
-                        host_id: host_id.to_string(),
-                        session_id: sid.clone(),
-                        run_id: None,
-                        request_id: request_id.to_string(),
-                        execution_generation: item
-                            .get("execution_generation")
-                            .and_then(Value::as_i64),
-                        tool: item.get("tool").and_then(Value::as_str).map(str::to_string),
-                        command: item
-                            .get("command")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        description: item
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        reason: item
-                            .get("reason")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        choices: item
-                            .get("choices")
-                            .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|c| c.as_str().map(str::to_string))
-                                    .collect()
-                            })
-                            .unwrap_or_else(|| vec!["once".into(), "session".into(), "deny".into()]),
-                        timeout_seconds: approval_timeout_seconds(item),
-                    });
+            Ok(val) => {
+                if let Some(items) = val.get("approvals").and_then(Value::as_array) {
+                    for item in items {
+                        let Some(request_id) = item.get("request_id").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        out.push(GatewayPendingApproval {
+                            agent_id: agent_id.to_string(),
+                            host_id: host_id.to_string(),
+                            session_id: sid.clone(),
+                            run_id: None,
+                            request_id: request_id.to_string(),
+                            execution_generation: item
+                                .get("execution_generation")
+                                .and_then(Value::as_i64),
+                            tool: item.get("tool").and_then(Value::as_str).map(str::to_string),
+                            command: item
+                                .get("command")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            description: item
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            reason: item
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            choices: item
+                                .get("choices")
+                                .and_then(Value::as_array)
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|c| c.as_str().map(str::to_string))
+                                        .collect()
+                                })
+                                .unwrap_or_else(|| vec!["once".into(), "session".into(), "deny".into()]),
+                            timeout_seconds: approval_timeout_seconds(item),
+                        });
+                    }
                 }
             }
+            Err(LinkError::Refused { .. }) => {}
+            Err(err) => return Err(map_native_err(err)),
         }
     }
-    out
+    Ok(out)
 }
 
 fn parse_pending_approvals(
@@ -3325,6 +3504,293 @@ mod tests {
         (state, tickets)
     }
 
+    /// The fixture's host on this computer, and `host-far`, reached over the HTTP API at `far`.
+    fn with_far_host(state: &AppState, far: &str) -> IrisConfig {
+        let mut cfg = state.snapshot_config().unwrap();
+        let mut host = cfg.hosts[0].clone();
+        host.id = "host-far".into();
+        host.base_url = far.into();
+        host.session_connection = crate::config::SessionConnection::Api;
+        let mut agent = cfg.agents[0].clone();
+        agent.id = "far".into();
+        agent.host_id = host.id.clone();
+        cfg.hosts.push(host);
+        cfg.agents.push(agent);
+        cfg
+    }
+
+    fn cached_row(id: &str) -> NormalizedSession {
+        serde_json::from_value(json!({
+            "id": id, "title": id, "preview": "", "hostId": "host-a", "agentId": "alpha", "agentName": "Alpha",
+            "agentColor": "blue", "projectName": "Demo", "status": "idle", "pinned": false, "archived": false,
+            "createdAt": 1, "updatedAt": 2, "messageCount": 3,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_cached_list_of_one_host_asks_no_other_host() {
+        let far = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        far.set_nonblocking(true).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Its session connection is not open yet, as right after the start of Iris.
+        let state = crate::media_stream::tests::fixture(&dir, "http://127.0.0.1:9");
+        state.session_cache.set_host("host-a", &[cached_row("one")]);
+        let cfg = with_far_host(&state, &format!("http://{}", far.local_addr().unwrap()));
+
+        let near = list_host_sessions(&state, cfg.clone(), "host-a", &SessionListQuery::default()).await.unwrap();
+        assert_eq!(near.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["one"]);
+        assert!(near.errors.is_empty());
+        assert_eq!(near.health.unwrap().status, "connecting");
+        assert!(near.approvals.unwrap().is_empty());
+        assert_eq!(far.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "the other host was asked");
+
+        let unknown = list_host_sessions(&state, cfg, "host-gone", &SessionListQuery::default()).await;
+        assert_eq!(unknown.unwrap_err(), "unknown host id 'host-gone'");
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_host_answers_for_itself_and_a_caller_without_a_host_gets_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::media_stream::tests::fixture(&dir, "http://127.0.0.1:9");
+        state.session_cache.set_host("host-a", &[cached_row("one")]);
+        let cfg = with_far_host(&state, "http://127.0.0.1:1");
+
+        let far = list_host_sessions(&state, cfg.clone(), "host-far", &SessionListQuery::default()).await.unwrap();
+        assert!(far.sessions.is_empty());
+        assert_eq!(far.errors.iter().map(|e| e.agent_id.as_str()).collect::<Vec<_>>(), ["far"]);
+        let health = far.health.unwrap();
+        assert_eq!((health.host_id.as_str(), health.online), ("host-far", false));
+
+        let all = list_all_sessions_hybrid(&state, &cfg, &SessionListQuery::default()).await;
+        assert_eq!((all.sessions.len(), all.errors.len()), (1, 1));
+        let sent = serde_json::to_value(&all).unwrap();
+        assert_eq!((sent.get("health"), sent.get("approvals")), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_list_with_an_agent_missing_is_never_cached_as_the_whole_one() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let failing = Arc::new(AtomicBool::new(false));
+        let fails = Arc::clone(&failing);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let worker = uri.query().is_some_and(|q| q.contains("profile=worker"));
+            let status = if worker && fails.load(Ordering::SeqCst) { 500 } else { 200 };
+            let id = if worker { "of-worker" } else { "of-alpha" };
+            async move {
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap(),
+                    axum::Json(json!({ "sessions": [{ "id": id, "title": id, "started_at": 1 }], "total": 1 })),
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = native_fixture(&dir, origin);
+        let mut cfg = state.snapshot_config().unwrap();
+        let mut worker = cfg.agents[0].clone();
+        worker.id = "worker".into();
+        worker.profile = Some("worker".into());
+        cfg.agents.push(worker);
+        let cached = || {
+            let mut ids: Vec<String> =
+                state.session_cache.get_host("host-a").unwrap().into_iter().map(|s| s.id).collect();
+            ids.sort();
+            ids
+        };
+
+        let whole = list_host_sessions(&state, cfg.clone(), "host-a", &SessionListQuery::default()).await.unwrap();
+        assert!(whole.errors.is_empty(), "{:?}", whole.errors);
+        assert_eq!(cached(), ["of-alpha", "of-worker"]);
+
+        failing.store(true, Ordering::SeqCst);
+        let part = list_host_sessions(&state, cfg, "host-a", &SessionListQuery::default()).await.unwrap();
+        assert_eq!(part.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["of-alpha"]);
+        assert_eq!(part.errors.iter().map(|e| e.agent_id.as_str()).collect::<Vec<_>>(), ["worker"]);
+        assert_eq!(cached(), ["of-alpha", "of-worker"]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn concurrent_per_host_refreshes_preserve_every_host_in_session_cache() {
+        use std::sync::Arc;
+        use tokio::sync::Barrier;
+
+        let barrier = Arc::new(Barrier::new(2));
+        let make_server = |session_id: &'static str, gate: Arc<Barrier>| async move {
+            let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+                let gate = Arc::clone(&gate);
+                async move {
+                    if uri.path() == "/api/sessions"
+                        && uri.query().is_some_and(|q| q.contains("archived=exclude"))
+                    {
+                        gate.wait().await;
+                    }
+                    let body = if uri.path() == "/api/status" {
+                        json!({ "status": "ok", "version": "1.0.0" })
+                    } else {
+                        json!({ "sessions": [{ "id": session_id, "title": session_id, "started_at": 1 }], "total": 1 })
+                    };
+                    axum::Json(body)
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let task = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            (origin, task)
+        };
+
+        let (origin_a, server_a) = make_server("from-a", Arc::clone(&barrier)).await;
+        let (origin_b, server_b) = make_server("from-b", Arc::clone(&barrier)).await;
+        let dir = tempfile::tempdir().unwrap();
+
+        // Two local native hosts routed to distinct synthetic servers.
+        use crate::session_link::ticket_client::{
+            DialError, DialWsFuture, HostDialer, HttpTicketGrant, MintHttpFuture,
+        };
+        use crate::session_link::SessionLinks;
+        use crate::EventEmitter;
+        struct FixedDialer(String);
+        impl HostDialer for FixedDialer {
+            fn dial_ws(&self) -> DialWsFuture {
+                Box::pin(async { Err(DialError::Unsupported("unused".into())) })
+            }
+            fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
+                let api_origin = self.0.clone();
+                Box::pin(async move {
+                    Ok(HttpTicketGrant { api_origin, ticket: "t-1".into(), expires_in: 30 })
+                })
+            }
+            fn probe_succeeded(&self) -> bool {
+                true
+            }
+            fn invalidate_channel(&self) {}
+        }
+
+        let mut state = crate::media_stream::tests::fixture(&dir, &origin_a);
+        let oa = origin_a.clone();
+        let ob = origin_b.clone();
+        state.links = Arc::new(SessionLinks::with_dialer_factory(
+            EventEmitter::for_channel(state.web_events.clone()),
+            Arc::new(move |host_id, _| {
+                let o = if host_id == "host-b" { ob.clone() } else { oa.clone() };
+                Arc::new(FixedDialer(o))
+            }),
+        ));
+        let mut cfg = state.snapshot_config().unwrap();
+        let mut host_b = cfg.hosts[0].clone();
+        host_b.id = "host-b".into();
+        host_b.name = "Host B".into();
+        host_b.base_url = origin_b.clone();
+        let mut agent_b = cfg.agents[0].clone();
+        agent_b.id = "beta".into();
+        agent_b.host_id = "host-b".into();
+        cfg.hosts.push(host_b);
+        cfg.agents.push(agent_b);
+
+        let query = SessionListQuery::default();
+        let (res_a, res_b) = tokio::join!(
+            list_host_sessions(&state, cfg.clone(), "host-a", &query),
+            list_host_sessions(&state, cfg.clone(), "host-b", &query),
+        );
+        assert!(res_a.unwrap().errors.is_empty());
+        assert!(res_b.unwrap().errors.is_empty());
+
+        // Reload directly from session-cache.json on disk: both hosts must be present.
+        let reloaded = SessionCacheStore::beside_config(&state.config_path);
+        let ids_a: Vec<String> = reloaded.get_host("host-a").expect("host-a cached").into_iter().map(|s| s.id).collect();
+        let ids_b: Vec<String> = reloaded.get_host("host-b").expect("host-b cached").into_iter().map(|s| s.id).collect();
+        assert_eq!(ids_a, ["from-a"]);
+        assert_eq!(ids_b, ["from-b"]);
+        assert!(!state.config_path.with_file_name("session-cache.json.tmp").exists());
+
+        server_a.abort();
+        server_b.abort();
+    }
+
+    #[test]
+    fn separate_session_cache_stores_do_not_clobber_each_other_across_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.json");
+        // Two independent stores (mirroring desktop Iris + iris-web sharing one config dir).
+        let store_a = SessionCacheStore::beside_config(&config_path);
+        let store_b = SessionCacheStore::beside_config(&config_path);
+        let mut row_b = cached_row("b-1");
+        row_b.host_id = "host-b".into();
+        row_b.agent_id = "beta".into();
+
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                for i in 0..8 {
+                    store_a.set_host("host-a", &[cached_row(&format!("a-{i}"))]);
+                }
+            });
+            let b = scope.spawn(|| {
+                for i in 0..8 {
+                    let mut row = row_b.clone();
+                    row.id = format!("b-{i}");
+                    store_b.set_host("host-b", &[row]);
+                }
+            });
+            a.join().unwrap();
+            b.join().unwrap();
+        });
+
+        let reloaded = SessionCacheStore::beside_config(&config_path);
+        assert_eq!(reloaded.get_host("host-a").expect("host-a preserved")[0].id, "a-7");
+        assert_eq!(reloaded.get_host("host-b").expect("host-b preserved")[0].id, "b-7");
+        assert!(!dir.path().join("session-cache.json.tmp").exists());
+    }
+
+    #[tokio::test]
+    async fn list_host_sessions_handles_empty_config_zero_agent_host_and_orphan_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::media_stream::tests::fixture(&dir, "http://127.0.0.1:1");
+
+        // Empty host and agent lists reject any hostId cleanly.
+        let mut empty_cfg = state.snapshot_config().unwrap();
+        empty_cfg.hosts.clear();
+        empty_cfg.agents.clear();
+        assert_eq!(
+            list_host_sessions(&state, empty_cfg, "host-a", &SessionListQuery::default())
+                .await
+                .unwrap_err(),
+            "unknown host id 'host-a'"
+        );
+
+        // A configured host with zero agents still reports its health and empty lists.
+        let mut no_agent_cfg = with_far_host(&state, "http://127.0.0.1:1");
+        no_agent_cfg.agents.retain(|a| a.host_id != "host-far");
+        let zero_agent = list_host_sessions(&state, no_agent_cfg, "host-far", &SessionListQuery::default())
+            .await
+            .unwrap();
+        assert!(zero_agent.sessions.is_empty());
+        assert!(zero_agent.errors.is_empty());
+        assert!(zero_agent.approvals.unwrap().is_empty());
+        assert_eq!(zero_agent.health.unwrap().host_id, "host-far");
+
+        // An orphan agent referencing a missing host surfaces an AgentFetchError with health=None.
+        let mut orphan_cfg = state.snapshot_config().unwrap();
+        let mut orphan = orphan_cfg.agents[0].clone();
+        orphan.id = "orphan".into();
+        orphan.host_id = "host-missing".into();
+        orphan_cfg.agents.push(orphan);
+        let orphan_res = list_host_sessions(&state, orphan_cfg, "host-missing", &SessionListQuery::default())
+            .await
+            .unwrap();
+        assert!(orphan_res.sessions.is_empty());
+        assert!(orphan_res.health.is_none());
+        assert_eq!(orphan_res.errors.iter().map(|e| e.agent_id.as_str()).collect::<Vec<_>>(), ["orphan"]);
+    }
+
     #[tokio::test]
     async fn a_native_answer_past_the_limit_is_refused() {
         use futures_util::StreamExt;
@@ -3452,17 +3918,59 @@ mod tests {
         server.abort();
     }
 
+    /// A gateway with independent answers for `/api/iris/sessions/search` and stock `/api/sessions/search`.
+    async fn search_test_gateway(
+        bridge_status: u16,
+        bridge_body: Value,
+        stock_status: u16,
+        stock_body: Value,
+    ) -> (String, std::sync::Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&seen);
+        let app = axum::Router::new().fallback(
+            move |method: axum::http::Method, uri: axum::http::Uri| {
+                log.lock().unwrap().push(format!("{method} {uri}"));
+                let is_bridge = uri.path().ends_with("/api/iris/sessions/search");
+                let status = axum::http::StatusCode::from_u16(if is_bridge {
+                    bridge_status
+                } else {
+                    stock_status
+                })
+                .unwrap();
+                let body = if is_bridge {
+                    bridge_body.clone()
+                } else {
+                    stock_body.clone()
+                };
+                async move { (status, axum::Json(body)) }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (origin, seen, server)
+    }
+
     #[tokio::test]
-    async fn words_are_looked_up_in_messages_as_a_phrase_and_one_by_one() {
-        let (origin, seen, server) = answering_gateway(
+    async fn bridge_session_search_answers_in_one_request_and_preserves_exact_flags() {
+        let (origin, seen, server) = search_test_gateway(
             200,
-            json!({ "results": [
-                { "session_id": "local-9", "title": "Dark mode", "role": "assistant",
-                  "snippet": "...a >>>white<<< >>>flash<<< on load...", "last_active": 300.5, "archived": 1 },
-                { "session_id": "local-4", "title": null, "role": null, "snippet": "Hello",
-                  "last_active": null, "session_started": 200 },
-                { "title": "a row without an id" },
-            ] }),
+            json!({
+                "bridge": { "version": 1 },
+                "results": [
+                    { "session_id": "local-9", "title": "Dark mode", "role": "assistant",
+                      "snippet": "...a >>>white<<< >>>flash<<< on load...", "last_active": 300.5, "archived": true, "exact": true },
+                    { "session_id": "local-7", "title": "Theme notes", "role": "user",
+                      "snippet": "...>>>white<<< then >>>flash<<<...", "last_active": 250.0, "archived": false, "exact": false },
+                    { "session_id": "local-9", "title": "Duplicate ignored", "role": "user", "snippet": "dup", "exact": false },
+                    { "session_id": "local-4", "title": null, "role": null, "snippet": "Session ID: local-4",
+                      "last_active": null, "session_started": 200 },
+                ]
+            }),
+            500,
+            json!({ "detail": "stock route should not be called" }),
         )
         .await;
         let dir = tempfile::tempdir().unwrap();
@@ -3471,7 +3979,6 @@ mod tests {
 
         let found = search_messages(&state, &cfg, "alpha", "  white   flash ").await.unwrap();
         assert!(found.supported);
-        // Both requests found the same two chats: each is listed once, as the phrase match.
         assert_eq!(
             found.hits,
             [
@@ -3485,9 +3992,18 @@ mod tests {
                     exact: true,
                 },
                 MessageSearchHit {
+                    session_id: "local-7".into(),
+                    title: Some("Theme notes".into()),
+                    snippet: "...>>>white<<< then >>>flash<<<...".into(),
+                    role: Some("user".into()),
+                    last_active: Some(250.0),
+                    archived: false,
+                    exact: false,
+                },
+                MessageSearchHit {
                     session_id: "local-4".into(),
                     title: None,
-                    snippet: "Hello".into(),
+                    snippet: "Session ID: local-4".into(),
                     role: None,
                     last_active: Some(200.0),
                     archived: false,
@@ -3495,16 +4011,84 @@ mod tests {
                 },
             ]
         );
-        let mut asked: Vec<String> = seen.lock().unwrap().iter().map(|(line, _)| line.clone()).collect();
-        asked.sort();
+        // Win invariant: 1 single bridge request (never calls stock /api/sessions/search).
         assert_eq!(
-            asked,
-            [
-                "GET /api/sessions/search?q=%22white%20flash%22&limit=30&exclude_sources=tool,subagent,delegate",
-                "GET /api/sessions/search?q=white%20flash&limit=30&exclude_sources=tool,subagent,delegate",
-            ]
+            *seen.lock().unwrap(),
+            ["GET /api/iris/sessions/search?q=white%20%20%20flash&limit=30&exclude_sources=tool,subagent,delegate"]
         );
+
+        // Empty/whitespace query makes zero gateway calls.
+        let empty = search_messages(&state, &cfg, "alpha", "   ").await.unwrap();
+        assert!(empty.supported && empty.hits.is_empty());
+        assert_eq!(seen.lock().unwrap().len(), 1);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn words_are_looked_up_in_messages_as_a_phrase_and_one_by_one() {
+        let stock_payload = json!({ "results": [
+            { "session_id": "local-9", "title": "Dark mode", "role": "assistant",
+              "snippet": "...a >>>white<<< >>>flash<<< on load...", "last_active": 300.5, "archived": 1 },
+            { "session_id": "local-4", "title": null, "role": null, "snippet": "Hello",
+              "last_active": null, "session_started": 200 },
+            { "title": "a row without an id" },
+        ] });
+        for (bridge_status, bridge_body) in [
+            (404, json!({ "detail": "Not Found" })),
+            (405, json!({ "detail": "Method Not Allowed" })),
+            (501, json!({ "error": { "code": "fallback_required" } })),
+            (200, json!({ "bridge": { "version": 1 }, "fallback": true, "results": [] })),
+            (200, json!({ "results": [] })), // missing bridge marker falls back
+        ] {
+            let (origin, seen, server) =
+                search_test_gateway(bridge_status, bridge_body, 200, stock_payload.clone()).await;
+            let dir = tempfile::tempdir().unwrap();
+            let (state, _) = native_fixture(&dir, origin);
+            let cfg = state.snapshot_config().unwrap();
+
+            let found = search_messages(&state, &cfg, "alpha", "  white   flash ").await.unwrap();
+            assert!(found.supported);
+            // Both stock requests found the same two chats: each is listed once, as the phrase match.
+            assert_eq!(
+                found.hits,
+                [
+                    MessageSearchHit {
+                        session_id: "local-9".into(),
+                        title: Some("Dark mode".into()),
+                        snippet: "...a >>>white<<< >>>flash<<< on load...".into(),
+                        role: Some("assistant".into()),
+                        last_active: Some(300.5),
+                        archived: true,
+                        exact: true,
+                    },
+                    MessageSearchHit {
+                        session_id: "local-4".into(),
+                        title: None,
+                        snippet: "Hello".into(),
+                        role: None,
+                        last_active: Some(200.0),
+                        archived: false,
+                        exact: true,
+                    },
+                ]
+            );
+            let mut stock_asked: Vec<String> = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.starts_with("GET /api/sessions/search"))
+                .cloned()
+                .collect();
+            stock_asked.sort();
+            assert_eq!(
+                stock_asked,
+                [
+                    "GET /api/sessions/search?q=%22white%20flash%22&limit=30&exclude_sources=tool,subagent,delegate",
+                    "GET /api/sessions/search?q=white%20flash&limit=30&exclude_sources=tool,subagent,delegate",
+                ]
+            );
+            server.abort();
+        }
     }
 
     #[test]
@@ -3514,6 +4098,12 @@ mod tests {
         assert_eq!(message_search_queries("\"a b\" c"), [("\"a b\" c".to_string(), true)]);
         assert_eq!(message_search_queries(&"x".repeat(900))[0].0.len(), MESSAGE_SEARCH_MAX_CHARS);
         assert_eq!(urlencoding_simple("a&profile=b#c"), "a%26profile%3Db%23c");
+        assert_eq!(
+            build_bridge_search_path("a&b#c \"d\"", "profile=work"),
+            "/api/iris/sessions/search?q=a%26b%23c%20%22d%22&limit=30&exclude_sources=tool,subagent,delegate&profile=work"
+        );
+        assert!(parse_bridge_search_hits(&json!({ "results": [] })).is_none());
+        assert!(parse_bridge_search_hits(&json!({ "bridge": { "version": 1 }, "fallback": true, "results": [] })).is_none());
     }
 
     #[tokio::test]

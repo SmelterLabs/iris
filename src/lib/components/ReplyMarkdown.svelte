@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { isArtifactPreviewable, openInArtifacts } from '../artifacts';
   import {
     classifyMediaExtension,
@@ -8,7 +8,13 @@
     type InlineMediaResult,
   } from '../inlineMedia';
   import { openLocalMedia, resolveInlineMedia } from '../inlineMediaIpc';
-  import { renderMarkdown } from '../markdown';
+  import {
+    highlightPendingCodeElement,
+    renderMarkdown,
+    ReplyStream,
+    StreamingListBlockquote,
+    StreamingTable,
+  } from '../markdown';
   import { loadClickedMedia, showAllowedMedia } from '../remoteMedia.svelte';
   import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
 
@@ -38,14 +44,99 @@
   }: Props = $props();
 
   let containerEl = $state<HTMLDivElement | null>(null);
-  const renderedHtml = $derived(renderMarkdown(text, { cache: !streaming }));
+  let streamContainerEl = $state<HTMLElement | null>(null);
+  let tableBodyEl = $state<HTMLTableSectionElement | null>(null);
+  // Props can be getters over a new session summary or turn on every refresh.
+  // Only changes to their primitive values should render the text or restart slot observation.
+  const plainText = $derived(text);
+  const mediaAgent = $derived(agentId);
+  const isStreaming = $derived(streaming);
+  const reply = new ReplyStream();
+  const listQuoteStream = new StreamingListBlockquote();
+  const tableStream = new StreamingTable();
+  let fallbackText = $state<string | null>(null);
+  const activeTable = $derived(
+    isStreaming ? tableStream.update(plainText) : (tableStream.reset(), null),
+  );
+  const tablePrefixHtml = $derived(activeTable?.prefixHtml ?? '');
+  const tableHeadRowHtml = $derived(activeTable?.headRowHtml ?? '');
+  const activeStream = $derived(
+    isStreaming && !activeTable ? listQuoteStream.update(plainText) : (listQuoteStream.reset(), null),
+  );
+  const streamPrefixHtml = $derived(activeStream?.prefixHtml ?? '');
+  const streamTag = $derived(activeStream?.tag ?? null);
+  const pieces = $derived(
+    activeTable || activeStream
+      ? []
+      : fallbackText === plainText
+        ? [renderMarkdown(plainText, { cache: !isStreaming, streaming: isStreaming })]
+        : reply.draw(plainText, isStreaming),
+  );
+  const domSwapKey = $derived(
+    activeTable
+      ? `table:${activeTable.id}`
+      : activeStream
+        ? `stream:${activeStream.id}`
+        : pieces,
+  );
 
-  // {@html} replaces even finished fences on every delta. Match them by order
-  // within this append-only reply so reading and keyboard scrolling can continue.
+  // The code block that is being written: its finished lines stay, what follows them is replaced.
+  let drawnCode: { body: Element; lines: string[]; count: number; nodes: number } | null = null;
+  function clearDrawnCode(): void {
+    if (drawnCode?.body.isConnected) drawnCode.body.replaceChildren();
+    drawnCode = null;
+  }
+  onDestroy(() => {
+    drawnCode = null;
+    previousSlots.clear();
+  });
+  $effect(() => {
+    const open = pieces.at(-1);
+    void mediaAgent;
+    if (!containerEl || !open || typeof open === 'string') {
+      clearDrawnCode();
+      return;
+    }
+    const block = containerEl.lastElementChild;
+    const body = block?.matches('.iris-code-block') ? block.querySelector(':scope > pre > code') : null;
+    if (!body) {
+      clearDrawnCode();
+      reply.reset();
+      fallbackText = plainText;
+      return;
+    }
+    try {
+      if (
+        drawnCode?.body !== body ||
+        drawnCode.lines !== open.lines ||
+        drawnCode.count > open.lines.length ||
+        body.childNodes.length < drawnCode.nodes
+      ) {
+        if (drawnCode && drawnCode.body !== body && drawnCode.body.isConnected) drawnCode.body.replaceChildren();
+        body.replaceChildren();
+        drawnCode = { body, lines: open.lines, count: 0, nodes: 0 };
+      }
+      while (body.childNodes.length > drawnCode.nodes) body.lastChild!.remove();
+      if (drawnCode.count < open.lines.length) {
+        body.insertAdjacentHTML('beforeend', open.lines.slice(drawnCode.count).join(''));
+        drawnCode.count = open.lines.length;
+        drawnCode.nodes = body.childNodes.length;
+      }
+      if (open.rest) body.insertAdjacentHTML('beforeend', open.rest);
+    } catch {
+      clearDrawnCode();
+      reply.reset();
+      fallbackText = plainText;
+    }
+  });
+
+  // {@html} replaces a fence once when the block it is in is finished, and on every delta while
+  // that block is a list or a quote. Match them by order within this append-only reply so
+  // reading and keyboard scrolling can continue.
   $effect.pre(() => {
     const root = containerEl;
-    if (!streaming || !root?.closest('[data-transcript-scroll] [data-block="reply"]')) return;
-    const html = renderedHtml;
+    if (!isStreaming || !root?.closest('[data-transcript-scroll] [data-block="reply"]')) return;
+    const key = domSwapKey;
     const selector = '.iris-code-block > pre';
     const positions = Array.from(root.querySelectorAll<HTMLElement>(selector), (body, index) => ({
       index,
@@ -55,7 +146,7 @@
     })).filter(({ top, left, focused }) => top || left || focused);
     if (!positions.length) return;
     void tick().then(() => {
-      if (!root.isConnected || html !== renderedHtml) return;
+      if (!root.isConnected || key !== domSwapKey) return;
       const bodies = root.querySelectorAll<HTMLElement>(selector);
       for (const { index, top, left, focused } of positions) {
         const body = bodies[index];
@@ -282,22 +373,148 @@
     slot.appendChild(fileEl);
   }
 
-  // Files from the web that the user loaded stay loaded when the text is drawn again.
-  $effect(() => {
-    void renderedHtml;
-    void mediaAgent;
-    if (containerEl) showAllowedMedia(containerEl);
+  let drawnStream: {
+    el: HTMLElement;
+    id: number;
+    chunks: number;
+    settledNodes: number;
+  } | null = null;
+  let drawnTable: { body: HTMLTableSectionElement; id: number; chunks: number; hasPending: boolean } | null = null;
+  let previousSlots = new Map<string, HTMLElement[]>();
+
+  onDestroy(() => {
+    drawnStream = null;
+    listQuoteStream.reset();
+    drawnTable = null;
+    tableStream.reset();
   });
 
-  // Props can be getters over a new session summary or turn on every refresh.
-  // Only changes to their primitive values should restart slot observation.
-  const mediaAgent = $derived(agentId);
-  const isStreaming = $derived(streaming);
-  let previousSlots = new Map<string, HTMLElement[]>();
+  // Append only newly completed <li> or blockquote <p> chunks into the mounted streaming
+  // container so earlier items keep their DOM identity and layout across streamed deltas.
+  $effect(() => {
+    const snap = activeStream;
+    const el = streamContainerEl;
+    if (!snap || !el) {
+      drawnStream = null;
+      return;
+    }
+    if (
+      !drawnStream ||
+      drawnStream.el !== el ||
+      drawnStream.id !== snap.id ||
+      drawnStream.chunks > snap.completedItems.length ||
+      el.childNodes.length < drawnStream.settledNodes
+    ) {
+      el.replaceChildren();
+      drawnStream = { el, id: snap.id, chunks: 0, settledNodes: 0 };
+    }
+    while (el.childNodes.length > drawnStream.settledNodes) {
+      el.lastChild!.remove();
+    }
+    if (drawnStream.chunks < snap.completedItems.length) {
+      const added = snap.completedItems.slice(drawnStream.chunks).join('');
+      if (added) el.insertAdjacentHTML('beforeend', added);
+      drawnStream.chunks = snap.completedItems.length;
+      drawnStream.settledNodes = el.childNodes.length;
+    }
+    if (snap.pendingHtml) {
+      el.insertAdjacentHTML('beforeend', snap.pendingHtml);
+    }
+  });
+
+  // Append only newly completed <tr> chunks into the mounted streaming <tbody> so
+  // earlier rows keep their DOM identity and layout instead of rebuilding the table.
+  $effect(() => {
+    const table = activeTable;
+    const tbody = tableBodyEl;
+    if (!table || !tbody) {
+      drawnTable = null;
+      return;
+    }
+    if (
+      !drawnTable ||
+      drawnTable.body !== tbody ||
+      drawnTable.id !== table.id ||
+      drawnTable.chunks > table.completedRows.length
+    ) {
+      tbody.replaceChildren();
+      drawnTable = { body: tbody, id: table.id, chunks: 0, hasPending: false };
+    }
+    if (drawnTable.hasPending) {
+      tbody.lastElementChild?.remove();
+      drawnTable.hasPending = false;
+    }
+    if (drawnTable.chunks < table.completedRows.length) {
+      const added = table.completedRows.slice(drawnTable.chunks).join('');
+      if (added) tbody.insertAdjacentHTML('beforeend', added);
+      drawnTable.chunks = table.completedRows.length;
+    }
+    if (table.pendingRowHtml) {
+      tbody.insertAdjacentHTML('beforeend', table.pendingRowHtml);
+      drawnTable.hasPending = true;
+    }
+  });
+
+  // Files from the web that the user loaded stay loaded when the text is drawn again.
+  const remoteMediaTrigger = $derived(
+    activeTable
+      ? activeTable.remoteMediaVersion > 0
+        ? `table:${activeTable.id}:${activeTable.remoteMediaVersion}`
+        : ''
+      : activeStream
+        ? activeStream.remoteMediaVersion > 0
+          ? `stream:${activeStream.id}:${activeStream.remoteMediaVersion}`
+          : ''
+        : pieces,
+  );
+  $effect(() => {
+    const trigger = remoteMediaTrigger;
+    void mediaAgent;
+    if (!containerEl || !trigger) return;
+    showAllowedMedia(containerEl);
+  });
+
+  const mediaSlotTrigger = $derived(
+    activeTable
+      ? `table:${activeTable.id}:${activeTable.mediaVersion}`
+      : activeStream
+        ? activeStream.hasMediaSlots
+          ? `stream:${activeStream.id}:${activeStream.revision}`
+          : `stream:${activeStream.id}`
+        : pieces,
+  );
+
+  // Colour deferred code blocks (beyond the per-message synchronous highlight budget) as they near view.
+  $effect(() => {
+    const root = containerEl;
+    void pieces;
+    void mediaAgent;
+    if (!root || isStreaming) return;
+    const pending = root.querySelectorAll<HTMLElement>('code[data-hljs-pending]');
+    if (pending.length === 0 || typeof IntersectionObserver !== 'function') return;
+    let cancelled = false;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (cancelled) return;
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const el = entry.target as HTMLElement;
+          observer.unobserve(el);
+          if (el.isConnected) highlightPendingCodeElement(el);
+        }
+      },
+      { rootMargin: '400px 0px' },
+    );
+    for (const el of pending) observer.observe(el);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  });
 
   $effect(() => {
     const root = containerEl;
-    const _html = renderedHtml;
+    const _trigger = mediaSlotTrigger;
     const currentAgentId = mediaAgent;
     const streamingNow = isStreaming;
     if (!root) return;
@@ -334,7 +551,7 @@
         });
     };
 
-    // A text edit replaces the entire {@html} tree. Reattach matching slots in
+    // An edit of a block replaces its {@html} tree. Reattach matching slots in
     // occurrence order, including failures that the shared cache does not keep.
     const remaining = previousSlots;
     previousSlots = new Map();
@@ -453,6 +670,18 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div bind:this={containerEl} class="iris-md" onclick={handleClick}>
   {#key mediaAgent}
-    {@html renderedHtml}
+    {#if activeTable}
+      {@html tablePrefixHtml}
+      <div class="iris-table-wrap">
+        <table>
+          <thead>{@html tableHeadRowHtml}</thead>
+          <tbody bind:this={tableBodyEl}></tbody>
+        </table>
+      </div>
+    {:else if streamTag}
+      {#if streamPrefixHtml}{@html streamPrefixHtml}{/if}{#if streamTag === 'ul'}<ul bind:this={streamContainerEl}></ul>{:else if streamTag === 'ol'}<ol bind:this={streamContainerEl}></ol>{:else}<blockquote bind:this={streamContainerEl}></blockquote>{/if}
+    {:else}
+      {#each pieces as html, index (index)}{@html typeof html === 'string' ? html : html.frame}{/each}
+    {/if}
   {/key}
 </div>

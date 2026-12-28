@@ -714,23 +714,26 @@ def read_media_file(raw_path: Any, max_bytes: Optional[int] = None) -> tuple[byt
     return data, mime, name
 
 
+def describe_capabilities() -> dict[str, Any]:
+    """The ``GET /api/iris/attachments/capabilities`` payload. Blocking: call from a worker thread."""
+    return {
+        "bridge": {"version": BRIDGE_API_VERSION},
+        "uploads": {
+            "enabled": uploads_dir() is not None,
+            "max_bytes": MAX_UPLOAD_BYTES,
+            "pictures": pictures_dir() is not None,
+        },
+        "files": True,
+        "vision": _vision_lookup() is not None,
+        "media": True,
+        "separator": os.sep,
+    }
+
+
 async def handle_capabilities(adapter: Any, request: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
-    return _json(
-        {
-            "bridge": {"version": BRIDGE_API_VERSION},
-            "uploads": {
-                "enabled": uploads_dir() is not None,
-                "max_bytes": MAX_UPLOAD_BYTES,
-                "pictures": pictures_dir() is not None,
-            },
-            "files": True,
-            "vision": _vision_lookup() is not None,
-            "media": True,
-            "separator": os.sep,
-        }
-    )
+    return _json(await asyncio.to_thread(describe_capabilities))
 
 
 async def handle_upload(adapter: Any, request: Any) -> Any:
@@ -746,7 +749,7 @@ async def handle_upload(adapter: Any, request: Any) -> Any:
     if isinstance(declared, int) and declared > MAX_UPLOAD_BYTES:
         error = _too_large()
         return _error(error.message, error.status, error.code)
-    folder = pictures_dir() if picture else uploads_dir()
+    folder = await asyncio.to_thread(pictures_dir if picture else uploads_dir)
     if not folder:
         return _error("The gateway has no folder to keep uploads in.", 503, "uploads_unavailable")
 
@@ -798,13 +801,16 @@ async def handle_upload(adapter: Any, request: Any) -> Any:
 async def handle_delete_upload(adapter: Any, request: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
-    try:
-        raw_path = _query(request).get("path")
+    def _delete(raw_path: Any) -> bool:
         try:
-            deleted = await asyncio.to_thread(delete_upload, raw_path, uploads_dir())
+            return delete_upload(raw_path, uploads_dir())
         except AttachmentError:
             # A picture of a steer is kept in its own folder, under the same rules.
-            deleted = await asyncio.to_thread(delete_upload, raw_path, pictures_dir())
+            return delete_upload(raw_path, pictures_dir())
+
+    try:
+        raw_path = _query(request).get("path")
+        deleted = await asyncio.to_thread(_delete, raw_path)
     except AttachmentError as exc:
         return _error(exc.message, exc.status, exc.code)
     except Exception as exc:
@@ -889,7 +895,7 @@ async def handle_media(adapter: Any, request: Any) -> Any:
         if mime.startswith(("audio/", "video/")):
             headers["Accept-Ranges"] = "bytes"
             headers["Cache-Control"] = "private, no-store"
-            if "version" in query and query["version"] != _media_version(os.fstat(fh.fileno())):
+            if "version" in query and query["version"] != _media_version(await asyncio.to_thread(os.fstat, fh.fileno())):
                 return _error("Media changed. Reload to continue.", 412, "media_changed")
             if value is not None:
                 bounds = _media_range(value, size)

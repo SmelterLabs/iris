@@ -42,7 +42,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ticket_client::{
     CliHostDialer, DialError, HostDialer, HttpTicketGrant, LegacyAttachDialer,
@@ -105,6 +105,8 @@ const RECONNECT_CAP_MS: u64 = 80;
 const MAX_RUNS: usize = 240;
 const MAX_HELD_FRAMES: usize = 5000;
 const MAX_WATCHED: usize = 16;
+/// Maximum concurrent session reconciles and re-attaches during reconnect recovery.
+const RECOVER_CONCURRENCY: usize = 8;
 const DETAIL_LIMIT: usize = 4000;
 
 /// Pure wake/suspend detector: returns true when either the monotonic tick gap OR the
@@ -1307,6 +1309,83 @@ enum Out {
 // HostLink: one ticket process + one multiplexed WebSocket per local host
 // ---------------------------------------------------------------------------------------
 
+/// Per-session async mutex table that serializes operations (`session.resume`, `session.mutate`)
+/// targeting the same `(agent_id, session_id)` while allowing different sessions to run in
+/// parallel over the multiplexed host WebSocket. Entries are pruned automatically when their
+/// last holder or waiter drops so inactive sessions never accumulate in memory.
+struct SessionOpLocks {
+    locks: Mutex<HashMap<SessionKey, Weak<tokio::sync::Mutex<()>>>>,
+}
+
+struct SessionOpCleanup<'a> {
+    table: &'a SessionOpLocks,
+    key: SessionKey,
+}
+
+impl Drop for SessionOpCleanup<'_> {
+    fn drop(&mut self) {
+        let mut map = self
+            .table
+            .locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if map.get(&self.key).is_some_and(|w| w.strong_count() == 0) {
+            map.remove(&self.key);
+        }
+    }
+}
+
+struct SessionOpGuard<'a> {
+    // Struct fields drop in declaration order: `_permit` releases the async mutex and drops its
+    // `Arc` before `_cleanup` checks `strong_count() == 0` and prunes the map entry.
+    _permit: tokio::sync::OwnedMutexGuard<()>,
+    _cleanup: SessionOpCleanup<'a>,
+}
+
+impl SessionOpLocks {
+    fn new() -> Self {
+        Self {
+            locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    async fn lock(&self, key: SessionKey) -> SessionOpGuard<'_> {
+        // Declare cleanup before the mutex handle so even if this future is cancelled while
+        // awaiting `lock_owned()`, reverse local drop order drops the future's `Arc` first and
+        // then prunes the map entry if no other holder or waiter remains.
+        let cleanup = SessionOpCleanup {
+            table: self,
+            key: key.clone(),
+        };
+        let mutex = {
+            let mut map = self
+                .locks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+                existing
+            } else {
+                let created = Arc::new(tokio::sync::Mutex::new(()));
+                map.insert(key, Arc::downgrade(&created));
+                created
+            }
+        };
+        let permit = mutex.lock_owned().await;
+        SessionOpGuard {
+            _permit: permit,
+            _cleanup: cleanup,
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+}
+
 pub struct HostLink {
     host_id: String,
     hermes_home: Option<String>,
@@ -1315,7 +1394,7 @@ pub struct HostLink {
     version: String,
     client_kind: &'static str,
     conn: tokio::sync::Mutex<Option<Arc<Conn>>>,
-    ops: tokio::sync::Mutex<()>,
+    ops: SessionOpLocks,
     state: Mutex<HostState>,
     ids: AtomicU64,
     conn_ids: AtomicU64,
@@ -1347,7 +1426,7 @@ impl HostLink {
                 "webapp"
             },
             conn: tokio::sync::Mutex::new(None),
-            ops: tokio::sync::Mutex::new(()),
+            ops: SessionOpLocks::new(),
             state: Mutex::new(HostState::default()),
             ids: AtomicU64::new(1),
             conn_ids: AtomicU64::new(1),
@@ -1495,7 +1574,7 @@ impl HostLink {
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
                     .json(payload);
             }
-            let resp = match req.send().await {
+            let resp = match crate::loopback::send(req).await {
                 Ok(resp) => resp,
                 Err(_) if attempt == 0 => {
                     // Transport error (e.g. gateway restarted on a new ephemeral loopback port):
@@ -1784,7 +1863,7 @@ impl HostLink {
         })?;
         let stream = match tokio::time::timeout(
             Duration::from_secs(8),
-            tokio::net::TcpStream::connect(&address),
+            crate::loopback::connect_loopback(&address),
         )
         .await
         {
@@ -2185,14 +2264,29 @@ impl HostLink {
             let sid = params
                 .get("session_id")
                 .and_then(Value::as_str)
-                .or_else(|| payload.get("session_id").and_then(Value::as_str));
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    payload
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                });
             let title = payload.get("title").and_then(Value::as_str);
-            out.push(Out::SessionsChanged(json!({
+            let mut ev = json!({
                 "hostId": self.host_id,
                 "type": kind,
                 "sessionId": sid,
                 "title": title,
-            })));
+            });
+            if let Some(obj) = ev.as_object_mut() {
+                if let Some(changes) = payload.get("changes").filter(|v| v.is_array()) {
+                    obj.insert("changes".to_string(), changes.clone());
+                }
+                if let Some(full) = payload.get("full_refresh").and_then(Value::as_bool) {
+                    obj.insert("fullRefresh".to_string(), Value::Bool(full));
+                }
+            }
+            out.push(Out::SessionsChanged(ev));
             return out;
         }
         if kind == "cron.changed" {
@@ -2614,7 +2708,9 @@ impl HostLink {
     /// Reconnects using a fresh ticket from the open `tickets --serve` process with full-jitter
     /// exponential backoff, then re-subscribes watched sessions and reconciles unfinished turns.
     async fn recover(self: Arc<Self>) {
-        let mut connected = false;
+        let mut connected_conn: Option<Arc<Conn>> = None;
+        let mut unfinished: Vec<(String, String, Option<String>)> = Vec::new();
+        let mut watched: Vec<(String, Option<String>, String)> = Vec::new();
         for _ in 0..RECOVER_ATTEMPTS {
             let attempt = {
                 let mut state = self.lock();
@@ -2632,37 +2728,44 @@ impl HostLink {
             )
             .max(10);
             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-            if self.connection().await.is_ok() {
-                connected = true;
-                break;
+            if let Ok(conn) = self.connection().await {
+                let mut state = self.lock();
+                if conn.alive.load(Ordering::SeqCst) {
+                    state.recovering = false;
+                    unfinished = state
+                        .runs
+                        .iter()
+                        .filter(|(_, r)| !r.status.is_terminal())
+                        .map(|(admission, r)| {
+                            let prof = state
+                                .sessions
+                                .get(&SessionKey::new(&r.agent_id, &r.session_id))
+                                .and_then(|t| t.profile.clone());
+                            (admission.clone(), r.agent_id.clone(), prof)
+                        })
+                        .collect();
+                    watched = state.watched.iter().cloned().collect();
+                    connected_conn = Some(conn);
+                    break;
+                }
+                // Socket dropped between dial() and taking state lock while recovering == true;
+                // on_disconnect skipped spawning a replacement task, so keep retrying in this loop.
             }
         }
-        let (unfinished, watched): (
-            Vec<(String, String, Option<String>)>,
-            Vec<(String, Option<String>, String)>,
-        ) = {
-            let mut state = self.lock();
-            state.recovering = false;
-            (
+        let Some(conn) = connected_conn else {
+            let unfinished: Vec<(String, String)> = {
+                let mut state = self.lock();
+                state.recovering = false;
                 state
                     .runs
                     .iter()
                     .filter(|(_, r)| !r.status.is_terminal())
-                    .map(|(admission, r)| {
-                        let prof = state
-                            .sessions
-                            .get(&SessionKey::new(&r.agent_id, &r.session_id))
-                            .and_then(|t| t.profile.clone());
-                        (admission.clone(), r.agent_id.clone(), prof)
-                    })
-                    .collect(),
-                state.watched.iter().cloned().collect(),
-            )
-        };
-        if !connected {
+                    .map(|(admission, r)| (admission.clone(), r.agent_id.clone()))
+                    .collect()
+            };
             let out: Vec<Out> = unfinished
                 .iter()
-                .map(|(admission, agent_id, _)| {
+                .map(|(admission, agent_id)| {
                     Out::Frame(RunStreamPayload {
                         agent_id: agent_id.clone(),
                         run_id: run_id_of(admission),
@@ -2676,16 +2779,56 @@ impl HostLink {
                 .collect();
             self.send_out(out);
             return;
-        }
-        for (admission, agent_id, profile) in &unfinished {
-            let _ = self
-                .reconcile(agent_id, profile.as_deref(), admission)
+        };
+        if !unfinished.is_empty() {
+            let concurrency = unfinished.len().min(RECOVER_CONCURRENCY);
+            futures_util::stream::iter(unfinished)
+                .map(|(admission, agent_id, profile)| {
+                    let host = Arc::clone(&self);
+                    let conn = Arc::clone(&conn);
+                    async move {
+                        if !conn.alive.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let _ = host
+                            .reconcile_on_conn(&conn, &agent_id, profile.as_deref(), &admission)
+                            .await;
+                    }
+                })
+                .buffer_unordered(concurrency)
+                .collect::<Vec<()>>()
                 .await;
         }
-        for (agent_id, profile, session_id) in watched {
-            let _ = self
-                .attach_session(&agent_id, profile.as_deref(), &session_id)
+        if !conn.alive.load(Ordering::SeqCst) {
+            return;
+        }
+        if !watched.is_empty() {
+            let concurrency = watched.len().min(RECOVER_CONCURRENCY);
+            futures_util::stream::iter(watched)
+                .map(|(agent_id, profile, session_id)| {
+                    let host = Arc::clone(&self);
+                    let conn = Arc::clone(&conn);
+                    async move {
+                        if !conn.alive.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let _ = host
+                            .attach_session_on_conn(
+                                &conn,
+                                &agent_id,
+                                profile.as_deref(),
+                                &session_id,
+                                false,
+                            )
+                            .await;
+                    }
+                })
+                .buffer_unordered(concurrency)
+                .collect::<Vec<()>>()
                 .await;
+        }
+        if !conn.alive.load(Ordering::SeqCst) {
+            return;
         }
         // Prompt open views to reconcile session metadata after a gateway restart/update.
         self.send_out(vec![Out::SessionsChanged(json!({
@@ -2912,8 +3055,26 @@ impl HostLink {
         force_resume: bool,
     ) -> Result<Option<(Value, usize)>, LinkError> {
         let conn = self.connection().await?;
-        let _op = self.ops.lock().await;
+        self.attach_session_on_conn(&conn, agent_id, profile, session_id, force_resume)
+            .await
+    }
+
+    async fn attach_session_on_conn(
+        &self,
+        conn: &Arc<Conn>,
+        agent_id: &str,
+        profile: Option<&str>,
+        session_id: &str,
+        force_resume: bool,
+    ) -> Result<Option<(Value, usize)>, LinkError> {
+        if !conn.alive.load(Ordering::SeqCst) {
+            return Err(LinkError::Closed);
+        }
         let key = SessionKey::new(agent_id, session_id);
+        let _op = self.ops.lock(key.clone()).await;
+        if !conn.alive.load(Ordering::SeqCst) {
+            return Err(LinkError::Closed);
+        }
         if !force_resume
             && self
                 .lock()
@@ -3026,7 +3187,7 @@ impl HostLink {
             self.send_out(flushed);
         }
         let resolved_unknown = self
-            .settle_lost_turns(&conn, agent_id, profile, session_id, &snapshot)
+            .settle_lost_turns(conn, agent_id, profile, session_id, &snapshot)
             .await;
         Ok(Some((snapshot, resolved_unknown)))
     }
@@ -3340,8 +3501,8 @@ impl HostLink {
     ) -> Result<(), LinkError> {
         self.attach_session(agent_id, profile, session_id).await?;
         let conn = self.connection().await?;
-        let _op = self.ops.lock().await;
         let key = SessionKey::new(agent_id, session_id);
+        let _op = self.ops.lock(key.clone()).await;
         // Session speed is independent of the revision-fenced model mutation.
         let apply_speed = async {
             let Some(fast) = pick.fast else { return Ok(()); };
@@ -3732,6 +3893,24 @@ impl HostLink {
         profile: Option<&str>,
         admission: &str,
     ) -> Result<(), LinkError> {
+        if !self.lock().runs.contains_key(admission) {
+            return Ok(());
+        }
+        let conn = self.connection().await?;
+        self.reconcile_on_conn(&conn, agent_id, profile, admission)
+            .await
+    }
+
+    async fn reconcile_on_conn(
+        &self,
+        conn: &Arc<Conn>,
+        agent_id: &str,
+        profile: Option<&str>,
+        admission: &str,
+    ) -> Result<(), LinkError> {
+        if !conn.alive.load(Ordering::SeqCst) {
+            return Err(LinkError::Closed);
+        }
         let Some(session_id) = self
             .lock()
             .runs
@@ -3741,8 +3920,10 @@ impl HostLink {
             return Ok(());
         };
         let key = SessionKey::new(agent_id, &session_id);
-        let conn = self.connection().await?;
-        let fresh = self.attach_session(agent_id, profile, &session_id).await?;
+        let fresh = self
+            .attach_session_on_conn(conn, agent_id, profile, &session_id, false)
+            .await?
+            .map(|(snap, _)| snap);
         if fresh.is_none() {
             let (last, epoch) = {
                 let state = self.lock();

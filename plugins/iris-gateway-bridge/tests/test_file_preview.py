@@ -433,3 +433,103 @@ def test_install_routes_extends_the_route_table_idempotently(project):
 
     assert fp.install_routes(NoTable) is False
     assert fp.install_routes(None) is False
+
+
+def _backdate_tree(root: Path, seconds: float = 10.0) -> None:
+    import time
+
+    past = time.time() - seconds
+    for dirpath, _dirnames, filenames in os.walk(root, topdown=False):
+        for fname in filenames:
+            os.utime(os.path.join(dirpath, fname), (past, past))
+        os.utime(dirpath, (past, past))
+
+
+def test_read_preview_and_download_construct_one_secret_rule_per_request(project, monkeypatch):
+    sf = sys.modules[f"{fp.__package__}.secret_files"]
+    counts = {"rule": 0, "realpath": 0, "opened": 0}
+    orig_init = sf.SecretRule.__init__
+    orig_realpath = fp.realpath
+    orig_opened = sf.opened_path
+
+    def count_init(self):
+        counts["rule"] += 1
+        return orig_init(self)
+
+    def count_realpath(path):
+        counts["realpath"] += 1
+        return orig_realpath(path)
+
+    def count_opened(handle):
+        counts["opened"] += 1
+        return orig_opened(handle)
+
+    monkeypatch.setattr(sf.SecretRule, "__init__", count_init)
+    monkeypatch.setattr(fp, "realpath", count_realpath)
+    monkeypatch.setattr(sf, "opened_path", count_opened)
+
+    guide = str(project / "docs" / "guide.md")
+    data, mime, name = fp.read_preview(guide)
+    assert (data, mime, name) == (b"# Guide\n", "text/plain", "guide.md")
+    assert counts == {"rule": 1, "realpath": 1, "opened": 1}
+
+    handle, dl_name = fp.download_target(guide)
+    with handle:
+        assert dl_name == "guide.md"
+        assert handle.read() == b"# Guide\n"
+    assert counts == {"rule": 2, "realpath": 2, "opened": 2}
+
+
+def test_new_profile_secret_and_junction_are_refused_immediately_by_read_preview(
+    tmp_path, monkeypatch, no_known_homes, link_in_place_of
+):
+    home = tmp_path / "hermes"
+    (home / "profiles" / "agent-alpha").mkdir(parents=True)
+    (home / "profiles" / "agent-alpha" / "config.yaml").write_text("token: a\n", encoding="utf-8")
+    _backdate_tree(home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    workspace = tmp_path / "demo-app"
+    workspace.mkdir()
+    readme = workspace / "readme.md"
+    readme.write_bytes(b"# Demo\n")
+    # Warm the stat-validated roots cache.
+    sf = sys.modules[f"{fp.__package__}.secret_files"]
+    assert fp.read_preview(str(readme))[0] == b"# Demo\n"
+    assert sf._ROOTS_CACHE is not None
+
+    # Mid-run: create a brand-new profile and a linked profile pointing outside home.
+    new_prof = home / "profiles" / "agent-beta"
+    new_prof.mkdir()
+    (new_prof / ".env").write_text("TOKEN=beta\n", encoding="utf-8")
+    (new_prof / "config.yaml").write_text("token: beta\n", encoding="utf-8")
+
+    outside_a = tmp_path / "outside-a"
+    outside_a.mkdir()
+    (outside_a / "config.yaml").write_text("token: outside-a\n", encoding="utf-8")
+    link_in_place_of(home / "profiles" / "linked-a", outside_a)
+
+    for target in (new_prof / ".env", new_prof / "config.yaml", outside_a / "config.yaml"):
+        with pytest.raises(fp.PreviewError) as exc:
+            fp.read_preview(str(target))
+        assert (exc.value.status, exc.value.code) == (403, "path_denied"), target
+
+    # Rapid second profile within the same mtime tick (exercises racy-clean guard).
+    outside_b = tmp_path / "outside-b"
+    outside_b.mkdir()
+    (outside_b / "config.yaml").write_text("token: outside-b\n", encoding="utf-8")
+    link_in_place_of(home / "profiles" / "linked-b", outside_b)
+    with pytest.raises(fp.PreviewError) as exc:
+        fp.read_preview(str(outside_b / "config.yaml"))
+    assert (exc.value.status, exc.value.code) == (403, "path_denied")
+
+    # Junction from allowed workspace into .ssh or profile secret is always blocked.
+    ssh_dir = tmp_path / "user" / ".ssh"
+    ssh_dir.mkdir(parents=True)
+    (ssh_dir / "id_rsa").write_text("PRIVATE", encoding="utf-8")
+    link_in_place_of(workspace / "ssh-link", ssh_dir)
+    link_in_place_of(workspace / "prof-link", new_prof)
+    for target in (workspace / "ssh-link" / "id_rsa", workspace / "prof-link" / "config.yaml"):
+        with pytest.raises(fp.PreviewError) as exc:
+            fp.read_preview(str(target))
+        assert (exc.value.status, exc.value.code) == (403, "path_denied"), target

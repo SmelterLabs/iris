@@ -37,6 +37,46 @@ vi.mock('../transport', async (importOriginal) => {
 });
 vi.mock('../ipc', () => ({
   getModelOptions,
+  getAgentModelsBundle: vi.fn(async (agentIds: string[]) =>
+    Promise.all(
+      agentIds.map(async (agentId) => {
+        try {
+          const modelOptions = await getModelOptions(agentId);
+          return {
+            agentId,
+            modelOptions,
+            modelOptionsError: null,
+            fallbackChain: { bridgeAvailable: false, writable: false, chain: [] },
+            delegationDefaults: {
+              bridgeAvailable: false,
+              writable: false,
+              provider: null,
+              model: null,
+              reasoningEffort: null,
+            },
+            toolRoutes: {
+              bridgeAvailable: false,
+              supported: false,
+              writable: false,
+              computerUse: null,
+              availableScopes: { toolsets: [], mcpServers: [] },
+            },
+            delegationRouting: null,
+          };
+        } catch (err) {
+          return {
+            agentId,
+            modelOptions: null,
+            modelOptionsError: err instanceof Error ? err.message : String(err),
+            fallbackChain: null,
+            delegationDefaults: null,
+            toolRoutes: null,
+            delegationRouting: null,
+          };
+        }
+      }),
+    ),
+  ),
   customEndpoints,
   getHostsHealth: vi.fn(async () => []),
   getAgentFallbackChain: vi.fn(async () => ({ bridgeAvailable: false, writable: false, chain: [] })),

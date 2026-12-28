@@ -26,6 +26,7 @@ import AgentsSection from './AgentsSection.svelte';
 
 const ipc = vi.hoisted(() => ({
   getModelOptions: vi.fn(),
+  getAgentModelsBundle: vi.fn(),
   getHostsHealth: vi.fn(),
   getAgentFallbackChain: vi.fn(),
   setAgentFallbackChain: vi.fn(),
@@ -165,6 +166,33 @@ beforeEach(() => {
   ipc.setAgentDelegationDefaults.mockResolvedValue(NO_DELEGATION_PLUGIN);
   ipc.getAgentToolRoutes.mockResolvedValue(NO_TOOL_ROUTES_PLUGIN);
   ipc.setAgentToolRoutes.mockResolvedValue(NO_TOOL_ROUTES_PLUGIN);
+  ipc.getAgentModelsBundle.mockImplementation(async (agentIds: string[]) =>
+    Promise.all(
+      agentIds.map(async (agentId) => {
+        const [modelRes, fallbackChain, delegationDefaults, toolRoutes] = await Promise.all([
+          ipc
+            .getModelOptions(agentId)
+            .then((options: ModelOptionsResponse) => ({ options, error: null as string | null }))
+            .catch((err: unknown) => ({
+              options: null,
+              error: err instanceof Error ? err.message : String(err),
+            })),
+          ipc.getAgentFallbackChain(agentId).catch(() => null),
+          ipc.getAgentDelegationDefaults(agentId).catch(() => null),
+          ipc.getAgentToolRoutes(agentId).catch(() => null),
+        ]);
+        return {
+          agentId,
+          modelOptions: modelRes.options,
+          modelOptionsError: modelRes.error,
+          fallbackChain,
+          delegationDefaults,
+          toolRoutes,
+          delegationRouting: null,
+        };
+      }),
+    ),
+  );
 });
 
 afterEach(() => {
@@ -1384,5 +1412,176 @@ describe('computer use model settings', () => {
     await settle();
     expect(globalRow()).not.toBeNull();
     expect(text(cuRow(ALPHA))).toContain('Could not verify computer-use settings');
+  });
+});
+
+describe('host-batched loading and isolation', () => {
+  it('loads a multi-host roster with exactly one bundled RPC per host instead of 5xN individual calls', async () => {
+    const hosts: HostConfig[] = [
+      { id: 'host-0', name: 'Host 0', baseUrl: 'http://127.0.0.1:19000', secretRef: 'iris:host:host-0' },
+      { id: 'host-1', name: 'Host 1', baseUrl: 'http://127.0.0.1:19001', secretRef: 'iris:host:host-1' },
+      { id: 'host-2', name: 'Host 2', baseUrl: 'http://127.0.0.1:19002', secretRef: 'iris:host:host-2' },
+    ];
+    const agents: AgentConfig[] = hosts.flatMap((h, hi) =>
+      Array.from({ length: 4 }, (_, ai) => ({
+        id: `agent-${hi}-${ai}`,
+        hostId: h.id,
+        profile: ai === 0 ? null : `p-${ai}`,
+        name: `Agent ${hi}-${ai}`,
+        color: '#6366f1',
+        defaultProject: null,
+      })),
+    );
+    ipc.getAgentModelsBundle.mockImplementation(async (agentIds: string[]) =>
+      agentIds.map((agentId) => ({
+        agentId,
+        modelOptions: LOCAL_OPTIONS,
+        modelOptionsError: null,
+        fallbackChain: NO_PLUGIN,
+        delegationDefaults: NO_DELEGATION_PLUGIN,
+        toolRoutes: NO_TOOL_ROUTES_PLUGIN,
+        delegationRouting: null,
+      })),
+    );
+
+    renderSection({ hosts, agents });
+    await settle();
+
+    // Count guard: 12 agents across 3 hosts -> 3 host-batched RPCs, 0 direct per-agent reads.
+    expect(ipc.getAgentModelsBundle).toHaveBeenCalledTimes(3);
+    expect(ipc.getAgentModelsBundle.mock.calls.map(([ids]) => ids)).toEqual([
+      ['agent-0-0', 'agent-0-1', 'agent-0-2', 'agent-0-3'],
+      ['agent-1-0', 'agent-1-1', 'agent-1-2', 'agent-1-3'],
+      ['agent-2-0', 'agent-2-1', 'agent-2-2', 'agent-2-3'],
+    ]);
+    expect(ipc.getModelOptions).not.toHaveBeenCalled();
+    expect(ipc.getAgentFallbackChain).not.toHaveBeenCalled();
+    expect(ipc.getAgentDelegationDefaults).not.toHaveBeenCalled();
+    expect(ipc.getAgentToolRoutes).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('[data-agent-card]')).toHaveLength(12);
+  });
+
+  it('renders healthy hosts immediately while another host bundle is still pending', async () => {
+    let resolveHung: ((value: unknown) => void) | null = null;
+    ipc.getAgentModelsBundle.mockImplementation((agentIds: string[]) => {
+      if (agentIds.includes(BETA.id)) {
+        return new Promise((resolve) => {
+          resolveHung = resolve;
+        });
+      }
+      return Promise.resolve(
+        agentIds.map((agentId) => ({
+          agentId,
+          modelOptions: LOCAL_OPTIONS,
+          modelOptionsError: null,
+          fallbackChain: NO_PLUGIN,
+          delegationDefaults: NO_DELEGATION_PLUGIN,
+          toolRoutes: NO_TOOL_ROUTES_PLUGIN,
+          delegationRouting: null,
+        })),
+      );
+    });
+
+    renderSection();
+    await settle();
+
+    // Local host is already rendered while Remote host is still hung.
+    expect(text(card(ALPHA).querySelector('[data-agent-default] [data-model-picker-trigger]'))).toMatch(
+      /Alpha Small.*host default/,
+    );
+    expect(resolveHung).not.toBeNull();
+
+    // Resolving the slow host later populates its card without disturbing Alpha.
+    resolveHung!([
+      {
+        agentId: BETA.id,
+        modelOptions: REMOTE_OPTIONS,
+        modelOptionsError: null,
+        fallbackChain: NO_PLUGIN,
+        delegationDefaults: NO_DELEGATION_PLUGIN,
+        toolRoutes: NO_TOOL_ROUTES_PLUGIN,
+        delegationRouting: null,
+      },
+    ]);
+    await settle();
+    expect(text(card(BETA).querySelector('[data-agent-default] [data-model-picker-trigger]'))).toMatch(
+      /Beta One.*host default/,
+    );
+  });
+
+  it('keeps distinct per-agent catalogs isolated when two profiles share one host', async () => {
+    const alphaTwo: AgentConfig = { ...ALPHA, id: 'agent-alpha-2', profile: 'alt', name: 'Alpha Two' };
+    ipc.getAgentModelsBundle.mockResolvedValueOnce([
+      {
+        agentId: ALPHA.id,
+        modelOptions: LOCAL_OPTIONS,
+        modelOptionsError: null,
+        fallbackChain: NO_PLUGIN,
+        delegationDefaults: NO_DELEGATION_PLUGIN,
+        toolRoutes: NO_TOOL_ROUTES_PLUGIN,
+        delegationRouting: null,
+      },
+      {
+        agentId: alphaTwo.id,
+        modelOptions: REMOTE_OPTIONS,
+        modelOptionsError: null,
+        fallbackChain: NO_PLUGIN,
+        delegationDefaults: NO_DELEGATION_PLUGIN,
+        toolRoutes: NO_TOOL_ROUTES_PLUGIN,
+        delegationRouting: null,
+      },
+    ]);
+
+    renderSection({ hosts: [HOSTS[0]], agents: [ALPHA, alphaTwo] });
+    await settle();
+
+    expect(ipc.getAgentModelsBundle).toHaveBeenCalledTimes(1);
+    expect(text(card(ALPHA).querySelector('[data-agent-default] [data-model-picker-trigger]'))).toMatch(
+      /Alpha Small.*host default/,
+    );
+    expect(text(card(alphaTwo).querySelector('[data-agent-default] [data-model-picker-trigger]'))).toMatch(
+      /Beta One.*host default/,
+    );
+  });
+
+  it('ignores late bundle responses after unmount without errors', async () => {
+    const resolvers: Array<(value: unknown) => void> = [];
+    ipc.getAgentModelsBundle.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    renderSection();
+    await settle();
+    expect(resolvers).toHaveLength(2);
+
+    // Unmount before either host finishes.
+    for (const component of mounted.splice(0)) unmount(component);
+    resolvers[0]([
+      {
+        agentId: ALPHA.id,
+        modelOptions: LOCAL_OPTIONS,
+        modelOptionsError: null,
+        fallbackChain: NO_PLUGIN,
+        delegationDefaults: NO_DELEGATION_PLUGIN,
+        toolRoutes: NO_TOOL_ROUTES_PLUGIN,
+        delegationRouting: null,
+      },
+    ]);
+    resolvers[1]([
+      {
+        agentId: BETA.id,
+        modelOptions: REMOTE_OPTIONS,
+        modelOptionsError: null,
+        fallbackChain: NO_PLUGIN,
+        delegationDefaults: NO_DELEGATION_PLUGIN,
+        toolRoutes: NO_TOOL_ROUTES_PLUGIN,
+        delegationRouting: null,
+      },
+    ]);
+    await settle();
+    expect(document.querySelector('[data-agent-card]')).toBeNull();
   });
 });

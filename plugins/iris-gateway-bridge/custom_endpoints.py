@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import errno
 import functools
 import http.client
 import io
 import ipaddress
 import json
 import re
+import selectors
 import socket
 import threading
 import time
@@ -23,6 +25,13 @@ from .tool_routes import (
 ROUTE = "/api/iris/model/custom-endpoints"
 # One probe in total. A name lookup counts too, but only the system resolver can end it.
 PROBE_SECONDS = 10
+LOOPBACK_STAGGER_SECONDS = 0.005
+HAPPY_EYEBALLS_STAGGER_SECONDS = 0.05
+_IN_PROGRESS_ERRNOS = frozenset(
+    code
+    for name in ("EINPROGRESS", "EWOULDBLOCK", "EAGAIN", "WSAEWOULDBLOCK", "WSAEINPROGRESS")
+    if (code := getattr(errno, name, None)) is not None
+)
 _write_lock = threading.Lock()
 # Probes wait for servers the gateway does not control. On their own threads, slow ones
 # delay other probes only, not the routes that share asyncio's default executor.
@@ -164,6 +173,128 @@ class DeadlineReader(io.RawIOBase):
         super().close()
 
 
+def _connect_addresses(addresses, give_up_at, timeout, source_address=None):
+    """Connect to the first reachable validated address (RFC 8305 Happy Eyeballs)."""
+    seen = set()
+    groups = {}
+    for entry in addresses:
+        key = (entry[0], entry[4])
+        if key not in seen:
+            seen.add(key)
+            groups.setdefault(entry[0], []).append(entry)
+    ordered = []
+    queues = list(groups.values())
+    while queues:
+        remaining = []
+        for queue in queues:
+            ordered.append(queue.pop(0))
+            if queue:
+                remaining.append(queue)
+        queues = remaining
+    now = time.monotonic()
+    if not ordered or now >= give_up_at:
+        raise OSError("Endpoint is unavailable.")
+    deadline = give_up_at if timeout is None else min(give_up_at, now + timeout)
+
+    # Single-address fast path (literal 127.0.0.1, [::1], or single DNS record): no selector.
+    if len(ordered) == 1:
+        family, kind, protocol, _, sockaddr = ordered[0]
+        sock = socket.socket(family, kind, protocol)
+        try:
+            sock.settimeout(max(0.01, deadline - time.monotonic()))
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            limit_timeout(sock, give_up_at)  # Also covers the TLS handshake.
+            return sock
+        except BaseException:
+            sock.close()
+            raise
+
+    stagger = (
+        LOOPBACK_STAGGER_SECONDS
+        if all(ipaddress.ip_address(entry[4][0]).is_loopback for entry in ordered)
+        else HAPPY_EYEBALLS_STAGGER_SECONDS
+    )
+    sel = selectors.DefaultSelector()
+    pending = set()
+    winner = None
+
+    def start_attempt(entry):
+        family, kind, protocol, _, sockaddr = entry
+        try:
+            sock = socket.socket(family, kind, protocol)
+        except OSError:
+            return None
+        try:
+            sock.setblocking(False)
+            if source_address:
+                sock.bind(source_address)
+            err = sock.connect_ex(sockaddr)
+            if err == 0:
+                return sock
+            if err in _IN_PROGRESS_ERRNOS:
+                sel.register(sock, selectors.EVENT_WRITE)
+                pending.add(sock)
+                return None
+        except (OSError, ValueError):
+            pass
+        sock.close()
+        return None
+
+    try:
+        idx = 0
+        next_start = now
+        while winner is None:
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            while idx < len(ordered) and (not pending or now >= next_start):
+                winner = start_attempt(ordered[idx])
+                idx += 1
+                next_start = now + stagger
+                if winner is not None:
+                    break
+                if not pending:
+                    now = time.monotonic()
+                    if now >= deadline:
+                        break
+            if winner is not None or (not pending and idx >= len(ordered)):
+                break
+            now = time.monotonic()
+            wait = deadline - now
+            if wait <= 0:
+                break
+            if idx < len(ordered):
+                wait = min(wait, max(0.0, next_start - now))
+            for key, _ in sel.select(timeout=wait):
+                sock = key.fileobj
+                sel.unregister(sock)
+                pending.discard(sock)
+                try:
+                    err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                except OSError:
+                    err = -1
+                if err == 0:
+                    winner = sock
+                    break
+                sock.close()
+    finally:
+        sel.close()
+        for sock in pending:
+            sock.close()
+
+    if winner is None:
+        raise OSError("Endpoint is unavailable.")
+    try:
+        winner.settimeout(timeout if timeout is not None else max(0.01, give_up_at - time.monotonic()))
+        limit_timeout(winner, give_up_at)  # Also covers the TLS handshake.
+        return winner
+    except BaseException:
+        winner.close()
+        raise
+
+
 def discover(url):
     """A single bounded, unauthenticated GET, with pinned DNS and no redirects or proxies."""
     give_up_at = time.monotonic() + PROBE_SECONDS
@@ -178,23 +309,9 @@ def discover(url):
         cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
         conn = cls(parts.hostname, port, timeout=3)
         # Keep the original host for TLS hostname verification and HTTP Host, but connect
-        # to the address that was validated above instead of resolving the name again.
+        # to the addresses validated above instead of resolving the name again.
         def connect(_address, timeout, source_address):
-            deadline = min(give_up_at, time.monotonic() + timeout)
-            for family, kind, protocol, _, sockaddr in addresses:
-                if time.monotonic() >= give_up_at:
-                    break
-                sock = socket.socket(family, kind, protocol)
-                try:
-                    sock.settimeout(max(0.01, deadline - time.monotonic()))
-                    if source_address:
-                        sock.bind(source_address)
-                    sock.connect(sockaddr)
-                    limit_timeout(sock, give_up_at)  # Also covers the TLS handshake.
-                    return sock
-                except OSError:
-                    sock.close()
-            raise OSError("Endpoint is unavailable.")
+            return _connect_addresses(addresses, give_up_at, timeout, source_address)
 
         # The status line, headers and body are all read through this one file object.
         def respond(sock, *args, **kwargs):

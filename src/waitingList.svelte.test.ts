@@ -78,7 +78,16 @@ beforeEach(() => {
   seq = 0;
   vi.useFakeTimers();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
-  vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions, errors: [] });
+  // One answer brings a host's sessions with its state and its approvals.
+  vi.mocked(ipc.listAllSessions).mockImplementation(async (_opts, hostId) => {
+    const allHealth = await ipc.getHostsHealth();
+    return {
+      sessions: hostId ? sessions.filter((s) => s.hostId === hostId) : sessions,
+      errors: [],
+      health: (hostId ? allHealth.find((h) => h.hostId === hostId) : allHealth[0]) ?? allHealth[0],
+      approvals: await ipc.listPendingApprovals(),
+    };
+  });
   vi.mocked(ipc.getSession).mockImplementation(async (_agent, id) => sessions.find((s) => s.id === id)!);
   vi.mocked(ipc.getSessionMessages).mockResolvedValue([{ id: 1, role: 'user', content: 'Continue' }]);
   vi.mocked(ipc.getModelOptions).mockResolvedValue({ model: 'demo', provider: 'test', providers: [] });
@@ -90,7 +99,13 @@ beforeEach(() => {
   vi.mocked(ipc.respondPendingApproval).mockResolvedValue({});
   vi.mocked(ipc.listPendingApprovals).mockResolvedValue([]);
   vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [], errors: [] });
-  vi.mocked(onEventsMissed).mockImplementation((fn) => { missEvents = fn; return () => {}; });
+  vi.mocked(ipc.listAgentJobs).mockResolvedValue([]);
+  const missedListeners = new Set<() => void>();
+  vi.mocked(onEventsMissed).mockImplementation((fn) => {
+    missedListeners.add(fn);
+    return () => missedListeners.delete(fn);
+  });
+  missEvents = () => missedListeners.forEach((fn) => fn());
 });
 
 afterEach(async () => {
@@ -113,7 +128,7 @@ it('opens the chat with one thing waiting, and the list with more', async () => 
   await ask('one', 60);
   await begin('three');
   await emit('three', { event: 'clarify.request', request_id: 'q', execution_generation: 1, question: 'Which branch?', choices: ['main'] });
-  vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [failedJob], errors: [] });
+  vi.mocked(ipc.listAgentJobs).mockResolvedValue([failedJob]);
   await openList();
   // Still over the chat that was open; soonest first, a question without a deadline last.
   expect(openChat()).toBe('two');
@@ -165,7 +180,7 @@ it('answers the request that was pressed, and never two with a double click', as
 
 it('closes when the last failed job goes by itself', async () => {
   vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('one', 'ls'), listed('two', 'pwd')]);
-  vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [failedJob], errors: [] });
+  vi.mocked(ipc.listAgentJobs).mockResolvedValue([failedJob]);
   await start();
   await openList();
   vi.mocked(ipc.listPendingApprovals).mockResolvedValue([]);
@@ -174,7 +189,7 @@ it('closes when the last failed job goes by itself', async () => {
   await settle(SETTLED_SHOWN_MS);
   expect(items(popover()!)).toHaveLength(0);
   expect(popover()!.querySelector('[data-failed-item]')).not.toBeNull();
-  vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [{ ...failedJob, lastStatus: 'ok', lastError: null }], errors: [] });
+  vi.mocked(ipc.listAgentJobs).mockResolvedValue([{ ...failedJob, lastStatus: 'ok', lastError: null }]);
   window.dispatchEvent(new Event('focus'));
   await settle(10_000);
   expect(popover()).toBeNull();
@@ -186,7 +201,7 @@ it('reads approvals and jobs again after missed updates', async () => {
   await openList();
   expect(query('[data-failed-item]')).toBeNull();
   vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('two', 'pwd'), listed('three', 'whoami')]);
-  vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [failedJob], errors: [] });
+  vi.mocked(ipc.listAgentJobs).mockResolvedValue([failedJob]);
   missEvents();
   await settle(10_000);
   expect(items(popover()!).map((el) => el.querySelector('.font-semibold')!.textContent)).toEqual(['Two', 'Three']);
@@ -303,6 +318,8 @@ it('opens on a new chat with the saved requests and ideas, and leaves no row beh
 });
 
 it('does not ask an agent for its models over and over when it cannot answer', async () => {
+  vi.mocked(ipc.getHostsHealth).mockImplementation(async () =>
+    [{ hostId: 'local', name: 'Local Gateway', online: false, status: 'offline' } as HostHealthStatus]);
   // Stops a loop, which would otherwise never give the test a chance to fail.
   vi.mocked(ipc.getModelOptions).mockImplementation(() =>
     vi.mocked(ipc.getModelOptions).mock.calls.length > 20 ? new Promise(() => {}) : Promise.reject(new Error('offline')));
@@ -319,7 +336,7 @@ it('does not ask an agent for its models over and over when it cannot answer', a
 
 it('lists what waits and failed under the box in place of the ideas, until a new chat is asked for', async () => {
   vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('one', 'ls -la')]);
-  vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [failedJob], errors: [] });
+  vi.mocked(ipc.listAgentJobs).mockResolvedValue([failedJob]);
   await start();
   expect(opening()!.textContent).toContain('ls -la');
   expect(opening()!.textContent).toContain('Nightly check');
@@ -350,4 +367,41 @@ it('names a host it cannot see and never lets its requests pass as answered', as
   // With nothing left to list, the note stays under the ideas.
   expect(opening()).toBeNull();
   expect(query('[data-waiting-note]')!.textContent).toContain(`${host.name} is offline`);
+});
+
+it('shows a healthy agent failed job immediately while another agent job read is hung', async () => {
+  const baseBootstrap = (await vi.importActual<typeof ipc>('./lib/ipc').then((m) => m.getAppBootstrap())) as AppBootstrap;
+  const multiBootstrap: AppBootstrap = {
+    ...baseBootstrap,
+    config: {
+      ...baseBootstrap.config,
+      hosts: [
+        baseBootstrap.config.hosts[0],
+        { id: 'remote', name: 'Remote Host', baseUrl: 'http://127.0.0.1:15004', secretRef: 'iris:host:remote' },
+      ],
+      agents: [
+        baseBootstrap.config.agents[0],
+        { id: 'remote-hung', hostId: 'remote', profile: null, name: 'Remote Agent', color: '#ef4444', defaultProject: null },
+      ],
+    },
+  };
+  vi.mocked(ipc.getAppBootstrap).mockResolvedValue(multiBootstrap);
+  vi.mocked(ipc.getHostsHealth).mockResolvedValue([
+    { hostId: 'local', name: baseBootstrap.config.hosts[0].name, online: true, status: 'ok' } as HostHealthStatus,
+    { hostId: 'remote', name: 'Remote Host', online: true, status: 'ok' } as HostHealthStatus,
+  ]);
+  let rejectHung!: (err: Error) => void;
+  vi.mocked(ipc.listAgentJobs).mockImplementation((agentId) => {
+    if (agentId === 'local-root') return Promise.resolve([failedJob]);
+    return new Promise((_, reject) => (rejectHung = reject));
+  });
+  await start();
+  expect(ipc.listAllJobs).not.toHaveBeenCalled();
+  expect(ipc.listAgentJobs).toHaveBeenCalledTimes(2);
+  expect(opening()!.textContent).toContain('Nightly check');
+
+  rejectHung(new Error('timed out'));
+  await settle();
+  expect(opening()!.textContent).toContain('Nightly check');
+  expect(query('[data-waiting-note]')!.textContent).toContain('Not everything on Remote Host could be read');
 });

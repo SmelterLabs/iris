@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SubagentState } from './subagents';
 import type { Turn } from './transcript';
 import {
@@ -312,6 +312,276 @@ describe('subagentView', () => {
       'live-no-ts',
     ]);
     expect(anchored.unanchored).toHaveLength(0);
+  });
+
+  it('matches compact, pretty-printed, multi-id, and earliest-turn JSON delegation_id results', () => {
+    const makeDelegateTurn = (id: string, atMs: number, results: string[]): Turn => ({
+      id,
+      outcome: 'completed',
+      live: false,
+      startedAtMs: atMs,
+      needsInput: null,
+      blocks: [
+        {
+          kind: 'user',
+          id: `${id}:u`,
+          text: 'run',
+          images: [],
+          files: [],
+          pictures: [],
+          matchText: 'run',
+          steer: false,
+          atMs,
+        },
+        {
+          kind: 'activity',
+          id: `${id}:a`,
+          state: 'completed',
+          durationSec: 1,
+          items: results.map((result, idx) => ({
+            kind: 'tool' as const,
+            id: `${id}:t:${idx}`,
+            name: 'delegate_task',
+            summary: 'delegate',
+            state: 'done' as const,
+            durationSec: 1,
+            args: null,
+            result,
+          })),
+        },
+      ],
+    });
+
+    const turns: Turn[] = [
+      makeDelegateTurn('turn-1', 10_000, [
+        '{\n  "status": "ok",\n  "delegation_id" : \n  "deleg_pretty",\n  "workers": [{"delegation_id": "deleg_multi"}]\n}',
+      ]),
+      makeDelegateTurn('turn-2', 20_000, [
+        '{"delegation_id":"deleg_pretty","note":"duplicate in later turn"}',
+        '{"delegation_id":"deleg_second"}',
+      ]),
+    ];
+    const batches = groupSubagentBatches([
+      makeWorker({ subagentId: 's1', delegationId: 'deleg_pretty', startedAt: 25_000 }),
+      makeWorker({ subagentId: 's2', delegationId: 'deleg_multi', startedAt: 25_000 }),
+      makeWorker({ subagentId: 's3', delegationId: 'deleg_second', startedAt: 10_100 }),
+    ]);
+
+    const anchored = anchorSubagentBatchesToTurns(batches, turns);
+    expect(anchored.unanchored).toHaveLength(0);
+    expect(anchored.byTurnId.get('turn-1')?.map((b) => b.delegationId)).toEqual([
+      'deleg_pretty',
+      'deleg_multi',
+    ]);
+    expect(anchored.byTurnId.get('turn-2')?.map((b) => b.delegationId)).toEqual(['deleg_second']);
+  });
+
+  it('preserves exact substring fallback for non-JSON or alternate-key delegate_task results and earliest-turn order', () => {
+    const makeDelegateTurn = (id: string, atMs: number, result: string): Turn => ({
+      id,
+      outcome: 'completed',
+      live: false,
+      startedAtMs: atMs,
+      needsInput: null,
+      blocks: [
+        {
+          kind: 'user',
+          id: `${id}:u`,
+          text: 'run',
+          images: [],
+          files: [],
+          pictures: [],
+          matchText: 'run',
+          steer: false,
+          atMs,
+        },
+        {
+          kind: 'activity',
+          id: `${id}:a`,
+          state: 'completed',
+          durationSec: 1,
+          items: [
+            {
+              kind: 'tool',
+              id: `${id}:t`,
+              name: 'delegate_task',
+              summary: 'delegate',
+              state: 'done',
+              durationSec: 1,
+              args: null,
+              result,
+            },
+          ],
+        },
+      ],
+    });
+
+    const turns: Turn[] = [
+      makeDelegateTurn('turn-plain', 10_000, 'dispatched deleg_raw and deleg_shared'),
+      makeDelegateTurn('turn-alt', 20_000, '{"id":"deleg_alt","delegation_id":null}'),
+      makeDelegateTurn('turn-json', 30_000, '{"delegation_id":"deleg_shared"}'),
+    ];
+    const batches = groupSubagentBatches([
+      makeWorker({ subagentId: 's1', delegationId: 'deleg_raw', startedAt: 35_000 }),
+      makeWorker({ subagentId: 's2', delegationId: 'deleg_alt', startedAt: 35_000 }),
+      makeWorker({ subagentId: 's3', delegationId: 'deleg_shared', startedAt: 35_000 }),
+      makeWorker({ subagentId: 's4', delegationId: 'deleg_missing', status: 'completed', live: false, startedAt: 21_000 }),
+    ]);
+
+    const anchored = anchorSubagentBatchesToTurns(batches, turns);
+    expect(anchored.unanchored).toHaveLength(0);
+    expect(anchored.byTurnId.get('turn-plain')?.map((b) => b.delegationId)).toEqual([
+      'deleg_raw',
+      'deleg_shared',
+    ]);
+    expect(anchored.byTurnId.get('turn-alt')?.map((b) => b.delegationId)).toEqual([
+      'deleg_alt',
+      'deleg_missing',
+    ]);
+    expect(anchored.byTurnId.has('turn-json')).toBe(false);
+  });
+
+  it('anchors historical batches accurately across duplicate, null-interleaved, and non-monotonic turn timestamps', () => {
+    const makeTimedTurn = (id: string, atMs: number | null): Turn => ({
+      id,
+      outcome: 'completed',
+      live: false,
+      startedAtMs: atMs,
+      needsInput: null,
+      blocks: atMs === null ? [] : [
+        {
+          kind: 'user',
+          id: `${id}:u`,
+          text: 'hi',
+          images: [],
+          files: [],
+          pictures: [],
+          matchText: 'hi',
+          steer: false,
+          atMs,
+        },
+      ],
+    });
+
+    // Monotonic with duplicate timestamps and interleaved null turn
+    const monotonicTurns: Turn[] = [
+      makeTimedTurn('t0', 10_000),
+      makeTimedTurn('t1', 20_000),
+      makeTimedTurn('t2', null),
+      makeTimedTurn('t3', 20_000),
+      makeTimedTurn('t4', 40_000),
+    ];
+    const monotonicBatches = groupSubagentBatches([
+      makeWorker({ subagentId: 'b-before', status: 'completed', live: false, startedAt: 4_000 }),
+      makeWorker({ subagentId: 'b-slack', status: 'completed', live: false, startedAt: 5_000 }),
+      makeWorker({ subagentId: 'b-dup', status: 'completed', live: false, startedAt: 16_000 }),
+      makeWorker({ subagentId: 'b-last', status: 'completed', live: false, startedAt: 50_000 }),
+    ]);
+    const monoAnchored = anchorSubagentBatchesToTurns(monotonicBatches, monotonicTurns);
+    expect(monoAnchored.byTurnId.get('t0')?.map((b) => b.items[0].subagentId)).toEqual(['b-slack']);
+    expect(monoAnchored.byTurnId.get('t3')?.map((b) => b.items[0].subagentId)).toEqual(['b-dup']);
+    expect(monoAnchored.byTurnId.get('t4')?.map((b) => b.items[0].subagentId)).toEqual(['b-last']);
+    expect(monoAnchored.byTurnId.has('t1')).toBe(false);
+    expect(monoAnchored.byTurnId.has('t2')).toBe(false);
+
+    // Non-monotonic turn timestamps must fall back to linear scan and pick latest matching index
+    const nonMonotonicTurns: Turn[] = [
+      makeTimedTurn('nm0', 30_000),
+      makeTimedTurn('nm1', 10_000),
+      makeTimedTurn('nm2', 50_000),
+      makeTimedTurn('nm3', 20_000),
+    ];
+    const nonMonoBatches = groupSubagentBatches([
+      makeWorker({ subagentId: 'nm-a', status: 'completed', live: false, startedAt: 22_000 }),
+      makeWorker({ subagentId: 'nm-b', status: 'completed', live: false, startedAt: 11_000 }),
+      makeWorker({ subagentId: 'nm-c', status: 'completed', live: false, startedAt: 60_000 }),
+    ]);
+    const nonMonoAnchored = anchorSubagentBatchesToTurns(nonMonoBatches, nonMonotonicTurns);
+    // startedAt=22_000 (+5s=27_000): nm1 (10k) and nm3 (20k) match -> latest is nm3
+    expect(nonMonoAnchored.byTurnId.get('nm3')?.map((b) => b.items[0].subagentId)).toEqual(['nm-a', 'nm-c']);
+    // startedAt=11_000 (+5s=16_000): only nm1 (10k) matches
+    expect(nonMonoAnchored.byTurnId.get('nm1')?.map((b) => b.items[0].subagentId)).toEqual(['nm-b']);
+  });
+
+  it('indexes delegation_ids in one pass over turns without quadratic substring scans', () => {
+    let blockReads = 0;
+    const turns: Turn[] = Array.from({ length: 120 }, (_, i) => {
+      const hasDelegate = i % 2 === 0;
+      const blocks: Turn['blocks'] = [
+        {
+          kind: 'user',
+          id: `t${i}:u`,
+          text: 'run',
+          images: [],
+          files: [],
+          pictures: [],
+          matchText: 'run',
+          steer: false,
+          atMs: 100_000 + i * 10_000,
+        },
+        {
+          kind: 'activity',
+          id: `t${i}:a`,
+          state: 'completed',
+          durationSec: 1,
+          items: hasDelegate
+            ? [
+                {
+                  kind: 'tool',
+                  id: `t${i}:tool`,
+                  name: 'delegate_task',
+                  summary: 'delegate',
+                  state: 'done',
+                  durationSec: 1,
+                  args: null,
+                  result: JSON.stringify({
+                    status: 'completed',
+                    delegation_id: `deleg_${i}`,
+                    summary: 'x'.repeat(2048),
+                  }),
+                },
+              ]
+            : [],
+        },
+      ];
+      const turn: Turn = {
+        id: `turn-${i}`,
+        outcome: 'completed',
+        live: false,
+        startedAtMs: 100_000 + i * 10_000,
+        needsInput: null,
+        get blocks() {
+          blockReads += 1;
+          return blocks;
+        },
+      };
+      return turn;
+    });
+
+    const matchedBatches = groupSubagentBatches(
+      Array.from({ length: 60 }, (_, idx) =>
+        makeWorker({
+          subagentId: `sub-${idx}`,
+          delegationId: `deleg_${idx * 2}`,
+          status: 'completed',
+          live: false,
+          startedAt: 100_500 + idx * 20_000,
+        }),
+      ),
+    );
+
+    const includesSpy = vi.spyOn(String.prototype, 'includes');
+    try {
+      const anchored = anchorSubagentBatchesToTurns(matchedBatches, turns);
+      expect(anchored.unanchored).toHaveLength(0);
+      expect(anchored.byTurnId.size).toBe(60);
+      // Single O(T) pass over turn.blocks (baseline performs 3*T = 360 reads)
+      expect(blockReads).toBe(turns.length);
+      // Indexed O(1) lookup avoids O(B*T) String.prototype.includes scans (baseline does 1,830)
+      expect(includesSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      includesSpy.mockRestore();
+    }
   });
 });
 

@@ -11,13 +11,17 @@ Applies clean, idempotent wrappers to ``gateway.platforms.api_server`` at plugin
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import inspect
 import json
 import logging
+import sqlite3
+import threading
 from typing import Any
 
 logger = logging.getLogger(__name__)
+_CONN_WRITE_LOCK = threading.Lock()
 
 EXTRA_SESSION_FIELDS: tuple[str, ...] = (
     "cwd",
@@ -156,13 +160,14 @@ def persist_session_cwd(adapter: Any, session_id: str, cwd: str, request: Any = 
 
         conn = getattr(store, "_conn", None) or getattr(store, "conn", None)
         if conn is not None and callable(getattr(conn, "execute", None)):
-            conn.execute(
-                "UPDATE sessions SET cwd = ? WHERE id = ? AND (cwd IS NULL OR TRIM(cwd) = '')",
-                (cleaned, session_id),
-            )
-            commit = getattr(conn, "commit", None)
-            if callable(commit):
-                commit()
+            with _CONN_WRITE_LOCK:
+                conn.execute(
+                    "UPDATE sessions SET cwd = ? WHERE id = ? AND (cwd IS NULL OR TRIM(cwd) = '')",
+                    (cleaned, session_id),
+                )
+                commit = getattr(conn, "commit", None)
+                if callable(commit):
+                    commit()
             return True
 
     exec_write = _resolve_holder_write(adapter)
@@ -270,7 +275,28 @@ async def _run_with_cwd_persistence(
         if session_id:
             persisted = False
             try:
-                persisted = persist_session_cwd(adapter, session_id, requested_cwd, request=request)
+                persisted = await asyncio.to_thread(
+                    persist_session_cwd, adapter, session_id, requested_cwd, request=request
+                )
+            except sqlite3.ProgrammingError as exc:
+                if "same thread" in str(exc).lower():
+                    # Legacy or test stores may hold a connection bound to the event-loop thread.
+                    try:
+                        persisted = persist_session_cwd(
+                            adapter, session_id, requested_cwd, request=request
+                        )
+                    except Exception as fallback_exc:
+                        logger.warning(
+                            "iris-gateway-bridge: failed persisting cwd for session %s: %s",
+                            session_id,
+                            fallback_exc,
+                        )
+                else:
+                    logger.warning(
+                        "iris-gateway-bridge: failed persisting cwd for session %s: %s",
+                        session_id,
+                        exc,
+                    )
             except Exception as exc:
                 logger.warning(
                     "iris-gateway-bridge: failed persisting cwd for session %s: %s",
@@ -535,6 +561,13 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         system_gpu.install_routes(getattr(api_server, "APIServerAdapter", None))
     except Exception as exc:
         logger.warning("iris-gateway-bridge: GPU route unavailable: %s", exc)
+    try:
+        # Fast read-only full-text session search (see session_search.py).
+        from . import session_search
+
+        session_search.install(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: session search route unavailable: %s", exc)
     try:
         # Native WS plugin-rpc-v1 handlers for approvals, fallback chain, account pool, and titles.
         from . import plugin_rpc

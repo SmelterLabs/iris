@@ -55,7 +55,6 @@
     forkThroughMessage,
     generateSessionTitle,
     getAppBootstrap,
-    getHostsHealth,
     answerRunQuestion,
     getModelOptions,
     getRun,
@@ -71,7 +70,7 @@
     listAllSessions,
     listAnnouncedTurns,
     listRunningSessions,
-    listAllJobs,
+    listAgentJobs,
     listPendingApprovals,
     listenCronChanged,
     listSkills,
@@ -99,6 +98,7 @@
     subscribeRunEvents,
     takePendingDeepLink,
     watchSession,
+    type GatewayPushEvent,
   } from './lib/ipc';
   import {
     applySubagentEvent,
@@ -124,9 +124,15 @@
     expireRunApproval,
     isAlreadyResolvedResponse,
     isApprovalAlreadySettled,
+    chatReadMark,
     isRunTerminal,
     isSameApproval,
   } from './lib/runs';
+  import {
+    applyCoalescedRunEvents,
+    createStreamCoalescer,
+    isCoalescableStreamDelta,
+  } from './lib/streamCoalescer';
   import {
     parseMutedAlerts,
     raiseAlert,
@@ -189,12 +195,12 @@
     agentsDoneAfterCleanup,
     buildPendingSummary,
     cleanupEmptySessions,
+    createPendingRecordsSelector,
     hasComposerContent,
     isEmptyPendingSession,
     leaveSession,
     newPendingSessionId,
     parseLocalSessionState,
-    pendingRecordsToPersist,
     rekeyComposerState,
     removePendingSession,
     restorePendingSessions,
@@ -242,7 +248,7 @@
   import { parseProjectPins, pinsForProject } from './lib/projectPins';
   import { parseSavedRequests, requestProject } from './lib/savedRequests';
   import { connectUi } from './lib/uiPreferences';
-  import { overlayRunOnSession } from './lib/sessionStatus';
+  import { keepUnchanged, listedRun, overlayRunOnSession, type ListedRun } from './lib/sessionStatus';
   import { inlineMediaCache } from './lib/inlineMedia';
   import { isPreviewRuntime, onEventsMissed } from './lib/transport';
   import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
@@ -273,7 +279,18 @@
     titleRecordsToPersist,
     titleVariants,
   } from './lib/sessionTitles';
-  import { TITLE_FIELDS, mergeSessionList, withFields } from './lib/sessionList';
+  import {
+    MAX_TARGETED_SESSION_UPDATES,
+    TITLE_FIELDS,
+    isSessionNotFoundError,
+    mergeSessionList,
+    planSessionPush,
+    preserveSessionPlacement,
+    sameSessions,
+    sameSessionSummary,
+    withFields,
+    type TargetedSessionRef,
+  } from './lib/sessionList';
   import {
     DEFAULT_STATUS_BAR_ACCOUNT_USAGE,
     mergeSessionMetrics,
@@ -291,6 +308,8 @@
   import { finalTurnRate, liveTurnRate } from './lib/turnTiming';
   import {
     canSendDirectly,
+    formatRelativeTime,
+    isInternalSessionSource,
     isOlderApiChat,
     parseProjectOrderMode,
     resolveProjectPathForSession,
@@ -399,6 +418,7 @@
     SessionTurnEvent,
     RunStreamPayload,
     RunUsage,
+    SeenMarker,
     SeenMarkers,
     ProjectOrderMode,
     SessionDensity,
@@ -436,7 +456,8 @@
   }
 
   let hostHealth = $state<HostHealthStatus[]>([]);
-  let sessions = $state<SessionSummary[]>([]);
+  // Replaced immutably via mergeSessionList/reconcileSessions; raw avoids deep-proxying thousands of rows.
+  let sessions = $state.raw<readonly Readonly<SessionSummary>[]>([]);
   let fetchErrors = $state<AgentFetchError[]>([]);
   let loadingSessions = $state(false);
 
@@ -688,13 +709,19 @@
     }
   }
 
+  const accountUsageAgentId = $derived.by(
+    () => selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null,
+  );
+  const accountUsageReadMark = $derived.by(() => chatReadMark(selectedSession, selectedRun));
   $effect(() => {
+    void accountUsageReadMark;
+    void selectedSessionKey;
     const enabled =
       statusBarVisible &&
       statusBarAccountUsage &&
       !statusBarHiddenItems.includes('account-usage') &&
       Boolean(bootstrap);
-    const agentId = selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null;
+    const agentId = accountUsageAgentId;
     if (!enabled || !agentId) return;
     void untrack(() => refreshAccountUsage(agentId));
   });
@@ -817,8 +844,12 @@
   /** Completed turns that the gateway did not persist to session storage (e.g. slash command replies), by sessionKey. */
   let ephemeralTurnsBySession = $state<Record<string, EphemeralTurn[]>>({});
   let gatewayApprovals = $state<GatewayPendingApproval[]>([]);
-  /** The last listing of approvals failed as a whole: the one before it is still shown. */
-  let approvalsUnread = $state(false);
+  /** The last whole-fleet or per-host listing of approvals failed: the one before it is still shown. */
+  let allApprovalsUnread = $state(false);
+  let unreadApprovalHosts = $state.raw<ReadonlySet<string>>(new Set());
+  const approvalsUnread = $derived(allApprovalsUnread || unreadApprovalHosts.size > 0);
+  /** Bumped whenever approvals change so a stale full-fleet listing cannot overwrite a newer per-host answer. */
+  let approvalsSeq = 0;
   /**
    * Approvals listed by the gateway (outside this window's runs) that stopped waiting, by
    * `agentId:sessionId:requestId`. They are left out of the waiting counts even if a later
@@ -888,6 +919,16 @@
   let unlistenCronChanged: UnlistenFn | null = null;
   let unlistenRestartResumeUpdated: UnlistenFn | null = null;
   let gatewayPushRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingFullGatewayRefresh = false;
+  const pendingChangedSessions = new Map<string, TargetedSessionRef>();
+  const pendingDeletedSessionKeys = new Set<string>();
+  const lastSessionChangeSeq = new Map<string, number>();
+  let fullRefreshGeneration = 0;
+  const latestTargetedSessionSeq = new Map<string, number>();
+  let targetedSessionSeq = 0;
+  let approvalFetchSeq = 0;
+  let latestFullApprovalSeq = 0;
+  const latestTargetedApprovalSeq = new Map<string, number>();
   let unlistenStreamReconnect: (() => void) | null = null;
   /**
    * Agents whose conversations run over their gateway's own session connection (a gateway on
@@ -988,7 +1029,7 @@
   let leftoverCleanupAgents = $state<string[]>([]);
   let localStateLoaded = $state(false);
   /** In-flight requests and names to keep across refreshes; see "Session names" below. */
-  let titleRecords = $state<TitleRecords>({});
+  let titleRecords = $state.raw<Readonly<Record<string, Readonly<TitleRecord>>>>({});
   let titleCapsByAgent = $state<Record<string, TitleCapabilities>>({});
   /** Pending sessions whose first message is being sent; never discarded meanwhile. */
   const sendingPendingKeys = new Set<string>();
@@ -1082,21 +1123,30 @@
   }
 
   // What must survive a restart. An empty pending session is never part of it, which is
-  // what makes it disappear when the app closes.
+  // what makes it disappear when the app closes. Pending drafts and title records are
+  // derived separately so typing in an existing chat never rebuilds title records or
+  // serializes local session state.
+  const pendingRecordsSelector = createPendingRecordsSelector();
+  const persistedPendingSessions = $derived.by(() => {
+    if (pendingSessions.length === 0) return pendingRecordsSelector.empty();
+    return pendingRecordsSelector.select(pendingSessions, draftsBySession, attachmentsBySession);
+  });
+  const persistedTitleRecords = $derived(titleRecordsToPersist(titleRecords));
   const localSessionState = $derived<LocalSessionState>({
     version: 1,
-    pendingSessions: pendingRecordsToPersist(pendingSessions, draftsBySession, attachmentsBySession),
+    pendingSessions: persistedPendingSessions,
     orphanedSessions,
     leftoverCleanupAgents,
-    titleRecords: titleRecordsToPersist(titleRecords),
+    titleRecords: persistedTitleRecords,
     ...(usualEffort ? { usualReasoningEffort: usualEffort } : {}),
   });
   let savedLocalSessionState = '';
+  let lastFlushedLocalSessionState: LocalSessionState | null = null;
   let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   $effect(() => {
-    const serialized = JSON.stringify(localSessionState);
-    if (!localStateLoaded || serialized === savedLocalSessionState) return;
+    void localSessionState;
+    if (!localStateLoaded) return;
     if (localStateSaveTimer) clearTimeout(localStateSaveTimer);
     localStateSaveTimer = setTimeout(flushLocalSessionState, 250);
   });
@@ -1105,25 +1155,33 @@
     if (localStateSaveTimer) clearTimeout(localStateSaveTimer);
     localStateSaveTimer = null;
     if (!localStateLoaded) return;
-    const serialized = JSON.stringify(localSessionState);
+    const current = localSessionState;
+    if (current === lastFlushedLocalSessionState) return;
+    const snapshot = $state.snapshot(current) as LocalSessionState;
+    const serialized = JSON.stringify(snapshot);
+    lastFlushedLocalSessionState = current;
     if (serialized === savedLocalSessionState) return;
     const previous = savedLocalSessionState;
     savedLocalSessionState = serialized;
-    saveLocalSessionState(JSON.parse(serialized) as LocalSessionState).catch(() => {
+    saveLocalSessionState(snapshot).catch(() => {
       // Quiet by design. Forget that it was saved so the next change tries again.
-      if (savedLocalSessionState === serialized) savedLocalSessionState = previous;
+      if (savedLocalSessionState === serialized) {
+        savedLocalSessionState = previous;
+        lastFlushedLocalSessionState = null;
+      }
     });
   }
 
   /** Read the state file and bring back new sessions that still hold a draft or a pin. */
-  async function restoreLocalSessionState(config: IrisConfig) {
+  async function restoreLocalSessionState(config: IrisConfig, preloaded?: Promise<unknown>) {
     let stored = parseLocalSessionState(null);
     try {
-      stored = parseLocalSessionState(await loadLocalSessionState());
+      stored = parseLocalSessionState(await (preloaded ?? loadLocalSessionState()));
     } catch {
       // Start from an empty state.
     }
     savedLocalSessionState = JSON.stringify(stored);
+    lastFlushedLocalSessionState = null;
     const agentIds = new Set(config.agents.map((a) => a.id));
     const restored = restorePendingSessions(stored.pendingSessions, config.agents);
     pendingSessions = restored.pending;
@@ -1243,7 +1301,7 @@
 
   // Unread state: the last activity seen per session on this installation (`unread.ts`).
   // Nothing is unread until the stored markers have loaded.
-  let seenMarkers = $state<SeenMarkers>({});
+  let seenMarkers = $state.raw<Readonly<Record<string, Readonly<SeenMarker>>>>({});
   let seenReady = $state(false);
   let windowFocused = $state(typeof document === 'undefined' ? true : document.hasFocus());
   let seenSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1293,20 +1351,34 @@
     );
   }
 
+  let lastListedRuns: Readonly<Record<string, ListedRun>> = {};
+  /**
+   * What the session list shows of each run. `activeRuns` is replaced with every event of any
+   * chat; this stays the same object until one of the values in it changes. Read this, not
+   * `activeRuns`, in anything that is worked out for the whole list.
+   */
+  const listedRuns = $derived.by(() => {
+    const next: Record<string, ListedRun> = {};
+    for (const [key, run] of Object.entries(activeRuns)) {
+      next[key] = keepUnchanged(lastListedRuns[key], listedRun(run));
+    }
+    return (lastListedRuns = keepUnchanged(lastListedRuns, next));
+  });
+
+  /** The sessions something was laid over, as last shown, with the age their row then said. */
+  let lastOverlaid = new Map<string, { session: SessionSummary; age: string }>();
+
   // Overlay live run state and the unread flag onto sidebar session summaries, so working,
-  // waiting and unread sessions surface at once across all hosts.
-  const sessionsWithLiveStatus = $derived.by(() => [
-    ...pendingSummaries,
-    ...sessions.map((s) => {
+  // waiting and unread sessions surface at once across all hosts. A session that shows what it
+  // showed before stays the same object, so its row and the open chat are left alone.
+  const sessionsWithLiveStatus = $derived.by(() => {
+    const previous = lastOverlaid;
+    lastOverlaid = new Map();
+    const listed = sessions.map((s) => {
       const key = sessionKey(s);
-      const run = activeRuns[key];
+      const run = listedRuns[key];
       let live = overlayRunOnSession(s, run);
       live = overlayRemoteRunning(live, remoteRunning.has(key), Boolean(run));
-      // While a turn streams, the time of last activity follows the stream.
-      if (run && !isRunTerminal(run.status)) {
-        const streamedAt = Math.floor(run.updatedAt / 1000);
-        if (streamedAt > live.updatedAt) live = { ...live, updatedAt: streamedAt };
-      }
       // The name shown: the session's own, a placeholder while one is written, or a stand-in.
       const shown = describeSessionTitle(s, titleRecords[key], { hasLiveRun: Boolean(run) });
       if (shown.title !== live.title || shown.pending || shown.provisional || shown.wanted) {
@@ -1318,11 +1390,18 @@
           titleWanted: (shown.wanted && newSessionDefaults.autoName) || undefined,
         };
       }
-      return isSessionUnread(live, seenMarkers[key], key === onScreenSessionKey)
-        ? { ...live, unread: true }
-        : live;
-    }),
-  ]);
+      if (isSessionUnread(live, seenMarkers[key], key === onScreenSessionKey)) {
+        live = { ...live, unread: true };
+      }
+      if (live === s) return s;
+      const age = formatRelativeTime(live.updatedAt);
+      const last = previous.get(key);
+      const session = last?.age === age ? keepUnchanged(last.session, live) : live;
+      lastOverlaid.set(key, { session, age });
+      return session;
+    });
+    return [...pendingSummaries, ...listed];
+  });
 
   const selectedSession = $derived(
     sessionsWithLiveStatus.find((s) => sessionKey(s) === selectedSessionKey) ?? null,
@@ -1402,7 +1481,7 @@
   /** Least time between two re-reads of a session triggered by tool activity. */
   const SUMMARY_TOOL_INTERVAL_MS = 5000;
 
-  function rawSession(key: string): SessionSummary | undefined {
+  function rawSession(key: string): Readonly<SessionSummary> | undefined {
     return sessions.find((s) => sessionKey(s) === key);
   }
 
@@ -1486,7 +1565,9 @@
 
   function applyGatewaySummary(fresh: SessionSummary, revision: number) {
     const previous = rawSession(sessionKey(fresh));
-    if (previous) replaceSession(reviewGatewayTitle(previous, fresh, revision));
+    if (previous) {
+      replaceSession(reviewGatewayTitle(previous, preserveSessionPlacement(previous, fresh), revision));
+    }
   }
 
   const titleCapsAskedAt = new Map<string, number>();
@@ -1770,30 +1851,26 @@
   }
 
   /** Prune missing sessions and retry only genuinely unnamed backfill candidates. */
-  function reconcileTitleRecords(list: SessionSummary[], errors: AgentFetchError[]) {
+  function reconcileTitleRecords(list: SessionSummary[], answered: ReadonlySet<string>) {
     if (!bootstrap || !localStateLoaded) return;
     const counts = new Map<string, number>();
     for (const s of list) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
-    const failed = new Set(errors.map((e) => e.agentId));
     const agentIds = new Set(bootstrap.config.agents.map((a) => a.id));
     titleRecords = pruneTitleRecords(titleRecords, {
       agentIds,
-      completeAgentIds: new Set(
-        [...agentIds].filter((id) => !failed.has(id) && (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT),
-      ),
+      completeAgentIds: new Set([...answered].filter((id) => (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT)),
       liveKeys: new Set(list.map(sessionKey)),
     });
     for (const key of [...titleBackfillRetry]) {
       const agentId = key.slice(0, key.indexOf(':'));
-      if (failed.has(agentId)) continue;
+      if (!answered.has(agentId)) continue;
       titleBackfillRetry.delete(key);
       titleBackfill.release(key);
       offerTitleBackfill({ agentId, id: key.slice(agentId.length + 1) });
     }
     // What a gateway can do may have changed (a restart, a plugin installed meanwhile): ask
     // again when nothing usable is known, and otherwise only now and then.
-    for (const agentId of agentIds) {
-      if (failed.has(agentId)) continue;
+    for (const agentId of answered) {
       const known = titleCapsByAgent[agentId];
       const age = Date.now() - (titleCapsAskedAt.get(agentId) ?? 0);
       if (!canRequestTitle(known) || age > TITLE_CAPS_MAX_AGE_MS) {
@@ -1980,7 +2057,7 @@
     const seenAt = (item: GatewayPendingApproval) => externalApprovalFirstSeen.get(externalApprovalKey(item)) ?? 0;
     for (const item of gatewayApprovals) {
       const key = `${item.agentId}:${item.sessionId}`;
-      if (activeRuns[key]?.pendingApproval) continue;
+      if (listedRuns[key]?.approvalOpen) continue;
       if (closedExternalApprovals[externalApprovalKey(item)]) continue;
       // The one seen first stays on the card, whatever order a later listing has.
       if (!out[key] || seenAt(item) < seenAt(out[key])) out[key] = item;
@@ -2099,24 +2176,63 @@
   let jobsRead = $state(false);
   const JOBS_READ_GAP_MS = 10_000;
   let jobsReadAt = -Infinity;
+  let jobsReadGen = 0;
   let jobsTimer: ReturnType<typeof setTimeout> | null = null;
+  const listedJobsByAgent = new Map<string, JobRecord[]>();
+  const jobErrorsByAgent = new Map<string, AgentFetchError>();
   const waitingListShown = $derived(waitingListOpen || openingInView);
+
+  function syncListedJobs(agents: readonly { id: string }[]) {
+    const nextJobs: JobRecord[] = [];
+    const nextErrors: AgentFetchError[] = [];
+    for (const agent of agents) {
+      const list = listedJobsByAgent.get(agent.id);
+      if (list) nextJobs.push(...list);
+      const err = jobErrorsByAgent.get(agent.id);
+      if (err) nextErrors.push(err);
+    }
+    listedJobs = nextJobs;
+    jobErrors = nextErrors;
+  }
 
   async function readJobs() {
     if (jobsTimer) clearTimeout(jobsTimer);
     jobsTimer = null;
-    const mine = (jobsReadAt = Date.now());
-    try {
-      const res = await listAllJobs();
-      if (mine !== jobsReadAt) return;
-      listedJobs = res.jobs;
-      jobErrors = res.errors;
+    jobsReadAt = Date.now();
+    const mine = ++jobsReadGen;
+    const agents = [...(bootstrap?.config.agents ?? [])];
+    const activeIds = new Set(agents.map((a) => a.id));
+    for (const id of [...listedJobsByAgent.keys()]) if (!activeIds.has(id)) listedJobsByAgent.delete(id);
+    jobErrorsByAgent.clear();
+    if (agents.length === 0) {
+      listedJobs = [];
+      jobErrors = [];
       jobsUnread = false;
-    } catch {
-      if (mine !== jobsReadAt) return;
-      jobsUnread = true;
+      jobsRead = true;
+      return;
     }
-    jobsRead = true;
+    await Promise.all(
+      agents.map(async (agent) => {
+        try {
+          const list = await listAgentJobs(agent.id);
+          if (mine !== jobsReadGen) return;
+          listedJobsByAgent.set(agent.id, list);
+          jobErrorsByAgent.delete(agent.id);
+          jobsUnread = false;
+        } catch (err) {
+          if (mine !== jobsReadGen) return;
+          listedJobsByAgent.delete(agent.id);
+          jobErrorsByAgent.set(agent.id, {
+            hostId: agent.hostId,
+            agentId: agent.id,
+            agentName: agent.name,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+        syncListedJobs(agents);
+        jobsRead = true;
+      }),
+    );
   }
 
   /** Read the jobs again, soon but not over and over. */
@@ -2148,7 +2264,7 @@
     waitingAnchor = waitingCountEl;
     waitingListOpen = true;
     // What another device answered since the last look goes from the list.
-    void listApprovals().then(takeApprovals);
+    void refreshAllApprovals();
   }
 
   function openFromWaitingList(target: FailedItem['target']) {
@@ -2344,10 +2460,11 @@
   }
 
   // What could not be read is asked for again when another chat is opened, the lists are reset or
-  // the hosts were read again; not because the attempt ended, which would repeat it without end.
+  // its host was read again; not because the attempt ended, which would repeat it without end.
   const metadataAgentId = $derived(selectedSession?.agentId ?? null);
+  const metadataHost = $derived(hostHealth.find((h) => h.hostId === selectedSession?.hostId));
   $effect(() => {
-    void [selectedSessionKey, modelOptionsByAgent, skillsByAgent, hostHealth];
+    void [selectedSessionKey, modelOptionsByAgent, skillsByAgent, metadataHost];
     const agentId = metadataAgentId;
     if (agentId) untrack(() => void ensureAgentMetadata(agentId));
   });
@@ -2386,6 +2503,9 @@
         }
         remoteRunning = change.running;
         if (change.refresh && !loadingSessions) void refreshAll();
+        else if (allApprovalsUnread) {
+          void refreshAllApprovals();
+        }
       } catch {
         // A hint only: the sidebar keeps what it last knew.
       }
@@ -2461,7 +2581,11 @@
   // The first use of an agent's session connection runs the gateway's own command for a
   // ticket, which can take many seconds. Opening the connection when one of the agent's
   // sessions comes into view (a new one included) keeps that wait off the first message.
+  const MAX_CONCURRENT_SESSION_DIALS = 6;
   const warmedAgents = new Set<string>();
+  const warmAttemptByAgent = new Map<string, number>();
+  let sessionDialSeq = 0;
+  let sessionConnectionsDestroyed = false;
   const agentInView = $derived(
     selectedSession && connectionAgents.has(selectedSession.agentId) ? selectedSession.agentId : null,
   );
@@ -2469,65 +2593,346 @@
     const agentId = agentInView;
     if (!agentId || warmedAgents.has(agentId)) return;
     warmedAgents.add(agentId);
+    const attempt = ++sessionDialSeq;
+    warmAttemptByAgent.set(agentId, attempt);
     void watchSession(agentId, null)
       .then((opened) => {
-        if (opened) return;
-        warmedAgents.delete(agentId);
-        void refreshSessionLinks();
+        if (warmAttemptByAgent.get(agentId) !== attempt) return;
+        if (sessionConnectionsDestroyed || !connectionAgents.has(agentId)) {
+          warmedAgents.delete(agentId);
+          warmAttemptByAgent.delete(agentId);
+          return;
+        }
+        if (!opened) {
+          warmedAgents.delete(agentId);
+          warmAttemptByAgent.delete(agentId);
+        }
+        queueSessionLinksRefresh();
       })
       .catch(() => {
+        if (warmAttemptByAgent.get(agentId) !== attempt) return;
         warmedAgents.delete(agentId);
+        warmAttemptByAgent.delete(agentId);
       });
   });
+  let sessionLinksRefreshInFlight = false;
+  let sessionLinksRefreshQueued = false;
+
+  onDestroy(() => {
+    sessionConnectionsDestroyed = true;
+  });
+
+  function queueSessionLinksRefresh() {
+    if (sessionConnectionsDestroyed) return;
+    sessionLinksRefreshQueued = true;
+    if (sessionLinksRefreshInFlight) return;
+    sessionLinksRefreshInFlight = true;
+    queueMicrotask(() => {
+      if (sessionConnectionsDestroyed) {
+        sessionLinksRefreshInFlight = false;
+        sessionLinksRefreshQueued = false;
+        return;
+      }
+      sessionLinksRefreshQueued = false;
+      void refreshSessionLinks().finally(() => {
+        sessionLinksRefreshInFlight = false;
+        if (sessionLinksRefreshQueued && !sessionConnectionsDestroyed) {
+          queueSessionLinksRefresh();
+        }
+      });
+    });
+  }
 
   /**
    * Open the single shared session connection for each local host that has one. Every agent on
    * that host shares the same socket, so warming one agent per host opens the connection for all
-   * of them without running `hermes` per agent.
+   * of them without running `hermes` per agent. Distinct hosts dial concurrently so one slow or
+   * offline host never blocks healthy hosts behind it.
    */
   async function openSessionConnections() {
+    if (sessionConnectionsDestroyed) return;
+    for (const agentId of [...warmedAgents]) {
+      if (!connectionAgents.has(agentId)) {
+        warmedAgents.delete(agentId);
+        warmAttemptByAgent.delete(agentId);
+      }
+    }
+    const hostOf = new Map((bootstrap?.config.agents ?? []).map((a) => [a.id, a.hostId]));
     const warmedHosts = new Set<string>();
-    let anyFailed = false;
     for (const agentId of connectionAgents) {
-      const hostId = bootstrap?.config.agents.find((a) => a.id === agentId)?.hostId ?? agentId;
+      if (warmedAgents.has(agentId)) {
+        warmedHosts.add(hostOf.get(agentId) ?? agentId);
+      }
+    }
+    const targets: Array<{ agentId: string; attempt: number }> = [];
+    for (const agentId of connectionAgents) {
+      const hostId = hostOf.get(agentId) ?? agentId;
       if (warmedHosts.has(hostId) || warmedAgents.has(agentId)) continue;
       warmedHosts.add(hostId);
       warmedAgents.add(agentId);
-      try {
-        if (!(await watchSession(agentId, null))) {
-          warmedAgents.delete(agentId);
-          anyFailed = true;
-        }
-      } catch {
-        warmedAgents.delete(agentId);
-        anyFailed = true;
+      const attempt = ++sessionDialSeq;
+      warmAttemptByAgent.set(agentId, attempt);
+      targets.push({ agentId, attempt });
+    }
+    if (targets.length === 0) {
+      if (hostHealth.some((h) => h.status === 'connecting')) {
+        scheduleGatewayRefresh(50);
       }
+      return;
     }
-    void refreshSessionLinks();
-    if (anyFailed || hostHealth.some((h) => h.status === 'connecting')) {
-      scheduleGatewayRefresh(50);
-    }
+
+    let nextIndex = 0;
+    const workerCount = Math.min(targets.length, MAX_CONCURRENT_SESSION_DIALS);
+    const dialTarget = async ({ agentId, attempt }: { agentId: string; attempt: number }) => {
+      if (
+        sessionConnectionsDestroyed ||
+        warmAttemptByAgent.get(agentId) !== attempt ||
+        !connectionAgents.has(agentId)
+      ) {
+        return;
+      }
+      const opened = await watchSession(agentId, null).catch(() => false);
+      if (warmAttemptByAgent.get(agentId) !== attempt) return;
+      if (sessionConnectionsDestroyed || !connectionAgents.has(agentId)) {
+        warmedAgents.delete(agentId);
+        warmAttemptByAgent.delete(agentId);
+        return;
+      }
+      if (!opened) {
+        warmedAgents.delete(agentId);
+        warmAttemptByAgent.delete(agentId);
+      }
+      queueSessionLinksRefresh();
+      if (!opened || hostHealth.some((h) => h.status === 'connecting')) {
+        scheduleGatewayRefresh(50);
+      }
+    };
+
+    await Promise.allSettled(
+      Array.from({ length: workerCount }, async () => {
+        while (nextIndex < targets.length && !sessionConnectionsDestroyed) {
+          const target = targets[nextIndex++];
+          if (target) await dialTarget(target);
+        }
+      }),
+    );
   }
 
   /** The approvals the gateways list; null when they could not be read. */
-  const listApprovals = () => listPendingApprovals().catch(() => null);
+  const listApprovals = (agentIds?: readonly string[]) =>
+    listPendingApprovals(agentIds).catch(() => null);
 
-  /** Take over a listing. When it could not be read, the last one stays. */
-  function takeApprovals(items: GatewayPendingApproval[] | null) {
-    approvalsUnread = items === null;
-    if (items) setGatewayApprovals(items);
+  /** Read gateway-wide approvals and apply them unless superseded by a newer listing. */
+  async function refreshAllApprovals() {
+    const gen = hostAsksGen;
+    const seq = ++approvalFetchSeq;
+    const hostSeq = ++approvalsSeq;
+    latestFullApprovalSeq = seq;
+    const items = await listApprovals();
+    if (gen !== hostAsksGen || hostSeq !== approvalsSeq) return;
+    takeApprovals(items, seq);
   }
 
-  function scheduleGatewayRefresh(delayMs = 250) {
+  /** Take over a whole-fleet listing. When it could not be read, the last one stays. */
+  function takeApprovals(items: GatewayPendingApproval[] | null, seq = ++approvalFetchSeq) {
+    if (seq < latestFullApprovalSeq) return;
+    latestFullApprovalSeq = seq;
+    allApprovalsUnread = items === null;
+    if (!items) return;
+    unreadApprovalHosts = new Set();
+    const newerAgents = new Set<string>();
+    for (const [agentId, agentSeq] of latestTargetedApprovalSeq) {
+      if (agentSeq > seq) newerAgents.add(agentId);
+    }
+    if (newerAgents.size === 0) {
+      setGatewayApprovals(items);
+      return;
+    }
+    const kept = gatewayApprovals.filter((item) => newerAgents.has(item.agentId));
+    const fresh = items.filter((item) => !newerAgents.has(item.agentId));
+    setGatewayApprovals([...kept, ...fresh]);
+  }
+
+  /** Replace listed approvals for `agentIds` only, keeping other agents' approvals intact. */
+  function mergeAgentApprovals(
+    agentIds: readonly string[],
+    items: GatewayPendingApproval[] | null,
+  ) {
+    if (!items) {
+      allApprovalsUnread = true;
+      return;
+    }
+    const scope = new Set(agentIds);
+    const kept = gatewayApprovals.filter((item) => !scope.has(item.agentId));
+    const scoped = items.filter((item) => scope.has(item.agentId));
+    setGatewayApprovals([...kept, ...scoped]);
+  }
+
+  function clearPendingSessionChanges(resetSeq = false) {
+    if (gatewayPushRefreshTimer) {
+      clearTimeout(gatewayPushRefreshTimer);
+      gatewayPushRefreshTimer = null;
+    }
+    pendingFullGatewayRefresh = false;
+    pendingChangedSessions.clear();
+    pendingDeletedSessionKeys.clear();
+    if (resetSeq) lastSessionChangeSeq.clear();
+  }
+
+  function forgetExternalSession(key: string) {
+    latestTargetedSessionSeq.set(key, ++targetedSessionSeq);
+    pendingChangedSessions.delete(key);
+    if (rawSession(key)) {
+      sessions = sessions.filter((item) => sessionKey(item) !== key);
+    }
+    readAloneKeys.delete(key);
+    createdHereAtMs.delete(key);
+    renamedAt.delete(key);
+    settleTitle(key);
+    setSeenMarkers(forgetSeenMarker(seenMarkers, key));
+    if (gatewayApprovals.some((item) => `${item.agentId}:${item.sessionId}` === key)) {
+      setGatewayApprovals(gatewayApprovals.filter((item) => `${item.agentId}:${item.sessionId}` !== key));
+    }
+    if (selectedSessionKey === key) selectedSessionKey = null;
+  }
+
+  function armGatewayRefreshTimer(delayMs: number) {
     if (gatewayPushRefreshTimer) clearTimeout(gatewayPushRefreshTimer);
     gatewayPushRefreshTimer = setTimeout(() => {
       gatewayPushRefreshTimer = null;
-      if (loadingSessions) {
-        scheduleGatewayRefresh(300);
+      if (pendingFullGatewayRefresh) {
+        clearPendingSessionChanges();
+        void refreshAll();
         return;
       }
-      void refreshAll();
+      if (loadingSessions) {
+        armGatewayRefreshTimer(300);
+        return;
+      }
+      void flushTargetedSessionChanges();
     }, delayMs);
+  }
+
+  function scheduleGatewayRefresh(delayMs = 250) {
+    pendingFullGatewayRefresh = true;
+    pendingChangedSessions.clear();
+    pendingDeletedSessionKeys.clear();
+    armGatewayRefreshTimer(delayMs);
+  }
+
+  function handleSessionsChanged(event: GatewayPushEvent) {
+    if (event?.type === 'host.reconnected') {
+      reconcileActiveRunsAfterReconnect();
+    }
+    if (!bootstrap || !firstLoadDone || pendingFullGatewayRefresh) {
+      scheduleGatewayRefresh(250);
+      return;
+    }
+    const plan = planSessionPush(event, {
+      agents: bootstrap.config.agents,
+      sessions,
+      lastSeqByScope: lastSessionChangeSeq,
+    });
+    if (plan.kind === 'full') {
+      scheduleGatewayRefresh(250);
+      return;
+    }
+    for (const ref of plan.updated) {
+      const key = `${ref.agentId}:${ref.sessionId}`;
+      pendingDeletedSessionKeys.delete(key);
+      pendingChangedSessions.set(key, ref);
+    }
+    for (const key of plan.deletedKeys) {
+      pendingChangedSessions.delete(key);
+      pendingDeletedSessionKeys.add(key);
+    }
+    if (pendingChangedSessions.size > MAX_TARGETED_SESSION_UPDATES) {
+      scheduleGatewayRefresh(250);
+      return;
+    }
+    if (pendingChangedSessions.size > 0 || pendingDeletedSessionKeys.size > 0) {
+      armGatewayRefreshTimer(250);
+    }
+  }
+
+  async function flushTargetedSessionChanges() {
+    const updated = [...pendingChangedSessions.values()];
+    const deleted = [...pendingDeletedSessionKeys];
+    pendingChangedSessions.clear();
+    pendingDeletedSessionKeys.clear();
+    for (const key of deleted) {
+      forgetExternalSession(key);
+    }
+    if (updated.length === 0) return;
+
+    const generation = fullRefreshGeneration;
+    const revision = titleRevision;
+    const seq = ++targetedSessionSeq;
+    for (const ref of updated) {
+      latestTargetedSessionSeq.set(`${ref.agentId}:${ref.sessionId}`, seq);
+    }
+    const approvalAgents = [...new Set(
+      updated
+        .filter((ref) => !hasLiveRun(`${ref.agentId}:${ref.sessionId}`))
+        .map((ref) => ref.agentId),
+    )];
+
+    const approvalChecks = approvalAgents.map((agentId) => {
+      const reqSeq = ++approvalFetchSeq;
+      latestTargetedApprovalSeq.set(agentId, reqSeq);
+      return { agentId, reqSeq, promise: listApprovals([agentId]) };
+    });
+    const results = await Promise.allSettled(
+      updated.map((ref) => getSession(ref.agentId, ref.sessionId)),
+    );
+    if (generation !== fullRefreshGeneration) return;
+
+    let fallback = false;
+    for (let i = 0; i < updated.length; i += 1) {
+      const ref = updated[i];
+      const key = `${ref.agentId}:${ref.sessionId}`;
+      if (latestTargetedSessionSeq.get(key) !== seq) continue;
+      const outcome = results[i];
+      if (outcome.status === 'rejected') {
+        if (isSessionNotFoundError(outcome.reason)) {
+          forgetExternalSession(key);
+        } else {
+          fallback = true;
+        }
+        continue;
+      }
+      const fresh = outcome.value;
+      const previous = rawSession(key);
+      if (!previous && isInternalSessionSource(fresh.source)) continue;
+      const liveMerged = previous && hasLiveRun(key) ? mergeLiveSummary(previous, fresh) : fresh;
+      const placed = preserveSessionPlacement(previous, liveMerged);
+      replaceSession(reviewGatewayTitle(previous, placed, revision));
+      if (
+        key === selectedSessionKey &&
+        !activeRuns[key] &&
+        (!previous || placed.updatedAt > previous.updatedAt || placed.messageCount > previous.messageCount)
+      ) {
+        invalidateHistory(key);
+        refreshSelectedSessionMetrics();
+      }
+    }
+
+    if (approvalChecks.length > 0) {
+      const settled = await Promise.all(
+        approvalChecks.map(async (check) => ({ ...check, items: await check.promise })),
+      );
+      if (generation === fullRefreshGeneration) {
+        for (const { agentId, reqSeq, items } of settled) {
+          if (reqSeq < latestFullApprovalSeq || latestTargetedApprovalSeq.get(agentId) !== reqSeq) {
+            continue;
+          }
+          mergeAgentApprovals([agentId], items);
+        }
+      }
+    }
+    if (fallback && generation === fullRefreshGeneration) {
+      scheduleGatewayRefresh(250);
+    }
   }
 
   /**
@@ -2558,6 +2963,7 @@
       }),
       status: 'running',
     };
+    streamCoalescer.dropKey(key);
     runIdToSessionKey.set(turn.runId, key);
     priorMetricsCapturedAtByRunId.set(turn.runId, lastTurnCapturedAt(key));
     pendingRateFallbackBySession.delete(key);
@@ -2568,78 +2974,170 @@
     });
 
     if (!rawSession(key)) {
-      if (!loadingSessions) void refreshAll();
+      void refreshAll();
     } else if (turn.origin === 'external' || turn.inProgress) {
       // The message that started it, and what it did so far, are in the stored transcript.
       invalidateHistory(key);
     }
   }
 
-  async function refreshAll() {
+  /** The question each host is being asked, and the one that follows it. A host has one at a time. */
+  const hostAsks = new Map<string, { answered: Promise<void>; next: Promise<void> | null }>();
+  /** Bumped when configuration changes so queued follow-up questions from before do not fire. */
+  let hostAsksGen = 0;
+  /** Active `refreshAll` calls in the current config generation so overlapping refreshes do not clear `loadingSessions` early. */
+  let refreshesInFlight = 0;
+  /** Hosts that were offline when last asked. They are still asked, but nothing waits for them. */
+  const awayHosts = new Set<string>();
+
+  /**
+   * Read the sessions, the state and the approvals of every host. Each host's part shows when that
+   * host answers. The promise settles when all have, without those that were already offline unless
+   * `waitForAway`.
+   */
+  async function refreshAll(waitForAway = false, options?: { skipSessionLinks?: boolean }) {
+    // Startup reads everything once it knows the hosts.
+    if (!bootstrap) return;
+    const gen = hostAsksGen;
+    refreshesInFlight += 1;
+    fullRefreshGeneration += 1;
+    latestFullApprovalSeq = ++approvalFetchSeq;
+    latestTargetedSessionSeq.clear();
+    clearPendingSessionChanges(true);
     loadingSessions = true;
     actionError = null;
-    void refreshSessionLinks();
+    if (!options?.skipSessionLinks) void refreshSessionLinks();
+    const { hosts, agents } = bootstrap.config;
+    // An agent on a host that is not configured is an error to show, too.
+    const hostIds = new Set([...hosts.map((h) => h.id), ...agents.map((a) => a.hostId)]);
+    try {
+      await Promise.all(
+        [...hostIds].map((id) => {
+          const wait = waitForAway || !awayHosts.has(id);
+          const answered = refreshHost(id, waitForAway);
+          return wait ? answered : undefined;
+        }),
+      );
+    } finally {
+      if (gen === hostAsksGen) {
+        refreshesInFlight = Math.max(0, refreshesInFlight - 1);
+        loadingSessions = refreshesInFlight > 0;
+      }
+    }
+    if (gen !== hostAsksGen) return;
+    firstLoadDone = true;
+    readJobsSoon();
+  }
+
+  /**
+   * Ask one host. While it is being asked, one more question follows that answer, which may be
+   * older than what the caller wants to see. Nobody waits for the second one when the first found
+   * the host offline, unless `waitForAway` (explicit Retry).
+   */
+  function refreshHost(hostId: string, waitForAway = false): Promise<void> {
+    const asking = hostAsks.get(hostId);
+    if (asking) {
+      const gen = hostAsksGen;
+      const followUp = (asking.next ??= asking.answered.then(() => {
+        if (gen !== hostAsksGen) return;
+        return refreshHost(hostId);
+      }));
+      if (waitForAway) return followUp;
+      return asking.answered.then(() =>
+        gen !== hostAsksGen || awayHosts.has(hostId) ? undefined : followUp,
+      );
+    }
+    // Replaced or removed when the configuration changes: an answer from before is not taken.
+    const isCurrent = () => hostAsks.get(hostId)?.answered === answered;
+    const answered: Promise<void> = askHost(hostId, isCurrent)
+      .catch((err) => {
+        if (!isCurrent()) return;
+        actionError = err instanceof Error ? err.message : String(err);
+        if (!unreadApprovalHosts.has(hostId)) {
+          unreadApprovalHosts = new Set([...unreadApprovalHosts, hostId]);
+        }
+      })
+      .then(() => {
+        if (isCurrent()) hostAsks.delete(hostId);
+      });
+    hostAsks.set(hostId, { answered, next: null });
+    return answered;
+  }
+
+  async function askHost(hostId: string, isCurrent: () => boolean) {
     const requestedAtMs = Date.now();
     const revision = titleRevision;
-    try {
-      const [health, sessRes, approvals] = await Promise.all([
-        getHostsHealth(),
-        listAllSessions({ limit: SESSION_PAGE_LIMIT }),
-        listApprovals(),
-      ]);
-      const prevSelected = selectedSession;
-      const prevKey = prevSelected ? sessionKey(prevSelected) : null;
-      hostHealth = health;
-      // With the state of the hosts, which tells an answered request from an unreachable one.
-      takeApprovals(approvals);
-      // The list was read a moment ago: a session created since, a message counted for a
-      // running turn and a name given since are kept (see sessionList.ts).
-      const listed = mergeSessionList(sessions, sessRes.sessions, {
-        requestedAtMs,
-        isLive: hasLiveRun,
-        createdAtMs: createdHereAtMs,
-        openedKey: prevKey && readAloneKeys.has(prevKey) ? prevKey : null,
-        reviewTitle: (previous, fresh) => reviewGatewayTitle(previous, fresh, revision),
-      });
-      for (const [key, atMs] of createdHereAtMs) {
-        if (atMs < requestedAtMs) createdHereAtMs.delete(key);
+    const answer = await listAllSessions({ limit: SESSION_PAGE_LIMIT }, hostId);
+    if (!isCurrent() || !bootstrap) return;
+    const { hosts, agents } = bootstrap.config;
+    const ofHost = new Set(agents.filter((a) => a.hostId === hostId).map((a) => a.id));
+    const failed = new Set(answer.errors.map((e) => e.agentId));
+    const answered = new Set([...ofHost].filter((id) => !failed.has(id)));
+    /** `all` with the part of these agents replaced, in the order the agents are configured. */
+    const withPart = <T extends { agentId: string }>(all: readonly T[], ids: ReadonlySet<string>, part: readonly T[]) =>
+      agents.flatMap(({ id }) => (ids.has(id) ? part : all).filter((item) => item.agentId === id));
+
+    const prevSelected = selectedSession;
+    const prevKey = prevSelected ? sessionKey(prevSelected) : null;
+    const { health } = answer;
+    if (health) {
+      if (health.online) awayHosts.delete(hostId);
+      else awayHosts.add(hostId);
+      const entry = health.hostId === hostId ? health : { ...health, hostId };
+      hostHealth = hosts.flatMap(({ id }) => (id === hostId ? entry : (hostHealth.find((h) => h.hostId === id) ?? [])));
+    }
+    if (unreadApprovalHosts.has(hostId)) {
+      const nextUnread = new Set(unreadApprovalHosts);
+      nextUnread.delete(hostId);
+      unreadApprovalHosts = nextUnread;
+    }
+    // With the state of the host, which tells an answered request from an unreachable one.
+    if (answer.approvals !== undefined) {
+      approvalsSeq += 1;
+      allApprovalsUnread = false;
+      setGatewayApprovals(withPart(gatewayApprovals, ofHost, answer.approvals));
+    }
+    // The list was read a moment ago: a session created since, a message counted for a
+    // running turn and a name given since are kept (see sessionList.ts). So are the sessions
+    // of an agent that did not answer.
+    const answeredSessions = answer.sessions.filter((s) => answered.has(s.agentId));
+    const before = sessions.filter((s) => answered.has(s.agentId));
+    const listed = mergeSessionList(before, answeredSessions, {
+      requestedAtMs,
+      isLive: hasLiveRun,
+      createdAtMs: createdHereAtMs,
+      openedKey: prevKey && readAloneKeys.has(prevKey) ? prevKey : null,
+      reviewTitle: (previous, fresh) => reviewGatewayTitle(previous, fresh, revision),
+    });
+    for (const [key, atMs] of createdHereAtMs) {
+      if (atMs < requestedAtMs && answered.has(key.slice(0, key.indexOf(':')))) createdHereAtMs.delete(key);
+    }
+    if (!sameSessions(before, listed)) sessions = withPart(sessions, answered, listed);
+    fetchErrors = withPart(fetchErrors, ofHost, answer.errors);
+    pruneSeenFor(listed, answered);
+    // Also the path taken after a gateway restart or reconnect.
+    if (prevSelected && answered.has(prevSelected.agentId)) refreshSelectedSessionMetrics();
+    reconcileTitleRecords(listed, answered);
+    if (prevSelected && prevKey && !activeRuns[prevKey]) {
+      const nextSelected = answeredSessions.find((s) => sessionKey(s) === prevKey);
+      if (
+        nextSelected &&
+        (nextSelected.updatedAt > prevSelected.updatedAt ||
+          nextSelected.messageCount > prevSelected.messageCount)
+      ) {
+        invalidateHistory(prevKey);
       }
-      sessions = listed;
-      fetchErrors = sessRes.errors;
-      pruneSeenFor(listed, sessRes.errors);
-      // Also the path taken after a gateway restart or reconnect.
-      refreshSelectedSessionMetrics();
-      reconcileTitleRecords(listed, sessRes.errors);
-      if (prevSelected && prevKey && !activeRuns[prevKey]) {
-        const nextSelected = sessRes.sessions.find((s) => sessionKey(s) === prevKey);
-        if (
-          nextSelected &&
-          (nextSelected.updatedAt > prevSelected.updatedAt ||
-            nextSelected.messageCount > prevSelected.messageCount)
-        ) {
-          invalidateHistory(prevKey);
-        }
-      }
-    } catch (err) {
-      actionError = err instanceof Error ? err.message : String(err);
-    } finally {
-      loadingSessions = false;
-      firstLoadDone = true;
-      readJobsSoon();
     }
   }
 
   /** Forget the seen markers of sessions that no longer exist (see `pruneSeenMarkers`). */
-  function pruneSeenFor(list: SessionSummary[], errors: AgentFetchError[]) {
+  function pruneSeenFor(list: SessionSummary[], answered: ReadonlySet<string>) {
     if (!seenReady || !bootstrap) return;
     const counts = new Map<string, number>();
     for (const s of list) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
-    const failed = new Set(errors.map((e) => e.agentId));
     const agentIds = new Set(bootstrap.config.agents.map((a) => a.id));
     const completeAgentIds = new Set(
-      [...agentIds].filter(
-        (id) => !failed.has(id) && (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT,
-      ),
+      [...answered].filter((id) => (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT),
     );
     setSeenMarkers(
       pruneSeenMarkers(seenMarkers, {
@@ -3012,6 +3510,7 @@
 
   /** A gateway came back: ask each unfinished run for its state and follow it again. */
   function reconcileActiveRunsAfterReconnect() {
+    streamCoalescer.flush();
     for (const [key, run] of Object.entries(activeRuns)) {
       if (isRunTerminal(run.status)) continue;
       const fresh = { ...run, reconnectAttempts: 0 };
@@ -3033,6 +3532,7 @@
    * slow for it. Read again what those events would have changed.
    */
   function handleEventsMissed() {
+    streamCoalescer.flush();
     for (const [key, run] of Object.entries(activeRuns)) {
       if (!isRunTerminal(run.status)) holdAndCatchUp(key, run.runId);
     }
@@ -3046,6 +3546,12 @@
     do {
       missedAgain = false;
       inlineMediaCache.clearStreams();
+      if (!bootstrap) {
+        const inFlight = bootstrapPromise;
+        if (inFlight) await inFlight;
+        if (!bootstrap) await bootstrapStartup();
+        continue;
+      }
       await Promise.allSettled([
         refreshAll(),
         getAppBootstrap().then(({ config }) => {
@@ -3075,6 +3581,7 @@
   }
 
   function holdAndCatchUp(key: string, runId: string) {
+    streamCoalescer.flushKey(key);
     const held = heldRuns.get(runId);
     if (held && !held.stalled) {
       held.events = [];
@@ -3144,6 +3651,7 @@
     }
     heldRuns.delete(runId);
     for (const payload of held.events) handleRunStreamEvent(payload);
+    streamCoalescer.flushKey(key);
     run = unfinished();
     if (run && !followed) {
       void subscribeRunEvents(run.agentId, runId, run.lastSeq !== null ? String(run.lastSeq) : null).catch(() => {
@@ -3217,6 +3725,21 @@
     return run.toolCalls.filter((t) => t.status !== 'running').length;
   }
 
+  const streamCoalescer = createStreamCoalescer({
+    onFlush(key, events) {
+      const prev = activeRuns[key];
+      if (!prev) return;
+      const next = applyCoalescedRunEvents(prev, events);
+      if (next !== prev) advanceRun(key, prev, next);
+    },
+  });
+
+  // Commit any buffered deltas before rendering a newly selected chat so there is no stale flash.
+  $effect.pre(() => {
+    void selectedSessionKey;
+    untrack(() => streamCoalescer.flush());
+  });
+
   function handleRunStreamEvent(payload: RunStreamPayload) {
     const key = runIdToSessionKey.get(payload.runId);
     if (!key) return;
@@ -3231,8 +3754,15 @@
       }
       return;
     }
-    const next = applyRunStreamPayload(prev, payload);
-    advanceRun(key, prev, next);
+    if (isCoalescableStreamDelta(payload)) {
+      streamCoalescer.enqueue(key, payload);
+      return;
+    }
+    streamCoalescer.flushKey(key);
+    const current = activeRuns[key];
+    if (!current || current.runId !== payload.runId) return;
+    const next = applyRunStreamPayload(current, payload);
+    advanceRun(key, current, next);
     if ((payload.kind === 'error' || payload.kind === 'closed') && !isRunTerminal(next.status)) {
       void recoverStreamDisconnect(key, next);
     }
@@ -3310,6 +3840,12 @@
     setHostFilter(parseHostFilter(hostFilter, config.hosts));
     if (selectedSession && !agentIds.has(selectedSession.agentId)) selectedSessionKey = null;
     sessions = sessions.filter((s) => agentIds.has(s.agentId));
+    if (gatewayApprovals.some((a) => !agentIds.has(a.agentId))) {
+      setGatewayApprovals(gatewayApprovals.filter((a) => agentIds.has(a.agentId)));
+    }
+    for (const id of [...latestTargetedApprovalSeq.keys()]) {
+      if (!agentIds.has(id)) latestTargetedApprovalSeq.delete(id);
+    }
     ephemeralTurnsBySession = Object.fromEntries(
       Object.entries(ephemeralTurnsBySession).filter(([key]) => agentIds.has(key.split(':')[0] ?? '')),
     );
@@ -3323,15 +3859,110 @@
     for (const p of pendingSessions) {
       if (!agentIds.has(p.agentId)) forgetPending(sessionKey(p));
     }
-    hostHealth = hostHealth.filter((h) => config.hosts.some((host) => host.id === h.hostId));
+    fetchErrors = fetchErrors.filter((e) => agentIds.has(e.agentId));
+    setGatewayApprovals(gatewayApprovals.filter((a) => agentIds.has(a.agentId)));
+    hostHealth = config.hosts.flatMap((host) => {
+      const prev = hostHealth.find((h) => h.hostId === host.id);
+      return prev ? { ...prev, name: host.name, baseUrl: host.baseUrl } : [];
+    });
     // An agent may now point at another host or profile, so its cached skills and models are stale.
     skillsByAgent = {};
     modelOptionsByAgent = {};
     metricsBySession = {};
     metricsFetchedAt.clear();
+    // A host may have another address, or be gone: what it is being asked now no longer counts.
+    hostAsksGen += 1;
+    refreshesInFlight = 0;
+    loadingSessions = false;
+    allApprovalsUnread = false;
+    unreadApprovalHosts = new Set();
+    approvalsSeq += 1;
+    hostAsks.clear();
+    awayHosts.clear();
     void refreshAll();
     // An agent may have been added, or moved to a gateway on this computer.
     void refreshSessionLinks().then(() => openSessionConnections());
+  }
+
+  let appUnmounted = false;
+  let sandboxesChanged = false;
+  let bootstrapPromise: Promise<void> | null = null;
+
+  /** Overlap every independent startup read, then apply their results in deterministic order. */
+  function bootstrapStartup(): Promise<void> {
+    if (appUnmounted) return Promise.resolve();
+    if (bootstrapPromise) return bootstrapPromise;
+    bootstrapPromise = (async () => {
+      error = null;
+      try {
+        const bootstrapReq = getAppBootstrap();
+        const seenReq = getSessionSeen().catch(() => null);
+        const localStateReq = loadLocalSessionState().catch(() => null);
+        const linksReq = getSessionLinks().catch(() => null);
+        const sandboxesReq = listSandboxes().catch(() => null);
+        void sandboxesReq.then((list) => {
+          if (!appUnmounted && list && !sandboxesChanged) agentSandboxes = list;
+        });
+
+        const data = await bootstrapReq;
+        if (appUnmounted) return;
+        // Known once the first command was answered: sample data, or a real backend.
+        previewMode = isPreviewRuntime();
+        bootstrap = data;
+        // The config file's preferences, with this device's own screen arrangement over
+        // them when it keeps one (a browser client). A shared preference changed on another
+        // device is taken over while this one is open.
+        await uiConnection.start(data.config.ui);
+        if (appUnmounted) {
+          uiConnection.stop();
+          return;
+        }
+        ({ hostFilter, agentFilter: sidebarAgentFilter } = resolveStartupView(
+          startupAgentId,
+          hostFilter,
+          data.config.agents,
+        ));
+        void refreshAppUpdateCheck(updateChannel);
+        if (updateCheckTimer) clearInterval(updateCheckTimer);
+        updateCheckTimer = setInterval(() => {
+          void refreshAppUpdateCheck(updateChannel);
+        }, 5 * 60 * 1000);
+        agentSettings = parseAgentSettings(data.config.agentSettings);
+        await restoreLocalSessionState(data.config, localStateReq);
+        if (appUnmounted) return;
+        window.addEventListener('beforeunload', flushLocalSessionState);
+        const rawSeen = await seenReq;
+        if (appUnmounted) return;
+        if (rawSeen !== null) {
+          seenMarkers = parseSeenMarkers(rawSeen);
+        }
+        seenReady = true;
+        const initialLinks = await linksReq;
+        if (appUnmounted) return;
+        if (initialLinks) {
+          connectionAgents = sessionConnectionAgents(initialLinks);
+        }
+        void openSessionConnections();
+        await refreshAll(false, { skipSessionLinks: true });
+        if (appUnmounted) return;
+        void pollRemoteRunning();
+        const initialLink = await takePendingDeepLink();
+        if (appUnmounted) return;
+        startupHasDeepLink = Boolean(initialLink);
+        if (initialLink) {
+          void openDeepLinkTarget(initialLink);
+        }
+        void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
+        void cleanUpEmptyGatewaySessions().catch(() => {
+          // Quiet by design; the next launch looks again.
+        });
+      } catch (err) {
+        error = err instanceof Error ? err.message : String(err);
+      } finally {
+        bootstrapPromise = null;
+      }
+    })();
+    return bootstrapPromise;
   }
 
   onMount(async () => {
@@ -3343,91 +3974,75 @@
       onStep: (region, direction) => nudgeTextZoom(region, { kind: 'step', steps: direction }),
     });
     try {
-      unlistenRunEvents = await listenRunEvents(handleRunStreamEvent);
-      unlistenSessionTurns = await listenSessionTurns(handleSessionTurn);
-      unlistenSubagentEvents = await listenSubagentEvents(handleSubagentEvent);
-      unlistenSessionsChanged = await listenSessionsChanged((event) => {
-        if (event?.type === 'host.reconnected') {
-          reconcileActiveRunsAfterReconnect();
-        }
-        scheduleGatewayRefresh(250);
-      });
-      unlistenCronChanged = await listenCronChanged(readJobsSoon);
-      unlistenHostLinkReady = await listenHostLinkReady(() => {
-        void refreshSessionLinks();
-        reconcileActiveRunsAfterReconnect();
-        scheduleGatewayRefresh(50);
-        if (watchedSession) {
-          void refreshSessionSubagents(watchedSession.agentId, watchedSession.id);
-        }
-        void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
-      });
-      unlistenRestartResumeUpdated = await listenRestartResumeUpdated(handleRestartResumeUpdated);
+      // Register all event listeners concurrently before issuing startup reads so no push
+      // event between a read and listener registration can be missed, and web clients settle
+      // health/sign-in once before fanning out commands.
       unlistenStreamReconnect = onEventsMissed(handleEventsMissed);
-      unlistenSandboxes = await listenSandboxesChanged((list) => (agentSandboxes = list));
-      agentSandboxes = await listSandboxes();
-      unlistenDeepLink = await listenDeepLink((target) => {
-        startupHasDeepLink = true;
-        void openDeepLinkTarget(target);
-      });
-      unlistenConfigChanged = await listenConfigChanged(handleConfigChanged);
-      unlistenFolderDrops = await listenFolderDrops(handleFolderDrop);
-      const data = await getAppBootstrap();
-      // Known once the first command was answered: sample data, or a real backend.
-      previewMode = isPreviewRuntime();
-      bootstrap = data;
-      // The config file's preferences, with this device's own screen arrangement over
-      // them when it keeps one (a browser client). A shared preference changed on another
-      // device is taken over while this one is open.
-      await uiConnection.start(data.config.ui);
-      ({ hostFilter, agentFilter: sidebarAgentFilter } = resolveStartupView(
-        startupAgentId,
-        hostFilter,
-        data.config.agents,
-      ));
-      void refreshAppUpdateCheck(updateChannel);
-      if (updateCheckTimer) clearInterval(updateCheckTimer);
-      updateCheckTimer = setInterval(() => {
-        void refreshAppUpdateCheck(updateChannel);
-      }, 5 * 60 * 1000);
-      agentSettings = parseAgentSettings(data.config.agentSettings);
-      await restoreLocalSessionState(data.config);
-      window.addEventListener('beforeunload', flushLocalSessionState);
-      try {
-        seenMarkers = parseSeenMarkers(await getSessionSeen());
-      } catch {
-        // Unreadable markers: every session starts out as read.
+      const listeners = await Promise.all([
+        listenRunEvents(handleRunStreamEvent),
+        listenSessionTurns(handleSessionTurn),
+        listenSubagentEvents(handleSubagentEvent),
+        listenSessionsChanged(handleSessionsChanged),
+        listenCronChanged(readJobsSoon),
+        listenHostLinkReady(() => {
+          void refreshSessionLinks();
+          reconcileActiveRunsAfterReconnect();
+          scheduleGatewayRefresh(50);
+          if (watchedSession) {
+            void refreshSessionSubagents(watchedSession.agentId, watchedSession.id);
+          }
+          void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
+        }),
+        listenRestartResumeUpdated(handleRestartResumeUpdated),
+        listenSandboxesChanged((list) => {
+          sandboxesChanged = true;
+          agentSandboxes = list;
+        }),
+        listenDeepLink((target) => {
+          startupHasDeepLink = true;
+          void openDeepLinkTarget(target);
+        }),
+        listenConfigChanged(handleConfigChanged),
+        listenFolderDrops(handleFolderDrop),
+      ]);
+      if (appUnmounted) {
+        for (const stop of listeners) stop();
+        return;
       }
-      seenReady = true;
-      await refreshSessionLinks();
-      void openSessionConnections();
-      await refreshAll();
-      void pollRemoteRunning();
-      const initialLink = await takePendingDeepLink();
-      startupHasDeepLink = Boolean(initialLink);
-      if (initialLink) {
-        void openDeepLinkTarget(initialLink);
-      }
-      void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
-      void cleanUpEmptyGatewaySessions().catch(() => {
-        // Quiet by design; the next launch looks again.
-      });
+      [
+        unlistenRunEvents,
+        unlistenSessionTurns,
+        unlistenSubagentEvents,
+        unlistenSessionsChanged,
+        unlistenCronChanged,
+        unlistenHostLinkReady,
+        unlistenRestartResumeUpdated,
+        unlistenSandboxes,
+        unlistenDeepLink,
+        unlistenConfigChanged,
+        unlistenFolderDrops,
+      ] = listeners;
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
+      return;
     }
+    await bootstrapStartup();
   });
 
   onDestroy(() => {
+    appUnmounted = true;
     window.removeEventListener('iris-endpoints-changed', refreshEndpointModels);
     window.removeEventListener('iris-voice-settings-changed', applyVoiceSettings);
     window.removeEventListener('beforeunload', flushLocalSessionState);
     flushLocalSessionState();
     unlistenRunEvents?.();
+    streamCoalescer.destroy();
     unlistenSessionTurns?.();
     unlistenSubagentEvents?.();
     unlistenSessionsChanged?.();
     unlistenHostLinkReady?.();
     unlistenCronChanged?.();
+    jobsReadGen += 1;
     if (jobsTimer) clearTimeout(jobsTimer);
     unlistenRestartResumeUpdated?.();
     if (gatewayPushRefreshTimer) clearTimeout(gatewayPushRefreshTimer);
@@ -4070,6 +4685,7 @@
     const key = sessionKey(updated);
     const idx = sessions.findIndex((s) => sessionKey(s) === key);
     if (idx >= 0) {
+      if (sameSessionSummary(sessions[idx], updated)) return;
       sessions = [...sessions.slice(0, idx), updated, ...sessions.slice(idx + 1)];
     } else {
       sessions = [updated, ...sessions];
@@ -4173,11 +4789,14 @@
     try {
       await deleteSession(s.agentId, s.id);
       const key = sessionKey(s);
+      latestTargetedSessionSeq.set(key, ++targetedSessionSeq);
+      pendingChangedSessions.delete(key);
       sessions = sessions.filter((item) => sessionKey(item) !== key);
       createdHereAtMs.delete(key);
       renamedAt.delete(key);
       settleTitle(key);
       dropHeld(key);
+      streamCoalescer.dropKey(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
       railState = forgetSandboxUse(railState, key);
       if (ephemeralTurnsBySession[key]) {
@@ -4512,6 +5131,7 @@
       sentImages: accepted.sentImages,
       nowMs: sentAtMs,
     });
+    streamCoalescer.dropKey(key);
     runIdToSessionKey.set(runId, key);
     priorMetricsCapturedAtByRunId.set(runId, lastTurnCapturedAt(key));
     pendingRateFallbackBySession.delete(key);
@@ -4743,6 +5363,7 @@
       },
     );
     // Events of the turn may have arrived while the steer was on its way.
+    streamCoalescer.flushKey(key);
     const latest = activeRuns[key];
     const current = latest && latest.runId === run.runId ? latest : run;
     activeRuns = {
@@ -4753,6 +5374,7 @@
 
   async function handleStopTurn(s: SessionSummary) {
     const key = sessionKey(s);
+    streamCoalescer.flushKey(key);
     const run = activeRuns[key];
     if (!run || isRunTerminal(run.status)) return;
     stopRequested.add(run.runId);
@@ -4774,6 +5396,7 @@
       throw new Error('The question changed before your answer was sent. Nothing was sent: check the question shown now.');
     }
     await answerRunQuestion(s.agentId, run.runId, question.requestId, question.executionGeneration, answer);
+    streamCoalescer.flushKey(key);
     const latest = activeRuns[key];
     if (latest) activeRuns = { ...activeRuns, [key]: clearAnsweredQuestion(latest, question) };
   }
@@ -4823,6 +5446,7 @@
         }
         refused = true;
       }
+      streamCoalescer.flushKey(key);
       const latest = activeRuns[key];
       if (latest) {
         activeRuns = { ...activeRuns, [key]: applyApprovalAnswer(latest, answered, { refused, answeredBefore }) };
@@ -4869,6 +5493,7 @@
   /** The deadline of an open approval passed while its card was on screen. */
   function handleApprovalExpired(s: ChatTarget, approval: RunApprovalRequest) {
     const key = sessionKey(s);
+    streamCoalescer.flushKey(key);
     const run = activeRuns[key];
     if (run?.pendingApproval) {
       activeRuns = { ...activeRuns, [key]: expireRunApproval(run, approval, 'timeout') };
@@ -4885,6 +5510,7 @@
   /** The user dismissed an approval card that no longer takes an answer. */
   function handleDismissApproval(s: SessionSummary, approval: RunApprovalRequest) {
     const key = sessionKey(s);
+    streamCoalescer.flushKey(key);
     const run = activeRuns[key];
     if (run) {
       let next = run.pendingApproval ? expireRunApproval(run, approval, 'timeout') : run;
@@ -5050,9 +5676,7 @@
       invalidateHistory(sessionKey(selectedSession));
     }
     void pollRemoteRunning();
-    if (!loadingSessions) {
-      void refreshAll();
-    }
+    void refreshAll();
   }
 
   async function openDeepLinkTarget(target: DeepLinkTarget) {
@@ -5520,6 +6144,7 @@
           directSend={canSendDirectly(selectedSession, connectionAgents)}
           olderApiChat={isOlderApiChat(selectedSession, connectionAgents)}
           onDismissRun={() => {
+            streamCoalescer.dropKey(selKey);
             const current = activeRuns[selKey];
             if (current && isRunTerminal(current.status)) {
               rememberUnpersistedRun(selKey, current);

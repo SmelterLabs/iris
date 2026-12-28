@@ -12,6 +12,12 @@
 
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import {
+    INITIAL_VISIBLE_ROWS,
+    VISIBLE_ROWS_STEP,
+    requiredWindowLimit,
+    sliceInitialListWindow,
+  } from '../initialListWindow';
   import { railRequests } from '../railRequests.svelte';
   import {
     activeTasks,
@@ -64,6 +70,7 @@
   let requestedKey = $state<string | null>(null);
   let openKey = $state<string | null>(null);
   let showFinished = $state(false);
+  let finishedLimit = $state(INITIAL_VISIBLE_ROWS);
   let stale = $state(new Set<string>());
   const controls = taskControls(
     () => api, replaceTask, () => void reload(true), () => tasks, () => stale,
@@ -75,13 +82,23 @@
   let keepOpen = $state<string | null>(null);
   const visibleRows = $derived(tasks.filter((task) => isTaskActive(task) || taskKey(task) === keepOpen));
   const finished = $derived(tasks.filter((task) => !isTaskActive(task) && taskKey(task) !== keepOpen));
+  const requiredFinishedLimit = $derived(requiredWindowLimit(finished, openKey, taskKey));
+  $effect.pre(() => {
+    if (showFinished && requiredFinishedLimit > finishedLimit) finishedLimit = requiredFinishedLimit;
+  });
+  const effectiveFinishedLimit = $derived(Math.max(finishedLimit, requiredFinishedLimit));
+  const finishedWindow = $derived(sliceInitialListWindow(finished, effectiveFinishedLimit));
 
   // Move just the task list, leaving the worker stream and its scroll position alone.
   async function reveal(task: BackgroundTask, fromDrawer: boolean) {
     const key = taskKey(task);
     openKey = key;
     keepOpen = isTaskActive(task) ? key : null;
-    if (!keepOpen) showFinished = true;
+    if (!keepOpen) {
+      showFinished = true;
+      const needed = requiredWindowLimit(finished, key, taskKey);
+      if (needed > finishedLimit) finishedLimit = needed;
+    }
     await tick();
     if (!active || !scroller || openKey !== key) return;
     const row = scroller.querySelector<HTMLElement>('.iris-task-row-open');
@@ -214,6 +231,7 @@
       list = null;
       requestedKey = openKey = keepOpen = loadError = null;
       stale = new Set();
+      finishedLimit = INITIAL_VISIBLE_ROWS;
       showFinished = loading = reading = queued = false;
     });
     return () => {
@@ -407,15 +425,40 @@
             data-tasks-finished-toggle
             onclick={() => {
               showFinished = !showFinished;
-              if (!showFinished && finished.some((task) => taskKey(task) === openKey)) openKey = null;
+              if (!showFinished) {
+                finishedLimit = INITIAL_VISIBLE_ROWS;
+                if (finished.some((task) => taskKey(task) === openKey)) openKey = null;
+              }
             }}
           >
             {showFinished ? 'Hide' : 'Show'} finished ({finished.length})
           </button>
           {#if showFinished}
-            {#each finished as task (taskKey(task))}
+            {#each finishedWindow.visible as task (taskKey(task))}
               {@render taskRow(task)}
             {/each}
+            {#if finishedWindow.hiddenCount > 0}
+              <div class="mt-1 flex items-center gap-1 px-0.5" data-tasks-finished-window>
+                <button
+                  type="button"
+                  class="iris-control iris-focus-ring flex-1 px-1.5 py-0.5 text-scaled-[10.5px]"
+                  data-tasks-finished-more
+                  onclick={() =>
+                    (finishedLimit =
+                      Math.max(finishedLimit, finishedWindow.visible.length) + VISIBLE_ROWS_STEP)}
+                >
+                  Show more ({finishedWindow.hiddenCount.toLocaleString()} remaining)
+                </button>
+                <button
+                  type="button"
+                  class="iris-control iris-focus-ring shrink-0 px-1.5 py-0.5 text-scaled-[10.5px]"
+                  data-tasks-finished-all
+                  onclick={() => (finishedLimit = Number.POSITIVE_INFINITY)}
+                >
+                  Show all
+                </button>
+              </div>
+            {/if}
           {/if}
         {/if}
       </div>

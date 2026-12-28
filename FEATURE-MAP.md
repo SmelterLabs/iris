@@ -585,7 +585,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Multi-host gateway connection** — One window reaches every configured host over HTTP, with each agent at the host's address or its `/p/<profile>` prefix.
 - **Native gateway client** — Local gateways run end-to-end over one shared WebSocket (`/api/ws`) and authenticated loopback `native-http` tickets minted from the local `hermes` ticket channel, with zero `:8642` HTTP API traffic; remote hosts and hosts explicitly set to **HTTP API — older mode (:8642)** use the HTTP API.
-- **Cross-agent lists** — Sessions, jobs, approvals and running turns are fetched from every agent in parallel. An offline agent is reported and doesn't break the list.
+- **Cross-agent lists** — Sessions, jobs, approvals and running turns are fetched from every agent in parallel. Each host's sessions show when that host answers. An offline agent is reported and doesn't hold back or break the list.
 
 ## Using Iris in a browser
 

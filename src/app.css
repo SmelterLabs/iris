@@ -330,6 +330,25 @@
   container-type: size;
 }
 
+/* Isolate transcript layout from composer/chrome resizes and skip layout/paint
+   for off-screen turns. The newest turns stay eagerly laid out so opening or
+   pinning to the bottom lands at the exact height without a jump, and a turn
+   holding focus releases paint containment so floating timestamp hints never clip. */
+[data-transcript-scroll] {
+  contain: layout style;
+}
+
+[data-transcript-scroll] [data-turn] {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 180px;
+  overflow-clip-margin: 24px;
+}
+
+[data-transcript-scroll] [data-turn]:nth-last-child(-n + 4),
+[data-transcript-scroll] [data-turn]:focus-within {
+  content-visibility: visible;
+}
+
 [data-transcript-scroll] [data-block="reply"] .iris-code-block {
   display: flex;
   flex-direction: column;

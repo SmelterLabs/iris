@@ -7,6 +7,8 @@ import {
 } from './transport';
 import type {
   AccountPoolSnapshot,
+  AgentModelsBundleItem,
+  AgentModelsBundleResponse,
   AgentSettings,
   AllJobsResponse,
   AllSessionsResponse,
@@ -243,6 +245,10 @@ export async function getHostsHealth(): Promise<HostHealthStatus[]> {
   return invokeCommand<HostHealthStatus[]>('get_hosts_health');
 }
 
+export async function getHostHealth(hostId: string): Promise<HostHealthStatus> {
+  return invokeCommand<HostHealthStatus>('get_host_health', { hostId });
+}
+
 /**
  * Session keys (`<agentId>:<sessionId>`) with a turn in progress on their gateway, whoever
  * started it. From the optional gateway bridge plugin; an agent without it contributes none.
@@ -252,9 +258,10 @@ export async function listRunningSessions(): Promise<string[]> {
   return invokeCommand<string[]>('list_running_sessions');
 }
 
-export async function listAllSessions(query?: SessionListQuery): Promise<AllSessionsResponse> {
+/** The sessions of every host, or with `hostId` those of one, with its state and its approvals. */
+export async function listAllSessions(query?: SessionListQuery, hostId?: string): Promise<AllSessionsResponse> {
   if (!isTauriRuntime()) return { sessions: [], errors: [] };
-  return invokeCommand<AllSessionsResponse>('list_all_sessions', { query: query ?? null });
+  return invokeCommand<AllSessionsResponse>('list_all_sessions', { query: query ?? null, hostId: hostId ?? null });
 }
 
 export async function createSession(
@@ -324,9 +331,69 @@ export async function getModelOptions(agentId: string): Promise<ModelOptionsResp
 }
 
 function withEndpointProfile(options: ModelOptionsResponse, agentId: string): ModelOptionsResponse {
+  if (!options.providers.some((provider) => provider.isUserDefined)) return options;
   return { ...options, providers: options.providers.map((provider) =>
     provider.isUserDefined ? { ...provider, endpointAgentIds: [agentId] } : provider
   ) };
+}
+
+function isUnknownCommandError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /unknown command|command .* not found/i.test(msg);
+}
+
+/**
+ * Load all read-only Settings -> Agent models state for a batch of agents (typically one host)
+ * in a single IPC call. Falls back to the five per-agent commands if an older backend does not
+ * recognize `get_agent_models_bundle`.
+ */
+export async function getAgentModelsBundle(agentIds: string[]): Promise<AgentModelsBundleItem[]> {
+  if (agentIds.length === 0) return [];
+  try {
+    const bundle = await invokeCommand<AgentModelsBundleResponse>('get_agent_models_bundle', {
+      agentIds,
+    });
+    const catalogs = Array.isArray(bundle?.catalogs) ? bundle.catalogs : [];
+    const rows = Array.isArray(bundle?.agents) ? bundle.agents : [];
+    return rows.map((entry) => {
+      const rawOptions =
+        entry.modelOptions ??
+        (typeof entry.modelOptionsIndex === 'number' ? catalogs[entry.modelOptionsIndex] ?? null : null);
+      return {
+        agentId: entry.agentId,
+        modelOptions: rawOptions ? withEndpointProfile(rawOptions, entry.agentId) : null,
+        modelOptionsError: entry.modelOptionsError ?? null,
+        fallbackChain: entry.fallbackChain ?? null,
+        delegationDefaults: entry.delegationDefaults ?? null,
+        toolRoutes: entry.toolRoutes ?? null,
+        delegationRouting: entry.delegationRouting ?? null,
+      };
+    });
+  } catch (err) {
+    if (!isUnknownCommandError(err)) throw err;
+    return Promise.all(
+      agentIds.map(async (agentId): Promise<AgentModelsBundleItem> => {
+        const [modelRes, chainRes, delegationRes, routesRes, routingRes] = await Promise.all([
+          getModelOptions(agentId)
+            .then((options) => ({ options, error: null as string | null }))
+            .catch((e) => ({ options: null, error: e instanceof Error ? e.message : String(e) })),
+          getAgentFallbackChain(agentId).catch(() => null),
+          getAgentDelegationDefaults(agentId).catch(() => null),
+          getAgentToolRoutes(agentId).catch(() => null),
+          getDelegationRouting(agentId).catch(() => null),
+        ]);
+        return {
+          agentId,
+          modelOptions: modelRes.options,
+          modelOptionsError: modelRes.error,
+          fallbackChain: chainRes,
+          delegationDefaults: delegationRes,
+          toolRoutes: routesRes,
+          delegationRouting: routingRes,
+        };
+      }),
+    );
+  }
 }
 
 export function customEndpoints(agentId: string, request: CustomEndpointRequest): Promise<CustomEndpointReply> {
@@ -412,9 +479,14 @@ export async function approveRun(
   return invokeCommand<unknown>('approve_run', { agentId, runId, body });
 }
 
-export async function listPendingApprovals(): Promise<GatewayPendingApproval[]> {
+export async function listPendingApprovals(
+  agentIds?: readonly string[],
+): Promise<GatewayPendingApproval[]> {
   if (!isTauriRuntime()) return [];
-  return invokeCommand<GatewayPendingApproval[]>('list_pending_approvals');
+  return invokeCommand<GatewayPendingApproval[]>(
+    'list_pending_approvals',
+    agentIds ? { agentIds: [...agentIds] } : undefined,
+  );
 }
 
 export async function respondPendingApproval(
@@ -540,13 +612,24 @@ export async function listenSessionTurns(
   });
 }
 
+export interface SessionChangeDelta {
+  profile: string;
+  seq?: number;
+  session_ids?: string[] | null;
+  deleted_ids?: string[] | null;
+  full_refresh?: boolean;
+  tree_changed?: boolean;
+}
+
 export interface GatewayPushEvent {
   hostId: string;
   type?: string;
-  sessionId?: string;
-  title?: string;
+  sessionId?: string | null;
+  title?: string | null;
   reason?: string;
   kind?: string;
+  changes?: SessionChangeDelta[];
+  fullRefresh?: boolean;
 }
 
 /** Session list or title mutations pushed over a local host's shared gateway socket. */

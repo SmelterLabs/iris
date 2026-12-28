@@ -26,10 +26,13 @@ use crate::secret_files::open_without_waiting;
 use crate::workspace_files::{display_path, is_network_path, is_safe_repo_path};
 use directories::BaseDirs;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -127,6 +130,7 @@ pub(crate) enum GitFailure {
     Failed,
 }
 
+#[derive(Clone)]
 pub(crate) struct GitOutput {
     pub bytes: Vec<u8>,
     pub exit_code: Option<i32>,
@@ -138,11 +142,18 @@ pub(crate) struct GitOutput {
 pub(crate) struct Limits {
     deadline: Instant,
     room: Mutex<u64>,
+    #[cfg(test)]
+    spawns: AtomicUsize,
 }
 
 impl Limits {
     pub fn new(time: Duration) -> Self {
-        Self { deadline: Instant::now() + time, room: Mutex::new(MAX_COPIED_BYTES) }
+        Self {
+            deadline: Instant::now() + time,
+            room: Mutex::new(MAX_COPIED_BYTES),
+            #[cfg(test)]
+            spawns: AtomicUsize::new(0),
+        }
     }
 
     fn time_left(&self) -> Duration {
@@ -156,6 +167,64 @@ impl Limits {
         *room = left.unwrap_or(0);
         left.is_some()
     }
+
+    #[cfg(test)]
+    pub fn spawns(&self) -> usize {
+        self.spawns.load(Ordering::Relaxed)
+    }
+}
+
+/// On Windows, Git for Windows puts a small launcher (`.../Git/cmd/git.exe`) on `PATH`, which
+/// spawns the real binary (`.../Git/mingw64/bin/git.exe`) on every call. When the first `git` on
+/// `PATH` is that launcher and its sibling real binary exists as a local regular file, resolve it
+/// directly. Never trusts relative/repo-local `PATH` entries and preserves exact `PATH` order.
+#[cfg(windows)]
+fn resolve_real_git_in_path(path_env: &OsStr) -> Option<PathBuf> {
+    for dir in std::env::split_paths(path_env) {
+        if !dir.is_absolute() || is_network_path(&dir.to_string_lossy()) {
+            continue;
+        }
+        let candidate = dir.join("git.exe");
+        if fs::symlink_metadata(&candidate).is_ok() {
+            if local_links::check(&candidate).is_err()
+                || !fs::metadata(&candidate).is_ok_and(|meta| meta.is_file())
+                || !dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case("cmd"))
+            {
+                return None;
+            }
+            let root = dir.parent()?;
+            for flavor in ["mingw64", "ucrt64", "mingw32"] {
+                let real = root.join(flavor).join("bin").join("git.exe");
+                if !is_network_path(&real.to_string_lossy())
+                    && local_links::check(&real).is_ok()
+                    && fs::metadata(&real).is_ok_and(|meta| meta.is_file())
+                {
+                    return Some(real);
+                }
+            }
+            return None;
+        }
+        // Respect non-.exe wrappers earlier on PATH instead of jumping past them.
+        if ["git.com", "git.cmd", "git.bat"].iter().any(|name| fs::symlink_metadata(dir.join(name)).is_ok()) {
+            return None;
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn git_program() -> &'static OsStr {
+    static PROGRAM: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PROGRAM
+        .get_or_init(|| std::env::var_os("PATH").and_then(|path| resolve_real_git_in_path(&path)))
+        .as_deref()
+        .map(Path::as_os_str)
+        .unwrap_or_else(|| OsStr::new("git"))
+}
+
+#[cfg(not(windows))]
+fn git_program() -> &'static OsStr {
+    OsStr::new("git")
 }
 
 /// `git` in `dir`, set up to read only: no prompt, no index refresh written back, no missing
@@ -164,7 +233,7 @@ impl Limits {
 /// On its own it still reads the configuration of the repository `dir` is in, so it is only good
 /// for commands that run nothing: `rev-parse`, `symbolic-ref` and `config --list`.
 fn git_command(dir: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(git_program());
     cmd.current_dir(dir)
         .args(["-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "color.ui=false"])
         .args(["-c", "safe.bareRepository=explicit"])
@@ -187,17 +256,59 @@ fn git_command(dir: &Path) -> Command {
     cmd
 }
 
-/// Run a prepared command and read its output with `read`, on a thread of its own so that the
-/// time limit holds whatever git does. Returns what was read, the exit code (`None` when git was
-/// stopped because `read` left something) and the error text, if the command keeps it.
-fn run(
+#[cfg(windows)]
+fn wait_for_exit(child: &mut Child, limits: &Limits) -> Result<std::process::ExitStatus, GitFailure> {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+    }
+    const WAIT_OBJECT_0: u32 = 0x0000_0000;
+    if let Ok(Some(status)) = child.try_wait() {
+        return Ok(status);
+    }
+    let left = limits.time_left();
+    if left.is_zero() {
+        stop(child);
+        return Err(GitFailure::TimedOut);
+    }
+    let millis = u32::try_from(left.as_millis().max(1)).unwrap_or(u32::MAX - 1);
+    if unsafe { WaitForSingleObject(child.as_raw_handle() as isize, millis) } == WAIT_OBJECT_0 {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Ok(status);
+        }
+    }
+    stop(child);
+    Err(GitFailure::TimedOut)
+}
+
+#[cfg(not(windows))]
+fn wait_for_exit(child: &mut Child, limits: &Limits) -> Result<std::process::ExitStatus, GitFailure> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if !limits.time_left().is_zero() => std::thread::sleep(Duration::from_millis(2)),
+            _ => {
+                stop(child);
+                return Err(GitFailure::TimedOut);
+            }
+        }
+    }
+}
+
+/// Run a prepared command and parse its output with `read`, on a thread of its own so that the
+/// time limit holds whatever git does. Returns the parsed value, the exit code (`None` when git
+/// was stopped because `read` left something), whether output was cut, and stderr if kept.
+fn run_with<T: Send + 'static>(
     mut cmd: Command,
     limits: &Limits,
-    read: impl FnOnce(ChildStdout) -> (Vec<u8>, bool) + Send + 'static,
-) -> Result<(GitOutput, String), GitFailure> {
+    read: impl FnOnce(ChildStdout) -> (T, bool) + Send + 'static,
+) -> Result<(T, Option<i32>, bool, String), GitFailure> {
     if limits.time_left().is_zero() {
         return Err(GitFailure::TimedOut);
     }
+    #[cfg(test)]
+    limits.spawns.fetch_add(1, Ordering::Relaxed);
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => GitFailure::NotInstalled,
         _ => GitFailure::Failed,
@@ -208,7 +319,7 @@ fn run(
         let _ = done.send(stdout.map(read));
     });
     let answer = answer.recv_timeout(limits.time_left());
-    let (bytes, truncated) = match answer {
+    let (value, truncated) = match answer {
         Ok(Some(answer)) => answer,
         _ => {
             stop(&mut child);
@@ -218,22 +329,25 @@ fn run(
     if truncated {
         stop(&mut child);
     }
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if !limits.time_left().is_zero() => std::thread::sleep(Duration::from_millis(2)),
-            _ => {
-                stop(&mut child);
-                return Err(GitFailure::TimedOut);
-            }
-        }
-    };
+    let status = wait_for_exit(&mut child, limits)?;
     let mut errors = Vec::new();
     if let Some(stderr) = child.stderr.take() {
         let _ = stderr.take(MAX_SHORT_ANSWER_BYTES as u64).read_to_end(&mut errors);
     }
     let exit_code = if truncated { None } else { status.code() };
-    Ok((GitOutput { bytes, exit_code, truncated }, String::from_utf8_lossy(&errors).into_owned()))
+    Ok((value, exit_code, truncated, String::from_utf8_lossy(&errors).into_owned()))
+}
+
+/// Run a prepared command and read its output with `read`, on a thread of its own so that the
+/// time limit holds whatever git does. Returns what was read, the exit code (`None` when git was
+/// stopped because `read` left something) and the error text, if the command keeps it.
+fn run(
+    cmd: Command,
+    limits: &Limits,
+    read: impl FnOnce(ChildStdout) -> (Vec<u8>, bool) + Send + 'static,
+) -> Result<(GitOutput, String), GitFailure> {
+    let (bytes, exit_code, truncated, errors) = run_with(cmd, limits, read)?;
+    Ok((GitOutput { bytes, exit_code, truncated }, errors))
 }
 
 /// End git. The `git` on the search path of Windows is usually a launcher, and ending only that
@@ -305,6 +419,77 @@ fn path_from_git(bytes: &[u8]) -> Option<PathBuf> {
 
 fn is_object_id(text: &[u8]) -> bool {
     matches!(text.len(), 40 | 64) && text.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Folders and submodules extracted in one pass from `git ls-files -v --stage --full-name -z`.
+struct IndexListing {
+    folders: Vec<u8>,
+    submodules: Vec<u8>,
+    submodules_truncated: bool,
+}
+
+fn parse_index_listing(stdout: ChildStdout) -> (IndexListing, bool) {
+    // Tag + mode + 64-char SHA-256 object id + stage + tab is well under 128 bytes.
+    const RECORD_LIMIT: usize = MAX_SHORT_ANSWER_BYTES + 128;
+    let mut stdout = BufReader::new(stdout);
+    let (mut folders, mut total) = (HashSet::new(), 0usize);
+    let (mut submodules, mut submodules_truncated) = (Vec::new(), false);
+    let (mut record, mut path) = (Vec::new(), Vec::new());
+    while matches!(
+        stdout.by_ref().take(RECORD_LIMIT as u64).read_until(0, &mut record),
+        Ok(read) if read > 0
+    ) {
+        let Some(tab) = record.iter().position(|b| *b == b'\t') else {
+            return (
+                IndexListing { folders: Vec::new(), submodules: Vec::new(), submodules_truncated: true },
+                true,
+            );
+        };
+        let raw_path = &record[tab + 1..];
+        if record.len() == RECORD_LIMIT || raw_path.len() >= MAX_SHORT_ANSWER_BYTES || total > MAX_FOLDERS_BYTES {
+            return (
+                IndexListing { folders: Vec::new(), submodules: Vec::new(), submodules_truncated: true },
+                true,
+            );
+        }
+        if !submodules_truncated && record.get(1..).is_some_and(|rest| rest.starts_with(b" 160000 ")) {
+            submodules.push(record[0]);
+            submodules.extend_from_slice(raw_path);
+            if submodules.len() > MAX_SUBMODULE_LIST_BYTES {
+                submodules_truncated = true;
+            }
+        }
+        path.clear();
+        path.extend_from_slice(raw_path);
+        if path.last() == Some(&0) {
+            path.pop();
+        }
+        path.iter_mut().filter(|b| **b == b'\\').for_each(|b| *b = b'/');
+        if leaves_the_folder(&path) {
+            path.insert(0, b'/');
+        } else {
+            path.truncate(path.iter().rposition(|b| *b == b'/').unwrap_or(0));
+        }
+        if !folders.contains(&path) {
+            total += path.len();
+            if total > MAX_FOLDERS_BYTES {
+                return (
+                    IndexListing { folders: Vec::new(), submodules: Vec::new(), submodules_truncated: true },
+                    true,
+                );
+            }
+            folders.insert(std::mem::take(&mut path));
+        }
+        record.clear();
+    }
+    (
+        IndexListing {
+            folders: folders.into_iter().collect::<Vec<_>>().join(&0),
+            submodules,
+            submodules_truncated,
+        },
+        false,
+    )
 }
 
 /// The folders of the paths that git lists with `-z`. For a path that does not stay below the
@@ -535,6 +720,183 @@ fn copy_git_file(from: &Path, to: &Path, may_be_link: bool, limits: &Limits) -> 
     copy.set_modified(meta.modified()?)
 }
 
+/// Pre-built minimal sealed `GIT_DIR` used on Windows to overlap the read-only index and HEAD
+/// tree folder scans (`ls-files` and `diff-index --cached`) with `rev-parse` and `config --list`.
+/// The minimal config contains zero repository settings, filters, hooks, or diff drivers, and its
+/// results are accepted only when every discovered repository invariant matches `rev-parse` and
+/// `config --list`.
+#[cfg(windows)]
+struct SpeculativeDir {
+    top: PathBuf,
+    top_canon: PathBuf,
+    git_dir_canon: PathBuf,
+    common_dir_canon: PathBuf,
+    objects: PathBuf,
+    head: Option<String>,
+    dir: TemporaryDir,
+}
+
+type PrecomputedFolders = (
+    Result<(IndexListing, Option<i32>, bool, String), GitFailure>,
+    Option<Result<(GitOutput, String), GitFailure>>,
+);
+
+#[cfg(windows)]
+fn read_packed_ref(common_dir: &Path, ref_name: &str) -> Result<Option<String>, ()> {
+    let packed = common_dir.join("packed-refs");
+    if local_links::check(&packed).is_err() {
+        return Err(());
+    }
+    if !fs::metadata(&packed).is_ok_and(|meta| meta.is_file()) {
+        return Ok(None);
+    }
+    let mut text = Vec::new();
+    let Ok(file) = open_without_waiting(&packed) else { return Err(()) };
+    if file.take(MAX_SETTINGS_BYTES as u64 + 1).read_to_end(&mut text).is_err() {
+        return Err(());
+    }
+    if text.len() > MAX_SETTINGS_BYTES {
+        return Err(());
+    }
+    for line in text.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() || matches!(line[0], b'#' | b'^') {
+            continue;
+        }
+        if let Some(space) = line.iter().position(|b| *b == b' ') {
+            let (oid, name) = (&line[..space], &line[space + 1..]);
+            if name == ref_name.as_bytes() {
+                return if oid.len() == 40 && is_object_id(oid) {
+                    Ok(Some(String::from_utf8_lossy(oid).into_owned()))
+                } else {
+                    Err(())
+                };
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Resolve `HEAD` for a standard SHA-1 loose/packed-ref repository without spawning git.
+/// Returns `Err(())` for reftables, SHA-256, or anything unusual so the caller skips speculation.
+#[cfg(windows)]
+fn resolve_speculative_head(git_dir: &Path, common_dir: &Path) -> Result<Option<String>, ()> {
+    if git_dir.join("reftable").exists() || common_dir.join("reftable").exists() {
+        return Err(());
+    }
+    let mut name = String::from("HEAD");
+    for _ in 0..MAX_CHAIN {
+        let mut found = None;
+        for home in [git_dir, common_dir] {
+            let candidate = home.join(&name);
+            let Ok(text) = read_path_file(&candidate) else { return Err(()) };
+            if text.is_some() {
+                found = text;
+                break;
+            }
+        }
+        let Some(text) = found else {
+            return if name == "HEAD" { Err(()) } else { read_packed_ref(common_dir, &name) };
+        };
+        let trimmed = text.strip_suffix(b"\r").unwrap_or(&text);
+        if let Some(rest) = trimmed.strip_prefix(b"ref:") {
+            let next = std::str::from_utf8(rest).map_err(|_| ())?.trim();
+            if next.is_empty() || is_network_path(next) || next.contains('?') || leaves_the_folder(next.as_bytes()) {
+                return Err(());
+            }
+            name = next.to_string();
+            continue;
+        }
+        if trimmed.len() == 40 && is_object_id(trimmed) {
+            return Ok(Some(String::from_utf8_lossy(trimmed).into_owned()));
+        }
+        return Err(());
+    }
+    Err(())
+}
+
+#[cfg(windows)]
+fn prepare_speculative(folder: &Path, limits: &Limits) -> Option<SpeculativeDir> {
+    if limits.time_left().is_zero() {
+        return None;
+    }
+    let folder_canon = fs::canonicalize(folder).ok()?;
+    let real = PathBuf::from(display_path(&folder_canon));
+    let plain = !folder.components().any(|part| matches!(part, std::path::Component::ParentDir));
+    let find_repo = |top: &Path| -> Option<(PathBuf, PathBuf)> {
+        let git_dir = git_dir_at(top).ok()??;
+        Some((top.to_path_buf(), git_dir))
+    };
+    let (top, git_dir) = plain
+        .then(|| folder.ancestors().find_map(find_repo))
+        .flatten()
+        .or_else(|| real.ancestors().find_map(find_repo))?;
+    let git_dir_canon = fs::canonicalize(&git_dir).ok()?;
+    if folder_canon.starts_with(&git_dir_canon) {
+        return None;
+    }
+    let top_canon = fs::canonicalize(&top).ok()?;
+    let shared = common_dir_of(&git_dir).ok()?;
+    let common_dir = shared.as_deref().unwrap_or(&git_dir);
+    let common_dir_canon = fs::canonicalize(common_dir).ok()?;
+    // Skip speculation for sparse checkouts or split indexes (rare; let normal path handle them).
+    if git_dir.join("info/sparse-checkout").exists() {
+        return None;
+    }
+    if fs::read_dir(&git_dir).ok()?.flatten().any(|entry| {
+        entry.file_name().to_string_lossy().starts_with("sharedindex.")
+    }) {
+        return None;
+    }
+    let head = resolve_speculative_head(&git_dir, common_dir).ok()?;
+    let dir = TemporaryDir::create().ok()?;
+    fs::create_dir(dir.0.join("refs")).ok()?;
+    fs::create_dir(dir.0.join("info")).ok()?;
+    fs::write(dir.0.join("HEAD"), format!("{}\n", head.as_deref().unwrap_or("ref: refs/heads/none"))).ok()?;
+    copy_git_file(&git_dir.join("index"), &dir.0.join("index"), false, limits).ok()?;
+    let mut config = b"[core]\n\trepositoryformatversion = 1\n\tbare = false\n".to_vec();
+    let hooks = dir.0.join("hooks");
+    config.extend(config_file_entry(b"core.hookspath", Some(hooks.to_string_lossy().as_bytes())));
+    fs::write(dir.0.join("config"), config).ok()?;
+    Some(SpeculativeDir {
+        top,
+        top_canon,
+        git_dir_canon,
+        common_dir_canon,
+        objects: common_dir.join("objects"),
+        head,
+        dir,
+    })
+}
+
+/// Fast-path branch name from a plain `HEAD` file (non-reftable repositories). Returns
+/// `Some(Some(name))` for `ref: refs/heads/<name>`, `Some(None)` for a detached commit id, and
+/// `None` when `git symbolic-ref` should answer instead.
+fn read_head_branch(git_dir: &Path, common_dir: &Path, settings: &[Setting]) -> Option<Option<String>> {
+    if git_dir.join("reftable").exists()
+        || common_dir.join("reftable").exists()
+        || last_value(settings, "extensions.refstorage").is_some_and(|kind| !kind.eq_ignore_ascii_case(b"files"))
+    {
+        return None;
+    }
+    let text = read_path_file(&git_dir.join("HEAD")).ok()??;
+    if let Some(rest) = text.strip_prefix(b"ref:") {
+        let target = std::str::from_utf8(rest).ok()?.trim();
+        let branch = target.strip_prefix("refs/heads/")?;
+        if branch.is_empty()
+            || branch == ".invalid"
+            || branch.starts_with('/')
+            || branch.ends_with('/')
+            || branch.contains("..")
+            || branch.bytes().any(|b| b <= b' ' || b == 0x7f)
+        {
+            return None;
+        }
+        return Some(Some(branch.to_string()));
+    }
+    is_object_id(&text).then_some(None)
+}
+
 /// A repository as seen through a git directory of Iris's own. See the head of this file.
 pub(crate) struct SealedRepo<'a> {
     limits: &'a Limits,
@@ -542,9 +904,14 @@ pub(crate) struct SealedRepo<'a> {
     pub top: PathBuf,
     /// The commit that is checked out; `None` before the first one.
     head: Option<String>,
+    /// Cached answer of `git symbolic-ref --short --quiet HEAD` when `HEAD` is a plain file.
+    cached_branch: Option<Option<String>>,
     objects: PathBuf,
     settings: Vec<Setting>,
     dir: TemporaryDir,
+    /// Submodules in `top`, collected alongside the index folder scan on Windows so `status` does
+    /// not have to run `ls-files` a second time.
+    top_submodules: Option<GitOutput>,
 }
 
 impl<'a> SealedRepo<'a> {
@@ -554,10 +921,71 @@ impl<'a> SealedRepo<'a> {
         if cfg!(windows) && leads_away(&folder, limits)? {
             return Err(GitFailure::NotRepo);
         }
+        #[cfg(windows)]
+        let spec = prepare_speculative(&folder, limits);
+        // Only overlap `config --list` when an ancestor looks like a repository, so non-repo
+        // folders pay just one `rev-parse` call.
+        let likely_repo = {
+            #[cfg(windows)]
+            {
+                spec.is_some() || folder.ancestors().any(|top| top.join(".git").exists())
+            }
+            #[cfg(not(windows))]
+            {
+                folder.ancestors().any(|top| top.join(".git").exists())
+            }
+        };
         // Prints the git directory and then the last commit, if there is one.
-        let mut cmd = git_command(&folder);
-        cmd.args(["rev-parse", "--absolute-git-dir", "--revs-only", "HEAD"]).stderr(Stdio::piped());
-        let (answer, errors) = run(cmd, limits, up_to(MAX_SHORT_ANSWER_BYTES))?;
+        // Effective settings and (on Windows) the sealed index/HEAD folder scans are independent
+        // and read-only, so they run side by side in one wave.
+        let (rev_parse, settings, precomputed) = std::thread::scope(|scope| {
+            let settings = likely_repo.then(|| scope.spawn(|| read_settings(&folder, limits)));
+            #[cfg(windows)]
+            let spec_handles = spec.as_ref().map(|spec| {
+                let ls_handle = scope.spawn(|| {
+                    let mut cmd = git_command(&spec.top);
+                    cmd.env("GIT_DIR", &spec.dir.0)
+                        .env("GIT_WORK_TREE", &spec.top)
+                        .env("GIT_OBJECT_DIRECTORY", &spec.objects)
+                        .args(["ls-files", "-v", "--stage", "--full-name", "-z"]);
+                    run_with(cmd, limits, parse_index_listing)
+                });
+                let diff_handle = spec.head.as_ref().map(|_| {
+                    scope.spawn(|| {
+                        let mut cmd = git_command(&spec.top);
+                        cmd.env("GIT_DIR", &spec.dir.0)
+                            .env("GIT_WORK_TREE", &spec.top)
+                            .env("GIT_OBJECT_DIRECTORY", &spec.objects)
+                            .args([
+                                "diff-index",
+                                "--cached",
+                                "--no-renames",
+                                "--ignore-submodules=all",
+                                "--name-only",
+                                "-z",
+                                "HEAD",
+                            ]);
+                        run(cmd, limits, folders_named)
+                    })
+                });
+                (ls_handle, diff_handle)
+            });
+            let mut cmd = git_command(&folder);
+            cmd.args(["rev-parse", "--absolute-git-dir", "--revs-only", "HEAD"]).stderr(Stdio::piped());
+            let rev_parse = run(cmd, limits, up_to(MAX_SHORT_ANSWER_BYTES));
+            let settings = settings.map(|handle| handle.join().unwrap_or(Err(GitFailure::Failed)));
+            #[cfg(windows)]
+            let precomputed: Option<PrecomputedFolders> = spec_handles.map(|(ls_h, diff_h)| {
+                (
+                    ls_h.join().unwrap_or(Err(GitFailure::Failed)),
+                    diff_h.map(|h| h.join().unwrap_or(Err(GitFailure::Failed))),
+                )
+            });
+            #[cfg(not(windows))]
+            let precomputed: Option<()> = None;
+            (rev_parse, settings, precomputed)
+        });
+        let (answer, errors) = rev_parse?;
         if answer.exit_code != Some(0) {
             let other_owner = errors.contains("dubious ownership");
             return Err(if other_owner { GitFailure::OtherOwner } else { GitFailure::NotRepo });
@@ -574,7 +1002,10 @@ impl<'a> SealedRepo<'a> {
         let shared = common_dir_of(&git_dir).map_err(|_| GitFailure::NotRepo)?;
         let common_dir = shared.as_ref().unwrap_or(&git_dir);
 
-        let settings = read_settings(&folder, limits)?;
+        let settings = match settings {
+            Some(settings) => settings?,
+            None => read_settings(&folder, limits)?,
+        };
         if shared.is_none() && is_true(last_value(&settings, "core.bare")) {
             return Err(GitFailure::NotRepo);
         }
@@ -586,21 +1017,69 @@ impl<'a> SealedRepo<'a> {
         }
         let shared_index = shared_index_name(&folder, &git_dir, limits)?;
 
-        let dir = TemporaryDir::create().map_err(|_| GitFailure::Failed)?;
-        let sealed = Self { limits, top, head, objects: common_dir.join("objects"), settings, dir };
-        sealed.fill(&git_dir, common_dir, shared_index.as_deref()).map_err(|_| GitFailure::Failed)?;
+        #[cfg(windows)]
+        let (dir, index_copied, matched_folders) = match (spec, precomputed) {
+            (Some(spec), Some(pre)) => {
+                let same_git_dir = fs::canonicalize(&git_dir).ok().as_ref() == Some(&spec.git_dir_canon);
+                let same_common = fs::canonicalize(common_dir).ok().as_ref() == Some(&spec.common_dir_canon);
+                let same_top = fs::canonicalize(&top).ok().as_ref() == Some(&spec.top_canon);
+                let full_match = same_git_dir
+                    && same_common
+                    && same_top
+                    && head == spec.head
+                    && shared_index.is_none()
+                    && last_value(&settings, "extensions.objectformat") != Some(b"sha256")
+                    && !is_true(last_value(&settings, "index.sparse"));
+                if full_match {
+                    (spec.dir, true, Some(pre))
+                } else if same_git_dir {
+                    // Reuse the already-copied index to stay within the exact Limits copy budget.
+                    (spec.dir, true, None)
+                } else {
+                    (TemporaryDir::create().map_err(|_| GitFailure::Failed)?, false, None)
+                }
+            }
+            _ => (TemporaryDir::create().map_err(|_| GitFailure::Failed)?, false, None),
+        };
+        #[cfg(not(windows))]
+        let (dir, index_copied, matched_folders) = {
+            let _ = precomputed;
+            (TemporaryDir::create().map_err(|_| GitFailure::Failed)?, false, None)
+        };
+        let cached_branch = read_head_branch(&git_dir, common_dir, &settings);
+        let mut sealed = Self {
+            limits,
+            top,
+            head,
+            cached_branch,
+            objects: common_dir.join("objects"),
+            settings,
+            dir,
+            top_submodules: None,
+        };
+        sealed
+            .fill(&git_dir, common_dir, shared_index.as_deref(), index_copied)
+            .map_err(|_| GitFailure::Failed)?;
         if cfg!(windows) {
-            sealed.check_work_tree()?;
+            sealed.check_work_tree(matched_folders)?;
         }
         Ok(sealed)
     }
 
     /// Every file gets a fixed name, or that of a shared index, and the configuration is written
     /// last, so that nothing copied from the repository can take its place.
-    fn fill(&self, git_dir: &Path, common_dir: &Path, shared_index: Option<&str>) -> std::io::Result<()> {
+    fn fill(
+        &self,
+        git_dir: &Path,
+        common_dir: &Path,
+        shared_index: Option<&str>,
+        index_copied: bool,
+    ) -> std::io::Result<()> {
         let dir = &self.dir.0;
-        fs::create_dir(dir.join("refs"))?;
-        fs::create_dir(dir.join("info"))?;
+        if !index_copied {
+            fs::create_dir(dir.join("refs"))?;
+            fs::create_dir(dir.join("info"))?;
+        }
         fs::write(dir.join("HEAD"), format!("{}\n", self.head.as_deref().unwrap_or("ref: refs/heads/none")))?;
         for (from, name) in [(common_dir, "exclude"), (common_dir, "attributes"), (git_dir, "sparse-checkout")] {
             copy_git_file(&from.join("info").join(name), &dir.join("info").join(name), true, self.limits)?;
@@ -608,7 +1087,7 @@ impl<'a> SealedRepo<'a> {
         // The user's folder for temporary files can lie inside the repository.
         let own = format!("\niris-git-{}/\n", "[0-9a-f]".repeat(32));
         File::options().create(true).append(true).open(dir.join("info/exclude"))?.write_all(own.as_bytes())?;
-        for name in std::iter::once("index").chain(shared_index) {
+        for name in (!index_copied).then_some("index").into_iter().chain(shared_index) {
             copy_git_file(&git_dir.join(name), &dir.join(name), false, self.limits)?;
         }
 
@@ -662,6 +1141,9 @@ impl<'a> SealedRepo<'a> {
 
     /// The name of the checked-out branch; `None` on a detached head.
     pub fn branch(&self) -> Option<String> {
+        if let Some(cached) = &self.cached_branch {
+            return cached.clone();
+        }
         let mut cmd = git_command(&self.top);
         cmd.args(["symbolic-ref", "--short", "--quiet", "HEAD"]);
         let (answer, _) = run(cmd, self.limits, up_to(MAX_SHORT_ANSWER_BYTES)).ok()?;
@@ -711,9 +1193,21 @@ impl<'a> SealedRepo<'a> {
         limit: usize,
         depth: usize,
     ) -> Result<(GitOutput, bool), GitFailure> {
-        let listed = self.submodules(dir)?;
         let args = [&["status", "--porcelain=v1", "-z", "--ignore-submodules=dirty"], options].concat();
-        let mut output = self.read(dir, &args, limit)?;
+        let cached_submodules = self.top_submodules.as_ref().filter(|listed| {
+            (listed.bytes.is_empty() && !listed.truncated) || self.prefix(dir).is_empty()
+        });
+        let (listed, mut output) = if let Some(cached) = cached_submodules {
+            (cached.clone(), self.read(dir, &args, limit)?)
+        } else {
+            let (listed, output) = std::thread::scope(|scope| {
+                let listed = scope.spawn(|| self.submodules(dir));
+                let output = self.read(dir, &args, limit);
+                let listed = listed.join().unwrap_or(Err(GitFailure::Failed));
+                (listed, output)
+            });
+            (listed?, output?)
+        };
         if output.truncated {
             let end = output.bytes.iter().rposition(|b| *b == 0).map_or(0, |at| at + 1);
             output.bytes.truncate(end);
@@ -738,9 +1232,9 @@ impl<'a> SealedRepo<'a> {
     /// Git goes through every folder that the index or the last commit names, looks for a
     /// repository in every other one, and reads the settings of each submodule. It does so for
     /// folders behind a junction too. Symbolic links it only follows on the way to a named file.
-    fn check_work_tree(&self) -> Result<(), GitFailure> {
+    fn check_work_tree(&mut self, precomputed: Option<PrecomputedFolders>) -> Result<(), GitFailure> {
         let away = |_| if self.limits.time_left().is_zero() { GitFailure::TimedOut } else { GitFailure::NotRepo };
-        let folders = self.folders()?;
+        let folders = self.folders_and_submodules(precomputed)?;
         // Folders to look into, and how many junctions lead there.
         let mut ahead = vec![(String::new(), 0)];
         let mut not_entered = HashSet::new();
@@ -757,14 +1251,15 @@ impl<'a> SealedRepo<'a> {
                 local_links::check(&path).map_err(away)?;
             }
             let around = folder.rsplit_once('/').map_or("", |(around, _)| around);
-            if not_entered.contains(around) || local_links::is_symbolic_link(&path).map_err(away)? {
+            if not_entered.contains(around)
+                || (kind.is_symlink() && local_links::is_symbolic_link(&path).map_err(away)?)
+            {
                 not_entered.insert(folder.as_str());
             } else if kind.is_dir() || kind.is_symlink() {
                 ahead.push((folder.clone(), 0));
             }
         }
 
-        let mut submodules = None;
         while !ahead.is_empty() {
             let mut found = Vec::new();
             for (folder, junctions) in &ahead {
@@ -794,10 +1289,7 @@ impl<'a> SealedRepo<'a> {
                     }
                     if fs::symlink_metadata(path.join(".git")).is_ok() {
                         check_repository(&path, self.limits, false).map_err(away)?;
-                        if submodules.is_none() {
-                            submodules = Some(self.submodules(&self.top)?.bytes);
-                        }
-                        let listed = submodules.as_deref().unwrap_or_default();
+                        let listed = self.top_submodules.as_ref().map_or(&[][..], |sub| sub.bytes.as_slice());
                         if listed.split(|b| *b == 0).any(|entry| entry.get(1..) == Some(name.as_bytes())) {
                             continue;
                         }
@@ -817,21 +1309,41 @@ impl<'a> SealedRepo<'a> {
     }
 
     /// Every folder on the way to a file that the index or the last commit names, and the working
-    /// folder itself as an empty text.
-    fn folders(&self) -> Result<HashSet<String>, GitFailure> {
-        let only_there =
-            ["diff-index", "--cached", "--no-renames", "--ignore-submodules=all", "--name-only", "-z", "HEAD"];
-        let mut lists = vec![&["ls-files", "--full-name", "-z"][..]];
-        lists.extend(self.head.as_ref().map(|_| &only_there[..]));
+    /// folder itself as an empty text. Also records top-level submodules from the same `ls-files`
+    /// pass so later `status` calls reuse it.
+    fn folders_and_submodules(&mut self, precomputed: Option<PrecomputedFolders>) -> Result<HashSet<String>, GitFailure> {
+        let (index_res, diff_res) = match precomputed {
+            Some(pre) => pre,
+            None => std::thread::scope(|scope| {
+                let diff_handle = self.head.as_ref().map(|_| {
+                    scope.spawn(|| {
+                        let mut cmd = self.command(&self.top);
+                        cmd.args([
+                            "diff-index",
+                            "--cached",
+                            "--no-renames",
+                            "--ignore-submodules=all",
+                            "--name-only",
+                            "-z",
+                            "HEAD",
+                        ]);
+                        run(cmd, self.limits, folders_named)
+                    })
+                });
+                let mut cmd = self.command(&self.top);
+                cmd.args(["ls-files", "-v", "--stage", "--full-name", "-z"]);
+                let index_res = run_with(cmd, self.limits, parse_index_listing);
+                let diff_res = diff_handle.map(|handle| handle.join().unwrap_or(Err(GitFailure::Failed)));
+                (index_res, diff_res)
+            }),
+        };
+        let (index_listing, index_exit, _, _) = index_res?;
+        if index_exit != Some(0) {
+            return Err(GitFailure::Failed);
+        }
         let mut folders = HashSet::from([String::new()]);
-        for args in lists {
-            let mut cmd = self.command(&self.top);
-            cmd.args(args);
-            let (listed, _) = run(cmd, self.limits, folders_named)?;
-            if listed.exit_code != Some(0) {
-                return Err(GitFailure::Failed);
-            }
-            for path in listed.bytes.split(|b| *b == 0).filter(|path| !path.is_empty()) {
+        let mut add_folders = |bytes: &[u8]| -> Result<(), GitFailure> {
+            for path in bytes.split(|b| *b == 0).filter(|path| !path.is_empty()) {
                 // To bytes that are no text git gives a name of its own making.
                 let Some(mut folder) = std::str::from_utf8(path).ok().filter(|path| !path.starts_with('/')) else {
                     return Err(GitFailure::NotRepo);
@@ -840,7 +1352,21 @@ impl<'a> SealedRepo<'a> {
                     folder = folder.rsplit_once('/').map_or("", |(around, _)| around);
                 }
             }
+            Ok(())
+        };
+        add_folders(&index_listing.folders)?;
+        if let Some(diff_res) = diff_res {
+            let (listed, _) = diff_res?;
+            if listed.exit_code != Some(0) {
+                return Err(GitFailure::Failed);
+            }
+            add_folders(&listed.bytes)?;
         }
+        self.top_submodules = Some(GitOutput {
+            bytes: index_listing.submodules,
+            exit_code: if index_listing.submodules_truncated { None } else { Some(0) },
+            truncated: index_listing.submodules_truncated,
+        });
         Ok(folders)
     }
 

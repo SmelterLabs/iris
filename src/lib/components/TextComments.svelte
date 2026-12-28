@@ -39,6 +39,7 @@
   let offer = $state.raw<{ anchor: TextAnchor; top: number; left: number } | null>(null);
   const cards = new Map<string, HTMLElement>();
   let lines = new Map<string, number>();
+  let placedRoot: HTMLElement | null = null;
   let focusId: string | null = null;
   let sizes: ResizeObserver | null = null;
 
@@ -64,25 +65,38 @@
   }
 
   function layOut(text: HTMLElement, list: { id: string; anchor: TextAnchor }[]) {
-    const focused = document.activeElement;
-    clearCommentMarks(text);
-    const whole = indexText(text).text;
+    const focused = list.length > 0 ? document.activeElement : null;
+    if (placedRoot?.isConnected) clearCommentMarks(placedRoot);
+    placedRoot = null;
+    if (list.length === 0) {
+      if (lines.size > 0) {
+        lines = new Map();
+        reportGaps();
+      }
+      if (missing.size > 0) missing = new Set();
+      focusId = null;
+      return;
+    }
+    const indexed = indexText(text);
     const found: { id: string; start: number; end: number }[] = [];
     const lost = new Set<string>();
     for (const { id, anchor } of list) {
-      const place = locateText(whole, anchor);
+      const place = locateText(indexed.text, anchor);
       if (place) found.push({ id, ...place });
       else lost.add(id);
     }
     found.sort((a, b) => a.start - b.start || a.end - b.end);
     lines = new Map();
+    let placedAny = false;
     for (const { id, start, end } of found) {
       const node = cards.get(id);
-      const mark = markText(text, start, end);
+      const mark = markText(text, start, end, indexed);
+      if (mark) placedAny = true;
       if (!node || !mark) continue;
-      if (kind === 'source') lines.set(id, placeAfterLine(text, end, node));
+      if (kind === 'source') lines.set(id, placeAfterLine(text, end, node, indexed));
       else placeAfterBlock(text, mark, node);
     }
+    placedRoot = placedAny ? text : null;
     for (const id of lost) {
       const node = cards.get(id);
       if (node) missingEl?.append(node);
@@ -156,7 +170,8 @@
     return () => {
       clearTimeout(timer);
       sizes?.disconnect();
-      if (root) clearCommentMarks(root);
+      if (placedRoot?.isConnected) clearCommentMarks(placedRoot);
+      placedRoot = null;
     };
   });
 </script>
