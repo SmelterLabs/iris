@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { codeBlockText } from '../codeBlock';
 import { inlineMediaCache, type InlineMediaResult } from '../inlineMedia';
 import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
-import { codeBlockText } from '../codeBlock';
 import { renderMarkdown, ReplyStream } from '../markdown';
 import ReplyMarkdown from './ReplyMarkdown.svelte';
 
@@ -554,7 +553,7 @@ describe('ReplyMarkdown', () => {
     expect(openFile.mock.calls).toEqual([['agent-alpha', '/workspace/demo-app/budget.xlsx']]);
   });
 
-  it('defers highlight.js during an actively streaming unclosed code fence and highlights once closed', () => {
+  it('incrementally highlights an actively streaming unclosed code fence and keeps it highlighted once closed', () => {
     const spy = vi.spyOn(hljs, 'highlight');
     try {
       const props = $state({
@@ -569,14 +568,13 @@ describe('ReplyMarkdown', () => {
         props.text += `\nconst line${i} = ${i};`;
         flushSync();
       }
-      expect(spy).toHaveBeenCalledTimes(0);
-      expect(document.querySelector('.iris-code-block .hljs-keyword')).toBeNull();
+      expect(document.querySelector('.iris-code-block .hljs-keyword')).not.toBeNull();
       expect(codeBlockText(document.querySelector('.iris-code-block'))).toContain('const line14 = 14;');
 
       props.text += '\n```';
       props.streaming = false;
       flushSync();
-      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls.length).toBeGreaterThan(0);
       expect(document.querySelector('.iris-code-block .hljs-keyword')).not.toBeNull();
       expect(codeBlockText(document.querySelector('.iris-code-block'))).toContain('const line14 = 14;');
     } finally {
@@ -1111,7 +1109,7 @@ it('appends streaming GFM table rows incrementally while preserving earlier <tr>
     expect(loadMedia).not.toHaveBeenCalled();
 
     // Once a second row arrives, the earlier row's MEDIA: slot hydrates and stays mounted.
-    props.text += '| ![Remote](https://example.com/chart.png) | <img src=x onerror=xss(1)> |\n';
+    props.text += '| ![Remote](https://example.com/table-chart.png) | <img src=x onerror=xss(1)> |\n';
     flushSync();
     await flushMicrotasks();
     expect(loadMedia).toHaveBeenCalledTimes(1);

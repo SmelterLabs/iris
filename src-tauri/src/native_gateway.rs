@@ -716,7 +716,13 @@ pub async fn list_host_sessions(
     let (list, mut health, approvals) = tokio::join!(
         list_all_sessions_hybrid(state, &cfg, query),
         all_hosts_health_hybrid(state, &cfg),
-        list_pending_approvals_hybrid(state, &cfg),
+        list_pending_approvals_hybrid_with(
+            &state.links,
+            &state.gateway,
+            Some(&state.session_cache),
+            &cfg,
+            None,
+        ),
     );
     Ok(AllSessionsResponse { health: health.pop(), approvals: Some(approvals), ..list })
 }

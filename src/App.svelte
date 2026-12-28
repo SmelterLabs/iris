@@ -457,7 +457,7 @@
 
   let hostHealth = $state<HostHealthStatus[]>([]);
   // Replaced immutably via mergeSessionList/reconcileSessions; raw avoids deep-proxying thousands of rows.
-  let sessions = $state.raw<SessionSummary[]>([]);
+  let sessions = $state.raw<readonly Readonly<SessionSummary>[]>([]);
   let fetchErrors = $state<AgentFetchError[]>([]);
   let loadingSessions = $state(false);
 
@@ -2503,7 +2503,7 @@
         }
         remoteRunning = change.running;
         if (change.refresh && !loadingSessions) void refreshAll();
-        else if (change.running.size > 0 || gatewayApprovals.length > 0 || approvalsUnread) {
+        else if (allApprovalsUnread) {
           void refreshAllApprovals();
         }
       } catch {
@@ -2800,13 +2800,13 @@
     if (gatewayPushRefreshTimer) clearTimeout(gatewayPushRefreshTimer);
     gatewayPushRefreshTimer = setTimeout(() => {
       gatewayPushRefreshTimer = null;
-      if (loadingSessions) {
-        armGatewayRefreshTimer(300);
-        return;
-      }
       if (pendingFullGatewayRefresh) {
         clearPendingSessionChanges();
         void refreshAll();
+        return;
+      }
+      if (loadingSessions) {
+        armGatewayRefreshTimer(300);
         return;
       }
       void flushTargetedSessionChanges();
@@ -3074,7 +3074,7 @@
     const failed = new Set(answer.errors.map((e) => e.agentId));
     const answered = new Set([...ofHost].filter((id) => !failed.has(id)));
     /** `all` with the part of these agents replaced, in the order the agents are configured. */
-    const withPart = <T extends { agentId: string }>(all: T[], ids: ReadonlySet<string>, part: T[]) =>
+    const withPart = <T extends { agentId: string }>(all: readonly T[], ids: ReadonlySet<string>, part: readonly T[]) =>
       agents.flatMap(({ id }) => (ids.has(id) ? part : all).filter((item) => item.agentId === id));
 
     const prevSelected = selectedSession;
@@ -3083,7 +3083,8 @@
     if (health) {
       if (health.online) awayHosts.delete(hostId);
       else awayHosts.add(hostId);
-      hostHealth = hosts.flatMap(({ id }) => (id === hostId ? health : (hostHealth.find((h) => h.hostId === id) ?? [])));
+      const entry = health.hostId === hostId ? health : { ...health, hostId };
+      hostHealth = hosts.flatMap(({ id }) => (id === hostId ? entry : (hostHealth.find((h) => h.hostId === id) ?? [])));
     }
     if (unreadApprovalHosts.has(hostId)) {
       const nextUnread = new Set(unreadApprovalHosts);

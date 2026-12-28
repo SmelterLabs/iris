@@ -105,7 +105,8 @@ it('calls the backend for the turn, not for each streamed piece', async () => {
   send('run.completed', { output: 'Done', usage: { input_tokens: 10, output_tokens: PIECES } });
   await settle(25);
   const after = calls();
-  for (const name of ['getAccountPool', 'getHostCapabilities', 'getDelegationRouting', 'listAgentJobs']) {
+  // Turn completion refreshes account pool and jobs; capabilities/routing stay cached per agent.
+  for (const name of ['getAccountPool', 'listAgentJobs']) {
     expect([name, after[name] > during[name]]).toEqual([name, true]);
   }
 });

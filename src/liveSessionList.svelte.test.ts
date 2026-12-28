@@ -38,12 +38,18 @@ async function emit(runId: string, body: Record<string, unknown>) {
   seq[runId] = (seq[runId] ?? 0) + 1;
   const json = { ...body, seq: seq[runId] };
   stream({ kind: 'frame', agentId: 'local-root', runId, error: null, frame: { id: String(seq[runId]), event: null, data: '', json } });
-  await settle();
+  // Streamed deltas commit on rAF or the 80 ms fallback timer.
+  await settle(85);
 }
 
 /** The next pieces, all inside the second that is on the clock. */
 async function pieces(runId: string, count: number) {
-  for (let i = 0; i < count; i += 1) await emit(runId, { event: 'message.delta', delta: 'more ' });
+  for (let i = 0; i < count; i += 1) {
+    seq[runId] = (seq[runId] ?? 0) + 1;
+    const json = { event: 'message.delta', delta: 'more ', seq: seq[runId] };
+    stream({ kind: 'frame', agentId: 'local-root', runId, error: null, frame: { id: String(seq[runId]), event: null, data: '', json } });
+  }
+  await settle(85);
 }
 
 /** Open the first chat and send to it, and let another client start a turn in the second. */
@@ -128,10 +134,12 @@ it('leaves the groups alone while another chat waits for an approval Iris does n
   const bootstrap = await (await vi.importActual<typeof ipc>('./lib/ipc')).getAppBootstrap();
   bootstrap.config.ui.groupBy = 'project';
   vi.mocked(ipc.getAppBootstrap).mockResolvedValue(bootstrap);
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([{
+  const pendingApproval: GatewayPendingApproval = {
     agentId: 'local-root', hostId: 'local', sessionId: 'older-20', runId: null, requestId: 'r1', executionGeneration: null,
     tool: 'terminal', command: 'ls', description: null, reason: null, choices: ['once', 'deny'],
-  } satisfies GatewayPendingApproval]);
+  };
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([pendingApproval]);
+  vi.mocked(ipc.listAllSessions).mockImplementation(async () => ({ sessions, errors: [], approvals: [pendingApproval] }));
   await start();
   // A closed group shows its first sessions and the ones that wait for the user.
   expect(row('Older chat 20')).toBeTruthy();

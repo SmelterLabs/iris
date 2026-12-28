@@ -1062,7 +1062,11 @@
     const entry = capsByAgent.get(agentId);
     const hit = entry && entry.hostId === hostId ? entry.caps : null;
     caps = hit;
-    if (!hit) untrack(() => refreshCaps(hostId, agentId));
+    if (!hit) {
+      // Retry missed capabilities when a refreshed session arrives after an outage.
+      void session;
+      untrack(() => refreshCaps(hostId, agentId));
+    }
   });
   $effect(() => {
     if (attachMenuOpen) untrack(() => refreshCaps(currentHostId, currentAgentId));
@@ -3983,7 +3987,7 @@
     {#if !session.localOnly}
       <ChatJobsChip
         agentId={shownAgentId}
-        hostId={session.hostId}
+        hostId={currentHostId}
         sessionId={shownSessionId}
         turnActive={isRunning || session.status === 'running' || session.status === 'needs_approval'}
         {jobToolsDone}

@@ -162,8 +162,8 @@ export function highlightSourceSlice(
   if (!canHighlight) {
     return { html: escapeHtml(slice), gutter, lineCount, highlighted: false, shortened };
   }
-  if (hasOversizedLine(text)) {
-    return { html: escapeHtml(text), gutter, lineCount, highlighted: false, shortened };
+  if (hasOversizedLine(slice)) {
+    return { html: escapeHtml(slice), gutter, lineCount, highlighted: false, shortened };
   }
   try {
     const html = hljs.highlight(slice, { language, ignoreIllegals: true }).value;

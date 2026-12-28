@@ -344,7 +344,7 @@ function showControls(source: string): string {
   });
 }
 
-function renderUncached(source: string, streaming: boolean): string {
+function renderUncached(source: string, streaming = false): string {
   // Sanitizing needs a document. Without one nothing is trusted to be HTML.
   if (typeof window === 'undefined') return `<p>${escapeHtml(source)}</p>`;
   const text = showControls(source);

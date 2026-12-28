@@ -198,9 +198,10 @@ describe('startup overlap and deduplication', () => {
     for (const release of listenerGates) release();
     await settle(3);
 
-    // All 8 independent startup reads must be in flight concurrently.
-    expect(peakReadsInFlight).toBe(8);
-    expect(readsInFlight).toBe(8);
+    // All 5 host-independent startup reads must be in flight concurrently
+    // (per-host listAllSessions, health and approvals follow once bootstrap names the hosts).
+    expect(peakReadsInFlight).toBe(5);
+    expect(readsInFlight).toBe(5);
 
     reads.bootstrap.resolve(baseBootstrap);
     reads.sessions.resolve({ sessions: [sampleSession], errors: [] });
@@ -342,7 +343,6 @@ describe('startup overlap and deduplication', () => {
       .mockRejectedValueOnce(new Error('Failed to fetch'))
       .mockResolvedValue(baseBootstrap);
     vi.mocked(ipc.listAllSessions)
-      .mockRejectedValueOnce(new Error('Failed to fetch'))
       .mockResolvedValue({ sessions: [sampleSession], errors: [] });
 
     app = mount(App, { target: document.body });

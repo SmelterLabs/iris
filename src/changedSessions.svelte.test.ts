@@ -125,10 +125,16 @@ beforeEach(async () => {
     { hostId: 'host-local', name: 'Local', baseUrl: 'http://127.0.0.1:8642', online: true, status: 'online', version: '1.0', gatewayState: 'ready', activeRuns: 0, latencyMs: 1, hasSecret: true, error: null },
     { hostId: 'host-remote', name: 'Remote', baseUrl: 'https://remote.example:8642', online: true, status: 'online', version: '1.0', gatewayState: 'ready', activeRuns: 0, latencyMs: 5, hasSecret: true, error: null },
   ]);
-  vi.mocked(ipc.listAllSessions).mockImplementation(async () => ({
-    sessions: [...store.values()],
-    errors: [],
-  }));
+  vi.mocked(ipc.listAllSessions).mockImplementation(async (_opts, hostId) => {
+    const hostAgents = bootstrap.config.agents
+      .filter((a) => !hostId || a.hostId === hostId)
+      .map((a) => a.id);
+    return {
+      sessions: [...store.values()].filter((s) => !hostId || s.hostId === hostId),
+      errors: [],
+      approvals: hostAgents.flatMap((id) => approvalsByAgent.get(id) ?? []),
+    };
+  });
   vi.mocked(ipc.getSession).mockImplementation(async (agentId, sessionId) => {
     const found = store.get(`${agentId}:${sessionId}`);
     if (!found) throw new Error(`gateway refused: Session not found (/api/sessions/${sessionId})`);
@@ -270,7 +276,7 @@ it('falls back to a full refresh on bulk changes, full_refresh, legacy payload, 
   // 1. Legacy empty payload (older gateway)
   pushSessionsChanged({ hostId: 'host-local', type: 'sessions.changed' });
   await settle(300);
-  expect(ipc.listAllSessions).toHaveBeenCalledTimes(1);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(2);
 
   // 2. Bulk (> 8 changed ids)
   pushSessionsChanged({
@@ -279,7 +285,7 @@ it('falls back to a full refresh on bulk changes, full_refresh, legacy payload, 
     changes: [{ profile: 'default', seq: 1, session_ids: ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9'] }],
   });
   await settle(300);
-  expect(ipc.listAllSessions).toHaveBeenCalledTimes(2);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(4);
 
   // 3. Per-profile full_refresh: true
   pushSessionsChanged({
@@ -288,7 +294,7 @@ it('falls back to a full refresh on bulk changes, full_refresh, legacy payload, 
     changes: [{ profile: 'default', seq: 1, full_refresh: true }],
   });
   await settle(300);
-  expect(ipc.listAllSessions).toHaveBeenCalledTimes(3);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(6);
 
   // 4. Sequence gap (1 -> 3)
   pushSessionsChanged({
@@ -297,19 +303,19 @@ it('falls back to a full refresh on bulk changes, full_refresh, legacy payload, 
     changes: [{ profile: 'default', seq: 1, session_ids: ['s-other'] }],
   });
   await settle(300);
-  expect(ipc.listAllSessions).toHaveBeenCalledTimes(3);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(6);
   pushSessionsChanged({
     hostId: 'host-local',
     type: 'sessions.changed',
     changes: [{ profile: 'default', seq: 3, session_ids: ['s-other'] }],
   });
   await settle(300);
-  expect(ipc.listAllSessions).toHaveBeenCalledTimes(4);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(8);
 
   // 5. host.reconnected
   pushSessionsChanged({ hostId: 'host-local', type: 'host.reconnected' });
   await settle(300);
-  expect(ipc.listAllSessions).toHaveBeenCalledTimes(5);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(10);
 });
 
 it('isolates sequence tracking per host across multi-host pushes without clobbering', async () => {
@@ -403,7 +409,7 @@ it('recovers cleanly from a gateway restart seq reset (500 -> 1) and resumes tar
   });
   await settle(300);
 
-  expect(ipc.listAllSessions).toHaveBeenCalledTimes(1);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(2);
   expect(sidebarTitles().join(' | ')).toContain('After Restart');
 
   // Subsequent seq 2 resumes targeted updates with zero additional full refreshes.
@@ -419,7 +425,7 @@ it('recovers cleanly from a gateway restart seq reset (500 -> 1) and resumes tar
   });
   await settle(300);
 
-  expect(ipc.listAllSessions).toHaveBeenCalledTimes(1);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(2);
   expect(ipc.getSession).toHaveBeenCalledTimes(1);
   expect(sidebarTitles().join(' | ')).toContain('Targeted Post-Restart');
 });
@@ -447,7 +453,7 @@ it('discards stale targeted fetches resolving after refreshAll while preserving 
   approvalsByAgent.set('agent-alpha', []);
   pushSessionsChanged({ hostId: 'host-local', type: 'host.reconnected' });
   await settle(300);
-  expect(ipc.listAllSessions).toHaveBeenCalledTimes(1);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(2);
   expect(sidebarTitles().join(' | ')).toContain('Fresh From Full');
 
   // Now the older hanging targeted fetch resolves late with stale title & stale approval.
@@ -469,7 +475,7 @@ it('discards stale targeted fetches resolving after refreshAll while preserving 
 
   pushSessionsChanged({ hostId: 'host-local', type: 'host.reconnected' });
   await settle(300);
-  expect(ipc.listAllSessions).toHaveBeenCalledTimes(2);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(4);
 
   // Session updates while refreshAll is still awaiting listAllSessions.
   store.set(
@@ -517,7 +523,7 @@ it('falls back to a full refresh when a targeted getSession fails with a non-404
   });
   await settle(600);
 
-  expect(ipc.listAllSessions).toHaveBeenCalledTimes(1);
+  expect(ipc.listAllSessions).toHaveBeenCalledTimes(2);
   const titles = sidebarTitles().join(' | ');
   expect(titles).toContain('Beta Updated');
   expect(titles).toContain('Recovered Via Full');

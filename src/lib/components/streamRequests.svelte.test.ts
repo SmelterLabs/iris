@@ -176,9 +176,10 @@ describe('the open chat', () => {
 
     Object.assign(props, { session: { ...SESSION, updatedAt: 9 }, activeRun: run({ status: 'completed' }) });
     await settle();
+    // Host capabilities and delegation routing stay cached per agent across turns; jobs refresh.
     expect(chatReads()).toEqual({
-      capabilities: during.capabilities + 1,
-      routing: during.routing + 1,
+      capabilities: during.capabilities,
+      routing: during.routing,
       jobs: during.jobs + 1,
     });
   });
@@ -191,8 +192,9 @@ describe('the open chat', () => {
       activeRun: run({ runId: 'run-2', sessionId: 'session-2' }),
     });
     await settle();
+    // Same-agent chat switches reuse cached agent metadata.
     expect(chatReads()).toEqual({
-      capabilities: first.capabilities + 1, routing: first.routing + 1, jobs: first.jobs + 1,
+      capabilities: first.capabilities, routing: first.routing, jobs: first.jobs,
     });
 
     props.session = { ...SESSION, id: 'session-2', agentId: 'agent-beta', status: 'running' };

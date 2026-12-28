@@ -78,6 +78,11 @@ export function estimateSidebarHeights(opts: {
   return { row, caption, gap: ROW_GAP_PX };
 }
 
+const flatSessionItemCache = new WeakMap<
+  SessionSummary,
+  { key: string; groupKey: string; item: Extract<FlatSidebarItem, { kind: 'session' }> }
+>();
+
 /**
  * Flatten non-nested session groups (Updated, Status, None) into a single ordered list of
  * group captions and visible session rows.
@@ -95,12 +100,20 @@ export function flattenSessionGroups(
     const collapsed = !group.headless && isCollapsed(group.key);
     if (!collapsed) {
       for (const session of group.sessions) {
-        out.push({
-          kind: 'session',
-          key: `session:${sessionKeyOf(session)}`,
-          session,
-          groupKey: group.key,
-        });
+        const key = `session:${sessionKeyOf(session)}`;
+        const cached = flatSessionItemCache.get(session);
+        if (cached && cached.key === key && cached.groupKey === group.key) {
+          out.push(cached.item);
+        } else {
+          const item: Extract<FlatSidebarItem, { kind: 'session' }> = {
+            kind: 'session',
+            key,
+            session,
+            groupKey: group.key,
+          };
+          flatSessionItemCache.set(session, { key, groupKey: group.key, item });
+          out.push(item);
+        }
       }
     }
   }

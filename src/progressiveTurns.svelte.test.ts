@@ -329,6 +329,8 @@ it('streams a live reply immediately at the bottom without disturbing in-flight 
     error: null,
     frame: { id: '1', event: null, data: JSON.stringify(delta), json: delta },
   });
+  // Streamed deltas coalesce once per animation frame (~16 ms); advance one frame.
+  await vi.advanceTimersByTimeAsync(20);
   flushSync();
 
   // Live turn is immediately visible alongside the newest stored turns.
