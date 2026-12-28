@@ -1,0 +1,3 @@
+# Invented values in tests that look like keys to the scanner.
+d8a2f0d43e81c73fcaa49c0ae15b332b31ff6ae8:src-tauri/src/restart_resume/stopped_tasks.rs:generic-api-key:422
+8bab2ad14fe783df14248eef4fe105393e2ba450:src-tauri/src/browser_extensions.rs:generic-api-key:1858

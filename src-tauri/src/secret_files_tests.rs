@@ -1,5 +1,12 @@
 use super::*;
-use tempfile::tempdir;
+use tempfile::TempDir;
+
+/// A temporary folder by its full name. Windows can give the temporary folder in a short form
+/// (`RUNNER~1`), which these tests would compare with the full name a link resolves to.
+fn tempdir() -> std::io::Result<TempDir> {
+    let folder = local_links::canonicalize(&std::env::temp_dir())?;
+    tempfile::tempdir_in(display_path(&folder))
+}
 
 /// Puts a link to a folder at `link`. On Windows a junction, which needs no special rights.
 pub(crate) fn link_folder(target: &Path, link: &Path) {
