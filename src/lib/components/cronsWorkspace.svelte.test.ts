@@ -345,6 +345,61 @@ describe('a job row', () => {
   });
 });
 
+describe('finished and paused jobs', () => {
+  const LAST = '2030-03-14T06:30:00Z';
+  const FINISHED: JobRecord = {
+    ...JOB_WITH_TZ, id: 'finished', enabled: false, state: 'completed', lastRunAt: LAST, lastStatus: 'ok',
+  };
+  const JOBS: JobRecord[] = [
+    JOB_WITH_TZ,
+    FINISHED,
+    { ...FINISHED, id: 'finished-failed', lastStatus: 'error', lastError: 'disk full' },
+    { ...JOB_WITH_TZ, id: 'paused', enabled: false, state: 'paused', pausedReason: 'Holiday' },
+    { ...JOB_WITH_TZ, id: 'disabled', enabled: false, state: null },
+    { ...JOB_WITH_TZ, id: 'paused-running', enabled: false, state: 'paused', running: true },
+  ];
+  const row = (root: HTMLElement, id: string) => root.querySelector<HTMLElement>(`[data-job="${id}"]`)!;
+  const badge = (root: HTMLElement, id: string) => row(root, id).querySelector('[data-job-status]')?.textContent?.trim();
+  const ids = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('[data-job]')].map((el) => el.dataset.job).sort();
+  const actions = (root: HTMLElement, id: string) =>
+    [...row(root, id).querySelectorAll('button')].map((b) => b.textContent?.trim());
+
+  beforeEach(() => ipc.listAgentJobs.mockResolvedValue(JOBS));
+
+  it('says Finished for a job that used up its runs and Paused for a paused or disabled one', async () => {
+    const root = renderCrons();
+    await settle();
+    expect(badge(root, 'finished')).toBe('Finished');
+    expect(badge(root, 'finished-failed')).toBe('Finished');
+    expect(row(root, 'finished-failed').textContent).toContain('Last run failed');
+    expect(row(root, 'finished-failed').textContent).toContain('disk full');
+    expect(badge(root, 'paused')).toBe('Paused');
+    expect(row(root, 'paused').textContent).toContain('Paused reason: Holiday');
+    expect(badge(root, 'disabled')).toBe('Paused');
+    // As in the chat's popover, a run in progress comes first.
+    expect(badge(root, 'paused-running')).toBe('Running');
+  });
+
+  it('lists finished jobs under All only', async () => {
+    const root = renderCrons();
+    await settle();
+    const state = root.querySelector<HTMLSelectElement>('select[aria-label="State"]')!;
+    expect(ids(root)).toEqual(JOBS.map((j) => j.id).sort());
+    typeInto(state, 'paused');
+    expect(ids(root)).toEqual(['disabled', 'paused', 'paused-running']);
+    typeInto(state, 'active');
+    expect(ids(root)).toEqual(['job-tz-1']);
+  });
+
+  it('offers a finished job no action the gateway refuses', async () => {
+    const root = renderCrons();
+    await settle();
+    expect(actions(root, 'finished')).toEqual(['⋯']);
+    expect(actions(root, 'paused')).toEqual(['▶ Run Now', 'Resume', '⋯']);
+    expect(actions(root, 'paused-running')).toEqual(['▶ Run Now', 'Resume', '⋯']);
+  });
+});
+
 describe('the day and time picker', () => {
   const field = <T extends HTMLElement>(root: HTMLElement, label: string) =>
     root.querySelector<T>(`[role="dialog"] [aria-label="${label}"]`)!;

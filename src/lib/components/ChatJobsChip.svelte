@@ -3,6 +3,7 @@
   import {
     chatJobStatus,
     formatJobTime,
+    JOB_STATUS_LABEL,
     jobsForChat,
     lastRunResult,
     nextReadDelay,
@@ -291,12 +292,6 @@
     };
   });
 
-  const STATUS_LABEL: Record<ChatJobStatus, string> = {
-    running: 'Running',
-    scheduled: 'Scheduled',
-    paused: 'Paused',
-    ended: 'Ended',
-  };
   const STATUS_TINT: Record<ChatJobStatus, string> = {
     running: 'iris-tint-accent',
     scheduled: 'iris-tint-ok',
@@ -365,7 +360,7 @@
           <li class="chat-jobs-row rounded-lg px-2 py-1.5" data-chat-job={job.id} data-status={status}>
             <div class="flex items-center gap-1.5">
               <span class="shrink-0 rounded-full px-1.5 py-px text-[10px] font-medium {STATUS_TINT[status]}">
-                {STATUS_LABEL[status]}
+                {JOB_STATUS_LABEL[status]}
               </span>
               <span class="min-w-0 truncate font-semibold iris-ink" title={job.name ?? job.id}>{job.name || job.id}</span>
             </div>

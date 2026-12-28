@@ -2,8 +2,11 @@
   import { agentColorStyle } from '../agentColor';
   import { onDestroy, onMount, untrack } from 'svelte';
   import {
+    chatJobStatus,
     failedFirst,
+    JOB_STATUS_LABEL,
     jobLastRunFailed,
+    jobStopped,
     lastRunVerdict,
     runOfLastResult,
     runResultLine,
@@ -122,10 +125,6 @@
     return agents.find((a) => a.id === agentId)?.color ?? '#6366f1';
   }
 
-  function isJobPaused(j: JobRecord): boolean {
-    return !j.enabled || (j.state ?? '').toLowerCase() === 'paused';
-  }
-
   function extractTimezone(j: JobRecord): string {
     if (typeof j.timezone === 'string' && j.timezone.trim()) {
       return j.timezone.trim();
@@ -160,8 +159,8 @@
     const matching = jobs.filter((j) => {
       if (hostFilter && j.hostId !== hostFilter) return false;
       if (agentFilter && j.agentId !== agentFilter) return false;
-      if (statusFilter === 'active' && isJobPaused(j)) return false;
-      if (statusFilter === 'paused' && !isJobPaused(j)) return false;
+      if (statusFilter === 'active' && jobStopped(j)) return false;
+      if (statusFilter === 'paused' && jobStopped(j) !== 'paused') return false;
       if (q) {
         const hay = [
           j.name ?? '',
@@ -689,7 +688,8 @@
     {:else}
       <div class="space-y-2.5">
         {#each filteredJobs as job (jobKey(job))}
-          {@const paused = isJobPaused(job)}
+          {@const status = chatJobStatus(job)}
+          {@const stopped = jobStopped(job)}
           {@const isBusy = busyKey === jobKey(job)}
           {@const color = agentColorFor(job.agentId)}
           {@const failed = jobLastRunFailed(job)}
@@ -711,16 +711,21 @@
                     </span>
                   {/if}
                   <!-- After a failure the plain "scheduled" says nothing more. -->
-                  {#if !failed || paused || job.running}
+                  {#if !failed || status !== 'scheduled'}
                     <span
-                      class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium {paused
+                      class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium {status === 'paused'
                         ? 'iris-tint-warn'
-                        : 'iris-tint-ok'}"
+                        : status === 'ended'
+                          ? 'iris-pill iris-muted'
+                          : 'iris-tint-ok'}"
+                      data-job-status={status}
                     >
-                      <span
-                        class="h-1.5 w-1.5 rounded-full {paused ? 'iris-dot-warn' : 'iris-dot-ok'}"
-                      ></span>
-                      {paused ? 'Paused' : job.running ? 'Running' : job.state || 'Scheduled'}
+                      {#if status !== 'ended'}
+                        <span
+                          class="h-1.5 w-1.5 rounded-full {status === 'paused' ? 'iris-dot-warn' : 'iris-dot-ok'}"
+                        ></span>
+                      {/if}
+                      {(status === 'scheduled' && job.state) || JOB_STATUS_LABEL[status]}
                     </span>
                   {/if}
 
@@ -759,7 +764,7 @@
                   </p>
                 {/if}
 
-                {#if paused && job.pausedReason}
+                {#if stopped === 'paused' && job.pausedReason}
                   <p class="mt-1 text-[11px]" style="color: var(--warn-ink);">
                     Paused reason: {job.pausedReason}
                   </p>
@@ -809,36 +814,39 @@
 
               <!-- Row Actions -->
               <div class="flex shrink-0 items-center gap-1.5 text-[11px] compact:gap-2 compact:text-xs compact:[&>button]:px-3.5 compact:[&>button]:py-2">
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  class="iris-tint-accent rounded-lg px-2.5 py-1 transition hover:opacity-90 disabled:opacity-50"
-                  onclick={() =>
-                    void runAction(job, 'Triggered run', () => runJobNow(job.agentId, job.id))}
-                >
-                  ▶ Run Now
-                </button>
+                <!-- The gateway refuses to run, pause or resume a job that used up its runs. -->
+                {#if stopped !== 'ended'}
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    class="iris-tint-accent rounded-lg px-2.5 py-1 transition hover:opacity-90 disabled:opacity-50"
+                    onclick={() =>
+                      void runAction(job, 'Triggered run', () => runJobNow(job.agentId, job.id))}
+                  >
+                    ▶ Run Now
+                  </button>
 
-                {#if paused}
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    class="iris-btn-ok px-2.5 py-1 disabled:opacity-50"
-                    onclick={() =>
-                      void runAction(job, 'Resumed', () => resumeJob(job.agentId, job.id))}
-                  >
-                    Resume
-                  </button>
-                {:else}
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    class="iris-btn-warn px-2.5 py-1 disabled:opacity-50"
-                    onclick={() =>
-                      void runAction(job, 'Paused', () => pauseJob(job.agentId, job.id))}
-                  >
-                    Pause
-                  </button>
+                  {#if stopped === 'paused'}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      class="iris-btn-ok px-2.5 py-1 disabled:opacity-50"
+                      onclick={() =>
+                        void runAction(job, 'Resumed', () => resumeJob(job.agentId, job.id))}
+                    >
+                      Resume
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      class="iris-btn-warn px-2.5 py-1 disabled:opacity-50"
+                      onclick={() =>
+                        void runAction(job, 'Paused', () => pauseJob(job.agentId, job.id))}
+                    >
+                      Pause
+                    </button>
+                  {/if}
                 {/if}
 
                 <button

@@ -152,6 +152,7 @@ describe('summarizeChatJobs (chip state)', () => {
     expect(chatJobStatus(job({ state: 'paused', enabled: true }))).toBe('paused');
     expect(chatJobStatus(job({ state: 'scheduled', enabled: false }))).toBe('paused');
     expect(chatJobStatus(job({ state: 'completed', enabled: false }))).toBe('ended');
+    expect(chatJobStatus(job({ state: null, enabled: false }))).toBe('paused');
     expect(chatJobStatus(job({ running: true, state: 'scheduled' }))).toBe('running');
   });
 });
