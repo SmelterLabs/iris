@@ -305,8 +305,9 @@ export function hasColdUnavailableFavorite(
 export function supportsFast(provider: ModelProviderOption | undefined, model: string): boolean {
   if (!provider) return false;
   const caps = provider.capabilities?.[model];
-  if (caps && typeof caps === 'object' && 'fast_mode' in caps && typeof caps.fast_mode === 'boolean') {
-    return caps.fast_mode;
+  if (caps && typeof caps === 'object') {
+    if ('fast' in caps && typeof caps.fast === 'boolean') return caps.fast;
+    if ('fast_mode' in caps && typeof caps.fast_mode === 'boolean') return caps.fast_mode;
   }
   const id = model.trim().toLowerCase().split(':')[0].split('/').pop() ?? '';
   const host = provider.apiUrl ? URL.parse(provider.apiUrl)?.hostname : '';
