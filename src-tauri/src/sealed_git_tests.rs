@@ -449,6 +449,26 @@ fn git_lfs_keeps_working_without_the_extensions_of_a_repository() {
     assert!(plain_git_runs(&repo, &["status"], &marker));
 }
 
+/// Git LFS fails when two of its processes store the same file at the same moment.
+#[test]
+fn a_filter_that_cannot_run_twice_at_once_hides_no_changes() {
+    let Some(folder) = in_own_process("a_filter_that_cannot_run_twice_at_once_hides_no_changes", |dir| {
+        let lock = text(&dir.join("lock")).replace('\\', "/");
+        let clean = format!("mkdir '{lock}' && sleep 1 && cat && rmdir '{lock}'");
+        (format!("[filter \"alone\"]\n\tclean = \"{clean}\"\n\trequired = true\n"), Vec::new())
+    }) else {
+        return;
+    };
+    let repo = folder.join("demo-app");
+    committed_repo(&repo, &[(".gitattributes", "*.bin filter=alone\n"), ("a.bin", "one\n")]);
+    // Of the same size, so that `status` has to run the filter as well to see a change.
+    fs::write(repo.join("a.bin"), "two\n").unwrap();
+    let changes = collect_local_changes(Some(&text(&repo)));
+    assert_eq!(changes.status, "ok", "{:?}", changes.reason);
+    let listed: Vec<_> = changes.files.iter().map(|file| (file.path.as_str(), file.added, file.deleted)).collect();
+    assert_eq!(listed, [("a.bin", Some(1), Some(1))]);
+}
+
 /// The folder for temporary files can be inside the project; Iris's own must not be listed.
 #[test]
 fn the_sealed_directory_is_never_listed_as_a_change() {

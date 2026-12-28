@@ -34,12 +34,13 @@ import json
 import logging
 import os
 import stat
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
 from .local_links import LeadsAway, check, names_elsewhere, realpath
 from .sealed_git import (
+    FAILED,
     NOT_INSTALLED,
     NOT_REPO,
     OTHER_OWNER,
@@ -257,7 +258,15 @@ def collect_changes(raw_cwd: Any) -> dict[str, Any]:
             with ThreadPoolExecutor(max_workers=2, thread_name_prefix="iris-git-changes") as pool:
                 numstat_future = pool.submit(repo.diff, ("--numstat", "-z"), (), MAX_LIST_BYTES)
                 branch_future = None if repo.has_cached_branch else pool.submit(repo.branch)
-                status = repo.status(root, ("--untracked-files=all",), MAX_LIST_BYTES)
+                # Both can run a filter program of the user, and Git LFS fails when two of it store the
+                # same file at the same moment. The one that failed is run once more, by itself.
+                try:
+                    status = repo.status(root, ("--untracked-files=all",), MAX_LIST_BYTES)
+                except GitFailure as failure:
+                    if failure.kind != FAILED:
+                        raise
+                    wait([numstat_future])
+                    status = repo.status(root, ("--untracked-files=all",), MAX_LIST_BYTES)
                 porcelain = _complete_entries(status.data, status.truncated)
                 untracked_lines: dict[str, int] = {}
                 checked_dirs: dict[str, bool] = {}
@@ -266,6 +275,8 @@ def collect_changes(raw_cwd: Any) -> dict[str, Any]:
                     if lines is not None:
                         untracked_lines[rel] = lines
                 numstat = numstat_future.result()
+                if numstat.code not in (0, None):
+                    numstat = repo.diff(("--numstat", "-z"), (), MAX_LIST_BYTES)
                 branch = repo.branch() if branch_future is None else branch_future.result()
     except GitFailure as failure:
         if failure.kind in (NOT_INSTALLED, NOT_REPO):

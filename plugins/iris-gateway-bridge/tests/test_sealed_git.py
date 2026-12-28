@@ -340,6 +340,19 @@ def test_a_filter_of_the_user_keeps_working(tmp_path, user_config, marker):
     assert plain_git_runs(root, marker)
 
 
+def test_a_filter_that_cannot_run_twice_at_once_hides_no_changes(tmp_path, user_config):
+    """Git LFS fails when two of its processes store the same file at the same moment."""
+    lock = (tmp_path / "lock").as_posix()
+    clean = f"mkdir '{lock}' && sleep 1 && cat && rmdir '{lock}'"
+    user_config.write_text(f'[filter "alone"]\n\tclean = "{clean}"\n\trequired = true\n', encoding="utf-8")
+    root = commit_repo(tmp_path / "with-alone", {".gitattributes": "*.bin filter=alone\n", "a.bin": "one\n"})
+    # Of the same size, so that ``status`` has to run the filter as well to see a change.
+    (root / "a.bin").write_bytes(b"two\n")
+    answer = git_changes.collect_changes(str(root))
+    assert answer["porcelain"] == " M a.bin\x00"
+    assert answer["numstat"] == "1\t1\ta.bin\x00"
+
+
 def test_the_settings_and_layout_of_a_repository_still_count(tmp_path):
     root = tmp_path / "layout"
     (root / "web").mkdir(parents=True)
