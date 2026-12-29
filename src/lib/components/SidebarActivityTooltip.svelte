@@ -65,14 +65,26 @@
 
   $effect(() => {
     const close = () => onClose();
+    // Only dismiss when the page itself or a scrollable ancestor containing the anchor scrolls;
+    // unrelated panes (such as a streaming chat transcript) must not close the hovered tooltip.
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (
+        target === document ||
+        target === window ||
+        (target instanceof Node && target.contains(anchor))
+      ) {
+        onClose();
+      }
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
-    window.addEventListener('scroll', close, { passive: true, capture: true });
+    window.addEventListener('scroll', onScroll, { passive: true, capture: true });
     window.addEventListener('resize', close, { passive: true });
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.removeEventListener('scroll', close, { capture: true });
+      window.removeEventListener('scroll', onScroll, { capture: true });
       window.removeEventListener('resize', close);
       window.removeEventListener('keydown', onKeyDown);
     };

@@ -165,20 +165,47 @@ describe('SidebarSessionRow activity marks and T1 hover tooltips', () => {
     expect(document.querySelector('[data-sidebar-activity-tooltip]')).toBeNull();
   });
 
-  it('opens immediately on keyboard focus and closes on blur', async () => {
-    const root = renderRow({ backgroundTasks: 1 });
-    const tasksMark = root.querySelector<HTMLElement>('[data-session-tasks="1"]')!;
+  it('stays open when an unrelated pane scrolls and closes when an ancestor scrolls', async () => {
+    const root = renderRow({ backgroundTasks: 1, subagentSummary: MIXED_SUMMARY });
+    const siblingChat = document.createElement('div');
+    document.body.appendChild(siblingChat);
 
-    tasksMark.dispatchEvent(new FocusEvent('focus'));
+    const subMark = root.querySelector<HTMLElement>('[data-session-subagents="4"]')!;
+    subMark.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(160);
     await tick();
     flushSync();
 
-    const tip = document.querySelector<HTMLElement>('[data-sidebar-activity-tooltip="tasks"]');
-    expect(tip?.textContent?.trim()).toBe('Background task running');
+    expect(document.querySelector('[data-sidebar-activity-tooltip="subagents"]')).not.toBeNull();
 
-    tasksMark.dispatchEvent(new FocusEvent('blur'));
+    // Scrolling an unrelated sibling (e.g. a streaming chat transcript) keeps the tooltip open.
+    siblingChat.dispatchEvent(new Event('scroll'));
     flushSync();
-    expect(document.querySelector('[data-sidebar-activity-tooltip]')).toBeNull();
+    expect(document.querySelector('[data-sidebar-activity-tooltip="subagents"]')).not.toBeNull();
+
+    // Scrolling an ancestor containing the hovered mark closes the tooltip.
+    root.dispatchEvent(new Event('scroll'));
+    flushSync();
+    expect(document.querySelector('[data-sidebar-activity-tooltip="subagents"]')).toBeNull();
+  });
+
+  it('adds no extra tab stops and mirrors activity summary onto the row button description', () => {
+    const root = renderRow({ backgroundTasks: 1, subagentSummary: MIXED_SUMMARY });
+    const tasksMark = root.querySelector<HTMLElement>('[data-session-tasks="1"]')!;
+    const subMark = root.querySelector<HTMLElement>('[data-session-subagents="4"]')!;
+
+    expect(tasksMark.tagName).toBe('SPAN');
+    expect(tasksMark.getAttribute('tabindex')).toBeNull();
+    expect(subMark.tagName).toBe('SPAN');
+    expect(subMark.getAttribute('tabindex')).toBeNull();
+
+    const rowBtn = root.querySelector<HTMLButtonElement>('[data-session-row] > button')!;
+    const descId = rowBtn.getAttribute('aria-describedby');
+    expect(descId).toBeTruthy();
+    const descEl = descId ? document.getElementById(descId) : null;
+    expect(descEl?.textContent).toBe(
+      'Background task running. 4 subagents running (3 × Gemini 4 Neon, 1 × Opus 5.6)',
+    );
   });
 });
 

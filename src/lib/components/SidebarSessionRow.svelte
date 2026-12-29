@@ -132,6 +132,10 @@
   const TOOLTIP_DELAY_MS = 150;
   const rowUid = $props.id();
   const tooltipId = `${rowUid}-activity-tip`;
+  const activityDescriptionId = `${rowUid}-activity-desc`;
+  const activityDescription = $derived(
+    [tasksLabel, subagentPlainSummary].filter(Boolean).join('. ') || null,
+  );
   let activeTip = $state<'tasks' | 'subagents' | null>(null);
   let tipAnchor = $state<HTMLElement | null>(null);
   let tipTimer: ReturnType<typeof setTimeout> | null = null;
@@ -152,15 +156,6 @@
       activeTip = kind;
       tipAnchor = anchor;
     }, TOOLTIP_DELAY_MS);
-  }
-
-  function openTipNow(kind: 'tasks' | 'subagents', anchor: HTMLElement) {
-    if (tipTimer !== null) {
-      clearTimeout(tipTimer);
-      tipTimer = null;
-    }
-    activeTip = kind;
-    tipAnchor = anchor;
   }
 
   $effect(() => {
@@ -335,6 +330,7 @@
       class="iris-focus-ring flex min-w-0 cursor-pointer items-center gap-1.5 rounded-[inherit] py-0.5 pl-2 pr-1.5 text-left"
       title={tooltip}
       aria-current={selected ? 'true' : undefined}
+      aria-describedby={activityDescription ? activityDescriptionId : undefined}
       onclick={handleClick}
     >
       {@render lead()}
@@ -367,6 +363,9 @@
         {@render details()}
       </span>
     </button>
+    {#if activityDescription}
+      <span id={activityDescriptionId} class="sr-only">{activityDescription}</span>
+    {/if}
   {/if}
 
   <!-- The age and the actions button share one slot: hover or keyboard focus swaps them,
@@ -374,36 +373,30 @@
   <div class="relative flex min-w-5 shrink-0 items-center justify-end gap-[5px]">
     {#if tasksLabel}
       <!-- Stays visible when hover swaps the age for the actions button. -->
-      <button
-        type="button"
-        class="iris-row-indicator iris-row-tasks iris-focus-ring inline-flex items-center"
+      <span
+        class="iris-row-indicator iris-row-tasks inline-flex items-center"
+        role="img"
         aria-label={tasksLabel}
         aria-describedby={activeTip === 'tasks' ? tooltipId : undefined}
         data-session-tasks={backgroundTasks}
         data-step-motion
-        onclick={handleClick}
         onpointerenter={(e) => scheduleTip('tasks', e.currentTarget)}
         onpointerleave={clearTip}
-        onfocus={(e) => openTipNow('tasks', e.currentTarget)}
-        onblur={clearTip}
       >
         <SidebarIcon name="terminal" size={11} />
-      </button>
+      </span>
     {/if}
     {#if subagentSummary && subagentLabel}
       <!-- Stays visible alongside >_ when hover swaps the age for the actions button. -->
-      <button
-        type="button"
-        class="iris-row-indicator iris-row-subagents iris-focus-ring inline-flex items-center gap-0.5 tabular-nums"
+      <span
+        class="iris-row-indicator iris-row-subagents inline-flex items-center gap-0.5 tabular-nums"
+        role="img"
         aria-label={subagentLabel}
         aria-describedby={activeTip === 'subagents' ? tooltipId : undefined}
         data-session-subagents={subagentSummary.total}
         data-step-motion
-        onclick={handleClick}
         onpointerenter={(e) => scheduleTip('subagents', e.currentTarget)}
         onpointerleave={clearTip}
-        onfocus={(e) => openTipNow('subagents', e.currentTarget)}
-        onblur={clearTip}
       >
         <svg
           viewBox="0 0 16 16"
@@ -438,7 +431,7 @@
         <span class="iris-row-subagents-count text-scaled-[10px] font-medium leading-none" aria-hidden="true">
           {subagentSummary.total}
         </span>
-      </button>
+      </span>
     {/if}
     <span
       class="{hasTrailingActivity ? 'inline-block min-w-5 text-right' : ''} whitespace-nowrap text-scaled-[10px] leading-none iris-dim transition-opacity group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0 pointer-coarse:!opacity-100"

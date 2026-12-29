@@ -293,6 +293,7 @@ const CSS_INFINITE_POLICY: Record<string, MotionPolicy> = {
   'lib/components/SidebarSessionRow.svelte:title-sweep': 'stepped',
   'lib/components/SidebarSessionRow.svelte:title-naming': 'stepped',
   'lib/components/SidebarSessionRow.svelte:row-tasks': 'stepped',
+  'lib/components/SidebarSessionRow.svelte:iris-subagent-orbit': 'stepped',
   'lib/components/SubagentStatusDot.svelte:iris-worker-dot-pulse': 'stepped',
   'lib/components/SubagentStreamPane.svelte:iris-stream-breathe': 'stepped',
   'lib/components/SubagentStreamPane.svelte:iris-stream-spin': 'stepped',
