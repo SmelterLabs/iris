@@ -12,7 +12,7 @@ import type { RightRailContext, SessionHistoryFiles } from './rightRailTabs';
 import { applyRunStreamPayload, createInitialRunState } from './runs';
 import * as sessionChanges from './sessionChanges';
 import { createSessionChangesFeed } from './sessionChangesFeed.svelte';
-import { overlayRunOnSession } from './sessionStatus';
+import { listedRun, overlayRunOnSession } from './sessionStatus';
 import type { ActiveRunState, SessionSummary } from './types';
 
 vi.mock('./sessionChanges', { spy: true });
@@ -53,7 +53,7 @@ function open(options: { active?: boolean } = {}) {
   let feed!: ReturnType<typeof createSessionChangesFeed>;
   stop = $effect.root(() => {
     const context = $derived<RightRailContext>({
-      session: overlayRunOnSession(chat.session, chat.run),
+      session: overlayRunOnSession(chat.session, chat.run ? listedRun(chat.run) : null),
       activeRun: chat.run,
       sessionHistoryFiles: history,
     });
