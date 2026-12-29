@@ -72,3 +72,16 @@ python -m pytest scripts/tests
 - **No Hermes core forks:** any gateway extension Iris benefits from (such as exposing session `cwd` and git metadata) ships as an optional standalone Hermes plugin under `plugins/iris-gateway-bridge/` and degrades cleanly when absent.
 - **Single-instance & live UI testing:** Iris enforces a single desktop instance by default. When launching a temporary dev or test window while another Iris instance is already running, set `IRIS_ALLOW_MULTI_INSTANCE=1` and `IRIS_WEB_ACCESS_LOCAL_ONLY=1`, and always close the test window when finished. Without the second one, a copied configuration with web access on makes the computer's firewall ask about every new build.
 - **Documentation stays current:** update `TECHNICAL-GUIDE.md` on architecture or contract changes and `USER-GUIDE.md` on any user-facing behavior change before finishing a milestone.
+
+## GitHub Front Page Standard (`README.md`)
+
+Keep `README.md`, the repository description, and repository topics aligned with the latest published release in a clear, product-forward voice without hype. On minor and major releases do a full pass; on patch releases update only what changed.
+
+- **Section order:**
+  1. **Pitch & screenshot** — what Iris is, who it is for, why it is different, and a demo-data-only screenshot. Do not change the pitch or repository description without maintainer approval.
+  2. **How it works** — plain-language architecture; update only when behavior changes.
+  3. **Highlights** — grouped by what a person can do. Add and improve; compare against `git show <last-tag>:README.md` before publishing and never drop an existing highlight unless its feature was removed or a maintainer agreed to drop it.
+  4. **What's new** — replaced each release to cover the latest release only (omit unreleased changes); promote lasting additions into **Highlights** and leave older history in `CHANGELOG.md`.
+  5. **Install and first steps** — verify prerequisites, published installer filenames, and build commands against the release.
+  6. **Guides and license** — link to `USER-GUIDE.md`, `FEATURE-MAP.md`, `TECHNICAL-GUIDE.md`, `plugins/iris-gateway-bridge/README.md`, `CHANGELOG.md`, and `LICENSE`; keep long reference detail in the guides.
+- **Edit in place:** revise within the existing sections rather than rewriting from scratch, verify every claim against the current release and guides, and never cite unverified speed or memory figures.
