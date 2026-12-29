@@ -5,7 +5,8 @@
  *
  * Git status is read when the tab is shown, on `refresh`, when a file-mutating tool finishes and
  * when a turn of the session finishes; there is no polling timer. A read that falls due while
- * the tab is hidden waits until it is shown again. For long sessions, older message pages are
+ * the tab is hidden waits until it is shown again, and one that falls due while another runs
+ * waits for its answer. For long sessions, older message pages are
  * scanned on demand, and raw message text is dropped as soon as its file changes are extracted.
  *
  * Call `createSessionChangesFeed` while a component initialises: it registers effects.
@@ -71,6 +72,10 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
   const sessionKey = $derived(artifactSessionKey(session));
   const folder = $derived(changesFolder(session));
   const activeRun = $derived(context.activeRun ?? null);
+  // Every streamed piece of a reply replaces the run and the session. What the lists below are
+  // worked out from stays the same until it changes: the calls of the run, and the folder.
+  const toolCalls = $derived(activeRun?.toolCalls);
+  const sessionCwd = $derived(session?.cwd?.trim() || null);
   const hostSuppliesHistory = $derived('sessionHistoryFiles' in context);
 
   let changes = $state.raw<SessionChanges | null>(null);
@@ -111,7 +116,7 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
     }
   });
 
-  const sessionBaseDir = $derived(session?.cwd?.trim() || folder);
+  const sessionBaseDir = $derived(sessionCwd || folder);
 
   const persistedHistory = $derived.by((): ExtractedSessionFiles | null => {
     if (!hostSuppliesHistory) {
@@ -153,14 +158,13 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
   });
 
   const liveTouched = $derived(
-    extractSessionFilesFromRun(activeRun, sessionBaseDir, persistedHistory?.callIds),
+    extractSessionFilesFromRun(toolCalls && { toolCalls }, sessionBaseDir, persistedHistory?.callIds),
   );
+  const completedEdits = $derived(completedMutatingToolCount(toolCalls && { toolCalls }));
   const sessionTouched = $derived(
     mergeSessionTouchedFiles(persistedHistory?.files ?? [], liveTouched, sessionBaseDir),
   );
-  const sessionRows = $derived(
-    reconcileSessionChanges(sessionTouched, changes, session?.cwd?.trim() || null),
-  );
+  const sessionRows = $derived(reconcileSessionChanges(sessionTouched, changes, sessionCwd));
   const historyTruncated = $derived(hostSuppliesHistory ? backfillTruncated : standaloneTruncated);
   const sessionHistoryKnown = $derived(
     !session ||
@@ -342,12 +346,14 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
 
   // Another session or folder starts over; the end of a turn or a completed mutating tool asks
   // for a fresh git list. Either is read now when the tab is on screen, and when shown otherwise.
+  // One reading runs at a time: what falls due meanwhile is read once, when it has answered.
   // Kept before the older-page backfill effect so a session change resets tokens/cache first.
   $effect(() => {
     const target = `${sessionKey}\n${folder ?? ''}`;
     const status = session?.status ?? null;
-    const mutatingDone = completedMutatingToolCount(activeRun);
+    const mutatingDone = completedEdits;
     const onScreen = active;
+    void loading;
     untrack(() => {
       if (target !== lastTarget) {
         lastTarget = target;
@@ -378,7 +384,7 @@ export function createSessionChangesFeed(options: SessionChangesFeedOptions) {
       if (onScreen && !wasOnScreen && options.rereadWhenShown) stale = true;
       wasOnScreen = onScreen;
       lastStatus = status;
-      if (onScreen && stale) void refresh();
+      if (onScreen && stale && !loading) void refresh();
     });
   });
 
