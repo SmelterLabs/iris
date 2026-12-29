@@ -108,6 +108,7 @@
     type SessionSubagentRoster,
     type SubagentEventEnvelope,
   } from './lib/subagents';
+  import { summarizeActiveSubagents, type SidebarSubagentSummary } from './lib/sidebarActivity';
   import { subagentInspection } from './lib/subagentInspection.svelte';
   import {
     appendRunSteer,
@@ -909,6 +910,14 @@
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
   let subagentsBySession = $state<Record<string, SessionSubagentRoster>>({});
+  const activeSubagentsBySession = $derived.by(() => {
+    const out: Record<string, SidebarSubagentSummary> = {};
+    for (const [key, roster] of Object.entries(subagentsBySession)) {
+      const summary = summarizeActiveSubagents(roster);
+      if (summary) out[key] = summary;
+    }
+    return out;
+  });
   let compareSubagents = $state<{ leftId?: string; rightId?: string } | null>(null);
   let lastSubagentSessionKey: string | null = null;
 
@@ -2558,6 +2567,21 @@
     }
   }
 
+  /** Reconcile sessions that still show active sub-agents after a reconnect or missed-event gap. */
+  async function refreshTrackedActiveSubagents(skipKey?: string | null) {
+    const targets: Array<{ agentId: string; sessionId: string }> = [];
+    for (const key of Object.keys(activeSubagentsBySession)) {
+      if (skipKey && key === skipKey) continue;
+      const sep = key.indexOf('::');
+      if (sep <= 0 || sep + 2 >= key.length) continue;
+      targets.push({ agentId: key.slice(0, sep), sessionId: key.slice(sep + 2) });
+    }
+    if (targets.length === 0) return;
+    await Promise.allSettled(
+      targets.map(({ agentId, sessionId }) => refreshSessionSubagents(agentId, sessionId)),
+    );
+  }
+
   $effect(() => {
     if (watchedSessionKey) void untrack(followWatchedSession);
   });
@@ -3564,6 +3588,9 @@
         listSandboxes().then((list) => (agentSandboxes = list)),
         // A server that was started again follows the session in view from here on.
         followWatchedSession().then(listAnnouncedTurns).then(takeAnnouncedTurns),
+        refreshTrackedActiveSubagents(
+          watchedSession ? subagentSessionKey(watchedSession.agentId, watchedSession.id) : null,
+        ),
         reconcileRestartResume({ hasDeepLink: true }),
       ]);
     } while (missedAgain);
@@ -3992,6 +4019,9 @@
           if (watchedSession) {
             void refreshSessionSubagents(watchedSession.agentId, watchedSession.id);
           }
+          void refreshTrackedActiveSubagents(
+            watchedSession ? subagentSessionKey(watchedSession.agentId, watchedSession.id) : null,
+          );
           void reconcileRestartResume({ hasDeepLink: startupHasDeepLink });
         }),
         listenRestartResumeUpdated(handleRestartResumeUpdated),
@@ -6026,6 +6056,7 @@
         {smartFolders}
         hasExternalApproval={(s) => Boolean(externalApprovalsBySession[sessionKey(s)])}
         isOlderApiChat={(s) => isOlderApiChat(s, connectionAgents)}
+        subagentSummary={(s) => activeSubagentsBySession[subagentSessionKey(s.agentId, s.id)] ?? null}
         onToggleSmartFolder={(id) => {
           const next = smartFolders.map((f) => f.id === id ? { ...f, open: !f.open } : f);
           // handleSettingsChange reports the failure and restores the previous state.

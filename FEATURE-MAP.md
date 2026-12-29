@@ -88,6 +88,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/sessions.md#session-rows-and-status-symbols)
 
 - **Status symbols** — one symbol per row: approval, failed, queued, thinking, tool, writing, unread, archived.
+- **Trailing activity marks** — blue `>_` for active background tasks and an orbiting-ring icon + count for active sub-agents beside the relative age, with floating glass hover tooltips (model breakdown for sub-agents, count for background tasks).
 - **Title sweep** — a light band across the name of a working session; off under reduced motion.
 - **Session row details** — project, inferred mark, branch, agent and model on the second line.
 - **Unread tracking** — sessions with unseen messages turn unread, kept per installation.
