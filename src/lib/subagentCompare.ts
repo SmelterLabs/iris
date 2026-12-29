@@ -16,45 +16,69 @@ import {
   type SubagentDisplayState,
 } from './subagentView';
 
-/** How many columns the compare view opens with when that many workers exist. */
-export const COMPARE_DEFAULT_COLUMNS = 4;
 /** The fewest columns the compare view keeps (fewer only when fewer workers exist). */
 export const COMPARE_MIN_COLUMNS = 2;
 /** The longest picker label, in characters. */
 export const COMPARE_LABEL_MAX = 58;
 
-/** Workers in roster order, the ones that have finished before the ones still working. */
-function settledFirst(workers: readonly SubagentState[]): SubagentState[] {
-  return [...workers].sort(
-    (a, b) => Number(isSubagentActive(a.status)) - Number(isSubagentActive(b.status)),
-  );
+export interface CompareGroups {
+  /** The run being compared, in roster order. */
+  run: SubagentState[];
+  /** Every other worker of the chat, the most recently started first. */
+  others: SubagentState[];
+  /** Some of `others` started after the run, so they are not all earlier than it. */
+  hasLater: boolean;
+}
+
+/** The workers of a chat as the run being compared and the rest. */
+export function groupCompareWorkers(
+  workers: readonly SubagentState[],
+  runIds: readonly string[],
+): CompareGroups {
+  const run = workers.filter((w) => runIds.includes(w.subagentId));
+  const others = workers
+    .filter((w) => !runIds.includes(w.subagentId))
+    .sort((a, b) => b.startedAt - a.startedAt);
+  const newest = Math.max(...run.map((w) => w.startedAt));
+  return { run, others, hasLater: others.some((w) => w.startedAt > newest) };
 }
 
 /**
- * The workers the compare columns show, in order: the preferred ids that exist (once
- * each), then the rest of the roster, finished workers first, up to `limit` columns.
+ * The workers the compare columns open on: the whole run, `firstId` first. A run of one is
+ * put beside the most recent other worker, as a comparison needs two.
  */
-export function pickCompareColumns(
-  workers: readonly SubagentState[],
-  preferred: readonly (string | null | undefined)[] = [],
-  limit = COMPARE_DEFAULT_COLUMNS,
-): string[] {
-  const known = new Set(workers.map((w) => w.subagentId));
-  const out: string[] = [];
-  const add = (id: string | null | undefined) => {
-    if (id && known.has(id) && !out.includes(id) && out.length < limit) out.push(id);
-  };
-  for (const id of preferred) add(id);
-  for (const worker of settledFirst(workers)) add(worker.subagentId);
+export function pickCompareColumns(groups: CompareGroups, firstId?: string | null): string[] {
+  const ids = groups.run.map((w) => w.subagentId);
+  if (firstId && ids.includes(firstId)) {
+    ids.splice(ids.indexOf(firstId), 1);
+    ids.unshift(firstId);
+  }
+  return fillCompareColumns(groups, ids);
+}
+
+/** `ids`, with the next workers added while there are fewer than the least columns. */
+export function fillCompareColumns(groups: CompareGroups, ids: readonly string[]): string[] {
+  const out = [...ids];
+  while (out.length < COMPARE_MIN_COLUMNS) {
+    const next = nextCompareWorker(groups, out);
+    if (!next) break;
+    out.push(next);
+  }
   return out;
 }
 
-/** The next worker a new column would show: the first one no column shows yet. */
-export function nextCompareWorker(
-  workers: readonly SubagentState[],
-  shown: readonly string[],
-): string | null {
-  return settledFirst(workers).find((w) => !shown.includes(w.subagentId))?.subagentId ?? null;
+/** The next worker a new column would show: of the run first, then the most recent other. */
+export function nextCompareWorker(groups: CompareGroups, shown: readonly string[]): string | null {
+  return (
+    [...groups.run, ...groups.others].find((w) => !shown.includes(w.subagentId))?.subagentId ?? null
+  );
+}
+
+/** How many workers the run has, and how many the rest of the chat: `10 in this run · 22 earlier`. */
+export function compareCountLabel({ run, others, hasLater }: CompareGroups): string {
+  const count = `${run.length} in this run`;
+  if (others.length === 0) return count;
+  return `${count} · ${others.length} ${hasLater ? 'in other runs' : 'earlier'}`;
 }
 
 /** The colour family of a status: the Iris accent, a semantic tint, or none. */

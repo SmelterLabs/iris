@@ -86,7 +86,7 @@ interface PaneProps {
   roster: SessionSubagentRoster | null;
   anchored?: AnchoredSubagentBatches | null;
   onInspect: (id: string | null) => void;
-  onCompare?: (leftId?: string, rightId?: string) => void;
+  onCompare?: (subagentId?: string) => void;
 }
 
 /** Mounts the pane with props that can be changed afterwards. */
@@ -386,7 +386,7 @@ describe('AgentWorkingPane', () => {
     expect(document.querySelectorAll('[data-agent-pane-row]')).toHaveLength(5);
   });
 
-  it('offers Compare from two sub-agents up and opens it on the first two', () => {
+  it('offers Compare from two sub-agents up and opens it on the current run', () => {
     const onCompare = vi.fn();
     const view = render([running()], { onCompare });
     expect(document.querySelector('[data-agent-pane-compare]')).toBeNull();
@@ -396,7 +396,7 @@ describe('AgentWorkingPane', () => {
     expect(compare.textContent?.trim()).toBe('Compare');
 
     click(compare);
-    expect(onCompare).toHaveBeenCalledWith('sub-a', 'sub-b');
+    expect(onCompare).toHaveBeenCalledExactlyOnceWith();
     // Compare is not the header's collapse control.
     expect(document.querySelector('[data-agent-pane-list]')).not.toBeNull();
   });
@@ -700,12 +700,12 @@ describe('right-click on a row of the agent pane', () => {
     }
   });
 
-  it('compares the worker with the next one', () => {
+  it('opens the compare view on the worker', () => {
     const onCompare = vi.fn();
     render([running(), returned()], { onCompare });
     rightClick(row('sub-b'));
     chooseMenuItem('compare');
-    expect(onCompare).toHaveBeenCalledExactlyOnceWith('sub-b', 'sub-a');
+    expect(onCompare).toHaveBeenCalledExactlyOnceWith('sub-b');
   });
 });
 
@@ -813,26 +813,8 @@ describe('the runs of a chat in the agent pane', () => {
 
     rightClick(row('old-b'));
     expect(menuLabels()).toEqual(['Open stream', 'Compare…', 'Copy output']);
-    // Compared with the other worker of its own run.
     chooseMenuItem('compare');
-    expect(onCompare).toHaveBeenLastCalledWith('old-b', 'old-a');
-
-    // A run of one is compared with a worker of the chat.
-    rightClick(row('mid-a'));
-    chooseMenuItem('compare');
-    expect(onCompare).toHaveBeenLastCalledWith('mid-a', 'new-a');
-  });
-
-  it('opens Compare on the latest run, and on the latest earlier worker beside a run of one', () => {
-    const onCompare = vi.fn();
-    const view = render(threeRuns(), { onCompare });
-    click(document.querySelector<HTMLButtonElement>('[data-agent-pane-compare]')!);
-    expect(onCompare).toHaveBeenLastCalledWith('new-a', 'new-b');
-
-    view.setItems(threeRuns().filter((item) => !['new-b', 'new-c'].includes(item.subagentId)));
-    expect(rowIds()).toEqual(['new-a']);
-    click(document.querySelector<HTMLButtonElement>('[data-agent-pane-compare]')!);
-    expect(onCompare).toHaveBeenLastCalledWith('new-a', 'mid-a');
+    expect(onCompare).toHaveBeenLastCalledWith('old-b');
   });
 
   it('opens the group for a worker of an earlier run inspected from elsewhere', () => {

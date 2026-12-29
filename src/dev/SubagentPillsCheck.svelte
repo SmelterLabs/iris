@@ -317,7 +317,7 @@
     <SubagentActivityGroup
       roster={{ supported, items }}
       onInspect={(id) => (lastEvent = id ?? 'cleared')}
-      onCompare={(left, right) => (lastEvent = `compare ${left} / ${right}`)}
+      onCompare={(id) => (lastEvent = `compare ${id ?? 'the current run'}`)}
     />
     <p class="leading-relaxed iris-muted">
       The agent pane on the right lists the same workers. Its rows and these pills share one
@@ -330,7 +330,7 @@
         roster={{ supported, items: stageItems }}
         agentId="agent-alpha"
         sessionId={backgroundTasks ? 'session-dark-mode' : 'session-demo'}
-        onCompare={(left, right) => (lastEvent = `compare ${left} / ${right}`)}
+        onCompare={(id) => (lastEvent = `compare ${id ?? 'the current run'}`)}
       />
     {/key}
   </div>
@@ -344,7 +344,7 @@
         createdAt: started, updatedAt: started, messageCount: 2,
       },
       subagents: { supported, items: stageItems },
-      onCompareSubagents: (left, right) => (lastEvent = `compare ${left} / ${right}`),
+      onCompareSubagents: (id) => (lastEvent = `compare ${id ?? 'the current run'}`),
       onRefreshSubagents: () => (lastEvent = 'roster refresh asked'),
     }} />
   </aside>

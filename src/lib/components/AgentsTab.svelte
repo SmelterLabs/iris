@@ -142,7 +142,8 @@
             type="button"
             class="iris-control iris-focus-ring shrink-0 px-1.5 py-0.5 text-scaled-[10.5px]"
             data-rail-compare-subagents
-            onclick={() => context.onCompareSubagents?.(items[0]?.subagentId, items[1]?.subagentId)}
+            title="Compare the current run's sub-agents side by side"
+            onclick={() => context.onCompareSubagents?.()}
           >
             Compare
           </button>
