@@ -25,6 +25,7 @@
   class:iris-worker-dot-pulsing={pulsing}
   data-status-dot={tone}
   data-pulsing={pulsing ? 'true' : 'false'}
+  data-step-motion
   aria-hidden="true"
 ></span>
 

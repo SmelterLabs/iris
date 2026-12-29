@@ -232,6 +232,7 @@
       {#if model.busy || pendingAction}
         <span
           class="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent opacity-90"
+          data-step-motion
           aria-hidden="true"
         ></span>
       {:else}
@@ -239,6 +240,7 @@
           class="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full {model.tone === 'red'
             ? 'bg-red-400'
             : 'bg-amber-400'}"
+          data-step-motion
           aria-hidden="true"
         ></span>
       {/if}

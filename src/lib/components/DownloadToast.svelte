@@ -139,6 +139,7 @@
           : notice.tone === 'error'
             ? 'bg-rose-400'
             : 'bg-sky-400 motion-safe:animate-pulse'}"
+        data-step-motion
         aria-hidden="true"
       ></span>
       <span class="min-w-0 truncate" title={notice.text}>{notice.text}</span>

@@ -35,7 +35,7 @@
     {#if status.needsInput}
       <span class="iris-activity-wait"></span>
     {:else}
-      <span class="iris-activity-spinner"></span>
+      <span class="iris-activity-spinner" data-step-motion></span>
     {/if}
   </span>
   <span class="iris-activity-status-label {status.needsInput ? 'iris-activity-attention' : ''}">

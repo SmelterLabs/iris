@@ -297,6 +297,7 @@
             : indicator.sweep
               ? 'title-sweep'
               : ''}"
+          data-step-motion
           data-unread={session.unread ? 'true' : undefined}
           data-title-state={session.titlePending
             ? 'naming'
@@ -327,6 +328,7 @@
         aria-label={tasksLabel}
         title={tasksLabel}
         data-session-tasks={backgroundTasks}
+        data-step-motion
       >
         <SidebarIcon name="terminal" size={11} />
       </span>

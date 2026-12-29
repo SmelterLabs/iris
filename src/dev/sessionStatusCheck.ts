@@ -7,11 +7,15 @@
  */
 import { mount } from 'svelte';
 import '../app.css';
+import { stepEndlessAnimations } from '../lib/endlessMotion';
 import SessionStatusCheck from './SessionStatusCheck.svelte';
 
 const target = document.getElementById('app');
 if (!target) {
   throw new Error('Root #app mount element not found');
 }
+
+// As in the app; `?smooth=1` leaves the animations to the browser, to compare the two.
+if (!new URLSearchParams(location.search).has('smooth')) stepEndlessAnimations();
 
 mount(SessionStatusCheck, { target });

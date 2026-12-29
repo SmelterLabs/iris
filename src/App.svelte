@@ -5870,7 +5870,7 @@
           aria-expanded={waitingForUserCount > 1 ? waitingListOpen : undefined}
           onclick={() => (waitingListOpen ? (waitingListOpen = false) : openWaitingList())}
         >
-          <span class="iris-dot-warn-glow h-1.5 w-1.5 animate-pulse rounded-full"></span>
+          <span class="iris-dot-warn-glow h-1.5 w-1.5 animate-pulse rounded-full" data-step-motion></span>
           {isMobileViewport ? waitingForUserCount : waitingForUserLabel}
         </button>
       {/if}

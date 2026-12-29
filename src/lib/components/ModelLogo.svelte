@@ -60,6 +60,7 @@
   data-model-logo={display.icon}
   data-model-tint={tint.id}
   data-working={orbiting ? 'true' : 'false'}
+  data-step-motion
 >
   <LabIcon icon={display.icon} label={decorative ? null : (label ?? display.labName)} />
 </span>
@@ -141,7 +142,7 @@
     pointer-events: none;
   }
 
-  /* Only transform and opacity move, so the compositor runs both without repainting. */
+  /* Only transform and opacity move, so neither is painted again for a step. */
   @keyframes iris-model-logo-orbit {
     to {
       transform: rotate(360deg);
