@@ -7,6 +7,7 @@
 import { normalizePathKey, trimEndSlashes } from '../sessions';
 import type {
   AgentConfig,
+  BridgePluginState,
   HostHealthStatus,
   ProjectConfig,
   SessionConnectionMode,
@@ -407,6 +408,85 @@ export function describeHostHealth(health: HostHealthStatus | undefined): {
     label: `Online, ${health.status}`,
     detail: [facts, health.error ?? ''].filter(Boolean).join(' · '),
   };
+}
+
+export interface HostBridgePluginView {
+  state: BridgePluginState;
+  tone: Tone;
+  text: string;
+  detail: string | null;
+}
+
+function formatVersionTag(raw: string | null | undefined): string | null {
+  const cleaned = raw?.trim();
+  if (!cleaned) return null;
+  return cleaned.startsWith('v') || cleaned.startsWith('V') ? cleaned : `v${cleaned}`;
+}
+
+/**
+ * Bridge plugin version and currency for one host card in Settings -> Hosts & gateways.
+ * An offline, unreachable, connecting or unauthenticated host is always `unknown`, never
+ * `current` or `behind`. Returns null before the first health answer arrives.
+ */
+export function describeHostBridgePlugin(
+  health: HostHealthStatus | undefined,
+): HostBridgePluginView | null {
+  if (!health) return null;
+  if (
+    !health.online ||
+    health.status === 'connecting' ||
+    health.status === 'auth_error' ||
+    health.status === 'offline' ||
+    health.status === 'error'
+  ) {
+    return { state: 'unknown', tone: 'dim', text: 'Bridge plugin: unknown', detail: null };
+  }
+  const bridge = health.bridgePlugin;
+  if (!bridge || bridge.state === 'unknown') {
+    return { state: 'unknown', tone: 'dim', text: 'Bridge plugin: unknown', detail: null };
+  }
+  if (bridge.state === 'not_installed') {
+    return {
+      state: 'not_installed',
+      tone: 'dim',
+      text: 'Bridge plugin: not installed',
+      detail: null,
+    };
+  }
+  const ver = formatVersionTag(bridge.version);
+  if (bridge.state === 'current') {
+    const missingAgents = (bridge.agents ?? [])
+      .filter((a) => a.state === 'not_installed')
+      .map((a) => a.agentName);
+    return {
+      state: 'current',
+      tone: 'ok',
+      text: ver ? `Bridge plugin: ${ver} · current` : 'Bridge plugin: current',
+      detail: missingAgents.length > 0 ? `Not installed on ${missingAgents.join(', ')}.` : null,
+    };
+  }
+  // Behind
+  const expected = formatVersionTag(bridge.expectedVersion);
+  const text =
+    bridge.fingerprintMismatch && ver
+      ? `Bridge plugin: ${ver} · behind (code differs from this build)`
+      : ver
+        ? `Bridge plugin: ${ver} · behind${expected ? ` (Iris carries ${expected})` : ''}`
+        : `Bridge plugin: older version · behind${expected ? ` (Iris carries ${expected})` : ''}`;
+  const behindDetails = (bridge.agents ?? [])
+    .filter((a) => a.state === 'behind')
+    .map((a) => {
+      const av = formatVersionTag(a.version);
+      const reason = a.fingerprintMismatch && av ? `${av}, code differs` : av ?? 'older version';
+      return `${a.agentName} (${reason})`;
+    });
+  const detail =
+    behindDetails.length > 0
+      ? `Behind on ${behindDetails.join(', ')}.`
+      : bridge.behindAgents && bridge.behindAgents.length > 0
+        ? `Behind on ${bridge.behindAgents.join(', ')}.`
+        : null;
+  return { state: 'behind', tone: 'warn', text, detail };
 }
 
 /** Heading and tone for a connection test result; the result's own message gives the detail. */

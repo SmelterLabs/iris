@@ -151,6 +151,9 @@ pub struct HostHealthStatus {
     /// messaging platforms that failed to connect. Shown beside the host, never a restart prompt.
     #[serde(default)]
     pub issues: Vec<String>,
+    /// Installed `iris-gateway-bridge` version and currency across this host's profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_plugin: Option<crate::bridge_plugin::HostBridgePluginStatus>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1074,6 +1077,7 @@ impl GatewayClient {
                 has_secret: false,
                 error: Some(format!("unknown host id '{host_id}'")),
                 issues: Vec::new(),
+                bridge_plugin: None,
             };
         };
 
@@ -1124,6 +1128,7 @@ impl GatewayClient {
                                 has_secret,
                                 error: None,
                                 issues: platform_issues(h.platforms.as_ref()),
+                                bridge_plugin: None,
                             }
                         }
                         Err(err) => HostHealthStatus {
@@ -1139,6 +1144,7 @@ impl GatewayClient {
                             has_secret,
                             error: Some(format!("malformed health payload: {err}")),
                             issues: Vec::new(),
+                            bridge_plugin: None,
                         },
                     }
                 } else {
@@ -1161,6 +1167,7 @@ impl GatewayClient {
                         has_secret,
                         error: Some(format!("HTTP {}: {msg}", status_code.as_u16())),
                         issues: Vec::new(),
+                        bridge_plugin: None,
                     }
                 }
             }
@@ -1177,6 +1184,7 @@ impl GatewayClient {
                 has_secret,
                 error: Some(err.to_string()),
                 issues: Vec::new(),
+                bridge_plugin: None,
             },
         }
     }
@@ -1965,11 +1973,13 @@ impl GatewayClient {
         Self::send_json(req).await
     }
 
-    pub(crate) async fn list_agent_pending_approvals_checked(
+    /// Fetch pending approvals for one agent and capture the bridge plugin metadata reported by
+    /// `GET /api/iris/approvals` (or `/p/<profile>/api/iris/approvals`) from the same response.
+    pub(crate) async fn list_agent_pending_approvals_with_bridge(
         &self,
         cfg: &IrisConfig,
         agent_id: &str,
-    ) -> Result<Vec<GatewayPendingApproval>, String> {
+    ) -> Result<(Vec<GatewayPendingApproval>, crate::bridge_plugin::ProfileBridgeProbe), String> {
         let (agent, host, base_url) = self
             .resolve_agent(cfg, agent_id)
             .map_err(|e| e.to_string())?;
@@ -1978,18 +1988,17 @@ impl GatewayClient {
         let req = self
             .authed_request(&self.http, Method::GET, &url, host)
             .map_err(|e| e.to_string())?;
-        let env = match Self::send_json::<RawApprovalsEnvelope>(
-            req.timeout(Duration::from_secs(4)),
-        )
-        .await
-        {
-            Ok(env) => env,
+        let raw = match Self::send_json::<Value>(req.timeout(Duration::from_secs(4))).await {
+            Ok(raw) => raw,
             Err(GatewayError::Api { status, .. }) if matches!(status, 404 | 405 | 501) => {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), crate::bridge_plugin::ProfileBridgeProbe::NotInstalled));
             }
             Err(err) => return Err(err.to_string()),
         };
-        Ok(env
+        let probe = crate::bridge_plugin::extract_bridge_probe(&raw);
+        let env: RawApprovalsEnvelope =
+            serde_json::from_value(raw).map_err(|e| e.to_string())?;
+        let approvals = env
             .approvals
             .into_iter()
             .map(|item| GatewayPendingApproval {
@@ -2010,7 +2019,31 @@ impl GatewayClient {
                 },
                 timeout_seconds: item.timeout_s.filter(|s| s.is_finite() && *s > 0.0),
             })
-            .collect())
+            .collect();
+        Ok((approvals, probe))
+    }
+
+    /// Probe the root profile's bridge plugin on a legacy HTTP host that has no configured agents.
+    pub(crate) async fn probe_host_root_bridge(
+        &self,
+        cfg: &IrisConfig,
+        host_id: &str,
+    ) -> crate::bridge_plugin::ProfileBridgeProbe {
+        let Some(host) = cfg.hosts.iter().find(|h| h.id == host_id) else {
+            return crate::bridge_plugin::ProfileBridgeProbe::Unknown;
+        };
+        let base_url = host.base_url.trim_end_matches('/');
+        let url = format!("{base_url}/api/iris/approvals");
+        let Ok(req) = self.authed_request(&self.http, Method::GET, &url, host) else {
+            return crate::bridge_plugin::ProfileBridgeProbe::Unknown;
+        };
+        match Self::send_json::<Value>(req.timeout(Duration::from_secs(4))).await {
+            Ok(raw) => crate::bridge_plugin::extract_bridge_probe(&raw),
+            Err(GatewayError::Api { status, .. }) if matches!(status, 404 | 405 | 501) => {
+                crate::bridge_plugin::ProfileBridgeProbe::NotInstalled
+            }
+            Err(_) => crate::bridge_plugin::ProfileBridgeProbe::Unknown,
+        }
     }
 
     pub async fn list_pending_approvals(&self, cfg: &IrisConfig) -> Vec<GatewayPendingApproval> {

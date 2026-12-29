@@ -18,6 +18,7 @@ def _load_plugin_pkg():
         pkg.__path__ = [str(pkg_dir)]
         sys.modules[pkg_name] = pkg
     for mod_name in (
+        "bridge_info",
         "approvals",
         "model_chain",
         "delegation_defaults",
@@ -707,3 +708,14 @@ def test_subagents_list_resilient_to_missing_parent_index_and_older_schema(tmp_p
     conn.close()
     monkeypatch.setenv("HERMES_HOME", str(empty_dir))
     assert plugin_rpc.rpc_subagents_list({"session_id": "r1"})["subagents"] == []
+
+
+def test_rpc_approvals_reports_bridge_version_and_fingerprint(monkeypatch):
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    monkeypatch.setattr(plugin_rpc, "_active_authority", lambda: None)
+    payload = plugin_rpc.rpc_approvals({})
+    assert payload["approvals"] == []
+    bridge = payload["bridge"]
+    assert bridge["version"] == 1
+    assert isinstance(bridge["plugin_version"], str) and bridge["plugin_version"]
+    assert isinstance(bridge["fingerprint"], str) and len(bridge["fingerprint"]) == 64

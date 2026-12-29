@@ -8,6 +8,7 @@ import {
   baseUrlWarning,
   countLabel,
   describeConnectionTest,
+  describeHostBridgePlugin,
   describeHostHealth,
   effectiveProjectName,
   emptyHostForm,
@@ -515,5 +516,146 @@ describe('isSameAddress', () => {
     ]) {
       expect(isSameAddress(saved, other), other).toBe(false);
     }
+  });
+});
+
+describe('describeHostBridgePlugin', () => {
+  function health(overrides: Partial<HostHealthStatus> = {}): HostHealthStatus {
+    return {
+      hostId: 'host-remote',
+      name: 'Studio Server',
+      baseUrl: 'https://studio.example.test:8642',
+      online: true,
+      status: 'ok',
+      version: '1.0.0',
+      gatewayState: 'running',
+      activeRuns: 0,
+      latencyMs: 14,
+      hasSecret: true,
+      error: null,
+      issues: [],
+      ...overrides,
+    };
+  }
+
+  it('returns null before the first health answer and unknown for offline/connecting/auth_error hosts', () => {
+    expect(describeHostBridgePlugin(undefined)).toBeNull();
+    for (const h of [
+      health({
+        online: false,
+        status: 'offline',
+        bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0' },
+      }),
+      health({
+        online: true,
+        status: 'connecting',
+        bridgePlugin: { state: 'behind', version: '0.12.0', expectedVersion: '0.14.0' },
+      }),
+      health({
+        online: true,
+        status: 'auth_error',
+        bridgePlugin: { state: 'behind', version: '0.12.0', expectedVersion: '0.14.0' },
+      }),
+    ]) {
+      expect(describeHostBridgePlugin(h)).toEqual({
+        state: 'unknown',
+        tone: 'dim',
+        text: 'Bridge plugin: unknown',
+        detail: null,
+      });
+    }
+  });
+
+  it('formats current, not installed, behind, missing version, fingerprint mismatch, and named agents', () => {
+    expect(
+      describeHostBridgePlugin(
+        health({ bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0' } }),
+      ),
+    ).toEqual({
+      state: 'current',
+      tone: 'ok',
+      text: 'Bridge plugin: v0.14.0 · current',
+      detail: null,
+    });
+
+    expect(
+      describeHostBridgePlugin(
+        health({ bridgePlugin: { state: 'not_installed', version: null, expectedVersion: '0.14.0' } }),
+      ),
+    ).toEqual({
+      state: 'not_installed',
+      tone: 'dim',
+      text: 'Bridge plugin: not installed',
+      detail: null,
+    });
+
+    expect(
+      describeHostBridgePlugin(
+        health({
+          bridgePlugin: {
+            state: 'behind',
+            version: '0.13.0',
+            expectedVersion: '0.14.0',
+            behindAgents: ['Juniper'],
+            agents: [
+              { agentId: 'a1', agentName: 'Atlas', profile: null, state: 'current', version: '0.14.0' },
+              { agentId: 'a2', agentName: 'Juniper', profile: 'research', state: 'behind', version: '0.13.0' },
+            ],
+          },
+        }),
+      ),
+    ).toEqual({
+      state: 'behind',
+      tone: 'warn',
+      text: 'Bridge plugin: v0.13.0 · behind (Iris carries v0.14.0)',
+      detail: 'Behind on Juniper (v0.13.0).',
+    });
+
+    expect(
+      describeHostBridgePlugin(
+        health({
+          bridgePlugin: {
+            state: 'behind',
+            version: null,
+            expectedVersion: '0.14.0',
+            behindAgents: ['Orion'],
+          },
+        }),
+      ),
+    ).toEqual({
+      state: 'behind',
+      tone: 'warn',
+      text: 'Bridge plugin: older version · behind (Iris carries v0.14.0)',
+      detail: 'Behind on Orion.',
+    });
+
+    expect(
+      describeHostBridgePlugin(
+        health({
+          bridgePlugin: {
+            state: 'behind',
+            version: '0.14.0',
+            expectedVersion: '0.14.0',
+            fingerprintMismatch: true,
+            behindAgents: ['Atlas'],
+            agents: [
+              {
+                agentId: 'a1',
+                agentName: 'Atlas',
+                profile: null,
+                state: 'behind',
+                version: '0.14.0',
+                fingerprintMismatch: true,
+              },
+            ],
+          },
+        }),
+      ),
+    ).toEqual({
+      state: 'behind',
+      tone: 'warn',
+      text: 'Bridge plugin: v0.14.0 · behind (code differs from this build)',
+      detail: 'Behind on Atlas (v0.14.0, code differs).',
+    });
   });
 });

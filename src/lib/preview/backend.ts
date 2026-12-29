@@ -1032,6 +1032,29 @@ function replaceJob(job: JobRecord): JobRecord {
 
 type Handler = (args: Args) => unknown;
 
+const PREVIEW_BRIDGE_VERSION = '0.14.0';
+
+const previewHostBridge = (hostId: string) => {
+  const agents = state.config.agents
+    .filter((a) => a.hostId === hostId)
+    .map((a) => ({
+      agentId: a.id,
+      agentName: a.name,
+      profile: a.profile,
+      state: 'current' as const,
+      version: PREVIEW_BRIDGE_VERSION,
+      fingerprintMismatch: false,
+    }));
+  return {
+    state: 'current' as const,
+    version: PREVIEW_BRIDGE_VERSION,
+    expectedVersion: PREVIEW_BRIDGE_VERSION,
+    fingerprintMismatch: false,
+    behindAgents: [] as string[],
+    agents,
+  };
+};
+
 const hostsHealth = () =>
   state.config.hosts.map((host, index) => ({
     hostId: host.id,
@@ -1050,6 +1073,7 @@ const hostsHealth = () =>
     hasSecret: !state.tokensCleared.has(host.id),
     error: null,
     issues: [],
+    bridgePlugin: previewHostBridge(host.id),
   }));
 
 const NO_UPDATE = (channel: unknown) => ({
@@ -1405,6 +1429,7 @@ const handlers: Record<string, Handler> = {
       hasSecret: !state.tokensCleared.has(host.id),
       error: null,
       issues: [],
+      bridgePlugin: previewHostBridge(host.id),
     };
   },
   get_session_links: () =>

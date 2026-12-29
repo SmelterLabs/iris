@@ -372,6 +372,26 @@ export interface AppBootstrap {
   config: IrisConfig;
 }
 
+export type BridgePluginState = 'current' | 'behind' | 'not_installed' | 'unknown';
+
+export interface AgentBridgePluginStatus {
+  agentId: string;
+  agentName: string;
+  profile: string | null;
+  state: BridgePluginState;
+  version: string | null;
+  fingerprintMismatch?: boolean;
+}
+
+export interface HostBridgePluginStatus {
+  state: BridgePluginState;
+  version: string | null;
+  expectedVersion: string;
+  fingerprintMismatch?: boolean;
+  behindAgents?: string[];
+  agents?: AgentBridgePluginStatus[];
+}
+
 export interface HostHealthStatus {
   hostId: string;
   name: string;
@@ -386,6 +406,8 @@ export interface HostHealthStatus {
   error: string | null;
   /** What the gateway reports as wrong while it is serving, one sentence each. */
   issues?: string[];
+  /** Installed `iris-gateway-bridge` version and currency across this host's profiles. */
+  bridgePlugin?: HostBridgePluginStatus | null;
 }
 
 export interface SessionListQuery {

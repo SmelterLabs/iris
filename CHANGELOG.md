@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **See which gateways have an older bridge plugin:** **Settings → Hosts & gateways** now shows each connected host's installed `iris-gateway-bridge` version and whether it is **current**, **behind**, or **not installed**, naming any behind agents on multi-profile hosts; offline or unreachable hosts always show as **unknown**. When any connected host is behind what this Iris build carries (including a code change at the same version on the **Main** channel), a quiet **Plugin behind · \<host\>** button appears in the status bar (and on **Settings → Status** on a phone) and opens **Settings → Hosts & gateways**. Nothing appears when all hosts are current or running without the plugin. Bridge plugin bumped to `0.14.0` to report its version and code fingerprint on both HTTP and native gateway connections.
+
 ## [0.6.0] - 2026-12-29
 
 ### Added

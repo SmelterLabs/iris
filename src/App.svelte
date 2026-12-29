@@ -56,6 +56,7 @@
     forkThroughMessage,
     generateSessionTitle,
     getAppBootstrap,
+    getHostsHealth,
     answerRunQuestion,
     getModelOptions,
     getRun,
@@ -294,6 +295,7 @@
   } from './lib/sessionList';
   import {
     DEFAULT_STATUS_BAR_ACCOUNT_USAGE,
+    hasBehindBridgePlugin,
     mergeSessionMetrics,
     parseHiddenStatusItems,
     parseStatusBarAccountUsage,
@@ -3082,10 +3084,7 @@
     const prevKey = prevSelected ? sessionKey(prevSelected) : null;
     const { health } = answer;
     if (health) {
-      if (health.online) awayHosts.delete(hostId);
-      else awayHosts.add(hostId);
-      const entry = health.hostId === hostId ? health : { ...health, hostId };
-      hostHealth = hosts.flatMap(({ id }) => (id === hostId ? entry : (hostHealth.find((h) => h.hostId === id) ?? [])));
+      applyHostHealthUpdate(health.hostId === hostId ? health : { ...health, hostId });
     }
     if (unreadApprovalHosts.has(hostId)) {
       const nextUnread = new Set(unreadApprovalHosts);
@@ -4161,8 +4160,10 @@
     if (patch.theme !== undefined) theme = patch.theme;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     if (patch.startupAgentId !== undefined) startupAgentId = patch.startupAgentId;
+    let channelChanged = false;
     if (patch.updateChannel !== undefined && patch.updateChannel !== updateChannel) {
       updateChannel = patch.updateChannel;
+      channelChanged = true;
       void refreshAppUpdateCheck(updateChannel);
     }
     if (patch.autoResumeAfterRestart !== undefined) {
@@ -4188,6 +4189,13 @@
       }
       actionError = `Could not save settings: ${reason}`;
       if (patch.favoriteModels !== undefined) throw err;
+    }
+    if (channelChanged) {
+      void getHostsHealth()
+        .then((list) => {
+          for (const entry of list) applyHostHealthUpdate(entry);
+        })
+        .catch(() => {});
     }
     if (patch.newSessionDefaults !== undefined) {
       await handleNewSessionDefaultsChange(patch.newSessionDefaults);
@@ -4231,9 +4239,21 @@
     void persistUiQuietly();
   }
 
+  function applyHostHealthUpdate(entry: HostHealthStatus) {
+    if (!bootstrap) return;
+    if (entry.online) awayHosts.delete(entry.hostId);
+    else awayHosts.add(entry.hostId);
+    hostHealth = bootstrap.config.hosts.flatMap(({ id }) =>
+      id === entry.hostId ? entry : (hostHealth.find((h) => h.hostId === id) ?? []),
+    );
+  }
+
   const isMobileViewport = $derived(viewport.compact);
+  const bridgeUpdateAvailable = $derived(hasBehindBridgePlugin(hostHealth));
   /** A larger window says it in the status bar, which a phone does not have. */
-  const updateOnGear = $derived(isMobileViewport && appUpdateAvailable(deployStatus, updateCheck));
+  const updateOnGear = $derived(
+    isMobileViewport && (appUpdateAvailable(deployStatus, updateCheck) || bridgeUpdateAvailable),
+  );
   let mobileDrawerOpen = $state(false);
   let windowWidth = $state(0);
   const railBesideChat = $derived(shownRightRail.open && !rightRailMaximized && !isMobileViewport);
@@ -6412,6 +6432,8 @@
           onRevealed={() => (settingReveal = null)}
           pageRequest={settingsPageRequest}
           updateAvailable={appUpdateAvailable(deployStatus, updateCheck)}
+          {bridgeUpdateAvailable}
+          onHostHealthUpdate={applyHostHealthUpdate}
           status={isMobileViewport ? phoneStatus : undefined}
         />
       {/await}

@@ -211,4 +211,91 @@ describe('the status bar as a page of Settings', () => {
       expect(row.querySelector('p')!.textContent!.split('\n')[0]).not.toBe(label);
     }
   });
+
+  it('shows the quiet bridge plugin behind signal on the bar and status page, opening Hosts & gateways', () => {
+    const onOpenSection = vi.fn();
+    const behindHosts = [
+      {
+        hostId: 'host-local',
+        name: 'Local Gateway',
+        baseUrl: 'http://127.0.0.1:8642',
+        online: true,
+        status: 'ok',
+        version: '1.2.0',
+        gatewayState: 'running',
+        activeRuns: 0,
+        latencyMs: 5,
+        hasSecret: true,
+        error: null,
+        issues: [],
+        bridgePlugin: { state: 'current' as const, version: '0.14.0', expectedVersion: '0.14.0' },
+      },
+      {
+        hostId: 'host-remote',
+        name: 'Studio Server',
+        baseUrl: 'https://studio.example.test:8642',
+        online: true,
+        status: 'ok',
+        version: '1.2.0',
+        gatewayState: 'running',
+        activeRuns: 0,
+        latencyMs: 18,
+        hasSecret: true,
+        error: null,
+        issues: [],
+        bridgePlugin: {
+          state: 'behind' as const,
+          version: '0.13.0',
+          expectedVersion: '0.14.0',
+          behindAgents: ['Orion'],
+        },
+      },
+    ];
+
+    // Desktop status bar shows the quiet behind button and opens Settings -> hosts on click.
+    component = mount(StatusBar, {
+      target: document.body,
+      props: { ...props, asPage: false, hostStates: behindHosts, onOpenSection } as never,
+    });
+    flushSync();
+    const barBtn = document.querySelector<HTMLButtonElement>('[data-segment="bridge-update"]');
+    expect(barBtn).not.toBeNull();
+    expect(barBtn?.textContent).toContain('Plugin behind · Studio Server');
+    barBtn?.click();
+    expect(onOpenSection).toHaveBeenCalledWith('hosts');
+
+    void unmount(component);
+    component = undefined;
+    document.body.innerHTML = '';
+    onOpenSection.mockReset();
+
+    // Phone status page shows the same quiet button and per-host bridge state.
+    component = mount(StatusBar, {
+      target: document.body,
+      props: { ...props, asPage: true, hostStates: behindHosts, onOpenSection } as never,
+    });
+    flushSync();
+    const pageBtn = document.querySelector<HTMLButtonElement>('[data-segment="bridge-update"]');
+    expect(pageBtn?.textContent).toContain('Plugin behind · Studio Server');
+    expect(text('[data-status-host="host-remote"]')).toContain('Bridge plugin: v0.13.0 · behind');
+    pageBtn?.click();
+    expect(onOpenSection).toHaveBeenCalledWith('hosts');
+
+    void unmount(component);
+    component = undefined;
+    document.body.innerHTML = '';
+
+    // Nothing appears when all hosts are current or not installed.
+    component = mount(StatusBar, {
+      target: document.body,
+      props: {
+        ...props,
+        asPage: false,
+        hostStates: [behindHosts[0]],
+        onOpenSection,
+      } as never,
+    });
+    flushSync();
+    expect(document.querySelector('[data-segment="bridge-update"]')).toBeNull();
+  });
 });

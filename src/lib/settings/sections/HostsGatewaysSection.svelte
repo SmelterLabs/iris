@@ -12,6 +12,7 @@
     baseUrlWarning,
     countLabel,
     describeConnectionTest,
+    describeHostBridgePlugin,
     describeHostHealth,
     describeHostSessionLink,
     emptyHostForm,
@@ -45,7 +46,7 @@
    * It does not use the shared section props: it reads and writes through its own commands,
    * and the rest of the app follows through the `iris://config-changed` event.
    */
-  let _props: SettingsSectionProps = $props();
+  let props: SettingsSectionProps = $props();
 
   /** Live status is refreshed at this interval, and only while this section is on screen. */
   const HEALTH_POLL_MS = 10_000;
@@ -164,9 +165,9 @@
       const list = await getHostsHealth();
       if (!alive || gen !== bulkHealthGen) return;
       const activeIds = new Set(hosts.map((h) => h.id));
-      health = Object.fromEntries(
-        list.filter((h) => activeIds.has(h.hostId)).map((h) => [h.hostId, h]),
-      );
+      const filtered = list.filter((h) => activeIds.has(h.hostId));
+      health = Object.fromEntries(filtered.map((h) => [h.hostId, h]));
+      for (const h of filtered) props.onHostHealthUpdate?.(h);
     } catch {
       // Keep the last known status; the next tick tries again.
     } finally {
@@ -185,6 +186,7 @@
       if (!alive || hostGenerations.get(hostId) !== gen) return;
       if (!hosts.some((h) => h.id === hostId)) return;
       health = { ...health, [hostId]: status };
+      props.onHostHealthUpdate?.(status);
     } catch (err) {
       if (!alive || hostGenerations.get(hostId) !== gen) return;
       if (isUnknownCommandError(err)) {
@@ -680,6 +682,7 @@
     {@const token = tokenLabel(host)}
     {@const dependents = agentsOnHost(agents, host.id)}
     {@const link = describeHostSessionLink(host, agents, sessionLinks)}
+    {@const bridge = describeHostBridgePlugin(health[host.id])}
     {@const editing = mode.kind === 'edit' && mode.id === host.id}
     {@const moved = editing && !isSameAddress(form.baseUrl, host.baseUrl)}
     {@const removingThis = mode.kind === 'remove' && mode.id === host.id}
@@ -723,6 +726,21 @@
                 data-contract-warning
               >
                 <span class="font-medium">Gateway contract warning:</span> {link.contractWarning}
+              </div>
+            {/if}
+          {/if}
+          {#if bridge}
+            <div
+              class="mt-1 flex items-center gap-1.5 text-[11px] iris-muted"
+              data-bridge-plugin
+              data-bridge-state={bridge.state}
+            >
+              <span class="h-1.5 w-1.5 shrink-0 rounded-full {DOT[bridge.tone]}" aria-hidden="true"></span>
+              <span>{bridge.text}</span>
+            </div>
+            {#if bridge.detail}
+              <div class="mt-0.5 break-words text-[11px] leading-relaxed iris-dim" data-bridge-detail>
+                {bridge.detail}
               </div>
             {/if}
           {/if}

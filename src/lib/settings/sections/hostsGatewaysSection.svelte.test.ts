@@ -449,4 +449,76 @@ describe('progressive per-host health polling', () => {
     await flushMicrotasks();
     expect(ipc.getHostHealth).toHaveBeenCalledTimes(1);
   });
+
+  it('shows bridge plugin status per host: current, behind with named agent, not installed, and unknown when offline', async () => {
+    const hCurrent = hostView('h-current', 'Local Box', 'http://127.0.0.1:8642');
+    const hBehind = hostView('h-behind', 'Studio Box', 'https://studio.example.test:8642');
+    const hNone = hostView('h-none', 'Stock Box', 'https://stock.example.test:8642');
+    const hOffline = hostView('h-offline', 'Down Box', 'https://down.example.test:8642');
+
+    commands.getWorkspace.mockResolvedValue({
+      hosts: [hCurrent, hBehind, hNone, hOffline],
+      agents: [],
+      projects: [],
+    });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockImplementation(async (id: string) => {
+      if (id === 'h-current') {
+        return healthStatus(hCurrent, {
+          bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0' },
+        });
+      }
+      if (id === 'h-behind') {
+        return healthStatus(hBehind, {
+          bridgePlugin: {
+            state: 'behind',
+            version: '0.13.0',
+            expectedVersion: '0.14.0',
+            behindAgents: ['Juniper'],
+            agents: [
+              { agentId: 'a1', agentName: 'Atlas', profile: null, state: 'current', version: '0.14.0' },
+              { agentId: 'a2', agentName: 'Juniper', profile: 'research', state: 'behind', version: '0.13.0' },
+            ],
+          },
+        });
+      }
+      if (id === 'h-none') {
+        return healthStatus(hNone, {
+          bridgePlugin: { state: 'not_installed', version: null, expectedVersion: '0.14.0' },
+        });
+      }
+      return healthStatus(hOffline, {
+        online: false,
+        status: 'offline',
+        error: 'Connection refused',
+        bridgePlugin: { state: 'unknown', version: null, expectedVersion: '0.14.0' },
+      });
+    });
+
+    const onHostHealthUpdate = vi.fn();
+    mounted = mount(HostsGatewaysSection, {
+      target: document.body,
+      props: { onHostHealthUpdate } as never,
+    });
+    await settle();
+
+    const card = (name: string) =>
+      [...document.querySelectorAll('.iris-card')].find((el) => el.textContent?.includes(name))!;
+
+    expect(card('Local Box').querySelector('[data-bridge-plugin]')?.getAttribute('data-bridge-state')).toBe('current');
+    expect(card('Local Box').textContent).toContain('Bridge plugin: v0.14.0 · current');
+
+    expect(card('Studio Box').querySelector('[data-bridge-plugin]')?.getAttribute('data-bridge-state')).toBe('behind');
+    expect(card('Studio Box').textContent).toContain('Bridge plugin: v0.13.0 · behind (Iris carries v0.14.0)');
+    expect(card('Studio Box').querySelector('[data-bridge-detail]')?.textContent).toContain('Behind on Juniper (v0.13.0).');
+
+    expect(card('Stock Box').querySelector('[data-bridge-plugin]')?.getAttribute('data-bridge-state')).toBe('not_installed');
+    expect(card('Stock Box').textContent).toContain('Bridge plugin: not installed');
+
+    expect(card('Down Box').querySelector('[data-bridge-plugin]')?.getAttribute('data-bridge-state')).toBe('unknown');
+    expect(card('Down Box').textContent).toContain('Bridge plugin: unknown');
+    expect(card('Down Box').textContent).not.toContain('current');
+    expect(card('Down Box').textContent).not.toContain('behind');
+    expect(onHostHealthUpdate).toHaveBeenCalledTimes(4);
+  });
 });

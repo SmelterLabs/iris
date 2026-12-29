@@ -80,9 +80,14 @@ def _collect_approvals_from_authority(authority: Any) -> list[dict[str, Any]]:
 
 
 def rpc_approvals(params: dict[str, Any], *, session_id: Optional[str] = None) -> dict[str, Any]:
+    from . import bridge_info
+
     _ = (params, session_id)
     authority = _active_authority()
-    return {"approvals": _collect_approvals_from_authority(authority)}
+    return {
+        "bridge": bridge_info.bridge_meta(1),
+        "approvals": _collect_approvals_from_authority(authority),
+    }
 
 
 async def rpc_approval_respond(

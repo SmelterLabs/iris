@@ -15,6 +15,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Profile suggestions** — discover local profiles or enter an existing remote profile manually.
 - **Dependent agents** — move or remove a host’s agents with profile conflict checks, not data migration.
 - **Host health** — inspect status and version per host, retry and refresh after partial outages.
+- **Bridge plugin status** — every connected host in **Settings → Hosts & gateways** reports its installed `iris-gateway-bridge` version and whether it is current, behind (naming behind agents on multi-profile hosts), or not installed, while offline or unreachable hosts show as unknown. [Details](docs/transport.md#bridge-plugin-core)
 
 ## Browse and organize sessions
 
@@ -580,6 +581,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Source updates** — switch to the selected tag or fast-forward Main, rebuild and relaunch where supported.
 - **Local build detection** — distinguish a development reload, a ready executable and a required rebuild.
 - **Bridge synchronization** — detect installed file changes and sync the optional plugin on the local host.
+- **Outdated gateway bridge signal** — when any connected host (local or remote) runs a bridge plugin behind the version (or code fingerprint on Main) carried by this Iris build, a quiet **Plugin behind · \<host\>** button appears in the status bar (and on **Settings → Status** on a phone) and opens **Settings → Hosts & gateways**; hidden when all hosts are current or without the plugin. [Details](docs/transport.md#bridge-plugin-core)
 - **Gateway recovery** — track restart stages and late health recovery without treating degraded status alone as a restart request.
 
 ## Connecting to gateways
@@ -612,6 +614,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/transport.md#bridge-plugin-core)
 
 - **Plugin installation** — The plugin is copied into the gateway's Hermes home, enabled and loaded on restart. Iris can sync it for a gateway on the same computer.
+- **Version and fingerprint reporting** — `bridge_info.py` embeds the `plugin.yaml` version and line-ending-insensitive SHA-256 code fingerprint in `GET /api/iris/approvals` and WS `plugin.iris-gateway-bridge.approvals` for every profile (`0.14.0`).
 - **Session folder and git fields** — Session rows gain `cwd`, branch, repository root and title source, and `cwd` is stored on create.
 - **Additive, per-module routes** — Routes are added to the gateway's own table under every profile. A module that can't install leaves the others working.
 

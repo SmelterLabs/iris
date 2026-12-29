@@ -9,6 +9,9 @@ pub mod attachment_send;
 pub mod attachments;
 pub mod background_tasks;
 #[cfg(test)]
+mod bridge_fingerprint;
+pub mod bridge_plugin;
+#[cfg(test)]
 mod build_git;
 #[cfg(feature = "desktop")]
 pub mod browser_leftovers;
@@ -718,7 +721,9 @@ fn check_host_secret(state: State<'_, AppState>, host_id: String) -> Result<bool
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_hosts_health(state: State<'_, AppState>) -> Result<Vec<HostHealthStatus>, String> {
     let cfg = state.snapshot_config()?;
-    Ok(native_gateway::all_hosts_health_hybrid(&state, &cfg).await)
+    let mut hosts = native_gateway::all_hosts_health_hybrid(&state, &cfg).await;
+    native_gateway::enrich_hosts_health_with_bridge(&state, &cfg, &mut hosts).await;
+    Ok(hosts)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -730,10 +735,13 @@ async fn get_host_health(
     if !cfg.hosts.iter().any(|h| h.id == host_id) {
         return Err(format!("unknown host id '{host_id}'"));
     }
-    if let Some(native) = native_gateway::host_health_native(&state, &cfg, &host_id).await {
-        return Ok(native);
-    }
-    Ok(state.gateway.host_health(&cfg, &host_id).await)
+    let mut health = if let Some(native) = native_gateway::host_health_native(&state, &cfg, &host_id).await {
+        native
+    } else {
+        state.gateway.host_health(&cfg, &host_id).await
+    };
+    native_gateway::enrich_host_health_with_bridge(&state, &cfg, &mut health).await;
+    Ok(health)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]

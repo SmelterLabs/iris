@@ -2820,6 +2820,7 @@ mod tests {
             has_secret: true,
             error: None,
             issues: Vec::new(),
+            bridge_plugin: None,
         }
     }
 

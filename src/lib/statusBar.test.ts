@@ -9,6 +9,7 @@ import {
   cacheTimeLeftLabel,
   commitsBehindLabel,
   describeBehind,
+  describeBridgeUpdate,
   describeCache,
   describeHermesVersion,
   describeMessageCount,
@@ -20,6 +21,7 @@ import {
   formatRate,
   formatSeconds,
   HIDEABLE_STATUS_ITEMS,
+  hasBehindBridgePlugin,
   parseHiddenStatusItems,
   parseStatusBarAccountUsage,
   providerUsageIcon,
@@ -35,7 +37,7 @@ import {
   type SessionMetricsView,
   type StatusSegment,
 } from './statusBar';
-import type { DeployStatus, SessionMetrics, TurnRate } from './types';
+import type { DeployStatus, HostHealthStatus, SessionMetrics, TurnRate } from './types';
 
 const NOW = 1_700_000_000_000;
 
@@ -566,6 +568,23 @@ describe('narrow windows', () => {
     describeRate({ live: null, last: rate, streaming: false }),
     describeMessageCount(201) as StatusSegment,
     describeGpu([{ index: 0, name: 'Demo GPU', utilization: 13, memoryUsedBytes: 5734 * 1024 ** 2, memoryTotalBytes: 32 * 1024 ** 3, temperature: 48 }]) as StatusSegment,
+    describeBridgeUpdate([
+      {
+        hostId: 'host-studio',
+        name: 'Studio',
+        baseUrl: 'https://studio.example.test:8642',
+        online: true,
+        status: 'ok',
+        version: '1.0.0',
+        gatewayState: 'running',
+        activeRuns: 0,
+        latencyMs: 10,
+        hasSecret: true,
+        error: null,
+        issues: [],
+        bridgePlugin: { state: 'behind', version: '0.13.0', expectedVersion: '0.14.0' },
+      },
+    ]) as StatusSegment,
     describeUpdate(status) as StatusSegment,
     describeBehind(status) as StatusSegment,
     describeHermesVersion('2026.12.1', 'Local') as StatusSegment,
@@ -579,7 +598,7 @@ describe('narrow windows', () => {
   }
 
   it('shows everything in full when there is room', () => {
-    const modes = resolveSegmentModes(all, 1400);
+    const modes = resolveSegmentModes(all, 1600);
     expect(Object.values(modes).every((mode) => mode === 'full')).toBe(true);
   });
 
@@ -589,8 +608,8 @@ describe('narrow windows', () => {
 
   it('gives way in the defined order as the window narrows', () => {
     const order: string[] = [];
-    let previous = resolveSegmentModes(all, 1400);
-    for (let width = 1400; width >= 60; width -= 2) {
+    let previous = resolveSegmentModes(all, 1600);
+    for (let width = 1600; width >= 60; width -= 2) {
       const modes = resolveSegmentModes(all, width);
       for (const segment of all) {
         if (modes[segment.id] !== previous[segment.id]) {
@@ -604,7 +623,7 @@ describe('narrow windows', () => {
   });
 
   it('never collapses more than the width requires', () => {
-    for (let width = 1400; width >= 300; width -= 10) {
+    for (let width = 1600; width >= 300; width -= 10) {
       const modes = resolveSegmentModes(all, width);
       const steps = COLLAPSE_STEPS.filter(([id, mode]) => {
         const applied = modes[id];
@@ -776,5 +795,106 @@ describe('status bar account usage strip', () => {
     expect(summary[1]).toMatchObject({ provider: 'openai', icon: 'openai', percent: null, statusLabel: '1/2 limited' });
     expect(summary[1].tooltip).toContain('OpenAI: 1/2 limited');
     expect(summary[1].tooltip).not.toContain('% used');
+  });
+});
+
+describe('gateway bridge plugin update signal', () => {
+  function host(overrides: Partial<HostHealthStatus> = {}): HostHealthStatus {
+    return {
+      hostId: 'host-studio',
+      name: 'Studio Server',
+      baseUrl: 'https://studio.example.test:8642',
+      online: true,
+      status: 'ok',
+      version: '1.0.0',
+      gatewayState: 'running',
+      activeRuns: 0,
+      latencyMs: 12,
+      hasSecret: true,
+      error: null,
+      issues: [],
+      ...overrides,
+    };
+  }
+
+  it('shows nothing when all hosts are current, not installed, or offline/unknown', () => {
+    const states = [
+      host({
+        hostId: 'h1',
+        name: 'Current Host',
+        bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0' },
+      }),
+      host({
+        hostId: 'h2',
+        name: 'No Plugin Host',
+        bridgePlugin: { state: 'not_installed', version: null, expectedVersion: '0.14.0' },
+      }),
+      host({
+        hostId: 'h3',
+        name: 'Offline Host',
+        online: false,
+        status: 'offline',
+        bridgePlugin: { state: 'behind', version: '0.12.0', expectedVersion: '0.14.0' },
+      }),
+      host({
+        hostId: 'h4',
+        name: 'Connecting Host',
+        online: true,
+        status: 'connecting',
+        bridgePlugin: { state: 'unknown', version: null, expectedVersion: '0.14.0' },
+      }),
+    ];
+    expect(hasBehindBridgePlugin(states)).toBe(false);
+    expect(describeBridgeUpdate(states)).toBeNull();
+  });
+
+  it('quietly names a behind host and its behind agents, opening Hosts & gateways', () => {
+    const seg = describeBridgeUpdate([
+      host({
+        hostId: 'h1',
+        name: 'Local Gateway',
+        bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0' },
+      }),
+      host({
+        hostId: 'h2',
+        name: 'Studio Server',
+        bridgePlugin: {
+          state: 'behind',
+          version: '0.13.0',
+          expectedVersion: '0.14.0',
+          behindAgents: ['Juniper'],
+        },
+      }),
+    ]);
+    expect(seg).not.toBeNull();
+    expect(seg?.id).toBe('bridge-update');
+    expect(seg?.action).toBe('open-hosts');
+    expect(seg?.tone).toBe('warn');
+    expect(seg?.text).toBe('Plugin behind · Studio Server');
+    expect(seg?.tooltip).toContain('Studio Server: v0.13.0 (Iris carries v0.14.0) on Juniper');
+    expect(seg?.tooltip).toContain('Settings → Hosts & gateways');
+  });
+
+  it('summarizes multiple behind hosts, missing version fields, and Main fingerprint mismatches', () => {
+    const seg = describeBridgeUpdate([
+      host({
+        hostId: 'h1',
+        name: 'Build Box',
+        bridgePlugin: { state: 'behind', version: null, expectedVersion: '0.14.0' },
+      }),
+      host({
+        hostId: 'h2',
+        name: 'Dev Box',
+        bridgePlugin: {
+          state: 'behind',
+          version: '0.14.0',
+          expectedVersion: '0.14.0',
+          fingerprintMismatch: true,
+        },
+      }),
+    ]);
+    expect(seg?.text).toBe('Plugin behind · Build Box +1');
+    expect(seg?.tooltip).toContain('Build Box: older version (Iris carries v0.14.0)');
+    expect(seg?.tooltip).toContain('Dev Box: v0.14.0 (code differs from this build)');
   });
 });

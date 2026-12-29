@@ -1,0 +1,514 @@
+//! Gateway bridge plugin (`iris-gateway-bridge`) version and code-fingerprint comparison.
+//!
+//! Compares what each connected gateway profile reports (via `GET /api/iris/approvals` on HTTP
+//! hosts or `plugin.iris-gateway-bridge.approvals` on native WebSocket hosts) against the plugin
+//! version and code fingerprint stamped into this Iris build at compile time.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::cmp::Ordering;
+
+/// Version and code fingerprint of `plugins/iris-gateway-bridge` carried by this Iris build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundledBridgePlugin {
+    pub version: String,
+    pub fingerprint: String,
+}
+
+impl BundledBridgePlugin {
+    pub fn compiled() -> Self {
+        Self {
+            version: option_env!("IRIS_BUNDLED_PLUGIN_VERSION")
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            fingerprint: option_env!("IRIS_BUNDLED_PLUGIN_FINGERPRINT")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase(),
+        }
+    }
+}
+
+/// Bridge plugin state for a single profile or aggregated across a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgePluginState {
+    Current,
+    Behind,
+    NotInstalled,
+    Unknown,
+}
+
+/// Raw result of probing one profile's bridge endpoint/RPC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileBridgeProbe {
+    /// The bridge route/RPC answered successfully. `version` is `None` for older plugins
+    /// that predate `plugin_version` reporting.
+    Installed {
+        version: Option<String>,
+        fingerprint: Option<String>,
+    },
+    /// The gateway answered cleanly that the bridge route/RPC is absent (404/405/501 or -32601).
+    NotInstalled,
+    /// Host/profile was offline, unreachable, unauthenticated, or errored.
+    Unknown,
+}
+
+/// Evaluated bridge plugin status for one configured agent on a host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBridgePluginStatus {
+    pub agent_id: String,
+    pub agent_name: String,
+    pub profile: Option<String>,
+    pub state: BridgePluginState,
+    pub version: Option<String>,
+    #[serde(default)]
+    pub fingerprint_mismatch: bool,
+}
+
+/// Aggregated bridge plugin status for a host, attached to `HostHealthStatus`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostBridgePluginStatus {
+    pub state: BridgePluginState,
+    pub version: Option<String>,
+    pub expected_version: String,
+    #[serde(default)]
+    pub fingerprint_mismatch: bool,
+    #[serde(default)]
+    pub behind_agents: Vec<String>,
+    #[serde(default)]
+    pub agents: Vec<AgentBridgePluginStatus>,
+}
+
+impl HostBridgePluginStatus {
+    pub fn unknown(bundled: &BundledBridgePlugin) -> Self {
+        Self {
+            state: BridgePluginState::Unknown,
+            version: None,
+            expected_version: bundled.version.clone(),
+            fingerprint_mismatch: false,
+            behind_agents: Vec::new(),
+            agents: Vec::new(),
+        }
+    }
+}
+
+/// Extract bridge version and fingerprint from an approvals JSON response (either HTTP
+/// `GET /api/iris/approvals` or native WS `plugin.iris-gateway-bridge.approvals`).
+pub fn extract_bridge_probe(raw: &Value) -> ProfileBridgeProbe {
+    let bridge = raw.get("bridge");
+    let version = bridge
+        .and_then(|b| b.get("plugin_version"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let fingerprint = bridge
+        .and_then(|b| b.get("fingerprint"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    ProfileBridgeProbe::Installed {
+        version,
+        fingerprint,
+    }
+}
+
+/// Parse a semantic version string (`MAJOR.MINOR.PATCH`, optional leading `v`, optional suffix).
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let core = stripped
+        .split(['-', '+'])
+        .next()
+        .unwrap_or(stripped)
+        .trim();
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// Evaluate one profile's bridge probe against the bundled plugin and active update channel.
+///
+/// Rules:
+/// - `Unknown` -> `Unknown`
+/// - `NotInstalled` -> `NotInstalled`
+/// - Missing or unparseable `plugin_version` on an answering bridge -> `Behind`
+/// - Installed version `<` bundled -> `Behind`
+/// - Installed version `>` bundled -> `Current` (a gateway newer than Iris is fine)
+/// - Installed version `==` bundled:
+///   - On `stable` -> `Current`
+///   - On `main` -> `Current` only when the code fingerprint matches; otherwise `Behind`
+pub fn evaluate_profile(
+    probe: &ProfileBridgeProbe,
+    bundled: &BundledBridgePlugin,
+    update_channel: &str,
+) -> (BridgePluginState, Option<String>, bool) {
+    match probe {
+        ProfileBridgeProbe::Unknown => (BridgePluginState::Unknown, None, false),
+        ProfileBridgeProbe::NotInstalled => (BridgePluginState::NotInstalled, None, false),
+        ProfileBridgeProbe::Installed {
+            version,
+            fingerprint,
+        } => {
+            let Some(expected) = parse_semver(&bundled.version) else {
+                return (BridgePluginState::Unknown, version.clone(), false);
+            };
+            let Some(raw_ver) = version.as_deref() else {
+                // Bridge route answered, but plugin is too old to report plugin_version.
+                return (BridgePluginState::Behind, None, false);
+            };
+            let Some(installed) = parse_semver(raw_ver) else {
+                return (BridgePluginState::Behind, Some(raw_ver.to_string()), false);
+            };
+            match installed.cmp(&expected) {
+                Ordering::Less => (BridgePluginState::Behind, Some(raw_ver.to_string()), false),
+                Ordering::Greater => (BridgePluginState::Current, Some(raw_ver.to_string()), false),
+                Ordering::Equal => {
+                    let is_main = update_channel.trim().eq_ignore_ascii_case("main");
+                    if is_main
+                        && !bundled.fingerprint.is_empty()
+                        && fingerprint.as_deref() != Some(bundled.fingerprint.as_str())
+                    {
+                        (BridgePluginState::Behind, Some(raw_ver.to_string()), true)
+                    } else {
+                        (BridgePluginState::Current, Some(raw_ver.to_string()), false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Optional metadata identifying which configured agent a profile probe belongs to.
+#[derive(Debug, Clone)]
+pub struct AgentProbeTarget<'a> {
+    pub agent_id: &'a str,
+    pub agent_name: &'a str,
+    pub profile: Option<&'a str>,
+}
+
+/// Aggregate per-profile probe results into a single `HostBridgePluginStatus`.
+///
+/// A host is `Behind` if any profile Iris uses there is behind (naming those agents).
+/// Otherwise, any unreachable/unknown profile yields `Unknown`, any installed current profile
+/// yields `Current`, and all profiles lacking the plugin yields `NotInstalled`.
+pub fn evaluate_host(
+    probes: &[(Option<AgentProbeTarget<'_>>, ProfileBridgeProbe)],
+    bundled: &BundledBridgePlugin,
+    update_channel: &str,
+) -> HostBridgePluginStatus {
+    if probes.is_empty() {
+        return HostBridgePluginStatus::unknown(bundled);
+    }
+
+    let mut evaluated = Vec::with_capacity(probes.len());
+    let mut agents = Vec::new();
+    for (target, probe) in probes {
+        let (state, version, fp_mismatch) = evaluate_profile(probe, bundled, update_channel);
+        if let Some(t) = target {
+            agents.push(AgentBridgePluginStatus {
+                agent_id: t.agent_id.to_string(),
+                agent_name: t.agent_name.to_string(),
+                profile: t.profile.map(str::to_string),
+                state,
+                version: version.clone(),
+                fingerprint_mismatch: fp_mismatch,
+            });
+        }
+        evaluated.push((target.as_ref().map(|t| t.agent_name), state, version, fp_mismatch));
+    }
+
+    let behind_entries: Vec<_> = evaluated
+        .iter()
+        .filter(|(_, state, _, _)| *state == BridgePluginState::Behind)
+        .collect();
+    if !behind_entries.is_empty() {
+        let behind_agents: Vec<String> = behind_entries
+            .iter()
+            .filter_map(|(name, _, _, _)| name.map(str::to_string))
+            .collect();
+        // Prefer reporting the oldest semver version behind, or `None` if all behind entries
+        // are too old to report a version, or the matching version when only fingerprints differ.
+        let non_fp_behind: Vec<_> = behind_entries
+            .iter()
+            .filter(|(_, _, _, fp)| !*fp)
+            .collect();
+        let (version, fingerprint_mismatch) = if non_fp_behind.is_empty() {
+            let ver = behind_entries
+                .iter()
+                .find_map(|(_, _, v, _)| v.clone());
+            (ver, true)
+        } else {
+            let lowest = non_fp_behind
+                .iter()
+                .filter_map(|(_, _, v, _)| v.as_deref().and_then(|s| parse_semver(s).map(|sv| (sv, s))))
+                .min_by_key(|(sv, _)| *sv)
+                .map(|(_, s)| s.to_string());
+            (lowest, false)
+        };
+        return HostBridgePluginStatus {
+            state: BridgePluginState::Behind,
+            version,
+            expected_version: bundled.version.clone(),
+            fingerprint_mismatch,
+            behind_agents,
+            agents,
+        };
+    }
+
+    if evaluated
+        .iter()
+        .any(|(_, state, _, _)| *state == BridgePluginState::Unknown)
+    {
+        return HostBridgePluginStatus {
+            state: BridgePluginState::Unknown,
+            version: None,
+            expected_version: bundled.version.clone(),
+            fingerprint_mismatch: false,
+            behind_agents: Vec::new(),
+            agents,
+        };
+    }
+
+    let current_entries: Vec<_> = evaluated
+        .iter()
+        .filter(|(_, state, _, _)| *state == BridgePluginState::Current)
+        .collect();
+    if !current_entries.is_empty() {
+        let version = current_entries
+            .iter()
+            .filter_map(|(_, _, v, _)| v.as_deref().and_then(|s| parse_semver(s).map(|sv| (sv, s))))
+            .min_by_key(|(sv, _)| *sv)
+            .map(|(_, s)| s.to_string())
+            .or_else(|| current_entries.iter().find_map(|(_, _, v, _)| v.clone()));
+        return HostBridgePluginStatus {
+            state: BridgePluginState::Current,
+            version,
+            expected_version: bundled.version.clone(),
+            fingerprint_mismatch: false,
+            behind_agents: Vec::new(),
+            agents,
+        };
+    }
+
+    HostBridgePluginStatus {
+        state: BridgePluginState::NotInstalled,
+        version: None,
+        expected_version: bundled.version.clone(),
+        fingerprint_mismatch: false,
+        behind_agents: Vec::new(),
+        agents,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge_fingerprint;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    fn bundled() -> BundledBridgePlugin {
+        BundledBridgePlugin {
+            version: "0.14.0".to_string(),
+            fingerprint: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn compiled_stamps_match_repo_plugin_dir() {
+        let compiled = BundledBridgePlugin::compiled();
+        let plugin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("plugins")
+            .join("iris-gateway-bridge");
+        let expected_ver = bridge_fingerprint::read_plugin_version(&plugin_dir).unwrap();
+        let expected_fp = bridge_fingerprint::compute_code_fingerprint(&plugin_dir).unwrap();
+        assert_eq!(compiled.version, expected_ver);
+        assert_eq!(compiled.fingerprint, expected_fp);
+        assert_eq!(compiled.fingerprint.len(), 64);
+    }
+
+    #[test]
+    fn fingerprint_matches_sha2_crate_and_ignores_line_endings() {
+        let dir_lf = tempfile::tempdir().unwrap();
+        let dir_crlf = tempfile::tempdir().unwrap();
+        std::fs::write(dir_lf.path().join("a.py"), b"x = 1\ny = 2\n").unwrap();
+        std::fs::write(dir_lf.path().join("b.py"), b"z = 3\n").unwrap();
+        std::fs::write(dir_lf.path().join("plugin.yaml"), b"version: 0.14.0\n").unwrap();
+        std::fs::write(dir_lf.path().join("README.md"), b"hello\n").unwrap();
+
+        std::fs::write(dir_crlf.path().join("a.py"), b"x = 1\r\ny = 2\r\n").unwrap();
+        std::fs::write(dir_crlf.path().join("b.py"), b"z = 3\r").unwrap();
+        std::fs::write(dir_crlf.path().join("plugin.yaml"), b"version: 0.99.0\r\n").unwrap();
+        std::fs::write(dir_crlf.path().join("README.md"), b"different\r\n").unwrap();
+        std::fs::write(dir_crlf.path().join(".hidden.py"), b"ignored\n").unwrap();
+
+        let fp_lf = bridge_fingerprint::compute_code_fingerprint(dir_lf.path()).unwrap();
+        let fp_crlf = bridge_fingerprint::compute_code_fingerprint(dir_crlf.path()).unwrap();
+        assert_eq!(fp_lf, fp_crlf);
+
+        // Cross-check against the `sha2` crate on the exact framing.
+        let mut h = Sha256::new();
+        for (name, body) in [("a.py", b"x = 1\ny = 2\n".as_slice()), ("b.py", b"z = 3\n".as_slice())] {
+            h.update(name.as_bytes());
+            h.update([0u8]);
+            h.update(body.len().to_string().as_bytes());
+            h.update([0u8]);
+            h.update(body);
+            h.update([0u8]);
+        }
+        let expected = format!("{:x}", h.finalize());
+        assert_eq!(fp_lf, expected);
+
+        // Code edit changes the fingerprint.
+        std::fs::write(dir_crlf.path().join("b.py"), b"z = 4\n").unwrap();
+        assert_ne!(
+            bridge_fingerprint::compute_code_fingerprint(dir_crlf.path()).unwrap(),
+            fp_lf
+        );
+    }
+
+    #[test]
+    fn evaluates_current_newer_behind_missing_version_and_main_fingerprint() {
+        let b = bundled();
+        let same_fp = ProfileBridgeProbe::Installed {
+            version: Some("0.14.0".into()),
+            fingerprint: Some("a".repeat(64)),
+        };
+        let other_fp = ProfileBridgeProbe::Installed {
+            version: Some("0.14.0".into()),
+            fingerprint: Some("b".repeat(64)),
+        };
+        let older = ProfileBridgeProbe::Installed {
+            version: Some("0.13.0".into()),
+            fingerprint: Some("b".repeat(64)),
+        };
+        let newer = ProfileBridgeProbe::Installed {
+            version: Some("0.15.0".into()),
+            fingerprint: Some("c".repeat(64)),
+        };
+        let missing_ver = ProfileBridgeProbe::Installed {
+            version: None,
+            fingerprint: None,
+        };
+
+        // Current on both channels when version and fingerprint match.
+        assert_eq!(evaluate_profile(&same_fp, &b, "stable"), (BridgePluginState::Current, Some("0.14.0".into()), false));
+        assert_eq!(evaluate_profile(&same_fp, &b, "main"), (BridgePluginState::Current, Some("0.14.0".into()), false));
+
+        // Same version with different fingerprint: current on Stable, behind on Main.
+        assert_eq!(evaluate_profile(&other_fp, &b, "stable"), (BridgePluginState::Current, Some("0.14.0".into()), false));
+        assert_eq!(evaluate_profile(&other_fp, &b, "main"), (BridgePluginState::Behind, Some("0.14.0".into()), true));
+
+        // Older version is behind on both channels.
+        assert_eq!(evaluate_profile(&older, &b, "stable"), (BridgePluginState::Behind, Some("0.13.0".into()), false));
+        assert_eq!(evaluate_profile(&older, &b, "main"), (BridgePluginState::Behind, Some("0.13.0".into()), false));
+
+        // Newer version is fine on both channels even with a different fingerprint.
+        assert_eq!(evaluate_profile(&newer, &b, "stable"), (BridgePluginState::Current, Some("0.15.0".into()), false));
+        assert_eq!(evaluate_profile(&newer, &b, "main"), (BridgePluginState::Current, Some("0.15.0".into()), false));
+
+        // Missing plugin_version (older plugin before version reporting) is behind.
+        assert_eq!(evaluate_profile(&missing_ver, &b, "stable"), (BridgePluginState::Behind, None, false));
+        assert_eq!(evaluate_profile(&missing_ver, &b, "main"), (BridgePluginState::Behind, None, false));
+
+        // Not installed and unknown stay distinct.
+        assert_eq!(evaluate_profile(&ProfileBridgeProbe::NotInstalled, &b, "stable"), (BridgePluginState::NotInstalled, None, false));
+        assert_eq!(evaluate_profile(&ProfileBridgeProbe::Unknown, &b, "stable"), (BridgePluginState::Unknown, None, false));
+    }
+
+    #[test]
+    fn aggregates_multi_profile_host_and_names_behind_agents() {
+        let b = bundled();
+        let root = Some(AgentProbeTarget {
+            agent_id: "agent-alpha",
+            agent_name: "Atlas",
+            profile: None,
+        });
+        let named = Some(AgentProbeTarget {
+            agent_id: "agent-beta",
+            agent_name: "Juniper",
+            profile: Some("research"),
+        });
+
+        let current_probe = ProfileBridgeProbe::Installed {
+            version: Some("0.14.0".into()),
+            fingerprint: Some("a".repeat(64)),
+        };
+        let behind_probe = ProfileBridgeProbe::Installed {
+            version: Some("0.13.0".into()),
+            fingerprint: Some("b".repeat(64)),
+        };
+
+        // One profile behind -> host is behind and names that agent.
+        let status = evaluate_host(
+            &[(root.clone(), current_probe.clone()), (named.clone(), behind_probe)],
+            &b,
+            "stable",
+        );
+        assert_eq!(status.state, BridgePluginState::Behind);
+        assert_eq!(status.version.as_deref(), Some("0.13.0"));
+        assert_eq!(status.behind_agents, vec!["Juniper"]);
+        assert_eq!(status.agents.len(), 2);
+
+        // One profile current, one not installed -> current (not installed is allowed).
+        let mixed = evaluate_host(
+            &[(root.clone(), current_probe), (named.clone(), ProfileBridgeProbe::NotInstalled)],
+            &b,
+            "stable",
+        );
+        assert_eq!(mixed.state, BridgePluginState::Current);
+        assert!(mixed.behind_agents.is_empty());
+
+        // All not installed -> not_installed.
+        let none = evaluate_host(
+            &[(root, ProfileBridgeProbe::NotInstalled), (named, ProfileBridgeProbe::NotInstalled)],
+            &b,
+            "stable",
+        );
+        assert_eq!(none.state, BridgePluginState::NotInstalled);
+    }
+
+    #[test]
+    fn extracts_bridge_probe_with_or_without_fields() {
+        let full = extract_bridge_probe(&json!({
+            "bridge": {
+                "version": 1,
+                "plugin_version": "0.14.0",
+                "fingerprint": "ABCD"
+            },
+            "approvals": []
+        }));
+        assert_eq!(
+            full,
+            ProfileBridgeProbe::Installed {
+                version: Some("0.14.0".into()),
+                fingerprint: Some("abcd".into()),
+            }
+        );
+
+        let legacy = extract_bridge_probe(&json!({ "approvals": [] }));
+        assert_eq!(
+            legacy,
+            ProfileBridgeProbe::Installed {
+                version: None,
+                fingerprint: None,
+            }
+        );
+    }
+}

@@ -12,6 +12,10 @@ use crate::account_pool::{AccountPoolSnapshot, ProviderAccountPool};
 use crate::agent_models::{
     GatewayDelegationDefaults, GatewayFallbackChain, GatewayToolRoutes, SessionModelEvents,
 };
+use crate::bridge_plugin::{
+    evaluate_host, extract_bridge_probe, AgentProbeTarget, BundledBridgePlugin,
+    HostBridgePluginStatus, ProfileBridgeProbe,
+};
 use crate::config::{ComputerUseRouteConfig, FavoriteModel, IrisConfig, SubagentModelConfig};
 use crate::gateway::{
     platform_issues, AgentFetchError, AllJobsResponse, AllSessionsResponse,
@@ -258,6 +262,7 @@ pub async fn host_health_native(
             has_secret,
             error: None,
             issues: Vec::new(),
+            bridge_plugin: None,
         });
     }
     Some(probe_native_host_health_inner(&host_link, &state.gateway, host).await)
@@ -349,6 +354,7 @@ async fn probe_native_host_health_inner(
                         has_secret,
                         error: None,
                         issues,
+                        bridge_plugin: None,
                     }
                 }
                 Err(err) => HostHealthStatus {
@@ -364,6 +370,7 @@ async fn probe_native_host_health_inner(
                     has_secret,
                     error: Some(err.to_string()),
                     issues: Vec::new(),
+                    bridge_plugin: None,
                 },
             }
         }
@@ -380,6 +387,7 @@ async fn probe_native_host_health_inner(
             has_secret,
             error: Some(map_native_err(err)),
             issues: Vec::new(),
+            bridge_plugin: None,
         },
     }
 }
@@ -398,6 +406,153 @@ pub async fn all_hosts_health_hybrid(
         }
     });
     join_all(futs).await
+}
+
+fn is_host_ready_for_bridge_status(health: &HostHealthStatus) -> bool {
+    health.online
+        && !matches!(
+            health.status.as_str(),
+            "connecting" | "auth_error" | "offline" | "error"
+        )
+}
+
+async fn probe_host_root_bridge_hybrid(
+    links: &crate::session_link::SessionLinks,
+    gateway: &crate::gateway::GatewayClient,
+    session_cache: Option<&SessionCacheStore>,
+    cfg: &IrisConfig,
+    host_id: &str,
+) -> ProfileBridgeProbe {
+    if let Some(host_link) = links.host_link(cfg, host_id) {
+        let (link_state, _, _, _) = host_link.host_status();
+        if !host_link.is_connected()
+            && matches!(link_state.as_str(), "idle" | "connecting")
+            && session_cache.is_some_and(|c| c.get_host(host_id).is_some())
+        {
+            return ProfileBridgeProbe::Unknown;
+        }
+        return match host_link
+            .rpc_call(None, &bridge_method("approvals"), json!({}), Duration::from_secs(4))
+            .await
+        {
+            Ok(val) => extract_bridge_probe(&val),
+            Err(err) if is_method_not_found(&err) => ProfileBridgeProbe::NotInstalled,
+            Err(_) => ProfileBridgeProbe::Unknown,
+        };
+    }
+    gateway.probe_host_root_bridge(cfg, host_id).await
+}
+
+fn evaluate_host_from_agent_probes(
+    cfg: &IrisConfig,
+    host_id: &str,
+    probes: &[(String, ProfileBridgeProbe)],
+    bundled: &BundledBridgePlugin,
+) -> HostBridgePluginStatus {
+    let by_agent: HashMap<&str, &ProfileBridgeProbe> =
+        probes.iter().map(|(id, p)| (id.as_str(), p)).collect();
+    let targets: Vec<(Option<AgentProbeTarget<'_>>, ProfileBridgeProbe)> = cfg
+        .agents
+        .iter()
+        .filter(|a| a.host_id == host_id)
+        .map(|a| {
+            let probe = by_agent
+                .get(a.id.as_str())
+                .cloned()
+                .cloned()
+                .unwrap_or(ProfileBridgeProbe::Unknown);
+            (
+                Some(AgentProbeTarget {
+                    agent_id: &a.id,
+                    agent_name: &a.name,
+                    profile: a.profile.as_deref(),
+                }),
+                probe,
+            )
+        })
+        .collect();
+    evaluate_host(&targets, bundled, &cfg.ui.update_channel)
+}
+
+pub(crate) async fn enrich_host_health_with_bridge_using(
+    links: &crate::session_link::SessionLinks,
+    gateway: &crate::gateway::GatewayClient,
+    session_cache: Option<&SessionCacheStore>,
+    cfg: &IrisConfig,
+    health: &mut HostHealthStatus,
+    bundled: &BundledBridgePlugin,
+) {
+    if !is_host_ready_for_bridge_status(health) {
+        health.bridge_plugin = Some(HostBridgePluginStatus::unknown(bundled));
+        return;
+    }
+    let host_agents: Vec<String> = cfg
+        .agents
+        .iter()
+        .filter(|a| a.host_id == health.host_id)
+        .map(|a| a.id.clone())
+        .collect();
+    if host_agents.is_empty() {
+        let probe =
+            probe_host_root_bridge_hybrid(links, gateway, session_cache, cfg, &health.host_id)
+                .await;
+        health.bridge_plugin = Some(evaluate_host(
+            &[(None, probe)],
+            bundled,
+            &cfg.ui.update_channel,
+        ));
+        return;
+    }
+    let (_, probes) = collect_approvals_and_bridge_probes_with(
+        links,
+        gateway,
+        session_cache,
+        cfg,
+        Some(&host_agents),
+    )
+    .await;
+    health.bridge_plugin = Some(evaluate_host_from_agent_probes(
+        cfg,
+        &health.host_id,
+        &probes,
+        bundled,
+    ));
+}
+
+pub async fn enrich_host_health_with_bridge(
+    state: &AppState,
+    cfg: &IrisConfig,
+    health: &mut HostHealthStatus,
+) {
+    let bundled = BundledBridgePlugin::compiled();
+    enrich_host_health_with_bridge_using(
+        &state.links,
+        &state.gateway,
+        Some(&state.session_cache),
+        cfg,
+        health,
+        &bundled,
+    )
+    .await;
+}
+
+pub async fn enrich_hosts_health_with_bridge(
+    state: &AppState,
+    cfg: &IrisConfig,
+    hosts: &mut [HostHealthStatus],
+) {
+    let bundled = BundledBridgePlugin::compiled();
+    let futs = hosts.iter_mut().map(|h| {
+        enrich_host_health_with_bridge_using(
+            &state.links,
+            &state.gateway,
+            Some(&state.session_cache),
+            cfg,
+            h,
+            &bundled,
+        )
+    });
+    join_all(futs).await;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -704,19 +859,30 @@ pub async fn list_all_sessions_hybrid(
 /// holds back only its own, and keeps a browser waiting on one connection instead of three.
 pub async fn list_host_sessions(
     state: &AppState,
+    cfg: IrisConfig,
+    host_id: &str,
+    query: &SessionListQuery,
+) -> Result<AllSessionsResponse, String> {
+    let bundled = BundledBridgePlugin::compiled();
+    list_host_sessions_with_bundled(state, cfg, host_id, query, &bundled).await
+}
+
+pub(crate) async fn list_host_sessions_with_bundled(
+    state: &AppState,
     mut cfg: IrisConfig,
     host_id: &str,
     query: &SessionListQuery,
+    bundled: &BundledBridgePlugin,
 ) -> Result<AllSessionsResponse, String> {
     cfg.hosts.retain(|h| h.id == host_id);
     cfg.agents.retain(|a| a.host_id == host_id);
     if cfg.hosts.is_empty() && cfg.agents.is_empty() {
         return Err(format!("unknown host id '{host_id}'"));
     }
-    let (list, mut health, approvals) = tokio::join!(
+    let (list, mut health_list, (approvals_res, agent_probes)) = tokio::join!(
         list_all_sessions_hybrid(state, &cfg, query),
         all_hosts_health_hybrid(state, &cfg),
-        list_pending_approvals_hybrid_with(
+        collect_approvals_and_bridge_probes_with(
             &state.links,
             &state.gateway,
             Some(&state.session_cache),
@@ -724,7 +890,38 @@ pub async fn list_host_sessions(
             None,
         ),
     );
-    Ok(AllSessionsResponse { health: health.pop(), approvals: Some(approvals), ..list })
+    let approvals = approvals_res.unwrap_or_default();
+    let health = match health_list.pop() {
+        Some(mut h) => {
+            if !is_host_ready_for_bridge_status(&h) {
+                h.bridge_plugin = Some(HostBridgePluginStatus::unknown(bundled));
+            } else if cfg.agents.is_empty() {
+                let probe = probe_host_root_bridge_hybrid(
+                    &state.links,
+                    &state.gateway,
+                    Some(&state.session_cache),
+                    &cfg,
+                    host_id,
+                )
+                .await;
+                h.bridge_plugin = Some(evaluate_host(
+                    &[(None, probe)],
+                    bundled,
+                    &cfg.ui.update_channel,
+                ));
+            } else {
+                h.bridge_plugin = Some(evaluate_host_from_agent_probes(
+                    &cfg,
+                    host_id,
+                    &agent_probes,
+                    bundled,
+                ));
+            }
+            Some(h)
+        }
+        None => None,
+    };
+    Ok(AllSessionsResponse { health, approvals: Some(approvals), ..list })
 }
 
 pub async fn get_session_native(
@@ -2125,13 +2322,28 @@ pub(crate) async fn list_pending_approvals_hybrid_checked_with(
     cfg: &IrisConfig,
     agent_ids: Option<&[String]>,
 ) -> Result<Vec<GatewayPendingApproval>, String> {
+    let (res, _) =
+        collect_approvals_and_bridge_probes_with(links, gateway, session_cache, cfg, agent_ids)
+            .await;
+    res
+}
+
+async fn collect_approvals_and_bridge_probes_with(
+    links: &crate::session_link::SessionLinks,
+    gateway: &crate::gateway::GatewayClient,
+    session_cache: Option<&SessionCacheStore>,
+    cfg: &IrisConfig,
+    agent_ids: Option<&[String]>,
+) -> (
+    Result<Vec<GatewayPendingApproval>, String>,
+    Vec<(String, ProfileBridgeProbe)>,
+) {
     let scope: Option<HashSet<&str>> =
         agent_ids.map(|ids| ids.iter().map(String::as_str).collect());
     if scope.as_ref().is_some_and(HashSet::is_empty) {
-        return Ok(Vec::new());
+        return (Ok(Vec::new()), Vec::new());
     }
     let strict = scope.is_some();
-    let mut out = Vec::new();
     let futs = cfg
         .agents
         .iter()
@@ -2146,7 +2358,11 @@ pub(crate) async fn list_pending_approvals_hybrid_checked_with(
                         && matches!(link_state.as_str(), "idle" | "connecting")
                         && session_cache.is_some_and(|c| c.get_host(&host_id).is_some())
                     {
-                        return Err(format!("host {host_id} session link is not connected"));
+                        return (
+                            agent_id,
+                            Err(format!("host {host_id} session link is not connected")),
+                            ProfileBridgeProbe::Unknown,
+                        );
                     }
                     // Try `plugin.iris-gateway-bridge.approvals` first (covers cron/messaging too).
                     return match host_link
@@ -2158,35 +2374,53 @@ pub(crate) async fn list_pending_approvals_hybrid_checked_with(
                         )
                         .await
                     {
-                        Ok(val) => Ok(parse_pending_approvals(&agent_id, &host_id, &val)),
+                        Ok(val) => {
+                            let probe = extract_bridge_probe(&val);
+                            let items = parse_pending_approvals(&agent_id, &host_id, &val);
+                            (agent_id, Ok(items), probe)
+                        }
                         Err(err) if is_method_not_found(&err) => {
                             // Native WS fallback: inspect live sessions via `session.list(scope="live")`
                             // -> `approval.pending` for each running session.
-                            collect_ws_pending_approvals_checked(
+                            let items = collect_ws_pending_approvals_checked(
                                 &host_link,
                                 profile.as_deref(),
                                 &agent_id,
                                 &host_id,
                             )
-                            .await
+                            .await;
+                            (agent_id, items, ProfileBridgeProbe::NotInstalled)
                         }
-                        Err(err) => Err(map_native_err(err)),
+                        Err(err) => (agent_id, Err(map_native_err(err)), ProfileBridgeProbe::Unknown),
                     };
                 }
                 // Explicit LegacyHttpApi host (remote or switched to older mode): use `:8642` bridge route.
-                gateway
-                    .list_agent_pending_approvals_checked(cfg, &agent_id)
+                match gateway
+                    .list_agent_pending_approvals_with_bridge(cfg, &agent_id)
                     .await
+                {
+                    Ok((items, probe)) => (agent_id, Ok(items), probe),
+                    Err(err) => (agent_id, Err(err), ProfileBridgeProbe::Unknown),
+                }
             }
         });
-    for result in join_all(futs).await {
+
+    let mut out = Vec::new();
+    let mut probes = Vec::new();
+    let mut first_err: Option<String> = None;
+    for (agent_id, result, probe) in join_all(futs).await {
+        probes.push((agent_id, probe));
         match result {
             Ok(mut list) => out.append(&mut list),
-            Err(err) if strict => return Err(err),
+            Err(err) if strict && first_err.is_none() => first_err = Some(err),
             Err(_) => {}
         }
     }
-    Ok(out)
+    let approvals_res = match first_err {
+        Some(err) => Err(err),
+        None => Ok(out),
+    };
+    (approvals_res, probes)
 }
 
 async fn collect_ws_pending_approvals_checked(
@@ -4531,5 +4765,415 @@ mod tests {
         assert!(missing["nextCursor"].is_null());
         assert!(missing["childSessionId"].is_null());
         assert_eq!(missing["messages"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn bridge_plugin_status_over_http_transport_covers_all_states_and_profiles() {
+        use crate::bridge_plugin::BridgePluginState;
+        use std::sync::Arc;
+
+        let bundled = BundledBridgePlugin {
+            version: "0.14.0".into(),
+            fingerprint: "a".repeat(64),
+        };
+
+        // Dynamic scripted HTTP gateway serving `/health/detailed`, `/api/sessions`,
+        // `/api/iris/approvals`, and `/p/research/api/iris/approvals`.
+        #[derive(Clone)]
+        struct HttpCase {
+            root_approvals: Option<Value>,
+            research_approvals: Option<Value>,
+        }
+        let case_slot = Arc::new(Mutex::new(HttpCase {
+            root_approvals: Some(json!({
+                "bridge": { "version": 1, "plugin_version": "0.14.0", "fingerprint": "a".repeat(64) },
+                "approvals": []
+            })),
+            research_approvals: Some(json!({
+                "bridge": { "version": 1, "plugin_version": "0.14.0", "fingerprint": "a".repeat(64) },
+                "approvals": []
+            })),
+        }));
+        let slot_for_app = Arc::clone(&case_slot);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let slot = Arc::clone(&slot_for_app);
+            async move {
+                let path = uri.path();
+                if path == "/health" || path == "/health/detailed" {
+                    return (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({ "status": "ok", "version": "1.0.0" })),
+                    );
+                }
+                if path == "/api/sessions" || path == "/p/research/api/sessions" {
+                    return (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({ "sessions": [], "total": 0 })),
+                    );
+                }
+                let current = slot.lock().unwrap().clone();
+                if path == "/api/iris/approvals" {
+                    return match current.root_approvals {
+                        Some(val) => (axum::http::StatusCode::OK, axum::Json(val)),
+                        None => (axum::http::StatusCode::NOT_FOUND, axum::Json(json!({ "detail": "Not Found" }))),
+                    };
+                }
+                if path == "/p/research/api/iris/approvals" {
+                    return match current.research_approvals {
+                        Some(val) => (axum::http::StatusCode::OK, axum::Json(val)),
+                        None => (axum::http::StatusCode::NOT_FOUND, axum::Json(json!({ "detail": "Not Found" }))),
+                    };
+                }
+                (axum::http::StatusCode::NOT_FOUND, axum::Json(json!({ "detail": "Not Found" })))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::media_stream::tests::fixture(&dir, "http://127.0.0.1:1");
+        let mut cfg = with_far_host(&state, &origin);
+        state
+            .gateway
+            .secret_store()
+            .set_secret("iris:host:host-far", "test-token")
+            .unwrap();
+        cfg.agents.retain(|a| a.host_id == "host-far");
+        cfg.agents[0].id = "agent-root".into();
+        cfg.agents[0].name = "Atlas".into();
+        cfg.agents[0].profile = None;
+        let mut research = cfg.agents[0].clone();
+        research.id = "agent-research".into();
+        research.name = "Juniper".into();
+        research.profile = Some("research".into());
+        cfg.agents.push(research);
+
+        // 1. Both profiles current.
+        let res = list_host_sessions_with_bundled(&state, cfg.clone(), "host-far", &SessionListQuery::default(), &bundled)
+            .await
+            .unwrap();
+        let bp = res.health.unwrap().bridge_plugin.unwrap();
+        assert_eq!(bp.state, BridgePluginState::Current);
+        assert_eq!(bp.version.as_deref(), Some("0.14.0"));
+        assert!(bp.behind_agents.is_empty());
+
+        // 2. One named profile behind -> host behind, names Juniper.
+        case_slot.lock().unwrap().research_approvals = Some(json!({
+            "bridge": { "version": 1, "plugin_version": "0.13.0", "fingerprint": "b".repeat(64) },
+            "approvals": []
+        }));
+        let res = list_host_sessions_with_bundled(&state, cfg.clone(), "host-far", &SessionListQuery::default(), &bundled)
+            .await
+            .unwrap();
+        let bp = res.health.unwrap().bridge_plugin.unwrap();
+        assert_eq!(bp.state, BridgePluginState::Behind);
+        assert_eq!(bp.version.as_deref(), Some("0.13.0"));
+        assert_eq!(bp.behind_agents, vec!["Juniper"]);
+
+        // 3. Missing plugin_version field (older plugin) -> behind.
+        *case_slot.lock().unwrap() = HttpCase {
+            root_approvals: Some(json!({ "approvals": [] })),
+            research_approvals: Some(json!({ "approvals": [] })),
+        };
+        let res = list_host_sessions_with_bundled(&state, cfg.clone(), "host-far", &SessionListQuery::default(), &bundled)
+            .await
+            .unwrap();
+        let bp = res.health.unwrap().bridge_plugin.unwrap();
+        assert_eq!(bp.state, BridgePluginState::Behind);
+        assert_eq!(bp.version, None);
+        assert_eq!(bp.behind_agents, vec!["Atlas", "Juniper"]);
+
+        // 4. Same version with different fingerprint: current on Stable, behind on Main.
+        *case_slot.lock().unwrap() = HttpCase {
+            root_approvals: Some(json!({
+                "bridge": { "version": 1, "plugin_version": "0.14.0", "fingerprint": "c".repeat(64) },
+                "approvals": []
+            })),
+            research_approvals: Some(json!({
+                "bridge": { "version": 1, "plugin_version": "0.14.0", "fingerprint": "a".repeat(64) },
+                "approvals": []
+            })),
+        };
+        cfg.ui.update_channel = "stable".into();
+        let res = list_host_sessions_with_bundled(&state, cfg.clone(), "host-far", &SessionListQuery::default(), &bundled)
+            .await
+            .unwrap();
+        assert_eq!(res.health.unwrap().bridge_plugin.unwrap().state, BridgePluginState::Current);
+
+        cfg.ui.update_channel = "main".into();
+        let res = list_host_sessions_with_bundled(&state, cfg.clone(), "host-far", &SessionListQuery::default(), &bundled)
+            .await
+            .unwrap();
+        let bp = res.health.unwrap().bridge_plugin.unwrap();
+        assert_eq!(bp.state, BridgePluginState::Behind);
+        assert!(bp.fingerprint_mismatch);
+        assert_eq!(bp.behind_agents, vec!["Atlas"]);
+
+        // 5. Not installed (404 on approvals).
+        *case_slot.lock().unwrap() = HttpCase {
+            root_approvals: None,
+            research_approvals: None,
+        };
+        let res = list_host_sessions_with_bundled(&state, cfg.clone(), "host-far", &SessionListQuery::default(), &bundled)
+            .await
+            .unwrap();
+        assert_eq!(res.health.unwrap().bridge_plugin.unwrap().state, BridgePluginState::NotInstalled);
+
+        // 6. Offline / unreachable host -> unknown, never current or behind.
+        server.abort();
+        let mut offline_cfg = with_far_host(&state, "http://127.0.0.1:1");
+        offline_cfg.agents.retain(|a| a.host_id == "host-far");
+        let res = list_host_sessions_with_bundled(&state, offline_cfg, "host-far", &SessionListQuery::default(), &bundled)
+            .await
+            .unwrap();
+        let health = res.health.unwrap();
+        assert!(!health.online);
+        assert_eq!(health.bridge_plugin.unwrap().state, BridgePluginState::Unknown);
+    }
+
+    #[tokio::test]
+    async fn bridge_plugin_status_over_native_ws_plugin_rpc_covers_all_states_and_profiles() {
+        use crate::bridge_plugin::BridgePluginState;
+        use crate::session_link::ticket_client::{
+            DialGrant, DialWsFuture, HostDialer, HttpTicketGrant, MintHttpFuture,
+        };
+        use crate::session_link::SessionLinks;
+        use crate::EventEmitter;
+        use futures_util::{SinkExt, StreamExt};
+        use std::sync::Arc;
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let bundled = BundledBridgePlugin {
+            version: "0.14.0".into(),
+            fingerprint: "a".repeat(64),
+        };
+
+        #[derive(Clone)]
+        struct WsCase {
+            root_reply: Result<Value, (i64, String)>,
+            research_reply: Result<Value, (i64, String)>,
+        }
+        let case_slot = Arc::new(Mutex::new(WsCase {
+            root_reply: Ok(json!({
+                "bridge": { "version": 1, "plugin_version": "0.14.0", "fingerprint": "a".repeat(64) },
+                "approvals": []
+            })),
+            research_reply: Ok(json!({
+                "bridge": { "version": 1, "plugin_version": "0.14.0", "fingerprint": "a".repeat(64) },
+                "approvals": []
+            })),
+        }));
+
+        // Loopback native-http server (`/api/status` and `/api/sessions`).
+        let http_app = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            if uri.path() == "/api/status" {
+                axum::Json(json!({ "gateway_running": true, "overall": "ok", "version": "1.0.0" }))
+            } else {
+                axum::Json(json!({ "sessions": [], "total": 0 }))
+            }
+        });
+        let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_origin = format!("http://{}", http_listener.local_addr().unwrap());
+        let http_server = tokio::spawn(async move {
+            let _ = axum::serve(http_listener, http_app).await;
+        });
+
+        // Loopback WS server speaking `hermes-gateway-v1`.
+        let ws_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_url = format!("ws://{}/api/ws", ws_listener.local_addr().unwrap());
+        let ws_slot = Arc::clone(&case_slot);
+        let ws_server = tokio::spawn(async move {
+            while let Ok((stream, _)) = ws_listener.accept().await {
+                let slot = Arc::clone(&ws_slot);
+                tokio::spawn(async move {
+                    let accept = tokio_tungstenite::accept_hdr_async(
+                        stream,
+                        |_req: &Request, mut resp: Response| {
+                            resp.headers_mut().insert(
+                                "Sec-WebSocket-Protocol",
+                                "hermes-gateway-v1".parse().unwrap(),
+                            );
+                            Ok(resp)
+                        },
+                    );
+                    let Ok(mut socket) = accept.await else { return };
+                    while let Some(Ok(Message::Text(text))) = socket.next().await {
+                        let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+                        let id = frame.get("id").cloned().unwrap_or(Value::Null);
+                        let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
+                        let params = frame.get("params").cloned().unwrap_or(Value::Null);
+                        let answer = match method {
+                            "runtime.describe" => json!({
+                                "jsonrpc": "2.0", "id": id,
+                                "result": {
+                                    "capabilities": ["durable-admission-v1", "event-replay-v1", "client-identity-v1", "plugin-rpc-v1"],
+                                    "session_create": {
+                                        "sources": ["cli", "tui"],
+                                        "parameters": ["cwd", "title", "client", "model", "provider", "reasoning"]
+                                    }
+                                }
+                            }),
+                            "client.capabilities" | "gateway.ping" => json!({
+                                "jsonrpc": "2.0", "id": id, "result": { "ok": true }
+                            }),
+                            "session.list" => json!({
+                                "jsonrpc": "2.0", "id": id, "result": { "sessions": [] }
+                            }),
+                            "plugin.iris-gateway-bridge.approvals" => {
+                                let profile = params.get("profile").and_then(Value::as_str);
+                                let current = slot.lock().unwrap().clone();
+                                let reply = if profile == Some("research") {
+                                    current.research_reply
+                                } else {
+                                    current.root_reply
+                                };
+                                match reply {
+                                    Ok(val) => json!({ "jsonrpc": "2.0", "id": id, "result": val }),
+                                    Err((code, msg)) => json!({
+                                        "jsonrpc": "2.0", "id": id,
+                                        "error": { "code": code, "message": msg, "data": { "code": code, "reason": msg } }
+                                    }),
+                                }
+                            }
+                            _ => json!({
+                                "jsonrpc": "2.0", "id": id,
+                                "error": { "code": -32601, "message": "method not found", "data": { "code": -32601, "reason": "method_not_found" } }
+                            }),
+                        };
+                        if socket.send(Message::text(answer.to_string())).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+
+        struct WsAndHttpDialer {
+            ws_url: String,
+            http_origin: String,
+        }
+        impl HostDialer for WsAndHttpDialer {
+            fn dial_ws(&self) -> DialWsFuture {
+                let url = self.ws_url.clone();
+                let api_origin = Some(self.http_origin.clone());
+                Box::pin(async move {
+                    Ok(DialGrant {
+                        url,
+                        protocols: vec!["hermes-gateway-v1".into()],
+                        api_origin,
+                        instance_id: Some("inst-1".into()),
+                        code_sha: None,
+                        probe_succeeded: true,
+                        multiplexed: true,
+                    })
+                })
+            }
+            fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
+                let api_origin = self.http_origin.clone();
+                Box::pin(async move {
+                    Ok(HttpTicketGrant {
+                        api_origin,
+                        ticket: "http-ticket-1".into(),
+                        expires_in: 30,
+                    })
+                })
+            }
+            fn probe_succeeded(&self) -> bool {
+                true
+            }
+            fn invalidate_channel(&self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = crate::media_stream::tests::fixture(&dir, &http_origin);
+        let wu = ws_url.clone();
+        let ho = http_origin.clone();
+        state.links = Arc::new(SessionLinks::with_dialer_factory(
+            EventEmitter::for_channel(state.web_events.clone()),
+            Arc::new(move |_, _| {
+                Arc::new(WsAndHttpDialer {
+                    ws_url: wu.clone(),
+                    http_origin: ho.clone(),
+                })
+            }),
+        ));
+        let mut cfg = state.snapshot_config().unwrap();
+        cfg.agents[0].name = "Atlas".into();
+        let mut research = cfg.agents[0].clone();
+        research.id = "beta".into();
+        research.name = "Juniper".into();
+        research.profile = Some("research".into());
+        cfg.agents.push(research);
+
+        // 1. Both profiles current over plugin-rpc-v1.
+        let res = list_host_sessions_with_bundled(&state, cfg.clone(), "host-a", &SessionListQuery::default(), &bundled)
+            .await
+            .unwrap();
+        let bp = res.health.unwrap().bridge_plugin.unwrap();
+        assert_eq!(bp.state, BridgePluginState::Current);
+        assert_eq!(bp.version.as_deref(), Some("0.14.0"));
+
+        // 2. Named profile behind over plugin-rpc-v1 -> names Juniper.
+        case_slot.lock().unwrap().research_reply = Ok(json!({
+            "bridge": { "version": 1, "plugin_version": "0.13.0", "fingerprint": "b".repeat(64) },
+            "approvals": []
+        }));
+        let res = list_host_sessions_with_bundled(&state, cfg.clone(), "host-a", &SessionListQuery::default(), &bundled)
+            .await
+            .unwrap();
+        let bp = res.health.unwrap().bridge_plugin.unwrap();
+        assert_eq!(bp.state, BridgePluginState::Behind);
+        assert_eq!(bp.version.as_deref(), Some("0.13.0"));
+        assert_eq!(bp.behind_agents, vec!["Juniper"]);
+
+        // 3. Missing plugin_version field on WS RPC -> behind.
+        *case_slot.lock().unwrap() = WsCase {
+            root_reply: Ok(json!({ "approvals": [] })),
+            research_reply: Ok(json!({ "approvals": [] })),
+        };
+        let res = list_host_sessions_with_bundled(&state, cfg.clone(), "host-a", &SessionListQuery::default(), &bundled)
+            .await
+            .unwrap();
+        let bp = res.health.unwrap().bridge_plugin.unwrap();
+        assert_eq!(bp.state, BridgePluginState::Behind);
+        assert_eq!(bp.version, None);
+
+        // 4. Not installed (-32601 method_not_found) -> not_installed.
+        *case_slot.lock().unwrap() = WsCase {
+            root_reply: Err((-32601, "method_not_found".into())),
+            research_reply: Err((-32601, "method_not_found".into())),
+        };
+        let res = list_host_sessions_with_bundled(&state, cfg.clone(), "host-a", &SessionListQuery::default(), &bundled)
+            .await
+            .unwrap();
+        let bp = res.health.unwrap().bridge_plugin.unwrap();
+        assert_eq!(bp.state, BridgePluginState::NotInstalled);
+
+        // 5. Same version with different fingerprint on Main -> behind with fingerprint_mismatch.
+        *case_slot.lock().unwrap() = WsCase {
+            root_reply: Ok(json!({
+                "bridge": { "version": 1, "plugin_version": "0.14.0", "fingerprint": "d".repeat(64) },
+                "approvals": []
+            })),
+            research_reply: Ok(json!({
+                "bridge": { "version": 1, "plugin_version": "0.14.0", "fingerprint": "a".repeat(64) },
+                "approvals": []
+            })),
+        };
+        cfg.ui.update_channel = "main".into();
+        let res = list_host_sessions_with_bundled(&state, cfg.clone(), "host-a", &SessionListQuery::default(), &bundled)
+            .await
+            .unwrap();
+        let bp = res.health.unwrap().bridge_plugin.unwrap();
+        assert_eq!(bp.state, BridgePluginState::Behind);
+        assert!(bp.fingerprint_mismatch);
+        assert_eq!(bp.behind_agents, vec!["Atlas"]);
+
+        http_server.abort();
+        ws_server.abort();
     }
 }

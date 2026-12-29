@@ -35,7 +35,7 @@ Iris works without this plugin installed: it falls back to each agent's configur
 - **Idempotent.** Every wrapper marks itself; loading the plugin twice changes nothing.
 - **Degrades per module.** Each group of routes is installed on its own. If a Hermes version renames an internal the plugin relies on, that group logs `iris-gateway-bridge: ... unavailable` and is skipped while the rest keeps working; Iris sees a 404 for the missing routes and falls back.
 - **Authentication.** Every route calls the gateway's own API-key check, so it accepts exactly the key the rest of `:8642` accepts. All routes except the approval routes refuse with 503 when the gateway offers no such check.
-- **Answers.** Most routes include `"bridge": { "version": 1 }` and report errors as `{ "error": { "message", "type": "iris_bridge_error", "code" } }`. The `type` is how Iris tells a real "not found" from a gateway without the route. The account pool routes report `bridge_api_version: 1` instead, and the account pool and approval routes send errors without `type`.
+- **Answers.** Most routes include `"bridge": { "version": 1 }` and report errors as `{ "error": { "message", "type": "iris_bridge_error", "code" } }`. The `type` is how Iris tells a real "not found" from a gateway without the route. Starting in `0.14.0`, `GET /api/iris/approvals` and WS `plugin.iris-gateway-bridge.approvals` include `"bridge": { "version": 1, "plugin_version": "<version>", "fingerprint": "<sha256>" }` (`bridge_info.py`), capturing the `plugin.yaml` version and a line-ending-insensitive SHA-256 digest of the plugin's top-level `.py` files when the plugin loads so Iris can detect outdated copies on any host or named profile. The account pool routes report `bridge_api_version: 1` instead, and the account pool and approval routes send errors without `type`.
 
 ## Route Index
 
@@ -120,7 +120,7 @@ Lets Iris act as one approval center for every turn that waits for a tool approv
 
 | Route | Purpose |
 |---|---|
-| `GET /api/iris/approvals` | `{ "approvals": [...] }`: each pending approval with `session_id`, `run_id` (when the API server knows the run), `request_id`, `execution_generation`, `tool`, `command`, `description`, `reason` and `choices` (default `once`, `session`, `deny`). |
+| `GET /api/iris/approvals` | `{ "bridge": { "version": 1, "plugin_version": "…", "fingerprint": "…" }, "approvals": [...] }`: each pending approval with `session_id`, `run_id` (when the API server knows the run), `request_id`, `execution_generation`, `tool`, `command`, `description`, `reason` and `choices` (default `once`, `session`, `deny`). |
 | `POST /api/iris/approvals/respond` | Answer one: `{ "session_id", "request_id", "execution_generation": <integer>, "choice": "once" \| "session" \| "always" \| "deny" }`. Answers `{ "ok": true, ... }`. |
 
 - The list comes from the profile's live session authority. A gateway without one lists nothing, and answering returns `503` (`authority_unavailable`).
@@ -382,7 +382,7 @@ Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods o
 
 | Method | Purpose |
 |---|---|
-| `plugin.iris-gateway-bridge.approvals` | Gateway-wide pending approvals across all active sessions and runs. |
+| `plugin.iris-gateway-bridge.approvals` | Gateway-wide pending approvals across all active sessions and runs, plus `"bridge": { "version": 1, "plugin_version", "fingerprint" }` for that profile's loaded plugin copy. |
 | `plugin.iris-gateway-bridge.approval_respond` | Respond to a pending approval (`session_id`, `request_id`, `execution_generation`, `choice`). |
 | `plugin.iris-gateway-bridge.model_fallback_get` / `_set` | Read or replace the profile's fallback model chain. |
 | `plugin.iris-gateway-bridge.delegation_defaults_get` / `_set` | Read or update the profile's sub-agent default model and reasoning effort (`delegation.provider`, `delegation.model`, `delegation.reasoning_effort`). |

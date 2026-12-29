@@ -1,3 +1,5 @@
+#[path = "src/bridge_fingerprint.rs"]
+mod bridge_fingerprint;
 #[path = "src/build_git.rs"]
 mod build_git;
 
@@ -83,6 +85,29 @@ fn stamp_build_metadata() {
     }
     println!("cargo:rustc-env=IRIS_LATEST_TAG={latest_tag}");
     println!("cargo:rustc-env=IRIS_COMMITS_AHEAD_OF_TAG={commits_ahead_of_tag}");
+
+    let plugin_dir = repo_dir.join("plugins").join("iris-gateway-bridge");
+    emit_plugin_rerun_hints(&plugin_dir);
+    let bundled_plugin_version =
+        bridge_fingerprint::read_plugin_version(&plugin_dir).unwrap_or_default();
+    let bundled_plugin_fingerprint =
+        bridge_fingerprint::compute_code_fingerprint(&plugin_dir).unwrap_or_default();
+    println!("cargo:rustc-env=IRIS_BUNDLED_PLUGIN_VERSION={bundled_plugin_version}");
+    println!("cargo:rustc-env=IRIS_BUNDLED_PLUGIN_FINGERPRINT={bundled_plugin_fingerprint}");
+}
+
+fn emit_plugin_rerun_hints(plugin_dir: &Path) {
+    if !plugin_dir.is_dir() {
+        return;
+    }
+    println!("cargo:rerun-if-changed={}", plugin_dir.display());
+    let yaml_path = plugin_dir.join("plugin.yaml");
+    if yaml_path.is_file() {
+        println!("cargo:rerun-if-changed={}", yaml_path.display());
+    }
+    for name in bridge_fingerprint::plugin_code_file_names(plugin_dir) {
+        println!("cargo:rerun-if-changed={}", plugin_dir.join(name).display());
+    }
 }
 
 /// Watch HEAD, the active branch and release tags (loose or packed)

@@ -3,6 +3,7 @@ import { hasBrandIcon, type IconId } from './labIcons';
 import type {
   AccountPoolSnapshot,
   DeployStatus,
+  HostHealthStatus,
   RunUsage,
   SessionMetrics,
   TurnRate,
@@ -27,7 +28,7 @@ export const BRIDGE_PLUGIN = 'iris-gateway-bridge';
 export type SegmentTone = 'normal' | 'dim' | 'ok' | 'warn' | 'danger' | 'accent';
 export type SegmentIcon = 'flame' | 'snowflake' | 'cache' | 'bolt' | 'update' | 'behind' | 'chevron-up';
 export type SegmentMode = 'full' | 'compact' | 'hidden';
-export type SegmentAction = 'open-update' | 'show-details' | 'open-gpus';
+export type SegmentAction = 'open-update' | 'open-hosts' | 'show-details' | 'open-gpus';
 
 /**
  * Semantic theme color token for status bar icons that carry their own meaning
@@ -633,6 +634,76 @@ export function describeUpdate(
   };
 }
 
+/** Connected hosts whose gateway bridge plugin is behind this Iris build. */
+export function behindBridgeHosts(
+  hostStates: readonly HostHealthStatus[] | null | undefined,
+): HostHealthStatus[] {
+  if (!hostStates || hostStates.length === 0) return [];
+  return hostStates.filter(
+    (host) =>
+      host.online &&
+      host.status !== 'connecting' &&
+      host.status !== 'auth_error' &&
+      host.status !== 'offline' &&
+      host.status !== 'error' &&
+      host.bridgePlugin?.state === 'behind',
+  );
+}
+
+/** True when any connected host has a bridge plugin behind this Iris build. */
+export function hasBehindBridgePlugin(
+  hostStates: readonly HostHealthStatus[] | null | undefined,
+): boolean {
+  return behindBridgeHosts(hostStates).length > 0;
+}
+
+/** Quiet update signal when any connected host runs an outdated bridge plugin; null when all are current. */
+export function describeBridgeUpdate(
+  hostStates: readonly HostHealthStatus[] | null | undefined,
+): StatusSegment | null {
+  const behind = behindBridgeHosts(hostStates);
+  if (behind.length === 0) return null;
+  const text =
+    behind.length === 1
+      ? `Plugin behind · ${behind[0].name}`
+      : `Plugin behind · ${behind[0].name} +${behind.length - 1}`;
+  const lines = ['Gateway bridge plugin behind'];
+  for (const host of behind) {
+    const bp = host.bridgePlugin!;
+    const ver = bp.version?.trim()
+      ? bp.version.startsWith('v')
+        ? bp.version
+        : `v${bp.version}`
+      : null;
+    const expected = bp.expectedVersion?.trim()
+      ? bp.expectedVersion.startsWith('v')
+        ? bp.expectedVersion
+        : `v${bp.expectedVersion}`
+      : null;
+    const summary =
+      bp.fingerprintMismatch && ver
+        ? `${ver} (code differs from this build)`
+        : ver
+          ? `${ver}${expected ? ` (Iris carries ${expected})` : ''}`
+          : `older version${expected ? ` (Iris carries ${expected})` : ''}`;
+    const agents =
+      bp.behindAgents && bp.behindAgents.length > 0 ? ` on ${bp.behindAgents.join(', ')}` : '';
+    lines.push(`${host.name}: ${summary}${agents}`);
+  }
+  lines.push('Click to open Settings → Hosts & gateways.');
+  return {
+    id: 'bridge-update',
+    side: 'right',
+    icon: 'update',
+    text,
+    compactText: '',
+    tone: 'warn',
+    action: 'open-hosts',
+    label: 'Gateway bridge plugin update',
+    tooltip: lines.join('\n'),
+  };
+}
+
 // --------------------------------------------------------------------------- items the user hides
 
 /**
@@ -771,6 +842,7 @@ export const COLLAPSE_STEPS: ReadonlyArray<readonly [id: string, mode: Exclude<S
   ['behind', 'hidden'],
   ['rate', 'hidden'],
   ['turn-tokens', 'hidden'],
+  ['bridge-update', 'compact'],
   ['update', 'compact'],
   ['cache', 'hidden'],
   ['gpu', 'hidden'],
