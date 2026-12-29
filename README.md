@@ -1,8 +1,8 @@
 # Iris
 
-**A fast, low-memory native workspace for operating one or more [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateways from one window.**
+**A fast, low-memory native desktop workspace for running all your [Hermes agents](https://hermes-agent.nousresearch.com/docs) from one window.**
 
-Built for people running local and remote Hermes agents across projects, Iris replaces heavy Electron clients with a lean **Tauri 2 (Rust) + Svelte 5** app on your system webview — no per-profile backend spawning, and the same workspace ready on your phone or tablet when you turn on Web and mobile access. Pick an agent, project, model, and reasoning effort level; send files, screenshots, or talk by voice; follow live tool calls, sub-agents, and approvals across every host; and open artifacts, files, git diffs, sandboxes, or terminals right beside the chat.
+Built for people with Hermes agents on more than one computer or project. Iris is a lean native app, not another heavy Electron client, and the same workspace opens on your phone or tablet. Pick an agent, project and model; send files and screenshots, or talk by voice; follow live tool calls, sub-agents and approvals across every host; and open artifacts, files, git diffs, sandboxes or terminals right beside the chat.
 
 ![Example Iris desktop workspace](docs/images/iris-hero.png)
 
