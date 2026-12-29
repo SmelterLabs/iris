@@ -18,6 +18,8 @@ import type {
   BackgroundTaskList,
   BackgroundTaskOutput,
   BackgroundTaskOutputOptions,
+  BridgeUpdatePlan,
+  BridgeUpdateResponse,
   ComputerUseRouteConfig,
   CreateSessionRequest,
   CustomEndpointRequest,
@@ -872,6 +874,38 @@ export async function interruptGatewayRestart(): Promise<DeployActionResult> {
 export async function dismissDeployError(): Promise<void> {
   if (!isTauriRuntime()) return;
   return invokeCommand<void>('dismiss_deploy_error');
+}
+
+// --- Gateway bridge plugin self-update ---
+
+/** Pre-flight inspection for updating a host's `iris-gateway-bridge` plugin. */
+export async function inspectHostBridgeUpdate(hostId: string): Promise<BridgeUpdatePlan> {
+  return invokeCommand<BridgeUpdatePlan>('inspect_host_bridge_update', { hostId });
+}
+
+/**
+ * Ask a gateway host to download, verify, and apply the official `iris-gateway-bridge` update.
+ * Sends only `{ hostId, channel, interrupt }` — Iris never sends code, URLs, or commit IDs.
+ */
+export async function startHostBridgeUpdate(
+  hostId: string,
+  options?: { channel?: string | null; interrupt?: boolean },
+): Promise<BridgeUpdateResponse> {
+  return invokeCommand<BridgeUpdateResponse>('start_host_bridge_update', {
+    hostId,
+    channel: options?.channel ?? null,
+    interrupt: Boolean(options?.interrupt),
+  });
+}
+
+/** Explicitly interrupt live chats on a host whose bridge update is waiting for idle. */
+export async function interruptHostBridgeUpdate(hostId: string): Promise<BridgeUpdateResponse> {
+  return invokeCommand<BridgeUpdateResponse>('interrupt_host_bridge_update', { hostId });
+}
+
+/** Read the durable bridge self-update job state from a host. */
+export async function getHostBridgeUpdateStatus(hostId: string): Promise<BridgeUpdateResponse> {
+  return invokeCommand<BridgeUpdateResponse>('get_host_bridge_update_status', { hostId });
 }
 
 // --- Provider sign-in (Settings: Models & providers) ---

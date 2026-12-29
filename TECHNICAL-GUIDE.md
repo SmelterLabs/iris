@@ -39,20 +39,21 @@ pnpm install --frozen-lockfile
 python scripts/build_release.py
 ```
 
-[`build_release.py`](scripts/build_release.py) does three things an ordinary build does not:
+[`build_release.py`](scripts/build_release.py) does four things an ordinary build does not:
 
 - **Rewrites source paths** with rustc's `--remap-path-prefix`: the checkout becomes `/iris`, the Cargo folder `/cargo`, the Rust folder `/rustup` and the rest of the home folder `/home`. Panic messages keep a readable crate path. Cargo's own `trim-paths` profile setting is not used because the reference toolchain rejects it as unstable.
 - **Leaves out the checkout folder** by setting `IRIS_RELEASE_BUILD=1`, which [`build.rs`](src-tauri/build.rs) reads. Every other build keeps the `IRIS_REPO_DIR` stamp, because [a local build uses it to find its checkout](#updates-and-recovery).
 - **Builds in `src-tauri/target/installer`**, so it neither overwrites a running local build nor discards its cache. The folder can be deleted at any time.
+- **Builds the verified bridge plugin archive and checksum** via [`build_plugin_archive.py`](scripts/build_plugin_archive.py): deterministic `iris-gateway-bridge.tar.gz` (containing only the top-level non-hidden plugin files, no `tests/` or links) and `iris-gateway-bridge.tar.gz.sha256` beside the installer, so gateways updating on the **Stable** channel can cryptographically verify the official release package.
 
-It then runs [`check_release_paths.py`](scripts/check_release_paths.py), which unpacks the finished installer and scans every file in it, the installer itself and the frontend output `dist` (its files are compressed inside the program, out of reach of a scan). It fails on this machine's checkout, home, Cargo and Rust folders and on any other user profile path, in UTF-8 or UTF-16. Exit status 1 means a path was found; 2 means the check could not run, which is not a pass either.
+It then runs [`check_release_paths.py`](scripts/check_release_paths.py), which unpacks the finished installer and scans every file in it, the installer itself, the bridge plugin archive, and the frontend output `dist` (its files are compressed inside the program, out of reach of a scan). It fails on this machine's checkout, home, Cargo and Rust folders and on any other user profile path, in UTF-8 or UTF-16. Exit status 1 means a path was found; 2 means the check could not run, which is not a pass either.
 
 To publish a release:
 
 1. Set the new version, move the **Unreleased** changelog entries under it, merge, and tag that commit.
 2. Run `python scripts/build_release.py` on a clean checkout of the tag.
-3. Upload only the file it names after `ready to publish:`. If the check fails, fix the cause and build again; do not upload.
-4. Download the published file and run `python scripts/check_release_paths.py <file>` on it.
+3. Upload the installer AND the companion `iris-gateway-bridge.tar.gz` and `iris-gateway-bridge.tar.gz.sha256` files it lists after `ready to publish:`. If the check fails, fix the cause and build again; do not upload.
+4. Download the published installer and plugin archive and run `python scripts/check_release_paths.py <file>` on them.
 
 ### Standalone Preview mode
 

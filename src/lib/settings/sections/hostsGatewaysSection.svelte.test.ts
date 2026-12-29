@@ -1,13 +1,23 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import type { HostHealthStatus, SessionLinkStatus } from '../../types';
+import type {
+  BridgeUpdatePlan,
+  BridgeUpdateResponse,
+  HostHealthStatus,
+  SessionLinkStatus,
+} from '../../types';
 import type { HostView, WorkspaceSnapshot } from '../workspace';
 
 const ipc = vi.hoisted(() => ({
   getHostHealth: vi.fn<(hostId: string) => Promise<HostHealthStatus>>(),
   getHostsHealth: vi.fn<() => Promise<HostHealthStatus[]>>(async () => []),
   getSessionLinks: vi.fn<() => Promise<SessionLinkStatus[]>>(async () => []),
+  inspectHostBridgeUpdate: vi.fn<(hostId: string) => Promise<BridgeUpdatePlan>>(),
+  startHostBridgeUpdate: vi.fn<
+    (hostId: string, options?: { channel?: string | null; interrupt?: boolean }) => Promise<BridgeUpdateResponse>
+  >(),
+  interruptHostBridgeUpdate: vi.fn<(hostId: string) => Promise<BridgeUpdateResponse>>(),
 }));
 vi.mock('../../ipc', () => ipc);
 vi.mock('../../components/FolderChooser.svelte', () => ({ default: () => {} }));
@@ -520,5 +530,189 @@ describe('progressive per-host health polling', () => {
     expect(card('Down Box').textContent).not.toContain('current');
     expect(card('Down Box').textContent).not.toContain('behind');
     expect(onHostHealthUpdate).toHaveBeenCalledTimes(4);
+  });
+
+  it('opens confirmation with running chats and tasks, waits for idle by default, and allows explicit interrupt', async () => {
+    const hUpdatable = hostView('h-upd', 'Build Box', 'https://build.example.test:8642');
+    commands.getWorkspace.mockResolvedValue({ hosts: [hUpdatable], agents: [], projects: [] });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockResolvedValue(
+      healthStatus(hUpdatable, {
+        bridgePlugin: {
+          state: 'behind',
+          version: '0.14.0',
+          expectedVersion: '0.15.0',
+          selfUpdateSupported: true,
+        },
+      }),
+    );
+    ipc.inspectHostBridgeUpdate.mockResolvedValue({
+      hostId: 'h-upd',
+      hostName: 'Build Box',
+      channel: 'stable',
+      online: true,
+      bridgeState: 'behind',
+      fromVersion: '0.14.0',
+      toVersion: '0.15.0',
+      fingerprintMismatch: false,
+      behindAgents: ['Agent Alpha'],
+      selfUpdateSupported: true,
+      selfUpdateReason: null,
+      updateState: null,
+      runningChats: [
+        { agentId: 'a1', agentName: 'Agent Alpha', sessionId: 'sess-1', title: 'Deploy checklist' },
+      ],
+      runningTasks: [
+        { agentId: 'a1', agentName: 'Agent Alpha', taskId: 'task-1', label: 'cargo build', state: 'running' },
+      ],
+      activeRuns: 1,
+    });
+    ipc.startHostBridgeUpdate.mockResolvedValue({
+      hostId: 'h-upd',
+      supported: true,
+      update: {
+        status: 'waiting_for_idle',
+        fromVersion: '0.14.0',
+        toVersion: '0.15.0',
+        liveSessions: 1,
+        canInterrupt: true,
+        message: 'Waiting for 1 live chat to finish before restarting the gateway…',
+        updatedAt: 2000,
+      },
+    });
+    ipc.interruptHostBridgeUpdate.mockResolvedValue({
+      hostId: 'h-upd',
+      supported: true,
+      update: {
+        status: 'restarting',
+        toVersion: '0.15.0',
+        canInterrupt: false,
+        message: 'Interrupting live chats to restart the gateway now…',
+        updatedAt: 2001,
+      },
+    });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    // Nothing is updated automatically before the user clicks Update and confirms.
+    expect(ipc.startHostBridgeUpdate).not.toHaveBeenCalled();
+    const updateBtn = document.querySelector<HTMLButtonElement>('[data-bridge-update-btn="h-upd"]');
+    expect(updateBtn?.textContent?.trim()).toBe('Update');
+
+    updateBtn!.click();
+    await settle();
+
+    const dialog = document.querySelector('[data-bridge-update-dialog]')!;
+    expect(dialog.textContent).toContain('Build Box');
+    expect(dialog.textContent).toContain('v0.14.0');
+    expect(dialog.textContent).toContain('v0.15.0');
+    expect(dialog.textContent).toContain('restart its gateway');
+    expect(dialog.textContent).toContain('Deploy checklist');
+    expect(dialog.textContent).toContain('cargo build');
+
+    // Cancel starts nothing.
+    dialog.querySelector<HTMLButtonElement>('[data-bridge-update-cancel]')!.click();
+    await settle();
+    expect(document.querySelector('[data-bridge-update-dialog]')).toBeNull();
+    expect(ipc.startHostBridgeUpdate).not.toHaveBeenCalled();
+
+    // Open again and confirm with default wait-for-idle (`interrupt: false`).
+    document.querySelector<HTMLButtonElement>('[data-bridge-update-btn="h-upd"]')!.click();
+    await settle();
+    const checkbox = document.querySelector<HTMLInputElement>('[data-bridge-update-interrupt]')!;
+    expect(checkbox.checked).toBe(false);
+    document.querySelector<HTMLButtonElement>('[data-bridge-update-confirm]')!.click();
+    await settle();
+
+    expect(ipc.startHostBridgeUpdate).toHaveBeenCalledWith('h-upd', {
+      channel: 'stable',
+      interrupt: false,
+    });
+    expect(document.querySelector('[data-bridge-update-status="waiting_for_idle"]')).not.toBeNull();
+
+    // Interrupting while waiting requires a second explicit click.
+    document.querySelector<HTMLButtonElement>('[data-bridge-interrupt-btn="h-upd"]')!.click();
+    await settle();
+    expect(ipc.interruptHostBridgeUpdate).not.toHaveBeenCalled();
+    document.querySelector<HTMLButtonElement>('[data-bridge-interrupt-confirm="h-upd"]')!.click();
+    await settle();
+    expect(ipc.interruptHostBridgeUpdate).toHaveBeenCalledWith('h-upd');
+  });
+
+  it('shows manual steps instead of Update button on an older plugin, and surfaces failed_restored / updated results', async () => {
+    const hOld = hostView('h-old', 'Legacy Box', 'https://legacy.example.test:8642');
+    const hRestored = hostView('h-restored', 'Canary Box', 'https://canary.example.test:8642');
+    const hUpdated = hostView('h-updated', 'Fresh Box', 'https://fresh.example.test:8642');
+
+    commands.getWorkspace.mockResolvedValue({
+      hosts: [hOld, hRestored, hUpdated],
+      agents: [],
+      projects: [],
+    });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockImplementation(async (id: string) => {
+      if (id === 'h-old') {
+        return healthStatus(hOld, {
+          bridgePlugin: {
+            state: 'behind',
+            version: '0.13.0',
+            expectedVersion: '0.14.0',
+            selfUpdateSupported: false,
+          },
+        });
+      }
+      if (id === 'h-restored') {
+        return healthStatus(hRestored, {
+          bridgePlugin: {
+            state: 'behind',
+            version: '0.14.0',
+            expectedVersion: '0.15.0',
+            selfUpdateSupported: true,
+            updateState: {
+              status: 'failed_restored',
+              fromVersion: '0.14.0',
+              toVersion: '0.15.0',
+              message:
+                'The gateway did not come back healthy after updating to v0.15.0. The v0.14.0 bridge plugin was restored and the gateway is running again.',
+            },
+          },
+        });
+      }
+      return healthStatus(hUpdated, {
+        bridgePlugin: {
+          state: 'current',
+          version: '0.15.0',
+          expectedVersion: '0.15.0',
+          selfUpdateSupported: true,
+          updateState: {
+            status: 'updated',
+            fromVersion: '0.14.0',
+            toVersion: '0.15.0',
+            message: 'Updated bridge plugin from v0.14.0 to v0.15.0.',
+          },
+        },
+      });
+    });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    // Old plugin: NO Update button, shows manual steps.
+    expect(document.querySelector('[data-bridge-update-btn="h-old"]')).toBeNull();
+    const manual = document.querySelector('[data-bridge-manual-steps="h-old"]');
+    expect(manual).not.toBeNull();
+    expect(manual?.textContent).toContain('hermes gateway restart');
+
+    // Failed & restored host: shows plain-English restore result + Update button to retry.
+    const restoredBox = document.querySelector('[data-bridge-update-status="failed_restored"]');
+    expect(restoredBox?.textContent).toContain('previous bridge plugin restored');
+    expect(restoredBox?.textContent).toContain('v0.14.0 bridge plugin was restored');
+    expect(document.querySelector('[data-bridge-update-btn="h-restored"]')).not.toBeNull();
+
+    // Updated host: shows updated result and no Update button.
+    const updatedBox = document.querySelector('[data-bridge-update-status="updated"]');
+    expect(updatedBox?.textContent).toContain('Updated bridge plugin to v0.15.0');
+    expect(document.querySelector('[data-bridge-update-btn="h-updated"]')).toBeNull();
   });
 });

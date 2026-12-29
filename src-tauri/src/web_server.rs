@@ -631,7 +631,6 @@ fn computer_only(kept: bool) -> Result<(), (StatusCode, String)> {
 
 /// The channel an update from a browser runs on: always the one saved in the settings. A
 /// request that names the other one is refused, so nobody gets an update they did not review.
-#[cfg(not(feature = "desktop"))]
 fn saved_update_channel(
     saved: &str,
     asked: Option<&str>,
@@ -1514,14 +1513,52 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             status["needsPairing"] = json!(!paired);
             status
         }),
-        // These restart the local gateway, and an update also changes the checkout and ends this
-        // process, so they take a paired device even on a server that lets everyone in.
-        "restart_local_gateway" | "interrupt_gateway_restart" | "apply_app_update" if !paired => Err((
-            StatusCode::FORBIDDEN,
-            "Only a paired browser can update Iris or restart the gateway. Start iris-web without \
-             --no-pairing and pair this browser, or do it on the server."
-                .to_string(),
-        )),
+        // These restart a gateway or update Iris / a gateway's bridge plugin, so they take a paired
+        // device even on a server that lets everyone in.
+        "restart_local_gateway"
+        | "interrupt_gateway_restart"
+        | "apply_app_update"
+        | "start_host_bridge_update"
+        | "interrupt_host_bridge_update"
+            if !paired =>
+        {
+            Err((
+                StatusCode::FORBIDDEN,
+                "Only a paired browser can update Iris or restart the gateway. Start iris-web without \
+                 --no-pairing and pair this browser, or do it on the server."
+                    .to_string(),
+            ))
+        }
+        "inspect_host_bridge_update" => map_cmd(
+            crate::bridge_update::inspect_host_bridge_update(state, req_arg(&args, "hostId")?)
+                .await,
+        ),
+        "get_host_bridge_update_status" => map_cmd(
+            crate::bridge_update::get_host_bridge_update_status(state, req_arg(&args, "hostId")?)
+                .await,
+        ),
+        "start_host_bridge_update" => {
+            let host_id: String = req_arg(&args, "hostId")?;
+            let channel: Option<String> = opt_arg(&args, "channel")?;
+            let interrupt: Option<bool> = opt_arg(&args, "interrupt")?;
+            let cfg = state
+                .snapshot_config()
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let resolved = saved_update_channel(&cfg.ui.update_channel, channel.as_deref())?;
+            map_cmd(
+                crate::bridge_update::start_host_bridge_update(
+                    state,
+                    host_id,
+                    Some(resolved.as_str().to_string()),
+                    interrupt,
+                )
+                .await,
+            )
+        }
+        "interrupt_host_bridge_update" => map_cmd(
+            crate::bridge_update::interrupt_host_bridge_update(state, req_arg(&args, "hostId")?)
+                .await,
+        ),
         "restart_local_gateway" => map_cmd(super::restart_local_gateway(state).await),
         "interrupt_gateway_restart" => map_cmd(super::interrupt_gateway_restart(state)),
         "dismiss_deploy_error" => map_cmd(super::dismiss_deploy_error(state)),
@@ -2504,6 +2541,16 @@ mod tests {
             ("apply_app_update", json!({ "channel": 5 }), "invalid argument 'channel'"),
             ("restart_local_gateway", json!({}), "No local Hermes gateway host is configured."),
             ("interrupt_gateway_restart", json!({}), "No gateway restart is waiting for live chats."),
+            (
+                "start_host_bridge_update",
+                json!({ "hostId": "host-missing" }),
+                "unknown host id 'host-missing'",
+            ),
+            (
+                "interrupt_host_bridge_update",
+                json!({ "hostId": "host-missing" }),
+                "unknown host id 'host-missing'",
+            ),
         ];
         let dir = tempfile::tempdir().unwrap();
         let cfg_path = dir.path().join("config.json");

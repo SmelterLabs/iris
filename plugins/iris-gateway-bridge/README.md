@@ -382,7 +382,8 @@ Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods o
 
 | Method | Purpose |
 |---|---|
-| `plugin.iris-gateway-bridge.approvals` | Gateway-wide pending approvals across all active sessions and runs, plus `"bridge": { "version": 1, "plugin_version", "fingerprint" }` for that profile's loaded plugin copy. |
+| `plugin.iris-gateway-bridge.approvals` | Gateway-wide pending approvals across all active sessions and runs, plus `"bridge": { "version": 1, "plugin_version", "fingerprint", "self_update", "update_state"? }` for that profile's loaded plugin copy. |
+| `plugin.iris-gateway-bridge.bridge_update_status` / `bridge_update_start` / `bridge_update_interrupt` | Inspect durable self-update state, start a verified self-update (`channel`, optional `interrupt`), or interrupt a waiting update on that gateway. |
 | `plugin.iris-gateway-bridge.approval_respond` | Respond to a pending approval (`session_id`, `request_id`, `execution_generation`, `choice`). |
 | `plugin.iris-gateway-bridge.model_fallback_get` / `_set` | Read or replace the profile's fallback model chain. |
 | `plugin.iris-gateway-bridge.delegation_defaults_get` / `_set` | Read or update the profile's sub-agent default model and reasoning effort (`delegation.provider`, `delegation.model`, `delegation.reasoning_effort`). |
@@ -430,6 +431,22 @@ Probes use the gateway's network perspective, access only HTTP(S) model lists wi
 - Query parameters match stock `/api/sessions/search`: `q`, `limit` (default `30`, max `100`), `source`, `sources`, and `exclude_sources`.
 - Multi-word unquoted queries search exact adjacent phrases first (`exact: true`) and then exact words (`exact: false`), with bounded prefix backfill only when exact hits do not fill `limit`, all in a single request.
 - CJK queries, missing or stale/rebuilding FTS indexes, and unsupported stores answer `501` (`fallback_required`) on HTTP or `fallback: true` over WS RPC so Iris falls back transparently to stock `/api/sessions/search`.
+
+## Bridge Self-Update Routes
+
+Starting in `0.14.0`, `bridge_update.py` lets a gateway update its own `iris-gateway-bridge` installation safely over HTTPS without Iris ever sending code, URLs, paths, commands, or commit IDs:
+
+| Route / RPC | Body / Params | Purpose |
+|---|---|---|
+| `GET /api/iris/bridge/update` / `bridge_update_status` | `{}` | Return `{ "supported", "reason"?, "update": { "status", "from_version", "to_version", "live_sessions", "can_interrupt", "message", ... } }`. |
+| `POST /api/iris/bridge/update` / `bridge_update_start` | `{ "channel": "stable" \| "main", "interrupt"?: false }` | Download and verify the official update package, stage it inside `.iris-update/`, and spawn a detached worker to back up, swap, restart, verify health, and roll back on failure. |
+| `POST /api/iris/bridge/update/interrupt` / `bridge_update_interrupt` | `{}` | Signal a `waiting_for_idle` worker to interrupt live sessions and restart immediately. |
+
+- **Strict input and source allowlist:** Only `channel` (`"stable"` or `"main"`) and optional boolean `interrupt` are accepted; any extra field, URL, path, command, or commit ID is rejected with HTTP `400`. Downloads happen strictly over HTTPS from the hardcoded `SmelterLabs/iris` repository (`stable` verifies `iris-gateway-bridge.tar.gz` against `iris-gateway-bridge.tar.gz.sha256` in constant time plus GitHub's asset digest when present; `main` verifies the `refs/heads/main` tarball's PAX `comment` commit SHA against `branches/main`).
+- **Archive, version, and folder safety:** Refuses older versions (downgrades), symlinks/hardlinks/special entries, absolute paths, `..`, unexpected filenames, oversize entries, and Python syntax errors before touching any installed file. Writes only inside existing enabled `iris-gateway-bridge` directories (the root Hermes home and named profiles that already have the plugin and have not disabled it). Never touches `config.yaml`.
+- **Detached worker and automatic rollback:** Because restarting the gateway kills the process handling the HTTP/RPC request, the swap, `hermes gateway restart`, loopback health verification, and rollback run in a detached subprocess (`bridge_update.py --worker <state.json>`). By default it waits until live sessions finish (`waiting_for_idle`, restoring disk files while waiting so the running gateway stays consistent) and completes on its own even if Iris closes. A second start request while an update is active changes nothing (`already_in_progress: true`). If the gateway does not come back healthy after restarting, the worker restores the previous copy, restarts the gateway back onto it, and records `failed_restored` in plain words.
+- **Authentication:** Every HTTP route uses the gateway's own `_check_auth` and fails closed (`503`) if that check is missing.
+- **Upgrading from pre-`0.14.0` installs:** Plugins installed before `0.14.0` do not have these routes, so each existing gateway needs one manual update to `0.14.0` (or newer) before it can be updated from Iris.
 
 ## Tests
 

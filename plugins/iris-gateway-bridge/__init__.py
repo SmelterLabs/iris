@@ -569,6 +569,13 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
     except Exception as exc:
         logger.warning("iris-gateway-bridge: session search route unavailable: %s", exc)
     try:
+        # Verified self-update routes (see bridge_update.py).
+        from . import bridge_update
+
+        bridge_update.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: bridge update routes unavailable: %s", exc)
+    try:
         # Native WS plugin-rpc-v1 handlers for approvals, fallback chain, account pool, and titles.
         from . import plugin_rpc
 

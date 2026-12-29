@@ -16,6 +16,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Dependent agents** — move or remove a host’s agents with profile conflict checks, not data migration.
 - **Host health** — inspect status and version per host, retry and refresh after partial outages.
 - **Bridge plugin status** — every connected host in **Settings → Hosts & gateways** reports its installed `iris-gateway-bridge` version and whether it is current, behind (naming behind agents on multi-profile hosts), or not installed, while offline or unreachable hosts show as unknown. [Details](docs/transport.md#bridge-plugin-core)
+- **Update a gateway's bridge plugin** — behind hosts with bridge `0.14.0+` offer **Update** in **Settings → Hosts & gateways** with a confirmation naming the host, version delta, gateway restart, and running chats and background tasks; waits for idle by default (explicit opt-in to interrupt), verifies downloaded archives from the official repository, survives Iris closing, rolls back automatically if unhealthy, requires a paired browser on the web, and shows short manual steps for older plugins. [Details](docs/transport.md#bridge-plugin-core)
 
 ## Browse and organize sessions
 
@@ -615,6 +616,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Plugin installation** — The plugin is copied into the gateway's Hermes home, enabled and loaded on restart. Iris can sync it for a gateway on the same computer.
 - **Version and fingerprint reporting** — `bridge_info.py` embeds the `plugin.yaml` version and line-ending-insensitive SHA-256 code fingerprint in `GET /api/iris/approvals` and WS `plugin.iris-gateway-bridge.approvals` for every profile (`0.14.0`).
+- **Verified self-update** — `bridge_update.py` lets a gateway download and verify official `stable` (checksummed archive) or `main` (commit-verified tarball) updates over HTTPS and apply them with a detached worker, wait-for-idle default, health verification, and automatic rollback without Iris ever sending code or addresses.
 - **Session folder and git fields** — Session rows gain `cwd`, branch, repository root and title source, and `cwd` is stored on create.
 - **Additive, per-module routes** — Routes are added to the gateway's own table under every profile. A module that can't install leaves the others working.
 

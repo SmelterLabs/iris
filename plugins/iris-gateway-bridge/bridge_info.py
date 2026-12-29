@@ -74,6 +74,30 @@ _LOADED_VERSION: Optional[str] = read_plugin_version(PLUGIN_DIR)
 _LOADED_FINGERPRINT: Optional[str] = compute_code_fingerprint(PLUGIN_DIR)
 
 
+def _update_capability_fields() -> dict[str, Any]:
+    """Read self-update capability and latest job state from ``bridge_update`` (fails open)."""
+    try:
+        from . import bridge_update
+    except ImportError:
+        import importlib.util
+
+        path = PLUGIN_DIR / "bridge_update.py"
+        if not path.is_file():
+            return {}
+        try:
+            spec = importlib.util.spec_from_file_location("_iris_bridge_update_meta", path)
+            if spec is None or spec.loader is None:
+                return {}
+            bridge_update = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(bridge_update)
+        except Exception:
+            return {}
+    try:
+        return bridge_update.public_capability_and_state(PLUGIN_DIR)
+    except Exception:
+        return {}
+
+
 def bridge_meta(api_version: int = 1) -> dict[str, Any]:
     """Metadata dict embedded under ``"bridge"`` in HTTP and ``plugin-rpc-v1`` replies."""
     meta: dict[str, Any] = {"version": api_version}
@@ -81,4 +105,5 @@ def bridge_meta(api_version: int = 1) -> dict[str, Any]:
         meta["plugin_version"] = _LOADED_VERSION
     if _LOADED_FINGERPRINT:
         meta["fingerprint"] = _LOADED_FINGERPRINT
+    meta.update(_update_capability_fields())
     return meta

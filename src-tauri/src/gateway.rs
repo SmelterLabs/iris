@@ -2046,6 +2046,40 @@ impl GatewayClient {
         }
     }
 
+    /// Authenticated JSON request to a root-level bridge route on a host (e.g.
+    /// `/api/iris/bridge/update`). Uses the host's configured bearer token from the OS secret store.
+    pub(crate) async fn host_bridge_json(
+        &self,
+        cfg: &IrisConfig,
+        host_id: &str,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+    ) -> Result<Value, GatewayError> {
+        let host = cfg
+            .hosts
+            .iter()
+            .find(|h| h.id == host_id)
+            .ok_or_else(|| GatewayError::Http(format!("unknown host id '{host_id}'")))?;
+        let base_url = host.base_url.trim_end_matches('/');
+        let rel = if path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("/{path}")
+        };
+        let url = format!("{base_url}{rel}");
+        let mut req = self
+            .authed_request(&self.http, method, &url, host)?
+            .timeout(timeout);
+        if let Some(payload) = body {
+            req = req
+                .header(CONTENT_TYPE, "application/json")
+                .json(payload);
+        }
+        Self::send_json(req).await
+    }
+
     pub async fn list_pending_approvals(&self, cfg: &IrisConfig) -> Vec<GatewayPendingApproval> {
         let futs = cfg.agents.iter().map(|agent| {
             let agent_id = agent.id.clone();

@@ -19,6 +19,7 @@ def _load_plugin_pkg():
         sys.modules[pkg_name] = pkg
     for mod_name in (
         "bridge_info",
+        "bridge_update",
         "approvals",
         "model_chain",
         "delegation_defaults",

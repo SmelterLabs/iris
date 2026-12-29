@@ -9,6 +9,7 @@ import {
   countLabel,
   describeConnectionTest,
   describeHostBridgePlugin,
+  describeHostBridgeUpdateState,
   describeHostHealth,
   effectiveProjectName,
   emptyHostForm,
@@ -557,11 +558,12 @@ describe('describeHostBridgePlugin', () => {
         bridgePlugin: { state: 'behind', version: '0.12.0', expectedVersion: '0.14.0' },
       }),
     ]) {
-      expect(describeHostBridgePlugin(h)).toEqual({
+      expect(describeHostBridgePlugin(h)).toMatchObject({
         state: 'unknown',
         tone: 'dim',
         text: 'Bridge plugin: unknown',
         detail: null,
+        selfUpdateSupported: false,
       });
     }
   });
@@ -571,7 +573,7 @@ describe('describeHostBridgePlugin', () => {
       describeHostBridgePlugin(
         health({ bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0' } }),
       ),
-    ).toEqual({
+    ).toMatchObject({
       state: 'current',
       tone: 'ok',
       text: 'Bridge plugin: v0.14.0 · current',
@@ -582,7 +584,7 @@ describe('describeHostBridgePlugin', () => {
       describeHostBridgePlugin(
         health({ bridgePlugin: { state: 'not_installed', version: null, expectedVersion: '0.14.0' } }),
       ),
-    ).toEqual({
+    ).toMatchObject({
       state: 'not_installed',
       tone: 'dim',
       text: 'Bridge plugin: not installed',
@@ -597,6 +599,7 @@ describe('describeHostBridgePlugin', () => {
             version: '0.13.0',
             expectedVersion: '0.14.0',
             behindAgents: ['Juniper'],
+            selfUpdateSupported: true,
             agents: [
               { agentId: 'a1', agentName: 'Atlas', profile: null, state: 'current', version: '0.14.0' },
               { agentId: 'a2', agentName: 'Juniper', profile: 'research', state: 'behind', version: '0.13.0' },
@@ -604,11 +607,12 @@ describe('describeHostBridgePlugin', () => {
           },
         }),
       ),
-    ).toEqual({
+    ).toMatchObject({
       state: 'behind',
       tone: 'warn',
       text: 'Bridge plugin: v0.13.0 · behind (Iris carries v0.14.0)',
       detail: 'Behind on Juniper (v0.13.0).',
+      selfUpdateSupported: true,
     });
 
     expect(
@@ -622,11 +626,12 @@ describe('describeHostBridgePlugin', () => {
           },
         }),
       ),
-    ).toEqual({
+    ).toMatchObject({
       state: 'behind',
       tone: 'warn',
       text: 'Bridge plugin: older version · behind (Iris carries v0.14.0)',
       detail: 'Behind on Orion.',
+      selfUpdateSupported: false,
     });
 
     expect(
@@ -651,11 +656,60 @@ describe('describeHostBridgePlugin', () => {
           },
         }),
       ),
-    ).toEqual({
+    ).toMatchObject({
       state: 'behind',
       tone: 'warn',
       text: 'Bridge plugin: v0.14.0 · behind (code differs from this build)',
       detail: 'Behind on Atlas (v0.14.0, code differs).',
+    });
+  });
+
+  it('describes waiting, updated, and failed_restored self-update job states in plain words', () => {
+    expect(describeHostBridgeUpdateState(null)).toBeNull();
+    expect(describeHostBridgeUpdateState({ status: 'idle' })).toBeNull();
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'waiting_for_idle',
+        liveSessions: 2,
+        canInterrupt: true,
+        message: 'Waiting for 2 live chats to finish before restarting the gateway…',
+      }),
+    ).toMatchObject({
+      status: 'waiting_for_idle',
+      tone: 'warn',
+      active: true,
+      canInterrupt: true,
+      title: 'Waiting for 2 live chats to finish before restarting',
+    });
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'updated',
+        toVersion: '0.15.0',
+        message: 'Updated bridge plugin from v0.14.0 to v0.15.0.',
+      }),
+    ).toMatchObject({
+      status: 'updated',
+      tone: 'ok',
+      active: false,
+      canInterrupt: false,
+      title: 'Updated bridge plugin to v0.15.0',
+    });
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'failed_restored',
+        fromVersion: '0.14.0',
+        toVersion: '0.15.0',
+        message: 'Gateway did not come back healthy. The v0.14.0 bridge plugin was restored.',
+      }),
+    ).toMatchObject({
+      status: 'failed_restored',
+      tone: 'err',
+      active: false,
+      canInterrupt: false,
+      title: 'Update failed — previous bridge plugin restored',
     });
   });
 });

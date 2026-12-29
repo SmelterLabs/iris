@@ -11,6 +11,7 @@ pub mod background_tasks;
 #[cfg(test)]
 mod bridge_fingerprint;
 pub mod bridge_plugin;
+pub mod bridge_update;
 #[cfg(test)]
 mod build_git;
 #[cfg(feature = "desktop")]
@@ -2250,6 +2251,10 @@ pub fn run() {
             workspace_settings::settings_clear_host_token,
             workspace_settings::settings_test_host_connection,
             workspace_settings::settings_list_host_profiles,
+            bridge_update::inspect_host_bridge_update,
+            bridge_update::start_host_bridge_update,
+            bridge_update::interrupt_host_bridge_update,
+            bridge_update::get_host_bridge_update_status,
             workspace_settings::settings_create_agent,
             workspace_settings::settings_update_agent,
             workspace_settings::settings_remove_agent,

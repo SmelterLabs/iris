@@ -22,6 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import build_plugin_archive
 import check_release_paths
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -84,9 +85,18 @@ def main() -> int:
         return 2
     # `dist` is compressed inside the program, so it is checked at its source.
     result = check_release_paths.main([str(installers[0]), str(ROOT / "dist")])
-    if result == 0:
-        print(f"ready to publish: {installers[0]}")
-    return result
+    if result != 0:
+        return result
+    archive, checksum, _ = build_plugin_archive.build_plugin_archive(
+        build_plugin_archive.PLUGIN_SRC, INSTALLERS
+    )
+    archive_check = check_release_paths.main([str(archive)])
+    if archive_check != 0:
+        return archive_check
+    print(f"ready to publish: {installers[0]}")
+    print(f"ready to publish: {archive}")
+    print(f"ready to publish: {checksum}")
+    return 0
 
 
 if __name__ == "__main__":

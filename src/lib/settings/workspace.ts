@@ -8,6 +8,7 @@ import { normalizePathKey, trimEndSlashes } from '../sessions';
 import type {
   AgentConfig,
   BridgePluginState,
+  BridgeUpdateJobState,
   HostHealthStatus,
   ProjectConfig,
   SessionConnectionMode,
@@ -415,6 +416,134 @@ export interface HostBridgePluginView {
   tone: Tone;
   text: string;
   detail: string | null;
+  selfUpdateSupported: boolean;
+  selfUpdateReason: string | null;
+  updateState: BridgeUpdateJobState | null;
+}
+
+export interface HostBridgeUpdateView {
+  status: string;
+  tone: Tone;
+  title: string;
+  detail: string | null;
+  active: boolean;
+  canInterrupt: boolean;
+}
+
+export const ACTIVE_BRIDGE_UPDATE_STATUSES = new Set([
+  'queued',
+  'downloading',
+  'staging',
+  'restarting',
+  'waiting_for_idle',
+  'verifying',
+  'restoring',
+]);
+
+export const MANUAL_BRIDGE_UPDATE_STEPS: readonly string[] = [
+  'Download or copy the latest plugins/iris-gateway-bridge/ files onto that gateway host.',
+  'Replace the files in ~/.hermes/plugins/iris-gateway-bridge/ (and each named profile that uses the plugin).',
+  'Restart the gateway on that host (for example: hermes gateway restart).',
+];
+
+export function isBridgeUpdateActive(state: BridgeUpdateJobState | null | undefined): boolean {
+  return Boolean(state && ACTIVE_BRIDGE_UPDATE_STATUSES.has(state.status));
+}
+
+export function describeHostBridgeUpdateState(
+  state: BridgeUpdateJobState | null | undefined,
+): HostBridgeUpdateView | null {
+  if (!state || !state.status || state.status === 'idle') return null;
+  const toVer = formatVersionTag(state.toVersion);
+  const fromVer = formatVersionTag(state.fromVersion);
+  const msg = state.message?.trim() || null;
+
+  switch (state.status) {
+    case 'queued':
+    case 'downloading':
+    case 'staging':
+      return {
+        status: state.status,
+        tone: 'dim',
+        title: toVer ? `Preparing bridge plugin ${toVer}…` : 'Preparing bridge plugin update…',
+        detail: msg,
+        active: true,
+        canInterrupt: false,
+      };
+    case 'restarting':
+      return {
+        status: state.status,
+        tone: 'dim',
+        title: toVer ? `Restarting gateway for ${toVer}…` : 'Restarting gateway…',
+        detail: msg,
+        active: true,
+        canInterrupt: false,
+      };
+    case 'waiting_for_idle': {
+      const live = state.liveSessions;
+      const title =
+        typeof live === 'number' && live > 0
+          ? `Waiting for ${countLabel(live, 'live chat')} to finish before restarting`
+          : 'Waiting for running work to finish before restarting';
+      const detail =
+        msg && !msg.toLowerCase().startsWith('waiting for ')
+          ? msg
+          : 'The gateway will restart on its own once live chats finish, even if you close Iris.';
+      return {
+        status: state.status,
+        tone: 'warn',
+        title,
+        detail,
+        active: true,
+        canInterrupt: state.canInterrupt !== false,
+      };
+    }
+    case 'verifying':
+      return {
+        status: state.status,
+        tone: 'dim',
+        title: toVer ? `Checking gateway health on ${toVer}…` : 'Checking gateway health…',
+        detail: msg,
+        active: true,
+        canInterrupt: false,
+      };
+    case 'restoring':
+      return {
+        status: state.status,
+        tone: 'warn',
+        title: fromVer ? `Restoring previous bridge plugin (${fromVer})…` : 'Restoring previous bridge plugin…',
+        detail: msg,
+        active: true,
+        canInterrupt: false,
+      };
+    case 'updated':
+      return {
+        status: state.status,
+        tone: 'ok',
+        title: toVer ? `Updated bridge plugin to ${toVer}` : 'Bridge plugin updated',
+        detail: msg,
+        active: false,
+        canInterrupt: false,
+      };
+    case 'failed_restored':
+      return {
+        status: state.status,
+        tone: 'err',
+        title: 'Update failed — previous bridge plugin restored',
+        detail: msg,
+        active: false,
+        canInterrupt: false,
+      };
+    default:
+      return {
+        status: state.status,
+        tone: 'dim',
+        title: `Bridge update: ${state.status}`,
+        detail: msg,
+        active: false,
+        canInterrupt: false,
+      };
+  }
 }
 
 function formatVersionTag(raw: string | null | undefined): string | null {
@@ -439,18 +568,41 @@ export function describeHostBridgePlugin(
     health.status === 'offline' ||
     health.status === 'error'
   ) {
-    return { state: 'unknown', tone: 'dim', text: 'Bridge plugin: unknown', detail: null };
+    return {
+      state: 'unknown',
+      tone: 'dim',
+      text: 'Bridge plugin: unknown',
+      detail: null,
+      selfUpdateSupported: false,
+      selfUpdateReason: null,
+      updateState: null,
+    };
   }
   const bridge = health.bridgePlugin;
   if (!bridge || bridge.state === 'unknown') {
-    return { state: 'unknown', tone: 'dim', text: 'Bridge plugin: unknown', detail: null };
+    return {
+      state: 'unknown',
+      tone: 'dim',
+      text: 'Bridge plugin: unknown',
+      detail: null,
+      selfUpdateSupported: false,
+      selfUpdateReason: null,
+      updateState: null,
+    };
   }
+  const selfUpdateSupported = Boolean(bridge.selfUpdateSupported);
+  const selfUpdateReason = bridge.selfUpdateReason?.trim() || null;
+  const updateState = bridge.updateState && bridge.updateState.status !== 'idle' ? bridge.updateState : null;
+
   if (bridge.state === 'not_installed') {
     return {
       state: 'not_installed',
       tone: 'dim',
       text: 'Bridge plugin: not installed',
       detail: null,
+      selfUpdateSupported: false,
+      selfUpdateReason: null,
+      updateState: null,
     };
   }
   const ver = formatVersionTag(bridge.version);
@@ -463,6 +615,9 @@ export function describeHostBridgePlugin(
       tone: 'ok',
       text: ver ? `Bridge plugin: ${ver} · current` : 'Bridge plugin: current',
       detail: missingAgents.length > 0 ? `Not installed on ${missingAgents.join(', ')}.` : null,
+      selfUpdateSupported,
+      selfUpdateReason,
+      updateState,
     };
   }
   // Behind
@@ -486,7 +641,15 @@ export function describeHostBridgePlugin(
       : bridge.behindAgents && bridge.behindAgents.length > 0
         ? `Behind on ${bridge.behindAgents.join(', ')}.`
         : null;
-  return { state: 'behind', tone: 'warn', text, detail };
+  return {
+    state: 'behind',
+    tone: 'warn',
+    text,
+    detail,
+    selfUpdateSupported,
+    selfUpdateReason,
+    updateState,
+  };
 }
 
 /** Heading and tone for a connection test result; the result's own message gives the detail. */

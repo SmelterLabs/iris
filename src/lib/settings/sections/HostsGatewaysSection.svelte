@@ -1,22 +1,38 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import BridgeUpdateDialog from '../../components/BridgeUpdateDialog.svelte';
   import FolderChooser from '../../components/FolderChooser.svelte';
-  import { getHostHealth, getHostsHealth, getSessionLinks } from '../../ipc';
+  import {
+    getHostHealth,
+    getHostsHealth,
+    getSessionLinks,
+    inspectHostBridgeUpdate,
+    interruptHostBridgeUpdate,
+    startHostBridgeUpdate,
+  } from '../../ipc';
   import { onEventsMissed } from '../../transport';
-  import type { HostHealthStatus, SessionLinkStatus } from '../../types';
+  import type {
+    BridgeUpdateJobState,
+    BridgeUpdatePlan,
+    HostHealthStatus,
+    SessionLinkStatus,
+  } from '../../types';
   import WorkspaceField from '../WorkspaceField.svelte';
   import type { SettingsSectionProps } from '../types';
   import {
     DEFAULT_RESTART_TIMEOUT_SECS,
+    MANUAL_BRIDGE_UPDATE_STEPS,
     agentsOnHost,
     baseUrlWarning,
     countLabel,
     describeConnectionTest,
     describeHostBridgePlugin,
+    describeHostBridgeUpdateState,
     describeHostHealth,
     describeHostSessionLink,
     emptyHostForm,
     hostFormFrom,
+    isBridgeUpdateActive,
     isSameAddress,
     parseCommandError,
     reassignConflict,
@@ -99,6 +115,18 @@
   let removeError = $state<string | null>(null);
   let removing = $state(false);
 
+  // Bridge plugin self-update dialog & per-host status state.
+  let updateTargetHost = $state<HostView | null>(null);
+  let updatePlan = $state<BridgeUpdatePlan | null>(null);
+  let updateInspecting = $state(false);
+  let updateSubmitting = $state(false);
+  let updateDialogError = $state<string | null>(null);
+  let hostUpdateOverrides = $state<Record<string, BridgeUpdateJobState>>({});
+  let hostUpdateErrors = $state<Record<string, string>>({});
+  let confirmingInterruptHostId = $state<string | null>(null);
+  let interruptingHostId = $state<string | null>(null);
+  let activeUpdateTimer: ReturnType<typeof setInterval> | null = null;
+
   let alive = true;
   let nextProbeGen = 0;
   const inFlightHosts = new Set<string>();
@@ -140,6 +168,154 @@
     for (const id of [...inFlightHosts]) {
       if (!activeIds.has(id)) inFlightHosts.delete(id);
     }
+    const nextOverrides: Record<string, BridgeUpdateJobState> = {};
+    let overridesChanged = false;
+    for (const [id, st] of Object.entries(hostUpdateOverrides)) {
+      if (activeIds.has(id)) nextOverrides[id] = st;
+      else overridesChanged = true;
+    }
+    if (overridesChanged) hostUpdateOverrides = nextOverrides;
+  }
+
+  function reconcileUpdateOverride(status: HostHealthStatus) {
+    const override = hostUpdateOverrides[status.hostId];
+    if (!override) return;
+    const reported = status.bridgePlugin?.updateState;
+    if (reported && reported.status !== 'idle') {
+      const repAt = reported.updatedAt ?? 0;
+      const ovAt = override.updatedAt ?? 0;
+      if (repAt >= ovAt || !isBridgeUpdateActive(reported)) {
+        const { [status.hostId]: _drop, ...rest } = hostUpdateOverrides;
+        hostUpdateOverrides = rest;
+      }
+    } else if (status.bridgePlugin?.state === 'current' && !isBridgeUpdateActive(override)) {
+      const { [status.hostId]: _drop, ...rest } = hostUpdateOverrides;
+      hostUpdateOverrides = rest;
+    }
+  }
+
+  function effectiveUpdateStateFor(hostId: string): BridgeUpdateJobState | null {
+    const override = hostUpdateOverrides[hostId];
+    const reported = health[hostId]?.bridgePlugin?.updateState;
+    if (override && reported && reported.status !== 'idle') {
+      if ((reported.updatedAt ?? 0) >= (override.updatedAt ?? 0)) return reported;
+      return override;
+    }
+    return override ?? (reported && reported.status !== 'idle' ? reported : null);
+  }
+
+  function syncActiveUpdatePolling() {
+    const activeIds = hosts
+      .filter((h) => isBridgeUpdateActive(effectiveUpdateStateFor(h.id)))
+      .map((h) => h.id);
+    if (activeIds.length === 0) {
+      if (activeUpdateTimer !== null) {
+        clearInterval(activeUpdateTimer);
+        activeUpdateTimer = null;
+      }
+      return;
+    }
+    if (activeUpdateTimer === null) {
+      activeUpdateTimer = setInterval(() => {
+        if (!alive || !isOnScreen()) return;
+        const currentActive = hosts
+          .filter((h) => isBridgeUpdateActive(effectiveUpdateStateFor(h.id)))
+          .map((h) => h.id);
+        if (currentActive.length === 0) {
+          syncActiveUpdatePolling();
+          return;
+        }
+        for (const id of currentActive) void probeHost(id, true);
+      }, 3_000);
+    }
+  }
+
+  async function openBridgeUpdate(host: HostView) {
+    updateTargetHost = host;
+    updatePlan = null;
+    updateDialogError = null;
+    updateInspecting = true;
+    updateSubmitting = false;
+    try {
+      const plan = await inspectHostBridgeUpdate(host.id);
+      if (!alive || updateTargetHost?.id !== host.id) return;
+      updatePlan = plan;
+    } catch (err) {
+      if (!alive || updateTargetHost?.id !== host.id) return;
+      updateDialogError = parseCommandError(err).message;
+    } finally {
+      if (alive && updateTargetHost?.id === host.id) updateInspecting = false;
+    }
+  }
+
+  function closeBridgeUpdate() {
+    if (updateSubmitting) return;
+    updateTargetHost = null;
+    updatePlan = null;
+    updateDialogError = null;
+    updateInspecting = false;
+  }
+
+  async function confirmBridgeUpdate(interrupt: boolean) {
+    const host = updateTargetHost;
+    if (!host || updateSubmitting) return;
+    updateSubmitting = true;
+    updateDialogError = null;
+    try {
+      const res = await startHostBridgeUpdate(host.id, {
+        channel: updatePlan?.channel ?? null,
+        interrupt,
+      });
+      if (!alive) return;
+      const { [host.id]: _dropErr, ...restErrors } = hostUpdateErrors;
+      hostUpdateErrors = restErrors;
+      if (res.update) {
+        hostUpdateOverrides = { ...hostUpdateOverrides, [host.id]: res.update };
+      } else if (res.alreadyUpToDate) {
+        hostUpdateOverrides = {
+          ...hostUpdateOverrides,
+          [host.id]: {
+            status: 'updated',
+            toVersion: updatePlan?.toVersion ?? null,
+            message: 'Bridge plugin is already up to date.',
+            canInterrupt: false,
+            updatedAt: Math.floor(Date.now() / 1000),
+          },
+        };
+      }
+      updateTargetHost = null;
+      updatePlan = null;
+      updateDialogError = null;
+      syncActiveUpdatePolling();
+      void probeHost(host.id, true);
+    } catch (err) {
+      if (!alive) return;
+      updateDialogError = parseCommandError(err).message;
+    } finally {
+      if (alive) updateSubmitting = false;
+    }
+  }
+
+  async function confirmInterruptBridgeUpdate(host: HostView) {
+    if (interruptingHostId) return;
+    interruptingHostId = host.id;
+    const { [host.id]: _dropErr, ...restErrors } = hostUpdateErrors;
+    hostUpdateErrors = restErrors;
+    try {
+      const res = await interruptHostBridgeUpdate(host.id);
+      if (!alive) return;
+      if (res.update) {
+        hostUpdateOverrides = { ...hostUpdateOverrides, [host.id]: res.update };
+      }
+      confirmingInterruptHostId = null;
+      syncActiveUpdatePolling();
+      void probeHost(host.id, true);
+    } catch (err) {
+      if (!alive) return;
+      hostUpdateErrors = { ...hostUpdateErrors, [host.id]: parseCommandError(err).message };
+    } finally {
+      if (alive) interruptingHostId = null;
+    }
   }
 
   async function refreshSessionLinks() {
@@ -167,7 +343,11 @@
       const activeIds = new Set(hosts.map((h) => h.id));
       const filtered = list.filter((h) => activeIds.has(h.hostId));
       health = Object.fromEntries(filtered.map((h) => [h.hostId, h]));
-      for (const h of filtered) props.onHostHealthUpdate?.(h);
+      for (const h of filtered) {
+        reconcileUpdateOverride(h);
+        props.onHostHealthUpdate?.(h);
+      }
+      syncActiveUpdatePolling();
     } catch {
       // Keep the last known status; the next tick tries again.
     } finally {
@@ -186,7 +366,9 @@
       if (!alive || hostGenerations.get(hostId) !== gen) return;
       if (!hosts.some((h) => h.id === hostId)) return;
       health = { ...health, [hostId]: status };
+      reconcileUpdateOverride(status);
       props.onHostHealthUpdate?.(status);
+      syncActiveUpdatePolling();
     } catch (err) {
       if (!alive || hostGenerations.get(hostId) !== gen) return;
       if (isUnknownCommandError(err)) {
@@ -263,6 +445,10 @@
       stopListening?.();
       stopMissed();
       clearInterval(timer);
+      if (activeUpdateTimer !== null) {
+        clearInterval(activeUpdateTimer);
+        activeUpdateTimer = null;
+      }
       inFlightHosts.clear();
       hostGenerations.clear();
       bulkHealthGen += 1;
@@ -730,17 +916,104 @@
             {/if}
           {/if}
           {#if bridge}
+            {@const rawUpdateState = effectiveUpdateStateFor(host.id)}
+            {@const updateView = describeHostBridgeUpdateState(rawUpdateState)}
+            {@const updateActive = Boolean(updateView?.active)}
+            {@const hostErr = hostUpdateErrors[host.id]}
             <div
-              class="mt-1 flex items-center gap-1.5 text-[11px] iris-muted"
+              class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] iris-muted"
               data-bridge-plugin
               data-bridge-state={bridge.state}
             >
-              <span class="h-1.5 w-1.5 shrink-0 rounded-full {DOT[bridge.tone]}" aria-hidden="true"></span>
-              <span>{bridge.text}</span>
+              <span class="inline-flex items-center gap-1.5">
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full {DOT[bridge.tone]}" aria-hidden="true"></span>
+                <span>{bridge.text}</span>
+              </span>
+              {#if bridge.state === 'behind' && bridge.selfUpdateSupported && !updateActive}
+                <button
+                  type="button"
+                  class="iris-control px-2 py-0.5 text-[11px] font-medium"
+                  data-bridge-update-btn={host.id}
+                  onclick={() => void openBridgeUpdate(host)}
+                >
+                  Update
+                </button>
+              {/if}
             </div>
             {#if bridge.detail}
               <div class="mt-0.5 break-words text-[11px] leading-relaxed iris-dim" data-bridge-detail>
                 {bridge.detail}
+              </div>
+            {/if}
+            {#if updateView}
+              <div
+                class="{TINT[updateView.tone]} mt-1.5 rounded-lg px-2.5 py-2 text-[11px] leading-relaxed"
+                role={updateView.tone === 'err' ? 'alert' : 'status'}
+                data-bridge-update-status={updateView.status}
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="font-medium">{updateView.title}</span>
+                  {#if updateView.canInterrupt && confirmingInterruptHostId !== host.id}
+                    <button
+                      type="button"
+                      class="iris-control px-2 py-0.5 text-[11px] disabled:opacity-50"
+                      data-bridge-interrupt-btn={host.id}
+                      disabled={interruptingHostId === host.id}
+                      onclick={() => (confirmingInterruptHostId = host.id)}
+                    >
+                      Restart now
+                    </button>
+                  {/if}
+                </div>
+                {#if updateView.detail && updateView.detail !== updateView.title}
+                  <div class="mt-0.5 break-words opacity-90">{updateView.detail}</div>
+                {/if}
+                {#if updateView.canInterrupt && confirmingInterruptHostId === host.id}
+                  <div class="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-current/15 pt-2">
+                    <span>Interrupt live chats on {host.name} and restart now?</span>
+                    <span class="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        class="iris-control px-2 py-0.5 text-[11px]"
+                        disabled={interruptingHostId === host.id}
+                        onclick={() => (confirmingInterruptHostId = null)}
+                      >
+                        Keep waiting
+                      </button>
+                      <button
+                        type="button"
+                        class="iris-btn-danger px-2 py-0.5 text-[11px] disabled:opacity-50"
+                        data-bridge-interrupt-confirm={host.id}
+                        disabled={interruptingHostId === host.id}
+                        onclick={() => void confirmInterruptBridgeUpdate(host)}
+                      >
+                        {interruptingHostId === host.id ? 'Restarting…' : 'Interrupt & restart'}
+                      </button>
+                    </span>
+                  </div>
+                {/if}
+              </div>
+            {/if}
+            {#if hostErr}
+              <div class="iris-tint-err mt-1.5 rounded-lg px-2.5 py-1.5 text-[11px]" role="alert">
+                {hostErr}
+              </div>
+            {/if}
+            {#if bridge.state === 'behind' && !bridge.selfUpdateSupported && !updateActive}
+              <div
+                class="iris-card-subtle mt-1.5 rounded-lg px-2.5 py-2 text-[11px] leading-relaxed"
+                data-bridge-manual-steps={host.id}
+              >
+                <div class="font-medium iris-text">
+                  {bridge.selfUpdateReason
+                    ? bridge.selfUpdateReason
+                    : 'Manual update needed on this host first:'}
+                </div>
+                <ol class="mt-1 list-decimal space-y-0.5 pl-4 iris-muted">
+                  {#each MANUAL_BRIDGE_UPDATE_STEPS as step}
+                    <li>{step}</li>
+                  {/each}
+                </ol>
               </div>
             {/if}
           {/if}
@@ -951,4 +1224,16 @@
       {/if}
     </div>
   {/each}
+
+  {#if updateTargetHost}
+    <BridgeUpdateDialog
+      hostName={updateTargetHost.name}
+      plan={updatePlan}
+      loading={updateInspecting}
+      submitting={updateSubmitting}
+      error={updateDialogError}
+      onCancel={closeBridgeUpdate}
+      onConfirm={(interrupt) => void confirmBridgeUpdate(interrupt)}
+    />
+  {/if}
 </div>

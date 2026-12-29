@@ -40,6 +40,29 @@ pub enum BridgePluginState {
     Unknown,
 }
 
+/// Durable self-update job state reported by a gateway's bridge plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeUpdateJobState {
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_sessions: Option<u32>,
+    #[serde(default)]
+    pub can_interrupt: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
+}
+
 /// Raw result of probing one profile's bridge endpoint/RPC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProfileBridgeProbe {
@@ -48,6 +71,9 @@ pub enum ProfileBridgeProbe {
     Installed {
         version: Option<String>,
         fingerprint: Option<String>,
+        self_update: bool,
+        self_update_reason: Option<String>,
+        update_state: Option<BridgeUpdateJobState>,
     },
     /// The gateway answered cleanly that the bridge route/RPC is absent (404/405/501 or -32601).
     NotInstalled,
@@ -81,6 +107,15 @@ pub struct HostBridgePluginStatus {
     pub behind_agents: Vec<String>,
     #[serde(default)]
     pub agents: Vec<AgentBridgePluginStatus>,
+    /// True when the installed bridge plugin advertises verified in-app self-update support.
+    #[serde(default)]
+    pub self_update_supported: bool,
+    /// Plain-English explanation when the plugin cannot restart its gateway automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_update_reason: Option<String>,
+    /// Durable state of the most recent bridge self-update job on this host, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_state: Option<BridgeUpdateJobState>,
 }
 
 impl HostBridgePluginStatus {
@@ -92,12 +127,56 @@ impl HostBridgePluginStatus {
             fingerprint_mismatch: false,
             behind_agents: Vec::new(),
             agents: Vec::new(),
+            self_update_supported: false,
+            self_update_reason: None,
+            update_state: None,
         }
     }
 }
 
-/// Extract bridge version and fingerprint from an approvals JSON response (either HTTP
-/// `GET /api/iris/approvals` or native WS `plugin.iris-gateway-bridge.approvals`).
+/// Parse the `update_state` object from a gateway bridge response.
+pub fn parse_update_job_state(raw: &Value) -> Option<BridgeUpdateJobState> {
+    let obj = raw.as_object()?;
+    let status = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let str_field = |k: &str| {
+        obj.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    Some(BridgeUpdateJobState {
+        status,
+        job_id: str_field("job_id").or_else(|| str_field("jobId")),
+        channel: str_field("channel"),
+        from_version: str_field("from_version").or_else(|| str_field("fromVersion")),
+        to_version: str_field("to_version").or_else(|| str_field("toVersion")),
+        message: str_field("message"),
+        live_sessions: obj
+            .get("live_sessions")
+            .or_else(|| obj.get("liveSessions"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        can_interrupt: obj
+            .get("can_interrupt")
+            .or_else(|| obj.get("canInterrupt"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        updated_at: obj
+            .get("updated_at")
+            .or_else(|| obj.get("updatedAt"))
+            .and_then(Value::as_u64),
+    })
+}
+
+/// Extract bridge version, fingerprint, and self-update capability/state from an approvals
+/// JSON response (either HTTP `GET /api/iris/approvals` or native WS
+/// `plugin.iris-gateway-bridge.approvals`).
 pub fn extract_bridge_probe(raw: &Value) -> ProfileBridgeProbe {
     let bridge = raw.get("bridge");
     let version = bridge
@@ -112,9 +191,26 @@ pub fn extract_bridge_probe(raw: &Value) -> ProfileBridgeProbe {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase());
+    let self_update = bridge
+        .and_then(|b| b.get("self_update"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let self_update_reason = bridge
+        .and_then(|b| b.get("self_update_reason"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let update_state = bridge
+        .and_then(|b| b.get("update_state"))
+        .and_then(parse_update_job_state)
+        .filter(|st| st.status != "idle");
     ProfileBridgeProbe::Installed {
         version,
         fingerprint,
+        self_update,
+        self_update_reason,
+        update_state,
     }
 }
 
@@ -162,6 +258,7 @@ pub fn evaluate_profile(
         ProfileBridgeProbe::Installed {
             version,
             fingerprint,
+            ..
         } => {
             let Some(expected) = parse_semver(&bundled.version) else {
                 return (BridgePluginState::Unknown, version.clone(), false);
@@ -216,7 +313,31 @@ pub fn evaluate_host(
 
     let mut evaluated = Vec::with_capacity(probes.len());
     let mut agents = Vec::new();
+    let mut self_update_supported = false;
+    let mut self_update_reason: Option<String> = None;
+    let mut update_state: Option<BridgeUpdateJobState> = None;
     for (target, probe) in probes {
+        if let ProfileBridgeProbe::Installed {
+            self_update,
+            self_update_reason: reason,
+            update_state: job_state,
+            ..
+        } = probe
+        {
+            if *self_update {
+                self_update_supported = true;
+            } else if self_update_reason.is_none() && reason.is_some() {
+                self_update_reason = reason.clone();
+            }
+            if let Some(st) = job_state {
+                let replace = update_state
+                    .as_ref()
+                    .is_none_or(|prev| st.updated_at.unwrap_or(0) >= prev.updated_at.unwrap_or(0));
+                if replace {
+                    update_state = Some(st.clone());
+                }
+            }
+        }
         let (state, version, fp_mismatch) = evaluate_profile(probe, bundled, update_channel);
         if let Some(t) = target {
             agents.push(AgentBridgePluginStatus {
@@ -229,6 +350,9 @@ pub fn evaluate_host(
             });
         }
         evaluated.push((target.as_ref().map(|t| t.agent_name), state, version, fp_mismatch));
+    }
+    if self_update_supported {
+        self_update_reason = None;
     }
 
     let behind_entries: Vec<_> = evaluated
@@ -266,6 +390,9 @@ pub fn evaluate_host(
             fingerprint_mismatch,
             behind_agents,
             agents,
+            self_update_supported,
+            self_update_reason,
+            update_state,
         };
     }
 
@@ -280,6 +407,9 @@ pub fn evaluate_host(
             fingerprint_mismatch: false,
             behind_agents: Vec::new(),
             agents,
+            self_update_supported,
+            self_update_reason,
+            update_state,
         };
     }
 
@@ -301,6 +431,9 @@ pub fn evaluate_host(
             fingerprint_mismatch: false,
             behind_agents: Vec::new(),
             agents,
+            self_update_supported,
+            self_update_reason,
+            update_state,
         };
     }
 
@@ -311,6 +444,9 @@ pub fn evaluate_host(
         fingerprint_mismatch: false,
         behind_agents: Vec::new(),
         agents,
+        self_update_supported: false,
+        self_update_reason: None,
+        update_state: None,
     }
 }
 
@@ -383,29 +519,24 @@ mod tests {
         );
     }
 
+    fn installed(version: Option<&str>, fingerprint: Option<&str>) -> ProfileBridgeProbe {
+        ProfileBridgeProbe::Installed {
+            version: version.map(str::to_string),
+            fingerprint: fingerprint.map(str::to_string),
+            self_update: false,
+            self_update_reason: None,
+            update_state: None,
+        }
+    }
+
     #[test]
     fn evaluates_current_newer_behind_missing_version_and_main_fingerprint() {
         let b = bundled();
-        let same_fp = ProfileBridgeProbe::Installed {
-            version: Some("0.14.0".into()),
-            fingerprint: Some("a".repeat(64)),
-        };
-        let other_fp = ProfileBridgeProbe::Installed {
-            version: Some("0.14.0".into()),
-            fingerprint: Some("b".repeat(64)),
-        };
-        let older = ProfileBridgeProbe::Installed {
-            version: Some("0.13.0".into()),
-            fingerprint: Some("b".repeat(64)),
-        };
-        let newer = ProfileBridgeProbe::Installed {
-            version: Some("0.15.0".into()),
-            fingerprint: Some("c".repeat(64)),
-        };
-        let missing_ver = ProfileBridgeProbe::Installed {
-            version: None,
-            fingerprint: None,
-        };
+        let same_fp = installed(Some("0.14.0"), Some(&"a".repeat(64)));
+        let other_fp = installed(Some("0.14.0"), Some(&"b".repeat(64)));
+        let older = installed(Some("0.13.0"), Some(&"b".repeat(64)));
+        let newer = installed(Some("0.15.0"), Some(&"c".repeat(64)));
+        let missing_ver = installed(None, None);
 
         // Current on both channels when version and fingerprint match.
         assert_eq!(evaluate_profile(&same_fp, &b, "stable"), (BridgePluginState::Current, Some("0.14.0".into()), false));
@@ -446,14 +577,8 @@ mod tests {
             profile: Some("research"),
         });
 
-        let current_probe = ProfileBridgeProbe::Installed {
-            version: Some("0.14.0".into()),
-            fingerprint: Some("a".repeat(64)),
-        };
-        let behind_probe = ProfileBridgeProbe::Installed {
-            version: Some("0.13.0".into()),
-            fingerprint: Some("b".repeat(64)),
-        };
+        let current_probe = installed(Some("0.14.0"), Some(&"a".repeat(64)));
+        let behind_probe = installed(Some("0.13.0"), Some(&"b".repeat(64)));
 
         // One profile behind -> host is behind and names that agent.
         let status = evaluate_host(
@@ -490,7 +615,14 @@ mod tests {
             "bridge": {
                 "version": 1,
                 "plugin_version": "0.14.0",
-                "fingerprint": "ABCD"
+                "fingerprint": "ABCD",
+                "self_update": true,
+                "update_state": {
+                    "status": "waiting_for_idle",
+                    "live_sessions": 2,
+                    "can_interrupt": true,
+                    "message": "Waiting for 2 running chats"
+                }
             },
             "approvals": []
         }));
@@ -499,6 +631,19 @@ mod tests {
             ProfileBridgeProbe::Installed {
                 version: Some("0.14.0".into()),
                 fingerprint: Some("abcd".into()),
+                self_update: true,
+                self_update_reason: None,
+                update_state: Some(BridgeUpdateJobState {
+                    status: "waiting_for_idle".into(),
+                    job_id: None,
+                    channel: None,
+                    from_version: None,
+                    to_version: None,
+                    message: Some("Waiting for 2 running chats".into()),
+                    live_sessions: Some(2),
+                    can_interrupt: true,
+                    updated_at: None,
+                }),
             }
         );
 
@@ -508,6 +653,9 @@ mod tests {
             ProfileBridgeProbe::Installed {
                 version: None,
                 fingerprint: None,
+                self_update: false,
+                self_update_reason: None,
+                update_state: None,
             }
         );
     }

@@ -1491,6 +1491,56 @@ const handlers: Record<string, Handler> = {
   restart_local_gateway: () => ({ action: 'noop', message: 'Preview mode has no gateway to restart.' }),
   dismiss_deploy_error: () => null,
   check_app_updates: ({ channel }) => NO_UPDATE(channel),
+  inspect_host_bridge_update: ({ hostId }) => {
+    const id = str(hostId) ?? '';
+    const host = state.config.hosts.find((h) => h.id === id);
+    if (!host) throw new Error(`unknown host id '${id}'`);
+    return {
+      hostId: host.id,
+      hostName: host.name,
+      channel: state.config.ui.updateChannel === 'main' ? 'main' : 'stable',
+      online: true,
+      bridgeState: 'current',
+      fromVersion: '0.14.0',
+      toVersion: '0.14.0',
+      fingerprintMismatch: false,
+      behindAgents: [],
+      selfUpdateSupported: true,
+      selfUpdateReason: null,
+      updateState: null,
+      runningChats: [],
+      runningTasks: [],
+      activeRuns: 0,
+    };
+  },
+  start_host_bridge_update: ({ hostId }) => ({
+    hostId: str(hostId) ?? '',
+    supported: true,
+    reason: null,
+    alreadyUpToDate: true,
+    alreadyInProgress: false,
+    update: {
+      status: 'updated',
+      message: 'Preview mode has no live gateway to update.',
+      canInterrupt: false,
+    },
+  }),
+  interrupt_host_bridge_update: ({ hostId }) => ({
+    hostId: str(hostId) ?? '',
+    supported: true,
+    reason: null,
+    alreadyUpToDate: false,
+    alreadyInProgress: false,
+    update: null,
+  }),
+  get_host_bridge_update_status: ({ hostId }) => ({
+    hostId: str(hostId) ?? '',
+    supported: true,
+    reason: null,
+    alreadyUpToDate: false,
+    alreadyInProgress: false,
+    update: null,
+  }),
 
   // Sessions
   list_all_sessions: ({ query, hostId }) => {

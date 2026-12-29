@@ -374,6 +374,30 @@ export interface AppBootstrap {
 
 export type BridgePluginState = 'current' | 'behind' | 'not_installed' | 'unknown';
 
+export type BridgeUpdateJobStatus =
+  | 'idle'
+  | 'queued'
+  | 'downloading'
+  | 'staging'
+  | 'restarting'
+  | 'waiting_for_idle'
+  | 'verifying'
+  | 'restoring'
+  | 'updated'
+  | 'failed_restored';
+
+export interface BridgeUpdateJobState {
+  status: BridgeUpdateJobStatus | string;
+  jobId?: string | null;
+  channel?: string | null;
+  fromVersion?: string | null;
+  toVersion?: string | null;
+  message?: string | null;
+  liveSessions?: number | null;
+  canInterrupt?: boolean;
+  updatedAt?: number | null;
+}
+
 export interface AgentBridgePluginStatus {
   agentId: string;
   agentName: string;
@@ -390,6 +414,54 @@ export interface HostBridgePluginStatus {
   fingerprintMismatch?: boolean;
   behindAgents?: string[];
   agents?: AgentBridgePluginStatus[];
+  /** True when the installed bridge plugin advertises verified in-app self-update support. */
+  selfUpdateSupported?: boolean;
+  /** Plain-English reason when the plugin cannot restart its gateway automatically. */
+  selfUpdateReason?: string | null;
+  /** Durable state of the most recent bridge self-update job on this host, if any. */
+  updateState?: BridgeUpdateJobState | null;
+}
+
+export interface BridgeRunningChat {
+  agentId: string;
+  agentName: string;
+  sessionId: string;
+  title?: string | null;
+}
+
+export interface BridgeRunningTask {
+  agentId: string;
+  agentName: string;
+  taskId: string;
+  label: string;
+  state: string;
+}
+
+export interface BridgeUpdatePlan {
+  hostId: string;
+  hostName: string;
+  channel: string;
+  online: boolean;
+  bridgeState: BridgePluginState;
+  fromVersion: string | null;
+  toVersion: string;
+  fingerprintMismatch?: boolean;
+  behindAgents: string[];
+  selfUpdateSupported: boolean;
+  selfUpdateReason?: string | null;
+  updateState?: BridgeUpdateJobState | null;
+  runningChats: BridgeRunningChat[];
+  runningTasks: BridgeRunningTask[];
+  activeRuns: number;
+}
+
+export interface BridgeUpdateResponse {
+  hostId: string;
+  supported: boolean;
+  reason?: string | null;
+  alreadyUpToDate?: boolean;
+  alreadyInProgress?: boolean;
+  update?: BridgeUpdateJobState | null;
 }
 
 export interface HostHealthStatus {
