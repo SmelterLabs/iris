@@ -33,7 +33,7 @@ export interface SubagentMenuActions {
   steer: () => void;
   /** Show the detail view and ask the worker to stop. */
   stop: () => void;
-  /** Open the side-by-side view with this worker on the left. Absent: no item. */
+  /** Open the compare view on this worker's run, this worker first. Absent: no item. */
   compare?: (() => void) | null;
   copyOutput: () => void | Promise<void>;
 }
@@ -86,16 +86,6 @@ export function subagentMenuItems(input: SubagentMenuInput, actions: SubagentMen
   ];
 }
 
-/** The worker a comparison puts beside `subagentId`: the next one in the list, wrapping. */
-export function compareCounterpart(
-  items: readonly Pick<SubagentState, 'subagentId'>[],
-  subagentId: string,
-): string | undefined {
-  const index = items.findIndex((item) => item.subagentId === subagentId);
-  if (index < 0 || items.length < 2) return undefined;
-  return items[(index + 1) % items.length].subagentId;
-}
-
 /**
  * The menu of a worker shown in a list (a pill, a row of the agent pane or of the Agents
  * tab). These surfaces have no steer field or stop button of their own: the items inspect
@@ -106,7 +96,7 @@ export function chatSubagentMenu(
   worker: SubagentState,
   roster: SessionSubagentRoster,
   onInspect?: ((subagentId: string | null) => void) | null,
-  onCompare?: ((leftId?: string, rightId?: string) => void) | null,
+  onCompare?: ((subagentId?: string) => void) | null,
 ): MenuEntry[] {
   const id = worker.subagentId;
   const ask = (kind: 'steer' | 'stop') => () => {
@@ -122,7 +112,7 @@ export function chatSubagentMenu(
       },
       steer: ask('steer'),
       stop: ask('stop'),
-      compare: onCompare ? () => onCompare(id, compareCounterpart(roster.items, id)) : null,
+      compare: onCompare ? () => onCompare(id) : null,
       copyOutput: () =>
         copyText(worker.summary ?? '').catch(() => reportMenuProblem('Could not copy the output.')),
     },

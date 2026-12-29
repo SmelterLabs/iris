@@ -156,7 +156,7 @@ describe('AgentsTab', () => {
     document.querySelector<HTMLButtonElement>('[data-rail-refresh-subagents]')!.click();
     expect(onRefreshSubagents).toHaveBeenCalledTimes(1);
     document.querySelector<HTMLButtonElement>('[data-rail-compare-subagents]')!.click();
-    expect(onCompareSubagents).toHaveBeenCalledWith('sub-a', 'sub-b');
+    expect(onCompareSubagents).toHaveBeenCalledExactlyOnceWith();
   });
 });
 
@@ -202,7 +202,7 @@ describe('right-click on a sub-agent row', () => {
     render({ subagents: twoWorkers(), onCompareSubagents });
     rightClick(row('sub-b'));
     chooseMenuItem('compare');
-    expect(onCompareSubagents).toHaveBeenCalledExactlyOnceWith('sub-b', 'sub-a');
+    expect(onCompareSubagents).toHaveBeenCalledExactlyOnceWith('sub-b');
   });
 
   it('shows Steer and Stop off, with the reason, without the session connection', () => {

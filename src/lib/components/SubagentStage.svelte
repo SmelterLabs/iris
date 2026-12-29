@@ -12,8 +12,8 @@
     anchored?: AnchoredSubagentBatches | null;
     agentId: string;
     sessionId: string;
-    /** Open the 2-up compare view for two of these workers. */
-    onCompare?: (leftId?: string, rightId?: string) => void;
+    /** Open the compare view on a worker's run, that one first; without one, on the current run. */
+    onCompare?: (subagentId?: string) => void;
     taskApi?: BackgroundTaskApi;
     turnActive?: boolean;
     updatedAt?: number;

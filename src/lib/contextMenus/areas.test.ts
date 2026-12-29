@@ -13,7 +13,6 @@ import { statusBarMenuItems } from './statusBar';
 import {
   SUBAGENT_NEEDS_SESSION_CONNECTION,
   SUBAGENT_NOT_TAKING_STEER,
-  compareCounterpart,
   subagentMenuItems,
 } from './subagents';
 import { shellTabMenuItems, terminalMenuItems } from './terminal';
@@ -302,14 +301,6 @@ describe('a sub-agent', () => {
     expect(find(subagentMenuItems({ worker: done, supported: true, workerCount: 1 }, actions()), 'compare')).toBeUndefined();
     const withoutView = { ...actions(), compare: null };
     expect(find(subagentMenuItems({ worker: done, supported: true, workerCount: 3 }, withoutView), 'compare')).toBeUndefined();
-  });
-
-  it('compares a worker with the next one in the list', () => {
-    const items = [{ subagentId: 'a' }, { subagentId: 'b' }, { subagentId: 'c' }];
-    expect(compareCounterpart(items, 'a')).toBe('b');
-    expect(compareCounterpart(items, 'c')).toBe('a');
-    expect(compareCounterpart(items, 'missing')).toBeUndefined();
-    expect(compareCounterpart([{ subagentId: 'a' }], 'a')).toBeUndefined();
   });
 });
 

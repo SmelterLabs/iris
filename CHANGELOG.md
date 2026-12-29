@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Compare shows the whole run:** **Compare** opens a column for every sub-agent of the current run, running or finished, instead of four picked from the whole chat. Up to four are in view and you scroll sideways to the others. Finished sub-agents of earlier runs stay in each column's list, under **Earlier in this chat**. A sub-agent that is still working shows what it is doing, its latest thought and its last steps, where the column used to say only *Still working…*. Only the columns near the view are read, so a large run stays light.
+
 ## [0.6.0] - 2026-12-29
 
 ### Added

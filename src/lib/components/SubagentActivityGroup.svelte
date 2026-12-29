@@ -33,8 +33,8 @@
      * this is for a host that wants to know.
      */
     onInspect?: (subagentId: string | null) => void;
-    /** Open the 2-up compare view for two of these workers. */
-    onCompare?: (leftId?: string, rightId?: string) => void;
+    /** Open the compare view on the run of one of these workers, that one first. */
+    onCompare?: (subagentId?: string) => void;
   }
 
   let { roster, onInspect, onCompare }: Props = $props();
@@ -118,9 +118,9 @@
         <button
           type="button"
           class="iris-subagent-compare iris-focus-ring text-scaled-[11px]"
-          title="Compare two workers side by side"
+          title="Compare the workers of this run side by side"
           data-compare-subagents
-          onclick={() => onCompare(roster.items[0]?.subagentId, roster.items[1]?.subagentId)}
+          onclick={() => onCompare(roster.items[0].subagentId)}
         >
           Compare
         </button>

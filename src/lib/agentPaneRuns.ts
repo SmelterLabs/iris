@@ -104,3 +104,31 @@ export function splitAgentPaneRuns(
     earlierCount: tucked.size,
   };
 }
+
+/**
+ * The workers the compare view opens on: the run `subagentId` belongs to, or the current set
+ * when no worker is named or the named one is part of it.
+ */
+export function compareRun(
+  items: readonly SubagentState[],
+  anchored?: AnchoredSubagentBatches | null,
+  subagentId?: string | null,
+): string[] {
+  const { current } = splitAgentPaneRuns(items, groupAgentPaneRuns(items, anchored));
+  const ids = current.map((item) => item.subagentId);
+  return !subagentId || ids.includes(subagentId) ? ids : runMembers(items, anchored, [subagentId]);
+}
+
+/**
+ * Every worker of the runs that `ids` belong to. An open compare view follows its run with
+ * this: a worker the run gains is included, and a newer run is not.
+ */
+export function runMembers(
+  items: readonly SubagentState[],
+  anchored: AnchoredSubagentBatches | null | undefined,
+  ids: readonly string[],
+): string[] {
+  return groupAgentPaneRuns(items, anchored)
+    .filter((run) => run.items.some((item) => ids.includes(item.subagentId)))
+    .flatMap((run) => run.items.map((item) => item.subagentId));
+}
