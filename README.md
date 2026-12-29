@@ -22,13 +22,13 @@ Iris is a client, not a bundled model or agent server. Your Hermes gateways run 
 - **Local and remote side by side:** Operate local and remote Hermes gateways (`/p/<profile>`) together, switch hosts and agents from one top bar, and reconnect automatically when a gateway restarts or provider accounts change — without restarting Iris.
 - **Organized the way you work:** Two-dial session sidebar (**Group by** Updated, Project, Status, Agent, or None; **Order by** Updated, Created, Status, Name, Project, or Agent) with **Smart Folders**, live status symbols, per-agent unread badges, drag-to-reorder projects and agent chips, and pinning.
 - **Search everything (`Ctrl+K`):** Search inside message text across every connected host — including chats too old for the sidebar — alongside session titles, actions, and settings.
-- **Built to stay light:** Native OS webview and Rust backend instead of Electron, no per-profile backend spawning, bundled Inter and IBM Plex Mono fonts, and **Dusk** (dark) and **Morning** (light) themes.
+- **Built to stay light:** Native OS webview and Rust backend instead of Electron, no per-profile backend spawning, long chats and session lists that load progressively, working animations that pause while the window is minimized or in the tray, bundled Inter and IBM Plex Mono fonts, and **Dusk** (dark) and **Morning** (light) themes.
 
 ### Stay in control of live conversations
 
-- **Readable chats and quiet activity:** Content-sized bubbles, a collapsible tool and live reasoning stream in a capped window, automatic LLM session naming, a `/` palette for built-in commands and installed agent skills, **Fork from here** message branching, saved requests for new chats, and right-click menus throughout the app.
+- **Readable chats and quiet activity:** Content-sized bubbles, a collapsible tool and live reasoning stream in a capped window, automatic LLM session naming, a `/` palette for built-in commands and installed agent skills, **Fork from here** message branching, saved requests and starter ideas for new chats, code blocks with line numbers and one-click copy, and right-click menus throughout the app.
 - **Steer, queue, or stop mid-turn:** Send mid-turn steering (including pasted screenshots and files), queue your next message with **Send when done**, or stop a run at any time.
-- **Approvals, questions, and alerts across every host:** Track every waiting tool approval (with timeout countdowns) and mid-turn agent question in one **waiting list** when several items need you — approve or deny tool calls right from the list or inline, answer agent questions in the chat, jump to the next waiting session with `Ctrl+Shift+A`, and get desktop notifications when approvals wait, long work finishes, or a run fails.
+- **Approvals, questions, and alerts across every host:** Track every waiting tool approval (with timeout countdowns) and mid-turn agent question in one **waiting list** when several items need you — approve or deny tool calls right from the list or inline, answer agent questions in the chat, read what the agent wants to change and what it said before asking, reply to it with **Deny & send** or **Send after I answer**, jump to the next waiting session with `Ctrl+Shift+A`, and get desktop notifications when approvals wait, long work finishes, or a run fails.
 - **Talk to a chat by voice:** Start live voice calls on local gateways using Hermes's **GPT-Live**, **Grok Voice**, or **Gemini Live** engines — speak requests, correct a running turn aloud, and preview voices in Settings.
 - **Rich attachments and inline media:** Attach local or remote files, screenshots, web pages, and `@` project file references; inspect inline images fullscreen and stream audio and video of any length right in the reply.
 
@@ -38,12 +38,12 @@ Iris is a client, not a bundled model or agent server. Your Hermes gateways run 
   - **Environment** — gateway status, one-click `AGENTS.md` / `MEMORY.md` shortcuts, pinned project documents, live tool and file counts, and a **Context & Usage** drill-down with full-session JSON export.
   - **Artifacts** — preview Markdown (with Mermaid diagrams), isolated self-contained HTML up to 25 MB, images, PDFs, code, and diffs; pin live documents to a project; and add inline comments to documents or diffs to send straight into the message box.
   - **Files & Changes** — lazy file tree with git status dots and whole-folder name search, plus **Changes** scoped to **This session** or the full **Repo**, paired with a per-project Markdown scratchpad.
-  - **Terminal & Sandbox** — real local PTY shells (PowerShell / login shell in desktop Iris) and a **Sandbox** tab for your own self-hosted remote browser, noVNC desktop, or Docker Chromium.
+  - **Terminal & Sandbox** — real local PTY shells (PowerShell / login shell in desktop Iris) and a **Sandbox** tab for your own self-hosted remote browser, noVNC desktop, or Docker Chromium, which can open when an agent uses it and close when the agent is done.
   - **Agents** — follow delegated sub-agents with live stream panes, steer or stop workers, compare outputs side by side in the **Compare** modal, and monitor background tasks.
 
 ### Manage models, accounts, and schedules
 
-- **Every model and fallback chain in one place:** Unified model picker with full-color lab and provider logos, favorites, sticky per-session models and reasoning effort levels, `@model:` routing for sub-agents, global and per-agent defaults (including sub-agent defaults), and ordered fallback chains with clear in-chat switch notices and fallback markers.
+- **Every model and fallback chain in one place:** Unified model picker with full-color lab and provider logos, favorites, sticky per-session models and reasoning effort levels, **Fast** mode per chat on models that support it, `@model:` routing for sub-agents, global and per-agent defaults (including sub-agent defaults), and ordered fallback chains with clear in-chat switch notices and fallback markers.
 - **Providers, pooled accounts, and local models:** Sign in to providers or save API keys on the gateway, switch and reorder pooled accounts from the top bar, configure local or custom OpenAI-compatible endpoints, and load, swap, or unload local desktop models from the picker or the NVIDIA GPU status panel.
 - **Scheduled jobs in plain words:** View, search, create, pause, run, and inspect every agent's scheduled jobs in **Schedules** (`Ctrl+2`) — failed runs first, with last results, **Open run** links, a day-and-time picker, and a chat-header chip tracking jobs created in a conversation.
 - **Live metrics, deep links, and updates:** Watch the composer context ring, prompt-cache countdown, tokens/sec, GPU memory, and clearly separated **Iris** and **Hermes** versions; jump straight to chats via `iris://session/...` links; and update in-app on the **Stable** (default) or **Main** channel with automatic session resume after restarts.
@@ -51,24 +51,24 @@ Iris is a client, not a bundled model or agent server. Your Hermes gateways run 
 ### Use your workspace on a phone, tablet, or browser — safely
 
 - **Your Iris on every screen:** Turn on **Web and mobile access** in Settings, pair a device once by QR code or six-digit code (with an optional Tailscale private HTTPS address), keep Iris running in the tray while access is on, and keep an independent layout per device.
-- **Security by default:** Gateway bearer tokens stay in your OS credential store and never touch browser `localStorage` or the frontend webview; paired browsers authenticate with device-bound keys; external media in replies waits for a click; and sensitive files (`.env`, SSH/cloud keys, Hermes and Iris secrets, `.git`, and links to network shares) are refused across previews, diffs, downloads, and file listings.
+- **Made for touch:** Every screen fits a phone, with thumb-sized controls, long-press and **⋮** menus, large approval buttons, dialogs that stay above the keyboard, and a **Status** page for gateways, GPUs, account usage, and versions.
+- **Security by default:** Gateway bearer tokens stay in your OS credential store, are tied to the host address you saved them for, and never touch browser `localStorage` or the frontend webview; paired browsers authenticate with device-bound keys; external media in replies waits for a click; and sensitive files (`.env`, SSH/cloud keys, Hermes and Iris secrets, `.git`, and links to network shares) are refused across previews, diffs, downloads, and file listings.
 
-## What's new in v0.5.0
+## What's new in v0.6.0
 
-- **Unified waiting list & faster start:** Iris now opens on a centered new chat with saved requests and starter ideas — or shows every pending approval, question, failed chat, and failed scheduled job across all hosts in one waiting list, soonest deadline first.
-- **Inline comments & project pins in Artifacts:** Select text in Markdown, text, or code files — or click lines in a diff — to attach comments directly to your next message, and pin live documents to a project so they stay accessible in **Environment** across every chat.
-- **Send when done:** Queue your next message (with attachments) while an agent works so it sends automatically once the turn finishes.
-- **Search inside messages (`Ctrl+K`) & Settings search:** Search across message history on every host (including chats older than the sidebar) from one box, and jump straight to any setting or keyboard shortcut in Settings.
-- **Schedules (`Ctrl+2`):** **Crons** is now **Schedules**, sorting failed jobs first with their last result, **Open run** links, plain-English schedules, and a day-and-time picker.
-- **Morning light theme, bundled fonts & native alerts:** Pick **System**, **Dusk**, or **Morning** per device with bundled Inter and IBM Plex Mono fonts, plus native desktop alerts when approvals wait, long runs finish, or work fails.
-- **Security hardening:** Device-bound keys for paired browsers, click-to-load external media in replies, host-address-bound tokens, and unified secret-file and Windows network-share link protection across previews, diffs, downloads, and file listings.
+- **Every screen works on a phone:** Bigger touch targets, long-press menus, dialogs that stay above the keyboard, and a new **Settings → Status** page make the full workspace usable from your pocket.
+- **Faster throughout:** Replies stream more smoothly, long chats open on their newest messages first, and startup, chat switching, long session lists, large files, and big diffs all do less work. Animations use less CPU while agents work and pause when Iris is minimized or in the tray.
+- **Fast mode per chat:** Press **Fast** beside the model button to request priority processing on models that support it.
+- **Approvals you can judge and answer:** The card says in plain words which protected file would change and quotes what the agent said before it asked. Send a message while it waits with **Deny & send** or **Send after I answer**.
+- **Clearer replies and a tidier message box:** Line numbers in code, properly joined text diagrams, and one labeled strip for agent, folder, model, and speed.
+- **A Sandbox tab that cleans up after itself:** When an agent opened the tab, it closes once the agent is done; tabs you opened stay.
 
-See the [changelog](CHANGELOG.md) and [Releases](https://github.com/SmelterLabs/iris/releases) for full v0.5.0 notes and earlier releases.
+See the [changelog](CHANGELOG.md) and [Releases](https://github.com/SmelterLabs/iris/releases) for full v0.6.0 notes and earlier releases.
 
 ## Install and first steps
 
 1. Have a running local [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateway (native connection works out of the box), or a remote Hermes gateway's base address and access token. A model must be available on the gateway to get a reply.
-2. On Windows, download **Iris_0.5.0_x64-setup.exe** from [Releases](https://github.com/SmelterLabs/iris/releases) and run it — or click **Update available** inside an existing Iris install. Want Iris on your phone too? Once it runs on your computer, see [Use your own Iris from a phone or tablet](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet). Using someone else's `iris-web` server instead? Open the private address its operator gave you.
+2. On Windows, download **Iris_0.6.0_x64-setup.exe** from [Releases](https://github.com/SmelterLabs/iris/releases) and run it — or click **Update available** inside an existing Iris install. Want Iris on your phone too? Once it runs on your computer, see [Use your own Iris from a phone or tablet](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet). Using someone else's `iris-web` server instead? Open the private address its operator gave you.
 3. In **Settings → Hosts & gateways**, review **Local Gateway** or add a remote host, test the connection, and save it. In **Agents & projects**, verify your agents and project folders.
 4. Start in the new chat (or choose **Sessions → + New**), pick the agent, folder, model, and effort level, and send a message. See [First conversation](USER-GUIDE.md#first-conversation) for the full setup.
 
@@ -91,6 +91,6 @@ For an installable build, a web-only server, or an isolated test instance, see t
 - [Gateway bridge plugin](plugins/iris-gateway-bridge/README.md) — optional Hermes companion plugin
 - [Changelog](CHANGELOG.md) — release history
 
-The guides on this branch describe current development; browse a release tag (such as [`v0.5.0`](https://github.com/SmelterLabs/iris/tree/v0.5.0)) for an exact match to a published installer.
+The guides on this branch describe current development; browse a release tag (such as [`v0.6.0`](https://github.com/SmelterLabs/iris/tree/v0.6.0)) for an exact match to a published installer.
 
 Licensed under the [MIT License](LICENSE).
