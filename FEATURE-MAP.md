@@ -202,7 +202,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Multi-line messages** — Shift+Enter inserts a new line; the box rests at two lines, auto-grows upward up to 672 px (viewport-clamped) before scrolling, and has a top-edge drag handle with double-click reset to automatic height.
 - **List continuation** — Shift+Enter continues numbered, bulleted and task lists, renumbers following items and undoes in one step.
 - **Edited line stays visible** — the box scrolls just enough to show the line being edited.
-- **Code copy** — long text and code blocks scroll inside the reply with **Copy** always available for the whole block.
+- **Code blocks** — line numbers that are never copied, joined text diagrams and file trees, and **Copy** always available for the whole block; long blocks scroll inside the reply.
 
 ## Use commands and skills
 
@@ -382,6 +382,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Session model picker** — Pick a session's model from the button under the message box or with `/model`.
 - **Agent default in a new session** — Leave a new session on the model its agent is set to start on, before the first message.
 - **Reasoning effort per model** — Each model offers its own levels, from Off to Max; a click on the Effort row applies one at once, and the model button shows the level in use.
+- **Fast mode per chat** — **Fast** beside the model button requests priority processing on models that support it; kept when the effort changes, not carried to another model. [Details](USER-GUIDE.md#fast-mode)
 - **Model and effort in one click** — Every model row offers that model's levels.
 - **Usual effort level** — New sessions start on the level you last chose.
 - **Sticky session model** — The picked model is sent with every turn and survives refreshes, restarts and forks.
