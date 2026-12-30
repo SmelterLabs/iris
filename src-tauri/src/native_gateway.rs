@@ -4982,9 +4982,9 @@ mod tests {
             let _ = axum::serve(http_listener, http_app).await;
         });
 
-        // Loopback WS server speaking `hermes-gateway-v1`.
+        // Loopback-only unit test for Hermes's local gateway contract, which requires plain ws:// on 127.0.0.1.
         let ws_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let ws_url = format!("ws://{}/api/ws", ws_listener.local_addr().unwrap());
+        let ws_url = format!("ws://{}/api/ws", ws_listener.local_addr().unwrap()); // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
         let ws_slot = Arc::clone(&case_slot);
         let ws_server = tokio::spawn(async move {
             while let Ok((stream, _)) = ws_listener.accept().await {
