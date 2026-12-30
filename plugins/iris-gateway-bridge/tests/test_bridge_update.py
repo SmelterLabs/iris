@@ -2269,3 +2269,903 @@ def test_disabled_root_with_enabled_served_profile_verifies_profile_load_marker(
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+# ---------------------------------------------------------------------------
+# Non-loopback health detection, redirect/proxy hardening, and gentle rollback
+# ---------------------------------------------------------------------------
+
+
+def _find_bindable_non_loopback_ipv4() -> str | None:
+    """Discover a real non-loopback IPv4 address bound on this host that accepts self-connections."""
+    import ipaddress
+    import socket
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            addr = info[4][0]
+            if addr in seen:
+                continue
+            seen.add(addr)
+            try:
+                ip = ipaddress.IPv4Address(addr)
+            except ValueError:
+                continue
+            if not ip.is_loopback and not ip.is_unspecified and not ip.is_multicast:
+                candidates.append(addr)
+    except OSError:
+        pass
+
+    for addr in candidates:
+        srv = None
+        cli = None
+        try:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.bind((addr, 0))
+            srv.listen(1)
+            port = srv.getsockname()[1]
+            cli = socket.create_connection((addr, port), timeout=1.0)
+            return addr
+        except OSError:
+            continue
+        finally:
+            if cli is not None:
+                try:
+                    cli.close()
+                except OSError:
+                    pass
+            if srv is not None:
+                try:
+                    srv.close()
+                except OSError:
+                    pass
+    return None
+
+
+def test_detect_adapter_health_url_ipv4_ipv6_all_loopback_multiplex_and_unusual():
+    """Verify exact listen address detection across IPv4, IPv6, wildcards, loopback, multiplex, and unusual setups."""
+    import socket
+
+    mod = _load_mod()
+
+    # Specific IPv4 and IPv6 addresses (RFC 5737 / RFC 3849 documentation addresses).
+    assert (
+        mod._detect_adapter_health_url(SimpleNamespace(_host="198.51.100.10", _port=8642))
+        == "http://198.51.100.10:8642/health"
+    )
+    assert (
+        mod._detect_adapter_health_url(SimpleNamespace(_host="2001:db8::10", _port=8642))
+        == "http://[2001:db8::10]:8642/health"
+    )
+    assert (
+        mod._detect_adapter_health_url(SimpleNamespace(_host="[2001:0db8:0000::10]", _port=8642))
+        == "http://[2001:db8::10]:8642/health"
+    )
+
+    # Wildcard / all-interface binds map to loopback of the same address family.
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="0.0.0.0", _port=8642)) == "http://127.0.0.1:8642/health"
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="::", _port=8642)) == "http://[::1]:8642/health"
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="[::]", _port=8642)) == "http://[::1]:8642/health"
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="", _port=8642)) == "http://127.0.0.1:8642/health"
+
+    # Loopback binds stay on loopback.
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="127.0.0.1", _port=8642)) == "http://127.0.0.1:8642/health"
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="::1", _port=8642)) == "http://[::1]:8642/health"
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="localhost", _port=8642)) == "http://localhost:8642/health"
+
+    # Live socket on TCPSite._server.sockets takes precedence (including ephemeral ports).
+    fake_sock_v4 = SimpleNamespace(family=socket.AF_INET, getsockname=lambda: ("198.51.100.25", 9123))
+    adapter_with_sock = SimpleNamespace(
+        _host="0.0.0.0",
+        _port=0,
+        _site=SimpleNamespace(_server=SimpleNamespace(sockets=[fake_sock_v4]), _ssl_context=None),
+    )
+    assert mod._detect_adapter_health_url(adapter_with_sock) == "http://198.51.100.25:9123/health"
+
+    fake_sock_v6_any = SimpleNamespace(family=socket.AF_INET6, getsockname=lambda: ("::", 9124, 0, 0))
+    adapter_v6_sock = SimpleNamespace(
+        _site=SimpleNamespace(_server=SimpleNamespace(sockets=[fake_sock_v6_any]), _ssl_context=None),
+    )
+    assert mod._detect_adapter_health_url(adapter_v6_sock) == "http://[::1]:9124/health"
+
+    # Multiplexed gateway: single APIServerAdapter serving profiles via /p/<profile>, AND a
+    # thin profile adapter delegating through gateway_runner.adapters.
+    shared_api = SimpleNamespace(serves_profile_prefix=True, _host="198.51.100.40", _port=8642)
+    runner = SimpleNamespace(adapters={"api_server": shared_api})
+    profile_adapter = SimpleNamespace(gateway_runner=runner)
+    assert mod._detect_adapter_health_url(shared_api) == "http://198.51.100.40:8642/health"
+    assert mod._detect_adapter_health_url(profile_adapter) == "http://198.51.100.40:8642/health"
+
+    # Unknown host must NEVER guess 127.0.0.1.
+    assert mod._detect_adapter_health_url(SimpleNamespace(_port=8642)) is None
+    assert mod._detect_adapter_health_url(SimpleNamespace(port=8642)) is None
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host=None, _port=8642)) is None
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="198.51.100.10")) is None
+
+    # HTTPS / TLS / Unix socket / link-local IPv6 / non-IP hostname all fall back to None (rule 3).
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="198.51.100.10", _port=8642, _ssl_context=object())) is None
+    assert (
+        mod._detect_adapter_health_url(
+            SimpleNamespace(
+                _host="198.51.100.10",
+                _port=8642,
+                _site=SimpleNamespace(_ssl_context=object(), _host="198.51.100.10", _port=8642),
+            )
+        )
+        is None
+    )
+    assert (
+        mod._detect_adapter_health_url(
+            SimpleNamespace(
+                _host="198.51.100.10",
+                _port=8642,
+                _site=SimpleNamespace(name="https://198.51.100.10:8642", _host="198.51.100.10", _port=8642),
+            )
+        )
+        is None
+    )
+    assert (
+        mod._detect_adapter_health_url(
+            SimpleNamespace(_site=SimpleNamespace(_path="/run/hermes-api.sock"))
+        )
+        is None
+    )
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="fe80::1", _port=8642)) is None
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="fe80::1%eth0", _port=8642)) is None
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="gateway.example", _port=8642)) is None
+    assert mod._detect_adapter_health_url(SimpleNamespace(_host="198.51.100.10", _port=8642, _scheme="https")) is None
+
+    # Protection check: _is_allowed_health_url accepts ONLY loopback or the exact adapter bound address.
+    assert mod._is_allowed_health_url("http://127.0.0.1:8642/health") is True
+    assert mod._is_allowed_health_url("http://[::1]:8642/health") is True
+    assert mod._is_allowed_health_url("http://localhost:8642/health") is True
+    assert mod._is_allowed_health_url("https://127.0.0.1:8642/health") is False
+    assert mod._is_allowed_health_url("http://198.51.100.10:8642/health") is False
+    assert (
+        mod._is_allowed_health_url(
+            "http://198.51.100.10:8642/health",
+            allowed_url="http://198.51.100.10:8642/health",
+        )
+        is True
+    )
+    assert (
+        mod._is_allowed_health_url(
+            "http://[2001:db8::10]:8642/health",
+            allowed_url="http://[2001:0db8::10]:8642/health",
+        )
+        is True
+    )
+    assert (
+        mod._is_allowed_health_url(
+            "http://203.0.113.42:8642/health",
+            allowed_url="http://198.51.100.10:8642/health",
+        )
+        is False
+    )
+    assert (
+        mod._is_allowed_health_url(
+            "http://198.51.100.10:9999/health",
+            allowed_url="http://198.51.100.10:8642/health",
+        )
+        is False
+    )
+    assert (
+        mod._is_allowed_health_url(
+            "http://198.51.100.10:8642/other",
+            allowed_url="http://198.51.100.10:8642/health",
+        )
+        is False
+    )
+
+
+def test_request_cannot_influence_health_url_and_mismatched_non_loopback_rejected(tmp_path, monkeypatch):
+    """Forged Host/X-Forwarded-Host headers and extra body keys can never redirect the health check."""
+    mod = _load_mod()
+    home, root_plugin = _seed_hermes_home(tmp_path, version="0.15.0", marker="v15")
+    fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.1", "v15-1"))
+
+    # 1. Extra body field trying to pass health_url is rejected with HTTP 400.
+    class _ForgedBodyReq:
+        headers = {"Host": "203.0.113.99:9999", "X-Forwarded-Host": "203.0.113.99:9999"}
+        host = "203.0.113.99:9999"
+
+        async def json(self):
+            return {"channel": "stable", "health_url": "http://203.0.113.99:9999/health"}
+
+    adapter = SimpleNamespace(_check_auth=lambda _r: None, _host="198.51.100.10", _port=8642)
+    res_bad_body = asyncio.run(mod.handle_update_start(adapter, _ForgedBodyReq()))
+    assert res_bad_body.status == 400
+
+    # 2. Valid body with forged Host / X-Forwarded-Host headers uses ONLY the adapter's real bind address.
+    captured_states: list[dict] = []
+
+    def fake_start(body, *, adapter=None, **_kw):
+        status, data = mod.start_bridge_update(
+            body,
+            plugin_dir=root_plugin,
+            own_home=home,
+            adapter=adapter,
+            fetcher=fetcher,
+            hermes_finder=lambda: "/usr/bin/hermes",
+            detach_checker=lambda: (True, None),
+            cgroup_unit_fn=lambda: None,
+            worker_spawner=lambda state_path: (
+                captured_states.append(json.loads(state_path.read_text(encoding="utf-8"))),
+                os.getpid(),
+            )[1],
+            busy_counter=lambda: (0, 0),
+        )
+        return status, data
+
+    orig_start = mod.start_bridge_update
+    monkeypatch.setattr(mod, "start_bridge_update", lambda body, **kw: fake_start(body, **kw))
+    try:
+        class _ForgedHeaderReq:
+            headers = {
+                "Host": "203.0.113.99:9999",
+                "X-Forwarded-Host": "evil.example:443",
+                "X-Forwarded-Proto": "https",
+            }
+            host = "203.0.113.99:9999"
+            url = "http://203.0.113.99:9999/api/iris/bridge/update"
+
+            async def json(self):
+                return {"channel": "stable"}
+
+        # Re-bind fake_start to call orig_start cleanly.
+        monkeypatch.setattr(
+            mod,
+            "start_bridge_update",
+            lambda body, adapter=None, **_kw: orig_start(
+                body,
+                plugin_dir=root_plugin,
+                own_home=home,
+                adapter=adapter,
+                fetcher=fetcher,
+                hermes_finder=lambda: "/usr/bin/hermes",
+                detach_checker=lambda: (True, None),
+                cgroup_unit_fn=lambda: None,
+                worker_spawner=lambda state_path: (
+                    captured_states.append(json.loads(state_path.read_text(encoding="utf-8"))),
+                    os.getpid(),
+                )[1],
+                busy_counter=lambda: (0, 0),
+            ),
+        )
+        res_ok = asyncio.run(mod.handle_update_start(adapter, _ForgedHeaderReq()))
+        assert res_ok.status == 202
+        assert len(captured_states) == 1
+        assert captured_states[0]["health_url"] == "http://198.51.100.10:8642/health"
+        assert captured_states[0]["health_bind_url"] == "http://198.51.100.10:8642/health"
+    finally:
+        monkeypatch.setattr(mod, "start_bridge_update", orig_start)
+
+    # 3. Direct call passing a non-loopback health_url that does NOT match adapter is refused (stored as None).
+    home2, plugin2 = _seed_hermes_home(tmp_path / "mismatch", version="0.15.0", marker="v15")
+    spawned2: list[Path] = []
+    mod.start_bridge_update(
+        {"channel": "stable"},
+        plugin_dir=plugin2,
+        own_home=home2,
+        health_url="http://203.0.113.99:8642/health",
+        adapter=SimpleNamespace(_host="198.51.100.10", _port=8642),
+        fetcher=fetcher,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
+        worker_spawner=lambda p: (spawned2.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
+    )
+    st2 = json.loads(spawned2[0].read_text(encoding="utf-8"))
+    assert st2["health_url"] is None
+
+
+def test_health_probe_refuses_redirects_and_ignores_proxy(monkeypatch):
+    """Health checks must never follow HTTP redirects and must bypass HTTP_PROXY / ALL_PROXY."""
+    mod = _load_mod()
+
+    sentinel_hits = [0]
+
+    class _SentinelHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return
+
+        def do_GET(self):
+            sentinel_hits[0] += 1
+            body = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class _ThreadedServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    sentinel_srv = _ThreadedServer(("127.0.0.1", 0), _SentinelHandler)
+    sentinel_port = sentinel_srv.server_address[1]
+    threading.Thread(target=sentinel_srv.serve_forever, daemon=True).start()
+
+    class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return
+
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{sentinel_port}/health")
+            self.end_headers()
+
+    redirect_srv = _ThreadedServer(("127.0.0.1", 0), _RedirectHandler)
+    redirect_port = redirect_srv.server_address[1]
+    threading.Thread(target=redirect_srv.serve_forever, daemon=True).start()
+
+    try:
+        # Redirect must fail without contacting the target server.
+        ok_redir, err_redir = mod._probe_http_health(f"http://127.0.0.1:{redirect_port}/health")
+        assert ok_redir is False
+        assert "redirect" in (err_redir or "").lower()
+        assert sentinel_hits[0] == 0
+
+        # Proxy environment variables pointing at a dead proxy must be ignored.
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+        monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+        monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1")
+        ok_direct, err_direct = mod._probe_http_health(f"http://127.0.0.1:{sentinel_port}/health")
+        assert ok_direct is True, err_direct
+        assert sentinel_hits[0] == 1
+    finally:
+        redirect_srv.shutdown()
+        redirect_srv.server_close()
+        sentinel_srv.shutdown()
+        sentinel_srv.server_close()
+
+
+def test_real_non_loopback_bound_server_and_ipv6_wildcard_update_in_one_restart(tmp_path):
+    """Bind a REAL HTTP server to a non-loopback address on this machine (when present) and prove
+    the update completes in 1 restart even though 127.0.0.1:<port> refuses connections; also test
+    a real IPv6 wildcard (`::`) -> `[::1]` update."""
+    import socket
+
+    mod = _load_mod()
+
+    class _HealthHandler(http.server.BaseHTTPRequestHandler):
+        hits = 0
+
+        def log_message(self, *_args):
+            return
+
+        def do_GET(self):
+            type(self).hits += 1
+            body = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class _ThreadedIPv4Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    # Part 1: Real non-loopback IPv4 server (dynamically discovered, never hardcoded).
+    non_loopback_ip = _find_bindable_non_loopback_ipv4()
+    if non_loopback_ip is not None:
+        home, root_plugin = _seed_hermes_home(tmp_path / "non-loopback", version="0.15.0", marker="v15")
+        fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.1", "v15-1-non-loopback"))
+
+        class _NonLoopbackHandler(_HealthHandler):
+            hits = 0
+
+        srv = _ThreadedIPv4Server((non_loopback_ip, 0), _NonLoopbackHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            # Confirm loopback 127.0.0.1:<port> actually refuses connections (reproducing the bug!).
+            with pytest.raises(OSError):
+                with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+                    pass
+
+            adapter = SimpleNamespace(
+                _host=non_loopback_ip,
+                _port=port,
+                _site=SimpleNamespace(_server=SimpleNamespace(sockets=[srv.socket]), _ssl_context=None),
+            )
+            spawned: list[Path] = []
+            status, _ = mod.start_bridge_update(
+                {"channel": "stable", "interrupt": True},
+                plugin_dir=root_plugin,
+                own_home=home,
+                adapter=adapter,
+                fetcher=fetcher,
+                hermes_finder=lambda: "/usr/bin/hermes",
+                detach_checker=lambda: (True, None),
+                cgroup_unit_fn=lambda: None,
+                worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+                busy_counter=lambda: (0, 0),
+            )
+            assert status == 202
+            st_raw = json.loads(spawned[0].read_text(encoding="utf-8"))
+            assert st_raw["health_url"] == f"http://{non_loopback_ip}:{port}/health"
+            expected_fp = st_raw["to_fingerprint"]
+
+            restarts: list[bool] = []
+
+            def fake_restart(_bin: str, intr: bool):
+                restarts.append(intr)
+                mod.record_plugin_loaded(root_plugin, version="0.15.1", fingerprint=expected_fp)
+                return 0, "Restarted."
+
+            result = mod.run_worker(
+                spawned[0],
+                run_restart=fake_restart,
+                check_health=None,
+                busy_probe=lambda: (0, 0),
+                health_timeout_secs=10.0,
+                health_poll_secs=0.05,
+            )
+            assert result["status"] == "updated", result
+            assert len(restarts) == 1
+            assert _NonLoopbackHandler.hits >= 1
+            assert "MARKER = 'v15-1-non-loopback'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    # Part 2: Real IPv6 server on ::1 with adapter bound to "::" (all IPv6 addresses -> http://[::1]:<port>/health).
+    if socket.has_ipv6:
+        class _ThreadedIPv6Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            address_family = socket.AF_INET6
+            daemon_threads = True
+
+        class _IPv6Handler(_HealthHandler):
+            hits = 0
+
+        try:
+            srv6 = _ThreadedIPv6Server(("::1", 0), _IPv6Handler)
+        except OSError:
+            srv6 = None
+
+        if srv6 is not None:
+            port6 = srv6.server_address[1]
+            threading.Thread(target=srv6.serve_forever, daemon=True).start()
+            try:
+                home6, plugin6 = _seed_hermes_home(tmp_path / "ipv6-all", version="0.15.0", marker="v15")
+                fetcher6 = _stable_fetcher(mod, _valid_plugin_files("0.15.1", "v15-1-ipv6"))
+                adapter6 = SimpleNamespace(_host="::", _port=port6)
+                spawned6: list[Path] = []
+                status6, _ = mod.start_bridge_update(
+                    {"channel": "stable", "interrupt": True},
+                    plugin_dir=plugin6,
+                    own_home=home6,
+                    adapter=adapter6,
+                    fetcher=fetcher6,
+                    hermes_finder=lambda: "/usr/bin/hermes",
+                    detach_checker=lambda: (True, None),
+                    cgroup_unit_fn=lambda: None,
+                    worker_spawner=lambda p: (spawned6.append(p), os.getpid())[1],
+                    busy_counter=lambda: (0, 0),
+                )
+                assert status6 == 202
+                st6 = json.loads(spawned6[0].read_text(encoding="utf-8"))
+                assert st6["health_url"] == f"http://[::1]:{port6}/health"
+                expected_fp6 = st6["to_fingerprint"]
+
+                restarts6: list[bool] = []
+
+                def fake_restart6(_bin: str, intr: bool):
+                    restarts6.append(intr)
+                    mod.record_plugin_loaded(plugin6, version="0.15.1", fingerprint=expected_fp6)
+                    return 0, "Restarted."
+
+                res6 = mod.run_worker(
+                    spawned6[0],
+                    run_restart=fake_restart6,
+                    check_health=None,
+                    busy_probe=lambda: (0, 0),
+                    health_timeout_secs=10.0,
+                    health_poll_secs=0.05,
+                )
+                assert res6["status"] == "updated", res6
+                assert len(restarts6) == 1
+                assert _IPv6Handler.hits >= 1
+            finally:
+                srv6.shutdown()
+                srv6.server_close()
+
+
+def test_unknown_host_falls_back_to_supervising_unit_and_load_marker(tmp_path):
+    """When the adapter's listen host cannot be determined (or uses HTTPS), no address is guessed
+    and verification uses the supervising unit plus the plugin's load marker."""
+    mod = _load_mod()
+    info_orig = mod.parse_systemctl_show_output(
+        RECORDED_CASE1_SYSTEMCTL_SHOW,
+        unit_name="demo-hermes-gateway.service",
+        scope="system",
+    )
+    home, root_plugin = _seed_hermes_home(tmp_path, version="0.15.0", marker="v15")
+    fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.1", "v15-1-unknown-host"))
+
+    had_usr1 = hasattr(mod.signal, "SIGUSR1")
+    if not had_usr1:
+        mod.signal.SIGUSR1 = 10  # type: ignore[attr-defined]
+    try:
+        spawned: list[Path] = []
+        # Adapter has port only and NO host -> must fall back to None (rule 3), never 127.0.0.1.
+        status, _ = mod.start_bridge_update(
+            {"channel": "stable", "interrupt": True},
+            plugin_dir=root_plugin,
+            own_home=home,
+            adapter=SimpleNamespace(_port=8642),
+            fetcher=fetcher,
+            cgroup_unit_fn=lambda: ("system", "demo-hermes-gateway.service"),
+            unit_inspector=lambda _u, _s: info_orig,
+            systemd_run_finder=lambda: "/usr/bin/systemd-run",
+            user_manager_checker=lambda: (True, None),
+            hermes_unit_recognizer=lambda _u, _s, _h: False,
+            start_time_reader=lambda pid: 1001 if pid == 41234 else None,
+            gateway_pid=41234,
+            euid_fn=lambda: 1000,
+            worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+            busy_counter=lambda: (0, 0),
+        )
+        assert status == 202
+        st_raw = json.loads(spawned[0].read_text(encoding="utf-8"))
+        assert st_raw["health_url"] is None
+        assert st_raw["health_bind_url"] is None
+        expected_fp = st_raw["to_fingerprint"]
+
+        unit_state = [info_orig]
+        signals_sent: list[int] = []
+
+        def fake_signal(pid: int, _sig: int):
+            signals_sent.append(pid)
+            unit_state[0] = mod.SystemdUnitInfo(
+                unit_name="demo-hermes-gateway.service",
+                scope="system",
+                main_pid=55501,
+                active_state="active",
+                sub_state="running",
+                load_state="loaded",
+                restart_policy="always",
+                restart_prevent_exit_status="78",
+                restart_force_exit_status="",
+                success_exit_status="",
+                n_restarts=1,
+            )
+            mod._write_json_atomic(
+                mod._loaded_marker_file(root_plugin),
+                {"version": "0.15.1", "fingerprint": expected_fp, "pid": 55501, "loaded_at": time.time()},
+            )
+
+        res = mod.run_worker(
+            spawned[0],
+            check_health=None,
+            unit_inspector=lambda _u, _s: unit_state[0],
+            start_time_reader=lambda pid: {41234: 1001, 55501: 2002}.get(pid),
+            pid_alive_fn=lambda pid: pid in (41234, 55501),
+            control_querier=lambda _h, _v, _p: None,
+            signal_sender=fake_signal,
+            health_timeout_secs=10.0,
+            health_poll_secs=0.05,
+        )
+        assert res["status"] == "updated", res
+        assert signals_sent == [41234]
+    finally:
+        if not had_usr1:
+            delattr(mod.signal, "SIGUSR1")
+
+
+def test_failed_update_with_chat_running_afterwards_waits_for_idle_before_rollback(tmp_path):
+    """Rule 4: When verification fails on a gateway that answers and has loaded a plugin, rollback
+    waits for work started after the update's restart instead of cutting it off with interrupt=True."""
+    mod = _load_mod()
+
+    # Part A: hermes_cli gateway answers HTTP 200 and loaded a mismatched plugin, and a chat starts
+    # afterwards. Even though the original update used interrupt=True, rollback must wait for idle
+    # and never pass interrupt=True to restart!
+    class _HealthHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return
+
+        def do_GET(self):
+            body = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class _ThreadedServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    srv = _ThreadedServer(("127.0.0.1", 0), _HealthHandler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        home, root_plugin = _seed_hermes_home(tmp_path / "cli-rb-busy", version="0.15.0", marker="v15-good")
+        fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.1", "v15-1-mismatch"))
+        spawned: list[Path] = []
+        mod.start_bridge_update(
+            {"channel": "stable", "interrupt": True},
+            plugin_dir=root_plugin,
+            own_home=home,
+            health_url=f"http://127.0.0.1:{port}/health",
+            fetcher=fetcher,
+            hermes_finder=lambda: "/usr/bin/hermes",
+            detach_checker=lambda: (True, None),
+            cgroup_unit_fn=lambda: None,
+            worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+            busy_counter=lambda: (0, 0),
+        )
+
+        # Simulate a stale pre-update interrupt flag on disk to verify rollback ignores it.
+        mod._interrupt_flag(root_plugin).write_text("interrupt\n", encoding="utf-8")
+
+        restart_calls: list[bool] = []
+        chat_ticks_left = [3]
+        cli_refusal_left = [1]
+        saw_waiting_during_rollback = [False]
+        now = [0.0]
+
+        def fake_restart(_bin: str, intr: bool):
+            restart_calls.append(intr)
+            if len(restart_calls) == 1:
+                # Update restart: gateway comes up and loads a plugin with wrong fingerprint so
+                # verification fails even though the gateway is answering and serving chats.
+                mod.record_plugin_loaded(root_plugin, version="0.15.1", fingerprint="f" * 64)
+                return 0, "Restarted."
+            # Rollback restart must NEVER interrupt running work!
+            assert intr is False
+            if cli_refusal_left[0] > 0:
+                cli_refusal_left[0] -= 1
+                return 1, "Refusing to restart the gateway: 1 live session(s) would be interrupted."
+            mod.record_plugin_loaded(root_plugin, version="0.15.0", fingerprint=mod._BRIDGE_INFO.compute_code_fingerprint(root_plugin))
+            return 0, "Restarted."
+
+        def fake_busy():
+            if len(restart_calls) == 0:
+                return (0, 0)
+            return (1, 0) if chat_ticks_left[0] > 0 else (0, 0)
+
+        def fake_sleep(secs: float):
+            now[0] += secs
+            st = mod._read_raw_state_file(root_plugin)
+            if st and st.get("status") == "waiting_for_idle":
+                saw_waiting_during_rollback[0] = True
+                assert st.get("swapped") is True
+                pub = mod._sanitize_public_state(st)
+                assert pub["can_interrupt"] is True
+                assert pub["can_cancel"] is False
+                if chat_ticks_left[0] > 0:
+                    chat_ticks_left[0] -= 1
+
+        res = mod.run_worker(
+            spawned[0],
+            run_restart=fake_restart,
+            check_health=None,
+            busy_probe=fake_busy,
+            sleep_fn=fake_sleep,
+            clock_fn=lambda: now[0],
+            idle_retry_secs=0.25,
+            health_timeout_secs=1.0,
+            health_poll_secs=0.5,
+        )
+        assert res["status"] == "failed_restored", res
+        assert saw_waiting_during_rollback[0] is True
+        # Call 1: update (True); Call 2: rollback refused (False); Call 3: rollback succeeded (False).
+        assert restart_calls == [True, False, False]
+        assert "MARKER = 'v15-good'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # Part B: systemd_inband gateway comes up on PID 60001 with loaded plugin (wrong version) and
+    # has an active chat on control socket `active-work`. Rollback waits until idle and sends
+    # `pause-for-update` WITHOUT `force=True`.
+    info_orig = mod.parse_systemctl_show_output(
+        RECORDED_CASE1_SYSTEMCTL_SHOW,
+        unit_name="demo-hermes-gateway.service",
+        scope="system",
+    )
+    home_b, plugin_b = _seed_hermes_home(tmp_path / "inband-rb-busy", version="0.15.0", marker="v15-inband-good")
+    fetcher_b = _stable_fetcher(mod, _valid_plugin_files("0.15.1", "v15-1-inband-bad"))
+    spawned_b: list[Path] = []
+    mod.start_bridge_update(
+        {"channel": "stable", "interrupt": True},
+        plugin_dir=plugin_b,
+        own_home=home_b,
+        fetcher=fetcher_b,
+        cgroup_unit_fn=lambda: ("system", "demo-hermes-gateway.service"),
+        unit_inspector=lambda _u, _s: info_orig,
+        systemd_run_finder=lambda: "/usr/bin/systemd-run",
+        user_manager_checker=lambda: (True, None),
+        hermes_unit_recognizer=lambda _u, _s, _h: False,
+        start_time_reader=lambda pid: 1001 if pid == 41234 else None,
+        gateway_pid=41234,
+        euid_fn=lambda: 1000,
+        worker_spawner=lambda p: (spawned_b.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
+    )
+
+    unit_b = [info_orig]
+    pause_calls: list[tuple[int, dict]] = []
+    inband_chat_ticks = [2]
+    saw_inband_wait = [False]
+    now_b = [0.0]
+
+    def control_b(_home: Path, verb: str, params):
+        cur_pid = unit_b[0].main_pid
+        if verb == "identify":
+            return {"pid": cur_pid}
+        if verb == "active-work":
+            if cur_pid == 60001 and inband_chat_ticks[0] > 0:
+                return {"pid": 60001, "active_agents": 1, "active_work": [{"kind": "chat", "session": "s-after"}]}
+            return {"pid": cur_pid, "active_agents": 0, "active_work": []}
+        if verb == "pause-for-update":
+            pause_calls.append((cur_pid, dict(params or {})))
+            if cur_pid == 41234:
+                unit_b[0] = mod.SystemdUnitInfo(
+                    unit_name="demo-hermes-gateway.service",
+                    scope="system",
+                    main_pid=60001,
+                    active_state="active",
+                    sub_state="running",
+                    load_state="loaded",
+                    restart_policy="always",
+                    restart_prevent_exit_status="78",
+                    restart_force_exit_status="",
+                    success_exit_status="",
+                    n_restarts=1,
+                )
+                # Loaded a plugin on PID 60001, but with a mismatched fingerprint so verification fails.
+                mod._write_json_atomic(
+                    mod._loaded_marker_file(plugin_b),
+                    {"version": "0.15.1", "fingerprint": "e" * 64, "pid": 60001, "loaded_at": time.time()},
+                )
+                return {"pid": 41234, "pausing": True}
+            if cur_pid == 60001:
+                assert (params or {}).get("force") is not True
+                assert inband_chat_ticks[0] == 0
+                unit_b[0] = mod.SystemdUnitInfo(
+                    unit_name="demo-hermes-gateway.service",
+                    scope="system",
+                    main_pid=60002,
+                    active_state="active",
+                    sub_state="running",
+                    load_state="loaded",
+                    restart_policy="always",
+                    restart_prevent_exit_status="78",
+                    restart_force_exit_status="",
+                    success_exit_status="",
+                    n_restarts=2,
+                )
+                mod._write_json_atomic(
+                    mod._loaded_marker_file(plugin_b),
+                    {"version": "0.15.0", "fingerprint": "old", "pid": 60002, "loaded_at": time.time()},
+                )
+                return {"pid": 60001, "pausing": True}
+        return None
+
+    def sleep_b(secs: float):
+        now_b[0] += secs
+        st = mod._read_raw_state_file(plugin_b)
+        if st and st.get("status") == "waiting_for_idle":
+            saw_inband_wait[0] = True
+            if inband_chat_ticks[0] > 0:
+                inband_chat_ticks[0] -= 1
+
+    res_b = mod.run_worker(
+        spawned_b[0],
+        check_health=None,
+        unit_inspector=lambda _u, _s: unit_b[0],
+        start_time_reader=lambda pid: {41234: 1001, 60001: 2002, 60002: 3003}.get(pid),
+        pid_alive_fn=lambda pid: pid in (41234, 60001, 60002),
+        control_querier=control_b,
+        signal_sender=lambda *_a: (_ for _ in ()).throw(AssertionError("control socket should handle restart")),
+        sleep_fn=sleep_b,
+        clock_fn=lambda: now_b[0],
+        idle_retry_secs=0.25,
+        health_timeout_secs=10.0,
+        plugin_load_grace_secs=1.0,
+        health_poll_secs=0.5,
+    )
+    assert res_b["status"] == "failed_restored", res_b
+    assert saw_inband_wait[0] is True
+    assert pause_calls == [(41234, {"force": True}), (60001, {})]
+    assert "MARKER = 'v15-inband-good'" in (plugin_b / "__init__.py").read_text(encoding="utf-8")
+
+
+def test_gateway_really_down_after_update_rolls_back_immediately(tmp_path):
+    """Rule 4: Only a gateway that is really down is restarted at once with interrupt=True."""
+    import socket
+
+    mod = _load_mod()
+    home, root_plugin = _seed_hermes_home(tmp_path, version="0.15.0", marker="v15-down-good")
+    fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.1", "v15-1-crashes"))
+
+    # Reserve a closed loopback port so `/health` definitely refuses connections (gateway is down!).
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        closed_port = s.getsockname()[1]
+
+    spawned: list[Path] = []
+    mod.start_bridge_update(
+        {"channel": "stable", "interrupt": False},
+        plugin_dir=root_plugin,
+        own_home=home,
+        health_url=f"http://127.0.0.1:{closed_port}/health",
+        fetcher=fetcher,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
+        worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
+    )
+
+    restart_calls: list[bool] = []
+    now = [0.0]
+    saw_waiting_for_idle = [False]
+    restored_srv: list[http.server.HTTPServer] = []
+
+    class _RestoredHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return
+
+        def do_GET(self):
+            body = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class _ThreadedServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    def fake_restart(_bin: str, intr: bool):
+        restart_calls.append(intr)
+        if len(restart_calls) == 2:
+            # Rollback restart brings the old gateway back online cleanly.
+            srv = _ThreadedServer(("127.0.0.1", closed_port), _RestoredHandler)
+            restored_srv.append(srv)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            mod.record_plugin_loaded(
+                root_plugin,
+                version="0.15.0",
+                fingerprint=mod._BRIDGE_INFO.compute_code_fingerprint(root_plugin),
+            )
+        return 0, "Restarted."
+
+    def fake_sleep(secs: float):
+        now[0] += secs
+        st = mod._read_raw_state_file(root_plugin)
+        if st and st.get("status") == "waiting_for_idle":
+            saw_waiting_for_idle[0] = True
+
+    try:
+        res = mod.run_worker(
+            spawned[0],
+            run_restart=fake_restart,
+            check_health=None,
+            # Even if a probe reported busy, a gateway that is genuinely down must roll back at once.
+            busy_probe=lambda: (0, 0) if len(restart_calls) == 0 else (2, 0),
+            sleep_fn=fake_sleep,
+            clock_fn=lambda: now[0],
+            idle_retry_secs=0.25,
+            health_timeout_secs=0.5,
+            health_poll_secs=0.5,
+        )
+    finally:
+        for srv in restored_srv:
+            srv.shutdown()
+            srv.server_close()
+
+    assert res["status"] == "failed_restored"
+    assert "running again" in res["message"].lower()
+    assert saw_waiting_for_idle[0] is False
+    # Update started cleanly (False); gateway is genuinely down -> immediate rollback (True).
+    assert restart_calls == [False, True]
+    assert "MARKER = 'v15-down-good'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+

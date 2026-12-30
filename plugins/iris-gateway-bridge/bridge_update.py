@@ -27,6 +27,7 @@ import hashlib
 import hmac
 import importlib.util
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -136,6 +137,8 @@ CANCELLABLE_STATUSES = frozenset({"queued", "waiting_for_idle"})
 PLUGIN_DIR = Path(__file__).resolve().parent
 
 _START_THREAD_LOCK = threading.Lock()
+_BUSY_MONITOR_LOCK = threading.Lock()
+_ACTIVE_BUSY_MONITOR_JOBS: set[str] = set()
 _USER_MANAGER_PROBE_LOCK = threading.Lock()
 _USER_MANAGER_PROBE_CACHE: tuple[float, bool, Optional[str]] = (0.0, False, None)
 _CAPABILITY_PROBE_LOCK = threading.Lock()
@@ -1567,24 +1570,56 @@ def _start_busy_monitor(
     *,
     job_id: str,
     interval_secs: float = 1.5,
-) -> threading.Thread:
+) -> Optional[threading.Thread]:
     """Keep ``busy.json`` fresh inside the running gateway for every non-final status of ``job_id``."""
+    with _BUSY_MONITOR_LOCK:
+        if job_id in _ACTIVE_BUSY_MONITOR_JOBS:
+            return None
+        _ACTIVE_BUSY_MONITOR_JOBS.add(job_id)
 
     def _loop() -> None:
-        while True:
-            time.sleep(interval_secs)
-            st = _read_raw_state_file(root_plugin_dir)
-            if (
-                not isinstance(st, dict)
-                or st.get("job_id") != job_id
-                or st.get("status") not in ACTIVE_STATUSES
-            ):
-                return
-            write_busy_snapshot(root_plugin_dir)
+        try:
+            while True:
+                time.sleep(interval_secs)
+                st = _read_raw_state_file(root_plugin_dir)
+                if (
+                    not isinstance(st, dict)
+                    or st.get("job_id") != job_id
+                    or st.get("status") not in ACTIVE_STATUSES
+                ):
+                    return
+                write_busy_snapshot(root_plugin_dir)
+        finally:
+            with _BUSY_MONITOR_LOCK:
+                _ACTIVE_BUSY_MONITOR_JOBS.discard(job_id)
 
     thread = threading.Thread(target=_loop, name="iris-bridge-update-busy-monitor", daemon=True)
     thread.start()
     return thread
+
+
+def resume_busy_monitor_if_updating(
+    plugin_dir: Path = PLUGIN_DIR,
+    *,
+    own_home: Optional[Path] = None,
+) -> bool:
+    """Resume refreshing ``busy.json`` in a newly started gateway while an update worker is still active."""
+    try:
+        hermes_home = resolve_own_hermes_home(plugin_dir, process_home=own_home)
+        root_dir = _resolve_state_plugin_dir(plugin_dir, hermes_home)
+    except UpdateError:
+        root_dir = plugin_dir
+    data = _read_raw_state_file(root_dir)
+    if not isinstance(data, dict) or data.get("status") not in ACTIVE_STATUSES:
+        return False
+    job_id = data.get("job_id")
+    if not isinstance(job_id, str) or not job_id:
+        return False
+    if not _is_worker_alive(data):
+        return False
+    write_busy_snapshot(root_dir)
+    _start_busy_monitor(root_dir, job_id=job_id)
+    return True
 
 
 def record_plugin_loaded(
@@ -2961,14 +2996,171 @@ def _trigger_inband_restart(
     return True, None
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse every HTTP redirect during local gateway health checks."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ARG002
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"Refusing redirect ({code}) on gateway health check.",
+            headers,
+            fp,
+        )
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"Refusing redirect ({code}) on gateway health check.",
+            headers,
+            fp,
+        )
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _parse_canonical_health_url(url: Optional[str]) -> Optional[tuple[str, int, bool]]:
+    """Parse a strict plain-HTTP ``/health`` URL into ``(canonical_host, port, is_loopback)``.
+
+    Refuses non-HTTP schemes (including ``https``), credentials, queries, fragments, non-``/health``
+    paths, unspecified/multicast/link-local IPv6 addresses, zone IDs, and arbitrary hostnames.
+    """
+    if not isinstance(url, str):
+        return None
+    raw = url.strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "http":
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if parsed.path != "/health" or parsed.query or parsed.fragment:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None or not (1 <= port <= 65535):
+        return None
+    hostname = parsed.hostname
+    if not hostname:
+        return None
+    low = hostname.lower()
+    if low == "localhost":
+        return ("localhost", port, True)
+    if "%" in low:
+        return None
+    try:
+        ip = ipaddress.ip_address(low)
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip.is_link_local:
+            return None
+    if ip.is_unspecified or ip.is_multicast:
+        return None
+    return (ip.compressed, port, bool(ip.is_loopback))
+
+
+def _format_health_url_for_host_port(raw_host: Any, raw_port: Any) -> Optional[str]:
+    """Build a canonical plain-HTTP ``/health`` URL from an adapter's bound host and port.
+
+    Maps wildcard binds (``0.0.0.0``, ``::``, ``""``) to loopback of the same address family,
+    preserves a specific IPv4 or IPv6 literal, and returns ``None`` for unknown, non-IP, or
+    unusual hosts so callers fall back to supervisor + load-marker verification.
+    """
+    if type(raw_port) is not int or not (1 <= raw_port <= 65535):
+        return None
+    if not isinstance(raw_host, str):
+        return None
+    host = raw_host.strip()
+    if any(ch.isspace() for ch in host) or "%" in host or "://" in host or "/" in host or "@" in host:
+        return None
+    if host == "":
+        return f"http://127.0.0.1:{raw_port}/health"
+    if host.lower() == "localhost":
+        return f"http://localhost:{raw_port}/health"
+
+    bracketed = host.startswith("[") and host.endswith("]")
+    addr_text = host[1:-1] if bracketed else host
+    try:
+        ip = ipaddress.ip_address(addr_text)
+    except ValueError:
+        return None
+    if bracketed and not isinstance(ip, ipaddress.IPv6Address):
+        return None
+
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip.is_link_local or ip.is_multicast:
+            return None
+        elif ip.is_unspecified:
+            return f"http://[::1]:{raw_port}/health"
+        else:
+            return f"http://[{ip.compressed}]:{raw_port}/health"
+
+    if ip.is_multicast:
+        return None
+    if ip.is_unspecified:
+        return f"http://127.0.0.1:{raw_port}/health"
+    return f"http://{ip.compressed}:{raw_port}/health"
+
+
 def _is_loopback_http_url(url: Optional[str]) -> bool:
-    if not isinstance(url, str) or not url.strip():
+    parsed = _parse_canonical_health_url(url)
+    return parsed is not None and parsed[2]
+
+
+def _is_allowed_health_url(url: Optional[str], *, allowed_url: Optional[str] = None) -> bool:
+    """Accept ONLY plain-HTTP ``/health`` URLs on loopback or the exact address the adapter bound."""
+    parsed = _parse_canonical_health_url(url)
+    if parsed is None:
         return False
-    parsed = urllib.parse.urlsplit(url.strip())
-    if parsed.scheme.lower() not in ("http", "https"):
+    if parsed[2]:
+        return True
+    if allowed_url is None:
         return False
-    host = (parsed.hostname or "").lower()
-    return host in ("127.0.0.1", "localhost", "::1")
+    allowed = _parse_canonical_health_url(allowed_url)
+    if allowed is None:
+        return False
+    return parsed[0] == allowed[0] and parsed[1] == allowed[1]
+
+
+def _probe_http_health(
+    health_url: Optional[str],
+    *,
+    allowed_url: Optional[str] = None,
+    timeout: float = 4.0,
+) -> tuple[bool, Optional[str]]:
+    """Probe a validated plain-HTTP ``/health`` endpoint without proxies or redirects."""
+    if not health_url or not _is_allowed_health_url(health_url, allowed_url=allowed_url):
+        return False, "Health URL is not allowed."
+    try:
+        req = urllib.request.Request(health_url, method="GET")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+        with opener.open(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return False, f"Gateway health endpoint returned HTTP {resp.status}."
+            body = resp.read(65536).decode("utf-8", errors="replace")
+            data = json.loads(body)
+            status = str(data.get("status") or "").strip().lower()
+            if status in ("error", "failed", "unhealthy", "offline"):
+                return False, f"Gateway reported unhealthy status '{status}'."
+        return True, None
+    except urllib.error.HTTPError as exc:
+        if 300 <= exc.code < 400:
+            return False, f"Gateway health endpoint returned redirect HTTP {exc.code}."
+        return False, f"Gateway health endpoint returned HTTP {exc.code}."
+    except Exception as exc:
+        return False, f"Gateway health endpoint is not answering yet: {exc}"
 
 
 def _default_check_health(
@@ -2978,6 +3170,7 @@ def _default_check_health(
     expected_fingerprint: Optional[str],
     root_plugin_dir: Path,
     *,
+    allowed_health_url: Optional[str] = None,
     min_loaded_at: float = 0.0,
     expected_pid: Optional[int] = None,
     targets: Optional[list[Path]] = None,
@@ -2987,23 +3180,14 @@ def _default_check_health(
     unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
 ) -> tuple[bool, Optional[str]]:
     """Verify the restarted gateway is healthy AND the new bridge plugin actually loaded."""
-    # 1. If a loopback health URL is known, probe `/health` directly (never through an HTTP proxy).
-    if health_url and _is_loopback_http_url(health_url):
-        try:
-            req = urllib.request.Request(health_url, method="GET")
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(req, timeout=4.0) as resp:
-                if resp.status != 200:
-                    return False, f"Gateway health endpoint returned HTTP {resp.status}."
-                body = resp.read(65536).decode("utf-8", errors="replace")
-                data = json.loads(body)
-                status = str(data.get("status") or "").strip().lower()
-                if status in ("error", "failed", "unhealthy", "offline"):
-                    return False, f"Gateway reported unhealthy status '{status}'."
-        except Exception as exc:
-            return False, f"Gateway health endpoint is not answering yet: {exc}"
+    # 1. If a validated plain-HTTP health URL is known (loopback or the adapter's exact bound
+    #    address), probe `/health` directly with proxies and redirects disabled.
+    if health_url and _is_allowed_health_url(health_url, allowed_url=allowed_health_url):
+        ok, err = _probe_http_health(health_url, allowed_url=allowed_health_url)
+        if not ok:
+            return False, err
     elif unit_name and unit_scope:
-        # 2a. For supervised systemd units without a loopback HTTP health URL, check unit state + control socket.
+        # 2a. For supervised systemd units without an HTTP health URL, check unit state.
         info = unit_inspector(unit_name, unit_scope)
         if info is None or info.active_state != "active" or info.sub_state != "running" or not info.main_pid:
             state_desc = f"{info.active_state}/{info.sub_state}" if info is not None else "unavailable"
@@ -3011,7 +3195,7 @@ def _default_check_health(
         if expected_pid is not None and info.main_pid != expected_pid:
             return False, f"Systemd unit '{unit_name}' MainPID ({info.main_pid}) does not match expected PID {expected_pid}."
     elif hermes_bin:
-        # 2b. Fall back to `hermes gateway status` when no loopback HTTP health URL or systemd unit was captured.
+        # 2b. Fall back to `hermes gateway status` when no HTTP health URL or systemd unit was captured.
         env = dict(os.environ)
         env.pop("_HERMES_GATEWAY", None)
         if own_home is not None:
@@ -3110,6 +3294,7 @@ def run_worker(
     staging_dir = _state_dir(root_plugin_dir) / STAGING_DIR_NAME
     hermes_bin = raw.get("hermes_bin")
     health_url = raw.get("health_url")
+    health_bind_url = raw.get("health_bind_url")
     from_version = raw.get("from_version")
     to_version = raw["to_version"]
     to_fingerprint = raw.get("to_fingerprint")
@@ -3134,7 +3319,7 @@ def run_worker(
 
     restart_fn = run_restart or default_cli_restart
 
-    def probe_busy() -> ActiveWorkCounts:
+    def probe_busy(expected_pid: Optional[int] = gateway_pid) -> ActiveWorkCounts:
         if busy_probe is not None:
             return _normalize_busy_probe_result(busy_probe())
         sock_querier = (
@@ -3145,7 +3330,7 @@ def run_worker(
         return _probe_combined_busy(
             own_home,
             root_plugin_dir,
-            expected_pid=gateway_pid,
+            expected_pid=expected_pid,
             control_querier=sock_querier,
         )
 
@@ -3163,12 +3348,13 @@ def run_worker(
                 exp_ver,
                 exp_fp,
                 root_plugin_dir,
+                allowed_health_url=health_bind_url,
                 min_loaded_at=min_loaded_at,
                 expected_pid=expected_pid,
                 targets=targets,
                 own_home=own_home,
-                unit_name=gateway_unit if restart_strategy == "systemd_inband" else None,
-                unit_scope=gateway_unit_scope if restart_strategy == "systemd_inband" else None,
+                unit_name=gateway_unit if (gateway_unit and gateway_unit_scope) else None,
+                unit_scope=gateway_unit_scope if (gateway_unit and gateway_unit_scope) else None,
                 unit_inspector=unit_inspector,
             )
         return check_health(hermes_bin or "", health_url, exp_ver, exp_fp, root_plugin_dir)
@@ -3199,13 +3385,13 @@ def run_worker(
             except Exception:
                 logger.exception("iris-gateway-bridge: failed restoring %s", target)
 
-    def sleep_or_control() -> str:
+    def sleep_or_control(*, allow_cancel: bool = True) -> str:
         """Sleep up to ``idle_retry_secs``, returning ``"cancel"``, ``"interrupt"``, or ``"timeout"``."""
         nonlocal interrupt
         waited = 0.0
         step = min(0.25, idle_retry_secs)
         while waited < idle_retry_secs:
-            if _cancel_flag(root_plugin_dir).is_file():
+            if allow_cancel and _cancel_flag(root_plugin_dir).is_file():
                 return "cancel"
             if _interrupt_flag(root_plugin_dir).is_file():
                 interrupt = True
@@ -3380,11 +3566,21 @@ def run_worker(
                     swapped_flag=False,
                 )
 
-        # Clear any pre-restart load markers so health verification proves the NEW gateway loaded the plugin.
+        # Clear pre-restart load markers, busy snapshots, and control flags so post-restart
+        # health verification and any later rollback observe only the newly started gateway.
         restart_started_at = time.time()
         for marker_dir in _marker_candidate_dirs(root_plugin_dir, targets):
             try:
                 _loaded_marker_file(marker_dir).unlink()
+            except FileNotFoundError:
+                pass
+        for stale_post_restart in (
+            _busy_file(root_plugin_dir),
+            _interrupt_flag(root_plugin_dir),
+            _cancel_flag(root_plugin_dir),
+        ):
+            try:
+                stale_post_restart.unlink()
             except FileNotFoundError:
                 pass
 
@@ -3473,12 +3669,12 @@ def run_worker(
 
     last_reason: Optional[str] = None
     healthy = False
+    seen_new_pid: Optional[int] = None
 
     if restart_strategy == "systemd_inband":
         assert gateway_pid is not None and gateway_unit is not None and gateway_unit_scope is not None
         exit_deadline = clock_fn() + inband_exit_timeout_secs
         verify_deadline = clock_fn() + health_timeout_secs
-        seen_new_pid: Optional[int] = None
         first_plugin_missing_at: Optional[float] = None
 
         while True:
@@ -3562,8 +3758,177 @@ def run_worker(
         prev_label = f" from v{from_version}" if from_version else ""
         return save("updated", f"Updated bridge plugin{prev_label} to v{to_version}.", swapped_flag=False)
 
-    # Health or plugin-load check failed — restore previous plugin copy BEFORE triggering at most ONE rollback restart.
+    # Health or plugin-load check failed — inspect whether the restarted gateway is actually up
+    # and running a loaded plugin before restoring and restarting. A gateway that answers and has
+    # loaded a plugin gets the same wait-for-idle as before an update so rollback never cuts off
+    # work that started after the update's restart; only a gateway that is really down is
+    # restarted at once.
     prev_label = f"v{from_version}" if from_version else "previous version"
+    reason_tail = f" ({last_reason})" if last_reason else ""
+
+    def _has_post_restart_plugin_load(*, expected_pid: Optional[int] = None) -> bool:
+        for marker_dir in _marker_candidate_dirs(root_plugin_dir, targets):
+            m = _read_loaded_marker(marker_dir)
+            if m is None:
+                continue
+            if float(m.get("loaded_at") or 0.0) < restart_started_at - 1.0:
+                continue
+            m_pid = m.get("pid")
+            if expected_pid is not None and isinstance(m_pid, int) and m_pid != expected_pid:
+                continue
+            if isinstance(m_pid, int) and m_pid > 0:
+                alive_fn = pid_alive_fn or _pid_alive
+                if not alive_fn(m_pid):
+                    continue
+            return True
+        return False
+
+    def _query_identify_live(*, expected_pid: Optional[int] = None) -> bool:
+        if control_querier is not None:
+            ident = control_querier(own_home, "identify", None)
+        else:
+            ident = query_control_socket(own_home, "identify")
+        if not isinstance(ident, dict):
+            return False
+        ident_pid = ident.get("pid")
+        if not isinstance(ident_pid, int) or ident_pid <= 0:
+            return False
+        if expected_pid is not None and ident_pid != expected_pid:
+            return False
+        alive_fn = pid_alive_fn or _pid_alive
+        return alive_fn(ident_pid)
+
+    def _is_gateway_answering_for_rollback() -> tuple[bool, Optional[SystemdUnitInfo]]:
+        u_info: Optional[SystemdUnitInfo] = (
+            unit_inspector(gateway_unit, gateway_unit_scope)
+            if (gateway_unit and gateway_unit_scope)
+            else None
+        )
+        has_allowed_http = bool(
+            health_url and _is_allowed_health_url(health_url, allowed_url=health_bind_url)
+        )
+        if restart_strategy == "systemd_inband":
+            if (
+                u_info is None
+                or u_info.active_state != "active"
+                or u_info.sub_state != "running"
+                or not u_info.main_pid
+            ):
+                return False, u_info
+            if has_allowed_http:
+                http_ok, _ = _probe_http_health(health_url, allowed_url=health_bind_url, timeout=2.0)
+                if http_ok:
+                    return True, u_info
+            if _query_identify_live(expected_pid=u_info.main_pid):
+                return True, u_info
+            if _has_post_restart_plugin_load(expected_pid=u_info.main_pid):
+                return True, u_info
+            return False, u_info
+
+        if has_allowed_http:
+            http_ok, _ = _probe_http_health(health_url, allowed_url=health_bind_url, timeout=2.0)
+            if http_ok:
+                return True, u_info
+            if _query_identify_live():
+                return True, u_info
+            return False, u_info
+
+        if _query_identify_live():
+            return True, u_info
+        if (
+            u_info is not None
+            and u_info.active_state == "active"
+            and u_info.sub_state == "running"
+            and u_info.main_pid
+            and _has_post_restart_plugin_load()
+        ):
+            return True, u_info
+        if _has_post_restart_plugin_load():
+            if check_health is not None:
+                return True, u_info
+            if hermes_bin:
+                env = dict(os.environ)
+                env.pop("_HERMES_GATEWAY", None)
+                env["HERMES_HOME"] = str(own_home)
+                kwargs: dict[str, Any] = {
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.STDOUT,
+                    "text": True,
+                    "timeout": 10.0,
+                    "env": env,
+                }
+                if os.name == "nt":
+                    kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                try:
+                    proc = subprocess.run([hermes_bin, "gateway", "status"], **kwargs)
+                    if proc.returncode == 0:
+                        return True, u_info
+                except Exception:
+                    pass
+        return False, u_info
+
+    rollback_answering, rollback_u_initial = _is_gateway_answering_for_rollback()
+    rollback_initial_pid = (
+        rollback_u_initial.main_pid
+        if (restart_strategy == "systemd_inband" and rollback_u_initial is not None and rollback_u_initial.main_pid)
+        else None
+    )
+    rollback_has_plugin = _has_post_restart_plugin_load(expected_pid=rollback_initial_pid)
+
+    # Only a gateway that is really down is restarted immediately with interrupt=True.
+    # A gateway that answers and has loaded a plugin (or is answering with work running) waits for
+    # idle just like before an update, unless the user explicitly interrupts rollback.
+    rollback_interrupt = not rollback_answering
+    rollback_waiting_since: Optional[float] = None
+    rollback_last_wait_save: float = -1e9
+    rollback_last_wait_counts: Optional[ActiveWorkCounts] = None
+
+    if rollback_answering and (
+        rollback_has_plugin or probe_busy(expected_pid=rollback_initial_pid).is_busy
+    ):
+        while not rollback_interrupt:
+            if _interrupt_flag(root_plugin_dir).is_file():
+                rollback_interrupt = True
+                break
+            still_answering, u_wait = _is_gateway_answering_for_rollback()
+            if not still_answering:
+                # Gateway went down while waiting: restore and recover at once.
+                rollback_interrupt = True
+                break
+            wait_pid = (
+                u_wait.main_pid
+                if (restart_strategy == "systemd_inband" and u_wait is not None and u_wait.main_pid)
+                else None
+            )
+            counts = probe_busy(expected_pid=wait_pid)
+            if not counts.is_busy:
+                break
+            now = clock_fn()
+            if rollback_waiting_since is None:
+                rollback_waiting_since = now
+            if now - rollback_waiting_since >= idle_wait_max_secs:
+                restore_all()
+                _cleanup_work_artifacts(root_plugin_dir, targets)
+                return save(
+                    "failed_restored",
+                    f"The gateway stayed busy with {counts.phrase()} for over 24 hours while waiting to restore {prev_label}. "
+                    f"Nothing was stopped; the {prev_label} bridge plugin files were restored for the next restart.",
+                    swapped_flag=False,
+                )
+            if counts != rollback_last_wait_counts or (now - rollback_last_wait_save) >= 30.0:
+                save(
+                    "waiting_for_idle",
+                    f"Update verification failed; waiting for {counts.phrase()} to finish before restoring {prev_label}…",
+                    live_sessions=counts.live_sessions_total or None,
+                    background_tasks=counts.background_tasks_total or None,
+                    swapped_flag=True,
+                )
+                rollback_last_wait_counts = counts
+                rollback_last_wait_save = now
+            if sleep_or_control(allow_cancel=False) == "interrupt":
+                rollback_interrupt = True
+                break
+
     save("restoring", f"Gateway did not come back healthy; restoring {prev_label}…", swapped_flag=True)
     restore_all()
     restore_started_at = time.time()
@@ -3607,7 +3972,7 @@ def run_worker(
                     own_home=own_home,
                     unit_name=gateway_unit,
                     unit_scope=gateway_unit_scope,
-                    interrupt=True,
+                    interrupt=rollback_interrupt,
                     unit_inspector=unit_inspector,
                     start_time_reader=start_time_reader,
                     pid_alive_fn=pid_alive_fn,
@@ -3635,20 +4000,49 @@ def run_worker(
                     break
                 sleep_fn(health_poll_secs)
     else:
-        restart_fn(str(hermes_bin or ""), True)
-        restore_deadline = clock_fn() + RESTORE_VERIFY_TIMEOUT_SECS
-        restored_healthy = False
+        rollback_restarted = False
         while True:
-            ok, _ = call_health(from_version, None, restore_started_at)
-            if ok:
-                restored_healthy = True
+            rb_code, rb_output = restart_fn(str(hermes_bin or ""), rollback_interrupt)
+            if rb_code == 0:
+                rollback_restarted = True
                 break
-            if clock_fn() >= restore_deadline:
-                break
-            sleep_fn(health_poll_secs)
+            rb_live = parse_live_session_refusal(rb_output)
+            if rb_live is not None and not rollback_interrupt:
+                now = clock_fn()
+                if rollback_waiting_since is None:
+                    rollback_waiting_since = now
+                if now - rollback_waiting_since >= idle_wait_max_secs:
+                    _cleanup_work_artifacts(root_plugin_dir, targets)
+                    return save(
+                        "failed_restored",
+                        f"The gateway stayed busy with {live_session_phrase(rb_live)} for over 24 hours while waiting to restore {prev_label}. "
+                        f"Nothing was stopped; the {prev_label} bridge plugin files were restored for the next restart.",
+                        swapped_flag=False,
+                    )
+                save(
+                    "waiting_for_idle",
+                    f"Update verification failed; waiting for {live_session_phrase(rb_live)} to finish before restoring {prev_label}…",
+                    live_sessions=rb_live,
+                    swapped_flag=True,
+                )
+                if sleep_or_control(allow_cancel=False) == "interrupt":
+                    rollback_interrupt = True
+                continue
+            break
+
+        restored_healthy = False
+        if rollback_restarted:
+            restore_deadline = clock_fn() + RESTORE_VERIFY_TIMEOUT_SECS
+            while True:
+                ok, _ = call_health(from_version, None, restore_started_at)
+                if ok:
+                    restored_healthy = True
+                    break
+                if clock_fn() >= restore_deadline:
+                    break
+                sleep_fn(health_poll_secs)
 
     _cleanup_work_artifacts(root_plugin_dir, targets)
-    reason_tail = f" ({last_reason})" if last_reason else ""
     if restored_healthy:
         msg = (
             f"The gateway did not come back healthy after updating to v{to_version}{reason_tail}. "
@@ -3863,12 +4257,279 @@ def spawn_detached_worker(
 # ---------------------------------------------------------------------------
 
 
-def _detect_adapter_health_url(adapter: Any) -> Optional[str]:
+_MISSING = object()
+_ADAPTER_HOST_ATTRS: tuple[str, ...] = ("_host", "host", "_bind_host", "bind_host", "_listen_host", "listen_host")
+_ADAPTER_PORT_ATTRS: tuple[str, ...] = ("_port", "port", "_bind_port", "bind_port", "_listen_port", "listen_port")
+_ADAPTER_DELEGATE_ATTRS: tuple[str, ...] = (
+    "_shared_adapter",
+    "shared_adapter",
+    "_parent_adapter",
+    "parent_adapter",
+    "_root_adapter",
+    "root_adapter",
+    "_primary_adapter",
+    "primary_adapter",
+    "_api_adapter",
+    "api_adapter",
+)
+_TLS_CONFIG_KEYS: frozenset[str] = frozenset(
+    {"ssl", "tls", "https", "ssl_context", "certfile", "ssl_cert", "ssl_key", "unix_socket"}
+)
+
+
+def _collect_adapter_sites(adapter: Any) -> list[Any]:
+    sites: list[Any] = []
+    seen_ids: set[int] = set()
+    for attr in ("_site", "site"):
+        site = getattr(adapter, attr, None)
+        if site is not None and id(site) not in seen_ids:
+            seen_ids.add(id(site))
+            sites.append(site)
+    for runner_attr in ("_runner", "runner"):
+        runner = getattr(adapter, runner_attr, None)
+        runner_sites = getattr(runner, "sites", None) if runner is not None else None
+        if runner_sites is None:
+            continue
+        try:
+            for site in runner_sites:
+                if site is not None and id(site) not in seen_ids:
+                    seen_ids.add(id(site))
+                    sites.append(site)
+        except TypeError:
+            pass
+    return sites
+
+
+def _has_tls_or_unusual_transport(adapter: Any, sites: list[Any]) -> bool:
+    for tls_attr in ("_ssl_context", "ssl_context", "_ssl", "ssl", "_tls", "tls", "_unix_socket", "unix_socket"):
+        val = getattr(adapter, tls_attr, None)
+        if val is not None and val is not False and val != "":
+            return True
+    for scheme_attr in ("_scheme", "scheme"):
+        val = getattr(adapter, scheme_attr, None)
+        if isinstance(val, str) and val.strip() and val.strip().lower() != "http":
+            return True
+    cfg = getattr(adapter, "config", None)
+    extra = getattr(cfg, "extra", None) if cfg is not None else None
+    if isinstance(extra, dict):
+        for key in _TLS_CONFIG_KEYS:
+            val = extra.get(key)
+            if val is not None and val is not False and val != "":
+                return True
+        extra_scheme = extra.get("scheme")
+        if isinstance(extra_scheme, str) and extra_scheme.strip() and extra_scheme.strip().lower() != "http":
+            return True
+
+    for site in sites:
+        for tls_attr in ("_ssl_context", "ssl_context", "_path"):
+            val = getattr(site, tls_attr, None)
+            if val is not None and val is not False and val != "":
+                return True
+        try:
+            site_name = getattr(site, "name", None)
+        except Exception:
+            site_name = None
+        if isinstance(site_name, str) and "://" in site_name:
+            if not site_name.strip().lower().startswith("http://"):
+                return True
+    return False
+
+
+def _rank_health_url(url: str) -> int:
+    parsed = _parse_canonical_health_url(url)
+    if parsed is None:
+        return 99
+    host, _port, is_loopback = parsed
+    if host == "127.0.0.1" or host == "localhost":
+        return 0
+    if is_loopback:
+        return 1
+    try:
+        ip = ipaddress.ip_address(host)
+        return 2 if isinstance(ip, ipaddress.IPv4Address) else 3
+    except ValueError:
+        return 4
+
+
+def _extract_health_url_from_sockets(sockets: Any) -> tuple[bool, Optional[str]]:
+    """Inspect real bound sockets. Returns ``(saw_any_socket, best_health_url)``."""
+    try:
+        sock_list = list(sockets or ())
+    except TypeError:
+        return False, None
+    if not sock_list:
+        return False, None
+
+    candidates: list[str] = []
+    for sock in sock_list:
+        family = getattr(sock, "family", None)
+        if family not in (socket.AF_INET, socket.AF_INET6):
+            continue
+        getsockname = getattr(sock, "getsockname", None)
+        if not callable(getsockname):
+            continue
+        try:
+            addr = getsockname()
+        except Exception:
+            continue
+        if not isinstance(addr, tuple) or len(addr) < 2:
+            continue
+        ip_str, port = addr[0], addr[1]
+        if family == socket.AF_INET6 and len(addr) >= 4 and addr[3]:
+            try:
+                if ipaddress.IPv6Address(str(ip_str).split("%", 1)[0]).is_link_local:
+                    continue
+            except ValueError:
+                continue
+        url = _format_health_url_for_host_port(ip_str, port)
+        if url is not None:
+            candidates.append(url)
+    if not candidates:
+        return True, None
+    candidates.sort(key=_rank_health_url)
+    return True, candidates[0]
+
+
+def _pick_url_for_host_spec(host_spec: Any, port: Any) -> Optional[str]:
+    if isinstance(host_spec, str):
+        return _format_health_url_for_host_port(host_spec, port)
+    if isinstance(host_spec, (list, tuple)):
+        if not host_spec:
+            return _format_health_url_for_host_port("", port)
+        urls: list[str] = []
+        for entry in host_spec:
+            u = _format_health_url_for_host_port(entry, port)
+            if u is not None:
+                urls.append(u)
+        if not urls:
+            return None
+        urls.sort(key=_rank_health_url)
+        return urls[0]
+    return None
+
+
+def _coerce_valid_port(val: Any) -> Optional[int]:
+    if type(val) is int and 1 <= val <= 65535:
+        return val
+    return None
+
+
+def _first_present_attr(obj: Any, attrs: tuple[str, ...]) -> Any:
+    for name in attrs:
+        val = getattr(obj, name, _MISSING)
+        if val is not _MISSING and val is not None:
+            return val
+    return _MISSING
+
+
+def _find_shared_api_adapter_from_runner(runner: Any, current_id: int) -> Any:
+    if runner is None:
+        return None
+    for attr in ("adapters", "_adapters"):
+        adapters = getattr(runner, attr, None)
+        if not isinstance(adapters, dict):
+            continue
+        for key, candidate in adapters.items():
+            if candidate is None or id(candidate) == current_id:
+                continue
+            key_val = getattr(key, "value", key)
+            if str(key_val).strip().lower() == "api_server" or type(candidate).__name__ == "APIServerAdapter":
+                return candidate
+    return None
+
+
+def _detect_adapter_health_url(adapter: Any, *, _visited: Optional[set[int]] = None) -> Optional[str]:
+    """Derive the gateway's plain-HTTP ``/health`` URL solely from the running adapter.
+
+    Never reads HTTP request headers or request payloads, never guesses ``127.0.0.1`` when the
+    bound host is unknown, and returns ``None`` for HTTPS or unusual listeners so the worker
+    falls back to supervising-unit + plugin load-marker verification.
+    """
     if adapter is None:
         return None
-    port = getattr(adapter, "port", None) or getattr(adapter, "_port", None)
-    if isinstance(port, int) and 1 <= port <= 65535:
-        return f"http://127.0.0.1:{port}/health"
+    visited = set() if _visited is None else _visited
+    obj_id = id(adapter)
+    if obj_id in visited or len(visited) > 4:
+        return None
+    visited.add(obj_id)
+
+    sites = _collect_adapter_sites(adapter)
+    if _has_tls_or_unusual_transport(adapter, sites):
+        return None
+
+    # 1. Prefer actual bound OS sockets on the running aiohttp TCPSite / asyncio.Server.
+    all_sockets: list[Any] = []
+    for site in sites:
+        srv = getattr(site, "_server", None) or getattr(site, "server", None)
+        socks = getattr(srv, "sockets", None) if srv is not None else None
+        if socks:
+            try:
+                all_sockets.extend(socks)
+            except TypeError:
+                pass
+    direct_srv = getattr(adapter, "_server", None) or getattr(adapter, "server", None)
+    direct_socks = getattr(direct_srv, "sockets", None) if direct_srv is not None else None
+    if direct_socks:
+        try:
+            all_sockets.extend(direct_socks)
+        except TypeError:
+            pass
+    if all_sockets:
+        saw_socks, sock_url = _extract_health_url_from_sockets(all_sockets)
+        if saw_socks:
+            return sock_url
+
+    # 2. Fall back to site-level host/port on TCPSite (if site has no live sockets yet).
+    adapter_host = _first_present_attr(adapter, _ADAPTER_HOST_ATTRS)
+    adapter_port = _coerce_valid_port(_first_present_attr(adapter, _ADAPTER_PORT_ATTRS))
+    for site in sites:
+        site_host = _first_present_attr(site, ("_host", "host"))
+        site_port = _coerce_valid_port(_first_present_attr(site, ("_port", "port"))) or adapter_port
+        if site_host is not _MISSING and site_port is not None:
+            return _pick_url_for_host_spec(site_host, site_port)
+        # aiohttp.web.TCPSite(runner, host=None, port=...) explicitly binds all interfaces.
+        if (
+            site_host is _MISSING
+            and adapter_host is _MISSING
+            and site_port is not None
+            and type(site).__name__ == "TCPSite"
+        ):
+            return _format_health_url_for_host_port("", site_port)
+
+    # 3. Adapter's own bound host & port (Hermes APIServerAdapter stores `self._host`, `self._port`).
+    if adapter_host is not _MISSING and adapter_port is not None:
+        return _pick_url_for_host_spec(adapter_host, adapter_port)
+
+    # If the adapter declared a port (or host) itself without the other, do NOT guess `127.0.0.1`
+    # and do NOT borrow another adapter's address — fall back to rule 3.
+    if adapter_host is not _MISSING or adapter_port is not None or sites:
+        return None
+
+    # 4. Explicit config.extra host+port when both are present on the adapter's PlatformConfig.
+    cfg = getattr(adapter, "config", None)
+    extra = getattr(cfg, "extra", None) if cfg is not None else None
+    if isinstance(extra, dict) and "host" in extra and "port" in extra and extra["host"] is not None:
+        raw_extra_port = extra["port"]
+        if isinstance(raw_extra_port, str) and raw_extra_port.strip().isdigit():
+            raw_extra_port = int(raw_extra_port.strip())
+        extra_port = _coerce_valid_port(raw_extra_port)
+        if extra_port is not None:
+            return _pick_url_for_host_spec(extra["host"], extra_port)
+
+    # 5. Multiplexed / shared-listener profile adapter delegating to a parent or gateway runner adapter.
+    for delegate_attr in _ADAPTER_DELEGATE_ATTRS:
+        delegate = getattr(adapter, delegate_attr, None)
+        if delegate is not None:
+            url = _detect_adapter_health_url(delegate, _visited=visited)
+            if url is not None:
+                return url
+
+    runner = getattr(adapter, "gateway_runner", None) or getattr(adapter, "_gateway_runner", None)
+    if runner is not None:
+        shared = _find_shared_api_adapter_from_runner(runner, obj_id)
+        if shared is not None:
+            return _detect_adapter_health_url(shared, _visited=visited)
+
     return None
 
 
@@ -3960,6 +4621,7 @@ def start_bridge_update(
     own_home: Optional[Path] = None,
     served_profiles: Optional[Any] = None,
     health_url: Optional[str] = None,
+    adapter: Any = None,
     fetcher: Callable[[str, int], bytes] = fetch_official_bytes,
     hermes_finder: Callable[[], Optional[str]] = find_hermes_cli,
     detach_checker: Optional[Callable[[], tuple[bool, Optional[str]]]] = None,
@@ -4063,6 +4725,14 @@ def start_bridge_update(
             except OSError:
                 prior_state_raw = None
 
+        adapter_health_url = _detect_adapter_health_url(adapter) if adapter is not None else None
+        candidate_health_url = health_url if health_url is not None else adapter_health_url
+        validated_health_url = (
+            candidate_health_url
+            if _is_allowed_health_url(candidate_health_url, allowed_url=adapter_health_url)
+            else None
+        )
+
         active_source_dir = plugin_dir if any(_same_path(plugin_dir, t) for t in targets) else targets[0]
         job_id = uuid.uuid4().hex
         now = int(time.time())
@@ -4086,7 +4756,8 @@ def start_bridge_update(
             "gateway_unit": plan.unit_name,
             "gateway_unit_scope": plan.unit_scope,
             "initial_n_restarts": plan.n_restarts,
-            "health_url": health_url if _is_loopback_http_url(health_url) else None,
+            "health_url": validated_health_url,
+            "health_bind_url": adapter_health_url,
             "live_sessions": None,
             "background_tasks": None,
             "swapped": False,
@@ -4177,7 +4848,8 @@ def start_bridge_update(
             "gateway_unit": plan.unit_name,
             "gateway_unit_scope": plan.unit_scope,
             "initial_n_restarts": plan.n_restarts,
-            "health_url": health_url if _is_loopback_http_url(health_url) else None,
+            "health_url": validated_health_url,
+            "health_bind_url": adapter_health_url,
             "live_sessions": counts_now.live_sessions_total or None,
             "background_tasks": counts_now.background_tasks_total or None,
             "swapped": False,
@@ -4343,9 +5015,8 @@ async def handle_update_start(adapter: Any, request: Any) -> Any:
         body = await request.json()
     except Exception:
         return _error("Invalid JSON body.", 400, "invalid_json")
-    health_url = _detect_adapter_health_url(adapter)
     try:
-        status, data = await asyncio.to_thread(start_bridge_update, body, health_url=health_url)
+        status, data = await asyncio.to_thread(start_bridge_update, body, adapter=adapter)
     except UpdateError as exc:
         return _error(exc.message, exc.status, exc.code)
     return _json(data, status=status)
