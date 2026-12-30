@@ -80,6 +80,28 @@ def test_a_check_that_cannot_run_does_not_pass(
     assert check.main([str(installer)]) == 2
 
 
+def test_the_plugin_archive_is_unpacked_and_scanned(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    archive, _, _ = build_plugin_archive.build_plugin_archive(
+        build_plugin_archive.PLUGIN_SRC, tmp_path / "clean"
+    )
+    assert check.main([str(archive)]) == 0
+
+    source = tmp_path / "plugin"
+    source.mkdir()
+    for name in ("plugin.yaml", "bridge_info.py"):
+        (source / name).write_text("ok")
+    (source / "__init__.py").write_text(r"C:\Users\alex\demo.py")
+    leaking, _, _ = build_plugin_archive.build_plugin_archive(source, tmp_path / "leaking")
+    assert check.main([str(leaking)]) == 1
+    assert "iris-gateway-bridge/__init__.py" in capsys.readouterr().out
+
+    for broken in (b"not an archive", archive.read_bytes()[:400]):
+        leaking.write_bytes(broken)
+        assert check.main([str(leaking)]) == 2
+
+
 def test_unpacking_must_yield_the_program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(check, "seven_zip", lambda: sys.executable)
     monkeypatch.setattr(
@@ -122,7 +144,7 @@ def test_plugin_archive_is_deterministic_verified_and_excludes_tests(tmp_path: P
     assert digest == digest2
     assert archive.read_bytes() == archive2.read_bytes()
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
-    assert checksum.read_text(encoding="utf-8") == f"{digest}  iris-gateway-bridge.tar.gz\n"
+    assert checksum.read_bytes() == f"{digest}  iris-gateway-bridge.tar.gz\n".encode()
 
     with tarfile.open(archive, "r:gz") as tar:
         members = tar.getmembers()

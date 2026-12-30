@@ -5,10 +5,10 @@ name and folder layout. `scripts/build_release.py` strips them; this check unpac
 proves it.
 
 Usage:
-    python scripts/check_release_paths.py INSTALLER_OR_FOLDER ...
+    python scripts/check_release_paths.py INSTALLER_ARCHIVE_OR_FOLDER ...
 
 An installer (`.exe`) is unpacked with 7-Zip, and both the installer and every file inside it are
-scanned. A folder is scanned file by file: pass the frontend output (`dist`) as well, because its
+scanned. The bridge plugin archive (`.tar.gz`) is unpacked and scanned too. A folder is scanned file by file: pass the frontend output (`dist`) as well, because its
 files sit compressed inside the program, where a scan cannot read them.
 
 Two things count as a leak, in UTF-8 or UTF-16, in any letter case, with either slash:
@@ -27,7 +27,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import zlib
 from collections import Counter
 from pathlib import Path
 
@@ -127,6 +129,14 @@ def unpack(installer: Path, into: Path) -> None:
         raise CheckError(f"{installer} unpacked without {PROGRAM}: not an installer of this app")
 
 
+def unpack_archive(archive: Path, into: Path) -> None:
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(into, filter="data")
+    except (tarfile.TarError, EOFError, zlib.error) as error:
+        raise CheckError(f"could not unpack {archive}: {error}") from error
+
+
 def scan_folder(folder: Path, folders: list[Path]) -> tuple[int, dict[str, Counter[str]]]:
     files = [path for path in sorted(folder.rglob("*")) if path.is_file()]
     if not files:
@@ -140,7 +150,7 @@ def scan_folder(folder: Path, folders: list[Path]) -> tuple[int, dict[str, Count
 
 
 def check(target: Path, folders: list[Path]) -> bool:
-    """Scan one installer or folder and print the result. True when it is clean."""
+    """Scan one installer, archive or folder and print the result. True when it is clean."""
     if target.is_dir():
         count, hits = scan_folder(target, folders)
     elif target.is_file() and target.suffix.lower() == ".exe":
@@ -149,8 +159,12 @@ def check(target: Path, folders: list[Path]) -> bool:
             count, hits = scan_folder(Path(temporary), folders)
         if found := find_paths(target.read_bytes(), folders):
             hits[target.name] = found
+    elif target.is_file() and target.name.lower().endswith(".tar.gz"):
+        with tempfile.TemporaryDirectory(prefix="iris-archive-") as temporary:
+            unpack_archive(target, Path(temporary))
+            count, hits = scan_folder(Path(temporary), folders)
     else:
-        raise CheckError(f"not a folder or a Windows installer: {target}")
+        raise CheckError(f"not a folder, a Windows installer or a .tar.gz archive: {target}")
     for name, found in hits.items():
         for text, times in found.most_common():
             print(f"{target.name}: {name}: {text} ({times}x)")
@@ -161,7 +175,7 @@ def check(target: Path, folders: list[Path]) -> bool:
 
 def main(argv: list[str]) -> int:
     if not argv:
-        print("usage: check_release_paths.py INSTALLER_OR_FOLDER ...", file=sys.stderr)
+        print("usage: check_release_paths.py INSTALLER_ARCHIVE_OR_FOLDER ...", file=sys.stderr)
         return 2
     try:
         folders = build_folders()

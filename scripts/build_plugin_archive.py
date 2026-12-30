@@ -81,7 +81,7 @@ def build_plugin_archive(plugin_dir: Path, out_dir: Path) -> tuple[Path, Path, s
     archive_bytes = gz_buf.getvalue()
     archive_path.write_bytes(archive_bytes)
     digest = hashlib.sha256(archive_bytes).hexdigest()
-    checksum_path.write_text(f"{digest}  {ARCHIVE_NAME}\n", encoding="utf-8")
+    checksum_path.write_text(f"{digest}  {ARCHIVE_NAME}\n", encoding="utf-8", newline="\n")
     return archive_path, checksum_path, digest
 
 
