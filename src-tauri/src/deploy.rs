@@ -1980,22 +1980,40 @@ fn plugin_sync_file_names(src_dir: &Path) -> Vec<String> {
     names
 }
 
+/// Every name in `dir`, or an error if any part of the listing could not be read.
+fn list_names(dir: &Path) -> std::io::Result<Vec<String>> {
+    fs::read_dir(dir)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect()
+}
+
 /// Python files in the installed copy that the checkout no longer has. The plugin's code
-/// fingerprint covers them, so one left behind keeps the host marked as behind. Empty when the
-/// checkout has no Python files at all: it could not be read, and nothing may be removed then.
-fn leftover_plugin_files(dst_dir: &Path, file_names: &[String]) -> Vec<String> {
-    let is_python = |name: &String| name.ends_with(".py");
-    if !file_names.iter().any(is_python) {
+/// fingerprint covers them, so one left behind marks the host as behind. Nothing is reported,
+/// and so nothing removed, when the checkout was not read completely or lacks the plugin's own
+/// files, or when the installed folder is a link: its files belong to someone else.
+fn leftover_plugin_files(src_dir: &Path, dst_dir: &Path) -> Vec<PathBuf> {
+    let is_real_dir = fs::symlink_metadata(dst_dir).is_ok_and(|meta| meta.file_type().is_dir());
+    if !is_real_dir || is_same_file(src_dir, dst_dir) {
         return Vec::new();
     }
-    plugin_sync_file_names(dst_dir)
+    let (Ok(current), Ok(installed)) = (list_names(src_dir), list_names(dst_dir)) else {
+        return Vec::new();
+    };
+    if !["__init__.py", "plugin.yaml"].iter().all(|own| current.iter().any(|name| name == own)) {
+        return Vec::new();
+    }
+    installed
         .into_iter()
-        .filter(|name| is_python(name) && !file_names.contains(name))
+        .filter(|name| name.ends_with(".py") && !name.starts_with('.'))
+        // Windows and macOS keep the old spelling when a file is overwritten.
+        .filter(|name| !current.iter().any(|now| now.eq_ignore_ascii_case(name)))
+        .map(|name| dst_dir.join(name))
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file()))
         .collect()
 }
 
 fn plugin_files_match(src_dir: &Path, dst_dir: &Path, file_names: &[String]) -> bool {
-    if !dst_dir.is_dir() || !leftover_plugin_files(dst_dir, file_names).is_empty() {
+    if !dst_dir.is_dir() {
         return false;
     }
     for name in file_names {
@@ -2011,7 +2029,7 @@ fn plugin_files_match(src_dir: &Path, dst_dir: &Path, file_names: &[String]) -> 
 }
 
 /// Compare the installed plugin with the checkout, byte for byte, over exactly the files a
-/// sync would copy or remove, across the root Hermes home and every non-disabled named profile under
+/// sync would copy, across the root Hermes home and every non-disabled named profile under
 /// `<hermes_home>/profiles/`. This is the source of truth for plugin staleness: it survives
 /// Iris relaunches and does not depend on which commit the running binary was built from.
 fn inspect_installed_plugin(
@@ -2062,11 +2080,10 @@ pub fn sync_plugin_dir(src_dir: &Path, dst_dir: &Path) -> Result<usize, String> 
     fs::create_dir_all(dst_dir)
         .map_err(|e| format!("Failed creating plugin dir {}: {e}", dst_dir.display()))?;
 
-    let file_names = plugin_sync_file_names(src_dir);
     let mut copied = 0usize;
-    for name in &file_names {
-        let path = src_dir.join(name);
-        let target = dst_dir.join(name);
+    for name in plugin_sync_file_names(src_dir) {
+        let path = src_dir.join(&name);
+        let target = dst_dir.join(&name);
         fs::copy(&path, &target).map_err(|e| {
             format!(
                 "Failed copying plugin file {} to {}: {e}",
@@ -2076,10 +2093,10 @@ pub fn sync_plugin_dir(src_dir: &Path, dst_dir: &Path) -> Result<usize, String> 
         })?;
         copied += 1;
     }
-    for name in leftover_plugin_files(dst_dir, &file_names) {
-        let target = dst_dir.join(name);
-        fs::remove_file(&target)
-            .map_err(|e| format!("Failed removing old plugin file {}: {e}", target.display()))?;
+    // The new files are in place and work without this, so a file that cannot be removed must
+    // not stop the update.
+    for old in leftover_plugin_files(src_dir, dst_dir) {
+        let _ = fs::remove_file(old);
     }
     Ok(copied)
 }
@@ -3436,34 +3453,67 @@ mod tests {
     }
 
     #[test]
-    fn sync_removes_python_files_the_plugin_no_longer_has() {
+    fn sync_removes_only_python_files_the_plugin_no_longer_has() {
         let dir = tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        let src = plugin_source_dir(&repo);
-        let home = dir.path().join("home");
-        let dst = installed_plugin_dir(&home);
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
         fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("__init__.py"), "VERSION = 2\n").unwrap();
+        for name in ["__init__.py", "plugin.yaml", "routes.py"] {
+            fs::write(src.join(name), "new\n").unwrap();
+        }
         sync_plugin_dir(&src, &dst).unwrap();
 
-        fs::write(dst.join("retired.py"), "OLD = 1\n").unwrap();
-        fs::write(dst.join("notes.txt"), "kept\n").unwrap();
-        fs::write(dst.join(".hidden.py"), "kept\n").unwrap();
         fs::create_dir_all(dst.join("state")).unwrap();
-        fs::write(dst.join("state").join("job.py"), "kept\n").unwrap();
-        assert_eq!(inspect_installed_plugin(&repo, Some(&home), false), PluginInstall::Differs);
+        fs::create_dir_all(dst.join("folder.py")).unwrap();
+        for name in ["retired.py", "notes.txt", ".hidden.py", "state/job.py"] {
+            fs::write(dst.join(name), "old\n").unwrap();
+        }
+        // The same file under another spelling is not a leftover.
+        fs::rename(dst.join("routes.py"), dst.join("Routes.py")).unwrap();
+
+        // Without the plugin's own files the checkout is incomplete: nothing is removed.
+        fs::rename(src.join("plugin.yaml"), src.join("away")).unwrap();
+        sync_plugin_dir(&src, &dst).unwrap();
+        assert!(dst.join("retired.py").exists());
+        fs::rename(src.join("away"), src.join("plugin.yaml")).unwrap();
 
         sync_plugin_dir(&src, &dst).unwrap();
         assert!(!dst.join("retired.py").exists());
-        for kept in ["__init__.py", "notes.txt", ".hidden.py", "state/job.py"] {
+        for kept in
+            ["__init__.py", "plugin.yaml", "Routes.py", "notes.txt", ".hidden.py", "state/job.py", "folder.py"]
+        {
             assert!(dst.join(kept).exists(), "{kept}");
         }
-        assert_eq!(inspect_installed_plugin(&repo, Some(&home), false), PluginInstall::Matches);
+    }
 
-        // A checkout without any Python file could not be read; the installed copy stays whole.
-        fs::remove_file(src.join("__init__.py")).unwrap();
-        sync_plugin_dir(&src, &dst).unwrap();
-        assert!(dst.join("__init__.py").exists());
+    #[test]
+    fn nothing_is_removed_through_a_link_or_from_the_checkout_itself() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        let other = dir.path().join("other");
+        let link = dir.path().join("link");
+        for folder in [&src, &other] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("__init__.py"), "").unwrap();
+            fs::write(folder.join("plugin.yaml"), "").unwrap();
+        }
+        fs::write(other.join("theirs.py"), "").unwrap();
+        assert_eq!(leftover_plugin_files(&src, &other), [other.join("theirs.py")]);
+        assert!(leftover_plugin_files(&src, &src).is_empty());
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        // A junction, unlike a symbolic link, needs no special right on Windows.
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &other])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(link.join("theirs.py").exists());
+        assert!(leftover_plugin_files(&src, &link).is_empty());
     }
 
     #[test]
