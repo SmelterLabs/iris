@@ -4641,6 +4641,12 @@
   /** A project's "Change folder": its editor in Settings, where the folder is chosen. */
   function editProjectInSettings(project: ProjectConfig) {
     settingsFocus.editProject(project.id);
+    openSettingsSection('projects');
+  }
+
+  /** Open one agent's page directly in Settings → Agents. */
+  function openAgentSettings(agentId: string, tab: 'models' | 'details' = 'models') {
+    settingsFocus.openAgent(agentId, tab);
     openSettingsSection('agents');
   }
 
@@ -6200,6 +6206,7 @@
         onArchiveToggle={handleArchiveToggle}
         onDelete={handleDelete}
         onOpenSettings={openSettingsSection}
+        onOpenAgentSettings={openAgentSettings}
         onRenameProject={renameProject}
         onChangeProjectFolder={editProjectInSettings}
         onOpenProjectInFiles={openProjectInFiles}

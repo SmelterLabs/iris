@@ -22,7 +22,7 @@ import type {
 } from '../../types';
 import ConfirmDialogHost from '../../components/ConfirmDialogHost.svelte';
 import { settleConfirmDialog } from '../../confirmDialog.svelte';
-import AgentsSection from './AgentsSection.svelte';
+import AgentsSection from '../agents/ModelsControllerHarness.svelte';
 
 const ipc = vi.hoisted(() => ({
   getModelOptions: vi.fn(),

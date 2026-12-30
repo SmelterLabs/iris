@@ -3,9 +3,9 @@
   import { saveNewSessionDefaults } from '../lib/ipc';
   import { EMPTY_NEW_SESSION_DEFAULTS, resolveNewSessionPrefill } from '../lib/sessionDefaults';
   import ModelNoticeLine from '../lib/components/ModelNoticeLine.svelte';
-  import AgentsSection from '../lib/settings/sections/AgentsSection.svelte';
   import ChatSection from '../lib/settings/sections/ChatSection.svelte';
   import KeyboardShortcutsSection from '../lib/settings/sections/KeyboardShortcutsSection.svelte';
+  import ModelsSection from '../lib/settings/sections/ModelsSection.svelte';
   import { startPendingSession } from '../lib/sessionSetup';
   import type { ActivityDetailMode, AgentSettings, FavoriteModel, NewSessionDefaults } from '../lib/types';
   import {
@@ -103,8 +103,8 @@
           {lastRequest || 'No session requested yet.'}
         </code>
       </div>
-      <h1 class="pt-4 text-sm font-semibold iris-ink">Agents</h1>
-      <AgentsSection
+      <h1 class="pt-4 text-sm font-semibold iris-ink">Models</h1>
+      <ModelsSection
         ui={{ agentSettings, favoriteModels }}
         config={{ hosts: CHECK_HOSTS, agents: CHECK_AGENTS }}
         onUiChange={handleUiChange}

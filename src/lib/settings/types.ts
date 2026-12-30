@@ -91,6 +91,28 @@ export interface SettingsAppInfo {
   configPath: string;
 }
 
+/** Metadata for a nested page inside a Settings section (e.g. one agent under Agents). */
+export interface SettingsSubpage {
+  /** Parent section label shown in the breadcrumb (clickable to return). */
+  crumb: string;
+  /** Title shown as the page heading. */
+  title: string;
+  /** One-line subtitle under the heading. */
+  subtitle: string;
+  /** Optional accent dot color shown beside the title. */
+  color?: string;
+  /** Return to the parent section view. */
+  onBack: () => void;
+}
+
+/** Primary action button placed in the Settings page header (e.g. "Add agent"). */
+export interface SettingsHeaderAction {
+  label: string;
+  disabled?: boolean;
+  title?: string;
+  onClick: () => void;
+}
+
 /** Props every settings section component receives. */
 export interface SettingsSectionProps {
   ui: SettingsUiState;
@@ -111,4 +133,8 @@ export interface SettingsSectionProps {
   bridgeUpdateBatch?: CompanionGatewayUpdateBatch | null;
   /** Clear the recent companion gateway update batch summary. */
   onDismissBridgeUpdateBatch?: () => void;
+  /** Report an active nested sub-page (breadcrumb + Back/Esc navigation) to SettingsView. */
+  onSubpageChange?: (subpage: SettingsSubpage | null) => void;
+  /** Report an optional primary action button for the page header. */
+  onHeaderActionChange?: (action: SettingsHeaderAction | null) => void;
 }

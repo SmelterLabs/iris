@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import { agentColorStyle } from '../agentColor';
   import { viewport } from '../compactViewport.svelte';
   import SidebarIcon from '../components/SidebarIcon.svelte';
   import SettingsIcon from './SettingsIcon.svelte';
@@ -14,7 +15,13 @@
   } from './sections';
   import { findSettingElement, searchSettings, type SettingsSearchResult } from './settingsSearch';
   import type { CompanionGatewayUpdateBatch, HostHealthStatus, UpdateCheckResult } from '../types';
-  import type { SettingsAppInfo, SettingsConfigInfo, SettingsUiState } from './types';
+  import type {
+    SettingsAppInfo,
+    SettingsConfigInfo,
+    SettingsHeaderAction,
+    SettingsSubpage,
+    SettingsUiState,
+  } from './types';
 
   /**
    * Full-window settings view: search and section list on the left, the selected section on the right.
@@ -64,6 +71,8 @@
   let rootEl = $state<HTMLElement | null>(null);
   let pageEl = $state<HTMLElement | null>(null);
   let searchEl = $state<HTMLInputElement | null>(null);
+  let subpage = $state<SettingsSubpage | null>(null);
+  let headerAction = $state<SettingsHeaderAction | null>(null);
 
   let query = $state('');
   /** The result Enter opens; the arrow keys move it. */
@@ -103,6 +112,10 @@
   ]);
 
   function openPage(id: string) {
+    if (resolveSettingsSectionId(id) === active.id && subpage) {
+      subpage.onBack();
+      return;
+    }
     onSectionChange(id);
     if (!viewport.narrow) return;
     listOpen = false;
@@ -113,8 +126,20 @@
   }
 
   function backToList() {
+    if (subpage) {
+      subpage.onBack();
+      return;
+    }
     listOpen = true;
     void tick().then(focusActivePage);
+  }
+
+  function handleRootKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !e.defaultPrevented && subpage) {
+      e.preventDefault();
+      e.stopPropagation();
+      subpage.onBack();
+    }
   }
 
   /** Focus the open page in the list, or the way back to the list where the page covers it. */
@@ -130,7 +155,20 @@
   // A setting is only looked for, and marked, on the page its result opened.
   $effect(() => {
     void active.id;
+    subpage = null;
+    headerAction = null;
     return () => stopLooking();
+  });
+
+  // When a nested sub-page opens, scroll to the top and keep focus inside the view so Esc works.
+  $effect(() => {
+    if (!subpage) return;
+    void tick().then(() => {
+      if (pageEl) pageEl.scrollTop = 0;
+      if (rootEl && !rootEl.contains(document.activeElement)) {
+        rootEl.querySelector<HTMLElement>('[data-settings-crumb-back], [data-settings-back]')?.focus();
+      }
+    });
   });
 
   $effect(() => {
@@ -277,6 +315,8 @@
   role="dialog"
   aria-modal="true"
   aria-label="Settings"
+  tabindex="-1"
+  onkeydown={handleRootKeydown}
 >
   {#if showList}
   <div
@@ -397,7 +437,7 @@
         <button
           type="button"
           class="iris-wash-hover iris-focus-ring grid shrink-0 place-items-center rounded-lg iris-dim"
-          aria-label="All settings"
+          aria-label={subpage ? `Back to ${subpage.crumb}` : 'All settings'}
           data-settings-back
           onclick={backToList}
         >
@@ -416,29 +456,74 @@
 
     <div bind:this={pageEl} class="min-h-0 flex-1 overflow-y-auto px-4 py-5 pb-16 sm:px-8 sm:py-[30px]">
       <div class="mx-auto w-full max-w-[740px]" data-settings-column>
-        <header class="mb-[22px] flex items-start justify-between gap-4">
-          <div class="min-w-0 flex-1">
-            <h1 class="text-[21px] font-semibold leading-[1.25] tracking-[-0.01em] iris-ink">
-              {active.label}
-            </h1>
-            <p class="mt-1 text-[13px] leading-relaxed iris-muted">{active.summary}</p>
-          </div>
-          {#if !viewport.narrow}
+        {#if subpage}
+          <nav aria-label="Breadcrumb" class="mb-2 flex items-center text-xs">
             <button
               type="button"
-              class="iris-control inline-flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs"
-              onclick={onClose}
-              title="Close settings (Esc or {shortcutLabel})"
+              class="iris-accent-ink hover:underline"
+              data-settings-crumb-back
+              onclick={subpage.onBack}
             >
-              Close
-              <kbd class="hidden font-mono text-[11px] iris-dim sm:inline compact:hidden">Esc</kbd>
+              {subpage.crumb}
             </button>
-          {/if}
+            <span class="mx-1.5 iris-dim" aria-hidden="true">/</span>
+            <span class="truncate iris-muted">{subpage.title}</span>
+          </nav>
+        {/if}
+
+        <header class="mb-[22px] flex items-start justify-between gap-4">
+          <div class="min-w-0 flex-1">
+            <h1 class="flex items-center gap-2.5 text-[21px] font-semibold leading-[1.25] tracking-[-0.01em] iris-ink">{#if subpage?.color}<span
+                class="iris-agent-dot h-2.5 w-2.5 shrink-0 rounded-full"
+                style={agentColorStyle(subpage.color)}
+                aria-hidden="true"
+              ></span>{/if}<span class="truncate">{subpage ? subpage.title : active.label}</span></h1>
+            <p class="mt-1 text-[13px] leading-relaxed iris-muted">
+              {subpage ? subpage.subtitle : active.summary}
+            </p>
+          </div>
+          <div class="flex shrink-0 items-center gap-2">
+            {#if headerAction}
+              <button
+                type="button"
+                class="iris-btn-primary inline-flex shrink-0 items-center px-3 py-1.5 text-xs disabled:opacity-50"
+                disabled={headerAction.disabled}
+                title={headerAction.title}
+                data-settings-header-action
+                onclick={headerAction.onClick}
+              >
+                {headerAction.label}
+              </button>
+            {/if}
+            {#if !viewport.narrow}
+              <button
+                type="button"
+                class="iris-control inline-flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs"
+                onclick={onClose}
+                title="Close settings (Esc or {shortcutLabel})"
+              >
+                Close
+                <kbd class="hidden font-mono text-[11px] iris-dim sm:inline compact:hidden">Esc</kbd>
+              </button>
+            {/if}
+          </div>
         </header>
 
         <div class="space-y-6">
           {#if ActiveSection}
-            <ActiveSection {ui} {app} {config} {onUiChange} {onOpenUpdate} onOpenSection={openPage} {onHostHealthUpdate} {bridgeUpdateBatch} {onDismissBridgeUpdateBatch} />
+            <ActiveSection
+              {ui}
+              {app}
+              {config}
+              {onUiChange}
+              {onOpenUpdate}
+              onOpenSection={openPage}
+              {onHostHealthUpdate}
+              {bridgeUpdateBatch}
+              {onDismissBridgeUpdateBatch}
+              onSubpageChange={(next) => (subpage = next)}
+              onHeaderActionChange={(next) => (headerAction = next)}
+            />
           {:else}
             {@render status?.()}
           {/if}

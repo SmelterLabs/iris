@@ -1,68 +1,45 @@
 <script lang="ts">
-  import { agentColorStyle } from '../../agentColor';
   import { onMount, tick, untrack } from 'svelte';
-  import { settingsFocus } from '../settingsFocus.svelte';
   import FolderChooser from '../../components/FolderChooser.svelte';
+  import { hiddenProjectKey } from '../../hiddenProjects';
   import {
     defaultFolderHostId,
     nextProjectName,
     suggestProjectName,
     type FolderVerdict,
   } from '../../projectFolder';
-  import { hiddenProjectKey } from '../../hiddenProjects';
-  import type { AgentConfig, HiddenProject, ProjectConfig } from '../../types';
+  import type { HiddenProject, ProjectConfig } from '../../types';
   import SettingGroup from '../SettingGroup.svelte';
   import WorkspaceField from '../WorkspaceField.svelte';
+  import { settingsFocus } from '../settingsFocus.svelte';
   import type { SettingsSectionProps } from '../types';
   import {
-    AGENT_COLOR_PALETTE,
-    agentFormFrom,
     agentsUsingProject,
     countLabel,
     effectiveProjectName,
-    isPaletteColor,
-    normalizeHexColor,
     parseCommandError,
-    profileChoices,
-    projectIdForPath,
-    suggestAgentColor,
-    toAgentInput,
     toProjectInput,
-    validateAgentForm,
     validateProjectForm,
-    type AgentForm,
     type FieldErrors,
     type ProjectForm,
     type WorkspaceSnapshot,
   } from '../workspace';
   import {
-    createAgent,
     createProject,
     getWorkspace,
-    listHostProfiles,
-    removeAgent,
     removeProject,
     restoreProject,
-    updateAgent,
     updateProject,
   } from '../workspaceIpc';
 
   /**
-   * "Agents & projects": the agents Iris shows (a host plus an optional Hermes profile) and
-   * the project folders sessions are grouped under. Of the shared section props it uses only the
-   * hidden projects: it reads and writes through its own commands, and the rest of the app
-   * follows through `iris://config-changed`.
+   * Settings → Projects: configured project folders and hidden projects.
+   * Keeps the existing behavior until Step 4 adds the search filter redesign.
    */
   let { ui }: SettingsSectionProps = $props();
 
-  /** Value of the default-project picker that reveals the folder chooser. */
-  const CUSTOM_FOLDER = '__custom__';
-
   type Mode =
     | { kind: 'idle' }
-    | { kind: 'add-agent' }
-    | { kind: 'edit-agent'; id: string }
-    | { kind: 'remove-agent'; id: string }
     | { kind: 'add-project' }
     | { kind: 'edit-project'; id: string }
     | { kind: 'remove-project'; id: string };
@@ -75,37 +52,21 @@
   let formError = $state<string | null>(null);
   let busy = $state(false);
 
-  let agentForm = $state<AgentForm>({ name: '', color: '', hostId: '', profile: '', defaultProject: '' });
-  let customColor = $state(false);
-  let projectChoice = $state('');
-  /** The agent's default folder as saved, so a folder Iris cannot find is warned about, not refused. */
-  let agentFolderBaseline = $state<string | null>(null);
-  let agentFolderVerdict = $state<FolderVerdict | null>(null);
-  let suggestedProfiles = $state<Record<string, string[]>>({});
-
   const hiddenProjects = $derived(ui.hiddenProjects ?? []);
-  /** The hidden project being restored, and why the last restore failed. */
   let restoring = $state<string | null>(null);
   let restoreError = $state<string | null>(null);
 
   let projectForm = $state<ProjectForm>({ name: '', path: '', defaultAgentId: '' });
   let projectRemoveChoice = $state<'clear' | 'reassign'>('clear');
   let projectReassignTo = $state('');
-  /** Host the project folder is looked for on. It is not saved: a project is only a folder path. */
   let projectHostId = $state<string | null>(null);
   let projectFolderBaseline = $state<string | null>(null);
   let projectVerdict = $state<FolderVerdict | null>(null);
-  /** The name last offered for the chosen folder, to tell it from one the user typed. */
   let projectNameSuggestion = '';
 
   const hosts = $derived(workspace?.hosts ?? []);
   const agents = $derived(workspace?.agents ?? []);
   const projects = $derived(workspace?.projects ?? []);
-  const profileOptions = $derived(
-    profileChoices(suggestedProfiles[agentForm.hostId] ?? [], agents, agentForm.hostId),
-  );
-  const hostKnowsProfiles = $derived((suggestedProfiles[agentForm.hostId] ?? []).length > 0);
-  const agentHost = $derived(hosts.find((h) => h.id === agentForm.hostId) ?? null);
   const projectHost = $derived(hosts.find((h) => h.id === projectHostId) ?? null);
 
   onMount(() => {
@@ -119,13 +80,7 @@
   });
 
   function hostName(hostId: string): string {
-    return hosts.find((h) => h.id === hostId)?.name ?? 'Unknown host';
-  }
-
-  function projectLabel(path: string | null): string {
-    if (!path?.trim()) return 'No default project';
-    const id = projectIdForPath(path, projects);
-    return projects.find((p) => p.id === id)?.name ?? path;
+    return hosts.find((h) => h.id === hostId)?.name ?? 'Unknown gateway';
   }
 
   function closeMode() {
@@ -140,102 +95,6 @@
       errors = rest;
     }
   }
-
-  /** Ask the host which profiles it has. Offline or remote hosts simply give no suggestions. */
-  async function loadProfiles(hostId: string) {
-    if (!hostId || hostId in suggestedProfiles) return;
-    try {
-      const found = await listHostProfiles(hostId);
-      suggestedProfiles = { ...suggestedProfiles, [hostId]: found.profiles };
-    } catch {
-      suggestedProfiles = { ...suggestedProfiles, [hostId]: [] };
-    }
-  }
-
-  // --- Agents ---------------------------------------------------------------------------
-
-  function startAgentForm(form: AgentForm, next: Mode) {
-    errors = {};
-    formError = null;
-    agentForm = form;
-    agentFolderBaseline = form.defaultProject.trim() || null;
-    agentFolderVerdict = null;
-    customColor = !isPaletteColor(form.color);
-    projectChoice = form.defaultProject.trim()
-      ? (projectIdForPath(form.defaultProject, projects) ?? CUSTOM_FOLDER)
-      : '';
-    mode = next;
-    void loadProfiles(form.hostId);
-  }
-
-  function openAddAgent() {
-    startAgentForm(
-      {
-        name: '',
-        color: suggestAgentColor(agents),
-        hostId: hosts[0]?.id ?? '',
-        profile: '',
-        defaultProject: '',
-      },
-      { kind: 'add-agent' },
-    );
-  }
-
-  function openEditAgent(agent: AgentConfig) {
-    startAgentForm(agentFormFrom(agent), { kind: 'edit-agent', id: agent.id });
-  }
-
-  function handleProjectChoice() {
-    if (projectChoice === CUSTOM_FOLDER) return;
-    agentForm.defaultProject = projects.find((p) => p.id === projectChoice)?.path ?? '';
-  }
-
-  async function saveAgent() {
-    if (!workspace || busy) return;
-    const editingId = mode.kind === 'edit-agent' ? mode.id : null;
-    errors = validateAgentForm(agentForm, agents, hosts, editingId);
-    formError = null;
-    if (Object.keys(errors).length > 0) return;
-    if (
-      projectChoice === CUSTOM_FOLDER &&
-      agentForm.defaultProject.trim() &&
-      !agentFolderVerdict?.canUse
-    ) {
-      formError =
-        agentFolderVerdict?.state === 'checking'
-          ? 'The default folder is still being checked. Try again in a moment.'
-          : 'Choose a default folder that exists, or set the default project to None.';
-      return;
-    }
-    busy = true;
-    try {
-      const input = toAgentInput(agentForm);
-      workspace = editingId ? await updateAgent(editingId, input) : await createAgent(input);
-      closeMode();
-    } catch (err) {
-      const failure = parseCommandError(err);
-      errors = failure.fields;
-      formError = Object.keys(failure.fields).length > 0 ? null : failure.message;
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function confirmRemoveAgent(agent: AgentConfig) {
-    if (busy) return;
-    busy = true;
-    formError = null;
-    try {
-      workspace = await removeAgent(agent.id);
-      closeMode();
-    } catch (err) {
-      formError = parseCommandError(err).message;
-    } finally {
-      busy = false;
-    }
-  }
-
-  // --- Projects -------------------------------------------------------------------------
 
   function openAddProject() {
     errors = {};
@@ -256,14 +115,12 @@
       path: project.path,
       defaultAgentId: project.defaultAgentId ?? '',
     };
-    // Nothing records which host a project folder is on. An agent that starts there says so.
     projectHostId = defaultFolderHostId(hosts, agentsUsingProject(agents, project)[0]?.hostId ?? null);
     projectFolderBaseline = project.path;
     projectVerdict = null;
     mode = { kind: 'edit-project', id: project.id };
   }
 
-  /** A new project is named after its folder until the user types a name of their own. */
   function handleProjectFolderChange(folder: string) {
     clearError('path');
     clearError('name');
@@ -272,7 +129,6 @@
     projectNameSuggestion = suggestProjectName(folder);
   }
 
-  /** The chosen folder already is a project: open that project instead. */
   async function jumpToProject(project: ProjectConfig) {
     openEditProject(project);
     await tick();
@@ -300,11 +156,9 @@
   async function saveProject() {
     if (!workspace || busy) return;
     const editingId = mode.kind === 'edit-project' ? mode.id : null;
-    // The folder chooser reports on the folder itself; only the name is checked here.
     const { path: _folder, ...nameErrors } = validateProjectForm(projectForm, projects, editingId);
     formError = null;
     if (!projectForm.path.trim()) {
-      // The name comes from the folder, so there is nothing to say about it yet.
       errors = { path: 'Choose the project folder.' };
       return;
     }
@@ -361,154 +215,6 @@
     }
   }
 </script>
-
-{#snippet agentFields(idPrefix: string)}
-  <div class="grid gap-3 sm:grid-cols-2">
-    <WorkspaceField label="Name" forId="{idPrefix}-name" error={errors.name}>
-      <input
-        id="{idPrefix}-name"
-        type="text"
-        class="iris-input w-full px-2.5 py-1.5 text-xs"
-        placeholder="Research"
-        aria-invalid={errors.name ? 'true' : undefined}
-        bind:value={agentForm.name}
-        oninput={() => clearError('name')}
-      />
-    </WorkspaceField>
-    <WorkspaceField label="Host" forId="{idPrefix}-host" error={errors.hostId}>
-      <select
-        id="{idPrefix}-host"
-        class="iris-input w-full px-2.5 py-1.5 text-xs"
-        aria-invalid={errors.hostId ? 'true' : undefined}
-        bind:value={agentForm.hostId}
-        onchange={() => {
-          clearError('hostId');
-          clearError('profile');
-          void loadProfiles(agentForm.hostId);
-        }}
-      >
-        {#each hosts as host (host.id)}
-          <option value={host.id}>{host.name}</option>
-        {/each}
-      </select>
-    </WorkspaceField>
-  </div>
-
-  <WorkspaceField label="Color" forId="{idPrefix}-color-custom" error={errors.color}>
-    <div class="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Agent color">
-      {#each AGENT_COLOR_PALETTE as swatch (swatch.value)}
-        {@const selected = !customColor && normalizeHexColor(agentForm.color) === swatch.value}
-        <button
-          type="button"
-          role="radio"
-          aria-checked={selected}
-          aria-label={swatch.label}
-          title={swatch.label}
-          class="h-6 w-6 rounded-full p-0.5 {selected ? 'iris-control-active' : 'iris-control'}"
-          onclick={() => {
-            customColor = false;
-            agentForm.color = swatch.value;
-            clearError('color');
-          }}
-        >
-          <span class="block h-full w-full rounded-full" style="background-color: {swatch.value};"></span>
-        </button>
-      {/each}
-      <button
-        type="button"
-        role="radio"
-        aria-checked={customColor}
-        class="{customColor ? 'iris-control-active' : 'iris-control'} px-2.5 py-1 text-xs"
-        onclick={() => (customColor = true)}
-      >
-        Custom
-      </button>
-      {#if customColor}
-        <input
-          type="color"
-          class="h-6 w-8 cursor-pointer rounded border-0 bg-transparent p-0"
-          aria-label="Pick a custom color"
-          value={normalizeHexColor(agentForm.color) ?? '#6366f1'}
-          oninput={(e) => {
-            agentForm.color = e.currentTarget.value;
-            clearError('color');
-          }}
-        />
-        <input
-          id="{idPrefix}-color-custom"
-          type="text"
-          spellcheck="false"
-          class="iris-input w-24 px-2 py-1 font-mono text-[11px]"
-          placeholder="#6366f1"
-          aria-invalid={errors.color ? 'true' : undefined}
-          bind:value={agentForm.color}
-          oninput={() => clearError('color')}
-        />
-      {/if}
-    </div>
-  </WorkspaceField>
-
-  <div class="grid gap-3 sm:grid-cols-2">
-    <WorkspaceField
-      label="Hermes profile (optional)"
-      forId="{idPrefix}-profile"
-      error={errors.profile}
-      hint={hostKnowsProfiles
-        ? 'Leave empty for the main profile, pick one found on this host, or type a name.'
-        : 'Leave empty for the main profile, or type the profile name as it is on the host.'}
-    >
-      <input
-        id="{idPrefix}-profile"
-        type="text"
-        spellcheck="false"
-        autocapitalize="off"
-        list="{idPrefix}-profile-list"
-        class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
-        placeholder="Main profile"
-        aria-invalid={errors.profile ? 'true' : undefined}
-        bind:value={agentForm.profile}
-        oninput={() => clearError('profile')}
-      />
-      <datalist id="{idPrefix}-profile-list">
-        {#each profileOptions as name (name)}
-          <option value={name}></option>
-        {/each}
-      </datalist>
-    </WorkspaceField>
-
-    <WorkspaceField
-      label="Default project (optional)"
-      forId="{idPrefix}-project"
-      hint="Where this agent's new sessions start when no project is chosen."
-    >
-      <select
-        id="{idPrefix}-project"
-        class="iris-input w-full px-2.5 py-1.5 text-xs"
-        bind:value={projectChoice}
-        onchange={handleProjectChoice}
-      >
-        <option value="">None</option>
-        {#each projects as project (project.id)}
-          <option value={project.id}>{project.name}</option>
-        {/each}
-        <option value={CUSTOM_FOLDER}>Another folder…</option>
-      </select>
-      {#if projectChoice === CUSTOM_FOLDER}
-        <div class="mt-1.5">
-          <FolderChooser
-            host={agentHost}
-            bind:path={agentForm.defaultProject}
-            idPrefix="{idPrefix}-folder"
-            baseline={agentFolderBaseline}
-            pickerTitle="Choose the agent's default folder"
-            clearable
-            onVerdict={(v) => (agentFolderVerdict = v)}
-          />
-        </div>
-      {/if}
-    </WorkspaceField>
-  </div>
-{/snippet}
 
 {#snippet projectFields(idPrefix: string)}
   <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
@@ -623,125 +329,6 @@
   <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{loadError}</p>
 {/if}
 
-{#snippet addAgentAction()}
-  <button
-    type="button"
-    class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
-    disabled={!workspace || hosts.length === 0 || mode.kind === 'add-agent'}
-    title={hosts.length === 0 ? 'Add a host first, under Hosts & gateways' : undefined}
-    onclick={openAddAgent}
-  >
-    Add agent
-  </button>
-{/snippet}
-
-<!-- Agents -->
-<SettingGroup
-  title="Agents"
-  note="Each agent is one Hermes profile on one host."
-  action={addAgentAction}
->
-  {#if workspace && hosts.length === 0}
-    <p class="px-4 py-3.5 text-xs iris-muted">
-      Add a host under Hosts &amp; gateways before adding agents.
-    </p>
-  {/if}
-
-  {#if mode.kind === 'add-agent'}
-    <form
-      class="space-y-3 px-4 py-3.5"
-      onsubmit={(e) => {
-        e.preventDefault();
-        void saveAgent();
-      }}
-    >
-      <div class="text-[13px] font-medium iris-ink">New agent</div>
-      {@render agentFields('agent-new')}
-      {@render formActions('Add agent', 'Adding…')}
-    </form>
-  {/if}
-
-  {#if workspace && agents.length === 0 && hosts.length > 0 && mode.kind !== 'add-agent'}
-    <p class="px-4 py-3.5 text-xs iris-muted">
-      No agents yet. Add one to see its sessions.
-    </p>
-  {/if}
-
-  {#each agents as agent (agent.id)}
-    {@const editing = mode.kind === 'edit-agent' && mode.id === agent.id}
-    {@const removing = mode.kind === 'remove-agent' && mode.id === agent.id}
-    <div class="px-4 py-3.5">
-      <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-        <div class="min-w-0 flex-1 max-md:basis-full">
-          <div class="flex items-center gap-2">
-            <span
-              class="iris-agent-dot h-2.5 w-2.5 shrink-0 rounded-full"
-              style={agentColorStyle(agent.color)}
-              aria-hidden="true"
-            ></span>
-            <span class="truncate text-[13px] font-medium iris-ink">{agent.name}</span>
-          </div>
-          <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs iris-muted">
-            <span>{hostName(agent.hostId)}</span>
-            <span class="font-mono iris-dim">
-              {agent.profile?.trim() ? `profile ${agent.profile}` : 'main profile'}
-            </span>
-            <span class="min-w-0 truncate iris-dim" title={agent.defaultProject ?? undefined}>
-              {projectLabel(agent.defaultProject)}
-            </span>
-          </div>
-        </div>
-        {@render rowButtons(
-          editing,
-          removing,
-          () => openEditAgent(agent),
-          () => {
-            errors = {};
-            formError = null;
-            mode = { kind: 'remove-agent', id: agent.id };
-          },
-        )}
-      </div>
-
-      {#if editing}
-        <form
-          class="iris-hairline-t mt-3 space-y-3 pt-3"
-          onsubmit={(e) => {
-            e.preventDefault();
-            void saveAgent();
-          }}
-        >
-          {@render agentFields(`agent-${agent.id}`)}
-          {@render formActions('Save agent', 'Saving…')}
-        </form>
-      {/if}
-
-      {#if removing}
-        <div class="iris-hairline-t mt-3 space-y-2.5 pt-3 text-xs">
-          <p class="leading-relaxed iris-text">
-            Remove <span class="font-medium iris-ink">{agent.name}</span> from Iris? Its sessions stay
-            on the gateway, but Iris no longer shows them. Adding the agent again brings them back.
-          </p>
-          {#if formError}
-            <p class="iris-tint-err rounded-lg px-3 py-2" role="alert">{formError}</p>
-          {/if}
-          <div class="flex items-center justify-end gap-2">
-            <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={closeMode}>Cancel</button>
-            <button
-              type="button"
-              class="iris-btn-danger px-3 py-1.5 text-xs disabled:opacity-50"
-              disabled={busy}
-              onclick={() => confirmRemoveAgent(agent)}
-            >
-              {busy ? 'Removing…' : 'Remove agent'}
-            </button>
-          </div>
-        </div>
-      {/if}
-    </div>
-  {/each}
-</SettingGroup>
-
 {#snippet addProjectAction()}
   <button
     type="button"
@@ -753,7 +340,6 @@
   </button>
 {/snippet}
 
-<!-- Projects -->
 <SettingGroup
   title="Projects"
   note="Named folders that sessions are grouped under."

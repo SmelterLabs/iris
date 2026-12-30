@@ -10,10 +10,9 @@
     ModelOptionsResponse,
   } from '../../types';
   import type { ModelSource } from '../../agentModels';
+  import ComputerUseToolsEditor from './ComputerUseToolsEditor.svelte';
   import {
     computerUseSummary,
-    formatCommaToolList,
-    parseCommaToolList,
     UNKNOWN_HOST_TOOL_ROUTES,
     type HostToolRoutesView,
   } from './hostToolRoutes';
@@ -48,6 +47,10 @@
     onClearOverride?: () => Promise<void> | void;
     onAdoptHost?: () => Promise<void> | void;
     onRetry?: () => Promise<void> | void;
+    /** Hide the inline Tools & MCP scope disclosure when rendered separately under Advanced. */
+    hideScope?: boolean;
+    /** Use the agent page's three-state wording (Following Models / Changed for X · Reset / Set on the gateway). */
+    agentPageWording?: boolean;
   }
 
   let {
@@ -75,6 +78,8 @@
     onClearOverride,
     onAdoptHost,
     onRetry,
+    hideScope = false,
+    agentPageWording = false,
   }: Props = $props();
 
   const enabled = $derived(Boolean(value.enabled && value.model));
@@ -84,11 +89,6 @@
     mode === 'global'
       ? true
       : hostToolRoutes.status === 'ready' && hostToolRoutes.writable && !hostToolRoutes.pushing,
-  );
-
-  const discoveredMcp = $derived(hostToolRoutes.availableScopes.mcpServers);
-  const extraSavedMcp = $derived(
-    value.mcpServers.filter((name) => !discoveredMcp.some((entry) => entry.name === name)),
   );
 
   const scopeSummary = $derived.by(() => {
@@ -118,43 +118,8 @@
       : `Computer use model for ${subject}: off, use default model. Change model`,
   );
 
-  let extraToolsDraft = $state('');
-  let exitToolsDraft = $state('');
-
-  $effect(() => {
-    extraToolsDraft = formatCommaToolList(value.extraTools);
-  });
-
-  $effect(() => {
-    exitToolsDraft = formatCommaToolList(value.exitTools);
-  });
-
   function update(patch: Partial<ComputerUseRouteConfig>) {
     void onChange({ ...value, ...patch });
-  }
-
-  function toggleMcpServer(name: string) {
-    const exists = value.mcpServers.includes(name);
-    const next = exists
-      ? value.mcpServers.filter((item) => item !== name)
-      : [...value.mcpServers, name];
-    update({ mcpServers: next });
-  }
-
-  function commitExtraTools() {
-    const next = parseCommaToolList(extraToolsDraft);
-    const same =
-      next.length === value.extraTools.length &&
-      next.every((item, idx) => item === value.extraTools[idx]);
-    if (!same) update({ extraTools: next });
-  }
-
-  function commitExitTools() {
-    const next = parseCommaToolList(exitToolsDraft);
-    const same =
-      next.length === value.exitTools.length &&
-      next.every((item, idx) => item === value.exitTools[idx]);
-    if (!same) update({ exitTools: next });
   }
 
   const agentAttr = $derived(
@@ -182,8 +147,7 @@
       </label>
       <p class="mt-0.5 text-xs leading-relaxed iris-muted">
         {#if mode === 'global'}
-          Temporary model for multi-step browser and desktop tool loops. Updates connected,
-          writable agents that already use the global setting.
+          Temporary model for multi-step browser and desktop tool loops.
         {:else if checking || hostToolRoutes.status === 'loading'}
           <span role="status">Checking computer-use settings on {hostName}…</span>
         {:else if hostToolRoutes.pushing}
@@ -193,11 +157,30 @@
         {:else if hostToolRoutes.pushError}
           Current setting on {hostName}. The update is unconfirmed.
         {:else if source === 'host'}
-          <span data-agent-computer-use-host-differs>
-            Configured directly on {hostName}. Differs from Iris settings.
-          </span>
+          {#if agentPageWording}
+            <span data-agent-computer-use-host-differs>Set on the gateway.</span>
+          {:else}
+            <span data-agent-computer-use-host-differs>
+              Configured directly on {hostName}. Differs from Iris settings.
+            </span>
+          {/if}
         {:else if source === 'global'}
-          Inherited from All agents.
+          {agentPageWording ? 'Following Models' : 'Inherited from All agents.'}
+        {:else if agentPageWording}
+          Changed for {subject}
+          {#if editable && onClearOverride}
+            ·
+            <button
+              type="button"
+              class="iris-accent-ink hover:underline"
+              title={globalSummary}
+              aria-label="Reset computer use model for {subject} to follow Models"
+              data-agent-clear-computer-use
+              onclick={() => void onClearOverride()}
+            >
+              Reset
+            </button>
+          {/if}
         {:else}
           Set for this agent.
         {/if}
@@ -247,24 +230,24 @@
         {#if mode === 'agent' && source === 'host' && onAdoptHost}
           <button
             type="button"
-            class="iris-control shrink-0 px-2 py-1 text-[11px]"
+            class="iris-control shrink-0 px-2.5 py-1 text-xs"
             title="Save this as the agent's computer-use setting in Iris without changing {hostName}"
             data-agent-adopt-computer-use
             onclick={() => void onAdoptHost()}
           >
-            Keep host setting
+            {agentPageWording ? 'Keep it' : 'Keep host setting'}
           </button>
         {/if}
-        {#if mode === 'agent' && onClearOverride && (source === 'agent' || source === 'host')}
+        {#if mode === 'agent' && onClearOverride && (source === 'host' || (!agentPageWording && source === 'agent'))}
           <button
             type="button"
-            class="iris-control shrink-0 px-2 py-1 text-[11px]"
+            class="iris-control shrink-0 px-2.5 py-1 text-xs"
             title={globalSummary}
-            aria-label="Use the global computer-use setting for {subject}"
+            aria-label="Use Iris's computer-use setting for {subject}"
             data-agent-clear-computer-use
             onclick={() => void onClearOverride()}
           >
-            Use global
+            {agentPageWording ? "Use Iris's" : 'Use global'}
           </button>
         {/if}
       {:else if mode === 'agent' && hostToolRoutes.status === 'ready'}
@@ -313,117 +296,21 @@
       {/if}
     </div>
 
-    {#if mode === 'agent'}
+    {#if mode === 'agent' && !hideScope}
       <details class="mt-2.5 rounded-lg border border-white/10 px-3 py-2" data-computer-use-scope>
         <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-xs font-medium iris-text select-none">
           <span>Tools &amp; MCP scope</span>
           <span class="font-normal iris-dim" data-computer-use-scope-summary>{scopeSummary}</span>
         </summary>
 
-        <div class="mt-2.5 space-y-3 text-xs">
-          <div class="flex items-center justify-between gap-3 select-none">
-            <span class="iris-text">Built-in browser &amp; computer-use toolsets</span>
-            <Switch
-              label="Built-in browser & computer-use toolsets"
-              checked={value.includeBuiltinTools}
-              disabled={busy}
-              data-computer-use-builtin
-              onChange={(includeBuiltinTools) => update({ includeBuiltinTools })}
-            />
-          </div>
-
-          <div data-computer-use-mcp-list>
-            <div class="font-medium iris-text">MCP servers discovered on this agent</div>
-            {#if discoveredMcp.length === 0 && extraSavedMcp.length === 0}
-              <p class="mt-1 iris-dim" data-computer-use-mcp-empty>
-                No MCP servers discovered on this agent.
-              </p>
-            {:else}
-              <div class="mt-1.5 flex flex-wrap gap-1.5">
-                {#each discoveredMcp as server (server.name)}
-                  {@const checked = value.mcpServers.includes(server.name)}
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={checked}
-                    disabled={busy}
-                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors select-none disabled:opacity-50 {checked
-                      ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] iris-ink'
-                      : 'border-white/10 iris-muted hover:border-white/20'}"
-                    data-computer-use-mcp={server.name}
-                    onclick={() => toggleMcpServer(server.name)}
-                  >
-                    <span class="font-mono">{server.name}</span>
-                    {#if !server.enabled}
-                      <span class="iris-dim">(disabled)</span>
-                    {/if}
-                  </button>
-                {/each}
-                {#each extraSavedMcp as savedName (savedName)}
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={true}
-                    disabled={busy}
-                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--accent)]/60 bg-[var(--accent-soft)] px-2.5 py-1 text-xs iris-ink select-none disabled:opacity-50"
-                    data-computer-use-mcp={savedName}
-                    onclick={() => toggleMcpServer(savedName)}
-                  >
-                    <span class="font-mono">{savedName}</span>
-                    <span class="iris-dim">(not listed)</span>
-                  </button>
-                {/each}
-              </div>
-            {/if}
-          </div>
-
-          <div class="grid gap-2.5 sm:grid-cols-2">
-            <label class="block">
-              <span class="font-medium iris-text">Additional tool names</span>
-              <input
-                type="text"
-                class="iris-input mt-1 w-full px-2 py-1 font-mono text-[11px]"
-                placeholder="e.g. desktop_click, capture_screen"
-                aria-label="Additional tool names for {subject}"
-                data-computer-use-extra-tools
-                bind:value={extraToolsDraft}
-                disabled={busy}
-                onblur={commitExtraTools}
-                onkeydown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    commitExtraTools();
-                  }
-                }}
-              />
-              <span class="mt-0.5 block text-[10px] iris-dim">
-                Comma-separated exact names or globs that trigger this route.
-              </span>
-            </label>
-
-            <label class="block">
-              <span class="font-medium iris-text">Exit / release tool names</span>
-              <input
-                type="text"
-                class="iris-input mt-1 w-full px-2 py-1 font-mono text-[11px]"
-                placeholder="e.g. release_session, close_browser"
-                aria-label="Exit or release tool names for {subject}"
-                data-computer-use-exit-tools
-                bind:value={exitToolsDraft}
-                disabled={busy}
-                onblur={commitExitTools}
-                onkeydown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    commitExitTools();
-                  }
-                }}
-              />
-              <span class="mt-0.5 block text-[10px] iris-dim">
-                Comma-separated tools that restore the primary model right away.
-              </span>
-            </label>
-          </div>
+        <div class="mt-2.5">
+          <ComputerUseToolsEditor
+            {subject}
+            {value}
+            availableScopes={hostToolRoutes.availableScopes}
+            {busy}
+            onChange={update}
+          />
         </div>
       </details>
     {/if}

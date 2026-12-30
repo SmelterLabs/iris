@@ -7,11 +7,12 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toggleFavorite } from '../modelPicker';
 import { EMPTY_AGENT_SETTINGS } from '../agentModels';
-import AgentsSection from '../settings/sections/AgentsSection.svelte';
+import ModelsSection from '../settings/sections/ModelsSection.svelte';
 import ChatSection from '../settings/sections/ChatSection.svelte';
 import SidebarSection from '../settings/sections/SidebarSection.svelte';
 import type {
   AgentConfig,
+  AgentSettings,
   FavoriteModel,
   HostConfig,
   ModelOptionsResponse,
@@ -1118,8 +1119,18 @@ describe('chat and sidebar settings sections', () => {
     expect(card.textContent).not.toContain('No longer available');
   });
 
-  it('marks a favorite the default agent no longer offers', async () => {
-    renderChatSection({ favorites: [{ provider: 'provider-alpha', model: 'alpha-retired' }] });
+  it('marks a favorite no gateway offers on Models', async () => {
+    const props = $state({
+      ui: {
+        agentSettings: EMPTY_AGENT_SETTINGS,
+        favoriteModels: [{ provider: 'provider-alpha', model: 'alpha-retired' }] as FavoriteModel[],
+      },
+      config: { hosts: HOSTS, agents: AGENTS },
+      onUiChange: vi.fn(async (patch: { favoriteModels?: FavoriteModel[]; agentSettings?: AgentSettings }) => {
+        props.ui = { ...props.ui, ...patch };
+      }),
+    });
+    render(ModelsSection, props);
     await settle();
     expect(document.querySelector('section[aria-label="Favorite models"]')!.textContent).toContain(
       'no longer available',
@@ -1138,7 +1149,7 @@ describe('favorites shared between surfaces', () => {
     const dialogTarget = document.createElement('div');
     document.body.append(sectionTarget, dialogTarget);
     mounted.push(
-      mount(AgentsSection, {
+      mount(ModelsSection, {
         target: sectionTarget,
         props: {
           get ui() {

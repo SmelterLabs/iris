@@ -1,17 +1,13 @@
 <script lang="ts">
-  import ModelLabel from '../../components/ModelLabel.svelte';
   import ModelPicker from '../../components/ModelPicker.svelte';
   import { getModelOptions } from '../../ipc';
-  import { labelModels, modelAccessibleName, modelDisplayName } from '../../modelDisplay';
-  import { resolveFavorites, toggleFavorite } from '../../modelPicker';
+  import { modelAccessibleName, modelDisplayName } from '../../modelDisplay';
+  import { toggleFavorite } from '../../modelPicker';
   import {
     START_WITH_AGENT_AUTO,
     applyStartWithAgentChoice,
     describeNewSessionDefaults,
     describeStartWithAgent,
-    modelSelectValue,
-    moveFavorite,
-    removeFavoriteAt,
     resolveDefaultAgent,
     startWithAgentAgentValue,
     startWithAgentHostValue,
@@ -33,8 +29,7 @@
   import Switch from '../Switch.svelte';
 
   /**
-   * What a chat shows, what a new session starts with, session naming, restart resume,
-   * and (until Models gets its own page) favorite models.
+   * What a chat shows, what a new session starts with, session naming, and restart resume.
    */
   interface Props {
     ui: {
@@ -114,8 +109,6 @@
     if (!provider || provider.authenticated === false) return true;
     return ![...provider.models, ...provider.featuredModels].includes(chosen.model);
   });
-  const resolvedFavorites = $derived(resolveFavorites(favorites, modelOptions));
-  const favoriteLabels = $derived(labelModels(resolvedFavorites));
 
   function agentLabel(agent: AgentConfig): string {
     return `${agent.name}${agent.profile ? ` (/p/${agent.profile})` : ' (root)'}`;
@@ -355,66 +348,6 @@
       onChange={(autoResumeAfterRestart) => void apply({ autoResumeAfterRestart })}
     />
   </SettingRow>
-</SettingGroup>
-
-<SettingGroup title="Favorite models" label="Favorite models" note="Star a model in the picker to add it here.">
-  {#if favorites.length === 0}
-    <p class="px-4 py-3.5 text-xs iris-muted">No favorite models yet.</p>
-  {:else}
-    <ol class="divide-y divide-[var(--glass-hairline)]">
-      {#each resolvedFavorites as fav, i (modelSelectValue(fav))}
-        {@const favName = modelAccessibleName(fav.model, { provider: fav.provider })}
-        <li class="flex items-center gap-2 px-4 py-2.5">
-          <span class="w-4 shrink-0 text-right font-mono text-[11px] iris-dim">{i + 1}</span>
-          <span class="flex min-w-0 flex-1 items-center gap-1.5">
-            <ModelLabel
-              model={fav.model}
-              provider={fav.provider}
-              providerName={fav.providerName}
-              tag={favoriteLabels[i]?.tag ?? null}
-              class="text-xs iris-text"
-            />
-            {#if !fav.available}
-              <span
-                class="iris-pill shrink-0 px-1.5 py-0.5 text-[11px] iris-dim"
-                title="Not offered by {probeAgent?.name ?? 'this agent'}; another agent may still offer it"
-              >
-                no longer available
-              </span>
-            {/if}
-          </span>
-          <button
-            type="button"
-            class="iris-control px-2 py-1 text-xs disabled:opacity-40"
-            disabled={i === 0}
-            aria-label="Move {favName} up"
-            title="Move up"
-            onclick={() => apply({ favoriteModels: moveFavorite(favorites, i, -1) })}
-          >
-            ↑
-          </button>
-          <button
-            type="button"
-            class="iris-control px-2 py-1 text-xs disabled:opacity-40"
-            disabled={i === favorites.length - 1}
-            aria-label="Move {favName} down"
-            title="Move down"
-            onclick={() => apply({ favoriteModels: moveFavorite(favorites, i, 1) })}
-          >
-            ↓
-          </button>
-          <button
-            type="button"
-            class="iris-control px-2.5 py-1 text-xs"
-            aria-label="Remove {favName} from favorites"
-            onclick={() => apply({ favoriteModels: removeFavoriteAt(favorites, i) })}
-          >
-            Remove
-          </button>
-        </li>
-      {/each}
-    </ol>
-  {/if}
 </SettingGroup>
 
 {#if saveError}

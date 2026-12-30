@@ -1,14 +1,15 @@
 import type { Component } from 'svelte';
 import AboutSection from './sections/AboutSection.svelte';
 import AccountsSection from './sections/AccountsSection.svelte';
-import AgentsProjectsSection from './sections/AgentsProjectsSection.svelte';
-import AgentsSection from './sections/AgentsSection.svelte';
+import AgentsListSection from './sections/AgentsListSection.svelte';
 import AppearanceSection from './sections/AppearanceSection.svelte';
 import ChatSection from './sections/ChatSection.svelte';
 import HostsGatewaysSection from './sections/HostsGatewaysSection.svelte';
 import KeyboardShortcutsSection from './sections/KeyboardShortcutsSection.svelte';
 import ModelsProvidersSection from './sections/ModelsProvidersSection.svelte';
+import ModelsSection from './sections/ModelsSection.svelte';
 import NotificationsSection from './sections/NotificationsSection.svelte';
+import ProjectsSection from './sections/ProjectsSection.svelte';
 import SidebarSection from './sections/SidebarSection.svelte';
 import VoiceSection from './sections/VoiceSection.svelte';
 import WebAccessSection from './sections/WebAccessSection.svelte';
@@ -42,6 +43,7 @@ export interface SettingsSection {
  */
 export const SETTINGS_SECTION_ALIASES: Readonly<Record<string, string>> = {
   'new-session': 'chat',
+  'agent-settings': 'models',
 };
 
 /**
@@ -120,18 +122,17 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     id: 'agents',
     group: 'Agents',
     icon: 'agents',
-    label: 'Agents & projects',
-    summary: 'The agents Iris shows and the project folders sessions are grouped under.',
-    component: AgentsProjectsSection,
+    label: 'Agents',
+    summary: 'Each agent is one Hermes profile. Choose one to change it.',
+    component: AgentsListSection,
   },
   {
-    // `agents` is the id of "Agents & projects" (the roster); this one holds the model settings.
-    id: 'agent-settings',
+    id: 'projects',
     group: 'Agents',
-    icon: 'models',
-    label: 'Agent models',
-    summary: 'The default model and the fallback models, for all agents and for each agent.',
-    component: AgentsSection,
+    icon: 'projects',
+    label: 'Projects',
+    summary: 'Named folders that sessions are grouped under.',
+    component: ProjectsSection,
   },
   {
     id: 'voice',
@@ -140,6 +141,14 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     label: 'Voice',
     summary: 'The voice engines each agent can be called on, and the engine, voice and credential a call uses.',
     component: VoiceSection,
+  },
+  {
+    id: 'models',
+    group: 'Models',
+    icon: 'models',
+    label: 'Models',
+    summary: 'The models every agent uses unless it has its own, and your favorites.',
+    component: ModelsSection as unknown as Component<SettingsSectionProps>,
   },
   {
     id: 'models-providers',

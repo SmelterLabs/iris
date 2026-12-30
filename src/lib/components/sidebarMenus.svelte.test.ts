@@ -148,6 +148,19 @@ describe('agent chip', () => {
     expect(onOpenSettings.mock.calls).toEqual([['agent-settings'], ['agents']]);
   });
 
+  it('opens that specific agent on Models or Details when onOpenAgentSettings is provided', () => {
+    const onOpenAgentSettings = vi.fn();
+    const { root } = renderSidebar({ onOpenAgentSettings } as never);
+    rightClick(chip(root, 'agent-beta'));
+    choose('Set default model…');
+    rightClick(chip(root, 'agent-beta'));
+    choose('Agent settings…');
+    expect(onOpenAgentSettings.mock.calls).toEqual([
+      ['agent-beta', 'models'],
+      ['agent-beta', 'details'],
+    ]);
+  });
+
   it('filters the list to the agent and back', () => {
     const { root } = renderSidebar();
     rightClick(chip(root, 'agent-beta'));

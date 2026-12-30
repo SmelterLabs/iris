@@ -36,8 +36,9 @@ describe('settings section registry', () => {
       'sidebar',
       'notifications',
       'agents',
-      'agent-settings',
+      'projects',
       'voice',
+      'models',
       'models-providers',
       'accounts',
       'hosts',
@@ -50,9 +51,10 @@ describe('settings section registry', () => {
       'Chat',
       'Sidebar',
       'Notifications',
-      'Agents & projects',
-      'Agent models',
+      'Agents',
+      'Projects',
       'Voice',
+      'Models',
       'Models & providers',
       'Accounts',
       'Hosts & gateways',
@@ -109,6 +111,7 @@ describe('settings section registry', () => {
   it('finds a section by id and falls back to the first for unknown ids', () => {
     expect(findSettingsSection('about').label).toBe('Updates & about');
     expect(findSettingsSection('new-session').id).toBe('chat');
+    expect(findSettingsSection('agent-settings').id).toBe('models');
     expect(findSettingsSection('no-such-section')).toBe(SETTINGS_SECTIONS[0]);
     expect(findSettingsSection(null)).toBe(SETTINGS_SECTIONS[0]);
     expect(findSettingsSection(undefined)).toBe(SETTINGS_SECTIONS[0]);
@@ -123,7 +126,8 @@ describe('settings section registry', () => {
     expect(neighbourSettingsSectionId('shortcuts', 1)).toBe('about');
     expect(neighbourSettingsSectionId('about', 1)).toBe('appearance');
     expect(neighbourSettingsSectionId('appearance', -1)).toBe('about');
-    expect(neighbourSettingsSectionId('agents', 1)).toBe('agent-settings');
+    expect(neighbourSettingsSectionId('agents', 1)).toBe('projects');
+    expect(neighbourSettingsSectionId('agent-settings', 1)).toBe('models-providers');
     expect(neighbourSettingsSectionId('no-such-section', 1)).toBe('chat');
   });
 });

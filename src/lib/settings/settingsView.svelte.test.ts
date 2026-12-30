@@ -85,8 +85,8 @@ describe('Settings view', () => {
     ]);
     expect(groups).toEqual([
       ['Iris', ['Appearance', 'Chat', 'Sidebar', 'Notifications']],
-      ['Agents', ['Agents & projects', 'Agent models', 'Voice']],
-      ['Models', ['Models & providers', 'Accounts']],
+      ['Agents', ['Agents', 'Projects', 'Voice']],
+      ['Models', ['Models', 'Models & providers', 'Accounts']],
       ['Connections', ['Hosts & gateways', 'Sandboxes']],
     ]);
     const footer = [...document.querySelectorAll('[data-settings-nav-footer] button')].map((b) =>
@@ -94,7 +94,7 @@ describe('Settings view', () => {
     );
     expect(footer).toEqual(['Keyboard shortcuts', 'Updates & about']);
     // Every page item carries an icon, and the misleading "Changes are saved" note is gone.
-    expect(document.querySelectorAll('nav [data-settings-icon]').length).toBe(13);
+    expect(document.querySelectorAll('nav [data-settings-icon]').length).toBe(14);
     expect(document.body.textContent).not.toContain('Changes are saved as you make them');
     expect(document.body.textContent).not.toContain('Choose Save after editing a Smart Folder');
     // Status bar description no longer claims context usage.
@@ -159,10 +159,10 @@ describe('Settings view', () => {
   it('stops looking for a setting when another page opens', async () => {
     open();
     type('default project');
-    // The agents page shows this setting only while an agent is edited.
+    // The agents page shows this setting only inside an agent's Details tab.
     document.querySelector<HTMLElement>('[data-settings-result="setting:agents:Default project"]')!.click();
     for (let i = 0; i < 5; i += 1) await tick();
-    expect(title()).toBe('Agents & projects');
+    expect(title()).toBe('Agents');
     expect(marked()).toBeNull();
     type('');
     document.querySelector<HTMLElement>('[data-settings-nav="chat"]')!.click();
