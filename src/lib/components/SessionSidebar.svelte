@@ -43,6 +43,7 @@
     setSessionTurnsRunning,
     watchSessionTasks,
   } from '../sessionTaskActivity.svelte';
+  import type { SidebarSubagentSummary } from '../sidebarActivity';
   import { collapsedGroupId, setCollapsedGroups, toggleCollapsedGroup } from '../sidebarLayout';
   import {
     VIRTUAL_THRESHOLD,
@@ -90,6 +91,8 @@
     onToggleSmartFolder?: (id: string) => void;
     hasExternalApproval?: (session: SessionSummary) => boolean;
     isOlderApiChat?: (session: SessionSummary) => boolean;
+    /** Active sub-agents running for a session, for the row's trailing indicator. */
+    subagentSummary?: (session: SessionSummary) => SidebarSubagentSummary | null;
     errors: AgentFetchError[];
     loading: boolean;
     selectedSessionKey: string | null;
@@ -185,6 +188,7 @@
     onToggleSmartFolder,
     hasExternalApproval = () => false,
     isOlderApiChat = () => false,
+    subagentSummary = () => null,
     errors,
     loading,
     selectedSessionKey,
@@ -1815,6 +1819,7 @@
     externalApproval={folderId !== undefined && hasExternalApproval(s)}
     olderApiChat={isOlderApiChat(s)}
     backgroundTasks={sessionTaskCount(s)}
+    subagentSummary={subagentSummary(s)}
     renaming={renaming?.key === key && renaming.folderId === folderId}
     modelTag={s.model ? (modelLabels.get(s.model)?.tag ?? null) : null}
     onSelect={() => {

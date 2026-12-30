@@ -1,5 +1,6 @@
 <script lang="ts">
   import SessionSidebar from '../lib/components/SessionSidebar.svelte';
+  import type { SidebarSubagentSummary } from '../lib/sidebarActivity';
   import type {
     AgentConfig,
     GroupByDial,
@@ -83,6 +84,24 @@
     make('Old migration notes', gamma, 'docs', 400_000, { archived: true, status: 'archived' }),
   ];
 
+  const SUBAGENT_SUMMARIES: Record<string, SidebarSubagentSummary> = {
+    'session-6': {
+      total: 4,
+      models: [
+        { name: 'Gemini 4 Neon', count: 3, tintId: 'gemini' },
+        { name: 'Opus 5.6', count: 1, tintId: 'claude' },
+      ],
+    },
+    'session-10': {
+      total: 10,
+      models: [{ name: 'Gemini 4 Neon', count: 10, tintId: 'gemini' }],
+    },
+    'session-11': {
+      total: 1,
+      models: [{ name: 'Gemini 4 Neon', count: 1, tintId: 'gemini' }],
+    },
+  };
+
   const DENSITIES: SessionDensity[] = ['comfortable', 'compact'];
   const GROUPINGS: GroupByDial[] = ['status', 'none', 'agent', 'project'];
 
@@ -135,6 +154,7 @@
             {density}
             projectOrder={[]}
             collapsedGroups={[]}
+            subagentSummary={(s) => SUBAGENT_SUMMARIES[s.id] ?? null}
             onCollapsedGroupsChange={() => {}}
             onSelectSession={(s) => (selectedKey = `${s.agentId}:${s.id}`)}
             onNewSession={() => {}}
