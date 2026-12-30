@@ -111,6 +111,7 @@ RESTART_COMMAND_TIMEOUT_SECS = 120.0
 CONTROL_SOCKET_TIMEOUT_SECS = 2.0
 CONTROL_SOCKET_MAX_RESPONSE_BYTES = 512 * 1024
 USER_MANAGER_PROBE_TTL_SECS = 30.0
+CAPABILITY_PROBE_TTL_SECS = 30.0
 
 UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9_.@:-]+\.service$")
 USER_MANAGER_UNIT_RE = re.compile(r"^user@\d+\.service$")
@@ -137,6 +138,18 @@ PLUGIN_DIR = Path(__file__).resolve().parent
 _START_THREAD_LOCK = threading.Lock()
 _USER_MANAGER_PROBE_LOCK = threading.Lock()
 _USER_MANAGER_PROBE_CACHE: tuple[float, bool, Optional[str]] = (0.0, False, None)
+_CAPABILITY_PROBE_LOCK = threading.Lock()
+_CAPABILITY_PROBE_CACHE: dict[tuple[str, int, str], tuple[float, bool, Optional[str]]] = {}
+
+
+def _find_systemd_run() -> Optional[str]:
+    return shutil.which("systemd-run")
+
+
+def clear_capability_cache() -> None:
+    """Clear the cached self-update capability probe results (mainly for tests)."""
+    with _CAPABILITY_PROBE_LOCK:
+        _CAPABILITY_PROBE_CACHE.clear()
 
 
 def _load_bridge_info() -> Any:
@@ -873,9 +886,14 @@ def _profile_has_separate_live_gateway(profile_dir: Path, own_pid: int) -> bool:
 
 
 def _detect_process_hermes_home_for_plugin(plugin_dir: Path) -> Optional[Path]:
-    """Return this gateway process's launch ``HERMES_HOME`` when it encompasses ``plugin_dir``."""
-    plugin_owner_home = plugin_dir.parent.parent
-    candidates: list[Path] = []
+    """Return this gateway process's known launch ``HERMES_HOME``, or ``None`` if unknown.
+
+    Prefers ``hermes_constants.get_process_hermes_home()`` (the immutable launch home of the
+    gateway process) and falls back to ``HERMES_HOME`` from the environment. Never discards a
+    known process home that disagrees with ``plugin_dir`` so :func:`resolve_own_hermes_home`
+    refuses mismatched layouts instead of adopting another gateway's root folder.
+    """
+    _ = plugin_dir
     try:
         hc = sys.modules.get("hermes_constants")
         if hc is not None:
@@ -883,19 +901,37 @@ def _detect_process_hermes_home_for_plugin(plugin_dir: Path) -> Optional[Path]:
             if callable(getter):
                 val = getter()
                 if val:
-                    candidates.append(Path(val))
+                    return Path(val)
     except Exception:
         pass
     env_home = os.environ.get("HERMES_HOME", "").strip()
     if env_home:
-        candidates.append(Path(os.path.expanduser(env_home)))
-
-    for cand in candidates:
-        if _same_path(plugin_owner_home, cand):
-            return cand
-        if plugin_owner_home.parent.name == "profiles" and _same_path(plugin_owner_home.parent.parent, cand):
-            return cand
+        return Path(os.path.expanduser(env_home))
     return None
+
+
+def _resolve_state_plugin_dir(plugin_dir: Path, resolved_home: Path) -> Path:
+    """Return the active plugin folder that holds ``.iris-update/`` state for this gateway.
+
+    Uses ``<resolved_home>/plugins/iris-gateway-bridge`` only when that folder exists AND is
+    enabled for ``resolved_home``; when the root copy is absent or disabled (for example, only a
+    served profile enables the plugin), keeps state in ``plugin_dir`` so the worker reads and
+    writes state inside a copy the gateway actually loads.
+    """
+    root_dir = resolved_home / "plugins" / PLUGIN_NAME
+    if _is_safe_real_plugin_dir(root_dir) and not is_plugin_disabled_in_home(resolved_home):
+        return root_dir
+    return plugin_dir
+
+
+def _marker_candidate_dirs(root_plugin_dir: Path, targets: Optional[list[Path]] = None) -> list[Path]:
+    """Return the deduplicated plugin directories whose ``loaded.json`` markers should be checked."""
+    raw = list(targets) if targets else [root_plugin_dir]
+    result: list[Path] = []
+    for d in raw:
+        if not any(_same_path(d, existing) for existing in result):
+            result.append(d)
+    return result or [root_plugin_dir]
 
 
 def resolve_own_hermes_home(plugin_dir: Path, *, process_home: Optional[Path] = None) -> Path:
@@ -1605,6 +1641,21 @@ def _read_loaded_marker(root_plugin_dir: Path) -> Optional[dict[str, Any]]:
         return None
 
 
+def _read_latest_loaded_marker(candidate_dirs: list[Path]) -> Optional[dict[str, Any]]:
+    """Return the most recently written loaded marker across ``candidate_dirs``."""
+    best: Optional[dict[str, Any]] = None
+    best_time = -1.0
+    for d in candidate_dirs:
+        marker = _read_loaded_marker(d)
+        if marker is None:
+            continue
+        t = float(marker.get("loaded_at") or 0.0)
+        if best is None or t >= best_time:
+            best = marker
+            best_time = t
+    return best
+
+
 # ---------------------------------------------------------------------------
 # Restart & detach capability detection (systemd / Windows Job / launchd)
 # ---------------------------------------------------------------------------
@@ -2176,7 +2227,7 @@ def resolve_restart_plan(
     hermes_finder: Callable[[], Optional[str]] = find_hermes_cli,
     cgroup_unit_fn: Callable[[], Optional[tuple[str, str]]] = parse_systemd_cgroup_unit,
     unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
-    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    systemd_run_finder: Callable[[], Optional[str]] = _find_systemd_run,
     user_manager_checker: Callable[[], tuple[bool, Optional[str]]] = systemd_user_manager_available,
     hermes_unit_recognizer: Callable[[str, str, Optional[Path]], bool] = _is_hermes_recognized_systemd_unit,
     windows_blocked_fn: Callable[[], bool] = _windows_job_blocks_breakaway,
@@ -2456,9 +2507,7 @@ def reconcile_interrupted_update(
     """
     try:
         hermes_home = resolve_own_hermes_home(plugin_dir, process_home=own_home)
-        root_dir = hermes_home / "plugins" / PLUGIN_NAME
-        if not root_dir.is_dir():
-            root_dir = plugin_dir
+        root_dir = _resolve_state_plugin_dir(plugin_dir, hermes_home)
     except UpdateError:
         root_dir = plugin_dir
 
@@ -2485,7 +2534,7 @@ def reconcile_interrupted_update(
     to_fp = data.get("to_fingerprint")
     from_ver = data.get("from_version")
 
-    marker = _read_loaded_marker(root_dir)
+    marker = _read_latest_loaded_marker(_marker_candidate_dirs(root_dir, targets))
     eff_ver = loaded_version or (marker.get("version") if marker else None) or (
         getattr(_BRIDGE_INFO, "_LOADED_VERSION", None) if _BRIDGE_INFO else None
     )
@@ -2578,7 +2627,7 @@ def evaluate_self_update_capability(
     detach_checker: Optional[Callable[[], tuple[bool, Optional[str]]]] = None,
     cgroup_unit_fn: Callable[[], Optional[tuple[str, str]]] = parse_systemd_cgroup_unit,
     unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
-    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    systemd_run_finder: Callable[[], Optional[str]] = _find_systemd_run,
     user_manager_checker: Callable[[], tuple[bool, Optional[str]]] = systemd_user_manager_available,
     hermes_unit_recognizer: Callable[[str, str, Optional[Path]], bool] = _is_hermes_recognized_systemd_unit,
     windows_blocked_fn: Callable[[], bool] = _windows_job_blocks_breakaway,
@@ -2627,25 +2676,59 @@ def public_capability_and_state(
     gateway_pid: Optional[int] = None,
     cgroup_unit_fn: Callable[[], Optional[tuple[str, str]]] = parse_systemd_cgroup_unit,
     unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
-    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    systemd_run_finder: Callable[[], Optional[str]] = _find_systemd_run,
     user_manager_checker: Callable[[], tuple[bool, Optional[str]]] = systemd_user_manager_available,
     hermes_unit_recognizer: Callable[[str, str, Optional[Path]], bool] = _is_hermes_recognized_systemd_unit,
     euid_fn: Optional[Callable[[], int]] = None,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Summary embedded in ``bridge_info.bridge_meta()`` for approvals and status calls."""
-    can_restart, reason, _plan, _targets = evaluate_self_update_capability(
-        plugin_dir,
-        own_home=own_home,
-        served_profiles=served_profiles,
-        gateway_pid=gateway_pid,
-        hermes_finder=hermes_finder,
-        cgroup_unit_fn=cgroup_unit_fn,
-        unit_inspector=unit_inspector,
-        systemd_run_finder=systemd_run_finder,
-        user_manager_checker=user_manager_checker,
-        hermes_unit_recognizer=hermes_unit_recognizer,
-        euid_fn=euid_fn,
+    """Summary embedded in ``bridge_info.bridge_meta()`` for approvals and status calls.
+
+    Caches the default live capability probe for ``CAPABILITY_PROBE_TTL_SECS`` so frequent
+    approvals/status polls do not re-run ``systemctl show`` or control-socket probes on every
+    request. Update state is always read fresh so live progress transitions appear immediately.
+    """
+    use_default_cache = (
+        use_cache
+        and own_home is None
+        and served_profiles is None
+        and gateway_pid is None
+        and hermes_finder is find_hermes_cli
+        and cgroup_unit_fn is parse_systemd_cgroup_unit
+        and unit_inspector is inspect_systemd_unit
+        and systemd_run_finder is _find_systemd_run
+        and user_manager_checker is systemd_user_manager_available
+        and hermes_unit_recognizer is _is_hermes_recognized_systemd_unit
+        and euid_fn is None
     )
+    cache_key = (str(plugin_dir), os.getpid(), os.environ.get("HERMES_HOME", ""))
+    cached_hit: Optional[tuple[bool, Optional[str]]] = None
+    if use_default_cache:
+        with _CAPABILITY_PROBE_LOCK:
+            entry = _CAPABILITY_PROBE_CACHE.get(cache_key)
+            if entry is not None and (time.monotonic() - entry[0]) < CAPABILITY_PROBE_TTL_SECS:
+                cached_hit = (entry[1], entry[2])
+
+    if cached_hit is not None:
+        can_restart, reason = cached_hit
+    else:
+        can_restart, reason, _plan, _targets = evaluate_self_update_capability(
+            plugin_dir,
+            own_home=own_home,
+            served_profiles=served_profiles,
+            gateway_pid=gateway_pid,
+            hermes_finder=hermes_finder,
+            cgroup_unit_fn=cgroup_unit_fn,
+            unit_inspector=unit_inspector,
+            systemd_run_finder=systemd_run_finder,
+            user_manager_checker=user_manager_checker,
+            hermes_unit_recognizer=hermes_unit_recognizer,
+            euid_fn=euid_fn,
+        )
+        if use_default_cache:
+            with _CAPABILITY_PROBE_LOCK:
+                _CAPABILITY_PROBE_CACHE[cache_key] = (time.monotonic(), can_restart, reason)
+
     info: dict[str, Any] = {"self_update": can_restart}
     if not can_restart and reason:
         info["self_update_reason"] = reason
@@ -2951,24 +3034,34 @@ def _default_check_health(
 
     # 3. Verify the restarted gateway actually imported and registered the expected bridge plugin.
     #    Checking files on disk alone is not enough: a plugin that raises on import leaves `/health`
-    #    at 200 while the bridge itself is missing.
-    marker = _read_loaded_marker(root_plugin_dir)
-    if marker is None:
+    #    at 200 while the bridge itself is missing. Check markers across actual update targets so a
+    #    gateway that loads only a served profile copy (e.g. root copy disabled) verifies cleanly.
+    marker_dirs = _marker_candidate_dirs(root_plugin_dir, targets)
+    markers = [m for d in marker_dirs if (m := _read_loaded_marker(d)) is not None]
+    if not markers:
         return False, "The bridge plugin did not report loading after the gateway restarted."
-    marker_time = float(marker.get("loaded_at") or 0.0)
-    if min_loaded_at > 0.0 and marker_time < min_loaded_at - 1.0:
+    fresh_markers = [
+        m for m in markers if not (min_loaded_at > 0.0 and float(m.get("loaded_at") or 0.0) < min_loaded_at - 1.0)
+    ]
+    if not fresh_markers:
         return False, "The bridge plugin has not reloaded since the gateway restart began."
-    if expected_pid is not None and isinstance(marker.get("pid"), int) and marker["pid"] != expected_pid:
+    pid_markers = [
+        m
+        for m in fresh_markers
+        if not (expected_pid is not None and isinstance(m.get("pid"), int) and m["pid"] != expected_pid)
+    ]
+    if not pid_markers:
         return False, "The bridge plugin load marker belongs to a different process."
-    marker_ver = marker.get("version")
-    marker_fp = marker.get("fingerprint")
-    if expected_version and marker_ver != expected_version:
-        return (
-            False,
-            f"Loaded bridge plugin version ({marker_ver or 'unknown'}) does not match expected v{expected_version}.",
-        )
-    if expected_fingerprint and marker_fp != expected_fingerprint:
-        return False, "Loaded bridge plugin code does not match the verified update."
+    for m in pid_markers:
+        marker_ver = m.get("version")
+        marker_fp = m.get("fingerprint")
+        if expected_version and marker_ver != expected_version:
+            return (
+                False,
+                f"Loaded bridge plugin version ({marker_ver or 'unknown'}) does not match expected v{expected_version}.",
+            )
+        if expected_fingerprint and marker_fp != expected_fingerprint:
+            return False, "Loaded bridge plugin code does not match the verified update."
 
     # 4. Also confirm files on disk match across every updated target.
     check_dirs = targets if targets else [root_plugin_dir]
@@ -3287,12 +3380,13 @@ def run_worker(
                     swapped_flag=False,
                 )
 
-        # Clear any pre-restart load marker so health verification proves the NEW gateway loaded the plugin.
+        # Clear any pre-restart load markers so health verification proves the NEW gateway loaded the plugin.
         restart_started_at = time.time()
-        try:
-            _loaded_marker_file(root_plugin_dir).unlink()
-        except FileNotFoundError:
-            pass
+        for marker_dir in _marker_candidate_dirs(root_plugin_dir, targets):
+            try:
+                _loaded_marker_file(marker_dir).unlink()
+            except FileNotFoundError:
+                pass
 
         save(
             "restarting",
@@ -3473,10 +3567,11 @@ def run_worker(
     save("restoring", f"Gateway did not come back healthy; restoring {prev_label}…", swapped_flag=True)
     restore_all()
     restore_started_at = time.time()
-    try:
-        _loaded_marker_file(root_plugin_dir).unlink()
-    except FileNotFoundError:
-        pass
+    for marker_dir in _marker_candidate_dirs(root_plugin_dir, targets):
+        try:
+            _loaded_marker_file(marker_dir).unlink()
+        except FileNotFoundError:
+            pass
 
     rollback_expected_pid: Optional[int] = None
     if restart_strategy == "systemd_inband":
@@ -3870,7 +3965,7 @@ def start_bridge_update(
     detach_checker: Optional[Callable[[], tuple[bool, Optional[str]]]] = None,
     cgroup_unit_fn: Callable[[], Optional[tuple[str, str]]] = parse_systemd_cgroup_unit,
     unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
-    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    systemd_run_finder: Callable[[], Optional[str]] = _find_systemd_run,
     user_manager_checker: Callable[[], tuple[bool, Optional[str]]] = systemd_user_manager_available,
     hermes_unit_recognizer: Callable[[str, str, Optional[Path]], bool] = _is_hermes_recognized_systemd_unit,
     start_time_reader: Callable[[int], Optional[int]] = read_process_start_time,
@@ -3889,9 +3984,7 @@ def start_bridge_update(
     channel, interrupt = parse_start_request(payload)
 
     resolved_home = resolve_own_hermes_home(plugin_dir, process_home=own_home)
-    root_plugin_dir = resolved_home / "plugins" / PLUGIN_NAME
-    if not root_plugin_dir.is_dir():
-        root_plugin_dir = plugin_dir
+    root_plugin_dir = _resolve_state_plugin_dir(plugin_dir, resolved_home)
 
     # Acquire exclusive lock (in-process + OS file lock) before checking or downloading.
     if not _START_THREAD_LOCK.acquire(blocking=False):
@@ -3970,6 +4063,7 @@ def start_bridge_update(
             except OSError:
                 prior_state_raw = None
 
+        active_source_dir = plugin_dir if any(_same_path(plugin_dir, t) for t in targets) else targets[0]
         job_id = uuid.uuid4().hex
         now = int(time.time())
         gw_start_time = start_time_reader(eff_pid)
@@ -3978,7 +4072,7 @@ def start_bridge_update(
             "status": "downloading",
             "channel": channel,
             "interrupt": interrupt,
-            "from_version": _BRIDGE_INFO.read_plugin_version(root_plugin_dir) if _BRIDGE_INFO else None,
+            "from_version": _BRIDGE_INFO.read_plugin_version(active_source_dir) if _BRIDGE_INFO else None,
             "to_version": None,
             "to_fingerprint": None,
             "source_ref": None,
@@ -4005,8 +4099,8 @@ def start_bridge_update(
         wrote_downloading = True
 
         pkg = download_verified_package(channel, fetcher=fetcher)
-        loaded_ver = _BRIDGE_INFO.read_plugin_version(root_plugin_dir) if _BRIDGE_INFO else None
-        loaded_fp = _BRIDGE_INFO.compute_code_fingerprint(root_plugin_dir) if _BRIDGE_INFO else None
+        loaded_ver = _BRIDGE_INFO.read_plugin_version(active_source_dir) if _BRIDGE_INFO else None
+        loaded_fp = _BRIDGE_INFO.compute_code_fingerprint(active_source_dir) if _BRIDGE_INFO else None
         already_current, oldest_ver = check_version_progression(
             pkg, targets, loaded_version=loaded_ver, loaded_fingerprint=loaded_fp
         )
@@ -4153,9 +4247,7 @@ def interrupt_bridge_update(
         if not isinstance(payload, dict) or payload:
             raise UpdateError("invalid_params", "Interrupt accepts no parameters.", 400)
     hermes_home = resolve_own_hermes_home(plugin_dir, process_home=own_home)
-    root_plugin_dir = hermes_home / "plugins" / PLUGIN_NAME
-    if not root_plugin_dir.is_dir():
-        root_plugin_dir = plugin_dir
+    root_plugin_dir = _resolve_state_plugin_dir(plugin_dir, hermes_home)
     existing = read_update_state(root_plugin_dir, own_home=hermes_home)
     if existing is None or existing.get("status") != "waiting_for_idle":
         raise UpdateError("not_waiting", "No bridge plugin update is currently waiting for running chats.", 409)
@@ -4179,9 +4271,7 @@ def cancel_bridge_update(
         if not isinstance(payload, dict) or payload:
             raise UpdateError("invalid_params", "Cancel accepts no parameters.", 400)
     hermes_home = resolve_own_hermes_home(plugin_dir, process_home=own_home)
-    root_plugin_dir = hermes_home / "plugins" / PLUGIN_NAME
-    if not root_plugin_dir.is_dir():
-        root_plugin_dir = plugin_dir
+    root_plugin_dir = _resolve_state_plugin_dir(plugin_dir, hermes_home)
     existing = read_update_state(root_plugin_dir, own_home=hermes_home)
     if (
         existing is None

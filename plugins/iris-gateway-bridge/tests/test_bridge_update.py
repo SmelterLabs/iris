@@ -21,6 +21,12 @@ from types import SimpleNamespace
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _isolate_hermes_home_env(monkeypatch):
+    """Keep tests hermetic regardless of any HERMES_HOME set in the developer or CI shell."""
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+
+
 def _load_mod():
     path = Path(__file__).resolve().parents[1] / "bridge_update.py"
     spec = importlib.util.spec_from_file_location("iris_bridge_update_test", path)
@@ -2086,3 +2092,166 @@ def test_active_work_counts_turns_crons_delegations_and_processes():
     assert "1 scheduled job" in phrase
     assert "2 background delegations" in phrase
     assert "1 background task" in phrase
+
+
+def test_public_capability_caches_default_probe_for_ttl(tmp_path, monkeypatch):
+    """Repeated approvals/status polls reuse the short-TTL capability probe instead of re-running systemctl."""
+    mod = _load_mod()
+    mod.clear_capability_cache()
+    home, plugin_dir = _seed_hermes_home(tmp_path, version="0.14.0")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    calls = [0]
+
+    def fake_eval(*_args, **_kwargs):
+        calls[0] += 1
+        return True, None, None, [plugin_dir]
+
+    monkeypatch.setattr(mod, "evaluate_self_update_capability", fake_eval)
+
+    first = mod.public_capability_and_state(plugin_dir)
+    second = mod.public_capability_and_state(plugin_dir)
+    assert first["self_update"] is True
+    assert second["self_update"] is True
+    assert calls[0] == 1  # second poll hit cache
+
+    # Update state on disk is still read fresh even when capability is cached.
+    mod._write_json_atomic(
+        mod._state_file(plugin_dir),
+        {"status": "waiting_for_idle", "message": "Waiting…", "worker_pid": os.getpid()},
+    )
+    third = mod.public_capability_and_state(plugin_dir)
+    assert calls[0] == 1
+    assert third["update_state"]["status"] == "waiting_for_idle"
+
+    # Clearing the cache forces a fresh probe on the next call.
+    mod.clear_capability_cache()
+    fourth = mod.public_capability_and_state(plugin_dir)
+    assert fourth["self_update"] is True
+    assert calls[0] == 2
+
+
+def test_hermes_home_mismatch_with_root_plugin_dir_is_refused(tmp_path, monkeypatch):
+    """A profile gateway (HERMES_HOME=.../profiles/<name>) loading a root plugin copy must be refused."""
+    mod = _load_mod()
+    mod.clear_capability_cache()
+    root_home, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0")
+    profile_home = root_home / "profiles" / "beta"
+    profile_home.mkdir(parents=True, exist_ok=True)
+
+    # Simulate a profile gateway whose loaded PLUGIN_DIR resolved to the root plugins folder
+    # (for example via a shared or symlinked plugins directory).
+    monkeypatch.setenv("HERMES_HOME", str(profile_home))
+
+    with pytest.raises(mod.UpdateError) as exc_info:
+        mod.resolve_own_hermes_home(root_plugin)
+    assert exc_info.value.code == "ambiguous_targets"
+    assert "does not match" in exc_info.value.message.lower()
+
+    can, reason, plan, targets = mod.evaluate_self_update_capability(
+        root_plugin,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        cgroup_unit_fn=lambda: None,
+    )
+    assert can is False
+    assert plan is None
+    assert targets == []
+    assert "does not match" in (reason or "").lower()
+
+
+def test_disabled_root_with_enabled_served_profile_verifies_profile_load_marker(tmp_path, monkeypatch):
+    """When root disables the plugin and only a served profile loads it, state & load marker stay in the profile target."""
+    mod = _load_mod()
+    mod.clear_capability_cache()
+    root_home, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14-root-disabled")
+    (root_home / "config.yaml").write_text("plugins:\n  disabled:\n    - iris-gateway-bridge\n", encoding="utf-8")
+
+    alpha_home = root_home / "profiles" / "alpha"
+    alpha_plugin = alpha_home / "plugins" / "iris-gateway-bridge"
+    alpha_plugin.mkdir(parents=True)
+    for name, data in _valid_plugin_files("0.14.0", "v14-alpha").items():
+        (alpha_plugin / name).write_bytes(data)
+    (alpha_home / "config.yaml").write_text("plugins:\n  enabled:\n    - iris-gateway-bridge\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root_home))
+
+    # Build v0.15.0 release archive.
+    v15_files = _valid_plugin_files("0.15.0", "v15-profile-only")
+    fetcher = _stable_fetcher(mod, v15_files)
+
+    # Pre-existing stale marker in alpha_plugin; NO marker in disabled root_plugin.
+    mod.record_plugin_loaded(alpha_plugin, version="0.14.0", fingerprint="0" * 64, loaded_at=1000.0)
+    assert not mod._loaded_marker_file(root_plugin).exists()
+
+    class _HealthHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+
+        def log_message(self, *_args):
+            pass
+
+    httpd = socketserver.TCPServer(("127.0.0.1", 0), _HealthHandler)
+    port = httpd.server_address[1]
+    srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    srv_thread.start()
+    try:
+        spawned: list[Path] = []
+        status, resp = mod.start_bridge_update(
+            {"channel": "stable", "interrupt": True},
+            plugin_dir=alpha_plugin,
+            own_home=root_home,
+            served_profiles={"alpha"},
+            health_url=f"http://127.0.0.1:{port}/health",
+            fetcher=fetcher,
+            hermes_finder=lambda: "/usr/bin/hermes",
+            detach_checker=lambda: (True, None),
+            cgroup_unit_fn=lambda: None,
+            worker_spawner=lambda state_path: (spawned.append(state_path), os.getpid())[1],
+            busy_counter=lambda: (0, 0),
+        )
+        assert status == 202
+        assert len(spawned) == 1
+        # State file is stored inside alpha_plugin (the enabled copy), not the disabled root copy.
+        assert spawned[0].parent.parent == alpha_plugin
+        st_raw = json.loads(spawned[0].read_text(encoding="utf-8"))
+        assert st_raw["targets"] == [str(alpha_plugin)]
+        assert st_raw["from_version"] == "0.14.0"
+
+        expected_fp = st_raw["to_fingerprint"]
+
+        def fake_restart(_bin: str, _interrupt: bool):
+            # Restarted gateway loads ONLY alpha_plugin and writes loaded.json inside alpha_plugin.
+            assert not mod._loaded_marker_file(alpha_plugin).exists()  # worker cleared old marker
+            mod.record_plugin_loaded(alpha_plugin, version="0.15.0", fingerprint=expected_fp)
+            return 0, "restarted"
+
+        res = mod.run_worker(
+            spawned[0],
+            run_restart=fake_restart,
+            check_health=None,
+            busy_probe=lambda: (0, 0),
+            health_timeout_secs=10.0,
+            health_poll_secs=0.05,
+        )
+        assert res["status"] == "updated", res
+        assert "MARKER = 'v15-profile-only'" in (alpha_plugin / "__init__.py").read_text(encoding="utf-8")
+        # Disabled root copy was NEVER modified and still has no marker.
+        assert "MARKER = 'v14-root-disabled'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+        assert not mod._loaded_marker_file(root_plugin).exists()
+
+        # Also verify _default_check_health directly accepts a profile target's marker even if
+        # root_plugin_dir points at the disabled root folder.
+        ok, err = mod._default_check_health(
+            None,
+            f"http://127.0.0.1:{port}/health",
+            "0.15.0",
+            expected_fp,
+            root_plugin,
+            targets=[alpha_plugin],
+        )
+        assert ok is True, err
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
