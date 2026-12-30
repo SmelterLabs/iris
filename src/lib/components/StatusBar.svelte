@@ -24,10 +24,10 @@
     setStatusBarItemVisible,
     toggleHiddenStatusItem,
     usageFiguresText,
-    type ProviderUsageSummary,
     type SessionMetricsView,
     type StatusSegment,
   } from '../statusBar';
+  import type { ProviderUsageSummary } from '../accountUsage';
   import { describeHostBridgePlugin } from '../settings/workspace';
   import type {
     CompanionGatewayUpdateBatch,
@@ -94,7 +94,7 @@
     showAccountUsage?: boolean;
     /** Save a new choice for the optional account usage strip. */
     onShowAccountUsageChange?: ((next: boolean) => void) | null;
-    /** Summarized provider account usage entries (from gateway account pool). */
+    /** Summarized provider account usage entries (see accountUsage.ts). */
     accountUsage?: readonly ProviderUsageSummary[];
     /** Whether a manual refresh of account usage is in flight. */
     refreshingAccountUsage?: boolean;
@@ -605,10 +605,12 @@
         data-account-usage-strip
         aria-label="Provider account usage"
       >
-        <span class="iris-dim">Used</span>
         {#if accountUsage.length === 0}
-          <span class="iris-dim" title="No provider usage data reported">{DASH}</span>
+          <span class="iris-dim" title="How much of each subscription's limit is used. No signed-in provider has reported it yet.">
+            {refreshingAccountUsage ? 'Reading usage…' : 'No usage reported'}
+          </span>
         {:else}
+          <span class="iris-dim" title="How much of each subscription's limit is used">Used</span>
           {#each accountUsage as item (item.provider)}
             <span
               class="inline-flex items-center gap-1 whitespace-nowrap"
@@ -616,7 +618,7 @@
               data-account-usage-provider={item.provider}
             >
               <LabIcon icon={item.icon} label={item.name} />
-              <span class="font-mono text-[10.5px]">
+              <span class="font-mono text-[10.5px] {item.tone && item.tone !== 'normal' ? TONE_CLASS[item.tone] : ''}">
                 {item.percent !== null ? `${item.percent}%` : (item.statusLabel ?? DASH)}
               </span>
             </span>

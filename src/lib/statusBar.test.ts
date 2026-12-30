@@ -27,7 +27,6 @@ import {
   isStatusBarItemVisible,
   parseHiddenStatusItems,
   parseStatusBarAccountUsage,
-  providerUsageIcon,
   setStatusBarItemVisible,
   toggleHiddenStatusItem,
   usageFiguresText,
@@ -35,7 +34,6 @@ import {
   resolveSegmentModes,
   segmentWidth,
   statusBarIconColor,
-  summarizeAccountUsage,
   toSessionMetricsView,
   updateAvailable,
   type SessionMetricsView,
@@ -786,50 +784,6 @@ describe('status bar account usage strip', () => {
     expect(parseStatusBarAccountUsage(false)).toBe(false);
     expect(parseStatusBarAccountUsage('true')).toBe(false);
     expect(parseStatusBarAccountUsage(true)).toBe(true);
-  });
-
-  it('maps provider slugs to bundled lab icons', () => {
-    expect(providerUsageIcon('anthropic')).toBe('claude');
-    expect(providerUsageIcon('google')).toBe('gemini');
-    expect(providerUsageIcon('openai')).toBe('openai');
-    expect(providerUsageIcon('xai')).toBe('grok');
-    expect(providerUsageIcon('unknown-provider')).toBe('generic');
-  });
-
-  it('summarizes provider account pools and degrades cleanly when unavailable', () => {
-    expect(summarizeAccountUsage(null)).toEqual([]);
-    expect(
-      summarizeAccountUsage({ bridgeAvailable: false, agentId: 'a', hostName: 'Local', providers: [] }),
-    ).toEqual([]);
-
-    const summary = summarizeAccountUsage({
-      bridgeAvailable: true,
-      agentId: 'agent-alpha',
-      hostName: 'Local',
-      providers: [
-        {
-          provider: 'anthropic',
-          name: 'Anthropic',
-          accounts: [
-            { id: 'a1', label: 'Primary', authType: 'oauth', priority: 1, active: true, status: 'ready', statusDetail: '42% used', requestCount: 120 },
-          ],
-        },
-        {
-          provider: 'openai',
-          name: 'OpenAI',
-          accounts: [
-            { id: 'o1', label: 'Team', authType: 'oauth', priority: 1, active: true, status: 'ready', statusDetail: null, requestCount: 30 },
-            { id: 'o2', label: 'Backup', authType: 'oauth', priority: 2, active: false, status: 'cooldown', statusDetail: 'Cooling down', requestCount: 10 },
-          ],
-        },
-      ],
-    });
-    expect(summary).toHaveLength(2);
-    expect(summary[0]).toMatchObject({ provider: 'anthropic', icon: 'claude', percent: 42, statusLabel: null });
-    expect(summary[0].tooltip).toContain('Anthropic: 42% used');
-    expect(summary[1]).toMatchObject({ provider: 'openai', icon: 'openai', percent: null, statusLabel: '1/2 limited' });
-    expect(summary[1].tooltip).toContain('OpenAI: 1/2 limited');
-    expect(summary[1].tooltip).not.toContain('% used');
   });
 });
 

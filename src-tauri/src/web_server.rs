@@ -1113,6 +1113,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         "get_account_pool" => {
             map_cmd(account_pool::get_account_pool(state, opt_arg(&args, "agentId")?).await)
         }
+        "get_account_usage" => {
+            map_cmd(crate::account_usage::get_account_usage(state, req_arg(&args, "agentId")?).await)
+        }
         "get_host_gpus" => {
             map_cmd(crate::gpu::get_host_gpus(state, req_arg(&args, "hostId")?).await)
         }

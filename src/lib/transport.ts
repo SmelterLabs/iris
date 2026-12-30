@@ -247,6 +247,7 @@ const BACKGROUND_READ_COMMANDS = new Set([
   'list_skills',
   'get_model_options',
   'get_account_pool',
+  'get_account_usage',
   'attachments_capabilities',
   'attachments_model_vision',
   'get_delegation_routing',
