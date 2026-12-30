@@ -254,7 +254,7 @@
                         {/if}
                         {#if busy}
                           <span class="iris-muted">Switching…</span>
-                        {:else if account.active}
+                        {:else if account.active && !isSignedOut(account)}
                           <span class="rounded bg-emerald-500/20 px-1.5 py-0.5 text-emerald-300">Active</span>
                         {/if}
                       </span>

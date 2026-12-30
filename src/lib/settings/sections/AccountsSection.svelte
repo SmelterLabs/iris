@@ -531,7 +531,7 @@
                           >
                             Rename
                           </button>
-                          {#if account.active}
+                          {#if account.active && !isSignedOut(account)}
                             <span class="rounded-md bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
                               Active
                             </span>

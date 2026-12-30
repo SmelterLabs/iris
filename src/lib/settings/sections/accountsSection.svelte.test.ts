@@ -425,4 +425,12 @@ describe('which sign-ins a host shows', () => {
     const use = [...row.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Use now')!;
     expect(use.disabled).toBe(true);
   });
+
+  it('does not call a signed-out login active', async () => {
+    show([{ provider: 'openai-codex', name: 'ChatGPT', accounts: [
+      account('a', 'alex@example.com', 'oauth', { status: 'error', statusDetail: 'dead' }),
+    ] }]);
+    await vi.waitFor(() => expect(order()).toEqual(['a']));
+    expect(document.querySelector('[data-account-row-id="a"]')!.textContent).not.toContain('Active');
+  });
 });
