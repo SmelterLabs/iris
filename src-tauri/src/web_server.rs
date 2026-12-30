@@ -1520,6 +1520,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         | "apply_app_update"
         | "start_host_bridge_update"
         | "interrupt_host_bridge_update"
+        | "cancel_host_bridge_update"
             if !paired =>
         {
             Err((
@@ -1561,6 +1562,10 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         }
         "interrupt_host_bridge_update" => map_cmd(
             crate::bridge_update::interrupt_host_bridge_update(state, req_arg(&args, "hostId")?)
+                .await,
+        ),
+        "cancel_host_bridge_update" => map_cmd(
+            crate::bridge_update::cancel_host_bridge_update(state, req_arg(&args, "hostId")?)
                 .await,
         ),
         "restart_local_gateway" => map_cmd(super::restart_local_gateway(state).await),
@@ -2561,6 +2566,11 @@ mod tests {
             ),
             (
                 "interrupt_host_bridge_update",
+                json!({ "hostId": "host-missing" }),
+                "unknown host id 'host-missing'",
+            ),
+            (
+                "cancel_host_bridge_update",
                 json!({ "hostId": "host-missing" }),
                 "unknown host id 'host-missing'",
             ),

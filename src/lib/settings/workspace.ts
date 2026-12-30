@@ -428,6 +428,7 @@ export interface HostBridgeUpdateView {
   detail: string | null;
   active: boolean;
   canInterrupt: boolean;
+  canCancel: boolean;
 }
 
 export const ACTIVE_BRIDGE_UPDATE_STATUSES = new Set([
@@ -460,6 +461,15 @@ export function describeHostBridgeUpdateState(
 
   switch (state.status) {
     case 'queued':
+      return {
+        status: state.status,
+        tone: 'dim',
+        title: toVer ? `Preparing bridge plugin ${toVer}…` : 'Preparing bridge plugin update…',
+        detail: msg,
+        active: true,
+        canInterrupt: false,
+        canCancel: Boolean(state.canCancel),
+      };
     case 'downloading':
     case 'staging':
       return {
@@ -469,6 +479,7 @@ export function describeHostBridgeUpdateState(
         detail: msg,
         active: true,
         canInterrupt: false,
+        canCancel: false,
       };
     case 'restarting':
       return {
@@ -478,6 +489,7 @@ export function describeHostBridgeUpdateState(
         detail: msg,
         active: true,
         canInterrupt: false,
+        canCancel: false,
       };
     case 'waiting_for_idle': {
       const live = typeof state.liveSessions === 'number' && state.liveSessions > 0 ? state.liveSessions : 0;
@@ -500,6 +512,7 @@ export function describeHostBridgeUpdateState(
         detail,
         active: true,
         canInterrupt: state.canInterrupt !== false,
+        canCancel: state.canCancel !== false,
       };
     }
     case 'verifying':
@@ -510,6 +523,7 @@ export function describeHostBridgeUpdateState(
         detail: msg,
         active: true,
         canInterrupt: false,
+        canCancel: false,
       };
     case 'restoring':
       return {
@@ -519,6 +533,7 @@ export function describeHostBridgeUpdateState(
         detail: msg,
         active: true,
         canInterrupt: false,
+        canCancel: false,
       };
     case 'updated':
       return {
@@ -528,6 +543,17 @@ export function describeHostBridgeUpdateState(
         detail: msg,
         active: false,
         canInterrupt: false,
+        canCancel: false,
+      };
+    case 'cancelled':
+      return {
+        status: state.status,
+        tone: 'dim',
+        title: 'Bridge plugin update cancelled',
+        detail: msg,
+        active: false,
+        canInterrupt: false,
+        canCancel: false,
       };
     case 'failed_restored':
       return {
@@ -537,6 +563,7 @@ export function describeHostBridgeUpdateState(
         detail: msg,
         active: false,
         canInterrupt: false,
+        canCancel: false,
       };
     case 'failed':
       return {
@@ -546,6 +573,7 @@ export function describeHostBridgeUpdateState(
         detail: msg,
         active: false,
         canInterrupt: false,
+        canCancel: false,
       };
     default:
       return {
@@ -555,6 +583,7 @@ export function describeHostBridgeUpdateState(
         detail: msg,
         active: false,
         canInterrupt: false,
+        canCancel: false,
       };
   }
 }

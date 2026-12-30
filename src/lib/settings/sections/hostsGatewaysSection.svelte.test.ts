@@ -18,6 +18,7 @@ const ipc = vi.hoisted(() => ({
     (hostId: string, options?: { channel?: string | null; interrupt?: boolean }) => Promise<BridgeUpdateResponse>
   >(),
   interruptHostBridgeUpdate: vi.fn<(hostId: string) => Promise<BridgeUpdateResponse>>(),
+  cancelHostBridgeUpdate: vi.fn<(hostId: string) => Promise<BridgeUpdateResponse>>(),
 }));
 vi.mock('../../ipc', () => ipc);
 vi.mock('../../components/FolderChooser.svelte', () => ({ default: () => {} }));
@@ -759,5 +760,69 @@ describe('progressive per-host health polling', () => {
     expect(versions).toContain('v0.13.0');
     expect(versions).toContain('latest on Stable');
     expect(versions).not.toContain('v0.15.0');
+  });
+
+  it('shows Cancel update while waiting for idle and cancels cleanly', async () => {
+    const hWait = hostView('h-wait', 'Studio Server', 'https://studio.example.test:8642');
+    commands.getWorkspace.mockResolvedValue({ hosts: [hWait], agents: [], projects: [] });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    let cancelled = false;
+    ipc.getHostHealth.mockImplementation(async () =>
+      healthStatus(hWait, {
+        bridgePlugin: {
+          state: 'behind',
+          version: '0.14.0',
+          expectedVersion: '0.15.0',
+          selfUpdateSupported: true,
+          updateState: cancelled
+            ? {
+                status: 'cancelled',
+                message: 'Bridge plugin update cancelled. The previous bridge plugin was kept.',
+                canInterrupt: false,
+                canCancel: false,
+                updatedAt: 200,
+              }
+            : {
+                status: 'waiting_for_idle',
+                liveSessions: 1,
+                canInterrupt: true,
+                canCancel: true,
+                message: 'Waiting for 1 running chat to finish before restarting the gateway…',
+                updatedAt: 100,
+              },
+        },
+      }),
+    );
+    ipc.cancelHostBridgeUpdate.mockImplementation(async () => {
+      cancelled = true;
+      return {
+        hostId: 'h-wait',
+        supported: true,
+        update: {
+          status: 'cancelled',
+          message: 'Bridge plugin update cancelled. The previous bridge plugin was kept.',
+          canInterrupt: false,
+          canCancel: false,
+          updatedAt: 200,
+        },
+      };
+    });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    const cancelBtn = document.querySelector<HTMLButtonElement>('[data-bridge-cancel-btn="h-wait"]');
+    expect(cancelBtn).not.toBeNull();
+    expect(cancelBtn?.textContent).toContain('Cancel update');
+    expect(document.querySelector('[data-bridge-interrupt-btn="h-wait"]')).not.toBeNull();
+
+    cancelBtn!.click();
+    await settle();
+
+    expect(ipc.cancelHostBridgeUpdate).toHaveBeenCalledWith('h-wait');
+    expect(document.querySelector('[data-bridge-update-status="cancelled"]')?.textContent).toContain(
+      'Bridge plugin update cancelled',
+    );
+    expect(document.querySelector('[data-bridge-update-btn="h-wait"]')).not.toBeNull();
   });
 });

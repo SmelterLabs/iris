@@ -37,6 +37,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const UPDATE_ROUTE: &str = "/api/iris/bridge/update";
 const UPDATE_INTERRUPT_ROUTE: &str = "/api/iris/bridge/update/interrupt";
+const UPDATE_CANCEL_ROUTE: &str = "/api/iris/bridge/update/cancel";
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// Starting an update downloads and verifies the archive on the gateway before spawning the worker.
@@ -44,8 +45,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// Brief hand-off window when handing companion gateway updates off before Iris closes/restarts.
 /// One unresponsive gateway must never stall or block the Iris update itself.
 const COMPANION_HANDOFF_TIMEOUT: Duration = Duration::from_secs(15);
-/// Batch results expire automatically after 24 hours so stale banners never linger forever.
-const BATCH_TTL_SECS: u64 = 24 * 60 * 60;
+/// Batch results expire automatically after 48 hours so a gateway waiting up to a day stays visible.
+const BATCH_TTL_SECS: u64 = 48 * 60 * 60;
 const BATCH_FILE_NAME: &str = "bridge-update-batch.json";
 
 const OLD_PLUGIN_MESSAGE: &str = "This gateway's bridge plugin is too old to update itself. Update it once manually on that host first.";
@@ -777,6 +778,26 @@ pub async fn interrupt_host_bridge_update_inner(
     Ok(parse_update_response(host_id, &raw))
 }
 
+/// Cancel a bridge update that is currently queued or waiting for idle before files are swapped.
+pub async fn cancel_host_bridge_update_inner(
+    state: &AppState,
+    cfg: &IrisConfig,
+    host_id: &str,
+) -> Result<BridgeUpdateResponse, String> {
+    let raw = call_bridge_update_endpoint(
+        state,
+        cfg,
+        host_id,
+        "bridge_update_cancel",
+        Method::POST,
+        UPDATE_CANCEL_ROUTE,
+        json!({}),
+        STATUS_TIMEOUT,
+    )
+    .await?;
+    Ok(parse_update_response(host_id, &raw))
+}
+
 /// Read the durable bridge self-update job state from `host_id`.
 pub async fn get_host_bridge_update_status_inner(
     state: &AppState,
@@ -834,6 +855,15 @@ pub async fn interrupt_host_bridge_update(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn cancel_host_bridge_update(
+    state: State<'_, AppState>,
+    host_id: String,
+) -> Result<BridgeUpdateResponse, String> {
+    let cfg = state.snapshot_config()?;
+    cancel_host_bridge_update_inner(&state, &cfg, &host_id).await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn get_host_bridge_update_status(
     state: State<'_, AppState>,
     host_id: String,
@@ -881,6 +911,7 @@ mod tests {
         received_start_bodies: Arc<Mutex<Vec<Value>>>,
         start_calls: Arc<Mutex<u32>>,
         interrupt_calls: Arc<Mutex<u32>>,
+        cancel_calls: Arc<Mutex<u32>>,
         old_plugin_404: bool,
     }
 
@@ -937,6 +968,7 @@ mod tests {
                                     "to_version": "0.14.0",
                                     "live_sessions": 1,
                                     "can_interrupt": true,
+                                    "can_cancel": true,
                                     "message": "Waiting for 1 live chat to finish before restarting the gateway…"
                                 }
                             },
@@ -1025,7 +1057,30 @@ mod tests {
                             "update": {
                                 "status": "restarting",
                                 "message": "Interrupting live chats to restart the gateway now…",
-                                "can_interrupt": false
+                                "can_interrupt": false,
+                                "can_cancel": false
+                            }
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/iris/bridge/update/cancel",
+                post(|AxumState(st): AxumState<MockGatewayState>, headers: HeaderMap| async move {
+                    if !check_bearer(&headers, &st.expected_token) {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({ "detail": "Unauthorized" })));
+                    }
+                    *st.cancel_calls.lock().unwrap() += 1;
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "bridge": { "version": 1 },
+                            "supported": true,
+                            "update": {
+                                "status": "cancelled",
+                                "message": "Bridge plugin update cancelled. The previous bridge plugin was kept.",
+                                "can_interrupt": false,
+                                "can_cancel": false
                             }
                         })),
                     )
@@ -1132,6 +1187,16 @@ mod tests {
             Some("restarting")
         );
         assert_eq!(*mock.interrupt_calls.lock().unwrap(), 1);
+
+        // Cancel calls the cancel route cleanly.
+        let cancelled = cancel_host_bridge_update_inner(&state, &cfg, "host-remote")
+            .await
+            .unwrap();
+        assert_eq!(
+            cancelled.update.as_ref().map(|u| u.status.as_str()),
+            Some("cancelled")
+        );
+        assert_eq!(*mock.cancel_calls.lock().unwrap(), 1);
     }
 
     #[tokio::test]

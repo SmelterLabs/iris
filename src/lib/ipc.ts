@@ -904,6 +904,11 @@ export async function interruptHostBridgeUpdate(hostId: string): Promise<BridgeU
   return invokeCommand<BridgeUpdateResponse>('interrupt_host_bridge_update', { hostId });
 }
 
+/** Cancel a queued or waiting bridge update on a host before files are swapped. */
+export async function cancelHostBridgeUpdate(hostId: string): Promise<BridgeUpdateResponse> {
+  return invokeCommand<BridgeUpdateResponse>('cancel_host_bridge_update', { hostId });
+}
+
 /** Read the durable bridge self-update job state from a host. */
 export async function getHostBridgeUpdateStatus(hostId: string): Promise<BridgeUpdateResponse> {
   return invokeCommand<BridgeUpdateResponse>('get_host_bridge_update_status', { hostId });
