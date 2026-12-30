@@ -28,7 +28,7 @@ const PAGE_WORDS: Record<string, string> = {
   voice: 'calls speech engine preview',
   'models-providers': 'sign in login api key',
   accounts: 'priority active credential pool',
-  hosts: 'server connection health add',
+  hosts: 'server connection health add bridge plugin version',
   'web-access': 'phone tablet browser remote',
   sandboxes: 'remote browser docker add test connection',
 };

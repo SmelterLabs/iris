@@ -26,6 +26,7 @@ ROUTE_PATH = "/api/iris/sessions/running"
 # A turn that never reports its end (a killed worker) stops counting after this long.
 STALE_AFTER_SECONDS = 6 * 60 * 60
 MAX_IDS = 500
+_DEFAULT_REGISTRY: Optional["RunningRegistry"] = None
 
 
 class RunningRegistry:
@@ -121,7 +122,9 @@ def install(adapter_cls: Any, registry: Optional[RunningRegistry] = None) -> boo
         return False
     if getattr(table, "_iris_running_sessions_patched", False):
         return True
+    global _DEFAULT_REGISTRY
     shared = registry if registry is not None else RunningRegistry()
+    _DEFAULT_REGISTRY = shared
 
     run = adapter_cls.__dict__.get("_run_agent")
     if callable(run):

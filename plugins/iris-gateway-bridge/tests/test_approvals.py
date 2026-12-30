@@ -145,3 +145,16 @@ def test_handle_respond_approval_rejects_invalid_params():
     )
     status = getattr(res, "status", None) if not isinstance(res, dict) else res["status"]
     assert status == 400
+
+
+def test_handle_list_approvals_reports_bridge_version_and_fingerprint():
+    mod = _load_approvals()
+    adapter = SimpleNamespace(_check_auth=lambda _req: None, gateway_runner=None)
+    res = asyncio.run(mod.handle_list_approvals(adapter, _FakeRequest()))
+    raw_body = res["body"] if isinstance(res, dict) else res.text
+    payload = json.loads(raw_body)
+    assert payload["approvals"] == []
+    bridge = payload["bridge"]
+    assert bridge["version"] == 1
+    assert isinstance(bridge["plugin_version"], str) and bridge["plugin_version"]
+    assert isinstance(bridge["fingerprint"], str) and len(bridge["fingerprint"]) == 64

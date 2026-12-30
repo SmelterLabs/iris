@@ -8,6 +8,8 @@ import {
   baseUrlWarning,
   countLabel,
   describeConnectionTest,
+  describeHostBridgePlugin,
+  describeHostBridgeUpdateState,
   describeHostHealth,
   effectiveProjectName,
   emptyHostForm,
@@ -515,5 +517,238 @@ describe('isSameAddress', () => {
     ]) {
       expect(isSameAddress(saved, other), other).toBe(false);
     }
+  });
+});
+
+describe('describeHostBridgePlugin', () => {
+  function health(overrides: Partial<HostHealthStatus> = {}): HostHealthStatus {
+    return {
+      hostId: 'host-remote',
+      name: 'Studio Server',
+      baseUrl: 'https://studio.example.test:8642',
+      online: true,
+      status: 'ok',
+      version: '1.0.0',
+      gatewayState: 'running',
+      activeRuns: 0,
+      latencyMs: 14,
+      hasSecret: true,
+      error: null,
+      issues: [],
+      ...overrides,
+    };
+  }
+
+  it('returns null before the first health answer and unknown for offline/connecting/auth_error hosts', () => {
+    expect(describeHostBridgePlugin(undefined)).toBeNull();
+    for (const h of [
+      health({
+        online: false,
+        status: 'offline',
+        bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0' },
+      }),
+      health({
+        online: true,
+        status: 'connecting',
+        bridgePlugin: { state: 'behind', version: '0.12.0', expectedVersion: '0.14.0' },
+      }),
+      health({
+        online: true,
+        status: 'auth_error',
+        bridgePlugin: { state: 'behind', version: '0.12.0', expectedVersion: '0.14.0' },
+      }),
+    ]) {
+      expect(describeHostBridgePlugin(h)).toMatchObject({
+        state: 'unknown',
+        tone: 'dim',
+        text: 'Bridge plugin: unknown',
+        detail: null,
+        selfUpdateSupported: false,
+      });
+    }
+  });
+
+  it('formats current, not installed, behind, missing version, fingerprint mismatch, and named agents', () => {
+    expect(
+      describeHostBridgePlugin(
+        health({ bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0' } }),
+      ),
+    ).toMatchObject({
+      state: 'current',
+      tone: 'ok',
+      text: 'Bridge plugin: v0.14.0 · current',
+      detail: null,
+    });
+
+    expect(
+      describeHostBridgePlugin(
+        health({ bridgePlugin: { state: 'not_installed', version: null, expectedVersion: '0.14.0' } }),
+      ),
+    ).toMatchObject({
+      state: 'not_installed',
+      tone: 'dim',
+      text: 'Bridge plugin: not installed',
+      detail: null,
+    });
+
+    expect(
+      describeHostBridgePlugin(
+        health({
+          bridgePlugin: {
+            state: 'behind',
+            version: '0.13.0',
+            expectedVersion: '0.14.0',
+            behindAgents: ['Juniper'],
+            selfUpdateSupported: true,
+            agents: [
+              { agentId: 'a1', agentName: 'Atlas', profile: null, state: 'current', version: '0.14.0' },
+              { agentId: 'a2', agentName: 'Juniper', profile: 'research', state: 'behind', version: '0.13.0' },
+            ],
+          },
+        }),
+      ),
+    ).toMatchObject({
+      state: 'behind',
+      tone: 'warn',
+      text: 'Bridge plugin: v0.13.0 · behind (Iris carries v0.14.0)',
+      detail: 'Behind on Juniper (v0.13.0).',
+      selfUpdateSupported: true,
+    });
+
+    expect(
+      describeHostBridgePlugin(
+        health({
+          bridgePlugin: {
+            state: 'behind',
+            version: null,
+            expectedVersion: '0.14.0',
+            behindAgents: ['Orion'],
+          },
+        }),
+      ),
+    ).toMatchObject({
+      state: 'behind',
+      tone: 'warn',
+      text: 'Bridge plugin: older version · behind (Iris carries v0.14.0)',
+      detail: 'Behind on Orion.',
+      selfUpdateSupported: false,
+    });
+
+    expect(
+      describeHostBridgePlugin(
+        health({
+          bridgePlugin: {
+            state: 'behind',
+            version: '0.14.0',
+            expectedVersion: '0.14.0',
+            fingerprintMismatch: true,
+            behindAgents: ['Atlas'],
+            agents: [
+              {
+                agentId: 'a1',
+                agentName: 'Atlas',
+                profile: null,
+                state: 'behind',
+                version: '0.14.0',
+                fingerprintMismatch: true,
+              },
+            ],
+          },
+        }),
+      ),
+    ).toMatchObject({
+      state: 'behind',
+      tone: 'warn',
+      text: 'Bridge plugin: v0.14.0 · behind (code differs from this build)',
+      detail: 'Behind on Atlas (v0.14.0, code differs).',
+    });
+  });
+
+  it('describes waiting, updated, and failed_restored self-update job states in plain words', () => {
+    expect(describeHostBridgeUpdateState(null)).toBeNull();
+    expect(describeHostBridgeUpdateState({ status: 'idle' })).toBeNull();
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'waiting_for_idle',
+        liveSessions: 2,
+        canInterrupt: true,
+        message: 'Waiting for 2 live chats to finish before restarting the gateway…',
+      }),
+    ).toMatchObject({
+      status: 'waiting_for_idle',
+      tone: 'warn',
+      active: true,
+      canInterrupt: true,
+      title: 'Waiting for 2 live chats to finish before restarting',
+    });
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'updated',
+        toVersion: '0.15.0',
+        message: 'Updated bridge plugin from v0.14.0 to v0.15.0.',
+      }),
+    ).toMatchObject({
+      status: 'updated',
+      tone: 'ok',
+      active: false,
+      canInterrupt: false,
+      title: 'Updated bridge plugin to v0.15.0',
+    });
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'failed_restored',
+        fromVersion: '0.14.0',
+        toVersion: '0.15.0',
+        message: 'Gateway did not come back healthy. The v0.14.0 bridge plugin was restored.',
+      }),
+    ).toMatchObject({
+      status: 'failed_restored',
+      tone: 'err',
+      active: false,
+      canInterrupt: false,
+      title: 'Update failed — previous bridge plugin restored',
+    });
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'waiting_for_idle',
+        backgroundTasks: 2,
+        canInterrupt: true,
+      }),
+    ).toMatchObject({
+      status: 'waiting_for_idle',
+      tone: 'warn',
+      active: true,
+      canInterrupt: true,
+      title: 'Waiting for 2 background tasks to finish before restarting',
+    });
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'waiting_for_idle',
+        liveSessions: 1,
+        backgroundTasks: 2,
+        canInterrupt: true,
+      }),
+    ).toMatchObject({
+      status: 'waiting_for_idle',
+      title: 'Waiting for 1 live chat and 2 background tasks to finish before restarting',
+    });
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'failed',
+        message: 'Update worker stopped and no backup was found.',
+      }),
+    ).toMatchObject({
+      status: 'failed',
+      tone: 'err',
+      active: false,
+      canInterrupt: false,
+      title: 'Update failed — manual check needed',
+    });
   });
 });

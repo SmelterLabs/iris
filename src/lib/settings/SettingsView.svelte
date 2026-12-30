@@ -10,7 +10,7 @@
     neighbourSettingsSectionId,
   } from './sections';
   import { findSettingElement, searchSettings, type SettingsSearchResult } from './settingsSearch';
-  import type { UpdateCheckResult } from '../types';
+  import type { CompanionGatewayUpdateBatch, HostHealthStatus, UpdateCheckResult } from '../types';
   import type { SettingsAppInfo, SettingsConfigInfo, SettingsUiState } from './types';
 
   /**
@@ -42,9 +42,17 @@
     /** What the status bar shows, for a window without one. */
     status?: Snippet;
     updateAvailable?: boolean;
+    /** True when any connected host has an outdated gateway bridge plugin. */
+    bridgeUpdateAvailable?: boolean;
+    /** Recent companion gateway update batch journal, if any. */
+    bridgeUpdateBatch?: CompanionGatewayUpdateBatch | null;
+    /** Clear the recent companion gateway update batch summary. */
+    onDismissBridgeUpdateBatch?: () => void;
+    /** Forward fresh host health snapshots back to the app. */
+    onHostHealthUpdate?: (status: HostHealthStatus) => void;
   }
 
-  let { sectionId, ui, app, config, shortcutLabel, onSectionChange, onUiChange, onOpenUpdate, onClose, reveal = null, onRevealed, pageRequest, status, updateAvailable = false }: Props = $props();
+  let { sectionId, ui, app, config, shortcutLabel, onSectionChange, onUiChange, onOpenUpdate, onClose, reveal = null, onRevealed, pageRequest, status, updateAvailable = false, bridgeUpdateAvailable = false, bridgeUpdateBatch = null, onDismissBridgeUpdateBatch, onHostHealthUpdate }: Props = $props();
 
   const sections = $derived(settingsSections(!!status && viewport.compact));
   const active = $derived(findSettingsSection(sectionId, sections));
@@ -308,6 +316,9 @@
                 {#if updateAvailable && section.id === STATUS_SECTION.id}
                   <span class="iris-tint-accent rounded-full px-2 py-0.5 text-[11px]" data-settings-update>Update available</span>
                 {/if}
+                {#if bridgeUpdateAvailable && section.id === 'hosts'}
+                  <span class="iris-tint-warn rounded-full px-2 py-0.5 text-[11px]" data-settings-bridge-update>Plugin behind</span>
+                {/if}
                 {#if viewport.narrow}
                   <SidebarIcon name="chevron" size={12} class="ml-auto iris-dim" />
                 {/if}
@@ -363,7 +374,7 @@
     <div bind:this={pageEl} class="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
       <div class="mx-auto w-full max-w-2xl space-y-3">
         {#if ActiveSection}
-          <ActiveSection {ui} {app} {config} {onUiChange} {onOpenUpdate} onOpenSection={openPage} />
+          <ActiveSection {ui} {app} {config} {onUiChange} {onOpenUpdate} onOpenSection={openPage} {onHostHealthUpdate} {bridgeUpdateBatch} {onDismissBridgeUpdateBatch} />
         {:else}
           {@render status?.()}
         {/if}

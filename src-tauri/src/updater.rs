@@ -1,3 +1,5 @@
+use crate::bridge_plugin::{compute_code_fingerprint_from_entries, parse_plugin_yaml_version};
+use crate::bridge_update::{handoff_companion_gateway_updates, CompanionUpdateBatchStore};
 use crate::config::IrisConfig;
 use crate::deploy::DeployManager;
 use crate::gateway::GatewayClient;
@@ -65,6 +67,12 @@ pub struct UpdateCheckResult {
     pub repo_available: bool,
     pub gateway_restart_needed: bool,
     pub plugin_changed: bool,
+    /// Bridge plugin version carried by the update target, when known beforehand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_plugin_version: Option<String>,
+    /// Bridge plugin code fingerprint carried by the update target, when known beforehand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_plugin_fingerprint: Option<String>,
     pub summary: String,
     pub checked_at_secs: u64,
 }
@@ -214,6 +222,143 @@ fn git_plugin_changed_between(repo_dir: &Path, from_ref: &str, to_ref: &str) -> 
     .unwrap_or(false)
 }
 
+/// Read the raw bytes of a file at `<git_ref>:<rel_path>` without modifying the checkout.
+fn run_git_bytes(repo_dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut cmd = Command::new("git");
+    cmd.args(args).current_dir(repo_dir);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(out.stdout)
+}
+
+/// Read the bridge plugin version and code fingerprint from a git ref (`origin/main`, a tag, etc.).
+fn git_target_plugin_info(repo_dir: &Path, target_ref: &str) -> (Option<String>, Option<String>) {
+    if target_ref.trim().is_empty() {
+        return (None, None);
+    }
+    let yaml_spec = format!("{target_ref}:plugins/iris-gateway-bridge/plugin.yaml");
+    let version = run_git(repo_dir, &["show", &yaml_spec])
+        .ok()
+        .and_then(|text| parse_plugin_yaml_version(&text));
+
+    let tree_spec = format!("{target_ref}:plugins/iris-gateway-bridge");
+    let names_raw = match run_git(repo_dir, &["ls-tree", "--name-only", &tree_spec]) {
+        Ok(s) => s,
+        Err(_) => return (version, None),
+    };
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    for line in names_raw.lines() {
+        let name = line.trim();
+        if name.is_empty() || name.starts_with('.') || !name.ends_with(".py") {
+            continue;
+        }
+        let spec = format!("{target_ref}:plugins/iris-gateway-bridge/{name}");
+        let Some(bytes) = run_git_bytes(repo_dir, &["show", &spec]) else {
+            return (version, None);
+        };
+        entries.push((name.to_string(), bytes));
+    }
+    let fingerprint = compute_code_fingerprint_from_entries(&entries);
+    (version, fingerprint)
+}
+
+/// Best-effort lookup of the target bridge plugin version for a published GitHub release tag.
+/// Returns `None` if unavailable; callers then offer the gateway and let it decide.
+async fn fetch_stable_target_plugin_version(client: &reqwest::Client, tag: &str) -> Option<String> {
+    let trimmed = tag.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+    {
+        return None;
+    }
+    let url = format!(
+        "https://raw.githubusercontent.com/{GITHUB_REPO}/{trimmed}/plugins/iris-gateway-bridge/plugin.yaml"
+    );
+    let resp = client
+        .get(&url)
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let text = resp.text().await.ok()?;
+    parse_plugin_yaml_version(&text)
+}
+
+/// Best-effort lookup of the actual bridge plugin version a gateway will install for `channel`.
+/// Never substitutes the locally bundled version when the remote target cannot be queried.
+pub(crate) async fn resolve_target_plugin_version_for_channel(
+    channel: UpdateChannel,
+    repo_dir: Option<&Path>,
+) -> Option<String> {
+    match channel {
+        UpdateChannel::Main => {
+            if let Some(dir) = repo_dir {
+                let dir_owned = dir.to_path_buf();
+                let local_ver = tokio::task::spawn_blocking(move || {
+                    let target_ref =
+                        if run_git(&dir_owned, &["rev-parse", "--verify", "origin/main"]).is_ok() {
+                            "origin/main"
+                        } else {
+                            "HEAD"
+                        };
+                    git_target_plugin_info(&dir_owned, target_ref).0
+                })
+                .await
+                .ok()
+                .flatten();
+                if local_ver.is_some() {
+                    return local_ver;
+                }
+            }
+            let client = build_http_client().ok()?;
+            let url = format!(
+                "https://raw.githubusercontent.com/{GITHUB_REPO}/main/plugins/iris-gateway-bridge/plugin.yaml"
+            );
+            let resp = client
+                .get(&url)
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let text = resp.text().await.ok()?;
+            parse_plugin_yaml_version(&text)
+        }
+        UpdateChannel::Stable => {
+            let client = build_http_client().ok()?;
+            let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+            let resp = client
+                .get(&url)
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let release = resp.json::<GitHubRelease>().await.ok()?;
+            let tag = release.tag_name.trim();
+            if tag.is_empty() {
+                return None;
+            }
+            fetch_stable_target_plugin_version(&client, tag).await
+        }
+    }
+}
+
 pub async fn check_for_updates(
     channel: UpdateChannel,
     deploy: &Arc<DeployManager>,
@@ -298,6 +443,34 @@ async fn check_stable(
                     format!("Up to date on v{current_version}.")
                 };
 
+                let (target_plugin_version, target_plugin_fingerprint) = if newer {
+                    if let Some(dir) = repo_dir {
+                        let dir_owned = dir.to_path_buf();
+                        let tag_owned = latest_tag.clone();
+                        let local_info = tokio::task::spawn_blocking(move || {
+                            git_target_plugin_info(&dir_owned, &tag_owned)
+                        })
+                        .await
+                        .ok()
+                        .unwrap_or((None, None));
+                        if local_info.0.is_some() {
+                            local_info
+                        } else {
+                            (
+                                fetch_stable_target_plugin_version(&client, &latest_tag).await,
+                                None,
+                            )
+                        }
+                    } else {
+                        (
+                            fetch_stable_target_plugin_version(&client, &latest_tag).await,
+                            None,
+                        )
+                    }
+                } else {
+                    (None, None)
+                };
+
                 return Ok(UpdateCheckResult {
                     channel: UpdateChannel::Stable,
                     current_version: current_version.to_string(),
@@ -315,6 +488,8 @@ async fn check_stable(
                     repo_available: repo_dir.is_some(),
                     gateway_restart_needed: newer && base_gateway_needed,
                     plugin_changed: local_plugin_stale,
+                    target_plugin_version,
+                    target_plugin_fingerprint,
                     summary,
                     checked_at_secs,
                 });
@@ -336,20 +511,21 @@ async fn check_stable(
                 .map(str::to_string)
                 .collect();
             let highest = select_highest_semver_tag(&tags);
-            let (tag_sha, tag_date, plugin_changed) = if let Some(ref tag) = highest {
+            let (tag_sha, tag_date, plugin_changed, target_ver, target_fp) = if let Some(ref tag) = highest {
                 let sha = run_git(&dir_owned, &["rev-list", "-n", "1", tag]).ok();
                 let date = run_git(&dir_owned, &["show", "-s", "--format=%cI", tag]).ok();
                 let p_changed = git_plugin_changed_between(&dir_owned, &current_sha_owned, tag);
-                (sha, date, p_changed)
+                let (t_ver, t_fp) = git_target_plugin_info(&dir_owned, tag);
+                (sha, date, p_changed, t_ver, t_fp)
             } else {
-                (None, None, false)
+                (None, None, false, None, None)
             };
-            (highest, tag_sha, tag_date, plugin_changed)
+            (highest, tag_sha, tag_date, plugin_changed, target_ver, target_fp)
         })
         .await
         .map_err(|e| format!("Update check failed: {e}"))?;
 
-        let (highest_tag, tag_sha, tag_date, git_plugin_changed) = git_check;
+        let (highest_tag, tag_sha, tag_date, git_plugin_changed, target_plugin_version, target_plugin_fingerprint) = git_check;
         let newer = highest_tag
             .as_deref()
             .map(|t| is_newer_version(t, current_version))
@@ -383,6 +559,8 @@ async fn check_stable(
             repo_available: true,
             gateway_restart_needed: (newer && plugin_changed) || base_gateway_needed,
             plugin_changed,
+            target_plugin_version,
+            target_plugin_fingerprint,
             summary,
             checked_at_secs,
         });
@@ -430,12 +608,20 @@ async fn check_main(
             } else {
                 git_plugin_changed_between(&dir_owned, &current_sha_owned, target_ref)
             };
-            (target_sha, target_date, commits_behind, plugin_changed)
+            let (target_ver, target_fp) = git_target_plugin_info(&dir_owned, target_ref);
+            (target_sha, target_date, commits_behind, plugin_changed, target_ver, target_fp)
         })
         .await
         .map_err(|e| format!("Main branch check failed: {e}"))?;
 
-        let (target_sha, target_date, commits_behind, git_plugin_changed) = git_info;
+        let (
+            target_sha,
+            target_date,
+            commits_behind,
+            git_plugin_changed,
+            target_plugin_version,
+            target_plugin_fingerprint,
+        ) = git_info;
         let sha_differs = match (&target_sha, short_sha(current_sha).as_str()) {
             (Some(t), cur) if !cur.is_empty() => !t.starts_with(cur) && !current_sha.starts_with(t),
             _ => false,
@@ -503,6 +689,8 @@ async fn check_main(
             repo_available: true,
             gateway_restart_needed,
             plugin_changed,
+            target_plugin_version,
+            target_plugin_fingerprint,
             summary,
             checked_at_secs,
         });
@@ -560,12 +748,15 @@ async fn check_main(
         repo_available: false,
         gateway_restart_needed: false,
         plugin_changed: false,
+        target_plugin_version: None,
+        target_plugin_fingerprint: None,
         summary,
         checked_at_secs,
     })
 }
 
 #[cfg(feature = "desktop")]
+#[allow(clippy::too_many_arguments)]
 pub async fn apply_update(
     app: AppHandle,
     channel: UpdateChannel,
@@ -575,6 +766,8 @@ pub async fn apply_update(
     links: &Arc<SessionLinks>,
     local_active_streams: u32,
     resume_ctx: &RestartResumeContext,
+    gateway_host_ids: &[String],
+    batch_store: &CompanionUpdateBatchStore,
 ) -> Result<UpdateApplyResult, String> {
     let check = check_for_updates(channel, deploy, cfg, gateway, links, local_active_streams).await?;
     if !check.update_available {
@@ -585,10 +778,27 @@ pub async fn apply_update(
         });
     }
 
+    let deploy_status = deploy
+        .get_status(cfg, gateway, links, local_active_streams)
+        .await;
+    let local_host_id = deploy_status.local_gateway_host_id.as_deref();
+
     // 1. Standalone Windows installer download + launch (Stable channel).
     if check.mode == "installer" {
         if let (Some(asset_url), Some(asset_name)) = (check.asset_url.clone(), check.asset_name.clone()) {
             let installer_path = download_installer(&asset_url, &asset_name).await?;
+            if !gateway_host_ids.is_empty() {
+                let _ = handoff_companion_gateway_updates(
+                    links,
+                    gateway,
+                    cfg,
+                    channel.as_str(),
+                    gateway_host_ids,
+                    local_host_id,
+                    batch_store,
+                )
+                .await;
+            }
             let _ = restart_resume::capture_before_restart(resume_ctx, false, None).await;
             launch_installer_and_exit(app, installer_path)?;
             return Ok(UpdateApplyResult {
@@ -604,18 +814,27 @@ pub async fn apply_update(
         let repo_dir = deploy
             .effective_repo_dir()
             .ok_or_else(|| "Local source checkout is not available.".to_string())?;
-        let deploy_status = deploy
-            .get_status(cfg, gateway, links, local_active_streams)
-            .await;
 
         // If only the local gateway plugin changed (and the app binary itself is already current),
-        // sync the plugin and restart the local gateway directly.
+        // sync the plugin and restart the local gateway directly, and hand off ticked remote hosts.
         if channel == UpdateChannel::Main
             && !deploy_status.app_stale
             && check.commits_behind.unwrap_or(0) == 0
             && check.plugin_changed
             && deploy_status.local_gateway_host_id.is_some()
         {
+            if !gateway_host_ids.is_empty() {
+                let _ = handoff_companion_gateway_updates(
+                    links,
+                    gateway,
+                    cfg,
+                    channel.as_str(),
+                    gateway_host_ids,
+                    local_host_id,
+                    batch_store,
+                )
+                .await;
+            }
             let res = deploy
                 .restart_local_gateway(cfg, gateway, links, Some(resume_ctx.clone()))
                 .await?;
@@ -636,6 +855,20 @@ pub async fn apply_update(
         tokio::task::spawn_blocking(move || prepare_git_checkout(&prep_dir, channel, target_tag.as_deref()))
             .await
             .map_err(|e| format!("Git update task failed: {e}"))??;
+
+        // Hand off wait-for-idle updates to every ticked non-local gateway before restarting or rebuilding.
+        if !gateway_host_ids.is_empty() {
+            let _ = handoff_companion_gateway_updates(
+                links,
+                gateway,
+                cfg,
+                channel.as_str(),
+                gateway_host_ids,
+                local_host_id,
+                batch_store,
+            )
+            .await;
+        }
 
         // If this update also changes `iris-gateway-bridge` (or the local plugin is stale)
         // and a local gateway host is configured, sync the plugin and restart the local
@@ -677,6 +910,7 @@ pub async fn apply_update(
 }
 
 #[cfg(feature = "web")]
+#[allow(clippy::too_many_arguments)]
 pub async fn apply_web_update(
     channel: UpdateChannel,
     deploy: &Arc<DeployManager>,
@@ -685,6 +919,8 @@ pub async fn apply_web_update(
     links: &Arc<SessionLinks>,
     local_active_streams: u32,
     resume_ctx: &RestartResumeContext,
+    gateway_host_ids: &[String],
+    batch_store: &CompanionUpdateBatchStore,
 ) -> Result<UpdateApplyResult, String> {
     let check = check_for_updates(channel, deploy, cfg, gateway, links, local_active_streams).await?;
     if !check.update_available {
@@ -708,10 +944,24 @@ pub async fn apply_web_update(
         .await
         .map_err(|e| format!("Git update task failed: {e}"))??;
 
-        let plugin_changed = deploy
+        let deploy_status = deploy
             .get_status(cfg, gateway, links, local_active_streams)
-            .await
-            .plugin_stale;
+            .await;
+
+        if !gateway_host_ids.is_empty() {
+            let _ = handoff_companion_gateway_updates(
+                links,
+                gateway,
+                cfg,
+                channel.as_str(),
+                gateway_host_ids,
+                deploy_status.local_gateway_host_id.as_deref(),
+                batch_store,
+            )
+            .await;
+        }
+
+        let plugin_changed = deploy_status.plugin_stale;
         let mut gateway_note = String::new();
         if check.gateway_restart_needed || plugin_changed {
             match deploy
@@ -1079,5 +1329,55 @@ mod tests {
     fn open_https_url_rejects_non_https() {
         assert!(open_https_url("http://example.com").is_err());
         assert!(open_https_url("file:///C:/Windows/System32").is_err());
+    }
+
+    #[tokio::test]
+    async fn main_check_reports_target_plugin_version_and_fingerprint_from_origin_main() {
+        let origin = test_repo();
+        let dir = origin.path();
+        let plugin_dir = dir.join("plugins").join("iris-gateway-bridge");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("plugin.yaml"), "name: iris-gateway-bridge\nversion: 0.14.0\n").unwrap();
+        std::fs::write(plugin_dir.join("__init__.py"), "VAL = 1\n").unwrap();
+        run_git(dir, &["add", "."]).unwrap();
+        run_git(dir, &["commit", "-m", "v0.14.0"]).unwrap();
+        let base_sha = run_git(dir, &["rev-parse", "--short=12", "HEAD"]).unwrap();
+
+        let checkout = tempfile::tempdir().unwrap();
+        let copy = checkout.path();
+        run_git(copy, &["clone", dir.to_str().unwrap(), "."]).unwrap();
+
+        // Advance origin/main to bridge plugin 0.15.0 with updated code.
+        std::fs::write(plugin_dir.join("plugin.yaml"), "name: iris-gateway-bridge\nversion: 0.15.0\n").unwrap();
+        std::fs::write(plugin_dir.join("__init__.py"), "VAL = 2\n").unwrap();
+        run_git(dir, &["add", "."]).unwrap();
+        run_git(dir, &["commit", "-m", "v0.15.0"]).unwrap();
+        run_git(dir, &["tag", "v0.7.0"]).unwrap();
+
+        let result = check_main(
+            "0.6.0",
+            &base_sha,
+            Some(copy),
+            false,
+            false,
+            false,
+            100,
+        )
+        .await
+        .unwrap();
+
+        assert!(result.update_available);
+        assert!(result.plugin_changed);
+        assert_eq!(result.target_plugin_version.as_deref(), Some("0.15.0"));
+        let expected_fp = compute_code_fingerprint_from_entries(&[(
+            "__init__.py".to_string(),
+            b"VAL = 2\n".to_vec(),
+        )]);
+        assert_eq!(result.target_plugin_fingerprint, expected_fp);
+
+        // Release tag lookup reads the same target version and fingerprint cleanly.
+        let (tag_ver, tag_fp) = git_target_plugin_info(copy, "v0.7.0");
+        assert_eq!(tag_ver.as_deref(), Some("0.15.0"));
+        assert_eq!(tag_fp, expected_fp);
     }
 }

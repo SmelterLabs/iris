@@ -9,6 +9,10 @@ pub mod attachment_send;
 pub mod attachments;
 pub mod background_tasks;
 #[cfg(test)]
+mod bridge_fingerprint;
+pub mod bridge_plugin;
+pub mod bridge_update;
+#[cfg(test)]
 mod build_git;
 #[cfg(feature = "desktop")]
 pub mod browser_leftovers;
@@ -350,6 +354,7 @@ pub struct AppState {
     pub session_cache: Arc<native_gateway::SessionCacheStore>,
     pub deploy: Arc<DeployManager>,
     pub restart_resume: Arc<restart_resume::RestartResumeManager>,
+    pub bridge_update_batch: Arc<bridge_update::CompanionUpdateBatchStore>,
     pub active_streams: Arc<Mutex<HashMap<String, AbortHandle>>>,
     pub local_model_lock: Arc<tokio::sync::RwLock<()>>,
     pub web_events: broadcast::Sender<WebEvent>,
@@ -369,6 +374,7 @@ impl AppState {
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
         let session_cache = Arc::new(native_gateway::SessionCacheStore::beside_config(&config_path));
         let restart_resume = Arc::new(restart_resume::RestartResumeManager::beside_config(&config_path));
+        let bridge_update_batch = Arc::new(bridge_update::CompanionUpdateBatchStore::beside_config(&config_path));
         let gateway = Arc::new(GatewayClient::with_local_stores(
             Arc::new(OsSecretStore::new()),
             session_cwds_path,
@@ -391,6 +397,7 @@ impl AppState {
             session_cache,
             deploy: Arc::new(DeployManager::default()),
             restart_resume,
+            bridge_update_batch,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             local_model_lock: Default::default(),
             web_events,
@@ -411,6 +418,7 @@ impl AppState {
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
         let session_cache = Arc::new(native_gateway::SessionCacheStore::beside_config(&config_path));
         let restart_resume = Arc::new(restart_resume::RestartResumeManager::beside_config(&config_path));
+        let bridge_update_batch = Arc::new(bridge_update::CompanionUpdateBatchStore::beside_config(&config_path));
         let secret_store: Arc<dyn secrets::SecretStore> =
             Arc::new(FileSecretStore::beside_config(&config_path));
         let gateway = Arc::new(GatewayClient::with_local_stores(
@@ -437,6 +445,7 @@ impl AppState {
             session_cache,
             deploy: Arc::new(DeployManager::default()),
             restart_resume,
+            bridge_update_batch,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             local_model_lock: Default::default(),
             web_events,
@@ -718,7 +727,9 @@ fn check_host_secret(state: State<'_, AppState>, host_id: String) -> Result<bool
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn get_hosts_health(state: State<'_, AppState>) -> Result<Vec<HostHealthStatus>, String> {
     let cfg = state.snapshot_config()?;
-    Ok(native_gateway::all_hosts_health_hybrid(&state, &cfg).await)
+    let mut hosts = native_gateway::all_hosts_health_hybrid(&state, &cfg).await;
+    native_gateway::enrich_hosts_health_with_bridge(&state, &cfg, &mut hosts).await;
+    Ok(hosts)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -730,10 +741,13 @@ async fn get_host_health(
     if !cfg.hosts.iter().any(|h| h.id == host_id) {
         return Err(format!("unknown host id '{host_id}'"));
     }
-    if let Some(native) = native_gateway::host_health_native(&state, &cfg, &host_id).await {
-        return Ok(native);
-    }
-    Ok(state.gateway.host_health(&cfg, &host_id).await)
+    let mut health = if let Some(native) = native_gateway::host_health_native(&state, &cfg, &host_id).await {
+        native
+    } else {
+        state.gateway.host_health(&cfg, &host_id).await
+    };
+    native_gateway::enrich_host_health_with_bridge(&state, &cfg, &mut health).await;
+    Ok(health)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1926,6 +1940,7 @@ async fn apply_app_update(
     app: AppHandle,
     state: State<'_, AppState>,
     channel: Option<String>,
+    gateway_host_ids: Option<Vec<String>>,
 ) -> Result<updater::UpdateApplyResult, String> {
     let cfg = state.snapshot_config()?;
     let active = state.active_stream_count();
@@ -1933,6 +1948,7 @@ async fn apply_app_update(
         channel.as_deref().or(Some(cfg.ui.update_channel.as_str())),
     );
     let resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
+    let host_ids = gateway_host_ids.unwrap_or_default();
     updater::apply_update(
         app,
         resolved,
@@ -1942,6 +1958,8 @@ async fn apply_app_update(
         &state.links,
         active,
         &resume_ctx,
+        &host_ids,
+        &state.bridge_update_batch,
     )
     .await
 }
@@ -2242,6 +2260,12 @@ pub fn run() {
             workspace_settings::settings_clear_host_token,
             workspace_settings::settings_test_host_connection,
             workspace_settings::settings_list_host_profiles,
+            bridge_update::inspect_host_bridge_update,
+            bridge_update::start_host_bridge_update,
+            bridge_update::interrupt_host_bridge_update,
+            bridge_update::get_host_bridge_update_status,
+            bridge_update::get_bridge_update_batch,
+            bridge_update::dismiss_bridge_update_batch,
             workspace_settings::settings_create_agent,
             workspace_settings::settings_update_agent,
             workspace_settings::settings_remove_agent,

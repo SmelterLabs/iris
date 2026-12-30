@@ -14,8 +14,10 @@ without forking Hermes core.
 from __future__ import annotations
 
 import functools
+import importlib.util
 import json
 import logging
+from pathlib import Path
 import uuid
 from typing import Any, Callable, Optional
 
@@ -23,6 +25,30 @@ logger = logging.getLogger(__name__)
 
 ROUTE_PREFIX = "/api/iris/approvals"
 ALLOWED_CHOICES = frozenset({"once", "session", "always", "deny"})
+
+
+def _load_bridge_info() -> Any:
+    try:
+        from . import bridge_info
+
+        return bridge_info
+    except ImportError:
+        path = Path(__file__).resolve().parent / "bridge_info.py"
+        spec = importlib.util.spec_from_file_location("_iris_bridge_info_standalone", path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+
+_BRIDGE_INFO = _load_bridge_info()
+
+
+def _bridge_meta() -> dict[str, Any]:
+    if _BRIDGE_INFO is not None:
+        return _BRIDGE_INFO.bridge_meta(1)
+    return {"version": 1}
 
 
 def _json(data: dict[str, Any], status: int = 200) -> Any:
@@ -182,7 +208,7 @@ def collect_pending_approvals(adapter: Any) -> list[dict[str, Any]]:
 async def handle_list_approvals(adapter: Any, request: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
-    return _json({"approvals": collect_pending_approvals(adapter)})
+    return _json({"bridge": _bridge_meta(), "approvals": collect_pending_approvals(adapter)})
 
 
 async def handle_respond_approval(adapter: Any, request: Any) -> Any:

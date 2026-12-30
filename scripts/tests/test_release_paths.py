@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import build_plugin_archive
 import build_release
 import check_release_paths as check
 
@@ -106,3 +107,35 @@ def test_release_environment_keeps_existing_flags() -> None:
     assert len(flags) == 6
     assert env["IRIS_RELEASE_BUILD"] == "1"
     assert env["KEEP"] == "1"
+
+
+def test_plugin_archive_is_deterministic_verified_and_excludes_tests(tmp_path: Path) -> None:
+    import hashlib
+    import tarfile
+
+    archive, checksum, digest = build_plugin_archive.build_plugin_archive(
+        build_plugin_archive.PLUGIN_SRC, tmp_path / "run1"
+    )
+    archive2, _, digest2 = build_plugin_archive.build_plugin_archive(
+        build_plugin_archive.PLUGIN_SRC, tmp_path / "run2"
+    )
+    assert digest == digest2
+    assert archive.read_bytes() == archive2.read_bytes()
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
+    assert checksum.read_text(encoding="utf-8") == f"{digest}  iris-gateway-bridge.tar.gz\n"
+
+    with tarfile.open(archive, "r:gz") as tar:
+        members = tar.getmembers()
+        assert len(members) > 5
+        names = []
+        for m in members:
+            assert m.isfile()
+            assert not m.issym() and not m.islnk()
+            assert m.name.startswith("iris-gateway-bridge/")
+            rel = m.name[len("iris-gateway-bridge/") :]
+            assert "/" not in rel and not rel.startswith(".")
+            names.append(rel)
+        assert "plugin.yaml" in names
+        assert "__init__.py" in names
+        assert "bridge_info.py" in names
+        assert not any("test" in n for n in names)

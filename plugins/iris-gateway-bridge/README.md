@@ -35,7 +35,7 @@ Iris works without this plugin installed: it falls back to each agent's configur
 - **Idempotent.** Every wrapper marks itself; loading the plugin twice changes nothing.
 - **Degrades per module.** Each group of routes is installed on its own. If a Hermes version renames an internal the plugin relies on, that group logs `iris-gateway-bridge: ... unavailable` and is skipped while the rest keeps working; Iris sees a 404 for the missing routes and falls back.
 - **Authentication.** Every route calls the gateway's own API-key check, so it accepts exactly the key the rest of `:8642` accepts. All routes except the approval routes refuse with 503 when the gateway offers no such check.
-- **Answers.** Most routes include `"bridge": { "version": 1 }` and report errors as `{ "error": { "message", "type": "iris_bridge_error", "code" } }`. The `type` is how Iris tells a real "not found" from a gateway without the route. The account pool routes report `bridge_api_version: 1` instead, and the account pool and approval routes send errors without `type`.
+- **Answers.** Most routes include `"bridge": { "version": 1 }` and report errors as `{ "error": { "message", "type": "iris_bridge_error", "code" } }`. The `type` is how Iris tells a real "not found" from a gateway without the route. Starting in `0.14.0`, `GET /api/iris/approvals` and WS `plugin.iris-gateway-bridge.approvals` include `"bridge": { "version": 1, "plugin_version": "<version>", "fingerprint": "<sha256>" }` (`bridge_info.py`), capturing the `plugin.yaml` version and a line-ending-insensitive SHA-256 digest of the plugin's top-level `.py` files when the plugin loads so Iris can detect outdated copies on any host or named profile. The account pool routes report `bridge_api_version: 1` instead, and the account pool and approval routes send errors without `type`.
 
 ## Route Index
 
@@ -120,7 +120,7 @@ Lets Iris act as one approval center for every turn that waits for a tool approv
 
 | Route | Purpose |
 |---|---|
-| `GET /api/iris/approvals` | `{ "approvals": [...] }`: each pending approval with `session_id`, `run_id` (when the API server knows the run), `request_id`, `execution_generation`, `tool`, `command`, `description`, `reason` and `choices` (default `once`, `session`, `deny`). |
+| `GET /api/iris/approvals` | `{ "bridge": { "version": 1, "plugin_version": "…", "fingerprint": "…" }, "approvals": [...] }`: each pending approval with `session_id`, `run_id` (when the API server knows the run), `request_id`, `execution_generation`, `tool`, `command`, `description`, `reason` and `choices` (default `once`, `session`, `deny`). |
 | `POST /api/iris/approvals/respond` | Answer one: `{ "session_id", "request_id", "execution_generation": <integer>, "choice": "once" \| "session" \| "always" \| "deny" }`. Answers `{ "ok": true, ... }`. |
 
 - The list comes from the profile's live session authority. A gateway without one lists nothing, and answering returns `503` (`authority_unavailable`).
@@ -382,7 +382,8 @@ Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods o
 
 | Method | Purpose |
 |---|---|
-| `plugin.iris-gateway-bridge.approvals` | Gateway-wide pending approvals across all active sessions and runs. |
+| `plugin.iris-gateway-bridge.approvals` | Gateway-wide pending approvals across all active sessions and runs, plus `"bridge": { "version": 1, "plugin_version", "fingerprint", "self_update", "update_state"? }` for that profile's loaded plugin copy. |
+| `plugin.iris-gateway-bridge.bridge_update_status` / `bridge_update_start` / `bridge_update_interrupt` | Inspect durable self-update state, start a verified self-update (`channel`, optional `interrupt`), or interrupt a waiting update on that gateway. |
 | `plugin.iris-gateway-bridge.approval_respond` | Respond to a pending approval (`session_id`, `request_id`, `execution_generation`, `choice`). |
 | `plugin.iris-gateway-bridge.model_fallback_get` / `_set` | Read or replace the profile's fallback model chain. |
 | `plugin.iris-gateway-bridge.delegation_defaults_get` / `_set` | Read or update the profile's sub-agent default model and reasoning effort (`delegation.provider`, `delegation.model`, `delegation.reasoning_effort`). |
@@ -430,6 +431,22 @@ Probes use the gateway's network perspective, access only HTTP(S) model lists wi
 - Query parameters match stock `/api/sessions/search`: `q`, `limit` (default `30`, max `100`), `source`, `sources`, and `exclude_sources`.
 - Multi-word unquoted queries search exact adjacent phrases first (`exact: true`) and then exact words (`exact: false`), with bounded prefix backfill only when exact hits do not fill `limit`, all in a single request.
 - CJK queries, missing or stale/rebuilding FTS indexes, and unsupported stores answer `501` (`fallback_required`) on HTTP or `fallback: true` over WS RPC so Iris falls back transparently to stock `/api/sessions/search`.
+
+## Bridge Self-Update Routes
+
+Starting in `0.14.0`, `bridge_update.py` lets a gateway update its own `iris-gateway-bridge` installation safely over HTTPS without Iris ever sending code, URLs, paths, commands, or commit IDs:
+
+| Route / RPC | Body / Params | Purpose |
+|---|---|---|
+| `GET /api/iris/bridge/update` / `bridge_update_status` | `{}` | Return `{ "supported", "reason"?, "update": { "status", "from_version", "to_version", "live_sessions", "background_tasks", "can_interrupt", "message", ... } }`. |
+| `POST /api/iris/bridge/update` / `bridge_update_start` | `{ "channel": "stable" \| "main", "interrupt"?: false }` | Acquire an exclusive update lock (recording `downloading` state immediately), download and verify the official update package, stage it inside `.iris-update/`, and spawn a detached worker outside the gateway's service cgroup/job to back up, wait for idle, swap, restart, verify plugin load, and roll back on failure. |
+| `POST /api/iris/bridge/update/interrupt` / `bridge_update_interrupt` | `{}` | Signal a `waiting_for_idle` worker to interrupt live sessions and background tasks and restart immediately. |
+
+- **Strict input and source allowlist:** Only `channel` (`"stable"` or `"main"`) and optional boolean `interrupt` are accepted; any extra field, URL, path, command, or commit ID is rejected with HTTP `400`. Downloads happen strictly over HTTPS from the hardcoded `SmelterLabs/iris` repository (`stable` verifies `iris-gateway-bridge.tar.gz` against `iris-gateway-bridge.tar.gz.sha256` in constant time plus GitHub's asset digest when present; `main` verifies the `refs/heads/main` tarball's PAX `comment` commit SHA against `branches/main`).
+- **Archive, version, and folder safety:** Refuses older versions (downgrades), symlinks/hardlinks/special entries, absolute paths, `..`, unexpected filenames, oversize entries, and Python syntax errors before touching any installed file. Writes only inside existing enabled `iris-gateway-bridge` directories (the root Hermes home and named profiles that already have the plugin and have not disabled it). Never touches `config.yaml`.
+- **Detached worker, idle waiting, load verification, and automatic rollback:** Because restarting the gateway kills the process handling the HTTP/RPC request, the swap, `hermes gateway restart`, health/load verification, and rollback run in a detached subprocess (`bridge_update.py --worker <state.json>`). On Linux systemd services the worker is launched in a separate transient `systemd-run --scope` unit; on Windows it requires breakaway out of kill-on-close Job Objects; if the worker cannot be detached safely, self-update refuses cleanly and leaves installed files untouched. An exclusive lock and early `downloading` state prevent duplicate concurrent downloads or workers (`already_in_progress: true`). By default the worker probes both live sessions and active background tasks (`busy.json` written by the running gateway while waiting) and waits in `waiting_for_idle` **without swapping any file into live plugin directories** until both are idle (or explicit interrupt is requested), completing on its own even if Iris closes. After restarting, the worker verifies both gateway health (`/health` 200 bypassing proxies, or `hermes gateway status`) and a fresh post-restart `.iris-update/loaded.json` marker written when `register()` completes, so a plugin that raises on import is detected and rolled back automatically. If the worker itself dies unexpectedly, startup reconciliation checks the loaded plugin or restores backups honestly (`failed_restored` only when restored, `failed` otherwise).
+- **Authentication:** Every HTTP route uses the gateway's own `_check_auth` and fails closed (`503`) if that check is missing.
+- **Upgrading from pre-`0.14.0` installs:** Plugins installed before `0.14.0` do not have these routes, so each existing gateway needs one manual update to `0.14.0` (or newer) before it can be updated from Iris.
 
 ## Tests
 

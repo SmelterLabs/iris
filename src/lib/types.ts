@@ -372,6 +372,118 @@ export interface AppBootstrap {
   config: IrisConfig;
 }
 
+export type BridgePluginState = 'current' | 'behind' | 'not_installed' | 'unknown';
+
+export type BridgeUpdateJobStatus =
+  | 'idle'
+  | 'queued'
+  | 'downloading'
+  | 'staging'
+  | 'restarting'
+  | 'waiting_for_idle'
+  | 'verifying'
+  | 'restoring'
+  | 'updated'
+  | 'failed_restored'
+  | 'failed';
+
+export interface BridgeUpdateJobState {
+  status: BridgeUpdateJobStatus | string;
+  jobId?: string | null;
+  channel?: string | null;
+  fromVersion?: string | null;
+  toVersion?: string | null;
+  message?: string | null;
+  liveSessions?: number | null;
+  backgroundTasks?: number | null;
+  canInterrupt?: boolean;
+  updatedAt?: number | null;
+}
+
+export interface AgentBridgePluginStatus {
+  agentId: string;
+  agentName: string;
+  profile: string | null;
+  state: BridgePluginState;
+  version: string | null;
+  fingerprint?: string | null;
+  fingerprintMismatch?: boolean;
+}
+
+export interface HostBridgePluginStatus {
+  state: BridgePluginState;
+  version: string | null;
+  expectedVersion: string;
+  fingerprint?: string | null;
+  fingerprintMismatch?: boolean;
+  behindAgents?: string[];
+  agents?: AgentBridgePluginStatus[];
+  /** True when the installed bridge plugin advertises verified in-app self-update support. */
+  selfUpdateSupported?: boolean;
+  /** Plain-English reason when the plugin cannot restart its gateway automatically. */
+  selfUpdateReason?: string | null;
+  /** Durable state of the most recent bridge self-update job on this host, if any. */
+  updateState?: BridgeUpdateJobState | null;
+}
+
+export interface CompanionGatewayUpdateEntry {
+  hostId: string;
+  hostName: string;
+  handoff: 'handed_off' | 'already_current' | 'handoff_failed' | string;
+  detail?: string | null;
+  jobId?: string | null;
+  toVersion?: string | null;
+}
+
+export interface CompanionGatewayUpdateBatch {
+  channel: string;
+  startedAtSecs: number;
+  entries: CompanionGatewayUpdateEntry[];
+}
+
+export interface BridgeRunningChat {
+  agentId: string;
+  agentName: string;
+  sessionId: string;
+  title?: string | null;
+}
+
+export interface BridgeRunningTask {
+  agentId: string;
+  agentName: string;
+  taskId: string;
+  label: string;
+  state: string;
+}
+
+export interface BridgeUpdatePlan {
+  hostId: string;
+  hostName: string;
+  channel: string;
+  online: boolean;
+  bridgeState: BridgePluginState;
+  fromVersion: string | null;
+  toVersion: string | null;
+  bundledVersion?: string;
+  fingerprintMismatch?: boolean;
+  behindAgents: string[];
+  selfUpdateSupported: boolean;
+  selfUpdateReason?: string | null;
+  updateState?: BridgeUpdateJobState | null;
+  runningChats: BridgeRunningChat[];
+  runningTasks: BridgeRunningTask[];
+  activeRuns: number;
+}
+
+export interface BridgeUpdateResponse {
+  hostId: string;
+  supported: boolean;
+  reason?: string | null;
+  alreadyUpToDate?: boolean;
+  alreadyInProgress?: boolean;
+  update?: BridgeUpdateJobState | null;
+}
+
 export interface HostHealthStatus {
   hostId: string;
   name: string;
@@ -386,6 +498,8 @@ export interface HostHealthStatus {
   error: string | null;
   /** What the gateway reports as wrong while it is serving, one sentence each. */
   issues?: string[];
+  /** Installed `iris-gateway-bridge` version and currency across this host's profiles. */
+  bridgePlugin?: HostBridgePluginStatus | null;
 }
 
 export interface SessionListQuery {
@@ -1480,6 +1594,10 @@ export interface UpdateCheckResult {
   repoAvailable: boolean;
   gatewayRestartNeeded: boolean;
   pluginChanged: boolean;
+  /** Bridge plugin version carried by the update target, when known beforehand. */
+  targetPluginVersion?: string | null;
+  /** Bridge plugin code fingerprint carried by the update target, when known beforehand. */
+  targetPluginFingerprint?: string | null;
   summary: string;
   checkedAtSecs: number;
 }

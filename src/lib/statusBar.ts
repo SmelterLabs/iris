@@ -2,7 +2,9 @@ import { shortSha } from './deploy';
 import { hasBrandIcon, type IconId } from './labIcons';
 import type {
   AccountPoolSnapshot,
+  CompanionGatewayUpdateBatch,
   DeployStatus,
+  HostHealthStatus,
   RunUsage,
   SessionMetrics,
   TurnRate,
@@ -27,7 +29,7 @@ export const BRIDGE_PLUGIN = 'iris-gateway-bridge';
 export type SegmentTone = 'normal' | 'dim' | 'ok' | 'warn' | 'danger' | 'accent';
 export type SegmentIcon = 'flame' | 'snowflake' | 'cache' | 'bolt' | 'update' | 'behind' | 'chevron-up';
 export type SegmentMode = 'full' | 'compact' | 'hidden';
-export type SegmentAction = 'open-update' | 'show-details' | 'open-gpus';
+export type SegmentAction = 'open-update' | 'open-hosts' | 'show-details' | 'open-gpus';
 
 /**
  * Semantic theme color token for status bar icons that carry their own meaning
@@ -633,6 +635,318 @@ export function describeUpdate(
   };
 }
 
+/** Connected hosts whose gateway bridge plugin is behind this Iris build. */
+export function behindBridgeHosts(
+  hostStates: readonly HostHealthStatus[] | null | undefined,
+): HostHealthStatus[] {
+  if (!hostStates || hostStates.length === 0) return [];
+  return hostStates.filter(
+    (host) =>
+      host.online &&
+      host.status !== 'connecting' &&
+      host.status !== 'auth_error' &&
+      host.status !== 'offline' &&
+      host.status !== 'error' &&
+      host.bridgePlugin?.state === 'behind',
+  );
+}
+
+export type BatchGatewayOutcomeKind = 'updated' | 'waiting' | 'failed_restored' | 'handoff_failed';
+
+export interface BatchGatewayOutcome {
+  hostId: string;
+  hostName: string;
+  kind: BatchGatewayOutcomeKind;
+  summary: string;
+}
+
+const ACTIVE_BRIDGE_JOB_STATUSES = new Set([
+  'queued',
+  'downloading',
+  'staging',
+  'restarting',
+  'waiting_for_idle',
+  'verifying',
+  'restoring',
+]);
+
+/** Grace window after hand-off where a restarting/reconnecting host counts as still waiting. */
+const HANDOFF_RECONNECT_GRACE_SECS = 5 * 60;
+
+/**
+ * Evaluate each companion gateway from the most recent Iris update batch against live host health.
+ */
+export function evaluateBridgeUpdateBatch(
+  batch: CompanionGatewayUpdateBatch | null | undefined,
+  hostStates: readonly HostHealthStatus[] | null | undefined,
+  nowSecs: number = Math.floor(Date.now() / 1000),
+): BatchGatewayOutcome[] {
+  if (!batch || batch.entries.length === 0) return [];
+  const byId = new Map((hostStates ?? []).map((h) => [h.hostId, h]));
+
+  return batch.entries.map((entry) => {
+    const host = byId.get(entry.hostId);
+    const bp = host?.bridgePlugin;
+    const job = bp?.updateState;
+    const liveOnline = Boolean(
+      host &&
+        host.online &&
+        host.status !== 'connecting' &&
+        host.status !== 'auth_error' &&
+        host.status !== 'offline' &&
+        host.status !== 'error',
+    );
+    const jobUpdatedAfterBatch = Boolean(
+      job?.updatedAt && job.updatedAt >= batch.startedAtSecs - 10,
+    );
+
+    const describeLiveJob = (): BatchGatewayOutcome | null => {
+      if (!liveOnline || !job) return null;
+      if (job.status === 'failed_restored') {
+        return {
+          hostId: entry.hostId,
+          hostName: entry.hostName,
+          kind: 'failed_restored',
+          summary: job.message?.trim() || 'failed and previous plugin restored',
+        };
+      }
+      if (job.status === 'failed') {
+        return {
+          hostId: entry.hostId,
+          hostName: entry.hostName,
+          kind: 'handoff_failed',
+          summary: job.message?.trim() || 'update failed — manual check needed',
+        };
+      }
+      if (job.status === 'waiting_for_idle') {
+        const live = typeof job.liveSessions === 'number' && job.liveSessions > 0 ? job.liveSessions : 0;
+        const bg = typeof job.backgroundTasks === 'number' && job.backgroundTasks > 0 ? job.backgroundTasks : 0;
+        const parts: string[] = [];
+        if (live > 0) parts.push(`${live} live chat${live === 1 ? '' : 's'}`);
+        if (bg > 0) parts.push(`${bg} background task${bg === 1 ? '' : 's'}`);
+        const waitingText =
+          parts.length > 0
+            ? `waiting for ${parts.join(' and ')} to finish`
+            : 'waiting for running work to finish';
+        return {
+          hostId: entry.hostId,
+          hostName: entry.hostName,
+          kind: 'waiting',
+          summary: waitingText,
+        };
+      }
+      if (ACTIVE_BRIDGE_JOB_STATUSES.has(job.status)) {
+        return {
+          hostId: entry.hostId,
+          hostName: entry.hostName,
+          kind: 'waiting',
+          summary: job.message?.trim() || 'updating…',
+        };
+      }
+      if (job.status === 'updated') {
+        const toVer = job.toVersion?.trim();
+        return {
+          hostId: entry.hostId,
+          hostName: entry.hostName,
+          kind: 'updated',
+          summary: toVer ? `updated to v${toVer.replace(/^[vV]/, '')}` : 'updated',
+        };
+      }
+      return null;
+    };
+
+    if (entry.handoff === 'handoff_failed') {
+      // A slow download (e.g. Main tarball) can outlast the brief hand-off window while the
+      // gateway still accepts and runs the job; reconcile against any live job newer than the batch.
+      if (jobUpdatedAfterBatch) {
+        const reconciled = describeLiveJob();
+        if (reconciled) return reconciled;
+      }
+      return {
+        hostId: entry.hostId,
+        hostName: entry.hostName,
+        kind: 'handoff_failed',
+        summary: entry.detail?.trim() || 'could not start update',
+      };
+    }
+
+    if (entry.handoff === 'already_current') {
+      return {
+        hostId: entry.hostId,
+        hostName: entry.hostName,
+        kind: 'updated',
+        summary: 'already current',
+      };
+    }
+
+    // `handed_off` — reconcile against the gateway's live durable state.
+    const liveOutcome = describeLiveJob();
+    if (liveOutcome) return liveOutcome;
+
+    if (liveOnline && bp?.state === 'current') {
+      const ver = bp.version?.trim();
+      return {
+        hostId: entry.hostId,
+        hostName: entry.hostName,
+        kind: 'updated',
+        summary: ver ? `updated (v${ver.replace(/^[vV]/, '')})` : 'updated',
+      };
+    }
+
+    const elapsed = Math.max(0, nowSecs - batch.startedAtSecs);
+    if (!liveOnline && elapsed <= HANDOFF_RECONNECT_GRACE_SECS) {
+      return {
+        hostId: entry.hostId,
+        hostName: entry.hostName,
+        kind: 'waiting',
+        summary: 'restarting and reconnecting…',
+      };
+    }
+    if (elapsed <= HANDOFF_RECONNECT_GRACE_SECS) {
+      return {
+        hostId: entry.hostId,
+        hostName: entry.hostName,
+        kind: 'waiting',
+        summary: 'waiting to finish updating…',
+      };
+    }
+    return {
+      hostId: entry.hostId,
+      hostName: entry.hostName,
+      kind: 'handoff_failed',
+      summary: liveOnline
+        ? 'still behind after update hand-off'
+        : 'offline after update hand-off',
+    };
+  });
+}
+
+/** True when any connected host has a bridge plugin behind this Iris build or an active batch outcome. */
+export function hasBehindBridgePlugin(
+  hostStates: readonly HostHealthStatus[] | null | undefined,
+  batch?: CompanionGatewayUpdateBatch | null,
+): boolean {
+  if (behindBridgeHosts(hostStates).length > 0) return true;
+  return Boolean(batch && batch.entries.length > 0);
+}
+
+/**
+ * Quiet update signal in the status bar (and Settings -> Status on phones):
+ * - After a combined Iris update, shows how each companion gateway went (updated, still waiting,
+ *   or failed and put back).
+ * - Otherwise, shows when any connected host runs a bridge plugin behind this Iris build.
+ * - Returns null when all hosts are current and no recent batch needs reporting.
+ */
+export function describeBridgeUpdate(
+  hostStates: readonly HostHealthStatus[] | null | undefined,
+  batch?: CompanionGatewayUpdateBatch | null,
+  nowSecs?: number,
+): StatusSegment | null {
+  const outcomes = evaluateBridgeUpdateBatch(batch, hostStates, nowSecs);
+  const behind = behindBridgeHosts(hostStates);
+
+  if (outcomes.length > 0) {
+    const failed = outcomes.filter(
+      (o) => o.kind === 'failed_restored' || o.kind === 'handoff_failed',
+    );
+    const waiting = outcomes.filter((o) => o.kind === 'waiting');
+    const updated = outcomes.filter((o) => o.kind === 'updated');
+
+    let text: string;
+    let tone: SegmentTone;
+    if (outcomes.length === 1) {
+      const only = outcomes[0];
+      if (only.kind === 'failed_restored') {
+        text = `Plugin restored · ${only.hostName}`;
+        tone = 'danger';
+      } else if (only.kind === 'handoff_failed') {
+        text = `Plugin update failed · ${only.hostName}`;
+        tone = 'danger';
+      } else if (only.kind === 'waiting') {
+        text = `Plugin waiting · ${only.hostName}`;
+        tone = 'warn';
+      } else {
+        text = `Plugin updated · ${only.hostName}`;
+        tone = 'ok';
+      }
+    } else {
+      const parts: string[] = [];
+      if (updated.length > 0) parts.push(`${updated.length} updated`);
+      if (waiting.length > 0) parts.push(`${waiting.length} waiting`);
+      if (failed.length > 0) parts.push(`${failed.length} failed`);
+      text =
+        updated.length === outcomes.length
+          ? `${updated.length} gateways updated`
+          : `Gateways: ${parts.join(', ')}`;
+      tone = failed.length > 0 ? 'danger' : waiting.length > 0 ? 'warn' : 'ok';
+    }
+
+    const lines = ['Gateway bridge plugin updates'];
+    for (const o of outcomes) {
+      lines.push(`${o.hostName}: ${o.summary}`);
+    }
+    const batchIds = new Set(outcomes.map((o) => o.hostId));
+    const otherBehind = behind.filter((h) => !batchIds.has(h.hostId));
+    for (const host of otherBehind) {
+      lines.push(`${host.name}: behind`);
+    }
+    lines.push('Click to open Settings → Hosts & gateways.');
+
+    return {
+      id: 'bridge-update',
+      side: 'right',
+      icon: 'update',
+      text,
+      compactText: '',
+      tone,
+      action: 'open-hosts',
+      label: 'Gateway bridge plugin updates',
+      tooltip: lines.join('\n'),
+    };
+  }
+
+  if (behind.length === 0) return null;
+  const text =
+    behind.length === 1
+      ? `Plugin behind · ${behind[0].name}`
+      : `Plugin behind · ${behind[0].name} +${behind.length - 1}`;
+  const lines = ['Gateway bridge plugin behind'];
+  for (const host of behind) {
+    const bp = host.bridgePlugin!;
+    const ver = bp.version?.trim()
+      ? bp.version.startsWith('v')
+        ? bp.version
+        : `v${bp.version}`
+      : null;
+    const expected = bp.expectedVersion?.trim()
+      ? bp.expectedVersion.startsWith('v')
+        ? bp.expectedVersion
+        : `v${bp.expectedVersion}`
+      : null;
+    const summary =
+      bp.fingerprintMismatch && ver
+        ? `${ver} (code differs from this build)`
+        : ver
+          ? `${ver}${expected ? ` (Iris carries ${expected})` : ''}`
+          : `older version${expected ? ` (Iris carries ${expected})` : ''}`;
+    const agents =
+      bp.behindAgents && bp.behindAgents.length > 0 ? ` on ${bp.behindAgents.join(', ')}` : '';
+    lines.push(`${host.name}: ${summary}${agents}`);
+  }
+  lines.push('Click to open Settings → Hosts & gateways.');
+  return {
+    id: 'bridge-update',
+    side: 'right',
+    icon: 'update',
+    text,
+    compactText: '',
+    tone: 'warn',
+    action: 'open-hosts',
+    label: 'Gateway bridge plugin update',
+    tooltip: lines.join('\n'),
+  };
+}
+
 // --------------------------------------------------------------------------- items the user hides
 
 /**
@@ -771,6 +1085,7 @@ export const COLLAPSE_STEPS: ReadonlyArray<readonly [id: string, mode: Exclude<S
   ['behind', 'hidden'],
   ['rate', 'hidden'],
   ['turn-tokens', 'hidden'],
+  ['bridge-update', 'compact'],
   ['update', 'compact'],
   ['cache', 'hidden'],
   ['gpu', 'hidden'],

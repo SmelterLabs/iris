@@ -80,9 +80,14 @@ def _collect_approvals_from_authority(authority: Any) -> list[dict[str, Any]]:
 
 
 def rpc_approvals(params: dict[str, Any], *, session_id: Optional[str] = None) -> dict[str, Any]:
+    from . import bridge_info
+
     _ = (params, session_id)
     authority = _active_authority()
-    return {"approvals": _collect_approvals_from_authority(authority)}
+    return {
+        "bridge": bridge_info.bridge_meta(1),
+        "approvals": _collect_approvals_from_authority(authority),
+    }
 
 
 async def rpc_approval_respond(
@@ -632,6 +637,40 @@ def rpc_custom_endpoints(params: dict[str, Any], *, session_id: Optional[str] = 
         raise ValueError("Custom endpoint request failed.") from None
 
 
+def rpc_bridge_update_status(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import bridge_update
+
+    _ = (params, session_id)
+    return bridge_update.get_update_status()
+
+
+def rpc_bridge_update_start(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import bridge_update
+
+    _ = session_id
+    try:
+        _, data = bridge_update.start_bridge_update(params)
+        return data
+    except bridge_update.UpdateError as exc:
+        raise ValueError(exc.message) from None
+
+
+def rpc_bridge_update_interrupt(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import bridge_update
+
+    _ = session_id
+    try:
+        return bridge_update.interrupt_bridge_update(params)
+    except bridge_update.UpdateError as exc:
+        raise ValueError(exc.message) from None
+
+
 RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("custom_endpoints", rpc_custom_endpoints),
     ("approvals", rpc_approvals),
@@ -654,6 +693,9 @@ RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("background_process_log", rpc_background_process_log),
     ("background_process_control", rpc_background_process_control),
     ("session_search", rpc_session_search),
+    ("bridge_update_status", rpc_bridge_update_status),
+    ("bridge_update_start", rpc_bridge_update_start),
+    ("bridge_update_interrupt", rpc_bridge_update_interrupt),
 )
 
 

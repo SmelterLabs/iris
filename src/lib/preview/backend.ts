@@ -1032,6 +1032,29 @@ function replaceJob(job: JobRecord): JobRecord {
 
 type Handler = (args: Args) => unknown;
 
+const PREVIEW_BRIDGE_VERSION = '0.14.0';
+
+const previewHostBridge = (hostId: string) => {
+  const agents = state.config.agents
+    .filter((a) => a.hostId === hostId)
+    .map((a) => ({
+      agentId: a.id,
+      agentName: a.name,
+      profile: a.profile,
+      state: 'current' as const,
+      version: PREVIEW_BRIDGE_VERSION,
+      fingerprintMismatch: false,
+    }));
+  return {
+    state: 'current' as const,
+    version: PREVIEW_BRIDGE_VERSION,
+    expectedVersion: PREVIEW_BRIDGE_VERSION,
+    fingerprintMismatch: false,
+    behindAgents: [] as string[],
+    agents,
+  };
+};
+
 const hostsHealth = () =>
   state.config.hosts.map((host, index) => ({
     hostId: host.id,
@@ -1050,6 +1073,7 @@ const hostsHealth = () =>
     hasSecret: !state.tokensCleared.has(host.id),
     error: null,
     issues: [],
+    bridgePlugin: previewHostBridge(host.id),
   }));
 
 const NO_UPDATE = (channel: unknown) => ({
@@ -1405,6 +1429,7 @@ const handlers: Record<string, Handler> = {
       hasSecret: !state.tokensCleared.has(host.id),
       error: null,
       issues: [],
+      bridgePlugin: previewHostBridge(host.id),
     };
   },
   get_session_links: () =>
@@ -1466,6 +1491,64 @@ const handlers: Record<string, Handler> = {
   restart_local_gateway: () => ({ action: 'noop', message: 'Preview mode has no gateway to restart.' }),
   dismiss_deploy_error: () => null,
   check_app_updates: ({ channel }) => NO_UPDATE(channel),
+  inspect_host_bridge_update: ({ hostId }) => {
+    const id = str(hostId) ?? '';
+    const host = state.config.hosts.find((h) => h.id === id);
+    if (!host) throw new Error(`unknown host id '${id}'`);
+    return {
+      hostId: host.id,
+      hostName: host.name,
+      channel: state.config.ui.updateChannel === 'main' ? 'main' : 'stable',
+      online: true,
+      bridgeState: 'current',
+      fromVersion: '0.14.0',
+      toVersion: '0.14.0',
+      bundledVersion: '0.14.0',
+      fingerprintMismatch: false,
+      behindAgents: [],
+      selfUpdateSupported: true,
+      selfUpdateReason: null,
+      updateState: null,
+      runningChats: [],
+      runningTasks: [],
+      activeRuns: 0,
+    };
+  },
+  start_host_bridge_update: ({ hostId }) => ({
+    hostId: str(hostId) ?? '',
+    supported: true,
+    reason: null,
+    alreadyUpToDate: true,
+    alreadyInProgress: false,
+    update: {
+      status: 'updated',
+      message: 'Preview mode has no live gateway to update.',
+      canInterrupt: false,
+    },
+  }),
+  interrupt_host_bridge_update: ({ hostId }) => ({
+    hostId: str(hostId) ?? '',
+    supported: true,
+    reason: null,
+    alreadyUpToDate: false,
+    alreadyInProgress: false,
+    update: null,
+  }),
+  get_host_bridge_update_status: ({ hostId }) => ({
+    hostId: str(hostId) ?? '',
+    supported: true,
+    reason: null,
+    alreadyUpToDate: false,
+    alreadyInProgress: false,
+    update: null,
+  }),
+  get_bridge_update_batch: () => null,
+  dismiss_bridge_update_batch: () => null,
+  apply_app_update: () => ({
+    action: 'up_to_date',
+    message: 'Preview mode has no installation to update.',
+    url: null,
+  }),
 
   // Sessions
   list_all_sessions: ({ query, hostId }) => {

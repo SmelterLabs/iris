@@ -9,6 +9,7 @@ import {
   cacheTimeLeftLabel,
   commitsBehindLabel,
   describeBehind,
+  describeBridgeUpdate,
   describeCache,
   describeHermesVersion,
   describeMessageCount,
@@ -20,6 +21,7 @@ import {
   formatRate,
   formatSeconds,
   HIDEABLE_STATUS_ITEMS,
+  hasBehindBridgePlugin,
   parseHiddenStatusItems,
   parseStatusBarAccountUsage,
   providerUsageIcon,
@@ -35,7 +37,7 @@ import {
   type SessionMetricsView,
   type StatusSegment,
 } from './statusBar';
-import type { DeployStatus, SessionMetrics, TurnRate } from './types';
+import type { DeployStatus, HostHealthStatus, SessionMetrics, TurnRate } from './types';
 
 const NOW = 1_700_000_000_000;
 
@@ -566,6 +568,23 @@ describe('narrow windows', () => {
     describeRate({ live: null, last: rate, streaming: false }),
     describeMessageCount(201) as StatusSegment,
     describeGpu([{ index: 0, name: 'Demo GPU', utilization: 13, memoryUsedBytes: 5734 * 1024 ** 2, memoryTotalBytes: 32 * 1024 ** 3, temperature: 48 }]) as StatusSegment,
+    describeBridgeUpdate([
+      {
+        hostId: 'host-studio',
+        name: 'Studio',
+        baseUrl: 'https://studio.example.test:8642',
+        online: true,
+        status: 'ok',
+        version: '1.0.0',
+        gatewayState: 'running',
+        activeRuns: 0,
+        latencyMs: 10,
+        hasSecret: true,
+        error: null,
+        issues: [],
+        bridgePlugin: { state: 'behind', version: '0.13.0', expectedVersion: '0.14.0' },
+      },
+    ]) as StatusSegment,
     describeUpdate(status) as StatusSegment,
     describeBehind(status) as StatusSegment,
     describeHermesVersion('2026.12.1', 'Local') as StatusSegment,
@@ -579,7 +598,7 @@ describe('narrow windows', () => {
   }
 
   it('shows everything in full when there is room', () => {
-    const modes = resolveSegmentModes(all, 1400);
+    const modes = resolveSegmentModes(all, 1600);
     expect(Object.values(modes).every((mode) => mode === 'full')).toBe(true);
   });
 
@@ -589,8 +608,8 @@ describe('narrow windows', () => {
 
   it('gives way in the defined order as the window narrows', () => {
     const order: string[] = [];
-    let previous = resolveSegmentModes(all, 1400);
-    for (let width = 1400; width >= 60; width -= 2) {
+    let previous = resolveSegmentModes(all, 1600);
+    for (let width = 1600; width >= 60; width -= 2) {
       const modes = resolveSegmentModes(all, width);
       for (const segment of all) {
         if (modes[segment.id] !== previous[segment.id]) {
@@ -604,7 +623,7 @@ describe('narrow windows', () => {
   });
 
   it('never collapses more than the width requires', () => {
-    for (let width = 1400; width >= 300; width -= 10) {
+    for (let width = 1600; width >= 300; width -= 10) {
       const modes = resolveSegmentModes(all, width);
       const steps = COLLAPSE_STEPS.filter(([id, mode]) => {
         const applied = modes[id];
@@ -776,5 +795,257 @@ describe('status bar account usage strip', () => {
     expect(summary[1]).toMatchObject({ provider: 'openai', icon: 'openai', percent: null, statusLabel: '1/2 limited' });
     expect(summary[1].tooltip).toContain('OpenAI: 1/2 limited');
     expect(summary[1].tooltip).not.toContain('% used');
+  });
+});
+
+describe('gateway bridge plugin update signal', () => {
+  function host(overrides: Partial<HostHealthStatus> = {}): HostHealthStatus {
+    return {
+      hostId: 'host-studio',
+      name: 'Studio Server',
+      baseUrl: 'https://studio.example.test:8642',
+      online: true,
+      status: 'ok',
+      version: '1.0.0',
+      gatewayState: 'running',
+      activeRuns: 0,
+      latencyMs: 12,
+      hasSecret: true,
+      error: null,
+      issues: [],
+      ...overrides,
+    };
+  }
+
+  it('shows nothing when all hosts are current, not installed, or offline/unknown', () => {
+    const states = [
+      host({
+        hostId: 'h1',
+        name: 'Current Host',
+        bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0' },
+      }),
+      host({
+        hostId: 'h2',
+        name: 'No Plugin Host',
+        bridgePlugin: { state: 'not_installed', version: null, expectedVersion: '0.14.0' },
+      }),
+      host({
+        hostId: 'h3',
+        name: 'Offline Host',
+        online: false,
+        status: 'offline',
+        bridgePlugin: { state: 'behind', version: '0.12.0', expectedVersion: '0.14.0' },
+      }),
+      host({
+        hostId: 'h4',
+        name: 'Connecting Host',
+        online: true,
+        status: 'connecting',
+        bridgePlugin: { state: 'unknown', version: null, expectedVersion: '0.14.0' },
+      }),
+    ];
+    expect(hasBehindBridgePlugin(states)).toBe(false);
+    expect(describeBridgeUpdate(states)).toBeNull();
+  });
+
+  it('quietly names a behind host and its behind agents, opening Hosts & gateways', () => {
+    const seg = describeBridgeUpdate([
+      host({
+        hostId: 'h1',
+        name: 'Local Gateway',
+        bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0' },
+      }),
+      host({
+        hostId: 'h2',
+        name: 'Studio Server',
+        bridgePlugin: {
+          state: 'behind',
+          version: '0.13.0',
+          expectedVersion: '0.14.0',
+          behindAgents: ['Juniper'],
+        },
+      }),
+    ]);
+    expect(seg).not.toBeNull();
+    expect(seg?.id).toBe('bridge-update');
+    expect(seg?.action).toBe('open-hosts');
+    expect(seg?.tone).toBe('warn');
+    expect(seg?.text).toBe('Plugin behind · Studio Server');
+    expect(seg?.tooltip).toContain('Studio Server: v0.13.0 (Iris carries v0.14.0) on Juniper');
+    expect(seg?.tooltip).toContain('Settings → Hosts & gateways');
+  });
+
+  it('summarizes multiple behind hosts, missing version fields, and Main fingerprint mismatches', () => {
+    const seg = describeBridgeUpdate([
+      host({
+        hostId: 'h1',
+        name: 'Build Box',
+        bridgePlugin: { state: 'behind', version: null, expectedVersion: '0.14.0' },
+      }),
+      host({
+        hostId: 'h2',
+        name: 'Dev Box',
+        bridgePlugin: {
+          state: 'behind',
+          version: '0.14.0',
+          expectedVersion: '0.14.0',
+          fingerprintMismatch: true,
+        },
+      }),
+    ]);
+    expect(seg?.text).toBe('Plugin behind · Build Box +1');
+    expect(seg?.tooltip).toContain('Build Box: older version (Iris carries v0.14.0)');
+    expect(seg?.tooltip).toContain('Dev Box: v0.14.0 (code differs from this build)');
+  });
+
+  it('reports post-update batch outcomes quietly: updated, waiting, failed and restored, and handoff failure', () => {
+    const now = 2_000_000;
+    const batch = {
+      channel: 'stable',
+      startedAtSecs: now - 30,
+      entries: [
+        { hostId: 'h-ok', hostName: 'Studio Server', handoff: 'handed_off', toVersion: '0.15.0' },
+        { hostId: 'h-wait', hostName: 'Canary Box', handoff: 'handed_off', toVersion: '0.15.0' },
+        { hostId: 'h-fail', hostName: 'Staging Box', handoff: 'handed_off', toVersion: '0.15.0' },
+      ],
+    };
+    const states = [
+      host({
+        hostId: 'h-ok',
+        name: 'Studio Server',
+        bridgePlugin: {
+          state: 'current',
+          version: '0.15.0',
+          expectedVersion: '0.15.0',
+          updateState: { status: 'updated', toVersion: '0.15.0', updatedAt: now - 10 },
+        },
+      }),
+      host({
+        hostId: 'h-wait',
+        name: 'Canary Box',
+        bridgePlugin: {
+          state: 'behind',
+          version: '0.14.0',
+          expectedVersion: '0.15.0',
+          updateState: { status: 'waiting_for_idle', liveSessions: 2, updatedAt: now - 5 },
+        },
+      }),
+      host({
+        hostId: 'h-fail',
+        name: 'Staging Box',
+        bridgePlugin: {
+          state: 'behind',
+          version: '0.14.0',
+          expectedVersion: '0.15.0',
+          updateState: {
+            status: 'failed_restored',
+            message: 'Health check failed; v0.14.0 restored.',
+            updatedAt: now - 8,
+          },
+        },
+      }),
+    ];
+
+    const mixed = describeBridgeUpdate(states, batch, now);
+    expect(mixed?.id).toBe('bridge-update');
+    expect(mixed?.action).toBe('open-hosts');
+    expect(mixed?.tone).toBe('danger');
+    expect(mixed?.text).toBe('Gateways: 1 updated, 1 waiting, 1 failed');
+    expect(mixed?.tooltip).toContain('Studio Server: updated to v0.15.0');
+    expect(mixed?.tooltip).toContain('Canary Box: waiting for 2 live chats to finish');
+    expect(mixed?.tooltip).toContain('Staging Box: Health check failed; v0.14.0 restored.');
+
+    // Single updated host shows quiet green confirmation.
+    const singleOk = describeBridgeUpdate(
+      [states[0]],
+      { channel: 'stable', startedAtSecs: now - 30, entries: [batch.entries[0]] },
+      now,
+    );
+    expect(singleOk?.tone).toBe('ok');
+    expect(singleOk?.text).toBe('Plugin updated · Studio Server');
+
+    // Single waiting host shows quiet amber waiting status.
+    const singleWait = describeBridgeUpdate(
+      [states[1]],
+      { channel: 'stable', startedAtSecs: now - 30, entries: [batch.entries[1]] },
+      now,
+    );
+    expect(singleWait?.tone).toBe('warn');
+    expect(singleWait?.text).toBe('Plugin waiting · Canary Box');
+
+    // Single failed-and-restored host shows quiet danger restored status.
+    const singleFail = describeBridgeUpdate(
+      [states[2]],
+      { channel: 'stable', startedAtSecs: now - 30, entries: [batch.entries[2]] },
+      now,
+    );
+    expect(singleFail?.tone).toBe('danger');
+    expect(singleFail?.text).toBe('Plugin restored · Staging Box');
+  });
+
+  it('reconciles a handoff_failed timeout against a newer live downloading, waiting, or restored job', () => {
+    const now = 2_000_000;
+    const timedOutBatch = {
+      channel: 'main',
+      startedAtSecs: now - 40,
+      entries: [
+        {
+          hostId: 'h-slow',
+          hostName: 'Slow Box',
+          handoff: 'handoff_failed' as const,
+          detail: 'Gateway did not answer in time before Iris restarted.',
+        },
+      ],
+    };
+
+    // Gateway kept going and is now waiting for a background task -> shows waiting, not failed.
+    const waitingNow = describeBridgeUpdate(
+      [
+        host({
+          hostId: 'h-slow',
+          name: 'Slow Box',
+          bridgePlugin: {
+            state: 'behind',
+            version: '0.14.0',
+            expectedVersion: '0.15.0',
+            updateState: {
+              status: 'waiting_for_idle',
+              backgroundTasks: 2,
+              updatedAt: now - 10,
+            },
+          },
+        }),
+      ],
+      timedOutBatch,
+      now,
+    );
+    expect(waitingNow?.tone).toBe('warn');
+    expect(waitingNow?.text).toBe('Plugin waiting · Slow Box');
+    expect(waitingNow?.tooltip).toContain('waiting for 2 background tasks to finish');
+
+    // Gateway finished restoring after a bad health check -> shows restored, not handoff failed.
+    const restoredNow = describeBridgeUpdate(
+      [
+        host({
+          hostId: 'h-slow',
+          name: 'Slow Box',
+          bridgePlugin: {
+            state: 'behind',
+            version: '0.14.0',
+            expectedVersion: '0.15.0',
+            updateState: {
+              status: 'failed_restored',
+              message: 'New plugin failed to load; v0.14.0 restored.',
+              updatedAt: now - 5,
+            },
+          },
+        }),
+      ],
+      timedOutBatch,
+      now,
+    );
+    expect(restoredNow?.tone).toBe('danger');
+    expect(restoredNow?.text).toBe('Plugin restored · Slow Box');
+    expect(restoredNow?.tooltip).toContain('New plugin failed to load; v0.14.0 restored.');
   });
 });

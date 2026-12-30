@@ -569,6 +569,13 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
     except Exception as exc:
         logger.warning("iris-gateway-bridge: session search route unavailable: %s", exc)
     try:
+        # Verified self-update routes (see bridge_update.py).
+        from . import bridge_update
+
+        bridge_update.install_routes(getattr(api_server, "APIServerAdapter", None))
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: bridge update routes unavailable: %s", exc)
+    try:
         # Native WS plugin-rpc-v1 handlers for approvals, fallback chain, account pool, and titles.
         from . import plugin_rpc
 
@@ -582,3 +589,12 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         delegation_models.install_delegation_provider(ctx)
     except Exception as exc:
         logger.warning("iris-gateway-bridge: delegation provider unavailable: %s", exc)
+    try:
+        # Record successful plugin load (used by bridge_update health verification) and
+        # reconcile any interrupted self-update whose detached worker exited unexpectedly.
+        from . import bridge_update
+
+        bridge_update.record_plugin_loaded()
+        bridge_update.reconcile_interrupted_update()
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: bridge update load marker unavailable: %s", exc)

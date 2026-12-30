@@ -10,6 +10,7 @@
     DASH,
     cacheNextChangeDelayMs,
     describeBehind,
+    describeBridgeUpdate,
     describeCache,
     describeHermesVersion,
     describeMessageCount,
@@ -24,7 +25,9 @@
     type SessionMetricsView,
     type StatusSegment,
   } from '../statusBar';
+  import { describeHostBridgePlugin } from '../settings/workspace';
   import type {
+    CompanionGatewayUpdateBatch,
     DeployStatus,
     HostHealthStatus,
     RunUsage,
@@ -54,6 +57,8 @@
     asPage?: boolean;
     /** Every configured gateway, for the page. */
     hostStates?: readonly HostHealthStatus[];
+    /** Post-update companion gateway hand-off batch journal, if any. */
+    bridgeUpdateBatch?: CompanionGatewayUpdateBatch | null;
     /** Open another page of Settings from the page. */
     onOpenSection?: ((id: string) => void) | null;
     /** Session figures are shown only while a session is in view. */
@@ -103,6 +108,7 @@
     density,
     asPage = false,
     hostStates = [],
+    bridgeUpdateBatch = null,
     onOpenSection = null,
     sessionActive,
     metrics,
@@ -236,6 +242,7 @@
     }
     list.push(gpuSegment);
     list.push(
+      describeBridgeUpdate(hostStates, bridgeUpdateBatch),
       describeUpdate(deployStatus, updateCheck),
       describeBehind(deployStatus, updateCheck),
       describeHermesVersion(hermesVersion, hermesHostName),
@@ -366,6 +373,17 @@
         class="details-tip"
       >{segment.tooltip}</span>
     </span>
+  {:else if segment.action === 'open-hosts'}
+    <button
+      type="button"
+      class="iris-status-segment iris-status-action {TONE_CLASS[segment.tone]}"
+      title={segment.tooltip}
+      data-segment={segment.id}
+      data-mode={modes[segment.id] ?? 'full'}
+      onclick={() => onOpenSection?.('hosts')}
+    >
+      {@render segmentBody(segment)}
+    </button>
   {:else if segment.action === 'open-update'}
     <button
       type="button"
@@ -419,15 +437,36 @@
 
 {#if asPage}
   {@const update = allSegments.find((segment) => segment.id === 'update')}
+  {@const bridgeUpdate = allSegments.find((segment) => segment.id === 'bridge-update')}
   <div class="space-y-3" data-status-page>
     {#if update}
       <button type="button" class="iris-btn-primary w-full px-4 py-2 text-sm" data-segment="update" onclick={onOpenUpdate}>
         Update available
       </button>
     {/if}
+    {#if bridgeUpdate}
+      {@const tipLines = bridgeUpdate.tooltip.split('\n').slice(1, -1)}
+      <button
+        type="button"
+        class="{bridgeUpdate.tone === 'ok' ? 'iris-tint-ok' : bridgeUpdate.tone === 'danger' ? 'iris-tint-err' : 'iris-tint-warn'} w-full rounded-lg px-4 py-2 text-left text-xs leading-relaxed"
+        data-segment="bridge-update"
+        title={bridgeUpdate.tooltip}
+        onclick={() => onOpenSection?.('hosts')}
+      >
+        <div class="font-medium">{bridgeUpdate.text}</div>
+        <div class="mt-0.5 opacity-85">
+          {#if tipLines.length > 0}
+            {tipLines.join(' · ')}
+          {:else}
+            Open Hosts &amp; gateways to inspect the installed bridge plugin.
+          {/if}
+        </div>
+      </button>
+    {/if}
 
     {#snippet gateways()}
       {#each hostStates as host (host.hostId)}
+        {@const bridge = describeHostBridgePlugin(host)}
         <div class="flex items-baseline gap-2 py-2" data-status-host={host.hostId}>
           <span class="h-2 w-2 shrink-0 rounded-full {host.online ? 'iris-dot-ok' : 'iris-dot-err'}" aria-hidden="true"></span>
           <div class="min-w-0 flex-1 text-[13px] [overflow-wrap:anywhere]">
@@ -436,6 +475,11 @@
             {#each [...(host.error ? [host.error] : []), ...(host.issues ?? [])] as line (line)}
               <p class="text-xs leading-relaxed iris-muted">{line}</p>
             {/each}
+            {#if bridge && (bridge.state !== 'unknown' || !host.online)}
+              <p class="text-xs leading-relaxed {bridge.tone === 'warn' ? 'iris-status-tone-warn' : 'iris-muted'}" data-status-host-bridge={bridge.state}>
+                {bridge.text}{bridge.detail ? ` — ${bridge.detail}` : ''}
+              </p>
+            {/if}
           </div>
         </div>
       {:else}
@@ -509,7 +553,7 @@
 
     {#snippet versions()}
       <div class="iris-status-rows">
-        {#each allSegments.filter((segment) => segment.side === 'right' && segment.id !== 'update' && segment.id !== 'gpu') as segment (segment.id)}
+        {#each allSegments.filter((segment) => segment.side === 'right' && segment.id !== 'update' && segment.id !== 'bridge-update' && segment.id !== 'gpu') as segment (segment.id)}
           {@render pageRow(segment)}
         {/each}
       </div>
