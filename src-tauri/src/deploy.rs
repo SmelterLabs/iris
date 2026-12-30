@@ -1980,6 +1980,38 @@ fn plugin_sync_file_names(src_dir: &Path) -> Vec<String> {
     names
 }
 
+/// Every name in `dir`, or an error if any part of the listing could not be read.
+fn list_names(dir: &Path) -> std::io::Result<Vec<String>> {
+    fs::read_dir(dir)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect()
+}
+
+/// Python files in the installed copy that the checkout no longer has. The plugin's code
+/// fingerprint covers them, so one left behind marks the host as behind. Nothing is reported,
+/// and so nothing removed, when the checkout was not read completely or lacks the plugin's own
+/// files, or when the installed folder is a link: its files belong to someone else.
+fn leftover_plugin_files(src_dir: &Path, dst_dir: &Path) -> Vec<PathBuf> {
+    let is_real_dir = fs::symlink_metadata(dst_dir).is_ok_and(|meta| meta.file_type().is_dir());
+    if !is_real_dir || is_same_file(src_dir, dst_dir) {
+        return Vec::new();
+    }
+    let (Ok(current), Ok(installed)) = (list_names(src_dir), list_names(dst_dir)) else {
+        return Vec::new();
+    };
+    if !["__init__.py", "plugin.yaml"].iter().all(|own| current.iter().any(|name| name == own)) {
+        return Vec::new();
+    }
+    installed
+        .into_iter()
+        .filter(|name| name.ends_with(".py") && !name.starts_with('.'))
+        // Windows and macOS keep the old spelling when a file is overwritten.
+        .filter(|name| !current.iter().any(|now| now.eq_ignore_ascii_case(name)))
+        .map(|name| dst_dir.join(name))
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file()))
+        .collect()
+}
+
 fn plugin_files_match(src_dir: &Path, dst_dir: &Path, file_names: &[String]) -> bool {
     if !dst_dir.is_dir() {
         return false;
@@ -2036,7 +2068,8 @@ fn inspect_installed_plugin(
     PluginInstall::Matches
 }
 
-/// Sync non-test top-level files of `plugins/iris-gateway-bridge/` to the Hermes plugins directory.
+/// Sync non-test top-level files of `plugins/iris-gateway-bridge/` to the Hermes plugins directory
+/// and remove Python files the plugin no longer has.
 pub fn sync_plugin_dir(src_dir: &Path, dst_dir: &Path) -> Result<usize, String> {
     if !src_dir.is_dir() {
         return Err(format!(
@@ -2059,6 +2092,11 @@ pub fn sync_plugin_dir(src_dir: &Path, dst_dir: &Path) -> Result<usize, String> 
             )
         })?;
         copied += 1;
+    }
+    // The new files are in place and work without this, so a file that cannot be removed must
+    // not stop the update.
+    for old in leftover_plugin_files(src_dir, dst_dir) {
+        let _ = fs::remove_file(old);
     }
     Ok(copied)
 }
@@ -3412,6 +3450,70 @@ mod tests {
             inspect_installed_plugin(&repo, Some(&home), false),
             PluginInstall::Differs
         );
+    }
+
+    #[test]
+    fn sync_removes_only_python_files_the_plugin_no_longer_has() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        for name in ["__init__.py", "plugin.yaml", "routes.py"] {
+            fs::write(src.join(name), "new\n").unwrap();
+        }
+        sync_plugin_dir(&src, &dst).unwrap();
+
+        fs::create_dir_all(dst.join("state")).unwrap();
+        fs::create_dir_all(dst.join("folder.py")).unwrap();
+        for name in ["retired.py", "notes.txt", ".hidden.py", "state/job.py"] {
+            fs::write(dst.join(name), "old\n").unwrap();
+        }
+        // The same file under another spelling is not a leftover.
+        fs::rename(dst.join("routes.py"), dst.join("Routes.py")).unwrap();
+
+        // Without the plugin's own files the checkout is incomplete: nothing is removed.
+        fs::rename(src.join("plugin.yaml"), src.join("away")).unwrap();
+        sync_plugin_dir(&src, &dst).unwrap();
+        assert!(dst.join("retired.py").exists());
+        fs::rename(src.join("away"), src.join("plugin.yaml")).unwrap();
+
+        sync_plugin_dir(&src, &dst).unwrap();
+        assert!(!dst.join("retired.py").exists());
+        for kept in
+            ["__init__.py", "plugin.yaml", "Routes.py", "notes.txt", ".hidden.py", "state/job.py", "folder.py"]
+        {
+            assert!(dst.join(kept).exists(), "{kept}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_removed_through_a_link_or_from_the_checkout_itself() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        let other = dir.path().join("other");
+        let link = dir.path().join("link");
+        for folder in [&src, &other] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("__init__.py"), "").unwrap();
+            fs::write(folder.join("plugin.yaml"), "").unwrap();
+        }
+        fs::write(other.join("theirs.py"), "").unwrap();
+        assert_eq!(leftover_plugin_files(&src, &other), [other.join("theirs.py")]);
+        assert!(leftover_plugin_files(&src, &src).is_empty());
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        // A junction, unlike a symbolic link, needs no special right on Windows.
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &other])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(link.join("theirs.py").exists());
+        assert!(leftover_plugin_files(&src, &link).is_empty());
     }
 
     #[test]

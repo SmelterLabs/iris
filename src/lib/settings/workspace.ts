@@ -5,6 +5,7 @@
  * these checks exist so an error shows next to its field before a round trip.
  */
 import { normalizePathKey, trimEndSlashes } from '../sessions';
+import { BRIDGE_SUCCESS_NOTICE_SECS } from '../statusBar';
 import type {
   AgentConfig,
   BridgePluginState,
@@ -453,8 +454,17 @@ export function isBridgeUpdateActive(state: BridgeUpdateJobState | null | undefi
 
 export function describeHostBridgeUpdateState(
   state: BridgeUpdateJobState | null | undefined,
+  nowSecs: number = Date.now() / 1000,
 ): HostBridgeUpdateView | null {
   if (!state || !state.status || state.status === 'idle') return null;
+  // The gateway keeps its last result; one that needs nothing from the user is shown for a while.
+  if (
+    (state.status === 'updated' || state.status === 'cancelled') &&
+    state.updatedAt &&
+    nowSecs - state.updatedAt > BRIDGE_SUCCESS_NOTICE_SECS
+  ) {
+    return null;
+  }
   const toVer = formatVersionTag(state.toVersion);
   const fromVer = formatVersionTag(state.fromVersion);
   const msg = state.message?.trim() || null;

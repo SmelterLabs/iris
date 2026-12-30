@@ -790,7 +790,7 @@ describe('progressive per-host health polling', () => {
                 message: 'Bridge plugin update cancelled. The previous bridge plugin was kept.',
                 canInterrupt: false,
                 canCancel: false,
-                updatedAt: 200,
+                updatedAt: Date.now() / 1000,
               }
             : {
                 status: 'waiting_for_idle',
@@ -798,7 +798,7 @@ describe('progressive per-host health polling', () => {
                 canInterrupt: true,
                 canCancel: true,
                 message: 'Waiting for 1 running chat to finish before restarting the gateway…',
-                updatedAt: 100,
+                updatedAt: Date.now() / 1000 - 5,
               },
         },
       }),
@@ -813,7 +813,7 @@ describe('progressive per-host health polling', () => {
           message: 'Bridge plugin update cancelled. The previous bridge plugin was kept.',
           canInterrupt: false,
           canCancel: false,
-          updatedAt: 200,
+          updatedAt: Date.now() / 1000,
         },
       };
     });

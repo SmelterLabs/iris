@@ -697,6 +697,17 @@ describe('describeHostBridgePlugin', () => {
       title: 'Updated bridge plugin to v0.15.0',
     });
 
+    // A result that needs nothing from the user clears after ten minutes; a failure stays.
+    const at = (status: string, now: number) =>
+      describeHostBridgeUpdateState({ status, updatedAt: 1_000 }, now);
+    for (const status of ['updated', 'cancelled']) {
+      expect(at(status, 1_600)).not.toBeNull();
+      expect(at(status, 1_601)).toBeNull();
+    }
+    for (const status of ['failed', 'failed_restored', 'waiting_for_idle']) {
+      expect(at(status, 900_000)).not.toBeNull();
+    }
+
     expect(
       describeHostBridgeUpdateState({
         status: 'failed_restored',
