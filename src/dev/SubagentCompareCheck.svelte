@@ -3,7 +3,8 @@
   import type { SubagentApi, SubagentState } from '../lib/subagents';
 
   const params = new URLSearchParams(location.search);
-  const count = Math.min(6, Math.max(2, Number(params.get('workers')) || 4));
+  const count = Math.min(12, Math.max(1, Number(params.get('workers')) || 4));
+  const earlierCount = Math.min(30, Math.max(0, Number(params.get('earlier')) || 0));
   const now = Date.now();
 
   function worker(id: string, fields: Partial<SubagentState>): SubagentState {
@@ -87,7 +88,45 @@
     }),
   ];
 
-  const workers = ROSTER.slice(0, count);
+  // Past the six of the roster, more of the running one, each with its own steps.
+  const run = Array.from({ length: count }, (_, i) =>
+    i < ROSTER.length ? ROSTER[i] : { ...ROSTER[2], subagentId: `sub-${i + 1}` },
+  );
+  const earlier = Array.from({ length: earlierCount }, (_, i) => ({
+    ...ROSTER[i % 2],
+    subagentId: `old-${i + 1}`,
+    goal: `Earlier review ${i + 1}`,
+    startedAt: now - (i + 2) * 3_600_000,
+  }));
+  let workers = $state<SubagentState[]>([...run, ...earlier]);
+
+  // The running workers take a step every two seconds.
+  const FILES = ['queue.ts', 'retry.ts', 'backoff.ts', 'client.ts', 'store.ts'];
+  let step = 0;
+  $effect(() => {
+    const timer = setInterval(() => {
+      step += 1;
+      workers = workers.map((w, i) => {
+        if (w.status !== 'running') return w;
+        const preview = `/workspace/demo-app/src/sync/${FILES[(step + i) % FILES.length]}`;
+        const at = Date.now();
+        return {
+          ...w,
+          toolCount: w.toolCount + 1,
+          lastTool: 'read_file',
+          lastToolPreview: preview,
+          lastThinking: 'The cap is set in one place, so the first retry should follow it as well.',
+          recentTools: [...w.recentTools, { tool: 'read_file', preview, at }].slice(-30),
+          updatedAt: at,
+        };
+      });
+    }, 2000);
+    return () => clearInterval(timer);
+  });
+
+  /** Reads per worker, for a check that only the columns near the view are read. */
+  const readCounts: Record<string, number> = {};
+  Object.assign(window, { compareReads: readCounts });
 
   /** A stand-in gateway: a long invented transcript, read a page at a time. */
   function rows(source: SubagentState) {
@@ -107,6 +146,7 @@
 
   const api: Pick<SubagentApi, 'getTranscript'> = {
     getTranscript: async (_agentId, sessionId, subagentId, _limit, cursor) => {
+      readCounts[subagentId] = (readCounts[subagentId] ?? 0) + 1;
       const source = workers.find((w) => w.subagentId === subagentId)!;
       const all = rows(source);
       const split = Math.max(0, all.length - 8);
@@ -150,6 +190,7 @@
     agentId="agent-alpha"
     sessionId="sess-1"
     {workers}
+    runIds={run.map((w) => w.subagentId)}
     nativeSupported={true}
     onClose={() => (open = false)}
     {api}

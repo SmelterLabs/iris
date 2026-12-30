@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupAgentPaneRuns, splitAgentPaneRuns } from './agentPaneRuns';
+import { compareRun, groupAgentPaneRuns, runMembers, splitAgentPaneRuns } from './agentPaneRuns';
 import type { SubagentState } from './subagents';
 import { groupSubagentBatches, type AnchoredSubagentBatches } from './subagentView';
 
@@ -128,5 +128,36 @@ describe('splitAgentPaneRuns', () => {
     const runs = split(items);
     expect(ids(runs.current)).toEqual(['sub-a', 'sub-b', 'sub-d']);
     expect(runs.earlier.map((run) => ids(run.items))).toEqual([['sub-c']]);
+  });
+});
+
+describe('the run the compare view shows', () => {
+  const items = [
+    worker('sub-a', { delegationId: 'del-1', startedAt: NOW }),
+    worker('sub-b', { delegationId: 'del-1', startedAt: NOW }),
+    worker('sub-c', { delegationId: 'del-2', startedAt: NOW + 60_000, status: 'running', live: true }),
+    worker('sub-d', { delegationId: 'del-2', startedAt: NOW + 60_000 }),
+  ];
+
+  it('is the current one, or the run of the worker asked for', () => {
+    expect(compareRun(items)).toEqual(['sub-c', 'sub-d']);
+    expect(compareRun(items, null, 'sub-d')).toEqual(['sub-c', 'sub-d']);
+    expect(compareRun(items, null, 'sub-b')).toEqual(['sub-a', 'sub-b']);
+    expect(compareRun(items, null, 'missing')).toEqual([]);
+  });
+
+  it('follows the workers of one turn when the chat anchors them', () => {
+    const anchored = anchor(items, { 'sub-a': 'turn-1', 'sub-b': 'turn-1', 'sub-c': 'turn-1', 'sub-d': 'turn-1' });
+    expect(compareRun(items, anchored)).toEqual(['sub-a', 'sub-b', 'sub-c', 'sub-d']);
+  });
+
+  it('gains a worker that joins it and stays put when a newer run starts', () => {
+    const opened = compareRun(items);
+    const later = [
+      ...items,
+      worker('sub-e', { delegationId: 'del-2', startedAt: NOW + 70_000 }),
+      worker('sub-f', { delegationId: 'del-3', startedAt: NOW + 90_000, status: 'running', live: true }),
+    ];
+    expect(runMembers(later, null, opened)).toEqual(['sub-c', 'sub-d', 'sub-e']);
   });
 });

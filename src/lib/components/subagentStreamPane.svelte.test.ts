@@ -95,7 +95,7 @@ interface StageProps {
   roster: SessionSubagentRoster | null;
   agentId: string;
   sessionId: string;
-  onCompare?: (leftId?: string, rightId?: string) => void;
+  onCompare?: (subagentId?: string) => void;
   onRefresh?: () => void;
   api: SubagentApi;
 }
@@ -565,7 +565,7 @@ describe('SubagentStreamPane', () => {
     click(pill('sub-a'));
     await settle();
     click(document.querySelector<HTMLButtonElement>('[data-agent-pane-compare]')!);
-    expect(onCompare).toHaveBeenCalledWith('sub-a', 'sub-b');
+    expect(onCompare).toHaveBeenCalledExactlyOnceWith();
     expect(isOpen()).toBe(true);
   });
 });

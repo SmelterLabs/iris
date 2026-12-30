@@ -67,8 +67,8 @@
      * this is for a host that wants to know.
      */
     onInspect?: (subagentId: string | null) => void;
-    /** Open the 2-up compare view for two of these workers. */
-    onCompare?: (leftId?: string, rightId?: string) => void;
+    /** Open the compare view on a worker's run, that one first; without one, on the current run. */
+    onCompare?: (subagentId?: string) => void;
   }
 
   let { roster, sessionKey, anchored = null, onInspect, onCompare }: Props = $props();
@@ -92,11 +92,6 @@
   // Past that it draws one fewer and counts the rest, so the count line keeps its room.
   const headerLogos = $derived(
     current.length > MAX_HEADER_LOGOS ? current.slice(0, MAX_HEADER_LOGOS - 1) : current,
-  );
-  // Compare opens on two workers of the current set; a set of one is put beside the most
-  // recent earlier worker. Any other pair is chosen in the compare view or from a row's menu.
-  const comparePair = $derived(
-    current.length >= 2 ? [current[0], current[1]] : [current[0], runs.earlier[0]?.items[0]],
   );
 
   let earlierOpen = $state(false);
@@ -224,9 +219,7 @@
   }
 </script>
 
-<!-- One row. `peers` are the workers its Compare item pairs it with: its own run when that
-     holds two, otherwise every worker of the chat. -->
-{#snippet workerRow(worker: SubagentState, peers: SubagentState[])}
+{#snippet workerRow(worker: SubagentState)}
   <SubagentRow
     {worker}
     selected={subagentInspection.inspectedId === worker.subagentId}
@@ -238,7 +231,7 @@
       items: () =>
         chatSubagentMenu(
           worker,
-          { supported: roster?.supported ?? false, items: peers.length >= 2 ? peers : items },
+          { supported: roster?.supported ?? false, items },
           onInspect,
           onCompare,
         ),
@@ -275,9 +268,9 @@
         <button
           type="button"
           class="iris-agent-pane-compare iris-focus-ring text-scaled-[10.5px]"
-          title="Compare two sub-agents side by side"
+          title="Compare the current run's sub-agents side by side"
           data-agent-pane-compare
-          onclick={() => onCompare(comparePair[0]?.subagentId, comparePair[1]?.subagentId)}
+          onclick={() => onCompare()}
         >
           Compare
         </button>
@@ -285,7 +278,7 @@
     {/snippet}
     {#snippet children()}
       {#each currentWindow.visible as worker (worker.subagentId)}
-        {@render workerRow(worker, current)}
+        {@render workerRow(worker)}
       {/each}
       {#if currentWindow.hiddenCount > 0}
         <div class="iris-agent-pane-window" data-agent-pane-current-window>
@@ -344,7 +337,7 @@
                     <span>{runSummary}</span>
                   </div>
                   {#each entry.visibleItems as worker (worker.subagentId)}
-                    {@render workerRow(worker, run.items)}
+                    {@render workerRow(worker)}
                   {/each}
                 </div>
               {/each}

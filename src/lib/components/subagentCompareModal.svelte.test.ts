@@ -4,9 +4,10 @@ import { flushSync, mount, unmount } from 'svelte';
 import type { SubagentState } from '../subagents';
 import {
   COMPARE_LABEL_MAX,
+  compareCountLabel,
   compareStatus,
   compareWorkerLabel,
-  pickCompareColumns,
+  groupCompareWorkers,
 } from '../subagentCompare';
 
 type TranscriptRead = (
@@ -45,7 +46,7 @@ vi.mock('../ipc', () => ({
 }));
 
 import { getSubagentTranscript } from '../ipc';
-import SubagentCompareModal, { COMPARE_ROW_PREVIEW_LIMIT } from './SubagentCompareModal.svelte';
+import SubagentCompareModal, { COMPARE_REFRESH_GAP_MS, COMPARE_ROW_PREVIEW_LIMIT } from './SubagentCompareModal.svelte';
 import SubagentComparePicker from './SubagentComparePicker.svelte';
 import compareModalSource from './SubagentCompareModal.svelte?raw';
 import statusDotSource from './SubagentStatusDot.svelte?raw';
@@ -134,6 +135,7 @@ async function open(workers: SubagentState[], props: Record<string, unknown> = {
       agentId: 'agent-alpha',
       sessionId: 'sess-1',
       workers,
+      runIds: workers.map((w) => w.subagentId),
       nativeSupported: true,
       onClose,
       ...props,
@@ -209,40 +211,86 @@ describe('SubagentCompareModal', () => {
     expect(answer.textContent).not.toContain('**');
   });
 
-  it('opens on up to four workers, the requested pair first and finished before working', async () => {
-    await open(FIVE, { initialLeftId: 'sub-gpt', initialRightId: 'sub-long' });
-
-    expect(paneWorkers()).toEqual(['sub-gpt', 'sub-long', 'sub-opus', 'sub-extra']);
-    expect(document.querySelector('[data-compare-count]')?.textContent).toContain('4 of 5 workers');
-    expect(document.querySelector('[data-compare-answer="3"]')?.textContent).toContain(
-      'Detailed answer from sub-extra',
-    );
-  });
-
-  it('shows three columns for three workers', async () => {
-    await open(FIVE.slice(0, 3));
-    expect(paneWorkers()).toEqual(['sub-opus', 'sub-gpt', 'sub-long']);
-  });
-
-  it('adds and removes worker columns, never dropping below two', async () => {
+  it('opens a column for every worker of the run, finished or not, in the order of the run', async () => {
     await open(FIVE);
-    const add = document.querySelector<HTMLButtonElement>('[data-compare-add]')!;
+    expect(paneWorkers()).toEqual(['sub-opus', 'sub-gpt', 'sub-long', 'sub-busy', 'sub-extra']);
+    expect(document.querySelector('[data-compare-count]')?.textContent?.trim()).toBe('5 in this run');
+    expect(document.querySelector<HTMLButtonElement>('[data-compare-add]')!.disabled).toBe(true);
+  });
 
-    add.click();
-    await settle();
-    expect(paneWorkers()).toEqual(['sub-opus', 'sub-gpt', 'sub-long', 'sub-extra', 'sub-busy']);
-    expect(add.disabled).toBe(true);
-    expect(document.querySelector('[data-compare-answer="4"]')?.textContent).toContain(
-      'Detailed answer from sub-busy',
+  it('puts the asked-for worker first and leaves other runs out', async () => {
+    const old = [
+      worker('old-1', { startedAt: 100 }),
+      worker('old-2', { startedAt: 200 }),
+    ];
+    await open([...old, ...FIVE], { runIds: FIVE.map((w) => w.subagentId), firstId: 'sub-long' });
+
+    expect(paneWorkers()).toEqual(['sub-long', 'sub-opus', 'sub-gpt', 'sub-busy', 'sub-extra']);
+    expect(document.querySelector('[data-compare-count]')?.textContent?.trim()).toBe(
+      '5 in this run · 2 earlier',
     );
 
+    // Every picker still offers them, under a heading of their own, the most recent first.
+    pickerButtons()[0].click();
+    flushSync();
+    const groupLabels = Array.from(document.querySelectorAll('[data-compare-picker-group]')).map((el) =>
+      el.textContent!.trim(),
+    );
+    expect(groupLabels).toEqual(['This run', 'Earlier in this chat']);
+    const optionIds = Array.from(document.querySelectorAll('[data-compare-picker-option]')).map((el) =>
+      el.getAttribute('data-compare-picker-option'),
+    );
+    expect(optionIds.slice(-2)).toEqual(['old-2', 'old-1']);
+
+    // Add worker brings in the most recent one.
+    document.querySelector<HTMLButtonElement>('[data-compare-add]')!.click();
+    await settle();
+    expect(paneWorkers().at(-1)).toBe('old-2');
+  });
+
+  it('puts a run of one beside the most recent other worker', async () => {
+    await open(
+      [worker('old-1', { startedAt: 100 }), worker('old-2', { startedAt: 200 }), worker('new', { startedAt: 300 })],
+      { runIds: ['new'] },
+    );
+    expect(paneWorkers()).toEqual(['new', 'old-2']);
+  });
+
+  it('removes columns down to two and adds them back', async () => {
+    await open(FIVE);
     for (let i = 0; i < 3; i += 1) {
       document.querySelector<HTMLButtonElement>('[data-compare-remove]')!.click();
       flushSync();
     }
-    expect(paneWorkers()).toEqual(['sub-extra', 'sub-busy']);
+    expect(paneWorkers()).toEqual(['sub-busy', 'sub-extra']);
     expect(document.querySelector('[data-compare-remove]')).toBeNull();
-    expect(add.disabled).toBe(false);
+    document.querySelector<HTMLButtonElement>('[data-compare-add]')!.click();
+    await settle();
+    expect(paneWorkers()).toEqual(['sub-busy', 'sub-extra', 'sub-opus']);
+  });
+
+  it('keeps every column in place when a worker finishes, and adds one that joins the run', async () => {
+    const props = $state({
+      agentId: 'agent-alpha',
+      sessionId: 'sess-1',
+      workers: FIVE,
+      runIds: FIVE.map((w) => w.subagentId),
+      nativeSupported: true,
+      onClose: () => {},
+    });
+    mounted = mount(SubagentCompareModal, { target: document.body, props });
+    await settle();
+    document.querySelector<HTMLButtonElement>('[data-compare-remove]')!.click();
+    await settle();
+
+    props.workers = [
+      ...FIVE.map((w) => (w.subagentId === 'sub-busy' ? { ...w, status: 'completed' as const } : w)),
+      worker('sub-new', { status: 'running' }),
+    ];
+    props.runIds = [...props.runIds, 'sub-new'];
+    await settle();
+    // The removed column stays away.
+    expect(paneWorkers()).toEqual(['sub-gpt', 'sub-long', 'sub-busy', 'sub-extra', 'sub-new']);
   });
 
   it('labels workers concisely in a picker that stays inside its column', async () => {
@@ -315,7 +363,7 @@ describe('SubagentCompareModal', () => {
     key(list, 'Enter');
     await settle();
     expect(pickerList()).toBeNull();
-    expect(paneWorkers()).toEqual(['sub-gpt', 'sub-opus', 'sub-long', 'sub-extra']);
+    expect(paneWorkers()).toEqual(['sub-gpt', 'sub-opus', 'sub-long', 'sub-busy', 'sub-extra']);
   });
 
   it('chooses with a click and closes the picker on a click elsewhere', async () => {
@@ -325,7 +373,7 @@ describe('SubagentCompareModal', () => {
     flushSync();
     document.querySelector<HTMLElement>('[data-compare-picker-option="sub-busy"]')!.click();
     await settle();
-    expect(paneWorkers()).toEqual(['sub-opus', 'sub-busy', 'sub-long', 'sub-extra']);
+    expect(paneWorkers()).toEqual(['sub-opus', 'sub-busy', 'sub-long', 'sub-gpt', 'sub-extra']);
 
     pickerButtons()[0].click();
     flushSync();
@@ -358,10 +406,6 @@ describe('SubagentCompareModal look', () => {
 
   it('gives every status a tinted pill with a dot and its words', async () => {
     await open(EVERY_STATUS);
-    for (let i = 0; i < 2; i += 1) {
-      document.querySelector<HTMLButtonElement>('[data-compare-add]')!.click();
-      await settle();
-    }
 
     const pills = Object.fromEntries(
       Array.from(document.querySelectorAll<HTMLElement>('[data-compare-status]')).map((pill) => [
@@ -409,6 +453,8 @@ describe('SubagentCompareModal look', () => {
       'openai',
       'grok',
       'accent',
+      'gemini',
+      'claude',
     ]);
     heads.forEach((head) => {
       const id = head.getAttribute('data-model-tint');
@@ -466,13 +512,11 @@ describe('SubagentCompareModal copy', () => {
       worker('sub-done'),
     ]);
 
-    // Finished workers come first: sub-empty, sub-done, then sub-busy.
-    expect(paneWorkers()).toEqual(['sub-empty', 'sub-done', 'sub-busy']);
-    expect(document.querySelector('[data-compare-answer="0"]')!.textContent).toContain(
+    expect(document.querySelector('[data-compare-answer="0"]')!.textContent).toContain('Working…');
+    expect(document.querySelector('[data-compare-answer="1"]')!.textContent).toContain(
       'No response text recorded.',
     );
-    expect(document.querySelector('[data-compare-answer="2"]')!.textContent).toContain('Still working…');
-    expect(copyButtons().map((b) => b.disabled)).toEqual([true, false, true]);
+    expect(copyButtons().map((b) => b.disabled)).toEqual([true, true, false]);
     expect(copyButtons()[0].title).toBe('Nothing to copy yet');
   });
 
@@ -692,6 +736,7 @@ describe('SubagentCompareModal transcript', () => {
       agentId: 'agent-alpha',
       sessionId: 'sess-1',
       workers: [worker('sub-a', { status: 'running' }), worker('sub-b')],
+      runIds: ['sub-a', 'sub-b'],
       nativeSupported: true,
       onClose: () => {},
     });
@@ -720,6 +765,7 @@ describe('SubagentCompareModal transcript', () => {
       agentId: 'agent-alpha',
       sessionId: 'sess-1',
       workers: [worker('sub-a', { status: 'running' }), worker('sub-b')],
+      runIds: ['sub-a', 'sub-b'],
       nativeSupported: true,
       onClose: () => {},
     });
@@ -771,6 +817,7 @@ describe('SubagentCompareModal transcript', () => {
       agentId: 'agent-alpha',
       sessionId: 'sess-1',
       workers: WORKERS,
+      runIds: WORKERS.map((w) => w.subagentId),
       nativeSupported: true,
       onClose: () => {},
     });
@@ -866,6 +913,181 @@ describe('SubagentCompareModal transcript', () => {
   });
 });
 
+describe('SubagentCompareModal live columns', () => {
+  const step = (tool: string, preview: string, at: number) => ({ tool, preview, at });
+  const busy = (toolCount: number, overrides: Partial<SubagentState> = {}) =>
+    worker('sub-busy', {
+      status: 'running',
+      summary: undefined,
+      durationSeconds: undefined,
+      toolCount,
+      updatedAt: 1000 + toolCount,
+      ...overrides,
+    });
+  const mountLive = (workers: SubagentState[]) => {
+    const props = $state({
+      agentId: 'agent-alpha',
+      sessionId: 'sess-1',
+      workers,
+      runIds: workers.map((w) => w.subagentId),
+      nativeSupported: true,
+      onClose: () => {},
+    });
+    mounted = mount(SubagentCompareModal, { target: document.body, props });
+    return props;
+  };
+  const pane = (id: string) => document.querySelector(`[data-compare-worker="${id}"]`)!;
+  const readsOf = (id: string) => readTranscript.mock.calls.filter((call) => call[2] === id).length;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('shows what a running worker does, follows it, and ends on its answer', async () => {
+    gateway.read = async (_a, _s, subagentId) => page(subagentId, []);
+    const props = mountLive([
+      busy(2, {
+        lastTool: 'read_file',
+        lastToolPreview: 'src/retry.ts',
+        lastThinking: 'Checking the cap.',
+        recentTools: [step('read_file', 'src/queue.ts', 1), step('read_file', 'src/retry.ts', 2)],
+      }),
+      worker('sub-done'),
+    ]);
+    await settle();
+    const now = () => pane('sub-busy').querySelector('[data-compare-now]')!.textContent;
+    const steps = () =>
+      Array.from(pane('sub-busy').querySelectorAll('[data-compare-step]')).map((el) =>
+        el.lastElementChild!.textContent!.trim(),
+      );
+    expect(now()).toBe('Reading retry.ts');
+    expect(pane('sub-busy').querySelector('[data-compare-thought]')!.textContent).toBe('Checking the cap.');
+    expect(steps()).toEqual(['Reading queue.ts']);
+    expect(pane('sub-done').querySelector('[data-compare-activity]')).toBeNull();
+
+    // The roster moves on: the column follows without waiting for a read.
+    props.workers = [
+      busy(3, {
+        lastTool: 'write_file',
+        lastToolPreview: 'src/notes.md',
+        recentTools: [
+          step('read_file', 'src/queue.ts', 1),
+          step('read_file', 'src/retry.ts', 2),
+          step('write_file', 'src/notes.md', 3),
+        ],
+      }),
+      props.workers[1],
+    ];
+    await settle();
+    expect(now()).toBe('Writing notes.md');
+    expect(steps()).toEqual(['Reading retry.ts', 'Reading queue.ts']);
+
+    gateway.read = null;
+    props.workers = [worker('sub-busy'), props.workers[1]];
+    await settle();
+    await settle();
+    expect(pane('sub-busy').querySelector('[data-compare-activity]')).toBeNull();
+    expect(pane('sub-busy').textContent).toContain('Detailed answer from sub-busy');
+  });
+
+  it('reads a running worker again as it moves on, but not more often than the gap', async () => {
+    vi.useFakeTimers();
+    const props = mountLive([busy(1), worker('sub-done')]);
+    await settle();
+    expect(readsOf('sub-busy')).toBe(1);
+
+    for (const count of [2, 3, 4]) {
+      props.workers = [busy(count), props.workers[1]];
+      await settle();
+    }
+    expect(readsOf('sub-busy')).toBe(1);
+    await vi.advanceTimersByTimeAsync(COMPARE_REFRESH_GAP_MS);
+    expect(readsOf('sub-busy')).toBe(2);
+    // Nothing new: nothing read, however long it stays open. A finished one is read once.
+    await vi.advanceTimersByTimeAsync(COMPARE_REFRESH_GAP_MS * 5);
+    expect(readsOf('sub-busy')).toBe(2);
+    expect(readsOf('sub-done')).toBe(1);
+
+    // Its end does not wait for the gap, and closing the view ends the reads.
+    props.workers = [busy(5), props.workers[1]];
+    await settle();
+    expect(readsOf('sub-busy')).toBe(3);
+    props.workers = [busy(6), props.workers[1]];
+    await settle();
+    props.workers = [worker('sub-busy'), props.workers[1]];
+    await settle();
+    expect(readsOf('sub-busy')).toBe(4);
+  });
+
+  it('stops reading when the view closes', async () => {
+    vi.useFakeTimers();
+    const props = mountLive([busy(1), worker('sub-done')]);
+    await settle();
+    props.workers = [busy(2), props.workers[1]];
+    await settle();
+    unmount(mounted!);
+    mounted = null;
+    await vi.advanceTimersByTimeAsync(COMPARE_REFRESH_GAP_MS * 3);
+    expect(readsOf('sub-busy')).toBe(1);
+  });
+
+  it('reads and follows only the columns in or near the view', async () => {
+    const observed = new Map<Element, (visible: boolean) => void>();
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+        observe(el: Element) {
+          observed.set(el, (isIntersecting) => this.callback([{ isIntersecting }]));
+        }
+        disconnect() {}
+      },
+    );
+    gateway.read = async (_a, _s, subagentId) => page(subagentId, []);
+    mountLive([worker('sub-near'), busy(1)]);
+    await settle();
+    expect(readTranscript).not.toHaveBeenCalled();
+
+    observed.get(pane('sub-near'))!(true);
+    await settle();
+    expect(readsOf('sub-near')).toBe(1);
+    expect(readsOf('sub-busy')).toBe(0);
+    expect(pane('sub-busy').querySelector('[data-compare-activity]')).toBeNull();
+
+    observed.get(pane('sub-busy'))!(true);
+    await settle();
+    expect(readsOf('sub-busy')).toBe(1);
+    expect(pane('sub-busy').querySelector('[data-compare-activity]')).not.toBeNull();
+  });
+
+  it('keeps the rows a running transcript has slid past', async () => {
+    vi.useFakeTimers();
+    const row = (id: number) => ({ id, role: 'assistant', content: `step ${id}` });
+    gateway.read = async (_a, _s, subagentId) => page(subagentId, [row(1), row(2)]);
+    const props = mountLive([busy(1), worker('sub-done')]);
+    await settle();
+    tab('transcript').click();
+    await settle();
+    gateway.read = async (_a, _s, subagentId) => page(subagentId, [row(2), row(3)], 'before-2');
+    props.workers = [busy(2), props.workers[1]];
+    await settle();
+    await vi.advanceTimersByTimeAsync(COMPARE_REFRESH_GAP_MS);
+    await settle();
+    expect(rowTexts(0)).toEqual(['step 1', 'step 2', 'step 3']);
+    expect(document.querySelector('[data-compare-pane="0"] [data-compare-earlier]')).toBeNull();
+
+    // A page that no longer joins up replaces them, with its own way back.
+    gateway.read = async (_a, _s, subagentId) => page(subagentId, [row(8), row(9)], 'before-8');
+    props.workers = [busy(3), props.workers[1]];
+    await settle();
+    await vi.advanceTimersByTimeAsync(COMPARE_REFRESH_GAP_MS);
+    await settle();
+    expect(rowTexts(0)).toEqual(['step 8', 'step 9']);
+    expect(document.querySelector('[data-compare-pane="0"] [data-compare-earlier]')).not.toBeNull();
+  });
+});
+
 describe('SubagentComparePicker', () => {
   const option = (id: string) => ({ id, label: `${id} label` });
 
@@ -927,13 +1149,13 @@ describe('compare helpers', () => {
     );
   });
 
-  it('ignores unknown and repeated preferred workers when choosing columns', () => {
-    expect(pickCompareColumns(FIVE, ['missing', 'sub-long', 'sub-long', null])).toEqual([
-      'sub-long',
-      'sub-opus',
-      'sub-gpt',
-      'sub-extra',
-    ]);
-    expect(pickCompareColumns(WORKERS, [], 4)).toEqual(['sub-opus', 'sub-gpt']);
+  it('says that other runs are earlier only when they are', () => {
+    const later = worker('sub-later', { startedAt: 5_000 });
+    expect(compareCountLabel(groupCompareWorkers([...WORKERS, later], ['sub-opus', 'sub-gpt']))).toBe(
+      '2 in this run · 1 in other runs',
+    );
+    expect(compareCountLabel(groupCompareWorkers([...WORKERS, later], ['sub-later']))).toBe(
+      '1 in this run · 2 earlier',
+    );
   });
 });

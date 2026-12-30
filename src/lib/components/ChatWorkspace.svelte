@@ -225,7 +225,11 @@
   import { effortText } from '../reasoningEffort';
   import SubagentActivityGroup from './SubagentActivityGroup.svelte';
   import { isSubagentActive, type SessionSubagentRoster } from '../subagents';
-  import { anchorSubagentBatchesToTurns, groupSubagentBatches } from '../subagentView';
+  import {
+    anchorSubagentBatchesToTurns,
+    groupSubagentBatches,
+    type AnchoredSubagentBatches,
+  } from '../subagentView';
 
   interface Props {
     session: SessionSummary;
@@ -379,8 +383,10 @@
     }) => void;
     /** Session-scoped delegated sub-agents for this chat. */
     subagentRoster?: SessionSubagentRoster | null;
-    /** Open the 2-up compare view for two workers in this chat. */
-    onCompareSubagents?: (leftId?: string, rightId?: string) => void;
+    /** Open the compare view on a worker's run, that one first; without one, on the current run. */
+    onCompareSubagents?: (subagentId?: string) => void;
+    /** Reports which turn each worker belongs to, so the host groups them into the same runs. */
+    onSubagentsAnchored?: (anchored: AnchoredSubagentBatches | null) => void;
     /** Put text on the command line of the Terminal tab; a code block's menu offers it when given. */
     onSendToTerminal?: ((text: string) => void) | null;
     /** The default model this session's agent has of its own, if it has one. */
@@ -481,6 +487,7 @@
     onOlderHistoryLoaded,
     subagentRoster = null,
     onCompareSubagents,
+    onSubagentsAnchored,
     onSendToTerminal = null,
     agentDefaultModel = null,
     onSetAgentDefaultModel = null,
@@ -3228,6 +3235,7 @@
       ? anchorSubagentBatchesToTurns(groupSubagentBatches(subagentRoster.items), turns)
       : null,
   );
+  $effect(() => onSubagentsAnchored?.(anchoredSubagents));
   const liveRunning = $derived(liveTurn !== null && liveTurn.outcome === 'running');
   const liveStatus = $derived.by((): LiveStatus | null => {
     if (!liveRunning) return null;

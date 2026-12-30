@@ -82,7 +82,7 @@ function render(
   props: Partial<{
     supported: boolean;
     onInspect: (id: string | null) => void;
-    onCompare: (leftId?: string, rightId?: string) => void;
+    onCompare: (subagentId?: string) => void;
   }> = {},
 ) {
   const roster: SessionSubagentRoster = { supported: props.supported ?? true, items };
@@ -306,7 +306,7 @@ describe('SubagentActivityGroup', () => {
     render([running(), returned()], { onCompare });
 
     document.querySelector<HTMLButtonElement>('[data-compare-subagents]')!.click();
-    expect(onCompare).toHaveBeenCalledWith('sub-a', 'sub-b');
+    expect(onCompare).toHaveBeenCalledWith('sub-a');
 
     document.body.innerHTML = '';
     render([running()], { onCompare });
@@ -474,7 +474,7 @@ describe('right-click on a sub-agent pill', () => {
     render([running(), returned()], { onCompare });
     rightClick(pill('sub-b'));
     chooseMenuItem('compare');
-    expect(onCompare).toHaveBeenCalledExactlyOnceWith('sub-b', 'sub-a');
+    expect(onCompare).toHaveBeenCalledExactlyOnceWith('sub-b');
   });
 
   it('has no Compare for a lone worker or without a compare view', () => {

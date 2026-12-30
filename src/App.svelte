@@ -109,6 +109,8 @@
     type SubagentEventEnvelope,
   } from './lib/subagents';
   import { summarizeActiveSubagents, type SidebarSubagentSummary } from './lib/sidebarActivity';
+  import { compareRun, runMembers } from './lib/agentPaneRuns';
+  import type { AnchoredSubagentBatches } from './lib/subagentView';
   import { subagentInspection } from './lib/subagentInspection.svelte';
   import {
     appendRunSteer,
@@ -918,7 +920,10 @@
     }
     return out;
   });
-  let compareSubagents = $state<{ leftId?: string; rightId?: string } | null>(null);
+  /** The compare view is open on the run of these workers, with this one first. */
+  let compareSubagents = $state<{ runIds: string[]; subagentId?: string } | null>(null);
+  /** The turns the chat on screen anchors its workers to: they decide what is one run. */
+  let anchoredSubagents = $state.raw<AnchoredSubagentBatches | null>(null);
   let lastSubagentSessionKey: string | null = null;
 
   let unlistenRunEvents: UnlistenFn | null = null;
@@ -4433,8 +4438,11 @@
     return project?.path?.trim() || null;
   });
 
-  function openCompareSubagents(leftId?: string, rightId?: string) {
-    compareSubagents = { leftId, rightId };
+  function openCompareSubagents(subagentId?: string) {
+    compareSubagents = {
+      runIds: compareRun(railSubagentRoster?.items ?? [], anchoredSubagents, subagentId),
+      subagentId,
+    };
   }
 
   $effect.pre(() => {
@@ -6266,6 +6274,7 @@
             subagentSessionKey(selectedSession.agentId, selectedSession.id)
           ] ?? null}
           onCompareSubagents={openCompareSubagents}
+          onSubagentsAnchored={(anchored) => (anchoredSubagents = anchored)}
           onSendToTerminal={terminalAvailable() ? sendToTerminal : null}
           agentDefaultModel={agentOwnDefaultModel(selectedSession)}
           onSetAgentDefaultModel={(model) => setAgentDefaultModelFor(selectedSession, model)}
@@ -6575,8 +6584,8 @@
     agentId={railSession.agentId}
     sessionId={railSession.id}
     workers={railSubagentRoster.items}
-    initialLeftId={compareSubagents.leftId ?? null}
-    initialRightId={compareSubagents.rightId ?? null}
+    runIds={runMembers(railSubagentRoster.items, anchoredSubagents, compareSubagents.runIds)}
+    firstId={compareSubagents.subagentId}
     nativeSupported={railSubagentRoster.supported}
     onClose={() => (compareSubagents = null)}
   />
