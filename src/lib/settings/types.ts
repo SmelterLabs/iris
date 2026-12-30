@@ -63,7 +63,6 @@ export interface SettingsUiState {
   /** Legacy alias for the GPU status bar item; kept for callers that only patch GPU. */
   statusBarGpu?: boolean;
   /** Whether the optional provider account usage strip is shown on the right of the status bar. */
-  statusBarAccountUsage: boolean;
   /** Address that reports account usage beside the gateway; empty or missing for none. */
   usageSource?: string;
   /** How see-through menus, popovers and dialogs are. */

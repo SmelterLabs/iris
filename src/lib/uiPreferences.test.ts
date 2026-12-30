@@ -113,7 +113,6 @@ describe('the split of the saved interface preferences', () => {
         'sidebarCollapsed',
         'sidebarTextSize',
         'sidebarWidth',
-        'statusBarAccountUsage',
         'statusBarHiddenItems',
         'statusBarVisible',
         'theme',

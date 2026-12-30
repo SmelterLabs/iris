@@ -183,7 +183,6 @@ function makeUi(overrides: Partial<SettingsUiState> = {}): SettingsUiState {
     agentSettings: EMPTY_AGENT_SETTINGS,
     statusBarVisible: true,
     statusBarHiddenItems: [],
-    statusBarAccountUsage: false,
     menuTransparency: 'glass',
     updateChannel: 'stable',
     autoResumeAfterRestart: true,

@@ -1059,7 +1059,6 @@ describe('chat and sidebar settings sections', () => {
         startupAgentId: (overrides.startupAgentId ?? null) as string | null,
         agentSettings: EMPTY_AGENT_SETTINGS,
         statusBarVisible: true,
-        statusBarAccountUsage: false,
         menuTransparency: 'glass' as const,
         updateChannel: 'stable' as const,
         autoResumeAfterRestart: true,

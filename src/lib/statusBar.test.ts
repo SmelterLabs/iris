@@ -21,13 +21,9 @@ import {
   formatRate,
   formatSeconds,
   HIDEABLE_STATUS_ITEMS,
-  effectiveHiddenStatusItems,
   describeBridgeAttention,
   bridgeUpdateBatchDoneAt,
-  isStatusBarItemVisible,
   parseHiddenStatusItems,
-  parseStatusBarAccountUsage,
-  setStatusBarItemVisible,
   toggleHiddenStatusItem,
   usageFiguresText,
   mergeSessionMetrics,
@@ -694,37 +690,6 @@ describe('items the user takes off the bar', () => {
   it('never offers to hide the update notice', () => {
     expect(HIDEABLE_STATUS_ITEMS.map((item) => item.id)).not.toContain('update');
   });
-
-  it('keeps Settings and the status bar menu in sync across all 9 hideable items including account usage', () => {
-    const initial = { hiddenItems: [] as string[], showAccountUsage: false };
-    expect(effectiveHiddenStatusItems(initial)).toEqual(['account-usage']);
-    expect(isStatusBarItemVisible('account-usage', initial)).toBe(false);
-    expect(isStatusBarItemVisible('gpu', initial)).toBe(true);
-
-    const withUsage = setStatusBarItemVisible(initial, 'account-usage', true);
-    expect(withUsage).toEqual({ hiddenItems: [], showAccountUsage: true });
-    expect(effectiveHiddenStatusItems(withUsage)).toEqual([]);
-    expect(isStatusBarItemVisible('account-usage', withUsage)).toBe(true);
-
-    const legacyHidden = { hiddenItems: ['account-usage', 'messages'], showAccountUsage: true };
-    expect(isStatusBarItemVisible('account-usage', legacyHidden)).toBe(false);
-    expect(effectiveHiddenStatusItems(legacyHidden)).toEqual(['messages', 'account-usage']);
-    expect(setStatusBarItemVisible(legacyHidden, 'account-usage', true)).toEqual({
-      hiddenItems: ['messages'],
-      showAccountUsage: true,
-    });
-    expect(setStatusBarItemVisible(legacyHidden, 'account-usage', false)).toEqual({
-      hiddenItems: ['messages'],
-      showAccountUsage: false,
-    });
-
-    const hidMessages = setStatusBarItemVisible(withUsage, 'messages', false);
-    expect(hidMessages).toEqual({ hiddenItems: ['messages'], showAccountUsage: true });
-    expect(setStatusBarItemVisible(hidMessages, 'messages', true)).toEqual({
-      hiddenItems: [],
-      showAccountUsage: true,
-    });
-  });
 });
 
 describe('usage figures as text', () => {
@@ -775,15 +740,6 @@ describe('status bar icon semantic colors', () => {
     expect(statusBarIconColor('cache')).toBeNull();
     expect(statusBarIconColor('update')).toBeNull();
     expect(statusBarIconColor('behind')).toBeNull();
-  });
-});
-
-describe('status bar account usage strip', () => {
-  it('defaults off unless explicitly enabled', () => {
-    expect(parseStatusBarAccountUsage(undefined)).toBe(false);
-    expect(parseStatusBarAccountUsage(false)).toBe(false);
-    expect(parseStatusBarAccountUsage('true')).toBe(false);
-    expect(parseStatusBarAccountUsage(true)).toBe(true);
   });
 });
 

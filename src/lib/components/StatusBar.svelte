@@ -20,10 +20,7 @@
     describeTurnTokens,
     describeUpdate,
     describeVersion,
-    effectiveHiddenStatusItems,
-    isStatusBarItemVisible,
     resolveSegmentModes,
-    setStatusBarItemVisible,
     toggleHiddenStatusItem,
     usageFiguresText,
     type SessionMetricsView,
@@ -92,10 +89,6 @@
     hiddenItems?: readonly string[];
     /** Save a new choice of hidden items. Without it the menu offers no show or hide. */
     onHiddenItemsChange?: ((next: string[]) => void) | null;
-    /** Whether the optional right-side provider account usage strip is enabled. */
-    showAccountUsage?: boolean;
-    /** Save a new choice for the optional account usage strip. */
-    onShowAccountUsageChange?: ((next: boolean) => void) | null;
     /** Summarized provider account usage entries (see accountUsage.ts). */
     accountUsage?: readonly ProviderUsageSummary[];
     /** Whether a manual refresh of account usage is in flight. */
@@ -139,8 +132,6 @@
     onOpenUpdate,
     hiddenItems = [],
     onHiddenItemsChange = null,
-    showAccountUsage = false,
-    onShowAccountUsageChange = null,
     accountUsage = [],
     refreshingAccountUsage = false,
     onRefreshAccountUsage = null,
@@ -152,7 +143,7 @@
   }: Props = $props();
 
   const accountUsageVisible = $derived(
-    showAccountUsage && !hiddenItems.includes('account-usage'),
+    accountUsage.length > 0 && !hiddenItems.includes('account-usage'),
   );
 
   /** The provider whose accounts are open, and the button that opened them. */
@@ -303,29 +294,12 @@
       : '';
     const usage = [context, usageFiguresText(allSegments)].filter(Boolean).join('\n');
     const changeHidden = onHiddenItemsChange;
-    const changeAccountUsage = onShowAccountUsageChange;
-    const prefs = { hiddenItems, showAccountUsage };
-    const effectiveHidden = changeAccountUsage ? effectiveHiddenStatusItems(prefs) : hiddenItems;
     return statusBarMenuItems(
-      { usage, hidden: effectiveHidden },
+      { usage, hidden: hiddenItems },
       {
         copyUsage: () => copyText(usage).catch(() => {}),
         toggleItem: changeHidden
-          ? (id) => {
-              if (id === 'account-usage' && changeAccountUsage) {
-                const updated = setStatusBarItemVisible(
-                  prefs,
-                  id,
-                  !isStatusBarItemVisible(id, prefs),
-                );
-                if (updated.hiddenItems.length !== hiddenItems.length) {
-                  changeHidden(updated.hiddenItems);
-                }
-                changeAccountUsage(updated.showAccountUsage);
-                return;
-              }
-              changeHidden(toggleHiddenStatusItem(hiddenItems, id));
-            }
+          ? (id) => changeHidden(toggleHiddenStatusItem(hiddenItems, id))
           : null,
       },
     );
@@ -629,31 +603,25 @@
         data-account-usage-strip
         aria-label="Provider account usage"
       >
-        {#if accountUsage.length === 0}
-          <span class="iris-dim" title="How much of each subscription's limit is used. No signed-in provider has reported it yet.">
-            {refreshingAccountUsage ? 'Reading usage…' : 'No usage reported'}
-          </span>
-        {:else}
-          <span class="iris-dim" title="How much of each subscription's limit is used">Used</span>
-          {#each accountUsage as item (item.provider)}
-            {@const open = usageOpenItem?.provider === item.provider}
-            <button
-              type="button"
-              class="iris-wash-hover iris-focus-ring inline-flex items-center gap-1 whitespace-nowrap rounded px-0.5"
-              title={open ? undefined : item.tooltip}
-              aria-haspopup="dialog"
-              aria-expanded={open}
-              aria-controls={open ? usagePanelId : undefined}
-              data-account-usage-provider={item.provider}
-              onclick={(event) => toggleUsage(item.provider, event.currentTarget)}
-            >
-              <LabIcon icon={item.icon} label={item.name} />
-              <span class="font-mono text-[10.5px] {item.tone && item.tone !== 'normal' ? TONE_CLASS[item.tone] : ''}">
-                {item.percent !== null ? `${item.percent}%` : (item.statusLabel ?? DASH)}
-              </span>
-            </button>
-          {/each}
-        {/if}
+        <span class="iris-dim" title="How much of each subscription's limit is used">Used</span>
+        {#each accountUsage as item (item.provider)}
+          {@const open = usageOpenItem?.provider === item.provider}
+          <button
+            type="button"
+            class="iris-wash-hover iris-focus-ring inline-flex items-center gap-1 whitespace-nowrap rounded px-0.5"
+            title={open ? undefined : item.tooltip}
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            aria-controls={open ? usagePanelId : undefined}
+            data-account-usage-provider={item.provider}
+            onclick={(event) => toggleUsage(item.provider, event.currentTarget)}
+          >
+            <LabIcon icon={item.icon} label={item.name} />
+            <span class="font-mono text-[10.5px] {item.tone && item.tone !== 'normal' ? TONE_CLASS[item.tone] : ''}">
+              {item.percent !== null ? `${item.percent}%` : (item.statusLabel ?? DASH)}
+            </span>
+          </button>
+        {/each}
         {#if onRefreshAccountUsage}
           <button
             type="button"
