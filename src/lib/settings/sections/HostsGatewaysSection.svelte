@@ -10,6 +10,7 @@
     interruptHostBridgeUpdate,
     startHostBridgeUpdate,
   } from '../../ipc';
+  import { evaluateBridgeUpdateBatch } from '../../statusBar';
   import { onEventsMissed } from '../../transport';
   import type {
     BridgeUpdateJobState,
@@ -140,6 +141,9 @@
   const agents = $derived(workspace?.agents ?? []);
   const urlWarning = $derived(baseUrlWarning(form.baseUrl));
   const localFields = $derived(showsLocalHostFields(form));
+  const batchOutcomes = $derived(
+    evaluateBridgeUpdateBatch(props.bridgeUpdateBatch, Object.values(health)),
+  );
 
   function isOnScreen(): boolean {
     return (
@@ -820,6 +824,45 @@
 
   {#if loadError}
     <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{loadError}</p>
+  {/if}
+
+  {#if batchOutcomes.length > 0}
+    {@const anyFailed = batchOutcomes.some(
+      (o) => o.kind === 'failed_restored' || o.kind === 'handoff_failed',
+    )}
+    {@const anyWaiting = batchOutcomes.some((o) => o.kind === 'waiting')}
+    <div
+      class="{anyFailed ? 'iris-tint-err' : anyWaiting ? 'iris-tint-warn' : 'iris-tint-ok'} rounded-lg px-3.5 py-2.5 text-xs"
+      role="status"
+      data-bridge-update-batch
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="font-medium">
+          {anyWaiting
+            ? 'Gateway updates from the recent Iris update'
+            : anyFailed
+              ? 'Recent Iris update — one or more gateways need attention'
+              : 'Gateways updated with Iris'}
+        </span>
+        {#if props.onDismissBridgeUpdateBatch && !anyWaiting}
+          <button
+            type="button"
+            class="iris-control px-2 py-0.5 text-[11px]"
+            data-bridge-batch-dismiss
+            onclick={() => props.onDismissBridgeUpdateBatch?.()}
+          >
+            Dismiss
+          </button>
+        {/if}
+      </div>
+      <ul class="mt-1.5 space-y-0.5 text-[11.5px] leading-relaxed">
+        {#each batchOutcomes as item (item.hostId)}
+          <li data-bridge-batch-item={item.hostId} data-bridge-batch-kind={item.kind}>
+            <span class="font-medium">{item.hostName}:</span> {item.summary}
+          </li>
+        {/each}
+      </ul>
+    </div>
   {/if}
 
   {#if mode.kind === 'add'}

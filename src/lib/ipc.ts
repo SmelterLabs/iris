@@ -20,6 +20,7 @@ import type {
   BackgroundTaskOutputOptions,
   BridgeUpdatePlan,
   BridgeUpdateResponse,
+  CompanionGatewayUpdateBatch,
   ComputerUseRouteConfig,
   CreateSessionRequest,
   CustomEndpointRequest,
@@ -908,6 +909,18 @@ export async function getHostBridgeUpdateStatus(hostId: string): Promise<BridgeU
   return invokeCommand<BridgeUpdateResponse>('get_host_bridge_update_status', { hostId });
 }
 
+/** Read the journal of companion gateways handed off during the most recent Iris update. */
+export async function getBridgeUpdateBatch(): Promise<CompanionGatewayUpdateBatch | null> {
+  if (!hasBackendRuntime()) return null;
+  return invokeCommand<CompanionGatewayUpdateBatch | null>('get_bridge_update_batch');
+}
+
+/** Dismiss the post-update companion gateway summary journal. */
+export async function dismissBridgeUpdateBatch(): Promise<void> {
+  if (!hasBackendRuntime()) return;
+  return invokeCommand<void>('dismiss_bridge_update_batch');
+}
+
 // --- Provider sign-in (Settings: Models & providers) ---
 
 /** Sign-in status per provider. `bridgeAvailable: false` when the gateway lacks the bridge plugin. */
@@ -1043,11 +1056,18 @@ export async function checkAppUpdates(channel?: UpdateChannel): Promise<UpdateCh
   return invokeCommand<UpdateCheckResult>('check_app_updates', { channel: channel ?? null });
 }
 
-export async function applyAppUpdate(channel?: UpdateChannel): Promise<UpdateApplyResult> {
+export async function applyAppUpdate(
+  channel?: UpdateChannel,
+  gatewayHostIds?: readonly string[],
+): Promise<UpdateApplyResult> {
   if (!hasBackendRuntime()) {
     throw new Error('Applying updates requires an Iris backend.');
   }
-  return invokeCommand<UpdateApplyResult>('apply_app_update', { channel: channel ?? null });
+  const payload: Record<string, unknown> = { channel: channel ?? null };
+  if (gatewayHostIds && gatewayHostIds.length > 0) {
+    payload.gatewayHostIds = [...gatewayHostIds];
+  }
+  return invokeCommand<UpdateApplyResult>('apply_app_update', payload);
 }
 
 // --- Stock Hermes account pool (iris-gateway-bridge) ---

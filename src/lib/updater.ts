@@ -1,4 +1,5 @@
-import type { DeployStatus, UpdateChannel, UpdateCheckResult } from './types';
+import { isLocalBaseUrl } from './settings/workspace';
+import type { DeployStatus, HostHealthStatus, UpdateChannel, UpdateCheckResult } from './types';
 
 export const DEFAULT_UPDATE_CHANNEL: UpdateChannel = 'stable';
 
@@ -248,4 +249,161 @@ export function describeUpdatePlan(
     primaryLabel,
     canUpdate: true,
   };
+}
+
+// --- Other gateways updated together with Iris --------------------------------------------
+
+export interface OtherGatewayUpdateCandidate {
+  hostId: string;
+  hostName: string;
+  fromVersion: string | null;
+  toVersion: string | null;
+  /** True when the target plugin version could not be known beforehand; the gateway decides. */
+  uncertainTarget: boolean;
+}
+
+export interface OtherGatewayManualNotice {
+  hostId: string;
+  hostName: string;
+  fromVersion: string | null;
+  reason: string | null;
+}
+
+export interface OtherGatewaysUpdatePlan {
+  /** Connected non-local gateways that will be behind and support verified self-update (pre-ticked). */
+  updatable: OtherGatewayUpdateCandidate[];
+  /** Connected non-local gateways that will be behind but are too old or cannot restart themselves. */
+  manualOnly: OtherGatewayManualNotice[];
+}
+
+function parseSemverTuple(raw: string | null | undefined): [number, number, number] | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/^[vV]/, '');
+  const core = trimmed.split(/[-+]/)[0]?.trim();
+  if (!core) return null;
+  const parts = core.split('.');
+  if (parts.length !== 3) return null;
+  const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : Number.NaN));
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+  return [nums[0], nums[1], nums[2]];
+}
+
+function compareSemverTuples(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+): number {
+  if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
+  if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1;
+  if (a[2] !== b[2]) return a[2] < b[2] ? -1 : 1;
+  return 0;
+}
+
+function hostOnlineAndReachable(host: HostHealthStatus): boolean {
+  return (
+    host.online &&
+    host.status !== 'connecting' &&
+    host.status !== 'auth_error' &&
+    host.status !== 'offline' &&
+    host.status !== 'error'
+  );
+}
+
+/**
+ * Determine which non-local gateways will be behind after applying `check`.
+ *
+ * Rules:
+ * - Never includes the local gateway (it keeps its own sync-and-restart path).
+ * - Never includes offline, connecting, auth_error, unknown, or not_installed hosts.
+ * - Compares against the update target (`targetPluginVersion` / `targetPluginFingerprint`), not
+ *   the running Iris build. When the target cannot be known beforehand, offers the gateway so it
+ *   can answer that it is already current.
+ * - Splits gateways that cannot self-update (older than 0.14.0 or unrestartable) into `manualOnly`.
+ */
+export function classifyOtherGatewaysForUpdate(
+  hostStates: readonly HostHealthStatus[] | null | undefined,
+  localGatewayHostId: string | null | undefined,
+  check: UpdateCheckResult | null | undefined,
+): OtherGatewaysUpdatePlan {
+  if (
+    !hostStates ||
+    hostStates.length === 0 ||
+    !check ||
+    !check.updateAvailable ||
+    !check.canApplyInApp ||
+    (check.mode !== 'installer' && check.mode !== 'git_rebuild')
+  ) {
+    return { updatable: [], manualOnly: [] };
+  }
+
+  const localId =
+    localGatewayHostId ?? hostStates.find((h) => isLocalBaseUrl(h.baseUrl))?.hostId ?? null;
+  const targetVer = parseSemverTuple(check.targetPluginVersion);
+  const targetFp = check.targetPluginFingerprint?.trim().toLowerCase() || null;
+
+  const updatable: OtherGatewayUpdateCandidate[] = [];
+  const manualOnly: OtherGatewayManualNotice[] = [];
+
+  for (const host of hostStates) {
+    if (localId && host.hostId === localId) continue;
+    if (!hostOnlineAndReachable(host)) continue;
+
+    const bp = host.bridgePlugin;
+    if (!bp || bp.state === 'unknown' || bp.state === 'not_installed') continue;
+
+    const installedVer = parseSemverTuple(bp.version);
+    const installedFp = bp.fingerprint?.trim().toLowerCase() || null;
+
+    let willBeBehind = false;
+    let uncertainTarget = false;
+
+    if (targetVer !== null) {
+      if (installedVer === null) {
+        // Plugin answered but is too old to report its version.
+        willBeBehind = true;
+      } else {
+        const cmp = compareSemverTuples(installedVer, targetVer);
+        if (cmp < 0) {
+          willBeBehind = true;
+        } else if (cmp > 0) {
+          willBeBehind = false;
+        } else if (check.channel === 'main') {
+          if (targetFp) {
+            willBeBehind = installedFp !== targetFp;
+          } else {
+            willBeBehind = bp.state === 'behind' || check.pluginChanged || !check.repoAvailable;
+            uncertainTarget = !bp.fingerprintMismatch && !check.pluginChanged && !check.repoAvailable;
+          }
+        } else {
+          // Same semver on Stable -> will be current after update.
+          willBeBehind = false;
+        }
+      }
+    } else {
+      // Target plugin version could not be determined beforehand -> offer the gateway so it can
+      // either update or answer that it is already current.
+      willBeBehind = true;
+      uncertainTarget = bp.state !== 'behind';
+    }
+
+    if (!willBeBehind) continue;
+
+    if (bp.selfUpdateSupported) {
+      updatable.push({
+        hostId: host.hostId,
+        hostName: host.name,
+        fromVersion: bp.version,
+        toVersion: check.targetPluginVersion ?? null,
+        uncertainTarget,
+      });
+    } else {
+      manualOnly.push({
+        hostId: host.hostId,
+        hostName: host.name,
+        fromVersion: bp.version,
+        reason: bp.selfUpdateReason ?? null,
+      });
+    }
+  }
+
+  return { updatable, manualOnly };
 }

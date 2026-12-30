@@ -354,6 +354,7 @@ pub struct AppState {
     pub session_cache: Arc<native_gateway::SessionCacheStore>,
     pub deploy: Arc<DeployManager>,
     pub restart_resume: Arc<restart_resume::RestartResumeManager>,
+    pub bridge_update_batch: Arc<bridge_update::CompanionUpdateBatchStore>,
     pub active_streams: Arc<Mutex<HashMap<String, AbortHandle>>>,
     pub local_model_lock: Arc<tokio::sync::RwLock<()>>,
     pub web_events: broadcast::Sender<WebEvent>,
@@ -373,6 +374,7 @@ impl AppState {
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
         let session_cache = Arc::new(native_gateway::SessionCacheStore::beside_config(&config_path));
         let restart_resume = Arc::new(restart_resume::RestartResumeManager::beside_config(&config_path));
+        let bridge_update_batch = Arc::new(bridge_update::CompanionUpdateBatchStore::beside_config(&config_path));
         let gateway = Arc::new(GatewayClient::with_local_stores(
             Arc::new(OsSecretStore::new()),
             session_cwds_path,
@@ -395,6 +397,7 @@ impl AppState {
             session_cache,
             deploy: Arc::new(DeployManager::default()),
             restart_resume,
+            bridge_update_batch,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             local_model_lock: Default::default(),
             web_events,
@@ -415,6 +418,7 @@ impl AppState {
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
         let session_cache = Arc::new(native_gateway::SessionCacheStore::beside_config(&config_path));
         let restart_resume = Arc::new(restart_resume::RestartResumeManager::beside_config(&config_path));
+        let bridge_update_batch = Arc::new(bridge_update::CompanionUpdateBatchStore::beside_config(&config_path));
         let secret_store: Arc<dyn secrets::SecretStore> =
             Arc::new(FileSecretStore::beside_config(&config_path));
         let gateway = Arc::new(GatewayClient::with_local_stores(
@@ -441,6 +445,7 @@ impl AppState {
             session_cache,
             deploy: Arc::new(DeployManager::default()),
             restart_resume,
+            bridge_update_batch,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             local_model_lock: Default::default(),
             web_events,
@@ -1935,6 +1940,7 @@ async fn apply_app_update(
     app: AppHandle,
     state: State<'_, AppState>,
     channel: Option<String>,
+    gateway_host_ids: Option<Vec<String>>,
 ) -> Result<updater::UpdateApplyResult, String> {
     let cfg = state.snapshot_config()?;
     let active = state.active_stream_count();
@@ -1942,6 +1948,7 @@ async fn apply_app_update(
         channel.as_deref().or(Some(cfg.ui.update_channel.as_str())),
     );
     let resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
+    let host_ids = gateway_host_ids.unwrap_or_default();
     updater::apply_update(
         app,
         resolved,
@@ -1951,6 +1958,8 @@ async fn apply_app_update(
         &state.links,
         active,
         &resume_ctx,
+        &host_ids,
+        &state.bridge_update_batch,
     )
     .await
 }
@@ -2255,6 +2264,8 @@ pub fn run() {
             bridge_update::start_host_bridge_update,
             bridge_update::interrupt_host_bridge_update,
             bridge_update::get_host_bridge_update_status,
+            bridge_update::get_bridge_update_batch,
+            bridge_update::dismiss_bridge_update_batch,
             workspace_settings::settings_create_agent,
             workspace_settings::settings_update_agent,
             workspace_settings::settings_remove_agent,

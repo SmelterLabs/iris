@@ -897,4 +897,89 @@ describe('gateway bridge plugin update signal', () => {
     expect(seg?.tooltip).toContain('Build Box: older version (Iris carries v0.14.0)');
     expect(seg?.tooltip).toContain('Dev Box: v0.14.0 (code differs from this build)');
   });
+
+  it('reports post-update batch outcomes quietly: updated, waiting, failed and restored, and handoff failure', () => {
+    const now = 2_000_000;
+    const batch = {
+      channel: 'stable',
+      startedAtSecs: now - 30,
+      entries: [
+        { hostId: 'h-ok', hostName: 'Studio Server', handoff: 'handed_off', toVersion: '0.15.0' },
+        { hostId: 'h-wait', hostName: 'Canary Box', handoff: 'handed_off', toVersion: '0.15.0' },
+        { hostId: 'h-fail', hostName: 'Staging Box', handoff: 'handed_off', toVersion: '0.15.0' },
+      ],
+    };
+    const states = [
+      host({
+        hostId: 'h-ok',
+        name: 'Studio Server',
+        bridgePlugin: {
+          state: 'current',
+          version: '0.15.0',
+          expectedVersion: '0.15.0',
+          updateState: { status: 'updated', toVersion: '0.15.0', updatedAt: now - 10 },
+        },
+      }),
+      host({
+        hostId: 'h-wait',
+        name: 'Canary Box',
+        bridgePlugin: {
+          state: 'behind',
+          version: '0.14.0',
+          expectedVersion: '0.15.0',
+          updateState: { status: 'waiting_for_idle', liveSessions: 2, updatedAt: now - 5 },
+        },
+      }),
+      host({
+        hostId: 'h-fail',
+        name: 'Staging Box',
+        bridgePlugin: {
+          state: 'behind',
+          version: '0.14.0',
+          expectedVersion: '0.15.0',
+          updateState: {
+            status: 'failed_restored',
+            message: 'Health check failed; v0.14.0 restored.',
+            updatedAt: now - 8,
+          },
+        },
+      }),
+    ];
+
+    const mixed = describeBridgeUpdate(states, batch, now);
+    expect(mixed?.id).toBe('bridge-update');
+    expect(mixed?.action).toBe('open-hosts');
+    expect(mixed?.tone).toBe('danger');
+    expect(mixed?.text).toBe('Gateways: 1 updated, 1 waiting, 1 failed');
+    expect(mixed?.tooltip).toContain('Studio Server: updated to v0.15.0');
+    expect(mixed?.tooltip).toContain('Canary Box: waiting for 2 live chats to finish');
+    expect(mixed?.tooltip).toContain('Staging Box: Health check failed; v0.14.0 restored.');
+
+    // Single updated host shows quiet green confirmation.
+    const singleOk = describeBridgeUpdate(
+      [states[0]],
+      { channel: 'stable', startedAtSecs: now - 30, entries: [batch.entries[0]] },
+      now,
+    );
+    expect(singleOk?.tone).toBe('ok');
+    expect(singleOk?.text).toBe('Plugin updated · Studio Server');
+
+    // Single waiting host shows quiet amber waiting status.
+    const singleWait = describeBridgeUpdate(
+      [states[1]],
+      { channel: 'stable', startedAtSecs: now - 30, entries: [batch.entries[1]] },
+      now,
+    );
+    expect(singleWait?.tone).toBe('warn');
+    expect(singleWait?.text).toBe('Plugin waiting · Canary Box');
+
+    // Single failed-and-restored host shows quiet danger restored status.
+    const singleFail = describeBridgeUpdate(
+      [states[2]],
+      { channel: 'stable', startedAtSecs: now - 30, entries: [batch.entries[2]] },
+      now,
+    );
+    expect(singleFail?.tone).toBe('danger');
+    expect(singleFail?.text).toBe('Plugin restored · Staging Box');
+  });
 });

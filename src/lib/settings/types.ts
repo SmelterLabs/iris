@@ -4,6 +4,7 @@ import type {
   AgentConfig,
   AgentSettings,
   ChatWidthMode,
+  CompanionGatewayUpdateBatch,
   FavoriteModel,
   GroupByDial,
   HiddenProject,
@@ -104,4 +105,8 @@ export interface SettingsSectionProps {
   onOpenSection?: (id: string) => void;
   /** Report a fresh host health snapshot back to the app (e.g. from Hosts & gateways). */
   onHostHealthUpdate?: (status: HostHealthStatus) => void;
+  /** Recent companion gateway update batch journal, if any. */
+  bridgeUpdateBatch?: CompanionGatewayUpdateBatch | null;
+  /** Clear the recent companion gateway update batch summary. */
+  onDismissBridgeUpdateBatch?: () => void;
 }

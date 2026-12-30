@@ -1537,6 +1537,10 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             crate::bridge_update::get_host_bridge_update_status(state, req_arg(&args, "hostId")?)
                 .await,
         ),
+        "get_bridge_update_batch" => map_cmd(crate::bridge_update::get_bridge_update_batch(state)),
+        "dismiss_bridge_update_batch" => {
+            map_cmd(crate::bridge_update::dismiss_bridge_update_batch(state))
+        }
         "start_host_bridge_update" => {
             let host_id: String = req_arg(&args, "hostId")?;
             let channel: Option<String> = opt_arg(&args, "channel")?;
@@ -1577,6 +1581,8 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             let cfg = state.snapshot_config().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
             let active = state.active_stream_count();
             let channel: Option<String> = opt_arg(&args, "channel")?;
+            let gateway_host_ids: Vec<String> =
+                opt_arg::<Vec<String>>(&args, "gatewayHostIds")?.unwrap_or_default();
             let resolved = saved_update_channel(&cfg.ui.update_channel, channel.as_deref())?;
             let resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
             map_cmd(
@@ -1588,6 +1594,8 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
                     &state.links,
                     active,
                     &resume_ctx,
+                    &gateway_host_ids,
+                    &state.bridge_update_batch,
                 )
                 .await,
             )
@@ -2539,6 +2547,11 @@ mod tests {
     async fn only_a_paired_browser_gets_as_far_as_an_update_or_a_gateway_restart() {
         let commands = [
             ("apply_app_update", json!({ "channel": 5 }), "invalid argument 'channel'"),
+            (
+                "apply_app_update",
+                json!({ "channel": "stable", "gatewayHostIds": 42 }),
+                "invalid argument 'gatewayHostIds'",
+            ),
             ("restart_local_gateway", json!({}), "No local Hermes gateway host is configured."),
             ("interrupt_gateway_restart", json!({}), "No gateway restart is waiting for live chats."),
             (

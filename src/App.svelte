@@ -52,10 +52,13 @@
     checkAppUpdates,
     createSession,
     deleteSession,
+    dismissBridgeUpdateBatch,
     forkSession,
     forkThroughMessage,
     generateSessionTitle,
     getAppBootstrap,
+    getBridgeUpdateBatch,
+    getHostHealth,
     getHostsHealth,
     answerRunQuestion,
     getModelOptions,
@@ -295,6 +298,7 @@
   } from './lib/sessionList';
   import {
     DEFAULT_STATUS_BAR_ACCOUNT_USAGE,
+    evaluateBridgeUpdateBatch,
     hasBehindBridgePlugin,
     mergeSessionMetrics,
     parseHiddenStatusItems,
@@ -395,6 +399,7 @@
     AgentSettings,
     AppBootstrap,
     ChatAttachment,
+    CompanionGatewayUpdateBatch,
     SentImage,
     ChatWidthMode,
     DeepLinkTarget,
@@ -542,6 +547,25 @@
   let updateCheckError = $state<string | null>(null);
   let updateDialogOpen = $state(false);
   let updateCheckTimer: ReturnType<typeof setInterval> | null = null;
+  let bridgeUpdateBatch = $state<CompanionGatewayUpdateBatch | null>(null);
+  let bridgeBatchPollTimer: ReturnType<typeof setInterval> | null = null;
+
+  async function refreshBridgeUpdateBatch() {
+    try {
+      bridgeUpdateBatch = await getBridgeUpdateBatch();
+    } catch {
+      // Ignore transient read errors; next refresh retries cleanly.
+    }
+  }
+
+  async function handleDismissBridgeUpdateBatch() {
+    bridgeUpdateBatch = null;
+    try {
+      await dismissBridgeUpdateBatch();
+    } catch {
+      // Keep UI dismissed even if backend already cleared it.
+    }
+  }
   // The stylesheet reads the level from the root element (theme/glass.css).
   $effect(() => applyMenuTransparency(menuTransparency));
   // As it was last seen here until the saved preferences are read, so a start does not flash.
@@ -3923,6 +3947,7 @@
           data.config.agents,
         ));
         void refreshAppUpdateCheck(updateChannel);
+        void refreshBridgeUpdateBatch();
         if (updateCheckTimer) clearInterval(updateCheckTimer);
         updateCheckTimer = setInterval(() => {
           void refreshAppUpdateCheck(updateChannel);
@@ -4057,6 +4082,10 @@
     if (zoomIndicatorTimer) clearTimeout(zoomIndicatorTimer);
     if (zoomSaveTimer) clearTimeout(zoomSaveTimer);
     if (updateCheckTimer) clearInterval(updateCheckTimer);
+    if (bridgeBatchPollTimer) {
+      clearInterval(bridgeBatchPollTimer);
+      bridgeBatchPollTimer = null;
+    }
     unlistenFolderDrops?.();
     if (seenSaveTimer) {
       clearTimeout(seenSaveTimer);
@@ -4249,7 +4278,40 @@
   }
 
   const isMobileViewport = $derived(viewport.compact);
-  const bridgeUpdateAvailable = $derived(hasBehindBridgePlugin(hostHealth));
+  const bridgeUpdateAvailable = $derived(hasBehindBridgePlugin(hostHealth, bridgeUpdateBatch));
+  const waitingBatchHostIds = $derived(
+    evaluateBridgeUpdateBatch(bridgeUpdateBatch, hostHealth)
+      .filter((o) => o.kind === 'waiting')
+      .map((o) => o.hostId),
+  );
+
+  // While any companion gateway from a combined Iris update is still waiting for idle or
+  // restarting, refresh only those hosts gently while visible so the status bar transitions
+  // live once they settle, with zero background polling when nothing is waiting.
+  $effect(() => {
+    const ids = waitingBatchHostIds;
+    if (ids.length === 0) {
+      if (bridgeBatchPollTimer) {
+        clearInterval(bridgeBatchPollTimer);
+        bridgeBatchPollTimer = null;
+      }
+      return;
+    }
+    const poll = () => {
+      if (document.visibilityState !== 'visible') return;
+      for (const id of ids) {
+        void getHostHealth(id)
+          .then((fresh) => applyHostHealthUpdate(fresh))
+          .catch(() => {});
+      }
+    };
+    const timer = setInterval(poll, 15_000);
+    bridgeBatchPollTimer = timer;
+    return () => {
+      clearInterval(timer);
+      if (bridgeBatchPollTimer === timer) bridgeBatchPollTimer = null;
+    };
+  });
   /** A larger window says it in the status bar, which a phone does not have. */
   const updateOnGear = $derived(
     isMobileViewport && (appUpdateAvailable(deployStatus, updateCheck) || bridgeUpdateAvailable),
@@ -6433,6 +6495,8 @@
           pageRequest={settingsPageRequest}
           updateAvailable={appUpdateAvailable(deployStatus, updateCheck)}
           {bridgeUpdateAvailable}
+          {bridgeUpdateBatch}
+          onDismissBridgeUpdateBatch={handleDismissBridgeUpdateBatch}
           onHostHealthUpdate={applyHostHealthUpdate}
           status={isMobileViewport ? phoneStatus : undefined}
         />
@@ -6505,6 +6569,7 @@
       gpuAgents={bootstrap.config.agents}
       gpuAgentId={barSession?.agentId ?? null}
       hostStates={hostHealth}
+      {bridgeUpdateBatch}
       onOpenSection={openSettingsSection}
     />
   {/if}
@@ -6522,12 +6587,17 @@
   activeRuns={inFlightRunsCount}
   waitingRuns={inFlightWaitingRunsCount}
   {autoResumeAfterRestart}
+  hostStates={hostHealth}
   onClose={() => (updateDialogOpen = false)}
   onRecheck={() => refreshAppUpdateCheck(updateChannel)}
   onUpdateStarted={() => {
     deployRevealRequest += 1;
   }}
+  onBatchStarted={() => {
+    void refreshBridgeUpdateBatch();
+  }}
   onOpenSettingsAbout={() => openSettingsSection('about')}
+  onOpenSettingsHosts={() => openSettingsSection('hosts')}
 />
 
 <DownloadToast />

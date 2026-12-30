@@ -1541,6 +1541,13 @@ const handlers: Record<string, Handler> = {
     alreadyInProgress: false,
     update: null,
   }),
+  get_bridge_update_batch: () => null,
+  dismiss_bridge_update_batch: () => null,
+  apply_app_update: () => ({
+    action: 'up_to_date',
+    message: 'Preview mode has no installation to update.',
+    url: null,
+  }),
 
   // Sessions
   list_all_sessions: ({ query, hostId }) => {

@@ -583,6 +583,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Local build detection** — distinguish a development reload, a ready executable and a required rebuild.
 - **Bridge synchronization** — detect installed file changes and sync the optional plugin on the local host.
 - **Outdated gateway bridge signal** — when any connected host (local or remote) runs a bridge plugin behind the version (or code fingerprint on Main) carried by this Iris build, a quiet **Plugin behind · \<host\>** button appears in the status bar (and on **Settings → Status** on a phone) and opens **Settings → Hosts & gateways**; hidden when all hosts are current or without the plugin. [Details](docs/transport.md#bridge-plugin-core)
+- **Update other gateways together with Iris** — the Iris update dialog pre-ticks every other connected gateway whose bridge plugin will be behind after the update (for both Stable installers and Main/Stable checkouts, including paired browsers), hands off wait-for-idle updates before Iris restarts without interrupting work or duplicating the local gateway's sync, and reports each gateway's result (**updated**, **waiting**, or **failed and restored**) in the quiet status bar slot once Iris is back. [Details](docs/transport.md#bridge-plugin-core)
 - **Gateway recovery** — track restart stages and late health recovery without treating degraded status alone as a restart request.
 
 ## Connecting to gateways

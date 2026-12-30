@@ -27,6 +27,7 @@
   } from '../statusBar';
   import { describeHostBridgePlugin } from '../settings/workspace';
   import type {
+    CompanionGatewayUpdateBatch,
     DeployStatus,
     HostHealthStatus,
     RunUsage,
@@ -56,6 +57,8 @@
     asPage?: boolean;
     /** Every configured gateway, for the page. */
     hostStates?: readonly HostHealthStatus[];
+    /** Post-update companion gateway hand-off batch journal, if any. */
+    bridgeUpdateBatch?: CompanionGatewayUpdateBatch | null;
     /** Open another page of Settings from the page. */
     onOpenSection?: ((id: string) => void) | null;
     /** Session figures are shown only while a session is in view. */
@@ -105,6 +108,7 @@
     density,
     asPage = false,
     hostStates = [],
+    bridgeUpdateBatch = null,
     onOpenSection = null,
     sessionActive,
     metrics,
@@ -238,7 +242,7 @@
     }
     list.push(gpuSegment);
     list.push(
-      describeBridgeUpdate(hostStates),
+      describeBridgeUpdate(hostStates, bridgeUpdateBatch),
       describeUpdate(deployStatus, updateCheck),
       describeBehind(deployStatus, updateCheck),
       describeHermesVersion(hermesVersion, hermesHostName),
@@ -441,15 +445,22 @@
       </button>
     {/if}
     {#if bridgeUpdate}
+      {@const tipLines = bridgeUpdate.tooltip.split('\n').slice(1, -1)}
       <button
         type="button"
-        class="iris-tint-warn w-full rounded-lg px-4 py-2 text-left text-xs leading-relaxed"
+        class="{bridgeUpdate.tone === 'ok' ? 'iris-tint-ok' : bridgeUpdate.tone === 'danger' ? 'iris-tint-err' : 'iris-tint-warn'} w-full rounded-lg px-4 py-2 text-left text-xs leading-relaxed"
         data-segment="bridge-update"
         title={bridgeUpdate.tooltip}
         onclick={() => onOpenSection?.('hosts')}
       >
         <div class="font-medium">{bridgeUpdate.text}</div>
-        <div class="mt-0.5 opacity-85">Open Hosts &amp; gateways to inspect the installed bridge plugin.</div>
+        <div class="mt-0.5 opacity-85">
+          {#if tipLines.length > 0}
+            {tipLines.join(' · ')}
+          {:else}
+            Open Hosts &amp; gateways to inspect the installed bridge plugin.
+          {/if}
+        </div>
       </button>
     {/if}
 

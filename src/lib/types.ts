@@ -404,6 +404,7 @@ export interface AgentBridgePluginStatus {
   profile: string | null;
   state: BridgePluginState;
   version: string | null;
+  fingerprint?: string | null;
   fingerprintMismatch?: boolean;
 }
 
@@ -411,6 +412,7 @@ export interface HostBridgePluginStatus {
   state: BridgePluginState;
   version: string | null;
   expectedVersion: string;
+  fingerprint?: string | null;
   fingerprintMismatch?: boolean;
   behindAgents?: string[];
   agents?: AgentBridgePluginStatus[];
@@ -420,6 +422,21 @@ export interface HostBridgePluginStatus {
   selfUpdateReason?: string | null;
   /** Durable state of the most recent bridge self-update job on this host, if any. */
   updateState?: BridgeUpdateJobState | null;
+}
+
+export interface CompanionGatewayUpdateEntry {
+  hostId: string;
+  hostName: string;
+  handoff: 'handed_off' | 'already_current' | 'handoff_failed' | string;
+  detail?: string | null;
+  jobId?: string | null;
+  toVersion?: string | null;
+}
+
+export interface CompanionGatewayUpdateBatch {
+  channel: string;
+  startedAtSecs: number;
+  entries: CompanionGatewayUpdateEntry[];
 }
 
 export interface BridgeRunningChat {
@@ -1574,6 +1591,10 @@ export interface UpdateCheckResult {
   repoAvailable: boolean;
   gatewayRestartNeeded: boolean;
   pluginChanged: boolean;
+  /** Bridge plugin version carried by the update target, when known beforehand. */
+  targetPluginVersion?: string | null;
+  /** Bridge plugin code fingerprint carried by the update target, when known beforehand. */
+  targetPluginFingerprint?: string | null;
   summary: string;
   checkedAtSecs: number;
 }

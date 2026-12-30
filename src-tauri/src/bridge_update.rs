@@ -17,12 +17,13 @@ use crate::bridge_plugin::{
     HostBridgePluginStatus,
 };
 use crate::config::IrisConfig;
-use crate::gateway::GatewayError;
+use crate::gateway::{GatewayClient, GatewayError};
 use crate::native_gateway::{
     bridge_method, enrich_host_health_with_bridge, host_health_native, is_method_not_found,
     map_native_err,
 };
 use crate::running_sessions;
+use crate::session_link::SessionLinks;
 use crate::AppState;
 use crate::IrisState as State;
 use futures_util::future::join_all;
@@ -30,7 +31,9 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const UPDATE_ROUTE: &str = "/api/iris/bridge/update";
 const UPDATE_INTERRUPT_ROUTE: &str = "/api/iris/bridge/update/interrupt";
@@ -38,6 +41,12 @@ const UPDATE_INTERRUPT_ROUTE: &str = "/api/iris/bridge/update/interrupt";
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// Starting an update downloads and verifies the archive on the gateway before spawning the worker.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
+/// Brief hand-off window when handing companion gateway updates off before Iris closes/restarts.
+/// One unresponsive gateway must never stall or block the Iris update itself.
+const COMPANION_HANDOFF_TIMEOUT: Duration = Duration::from_secs(12);
+/// Batch results expire automatically after 24 hours so stale banners never linger forever.
+const BATCH_TTL_SECS: u64 = 24 * 60 * 60;
+const BATCH_FILE_NAME: &str = "bridge-update-batch.json";
 
 const OLD_PLUGIN_MESSAGE: &str = "This gateway's bridge plugin is too old to update itself. Update it once manually on that host first.";
 
@@ -107,6 +116,101 @@ pub struct BridgeUpdateResponse {
     pub update: Option<BridgeUpdateJobState>,
 }
 
+/// Hand-off record for one non-local gateway updated together with Iris.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionGatewayUpdateEntry {
+    pub host_id: String,
+    pub host_name: String,
+    /// `"handed_off"`, `"already_current"`, or `"handoff_failed"`.
+    pub handoff: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_version: Option<String>,
+}
+
+/// Durable journal of the companion gateways handed off during an Iris update, persisted beside
+/// `config.json` so Iris can report each gateway's outcome after closing and coming back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionGatewayUpdateBatch {
+    pub channel: String,
+    pub started_at_secs: u64,
+    pub entries: Vec<CompanionGatewayUpdateEntry>,
+}
+
+pub struct CompanionUpdateBatchStore {
+    path: Option<PathBuf>,
+    lock: Mutex<()>,
+}
+
+impl CompanionUpdateBatchStore {
+    pub fn beside_config(config_path: &Path) -> Self {
+        let path = config_path.parent().map(|dir| dir.join(BATCH_FILE_NAME));
+        Self {
+            path,
+            lock: Mutex::new(()),
+        }
+    }
+
+    pub fn in_memory_none() -> Self {
+        Self {
+            path: None,
+            lock: Mutex::new(()),
+        }
+    }
+
+    pub fn load(&self) -> Option<CompanionGatewayUpdateBatch> {
+        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let path = self.path.as_deref()?;
+        let raw = std::fs::read_to_string(path).ok()?;
+        let batch: CompanionGatewayUpdateBatch = serde_json::from_str(&raw).ok()?;
+        if batch.entries.is_empty() {
+            return None;
+        }
+        let now = now_epoch_secs();
+        if now.saturating_sub(batch.started_at_secs) > BATCH_TTL_SECS {
+            let _ = std::fs::remove_file(path);
+            return None;
+        }
+        Some(batch)
+    }
+
+    pub fn save(&self, batch: &CompanionGatewayUpdateBatch) -> Result<(), String> {
+        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(path) = self.path.as_deref() else {
+            return Ok(());
+        };
+        let json = serde_json::to_string_pretty(batch)
+            .map_err(|e| format!("Failed to serialize gateway update batch: {e}"))?;
+        let tmp = path.with_extension("json.tmp");
+        crate::private_files::write(&tmp, json)
+            .map_err(|e| format!("Failed to write gateway update batch: {e}"))?;
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Failed to persist gateway update batch: {err}"));
+        }
+        Ok(())
+    }
+
+    pub fn clear(&self) {
+        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(path) = self.path.as_deref() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// Validate the requested channel strictly: only `"stable"` or `"main"` is ever sent to a gateway.
 pub fn validate_channel(raw: Option<&str>, fallback: &str) -> Result<&'static str, String> {
     let candidate = match raw {
@@ -168,8 +272,9 @@ fn map_gateway_update_error(err: GatewayError) -> String {
     }
 }
 
-async fn call_bridge_update_endpoint(
-    state: &AppState,
+async fn call_bridge_update_endpoint_with(
+    links: &SessionLinks,
+    gateway: &GatewayClient,
     cfg: &IrisConfig,
     host_id: &str,
     rpc_name: &str,
@@ -182,7 +287,7 @@ async fn call_bridge_update_endpoint(
         return Err(format!("unknown host id '{host_id}'"));
     }
 
-    if let Some(host_link) = state.links.host_link(cfg, host_id) {
+    if let Some(host_link) = links.host_link(cfg, host_id) {
         return match host_link
             .rpc_call(None, &bridge_method(rpc_name), payload, timeout)
             .await
@@ -198,11 +303,34 @@ async fn call_bridge_update_endpoint(
     } else {
         Some(&payload)
     };
-    state
-        .gateway
+    gateway
         .host_bridge_json(cfg, host_id, http_method, http_path, body_opt, timeout)
         .await
         .map_err(map_gateway_update_error)
+}
+
+async fn call_bridge_update_endpoint(
+    state: &AppState,
+    cfg: &IrisConfig,
+    host_id: &str,
+    rpc_name: &str,
+    http_method: Method,
+    http_path: &str,
+    payload: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    call_bridge_update_endpoint_with(
+        &state.links,
+        &state.gateway,
+        cfg,
+        host_id,
+        rpc_name,
+        http_method,
+        http_path,
+        payload,
+        timeout,
+    )
+    .await
 }
 
 /// Inspect one gateway host before showing the update confirmation: gathers live bridge plugin
@@ -404,6 +532,38 @@ pub async fn inspect_host_bridge_update_inner(
     })
 }
 
+/// Start a verified bridge plugin self-update on `host_id` using the shared transport parts.
+///
+/// Sends ONLY `{ "channel": "stable" | "main", "interrupt": bool }` to the gateway.
+pub async fn start_host_bridge_update_with(
+    links: &SessionLinks,
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    host_id: &str,
+    channel: Option<&str>,
+    interrupt: bool,
+    timeout: Duration,
+) -> Result<BridgeUpdateResponse, String> {
+    let valid_channel = validate_channel(channel, &cfg.ui.update_channel)?;
+    let payload = json!({
+        "channel": valid_channel,
+        "interrupt": interrupt,
+    });
+    let raw = call_bridge_update_endpoint_with(
+        links,
+        gateway,
+        cfg,
+        host_id,
+        "bridge_update_start",
+        Method::POST,
+        UPDATE_ROUTE,
+        payload,
+        timeout,
+    )
+    .await?;
+    Ok(parse_update_response(host_id, &raw))
+}
+
 /// Start a verified bridge plugin self-update on `host_id`.
 ///
 /// Sends ONLY `{ "channel": "stable" | "main", "interrupt": bool }` to the gateway.
@@ -415,23 +575,175 @@ pub async fn start_host_bridge_update_inner(
     channel: Option<&str>,
     interrupt: bool,
 ) -> Result<BridgeUpdateResponse, String> {
-    let valid_channel = validate_channel(channel, &cfg.ui.update_channel)?;
-    let payload = json!({
-        "channel": valid_channel,
-        "interrupt": interrupt,
-    });
-    let raw = call_bridge_update_endpoint(
-        state,
+    start_host_bridge_update_with(
+        &state.links,
+        &state.gateway,
         cfg,
         host_id,
-        "bridge_update_start",
-        Method::POST,
-        UPDATE_ROUTE,
-        payload,
+        channel,
+        interrupt,
         START_TIMEOUT,
     )
-    .await?;
-    Ok(parse_update_response(host_id, &raw))
+    .await
+}
+
+/// Hand off wait-for-idle bridge plugin updates to every ticked non-local gateway right before
+/// Iris closes, relaunches, or rebuilds.
+///
+/// Reuses the exact same verified self-update operation (`start_host_bridge_update_with`) with
+/// `interrupt: false` unconditionally, strictly skips the local gateway (which keeps its own
+/// sync-and-restart path), runs all gateways in parallel under a brief hand-off budget, persists
+/// the batch journal beside `config.json`, and never returns an error that would block Iris.
+pub async fn handoff_companion_gateway_updates(
+    links: &SessionLinks,
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    channel: &str,
+    requested_host_ids: &[String],
+    local_gateway_host_id: Option<&str>,
+    batch_store: &CompanionUpdateBatchStore,
+) -> Option<CompanionGatewayUpdateBatch> {
+    handoff_companion_gateway_updates_with_timeout(
+        links,
+        gateway,
+        cfg,
+        channel,
+        requested_host_ids,
+        local_gateway_host_id,
+        batch_store,
+        COMPANION_HANDOFF_TIMEOUT,
+    )
+    .await
+}
+
+pub(crate) async fn handoff_companion_gateway_updates_with_timeout(
+    links: &SessionLinks,
+    gateway: &GatewayClient,
+    cfg: &IrisConfig,
+    channel: &str,
+    requested_host_ids: &[String],
+    local_gateway_host_id: Option<&str>,
+    batch_store: &CompanionUpdateBatchStore,
+    timeout: Duration,
+) -> Option<CompanionGatewayUpdateBatch> {
+    let valid_channel = validate_channel(Some(channel), &cfg.ui.update_channel).ok()?;
+    // The local gateway keeps its sync-and-restart path (`deploy.rs`) and is never updated twice.
+    let effective_local_id = local_gateway_host_id.or_else(|| {
+        cfg.hosts
+            .iter()
+            .find(|h| crate::deploy::is_local_base_url(&h.base_url))
+            .map(|h| h.id.as_str())
+    });
+    let mut seen = HashSet::new();
+    let targets: Vec<&crate::config::HostConfig> = requested_host_ids
+        .iter()
+        .filter_map(|id| {
+            let trimmed = id.trim();
+            if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+                return None;
+            }
+            if effective_local_id.is_some_and(|local| local == trimmed) {
+                return None;
+            }
+            cfg.hosts.iter().find(|h| h.id == trimmed)
+        })
+        .collect();
+
+    if targets.is_empty() {
+        return None;
+    }
+
+    let futs = targets.into_iter().map(|host| {
+        let host_id = host.id.clone();
+        let host_name = host.name.clone();
+        async move {
+            let call = start_host_bridge_update_with(
+                links,
+                gateway,
+                cfg,
+                &host_id,
+                Some(valid_channel),
+                false, // Never interrupt running work from a combined Iris update.
+                timeout,
+            );
+            match tokio::time::timeout(timeout, call).await {
+                Ok(Ok(resp)) => {
+                    if !resp.supported {
+                        CompanionGatewayUpdateEntry {
+                            host_id,
+                            host_name,
+                            handoff: "handoff_failed".to_string(),
+                            detail: Some(
+                                resp.reason
+                                    .unwrap_or_else(|| OLD_PLUGIN_MESSAGE.to_string()),
+                            ),
+                            job_id: None,
+                            to_version: None,
+                        }
+                    } else if resp.already_up_to_date {
+                        CompanionGatewayUpdateEntry {
+                            host_id,
+                            host_name,
+                            handoff: "already_current".to_string(),
+                            detail: resp.update.as_ref().and_then(|u| u.message.clone()),
+                            job_id: resp.update.as_ref().and_then(|u| u.job_id.clone()),
+                            to_version: resp.update.as_ref().and_then(|u| u.to_version.clone()),
+                        }
+                    } else {
+                        CompanionGatewayUpdateEntry {
+                            host_id,
+                            host_name,
+                            handoff: "handed_off".to_string(),
+                            detail: resp.update.as_ref().and_then(|u| u.message.clone()),
+                            job_id: resp.update.as_ref().and_then(|u| u.job_id.clone()),
+                            to_version: resp.update.as_ref().and_then(|u| u.to_version.clone()),
+                        }
+                    }
+                }
+                Ok(Err(err)) => CompanionGatewayUpdateEntry {
+                    host_id,
+                    host_name,
+                    handoff: "handoff_failed".to_string(),
+                    detail: Some(err),
+                    job_id: None,
+                    to_version: None,
+                },
+                Err(_) => CompanionGatewayUpdateEntry {
+                    host_id,
+                    host_name,
+                    handoff: "handoff_failed".to_string(),
+                    detail: Some(
+                        "Gateway did not answer in time before Iris restarted. Update it from Settings → Hosts & gateways."
+                            .to_string(),
+                    ),
+                    job_id: None,
+                    to_version: None,
+                },
+            }
+        }
+    });
+
+    let entries = join_all(futs).await;
+    let batch = CompanionGatewayUpdateBatch {
+        channel: valid_channel.to_string(),
+        started_at_secs: now_epoch_secs(),
+        entries,
+    };
+    let _ = batch_store.save(&batch);
+    Some(batch)
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn get_bridge_update_batch(
+    state: State<'_, AppState>,
+) -> Result<Option<CompanionGatewayUpdateBatch>, String> {
+    Ok(state.bridge_update_batch.load())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn dismiss_bridge_update_batch(state: State<'_, AppState>) -> Result<(), String> {
+    state.bridge_update_batch.clear();
+    Ok(())
 }
 
 /// Explicitly interrupt live chats for a bridge update that is currently waiting for idle.
@@ -841,5 +1153,128 @@ mod tests {
                 .await
                 .unwrap_err();
         assert!(old_err.contains("manually"), "{old_err}");
+    }
+
+    #[tokio::test]
+    async fn handoff_updates_only_ticked_non_local_gateways_never_interrupts_and_survives_restart() {
+        let mock_local = MockGatewayState {
+            expected_token: "key-local".to_string(),
+            ..Default::default()
+        };
+        let local_url = spawn_mock_gateway(mock_local.clone()).await;
+
+        let mock_ok = MockGatewayState {
+            expected_token: "key-ok".to_string(),
+            ..Default::default()
+        };
+        let ok_url = spawn_mock_gateway(mock_ok.clone()).await;
+
+        let mock_unticked = MockGatewayState {
+            expected_token: "key-unticked".to_string(),
+            ..Default::default()
+        };
+        let unticked_url = spawn_mock_gateway(mock_unticked.clone()).await;
+
+        let mock_old = MockGatewayState {
+            expected_token: "key-old".to_string(),
+            old_plugin_404: true,
+            ..Default::default()
+        };
+        let old_url = spawn_mock_gateway(mock_old).await;
+
+        // Bind a TCP port and drop it immediately so `host-offline` fails fast without blocking.
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let host = |id: &str, name: &str, url: String, key: &str| HostConfig {
+            id: id.to_string(),
+            name: name.to_string(),
+            base_url: url,
+            secret_ref: key.to_string(),
+            hermes_home: None,
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+            session_connection: SessionConnection::Api,
+        };
+        let cfg = IrisConfig {
+            hosts: vec![
+                host("host-local", "Local Box", local_url, "sec-local"),
+                host("host-ok", "Studio Box", ok_url, "sec-ok"),
+                host("host-unticked", "Quiet Box", unticked_url, "sec-unticked"),
+                host("host-old", "Legacy Box", old_url, "sec-old"),
+                host(
+                    "host-offline",
+                    "Offline Box",
+                    format!("http://127.0.0.1:{dead_port}"),
+                    "sec-offline",
+                ),
+            ],
+            ..IrisConfig::default()
+        };
+        crate::config::save_config(&cfg_path, &cfg).unwrap();
+        let state = AppState::load_headless(Some(cfg_path.clone())).unwrap();
+        for (k, v) in [
+            ("sec-local", "key-local"),
+            ("sec-ok", "key-ok"),
+            ("sec-unticked", "key-unticked"),
+            ("sec-old", "key-old"),
+            ("sec-offline", "key-offline"),
+        ] {
+            state.gateway.secret_store().set_secret(k, v).unwrap();
+        }
+
+        // Request includes local (must be skipped!), ok, old, offline, and omits unticked.
+        let requested = vec![
+            "host-local".to_string(),
+            "host-ok".to_string(),
+            "host-ok".to_string(), // duplicate must be deduplicated
+            "host-old".to_string(),
+            "host-offline".to_string(),
+        ];
+        let batch = handoff_companion_gateway_updates_with_timeout(
+            &state.links,
+            &state.gateway,
+            &cfg,
+            "main",
+            &requested,
+            Some("host-local"),
+            &state.bridge_update_batch,
+            Duration::from_secs(3),
+        )
+        .await
+        .expect("batch saved");
+
+        assert_eq!(batch.channel, "main");
+        assert_eq!(batch.entries.len(), 3);
+        // Local gateway and unticked gateway were NEVER called.
+        assert_eq!(*mock_local.start_calls.lock().unwrap(), 0);
+        assert_eq!(*mock_unticked.start_calls.lock().unwrap(), 0);
+
+        // Ticked online gateway received ONLY `{ channel: "main", interrupt: false }`.
+        let ok_bodies = mock_ok.received_start_bodies.lock().unwrap().clone();
+        assert_eq!(ok_bodies.len(), 1);
+        assert_eq!(ok_bodies[0], json!({ "channel": "main", "interrupt": false }));
+
+        let by_id: HashMap<&str, &CompanionGatewayUpdateEntry> = batch
+            .entries
+            .iter()
+            .map(|e| (e.host_id.as_str(), e))
+            .collect();
+        assert_eq!(by_id["host-ok"].handoff, "handed_off");
+        assert_eq!(by_id["host-old"].handoff, "handoff_failed");
+        assert!(by_id["host-old"].detail.as_deref().unwrap_or("").contains("manually"));
+        assert_eq!(by_id["host-offline"].handoff, "handoff_failed");
+
+        // Simulating Iris closing and reopening: a fresh store beside config.json reads the batch back.
+        let reloaded = CompanionUpdateBatchStore::beside_config(&cfg_path)
+            .load()
+            .expect("persisted batch survives restart");
+        assert_eq!(reloaded, batch);
+
+        state.bridge_update_batch.clear();
+        assert!(CompanionUpdateBatchStore::beside_config(&cfg_path).load().is_none());
     }
 }

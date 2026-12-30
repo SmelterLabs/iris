@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 
 /// Version and code fingerprint of `plugins/iris-gateway-bridge` carried by this Iris build.
@@ -90,6 +91,8 @@ pub struct AgentBridgePluginStatus {
     pub profile: Option<String>,
     pub state: BridgePluginState,
     pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
     #[serde(default)]
     pub fingerprint_mismatch: bool,
 }
@@ -101,6 +104,8 @@ pub struct HostBridgePluginStatus {
     pub state: BridgePluginState,
     pub version: Option<String>,
     pub expected_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
     #[serde(default)]
     pub fingerprint_mismatch: bool,
     #[serde(default)]
@@ -124,6 +129,7 @@ impl HostBridgePluginStatus {
             state: BridgePluginState::Unknown,
             version: None,
             expected_version: bundled.version.clone(),
+            fingerprint: None,
             fingerprint_mismatch: false,
             behind_agents: Vec::new(),
             agents: Vec::new(),
@@ -132,6 +138,78 @@ impl HostBridgePluginStatus {
             update_state: None,
         }
     }
+}
+
+/// Parse the top-level `version:` scalar from `plugin.yaml` text.
+pub fn parse_plugin_yaml_version(text: &str) -> Option<String> {
+    for raw_line in text.lines() {
+        if raw_line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("version:") {
+            let value = rest.split('#').next().unwrap_or("").trim();
+            let unquoted = value
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(value)
+                .trim();
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Compute the canonical line-ending-insensitive SHA-256 code fingerprint over `(filename, bytes)`
+/// pairs of top-level non-hidden `.py` files, matching `bridge_info.py` and `build.rs`.
+pub fn compute_code_fingerprint_from_entries(entries: &[(String, Vec<u8>)]) -> Option<String> {
+    let mut py_files: Vec<(&str, &[u8])> = entries
+        .iter()
+        .filter(|(name, _)| !name.starts_with('.') && name.ends_with(".py"))
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    if py_files.is_empty() {
+        return None;
+    }
+    py_files.sort_by(|a, b| a.0.cmp(b.0));
+
+    let mut hasher = Sha256::new();
+    for (name, raw) in py_files {
+        let mut normalized = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] == b'\r' {
+                normalized.push(b'\n');
+                if i + 1 < raw.len() && raw[i + 1] == b'\n' {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            } else {
+                normalized.push(raw[i]);
+                i += 1;
+            }
+        }
+        hasher.update(name.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(normalized.len().to_string().as_bytes());
+        hasher.update([0u8]);
+        hasher.update(&normalized);
+        hasher.update([0u8]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Some(hex)
 }
 
 /// Parse the `update_state` object from a gateway bridge response.
@@ -316,14 +394,19 @@ pub fn evaluate_host(
     let mut self_update_supported = false;
     let mut self_update_reason: Option<String> = None;
     let mut update_state: Option<BridgeUpdateJobState> = None;
+    let mut installed_fingerprints: Vec<Option<String>> = Vec::new();
     for (target, probe) in probes {
+        let mut probe_fp: Option<String> = None;
         if let ProfileBridgeProbe::Installed {
+            fingerprint,
             self_update,
             self_update_reason: reason,
             update_state: job_state,
             ..
         } = probe
         {
+            probe_fp = fingerprint.clone();
+            installed_fingerprints.push(fingerprint.clone());
             if *self_update {
                 self_update_supported = true;
             } else if self_update_reason.is_none() && reason.is_some() {
@@ -346,6 +429,7 @@ pub fn evaluate_host(
                 profile: t.profile.map(str::to_string),
                 state,
                 version: version.clone(),
+                fingerprint: probe_fp,
                 fingerprint_mismatch: fp_mismatch,
             });
         }
@@ -354,6 +438,17 @@ pub fn evaluate_host(
     if self_update_supported {
         self_update_reason = None;
     }
+    // Report a host-wide fingerprint only when every installed profile agrees on the same digest.
+    let host_fingerprint = match installed_fingerprints.first().and_then(|f| f.as_deref()) {
+        Some(first)
+            if installed_fingerprints
+                .iter()
+                .all(|f| f.as_deref() == Some(first)) =>
+        {
+            Some(first.to_string())
+        }
+        _ => None,
+    };
 
     let behind_entries: Vec<_> = evaluated
         .iter()
@@ -387,6 +482,7 @@ pub fn evaluate_host(
             state: BridgePluginState::Behind,
             version,
             expected_version: bundled.version.clone(),
+            fingerprint: host_fingerprint,
             fingerprint_mismatch,
             behind_agents,
             agents,
@@ -404,6 +500,7 @@ pub fn evaluate_host(
             state: BridgePluginState::Unknown,
             version: None,
             expected_version: bundled.version.clone(),
+            fingerprint: None,
             fingerprint_mismatch: false,
             behind_agents: Vec::new(),
             agents,
@@ -428,6 +525,7 @@ pub fn evaluate_host(
             state: BridgePluginState::Current,
             version,
             expected_version: bundled.version.clone(),
+            fingerprint: host_fingerprint,
             fingerprint_mismatch: false,
             behind_agents: Vec::new(),
             agents,
@@ -441,6 +539,7 @@ pub fn evaluate_host(
         state: BridgePluginState::NotInstalled,
         version: None,
         expected_version: bundled.version.clone(),
+        fingerprint: None,
         fingerprint_mismatch: false,
         behind_agents: Vec::new(),
         agents,

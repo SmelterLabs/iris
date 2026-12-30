@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
-import type { DeployStatus, UpdateCheckResult } from '../types';
+import type { DeployStatus, HostHealthStatus, UpdateCheckResult } from '../types';
 
 vi.mock('../ipc', () => ({
   applyAppUpdate: vi.fn(),
@@ -54,12 +54,15 @@ afterEach(() => {
 async function mountDialog(props: {
   check?: UpdateCheckResult;
   deployStatus?: DeployStatus;
+  hostStates?: HostHealthStatus[];
   activeRuns: number;
   waitingRuns?: number;
   autoResumeAfterRestart?: boolean;
 }) {
   const onClose = vi.fn();
   const onOpenSettingsAbout = vi.fn();
+  const onOpenSettingsHosts = vi.fn();
+  const onBatchStarted = vi.fn();
   const target = document.createElement('div');
   document.body.appendChild(target);
   mounted.push(
@@ -67,11 +70,12 @@ async function mountDialog(props: {
       target,
       props: {
         open: true,
-        channel: 'main',
+        channel: props.check?.channel ?? 'main',
         check: props.check ?? CHECK,
         checking: false,
         checkError: null,
         deployStatus: props.deployStatus ?? DEPLOY,
+        hostStates: props.hostStates ?? [],
         hermesVersion: null,
         hermesHostName: null,
         activeRuns: props.activeRuns,
@@ -80,13 +84,15 @@ async function mountDialog(props: {
         onClose,
         onRecheck: vi.fn(),
         onUpdateStarted: vi.fn(),
+        onBatchStarted,
         onOpenSettingsAbout,
+        onOpenSettingsHosts,
       },
     }),
   );
   flushSync();
   await tick();
-  return { onClose, onOpenSettingsAbout };
+  return { onClose, onOpenSettingsAbout, onOpenSettingsHosts, onBatchStarted };
 }
 
 function notices(): HTMLElement[] {
@@ -169,5 +175,132 @@ describe('UpdateDialog in a browser that is not paired', () => {
     await press('Open on GitHub');
     expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(releaseUrl);
     expect(applyAppUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe('UpdateDialog companion gateway updates', () => {
+  function remoteHost(overrides: Partial<HostHealthStatus> = {}): HostHealthStatus {
+    return {
+      hostId: 'host-studio',
+      name: 'Studio Server',
+      baseUrl: 'https://studio.example.test:8642',
+      online: true,
+      status: 'ok',
+      version: '2026.12.2',
+      gatewayState: 'running',
+      activeRuns: 0,
+      latencyMs: 18,
+      hasSecret: true,
+      error: null,
+      issues: [],
+      ...overrides,
+    };
+  }
+
+  const press = async (label: string) => {
+    [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flushSync();
+  };
+
+  it('pre-ticks eligible other gateways, lets one be unticked, and hands ticked ids to applyAppUpdate on both installer and git_rebuild paths', async () => {
+    vi.mocked(applyAppUpdate).mockReset();
+    vi.mocked(applyAppUpdate).mockResolvedValue({
+      action: 'installer_launched',
+      message: 'Launching installer…',
+      url: null,
+    });
+
+    const hosts: HostHealthStatus[] = [
+      remoteHost({
+        hostId: 'host-local',
+        name: 'Local Gateway',
+        baseUrl: 'http://127.0.0.1:8642',
+        bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0', selfUpdateSupported: true },
+      }),
+      remoteHost({
+        hostId: 'host-studio',
+        name: 'Studio Server',
+        bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0', selfUpdateSupported: true },
+      }),
+      remoteHost({
+        hostId: 'host-canary',
+        name: 'Canary Box',
+        bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0', selfUpdateSupported: true },
+      }),
+    ];
+
+    const stableInstallerCheck: UpdateCheckResult = {
+      ...CHECK,
+      channel: 'stable',
+      mode: 'installer',
+      latestVersion: 'v0.7.0',
+      assetName: 'Iris_0.7.0_x64-setup.exe',
+      assetUrl: 'https://github.com/SmelterLabs/iris/releases/download/v0.7.0/Iris_0.7.0_x64-setup.exe',
+      targetPluginVersion: '0.15.0',
+    };
+
+    const { onBatchStarted } = await mountDialog({
+      check: stableInstallerCheck,
+      hostStates: hosts,
+      activeRuns: 0,
+    });
+
+    const studioBox = document.querySelector<HTMLInputElement>(
+      '[data-update-gateway-option="host-studio"] input[type="checkbox"]',
+    )!;
+    const canaryBox = document.querySelector<HTMLInputElement>(
+      '[data-update-gateway-option="host-canary"] input[type="checkbox"]',
+    )!;
+    expect(studioBox.checked).toBe(true);
+    expect(canaryBox.checked).toBe(true);
+    // Local gateway is never offered as a companion tick box.
+    expect(document.querySelector('[data-update-gateway-option="host-local"]')).toBeNull();
+
+    // Untick Canary Box and confirm.
+    canaryBox.click();
+    flushSync();
+    expect(canaryBox.checked).toBe(false);
+
+    await press('Download & Install');
+    expect(applyAppUpdate).toHaveBeenCalledWith('stable', ['host-studio']);
+    expect(onBatchStarted).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows no tick boxes when every other gateway is current or offline, and shows one manual-steps line for a too-old gateway', async () => {
+    const hosts: HostHealthStatus[] = [
+      remoteHost({
+        hostId: 'host-fresh',
+        name: 'Fresh Box',
+        bridgePlugin: { state: 'current', version: '0.15.0', expectedVersion: '0.14.0', selfUpdateSupported: true },
+      }),
+      remoteHost({
+        hostId: 'host-offline',
+        name: 'Offline Box',
+        online: false,
+        status: 'offline',
+        bridgePlugin: { state: 'behind', version: '0.14.0', expectedVersion: '0.14.0', selfUpdateSupported: true },
+      }),
+      remoteHost({
+        hostId: 'host-old',
+        name: 'Legacy Box',
+        bridgePlugin: { state: 'behind', version: '0.13.0', expectedVersion: '0.14.0', selfUpdateSupported: false },
+      }),
+    ];
+
+    const { onClose, onOpenSettingsHosts } = await mountDialog({
+      check: { ...CHECK, targetPluginVersion: '0.15.0' },
+      hostStates: hosts,
+      activeRuns: 0,
+    });
+
+    expect(document.querySelectorAll('[data-update-gateway-option]')).toHaveLength(0);
+    const manual = document.querySelector('[data-update-manual-gateway="host-old"]')!;
+    expect(manual.textContent).toContain('Legacy Box');
+    expect(manual.textContent).toContain('too old to update itself');
+
+    manual.querySelector('button')!.click();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenSettingsHosts).toHaveBeenCalledTimes(1);
   });
 });
