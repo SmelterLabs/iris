@@ -304,3 +304,33 @@ describe('UpdateDialog companion gateway updates', () => {
     expect(onOpenSettingsHosts).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('UpdateDialog gateways that are behind', () => {
+  const host = (hostId: string, name: string, state: string) =>
+    ({ hostId, name, baseUrl: `https://${hostId}.example.test`, online: true, status: 'ok', issues: [],
+      bridgePlugin: { state, version: '0.13.0', expectedVersion: '0.14.0' } }) as unknown as HostHealthStatus;
+  const behindRow = () => document.querySelector<HTMLElement>('[data-update-behind-gateways]');
+
+  it('names them and links to Hosts & gateways while Iris itself is up to date', async () => {
+    const { onOpenSettingsHosts } = await mountDialog({
+      check: { ...CHECK, updateAvailable: false, canApplyInApp: false, mode: 'up_to_date', commitsBehind: 0 },
+      hostStates: [host('host-remote', 'Studio Server', 'behind'), host('host-other', 'Build Box', 'current')],
+      activeRuns: 0,
+    });
+    expect(behindRow()!.textContent).toContain('Studio Server');
+    expect(behindRow()!.textContent).not.toContain('Build Box');
+    behindRow()!.querySelector('button')!.click();
+    expect(onOpenSettingsHosts).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the local gateway beside an Iris update, and no gateway twice', async () => {
+    await mountDialog({
+      check: { ...CHECK, targetPluginVersion: '0.14.0' },
+      hostStates: [host('host-local', 'This Computer', 'behind'), host('host-remote', 'Studio Server', 'behind')],
+      activeRuns: 0,
+    });
+    expect(document.querySelector('[data-update-manual-gateway="host-remote"]')).not.toBeNull();
+    expect(behindRow()!.textContent).toContain('This Computer');
+    expect(behindRow()!.textContent).not.toContain('Studio Server');
+  });
+});

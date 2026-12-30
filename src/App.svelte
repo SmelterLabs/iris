@@ -603,7 +603,8 @@
       updateCheckError = null;
     }
     updateDialogOpen = true;
-    if (!updateCheck && !updateChecking) {
+    // The last check can be minutes old: ask again rather than open on "up to date".
+    if (!freshCheck && !updateCheck?.updateAvailable && !updateChecking) {
       void refreshAppUpdateCheck(updateChannel);
     }
   }
