@@ -303,9 +303,9 @@
     DEFAULT_STATUS_BAR_ACCOUNT_USAGE,
     activeBridgeUpdateHosts,
     BRIDGE_SUCCESS_NOTICE_SECS,
+    bridgeUpdateBatchDoneAt,
+    describeBridgeAttention,
     evaluateBridgeUpdateBatch,
-    isBridgeUpdateBatchDone,
-    hasBehindBridgePlugin,
     mergeSessionMetrics,
     parseHiddenStatusItems,
     parseStatusBarAccountUsage,
@@ -4319,7 +4319,7 @@
   }
 
   const isMobileViewport = $derived(viewport.compact);
-  const bridgeUpdateAvailable = $derived(hasBehindBridgePlugin(hostHealth, bridgeUpdateBatch));
+  const bridgeAttention = $derived(describeBridgeAttention(hostHealth, bridgeUpdateBatch));
   const waitingBatchHostIds = $derived.by(() => {
     const ids = new Set<string>();
     for (const o of evaluateBridgeUpdateBatch(bridgeUpdateBatch, hostHealth)) {
@@ -4360,20 +4360,21 @@
   });
 
   // Good news clears by itself; a waiting or failed gateway keeps the notice.
-  const doneBridgeBatchStart = $derived(
-    isBridgeUpdateBatchDone(bridgeUpdateBatch, hostHealth) ? bridgeUpdateBatch?.startedAtSecs : null,
-  );
+  // Counted from when the update finished, so that restarting Iris does not start it over.
+  const bridgeBatchDoneAt = $derived(bridgeUpdateBatchDoneAt(bridgeUpdateBatch, hostHealth));
   $effect(() => {
-    if (doneBridgeBatchStart == null) return;
+    if (bridgeBatchDoneAt == null) return;
+    // A gateway's clock can run ahead of this one.
+    const age = Math.max(0, Date.now() / 1000 - bridgeBatchDoneAt);
     const timer = setTimeout(
       () => void handleDismissBridgeUpdateBatch(),
-      BRIDGE_SUCCESS_NOTICE_SECS * 1000,
+      Math.max(0, BRIDGE_SUCCESS_NOTICE_SECS - age) * 1000,
     );
     return () => clearTimeout(timer);
   });
   /** A larger window says it in the status bar, which a phone does not have. */
   const updateOnGear = $derived(
-    isMobileViewport && (appUpdateAvailable(deployStatus, updateCheck) || bridgeUpdateAvailable),
+    isMobileViewport && (appUpdateAvailable(deployStatus, updateCheck) || bridgeAttention !== null),
   );
   let mobileDrawerOpen = $state(false);
   let windowWidth = $state(0);
@@ -6566,7 +6567,7 @@
           onRevealed={() => (settingReveal = null)}
           pageRequest={settingsPageRequest}
           updateAvailable={appUpdateAvailable(deployStatus, updateCheck)}
-          {bridgeUpdateAvailable}
+          {bridgeAttention}
           {bridgeUpdateBatch}
           onDismissBridgeUpdateBatch={handleDismissBridgeUpdateBatch}
           onHostHealthUpdate={applyHostHealthUpdate}
