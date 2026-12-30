@@ -3815,15 +3815,17 @@ def run_worker(
                 or not u_info.main_pid
             ):
                 return False, u_info
+            alive_fn = pid_alive_fn or _pid_alive
+            if not alive_fn(u_info.main_pid):
+                return False, u_info
             if has_allowed_http:
                 http_ok, _ = _probe_http_health(health_url, allowed_url=health_bind_url, timeout=2.0)
                 if http_ok:
                     return True, u_info
-            if _query_identify_live(expected_pid=u_info.main_pid):
-                return True, u_info
-            if _has_post_restart_plugin_load(expected_pid=u_info.main_pid):
-                return True, u_info
-            return False, u_info
+                if _query_identify_live(expected_pid=u_info.main_pid):
+                    return True, u_info
+                return False, u_info
+            return True, u_info
 
         if has_allowed_http:
             http_ok, _ = _probe_http_health(health_url, allowed_url=health_bind_url, timeout=2.0)
@@ -3840,31 +3842,31 @@ def run_worker(
             and u_info.active_state == "active"
             and u_info.sub_state == "running"
             and u_info.main_pid
-            and _has_post_restart_plugin_load()
         ):
-            return True, u_info
-        if _has_post_restart_plugin_load():
-            if check_health is not None:
+            alive_fn = pid_alive_fn or _pid_alive
+            if alive_fn(u_info.main_pid):
                 return True, u_info
-            if hermes_bin:
-                env = dict(os.environ)
-                env.pop("_HERMES_GATEWAY", None)
-                env["HERMES_HOME"] = str(own_home)
-                kwargs: dict[str, Any] = {
-                    "stdout": subprocess.PIPE,
-                    "stderr": subprocess.STDOUT,
-                    "text": True,
-                    "timeout": 10.0,
-                    "env": env,
-                }
-                if os.name == "nt":
-                    kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                try:
-                    proc = subprocess.run([hermes_bin, "gateway", "status"], **kwargs)
-                    if proc.returncode == 0:
-                        return True, u_info
-                except Exception:
-                    pass
+        if check_health is None and hermes_bin:
+            env = dict(os.environ)
+            env.pop("_HERMES_GATEWAY", None)
+            env["HERMES_HOME"] = str(own_home)
+            kwargs: dict[str, Any] = {
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.STDOUT,
+                "text": True,
+                "timeout": 10.0,
+                "env": env,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            try:
+                proc = subprocess.run([hermes_bin, "gateway", "status"], **kwargs)
+                if proc.returncode == 0:
+                    return True, u_info
+            except Exception:
+                pass
+        if check_health is not None and _has_post_restart_plugin_load():
+            return True, u_info
         return False, u_info
 
     rollback_answering, rollback_u_initial = _is_gateway_answering_for_rollback()
@@ -4000,11 +4002,9 @@ def run_worker(
                     break
                 sleep_fn(health_poll_secs)
     else:
-        rollback_restarted = False
         while True:
             rb_code, rb_output = restart_fn(str(hermes_bin or ""), rollback_interrupt)
             if rb_code == 0:
-                rollback_restarted = True
                 break
             rb_live = parse_live_session_refusal(rb_output)
             if rb_live is not None and not rollback_interrupt:
@@ -4031,16 +4031,15 @@ def run_worker(
             break
 
         restored_healthy = False
-        if rollback_restarted:
-            restore_deadline = clock_fn() + RESTORE_VERIFY_TIMEOUT_SECS
-            while True:
-                ok, _ = call_health(from_version, None, restore_started_at)
-                if ok:
-                    restored_healthy = True
-                    break
-                if clock_fn() >= restore_deadline:
-                    break
-                sleep_fn(health_poll_secs)
+        restore_deadline = clock_fn() + RESTORE_VERIFY_TIMEOUT_SECS
+        while True:
+            ok, _ = call_health(from_version, None, restore_started_at)
+            if ok:
+                restored_healthy = True
+                break
+            if clock_fn() >= restore_deadline:
+                break
+            sleep_fn(health_poll_secs)
 
     _cleanup_work_artifacts(root_plugin_dir, targets)
     if restored_healthy:

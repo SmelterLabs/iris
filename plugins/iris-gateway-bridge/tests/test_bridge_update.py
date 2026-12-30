@@ -3169,3 +3169,185 @@ def test_gateway_really_down_after_update_rolls_back_immediately(tmp_path):
     assert restart_calls == [False, True]
     assert "MARKER = 'v15-down-good'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
 
+
+def test_rollback_waits_for_idle_without_health_url_control_socket_or_load_marker(tmp_path):
+    """PR review regression: a hermes_cli gateway with no health URL, no control socket, and no
+    post-restart loaded.json (plugin failed to import) must still be recognized as up via
+    `hermes gateway status` and given a wait-for-idle rollback (interrupt=False), while a gateway
+    whose `hermes gateway status` fails is treated as down and restarted immediately (interrupt=True)."""
+    mod = _load_mod()
+
+    def _make_status_hermes(dir_path: Path, exit_code: int) -> Path:
+        script = dir_path / ("fake_hermes.cmd" if os.name == "nt" else "fake_hermes.sh")
+        if os.name == "nt":
+            script.write_text(f"@echo off\r\nexit /b {exit_code}\r\n", encoding="utf-8")
+        else:
+            script.write_text(f"#!/bin/sh\nexit {exit_code}\n", encoding="utf-8")
+            script.chmod(0o755)
+        return script
+
+    # Part A: Gateway is UP (`hermes gateway status` exits 0), no health URL, no control socket,
+    # no loaded.json written after update restart, and a chat is running -> must wait and pass interrupt=False.
+    home_up, plugin_up = _seed_hermes_home(tmp_path / "no-url-up", version="0.15.0", marker="v15-up-good")
+    hermes_up = _make_status_hermes(tmp_path / "no-url-up", 0)
+    fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.1", "v15-1-import-error"))
+    spawned_up: list[Path] = []
+    mod.start_bridge_update(
+        {"channel": "stable", "interrupt": False},
+        plugin_dir=plugin_up,
+        own_home=home_up,
+        health_url=None,
+        fetcher=fetcher,
+        hermes_finder=lambda: str(hermes_up),
+        detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
+        worker_spawner=lambda p: (spawned_up.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
+    )
+
+    restarts_up: list[bool] = []
+    chat_ticks = [2]
+    saw_wait_up = [False]
+    now_up = [0.0]
+
+    def restart_up(_bin: str, intr: bool):
+        restarts_up.append(intr)
+        if len(restarts_up) == 1:
+            # New plugin fails to import -> NO loaded.json written, yet gateway itself is still up!
+            return 0, "Restarted."
+        assert intr is False
+        assert chat_ticks[0] == 0
+        mod.record_plugin_loaded(
+            plugin_up,
+            version="0.15.0",
+            fingerprint=mod._BRIDGE_INFO.compute_code_fingerprint(plugin_up),
+        )
+        return 0, "Restarted."
+
+    def sleep_up(secs: float):
+        now_up[0] += secs
+        st = mod._read_raw_state_file(plugin_up)
+        if st and st.get("status") == "waiting_for_idle":
+            saw_wait_up[0] = True
+            if chat_ticks[0] > 0:
+                chat_ticks[0] -= 1
+
+    res_up = mod.run_worker(
+        spawned_up[0],
+        run_restart=restart_up,
+        check_health=None,
+        control_querier=lambda _h, _v, _p: None,
+        busy_probe=lambda: (0, 0) if len(restarts_up) == 0 else ((1, 0) if chat_ticks[0] > 0 else (0, 0)),
+        sleep_fn=sleep_up,
+        clock_fn=lambda: now_up[0],
+        idle_retry_secs=0.25,
+        health_timeout_secs=0.5,
+        health_poll_secs=0.5,
+    )
+    assert res_up["status"] == "failed_restored", res_up
+    assert "running again" in res_up["message"].lower()
+    assert saw_wait_up[0] is True
+    assert restarts_up == [False, False]
+    assert "MARKER = 'v15-up-good'" in (plugin_up / "__init__.py").read_text(encoding="utf-8")
+
+    # Part B: Same no-URL / no-socket / no-marker setup, EXCEPT `hermes gateway status` exits 1
+    # (gateway is genuinely down) -> immediate rollback with interrupt=True.
+    home_down, plugin_down = _seed_hermes_home(tmp_path / "no-url-down", version="0.15.0", marker="v15-down-good")
+    hermes_down = _make_status_hermes(tmp_path / "no-url-down", 1)
+    spawned_down: list[Path] = []
+    mod.start_bridge_update(
+        {"channel": "stable", "interrupt": False},
+        plugin_dir=plugin_down,
+        own_home=home_down,
+        health_url=None,
+        fetcher=fetcher,
+        hermes_finder=lambda: str(hermes_down),
+        detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
+        worker_spawner=lambda p: (spawned_down.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
+    )
+
+    restarts_down: list[bool] = []
+    saw_wait_down = [False]
+    now_down = [0.0]
+
+    def restart_down(_bin: str, intr: bool):
+        restarts_down.append(intr)
+        return 0, "Restarted."
+
+    def sleep_down(secs: float):
+        now_down[0] += secs
+        st = mod._read_raw_state_file(plugin_down)
+        if st and st.get("status") == "waiting_for_idle":
+            saw_wait_down[0] = True
+
+    res_down = mod.run_worker(
+        spawned_down[0],
+        run_restart=restart_down,
+        check_health=None,
+        control_querier=lambda _h, _v, _p: None,
+        busy_probe=lambda: (0, 0) if len(restarts_down) == 0 else (1, 0),
+        sleep_fn=sleep_down,
+        clock_fn=lambda: now_down[0],
+        idle_retry_secs=0.25,
+        health_timeout_secs=0.5,
+        health_poll_secs=15.0,
+    )
+    assert res_down["status"] == "failed_restored", res_down
+    assert saw_wait_down[0] is False
+    assert restarts_down == [False, True]
+
+
+def test_rollback_verifies_restored_gateway_even_after_nonzero_restart_exit(tmp_path):
+    """PR review regression: if the rollback restart command exits non-zero for a non-refusal
+    reason (e.g. CLI timeout after the gateway actually came back up), restore verification still
+    runs so the final message reflects the gateway's real state."""
+    mod = _load_mod()
+    home, root_plugin = _seed_hermes_home(tmp_path, version="0.15.0", marker="v15-restored-ok")
+    fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.1", "v15-1-bad"))
+    spawned: list[Path] = []
+    mod.start_bridge_update(
+        {"channel": "stable", "interrupt": True},
+        plugin_dir=root_plugin,
+        own_home=home,
+        fetcher=fetcher,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
+        worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
+    )
+
+    restarts: list[bool] = []
+    health_checks: list[str | None] = []
+    now = [0.0]
+
+    def fake_restart(_bin: str, intr: bool):
+        restarts.append(intr)
+        if len(restarts) == 1:
+            return 0, "Restarted."
+        # Rollback CLI command timed out even though the restored gateway actually booted!
+        return 1, "Gateway restart command timed out."
+
+    def fake_health(_bin, _url, expected_ver, _fp, _dir):
+        health_checks.append(expected_ver)
+        if expected_ver == "0.15.1":
+            return False, "v0.15.1 failed to load"
+        return True, None
+
+    res = mod.run_worker(
+        spawned[0],
+        run_restart=fake_restart,
+        check_health=fake_health,
+        sleep_fn=lambda s: now.__setitem__(0, now[0] + s),
+        clock_fn=lambda: now[0],
+        health_timeout_secs=1.0,
+        health_poll_secs=0.5,
+    )
+    assert res["status"] == "failed_restored"
+    assert "running again" in res["message"].lower()
+    assert "0.15.0" in health_checks
+    assert "MARKER = 'v15-restored-ok'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+
+
