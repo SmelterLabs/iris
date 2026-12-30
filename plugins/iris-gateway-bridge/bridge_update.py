@@ -36,6 +36,7 @@ import ssl
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -89,18 +90,23 @@ STAGING_DIR_NAME = "staging"
 BACKUP_DIR_NAME = "backup"
 INTERRUPT_FLAG_NAME = "interrupt"
 LOCK_FILE_NAME = "lock"
+BUSY_FILE_NAME = "busy.json"
+LOADED_MARKER_NAME = "loaded.json"
 
 ROUTE_PREFIX = "/api/iris/bridge/update"
 RESTART_REFUSAL_MARKER = "Refusing to restart the gateway:"
 IDLE_RETRY_SECS = 5.0
 IDLE_WAIT_MAX_SECS = 30 * 60.0
+BUSY_SNAPSHOT_MAX_AGE_SECS = 15.0
 HEALTH_VERIFY_TIMEOUT_SECS = 90.0
 HEALTH_POLL_INTERVAL_SECS = 1.0
 RESTORE_VERIFY_TIMEOUT_SECS = 30.0
 RESTART_COMMAND_TIMEOUT_SECS = 120.0
 
-ACTIVE_STATUSES = frozenset({"queued", "waiting_for_idle", "restarting", "verifying", "restoring"})
+ACTIVE_STATUSES = frozenset({"downloading", "queued", "waiting_for_idle", "restarting", "verifying", "restoring"})
 PLUGIN_DIR = Path(__file__).resolve().parent
+
+_START_THREAD_LOCK = threading.Lock()
 
 
 def _load_bridge_info() -> Any:
@@ -774,9 +780,354 @@ def check_version_progression(
     return all_match, oldest
 
 
+def busy_work_phrase(live_sessions: int, background_tasks: int) -> str:
+    """Plain-English phrase describing running chats and/or background tasks."""
+    parts: list[str] = []
+    if live_sessions > 0:
+        parts.append(live_session_phrase(live_sessions))
+    if background_tasks > 0:
+        parts.append("1 background task" if background_tasks == 1 else f"{background_tasks} background tasks")
+    return " and ".join(parts) if parts else "running work"
+
+
+def _load_sibling_module(name: str) -> Any:
+    try:
+        return importlib.import_module(f"{__package__}.{name}") if __package__ else None
+    except Exception:
+        pass
+    path = PLUGIN_DIR / f"{name}.py"
+    if not path.is_file():
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location(f"_iris_bridge_{name}_for_update", path)
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def count_active_background_tasks() -> int:
+    """Count running or paused background processes in Hermes's process registry (0 when absent)."""
+    bp = _load_sibling_module("background_processes")
+    if bp is None or not callable(getattr(bp, "load_registry", None)):
+        return 0
+    try:
+        registry = bp.load_registry()
+        if registry is None or not callable(getattr(registry, "list_sessions", None)):
+            return 0
+        sessions = registry.list_sessions()
+        if not sessions:
+            return 0
+        active = 0
+        for proc in sessions:
+            exited = getattr(proc, "exited", None)
+            if isinstance(exited, bool):
+                if not exited:
+                    active += 1
+                continue
+            status = str(getattr(proc, "status", "") or "").strip().lower()
+            if status in ("running", "paused"):
+                active += 1
+            elif not status and getattr(proc, "exit_code", None) is None:
+                active += 1
+        return active
+    except Exception:
+        return 0
+
+
+def count_running_api_sessions() -> int:
+    """Count API turns currently tracked as running inside the gateway (0 when absent)."""
+    rs = _load_sibling_module("running_sessions")
+    if rs is None:
+        return 0
+    reg = getattr(rs, "_DEFAULT_REGISTRY", None) or getattr(rs, "default_registry", None)
+    if reg is None or not callable(getattr(reg, "running", None)):
+        return 0
+    try:
+        return len(reg.running())
+    except Exception:
+        return 0
+
+
+def _busy_file(plugin_dir: Path) -> Path:
+    return _state_dir(plugin_dir) / BUSY_FILE_NAME
+
+
+def _loaded_marker_file(plugin_dir: Path) -> Path:
+    return _state_dir(plugin_dir) / LOADED_MARKER_NAME
+
+
+def _lock_file(plugin_dir: Path) -> Path:
+    return _state_dir(plugin_dir) / LOCK_FILE_NAME
+
+
+def write_busy_snapshot(
+    root_plugin_dir: Path,
+    *,
+    running_sessions: Optional[int] = None,
+    background_tasks: Optional[int] = None,
+) -> dict[str, Any]:
+    """Write current in-gateway active work counts so the detached worker can wait without swapping."""
+    rs_count = count_running_api_sessions() if running_sessions is None else max(0, int(running_sessions))
+    bg_count = count_active_background_tasks() if background_tasks is None else max(0, int(background_tasks))
+    payload = {
+        "pid": os.getpid(),
+        "updated_at": time.time(),
+        "running_sessions": rs_count,
+        "background_tasks": bg_count,
+    }
+    try:
+        _write_json_atomic(_busy_file(root_plugin_dir), payload)
+    except OSError:
+        pass
+    return payload
+
+
+def _read_busy_snapshot(root_plugin_dir: Path) -> tuple[int, int]:
+    """Read fresh in-gateway busy counts ``(running_sessions, background_tasks)`` if available."""
+    path = _busy_file(root_plugin_dir)
+    if not path.is_file():
+        return 0, 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return 0, 0
+    if not isinstance(data, dict):
+        return 0, 0
+    updated_at = float(data.get("updated_at") or 0)
+    if time.time() - updated_at > BUSY_SNAPSHOT_MAX_AGE_SECS:
+        return 0, 0
+    pid = data.get("pid")
+    if isinstance(pid, int) and pid > 0 and not _pid_alive(pid):
+        return 0, 0
+    rs_count = max(0, int(data.get("running_sessions") or 0))
+    bg_count = max(0, int(data.get("background_tasks") or 0))
+    return rs_count, bg_count
+
+
+def _start_busy_monitor(
+    root_plugin_dir: Path,
+    *,
+    job_id: str,
+    interval_secs: float = 1.5,
+) -> None:
+    """Keep ``busy.json`` fresh inside the running gateway ONLY while this update job is waiting."""
+
+    def _loop() -> None:
+        while True:
+            time.sleep(interval_secs)
+            st = _read_raw_state_file(root_plugin_dir)
+            if (
+                not isinstance(st, dict)
+                or st.get("job_id") != job_id
+                or st.get("status") not in ("downloading", "queued", "waiting_for_idle")
+            ):
+                return
+            write_busy_snapshot(root_plugin_dir)
+
+    thread = threading.Thread(target=_loop, name="iris-bridge-update-busy-monitor", daemon=True)
+    thread.start()
+
+
+def record_plugin_loaded(
+    plugin_dir: Path = PLUGIN_DIR,
+    *,
+    version: Optional[str] = None,
+    fingerprint: Optional[str] = None,
+    loaded_at: Optional[float] = None,
+) -> Optional[Path]:
+    """Write ``.iris-update/loaded.json`` once ``register()`` completes successfully.
+
+    The detached worker checks this marker after restarting the gateway so a plugin that
+    raises on import (while ``/health`` stays 200) is detected and rolled back automatically.
+    """
+    try:
+        hermes_home = resolve_hermes_home_from_plugin_dir(plugin_dir)
+        root_dir = hermes_home / "plugins" / PLUGIN_NAME
+        if not root_dir.is_dir():
+            root_dir = plugin_dir
+    except UpdateError:
+        root_dir = plugin_dir
+
+    use_loaded_globals = False
+    try:
+        use_loaded_globals = root_dir.resolve() == PLUGIN_DIR.resolve()
+    except OSError:
+        pass
+    ver = version
+    fp = fingerprint
+    if ver is None and use_loaded_globals and _BRIDGE_INFO:
+        ver = getattr(_BRIDGE_INFO, "_LOADED_VERSION", None)
+    if fp is None and use_loaded_globals and _BRIDGE_INFO:
+        fp = getattr(_BRIDGE_INFO, "_LOADED_FINGERPRINT", None)
+    if not ver and _BRIDGE_INFO:
+        ver = _BRIDGE_INFO.read_plugin_version(root_dir)
+    if not fp and _BRIDGE_INFO:
+        fp = _BRIDGE_INFO.compute_code_fingerprint(root_dir)
+
+    marker_path = _loaded_marker_file(root_dir)
+    payload = {
+        "version": ver,
+        "fingerprint": fp,
+        "pid": os.getpid(),
+        "loaded_at": float(time.time() if loaded_at is None else loaded_at),
+    }
+    try:
+        _write_json_atomic(marker_path, payload)
+        return marker_path
+    except OSError:
+        return None
+
+
+def _read_loaded_marker(root_plugin_dir: Path) -> Optional[dict[str, Any]]:
+    path = _loaded_marker_file(root_plugin_dir)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------------------
-# Restart capability detection
+# Restart & detach capability detection (systemd / Windows Job / launchd)
 # ---------------------------------------------------------------------------
+
+
+def _linux_systemd_service_scope(cgroup_text: Optional[str] = None) -> Optional[str]:
+    """Return ``"user"`` or ``"system"`` if running inside a Linux systemd ``.service`` cgroup."""
+    if cgroup_text is None:
+        if not sys.platform.startswith("linux"):
+            return None
+        try:
+            cgroup_text = Path("/proc/self/cgroup").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    for line in cgroup_text.splitlines():
+        parts = line.split(":", 2)
+        path = parts[2].strip() if len(parts) == 3 else line.strip()
+        if ".service" not in path:
+            continue
+        if "/user.slice" in path or "/user@" in path:
+            return "user"
+        return "system"
+    return None
+
+
+def _windows_job_blocks_breakaway() -> bool:
+    """Return True on Windows if inside a kill-on-close Job Object that forbids breakaway."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+        kernel32.IsProcessInJob.restype = wintypes.BOOL
+        kernel32.QueryInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+
+        proc = kernel32.GetCurrentProcess()
+        in_job = wintypes.BOOL(0)
+        if not kernel32.IsProcessInJob(proc, None, ctypes.byref(in_job)) or not in_job.value:
+            return False
+
+        # JOBOBJECT_BASIC_LIMIT_INFORMATION + IO_COUNTERS + extended fields.
+        class _BasicLimit(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class _ExtendedLimit(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BasicLimit),
+                ("IoInfo", _IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        JobObjectExtendedLimitInformation = 9
+        JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
+        JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+
+        info = _ExtendedLimit()
+        ret_len = wintypes.DWORD(0)
+        ok = kernel32.QueryInformationJobObject(
+            None,
+            JobObjectExtendedLimitInformation,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            ctypes.byref(ret_len),
+        )
+        if not ok:
+            return False
+        flags = int(info.BasicLimitInformation.LimitFlags)
+        kill_on_close = bool(flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+        can_breakaway = bool(flags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK))
+        return kill_on_close and not can_breakaway
+    except Exception:
+        return False
+
+
+def _detach_capability(
+    *,
+    systemd_scope_fn: Callable[[], Optional[str]] = _linux_systemd_service_scope,
+    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    windows_blocked_fn: Callable[[], bool] = _windows_job_blocks_breakaway,
+) -> tuple[bool, Optional[str]]:
+    """Verify the worker can outlive the gateway under the active service manager."""
+    scope = systemd_scope_fn()
+    if scope is not None:
+        if systemd_run_finder() is None:
+            return (
+                False,
+                "This gateway runs inside a systemd service and systemd-run was not found to launch an independent update worker. Update the plugin manually on this host.",
+            )
+        if scope == "system" and hasattr(os, "geteuid") and os.geteuid() != 0:
+            return (
+                False,
+                "This gateway runs as a non-root systemd system service and cannot launch a separate systemd scope. Update the plugin manually on this host.",
+            )
+    if windows_blocked_fn():
+        return (
+            False,
+            "This gateway runs inside a Windows service job that blocks detached update workers. Update the plugin manually on this host.",
+        )
+    return True, None
 
 
 def find_hermes_cli() -> Optional[str]:
@@ -799,13 +1150,20 @@ def find_hermes_cli() -> Optional[str]:
     return None
 
 
-def restart_capability(hermes_finder: Callable[[], Optional[str]] = find_hermes_cli) -> tuple[bool, Optional[str]]:
+def restart_capability(
+    hermes_finder: Callable[[], Optional[str]] = find_hermes_cli,
+    *,
+    detach_checker: Callable[[], tuple[bool, Optional[str]]] = _detach_capability,
+) -> tuple[bool, Optional[str]]:
     """Return ``(can_restart, reason_if_not)``."""
     if hermes_finder() is None:
         return (
             False,
             "Cannot restart this gateway automatically (the hermes command was not found on this host).",
         )
+    can_detach, detach_reason = detach_checker()
+    if not can_detach:
+        return False, detach_reason
     return True, None
 
 
@@ -839,15 +1197,23 @@ def _pid_alive(pid: Any) -> bool:
     if os.name == "nt":
         try:
             import ctypes
+            from ctypes import wintypes
 
             PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
             STILL_ACTIVE = 259
-            kernel32 = ctypes.windll.kernel32
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+
             handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
             if not handle:
                 return False
             try:
-                exit_code = ctypes.c_ulong()
+                exit_code = wintypes.DWORD()
                 if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
                     return False
                 return exit_code.value == STILL_ACTIVE
@@ -877,14 +1243,38 @@ def _sanitize_public_state(raw: dict[str, Any]) -> dict[str, Any]:
         "to_version": raw.get("to_version"),
         "message": raw.get("message"),
         "live_sessions": raw.get("live_sessions"),
+        "background_tasks": raw.get("background_tasks"),
         "can_interrupt": status == "waiting_for_idle",
         "updated_at": raw.get("updated_at"),
     }
     return out
 
 
-def read_update_state(plugin_dir: Path = PLUGIN_DIR) -> Optional[dict[str, Any]]:
-    """Read durable update state from ``<root_plugin_dir>/.iris-update/state.json``."""
+def _read_raw_state_file(root_dir: Path) -> Optional[dict[str, Any]]:
+    path = _state_file(root_dir)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def reconcile_interrupted_update(
+    plugin_dir: Path = PLUGIN_DIR,
+    *,
+    loaded_version: Optional[str] = None,
+    loaded_fingerprint: Optional[str] = None,
+    force_dead_worker: bool = False,
+) -> Optional[dict[str, Any]]:
+    """Reconcile an active update whose detached worker died unexpectedly.
+
+    - If the running gateway already loaded ``to_fingerprint``, mark ``updated`` and clean up.
+    - If backups exist for swapped targets, actually restore every target from backup and mark
+      ``failed_restored`` (never claim ``failed_restored`` unless restoration actually happened).
+    - If no backup exists to restore, mark ``failed`` honestly.
+    """
     try:
         hermes_home = resolve_hermes_home_from_plugin_dir(plugin_dir)
         root_dir = hermes_home / "plugins" / PLUGIN_NAME
@@ -892,34 +1282,99 @@ def read_update_state(plugin_dir: Path = PLUGIN_DIR) -> Optional[dict[str, Any]]
             root_dir = plugin_dir
     except UpdateError:
         root_dir = plugin_dir
+
     path = _state_file(root_dir)
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    if not isinstance(data, dict):
+    data = _read_raw_state_file(root_dir)
+    if data is None:
         return None
 
     status = data.get("status")
     worker_pid = data.get("worker_pid")
     started_at = float(data.get("started_at") or 0)
-    # If a worker died unexpectedly after starting, surface a clear failure instead of wedging forever.
-    if status in ACTIVE_STATUSES and worker_pid and not _pid_alive(worker_pid):
-        # Give a short grace window right after spawn before declaring dead.
-        if time.time() - started_at > 5.0:
-            data["status"] = "failed_restored"
-            data["message"] = (
-                "The bridge plugin update worker stopped unexpectedly. Check the gateway and try again."
-            )
-            data["updated_at"] = int(time.time())
-            try:
-                _write_json_atomic(path, data)
-            except OSError:
-                pass
+    if status not in ACTIVE_STATUSES:
+        return data
+    if not force_dead_worker:
+        if not worker_pid or _pid_alive(worker_pid):
+            return data
+        # Allow a brief startup grace window only before the worker transitions past queued/downloading.
+        if status in ("downloading", "queued") and (time.time() - started_at <= 3.0):
+            return data
 
+    targets = [Path(p) for p in data.get("targets") or [] if isinstance(p, str)] or [root_dir]
+    to_ver = data.get("to_version")
+    to_fp = data.get("to_fingerprint")
+    from_ver = data.get("from_version")
+
+    marker = _read_loaded_marker(root_dir)
+    eff_ver = loaded_version or (marker.get("version") if marker else None) or (
+        getattr(_BRIDGE_INFO, "_LOADED_VERSION", None) if _BRIDGE_INFO else None
+    )
+    eff_fp = loaded_fingerprint or (marker.get("fingerprint") if marker else None) or (
+        getattr(_BRIDGE_INFO, "_LOADED_FINGERPRINT", None) if _BRIDGE_INFO else None
+    )
+
+    # Case 1: The new plugin actually loaded and is running cleanly.
+    if to_fp and eff_fp == to_fp and (not to_ver or eff_ver == to_ver):
+        _cleanup_work_artifacts(root_dir, targets)
+        prev_label = f" from v{from_ver}" if from_ver else ""
+        data["status"] = "updated"
+        data["message"] = f"Updated bridge plugin{prev_label} to v{to_ver}."
+        data["updated_at"] = int(time.time())
+        try:
+            _write_json_atomic(path, data)
+        except OSError:
+            pass
+        return data
+
+    # Case 2: Files were never swapped yet (e.g., died during download/wait before swap).
+    if not data.get("swapped"):
+        _cleanup_work_artifacts(root_dir, targets)
+        data["status"] = "failed_restored"
+        data["message"] = (
+            "The bridge plugin update worker stopped before changing any installed files. "
+            "The previous bridge plugin is still in place."
+        )
+        data["updated_at"] = int(time.time())
+        try:
+            _write_json_atomic(path, data)
+        except OSError:
+            pass
+        return data
+
+    # Case 3: Files were swapped; actually restore every target from its backup before reporting.
+    restored_any = False
+    all_restored = True
+    for target in targets:
+        if restore_plugin_dir(target):
+            restored_any = True
+        else:
+            all_restored = False
+
+    _cleanup_work_artifacts(root_dir, targets)
+    prev_label = f"v{from_ver}" if from_ver else "previous version"
+    if restored_any and all_restored:
+        data["status"] = "failed_restored"
+        data["message"] = (
+            f"The bridge plugin update worker stopped unexpectedly after swapping files. "
+            f"The {prev_label} bridge plugin files were restored from backup; restart the gateway if needed."
+        )
+    else:
+        data["status"] = "failed"
+        data["message"] = (
+            "The bridge plugin update worker stopped unexpectedly and no complete backup was found to restore automatically. "
+            "Update or reinstall the plugin manually on this host."
+        )
+    data["updated_at"] = int(time.time())
+    try:
+        _write_json_atomic(path, data)
+    except OSError:
+        pass
     return data
+
+
+def read_update_state(plugin_dir: Path = PLUGIN_DIR) -> Optional[dict[str, Any]]:
+    """Read durable update state from ``<root_plugin_dir>/.iris-update/state.json``."""
+    return reconcile_interrupted_update(plugin_dir)
 
 
 def public_capability_and_state(
@@ -1042,10 +1497,11 @@ def _cleanup_work_artifacts(root_plugin_dir: Path, targets: list[Path]) -> None:
     for target in targets:
         shutil.rmtree(_state_dir(target) / BACKUP_DIR_NAME, ignore_errors=True)
     shutil.rmtree(_state_dir(root_plugin_dir) / STAGING_DIR_NAME, ignore_errors=True)
-    try:
-        _interrupt_flag(root_plugin_dir).unlink()
-    except FileNotFoundError:
-        pass
+    for extra in (_interrupt_flag(root_plugin_dir), _busy_file(root_plugin_dir)):
+        try:
+            extra.unlink()
+        except FileNotFoundError:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -1090,8 +1546,10 @@ def _default_check_health(
     expected_version: Optional[str],
     expected_fingerprint: Optional[str],
     root_plugin_dir: Path,
+    *,
+    min_loaded_at: float = 0.0,
 ) -> tuple[bool, Optional[str]]:
-    """Verify the restarted gateway is healthy and serving the expected plugin copy."""
+    """Verify the restarted gateway is healthy AND the new bridge plugin actually loaded."""
     # 1. If a loopback health URL is known, probe `/health` directly (never through an HTTP proxy).
     if health_url and _is_loopback_http_url(health_url):
         try:
@@ -1124,7 +1582,26 @@ def _default_check_health(
         except Exception as exc:
             return False, f"Gateway status check failed: {exc}"
 
-    # 3. Verify the installed plugin files on disk match the expected version & fingerprint.
+    # 3. Verify the restarted gateway actually imported and registered the expected bridge plugin.
+    #    Checking files on disk alone is not enough: a plugin that raises on import leaves `/health`
+    #    at 200 while the bridge itself is missing.
+    marker = _read_loaded_marker(root_plugin_dir)
+    if marker is None:
+        return False, "The bridge plugin did not report loading after the gateway restarted."
+    marker_time = float(marker.get("loaded_at") or 0.0)
+    if min_loaded_at > 0.0 and marker_time < min_loaded_at - 1.0:
+        return False, "The bridge plugin has not reloaded since the gateway restart began."
+    marker_ver = marker.get("version")
+    marker_fp = marker.get("fingerprint")
+    if expected_version and marker_ver != expected_version:
+        return (
+            False,
+            f"Loaded bridge plugin version ({marker_ver or 'unknown'}) does not match expected v{expected_version}.",
+        )
+    if expected_fingerprint and marker_fp != expected_fingerprint:
+        return False, "Loaded bridge plugin code does not match the verified update."
+
+    # 4. Also confirm files on disk still match.
     if expected_version and _BRIDGE_INFO:
         actual_ver = _BRIDGE_INFO.read_plugin_version(root_plugin_dir)
         actual_fp = _BRIDGE_INFO.compute_code_fingerprint(root_plugin_dir)
@@ -1137,9 +1614,8 @@ def run_worker(
     state_file_path: Path,
     *,
     run_restart: Optional[Callable[[str, bool], tuple[int, str]]] = None,
-    check_health: Optional[
-        Callable[[str, Optional[str], Optional[str], Optional[str], Path], tuple[bool, Optional[str]]]
-    ] = None,
+    check_health: Optional[Callable[..., tuple[bool, Optional[str]]]] = None,
+    busy_probe: Optional[Callable[[], tuple[int, int]]] = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     clock_fn: Callable[[], float] = time.monotonic,
     idle_retry_secs: float = IDLE_RETRY_SECS,
@@ -1147,7 +1623,7 @@ def run_worker(
     health_timeout_secs: float = HEALTH_VERIFY_TIMEOUT_SECS,
     health_poll_secs: float = HEALTH_POLL_INTERVAL_SECS,
 ) -> dict[str, Any]:
-    """Execute the staged update: backup, swap, wait-for-idle/restart, verify health, rollback on failure."""
+    """Execute the staged update: backup, wait-for-idle without swapping, swap, restart, verify load, rollback on failure."""
     raw = json.loads(state_file_path.read_text(encoding="utf-8"))
     root_plugin_dir = Path(raw["root_plugin_dir"])
     targets = [Path(p) for p in raw["targets"]]
@@ -1160,12 +1636,38 @@ def run_worker(
     interrupt = bool(raw.get("interrupt", False))
 
     restart_fn = run_restart or _default_run_restart
-    health_fn = check_health or _default_check_health
+    busy_fn = busy_probe or (lambda: _read_busy_snapshot(root_plugin_dir))
 
-    def save(status: str, message: str, *, live_sessions: Optional[int] = None) -> dict[str, Any]:
+    def call_health(
+        exp_ver: Optional[str],
+        exp_fp: Optional[str],
+        min_loaded_at: float,
+    ) -> tuple[bool, Optional[str]]:
+        if check_health is None:
+            return _default_check_health(
+                hermes_bin,
+                health_url,
+                exp_ver,
+                exp_fp,
+                root_plugin_dir,
+                min_loaded_at=min_loaded_at,
+            )
+        return check_health(hermes_bin, health_url, exp_ver, exp_fp, root_plugin_dir)
+
+    def save(
+        status: str,
+        message: str,
+        *,
+        live_sessions: Optional[int] = None,
+        background_tasks: Optional[int] = None,
+        swapped_flag: Optional[bool] = None,
+    ) -> dict[str, Any]:
         raw["status"] = status
         raw["message"] = message
         raw["live_sessions"] = live_sessions
+        raw["background_tasks"] = background_tasks
+        if swapped_flag is not None:
+            raw["swapped"] = swapped_flag
         raw["worker_pid"] = os.getpid()
         raw["updated_at"] = int(time.time())
         _write_json_atomic(state_file_path, raw)
@@ -1178,7 +1680,18 @@ def run_worker(
             except Exception:
                 logger.exception("iris-gateway-bridge: failed restoring %s", target)
 
-    # Back up every target once before touching any file.
+    def sleep_or_interrupt() -> None:
+        nonlocal interrupt
+        waited = 0.0
+        step = min(0.25, idle_retry_secs)
+        while waited < idle_retry_secs:
+            if _interrupt_flag(root_plugin_dir).is_file():
+                interrupt = True
+                return
+            sleep_fn(step)
+            waited += step
+
+    # Back up every target once before touching any file (read-only copy from live dirs).
     try:
         for target in targets:
             backup_plugin_dir(target)
@@ -1186,16 +1699,44 @@ def run_worker(
         return save(
             "failed_restored",
             f"Could not back up the installed bridge plugin before updating: {exc}. No files were changed.",
+            swapped_flag=False,
         )
 
     waiting_since: Optional[float] = None
     swapped = False
+    restart_started_at = 0.0
 
     while True:
         if _interrupt_flag(root_plugin_dir).is_file():
             interrupt = True
 
-        # Swap staged files into every target right before invoking restart.
+        # Wait for running chats AND background tasks BEFORE swapping any file into live dirs.
+        if not interrupt:
+            live_count, bg_count = busy_fn()
+            if live_count > 0 or bg_count > 0:
+                now = clock_fn()
+                if waiting_since is None:
+                    waiting_since = now
+                if now - waiting_since >= idle_wait_max_secs:
+                    _cleanup_work_artifacts(root_plugin_dir, targets)
+                    phrase = busy_work_phrase(live_count, bg_count)
+                    return save(
+                        "failed_restored",
+                        f"The gateway stayed busy with {phrase} and did not restart in time. Nothing was stopped and the previous bridge plugin was kept.",
+                        swapped_flag=False,
+                    )
+                phrase = busy_work_phrase(live_count, bg_count)
+                save(
+                    "waiting_for_idle",
+                    f"Waiting for {phrase} to finish before restarting the gateway…",
+                    live_sessions=live_count or None,
+                    background_tasks=bg_count or None,
+                    swapped_flag=False,
+                )
+                sleep_or_interrupt()
+                continue
+
+        # Gateway is idle (or user explicitly chose interrupt): swap staged files once right before restart.
         if not swapped:
             try:
                 for target in targets:
@@ -1207,15 +1748,28 @@ def run_worker(
                 return save(
                     "failed_restored",
                     f"Could not write the new bridge plugin files: {exc}. The previous copy was restored.",
+                    swapped_flag=False,
                 )
 
-        save("restarting", f"Restarting gateway to apply bridge plugin v{to_version}…")
+        # Clear any pre-restart load marker so health verification proves the NEW gateway loaded the plugin.
+        restart_started_at = time.time()
+        try:
+            _loaded_marker_file(root_plugin_dir).unlink()
+        except FileNotFoundError:
+            pass
+
+        save(
+            "restarting",
+            f"Restarting gateway to apply bridge plugin v{to_version}…",
+            swapped_flag=True,
+        )
         code, output = restart_fn(hermes_bin, interrupt)
         if code == 0:
             break
 
-        # Live-session refusal: Hermes stopped nothing. Restore disk files while waiting so
-        # the running gateway stays consistent, then retry until idle or interrupted.
+        # Live-session refusal (e.g. a non-API platform turn started right before restart):
+        # Hermes stopped nothing. Immediately restore live files so the running gateway stays
+        # consistent, then wait without re-swapping until idle or interrupted.
         live = parse_live_session_refusal(output)
         if live is not None and not interrupt:
             restore_all()
@@ -1228,20 +1782,15 @@ def run_worker(
                 return save(
                     "failed_restored",
                     f"The gateway stayed busy with {live_session_phrase(live)} and did not restart in time. Nothing was stopped and the previous bridge plugin was kept.",
+                    swapped_flag=False,
                 )
             save(
                 "waiting_for_idle",
                 f"Waiting for {live_session_phrase(live)} to finish before restarting the gateway…",
                 live_sessions=live,
+                swapped_flag=False,
             )
-            waited = 0.0
-            step = min(0.25, idle_retry_secs)
-            while waited < idle_retry_secs:
-                if _interrupt_flag(root_plugin_dir).is_file():
-                    interrupt = True
-                    break
-                sleep_fn(step)
-                waited += step
+            sleep_or_interrupt()
             continue
 
         # Any other restart failure: restore old files immediately and leave gateway alone.
@@ -1253,15 +1802,20 @@ def run_worker(
         return save(
             "failed_restored",
             f"Could not restart this gateway automatically{detail}. The {prev_label} bridge plugin was restored.",
+            swapped_flag=False,
         )
 
-    # Restart command succeeded — now verify the gateway comes back healthy with the new plugin.
-    save("verifying", f"Waiting for gateway health check on bridge plugin v{to_version}…")
+    # Restart command succeeded — verify the gateway comes back healthy AND the new plugin loaded.
+    save(
+        "verifying",
+        f"Waiting for gateway health check and bridge plugin v{to_version} to load…",
+        swapped_flag=True,
+    )
     deadline = clock_fn() + health_timeout_secs
     last_reason: Optional[str] = None
     healthy = False
     while True:
-        ok, reason = health_fn(hermes_bin, health_url, to_version, to_fingerprint, root_plugin_dir)
+        ok, reason = call_health(to_version, to_fingerprint, restart_started_at)
         if ok:
             healthy = True
             break
@@ -1273,17 +1827,22 @@ def run_worker(
     if healthy:
         _cleanup_work_artifacts(root_plugin_dir, targets)
         prev_label = f" from v{from_version}" if from_version else ""
-        return save("updated", f"Updated bridge plugin{prev_label} to v{to_version}.")
+        return save("updated", f"Updated bridge plugin{prev_label} to v{to_version}.", swapped_flag=False)
 
-    # Health check failed — restore previous plugin copy and restart gateway back onto it.
+    # Health or plugin-load check failed — restore previous plugin copy and restart gateway back onto it.
     prev_label = f"v{from_version}" if from_version else "previous version"
-    save("restoring", f"Gateway did not come back healthy; restoring {prev_label}…")
+    save("restoring", f"Gateway did not come back healthy; restoring {prev_label}…", swapped_flag=True)
     restore_all()
+    restore_started_at = time.time()
+    try:
+        _loaded_marker_file(root_plugin_dir).unlink()
+    except FileNotFoundError:
+        pass
     restart_fn(hermes_bin, True)
     restore_deadline = clock_fn() + RESTORE_VERIFY_TIMEOUT_SECS
     restored_healthy = False
     while True:
-        ok, _ = health_fn(hermes_bin, health_url, from_version, None, root_plugin_dir)
+        ok, _ = call_health(from_version, None, restore_started_at)
         if ok:
             restored_healthy = True
             break
@@ -1303,14 +1862,64 @@ def run_worker(
             f"The gateway did not come back healthy after updating to v{to_version}{reason_tail}. "
             f"The {prev_label} bridge plugin files were restored; check the gateway on its host."
         )
-    return save("failed_restored", msg)
+    return save("failed_restored", msg, swapped_flag=False)
 
 
-def spawn_detached_worker(state_file_path: Path, script_path: Path = Path(__file__).resolve()) -> int:
-    """Spawn ``bridge_update.py --worker <state_file>`` detached from the gateway process group."""
+def _build_detached_worker_command(
+    state_file_path: Path,
+    script_path: Path,
+    *,
+    systemd_scope_fn: Callable[[], Optional[str]] = _linux_systemd_service_scope,
+    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+) -> list[str]:
+    """Build the command that launches the worker outside any systemd service cgroup."""
+    base_cmd = [sys.executable, str(script_path), "--worker", str(state_file_path)]
+    scope = systemd_scope_fn()
+    if scope is None:
+        return base_cmd
+    sd_run = systemd_run_finder()
+    if sd_run is None:
+        raise UpdateError(
+            "cannot_detach",
+            "This gateway runs inside a systemd service and systemd-run was not found to launch an independent update worker. Update the plugin manually on this host.",
+            501,
+        )
+    unit_name = f"iris-bridge-update-{uuid.uuid4().hex[:12]}"
+    if scope == "user":
+        return [sd_run, "--user", "--scope", "--collect", f"--unit={unit_name}", "--", *base_cmd]
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        raise UpdateError(
+            "cannot_detach",
+            "This gateway runs as a non-root systemd system service and cannot launch a separate systemd scope. Update the plugin manually on this host.",
+            501,
+        )
+    return [sd_run, "--scope", "--collect", f"--unit={unit_name}", "--", *base_cmd]
+
+
+def spawn_detached_worker(
+    state_file_path: Path,
+    script_path: Path = Path(__file__).resolve(),
+    *,
+    systemd_scope_fn: Callable[[], Optional[str]] = _linux_systemd_service_scope,
+    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    windows_blocked_fn: Callable[[], bool] = _windows_job_blocks_breakaway,
+) -> int:
+    """Spawn ``bridge_update.py --worker <state_file>`` outside the gateway's service cgroup/job."""
+    if windows_blocked_fn():
+        raise UpdateError(
+            "cannot_detach",
+            "This gateway runs inside a Windows service job that blocks detached update workers. Update the plugin manually on this host.",
+            501,
+        )
+
+    cmd = _build_detached_worker_command(
+        state_file_path,
+        script_path,
+        systemd_scope_fn=systemd_scope_fn,
+        systemd_run_finder=systemd_run_finder,
+    )
     log_path = state_file_path.parent / "worker.log"
     log_fh = open(log_path, "ab")
-    cmd = [sys.executable, str(script_path), "--worker", str(state_file_path)]
     try:
         if os.name == "nt":
             DETACHED_PROCESS = 0x00000008
@@ -1327,8 +1936,14 @@ def spawn_detached_worker(state_file_path: Path, script_path: Path = Path(__file
                     close_fds=True,
                     creationflags=flags,
                 )
-            except OSError:
-                # Some Windows job objects forbid breakaway; retry without that flag.
+            except OSError as exc:
+                # Only drop CREATE_BREAKAWAY_FROM_JOB when NOT inside a kill-on-close job.
+                if windows_blocked_fn():
+                    raise UpdateError(
+                        "cannot_detach",
+                        "Could not detach the update worker from the gateway's Windows service job. Update the plugin manually on this host.",
+                        501,
+                    ) from exc
                 proc = subprocess.Popen(
                     cmd,
                     stdin=subprocess.DEVNULL,
@@ -1381,6 +1996,52 @@ def get_update_status(
     }
 
 
+def _try_acquire_file_lock(lock_path: Path) -> Optional[Any]:
+    """Acquire a non-blocking exclusive OS lock on ``lock_path``. Returns file handle or None."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            if fh.tell() == 0:
+                fh.write(b"0")
+                fh.flush()
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except OSError:
+        fh.close()
+        return None
+
+
+def _release_file_lock(fh: Any) -> None:
+    if fh is None:
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        try:
+            fh.close()
+        except OSError:
+            pass
+
+
 def start_bridge_update(
     payload: Any,
     *,
@@ -1388,13 +2049,16 @@ def start_bridge_update(
     health_url: Optional[str] = None,
     fetcher: Callable[[str, int], bytes] = fetch_official_bytes,
     hermes_finder: Callable[[], Optional[str]] = find_hermes_cli,
+    detach_checker: Callable[[], tuple[bool, Optional[str]]] = _detach_capability,
     worker_spawner: Callable[[Path], int] = spawn_detached_worker,
+    busy_counter: Optional[Callable[[], tuple[int, int]]] = None,
 ) -> tuple[int, dict[str, Any]]:
     """Validate, verify, stage, and start a detached bridge plugin update.
 
     Returns ``(http_status, response_dict)``.
-    A repeated request while an update is already active returns ``200`` with the
-    existing job state and changes nothing.
+    Takes an exclusive lock and records ``downloading`` state before fetching so concurrent
+    requests during the download return ``200`` with ``already_in_progress: True`` and never
+    spawn a second download or worker.
     """
     channel, interrupt = parse_start_request(payload)
 
@@ -1403,42 +2067,96 @@ def start_bridge_update(
     if not root_plugin_dir.is_dir():
         root_plugin_dir = plugin_dir
 
-    # Idempotency: a second request while one is active/waiting changes nothing.
-    existing = read_update_state(root_plugin_dir)
-    if existing is not None and existing.get("status") in ACTIVE_STATUSES:
+    # Acquire exclusive lock (in-process + OS file lock) before checking or downloading.
+    if not _START_THREAD_LOCK.acquire(blocking=False):
+        existing = read_update_state(root_plugin_dir) or {"status": "downloading", "channel": channel}
         return 200, {
             "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
             "already_in_progress": True,
             "update": _sanitize_public_state(existing),
         }
 
-    hermes_bin = hermes_finder()
-    if hermes_bin is None:
-        raise UpdateError(
-            "cannot_restart",
-            "Cannot restart this gateway automatically (the hermes command was not found on this host). Update the plugin manually and restart the gateway service.",
-            501,
-        )
+    lock_fh: Any = None
+    state_path = _state_file(root_plugin_dir)
+    prior_state_raw: Optional[str] = None
+    wrote_downloading = False
+    try:
+        lock_fh = _try_acquire_file_lock(_lock_file(root_plugin_dir))
+        if lock_fh is None:
+            existing = read_update_state(root_plugin_dir) or {"status": "downloading", "channel": channel}
+            return 200, {
+                "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
+                "already_in_progress": True,
+                "update": _sanitize_public_state(existing),
+            }
 
-    targets = discover_target_plugin_dirs(plugin_dir)
-    if not targets:
-        raise UpdateError(
-            "no_targets",
-            "No enabled iris-gateway-bridge plugin folder was found to update.",
-            409,
-        )
+        # Idempotency: a second request while one is active/waiting changes nothing.
+        existing = read_update_state(root_plugin_dir)
+        if existing is not None and existing.get("status") in ACTIVE_STATUSES:
+            return 200, {
+                "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
+                "already_in_progress": True,
+                "update": _sanitize_public_state(existing),
+            }
 
-    pkg = download_verified_package(channel, fetcher=fetcher)
-    loaded_ver = _BRIDGE_INFO.read_plugin_version(root_plugin_dir) if _BRIDGE_INFO else None
-    loaded_fp = _BRIDGE_INFO.compute_code_fingerprint(root_plugin_dir) if _BRIDGE_INFO else None
-    already_current, oldest_ver = check_version_progression(
-        pkg, targets, loaded_version=loaded_ver, loaded_fingerprint=loaded_fp
-    )
-    if already_current:
-        return 200, {
-            "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
-            "already_up_to_date": True,
-            "update": {
+        can_restart, reason = restart_capability(hermes_finder, detach_checker=detach_checker)
+        if not can_restart:
+            raise UpdateError(
+                "cannot_restart",
+                reason or "Cannot restart this gateway automatically. Update the plugin manually on this host.",
+                501,
+            )
+        hermes_bin = hermes_finder()
+        assert hermes_bin is not None
+
+        targets = discover_target_plugin_dirs(plugin_dir)
+        if not targets:
+            raise UpdateError(
+                "no_targets",
+                "No enabled iris-gateway-bridge plugin folder was found to update.",
+                409,
+            )
+
+        if state_path.is_file():
+            try:
+                prior_state_raw = state_path.read_text(encoding="utf-8")
+            except OSError:
+                prior_state_raw = None
+
+        job_id = uuid.uuid4().hex
+        now = int(time.time())
+        downloading_record: dict[str, Any] = {
+            "job_id": job_id,
+            "status": "downloading",
+            "channel": channel,
+            "interrupt": interrupt,
+            "from_version": _BRIDGE_INFO.read_plugin_version(root_plugin_dir) if _BRIDGE_INFO else None,
+            "to_version": None,
+            "to_fingerprint": None,
+            "source_ref": None,
+            "root_plugin_dir": str(root_plugin_dir),
+            "targets": [str(t) for t in targets],
+            "hermes_bin": hermes_bin,
+            "health_url": health_url if _is_loopback_http_url(health_url) else None,
+            "live_sessions": None,
+            "background_tasks": None,
+            "swapped": False,
+            "message": f"Downloading and verifying official {channel} bridge plugin update…",
+            "started_at": now,
+            "updated_at": now,
+            "worker_pid": os.getpid(),
+        }
+        _write_json_atomic(state_path, downloading_record)
+        wrote_downloading = True
+
+        pkg = download_verified_package(channel, fetcher=fetcher)
+        loaded_ver = _BRIDGE_INFO.read_plugin_version(root_plugin_dir) if _BRIDGE_INFO else None
+        loaded_fp = _BRIDGE_INFO.compute_code_fingerprint(root_plugin_dir) if _BRIDGE_INFO else None
+        already_current, oldest_ver = check_version_progression(
+            pkg, targets, loaded_version=loaded_ver, loaded_fingerprint=loaded_fp
+        )
+        if already_current:
+            updated_record = {
                 "status": "updated",
                 "job_id": None,
                 "channel": channel,
@@ -1446,48 +2164,89 @@ def start_bridge_update(
                 "to_version": pkg.version,
                 "message": f"Bridge plugin is already up to date (v{pkg.version}).",
                 "live_sessions": None,
+                "background_tasks": None,
                 "can_interrupt": False,
                 "updated_at": int(time.time()),
-            },
+            }
+            _write_json_atomic(state_path, updated_record)
+            wrote_downloading = False
+            return 200, {
+                "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
+                "already_up_to_date": True,
+                "update": updated_record,
+            }
+
+        stage_verified_package(root_plugin_dir, pkg)
+        try:
+            _interrupt_flag(root_plugin_dir).unlink()
+        except FileNotFoundError:
+            pass
+
+        # Snapshot current live work (running chats + background tasks) before spawning the worker.
+        if busy_counter is not None:
+            rs_now, bg_now = busy_counter()
+        else:
+            rs_now, bg_now = count_running_api_sessions(), count_active_background_tasks()
+        write_busy_snapshot(root_plugin_dir, running_sessions=rs_now, background_tasks=bg_now)
+
+        initial_status = "restarting" if interrupt else ("waiting_for_idle" if (rs_now > 0 or bg_now > 0) else "queued")
+        initial_message = (
+            f"Waiting for {busy_work_phrase(rs_now, bg_now)} to finish before restarting the gateway…"
+            if initial_status == "waiting_for_idle"
+            else f"Starting bridge plugin update to v{pkg.version}…"
+        )
+        state_record: dict[str, Any] = {
+            "job_id": job_id,
+            "status": initial_status,
+            "channel": channel,
+            "interrupt": interrupt,
+            "from_version": oldest_ver,
+            "to_version": pkg.version,
+            "to_fingerprint": pkg.fingerprint,
+            "source_ref": pkg.source_ref,
+            "root_plugin_dir": str(root_plugin_dir),
+            "targets": [str(t) for t in targets],
+            "hermes_bin": hermes_bin,
+            "health_url": health_url if _is_loopback_http_url(health_url) else None,
+            "live_sessions": rs_now or None,
+            "background_tasks": bg_now or None,
+            "swapped": False,
+            "message": initial_message,
+            "started_at": now,
+            "updated_at": int(time.time()),
+            "worker_pid": None,
         }
+        _write_json_atomic(state_path, state_record)
+        pid = worker_spawner(state_path)
+        latest = _read_raw_state_file(root_plugin_dir)
+        if not isinstance(latest, dict) or latest.get("job_id") != job_id or latest.get("worker_pid") is None:
+            state_record["worker_pid"] = pid
+            _write_json_atomic(state_path, state_record)
+        wrote_downloading = False
 
-    stage_verified_package(root_plugin_dir, pkg)
-    try:
-        _interrupt_flag(root_plugin_dir).unlink()
-    except FileNotFoundError:
-        pass
+        if not interrupt and busy_counter is None:
+            _start_busy_monitor(root_plugin_dir, job_id=job_id)
 
-    job_id = uuid.uuid4().hex
-    now = int(time.time())
-    state_path = _state_file(root_plugin_dir)
-    state_record: dict[str, Any] = {
-        "job_id": job_id,
-        "status": "restarting" if interrupt else "queued",
-        "channel": channel,
-        "interrupt": interrupt,
-        "from_version": oldest_ver,
-        "to_version": pkg.version,
-        "to_fingerprint": pkg.fingerprint,
-        "source_ref": pkg.source_ref,
-        "root_plugin_dir": str(root_plugin_dir),
-        "targets": [str(t) for t in targets],
-        "hermes_bin": hermes_bin,
-        "health_url": health_url if _is_loopback_http_url(health_url) else None,
-        "live_sessions": None,
-        "message": f"Starting bridge plugin update to v{pkg.version}…",
-        "started_at": now,
-        "updated_at": now,
-        "worker_pid": None,
-    }
-    _write_json_atomic(state_path, state_record)
-    pid = worker_spawner(state_path)
-    state_record["worker_pid"] = pid
-    _write_json_atomic(state_path, state_record)
-
-    return 202, {
-        "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
-        "update": _sanitize_public_state(state_record),
-    }
+        return 202, {
+            "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
+            "update": _sanitize_public_state(state_record),
+        }
+    except Exception:
+        # Roll back the temporary downloading marker on any failure before worker spawn.
+        if wrote_downloading:
+            try:
+                if prior_state_raw is not None:
+                    tmp = state_path.with_suffix(".json.tmp")
+                    tmp.write_text(prior_state_raw, encoding="utf-8")
+                    os.replace(tmp, state_path)
+                else:
+                    state_path.unlink()
+            except OSError:
+                pass
+        raise
+    finally:
+        _release_file_lock(lock_fh)
+        _START_THREAD_LOCK.release()
 
 
 def interrupt_bridge_update(

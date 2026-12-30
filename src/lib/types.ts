@@ -384,7 +384,8 @@ export type BridgeUpdateJobStatus =
   | 'verifying'
   | 'restoring'
   | 'updated'
-  | 'failed_restored';
+  | 'failed_restored'
+  | 'failed';
 
 export interface BridgeUpdateJobState {
   status: BridgeUpdateJobStatus | string;
@@ -394,6 +395,7 @@ export interface BridgeUpdateJobState {
   toVersion?: string | null;
   message?: string | null;
   liveSessions?: number | null;
+  backgroundTasks?: number | null;
   canInterrupt?: boolean;
   updatedAt?: number | null;
 }
@@ -461,7 +463,8 @@ export interface BridgeUpdatePlan {
   online: boolean;
   bridgeState: BridgePluginState;
   fromVersion: string | null;
-  toVersion: string;
+  toVersion: string | null;
+  bundledVersion?: string;
   fingerprintMismatch?: boolean;
   behindAgents: string[];
   selfUpdateSupported: boolean;

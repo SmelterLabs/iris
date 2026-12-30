@@ -260,6 +260,7 @@ def test_refuses_downgrade_and_missing_stable_checksum(tmp_path):
             plugin_dir=root_plugin,
             fetcher=fake_fetch,
             hermes_finder=lambda: "/usr/bin/hermes",
+            detach_checker=lambda: (True, None),
             worker_spawner=lambda _p: 99999,
         )
     assert exc.value.code == "version_downgrade"
@@ -372,7 +373,9 @@ def test_busy_gateway_waits_repeated_request_changes_nothing_and_interrupt_proce
         plugin_dir=root_plugin,
         fetcher=fetcher,
         hermes_finder=lambda: "/usr/bin/hermes",
+        detach_checker=lambda: (True, None),
         worker_spawner=lambda p: (spawned_states.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
     )
     assert status == 202
     assert len(spawned_states) == 1
@@ -384,7 +387,9 @@ def test_busy_gateway_waits_repeated_request_changes_nothing_and_interrupt_proce
         plugin_dir=root_plugin,
         fetcher=fetcher,
         hermes_finder=lambda: "/usr/bin/hermes",
+        detach_checker=lambda: (True, None),
         worker_spawner=lambda p: (spawned_states.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
     )
     assert status2 == 200
     assert resp2["already_in_progress"] is True
@@ -459,7 +464,9 @@ def test_failed_health_check_restores_previous_plugin_across_all_profiles(tmp_pa
         plugin_dir=root_plugin,
         fetcher=fetcher,
         hermes_finder=lambda: "/usr/bin/hermes",
+        detach_checker=lambda: (True, None),
         worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
     )
 
     now = [0.0]
@@ -538,7 +545,19 @@ def test_disposable_gateway_detached_worker_survives_client_closing(tmp_path):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 
-    # Disposable fake `hermes` script: refuses while busy.flag exists, succeeds once cleared.
+    # Disposable fake `hermes` script: refuses while busy.flag exists; once idle, simulates a
+    # gateway restart that imports the installed plugin and writes `.iris-update/loaded.json`.
+    marker_helper = tmp_path / "record_loaded.py"
+    bridge_update_src = Path(__file__).resolve().parents[1] / "bridge_update.py"
+    marker_helper.write_text(
+        f"import importlib.util, pathlib, sys\n"
+        f"spec = importlib.util.spec_from_file_location('bu', r'{bridge_update_src}')\n"
+        f"mod = importlib.util.module_from_spec(spec)\n"
+        f"sys.modules['bu'] = mod\n"
+        f"spec.loader.exec_module(mod)\n"
+        f"mod.record_plugin_loaded(pathlib.Path(r'{root_plugin}'))\n",
+        encoding="utf-8",
+    )
     fake_hermes = tmp_path / ("fake_hermes.cmd" if os.name == "nt" else "fake_hermes.sh")
     if os.name == "nt":
         fake_hermes.write_text(
@@ -547,6 +566,7 @@ def test_disposable_gateway_detached_worker_survives_client_closing(tmp_path):
             f"  echo Refusing to restart the gateway: 1 live session^(s^) would be interrupted.\r\n"
             f"  exit /b 1\r\n"
             f")\r\n"
+            f"\"{sys.executable}\" \"{marker_helper}\" || exit /b 1\r\n"
             f"echo restarted>\"{restarted_flag}\"\r\n"
             f"exit /b 0\r\n",
             encoding="utf-8",
@@ -558,6 +578,7 @@ def test_disposable_gateway_detached_worker_survives_client_closing(tmp_path):
             f"  echo 'Refusing to restart the gateway: 1 live session(s) would be interrupted.'\n"
             f"  exit 1\n"
             f"fi\n"
+            f"\"{sys.executable}\" \"{marker_helper}\" || exit 1\n"
             f"echo restarted > \"{restarted_flag}\"\n"
             f"exit 0\n",
             encoding="utf-8",
@@ -590,6 +611,9 @@ def test_disposable_gateway_detached_worker_survives_client_closing(tmp_path):
             health_url=f"http://127.0.0.1:{port}/health",
             fetcher=fetcher,
             hermes_finder=lambda: str(fake_hermes),
+            detach_checker=lambda: (True, None),
+            worker_spawner=lambda p: mod.spawn_detached_worker(p, windows_blocked_fn=lambda: False),
+            busy_counter=lambda: (0, 0),
         )
         assert status == 202
         assert resp["update"]["status"] == "queued"
@@ -612,6 +636,9 @@ def test_disposable_gateway_detached_worker_survives_client_closing(tmp_path):
             health_url=f"http://127.0.0.1:{port}/health",
             fetcher=fetcher,
             hermes_finder=lambda: str(fake_hermes),
+            detach_checker=lambda: (True, None),
+            worker_spawner=lambda p: mod.spawn_detached_worker(p, windows_blocked_fn=lambda: False),
+            busy_counter=lambda: (0, 0),
         )
         assert status2 == 200
         assert resp2["already_in_progress"] is True
@@ -630,3 +657,371 @@ def test_disposable_gateway_detached_worker_survives_client_closing(tmp_path):
         assert "MARKER = 'v15-live'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
     finally:
         server.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# PR review regression tests: background tasks, no swap while waiting,
+# plugin load verification, download concurrency lock, service detachment
+# ---------------------------------------------------------------------------
+
+
+def _stable_fetcher(mod, files: dict[str, bytes]):
+    archive, sha = _make_stable_archive(files)
+    release_json = json.dumps(
+        {
+            "tag_name": "v0.7.0",
+            "assets": [
+                {
+                    "name": mod.ARCHIVE_ASSET_NAME,
+                    "browser_download_url": "https://github.com/SmelterLabs/iris/releases/download/v0.7.0/iris-gateway-bridge.tar.gz",
+                    "digest": f"sha256:{sha}",
+                },
+                {
+                    "name": mod.CHECKSUM_ASSET_NAME,
+                    "browser_download_url": "https://github.com/SmelterLabs/iris/releases/download/v0.7.0/iris-gateway-bridge.tar.gz.sha256",
+                },
+            ],
+        }
+    ).encode("utf-8")
+
+    def fetcher(url: str, _max: int) -> bytes:
+        if url.endswith("/releases/latest"):
+            return release_json
+        if url.endswith(".sha256"):
+            return f"{sha}  {mod.ARCHIVE_ASSET_NAME}\n".encode("utf-8")
+        return archive
+
+    return fetcher
+
+
+def test_waits_for_background_tasks_without_swapping_live_files(tmp_path):
+    """Default wait path waits for running background tasks (even with 0 live chats)
+    and NEVER swaps staged files into the live plugin directory while waiting."""
+    mod = _load_mod()
+    _, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14")
+    fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.0", "v15"))
+
+    spawned: list[Path] = []
+    status, resp = mod.start_bridge_update(
+        {"channel": "stable", "interrupt": False},
+        plugin_dir=root_plugin,
+        fetcher=fetcher,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        detach_checker=lambda: (True, None),
+        worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 2),
+    )
+    assert status == 202
+    assert resp["update"]["status"] == "waiting_for_idle"
+    assert resp["update"]["background_tasks"] == 2
+    assert "2 background tasks" in resp["update"]["message"]
+    # Live plugin directory is untouched before the worker even starts.
+    assert "MARKER = 'v14'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+
+    # Worker observes 2 background tasks for 2 ticks, then 0; hermes restart is NEVER called while busy.
+    ticks = [(0, 2), (0, 1), (0, 0)]
+    tick_idx = [0]
+    restart_calls: list[bool] = []
+    now = [0.0]
+
+    def busy_probe() -> tuple[int, int]:
+        idx = min(tick_idx[0], len(ticks) - 1)
+        return ticks[idx]
+
+    def fake_sleep(secs: float) -> None:
+        now[0] += secs
+        # Across every waiting tick, live files MUST remain untouched at v14.
+        assert "MARKER = 'v14'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+        st = mod.read_update_state(root_plugin)
+        assert st is not None and st["status"] == "waiting_for_idle"
+        assert st["background_tasks"] in (1, 2)
+        if now[0] >= (tick_idx[0] + 1) * 1.0:
+            tick_idx[0] += 1
+
+    def fake_restart(_bin: str, interrupt: bool) -> tuple[int, str]:
+        restart_calls.append(interrupt)
+        # By the time restart runs, the new files must have been swapped in once.
+        assert "MARKER = 'v15'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+        return 0, "Restarted."
+
+    result = mod.run_worker(
+        spawned[0],
+        run_restart=fake_restart,
+        check_health=lambda *_a: (True, None),
+        busy_probe=busy_probe,
+        sleep_fn=fake_sleep,
+        clock_fn=lambda: now[0],
+        idle_retry_secs=1.0,
+    )
+    assert restart_calls == [False]
+    assert result["status"] == "updated"
+    assert "MARKER = 'v15'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+
+
+def test_plugin_load_failure_with_healthy_gateway_restores_old_copy(tmp_path):
+    """If `/health` returns 200 and new files are on disk, but the new plugin raises on import
+    so no post-restart `loaded.json` appears, the worker rolls back to the previous copy."""
+    mod = _load_mod()
+    _, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14")
+    # Pre-existing stale marker from v0.14.0 must not fool verification after restart.
+    mod.record_plugin_loaded(root_plugin, loaded_at=time.time() - 60.0)
+
+    class _HealthHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            body = json.dumps({"status": "ok"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    server = _Server(("127.0.0.1", 0), _HealthHandler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    try:
+        fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.0", "v15-raises-on-import"))
+        spawned: list[Path] = []
+        mod.start_bridge_update(
+            {"channel": "stable", "interrupt": True},
+            plugin_dir=root_plugin,
+            health_url=f"http://127.0.0.1:{port}/health",
+            fetcher=fetcher,
+            hermes_finder=lambda: "/usr/bin/hermes",
+            detach_checker=lambda: (True, None),
+            worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+            busy_counter=lambda: (0, 0),
+        )
+
+        restart_calls = [0]
+        now = [0.0]
+
+        def fake_restart(_bin: str, _interrupt: bool) -> tuple[int, str]:
+            restart_calls[0] += 1
+            if restart_calls[0] == 1:
+                # Gateway boots (`/health` stays 200), but v0.15.0 raises on import -> NO loaded.json!
+                return 0, "Restarted."
+            # Second restart (after rollback): v0.14.0 loads cleanly and writes loaded.json.
+            mod.record_plugin_loaded(root_plugin)
+            return 0, "Restarted."
+
+        # Note: `check_health=None` exercises the REAL `_default_check_health` against `/health` + `loaded.json`.
+        result = mod.run_worker(
+            spawned[0],
+            run_restart=fake_restart,
+            check_health=None,
+            busy_probe=lambda: (0, 0),
+            sleep_fn=lambda s: now.__setitem__(0, now[0] + s),
+            clock_fn=lambda: now[0],
+            health_timeout_secs=1.0,
+            health_poll_secs=0.5,
+        )
+        assert restart_calls[0] == 2
+        assert result["status"] == "failed_restored"
+        assert "did not report loading" in result["message"].lower()
+        assert "v0.14.0" in result["message"]
+        assert "MARKER = 'v14'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+    finally:
+        server.shutdown()
+
+
+def test_concurrent_start_during_download_spawns_only_one_worker(tmp_path):
+    """A second start request arriving while the first is still downloading returns 200
+    `already_in_progress: True` and never runs a second download or spawns a second worker."""
+    mod = _load_mod()
+    _, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14")
+    base_fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.0", "v15"))
+
+    entered_fetch = threading.Event()
+    release_fetch = threading.Event()
+    fetch_calls = [0]
+    spawn_calls = [0]
+
+    def slow_fetcher(url: str, max_bytes: int) -> bytes:
+        if url.endswith("/releases/latest"):
+            fetch_calls[0] += 1
+            entered_fetch.set()
+            assert release_fetch.wait(timeout=5.0)
+        return base_fetcher(url, max_bytes)
+
+    first_result: list[tuple[int, dict]] = []
+    first_error: list[BaseException] = []
+
+    def run_first():
+        try:
+            first_result.append(
+                mod.start_bridge_update(
+                    {"channel": "stable"},
+                    plugin_dir=root_plugin,
+                    fetcher=slow_fetcher,
+                    hermes_finder=lambda: "/usr/bin/hermes",
+                    detach_checker=lambda: (True, None),
+                    worker_spawner=lambda _p: (spawn_calls.__setitem__(0, spawn_calls[0] + 1), os.getpid())[1],
+                    busy_counter=lambda: (0, 0),
+                )
+            )
+        except BaseException as exc:  # pragma: no cover
+            first_error.append(exc)
+
+    t1 = threading.Thread(target=run_first)
+    t1.start()
+    assert entered_fetch.wait(timeout=5.0)
+
+    # Second concurrent start arrives while first is blocked inside download.
+    status2, resp2 = mod.start_bridge_update(
+        {"channel": "stable"},
+        plugin_dir=root_plugin,
+        fetcher=slow_fetcher,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        detach_checker=lambda: (True, None),
+        worker_spawner=lambda _p: (spawn_calls.__setitem__(0, spawn_calls[0] + 1), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
+    )
+    assert status2 == 200
+    assert resp2["already_in_progress"] is True
+    assert resp2["update"]["status"] == "downloading"
+
+    release_fetch.set()
+    t1.join(timeout=5.0)
+    assert not first_error
+    assert len(first_result) == 1
+    assert first_result[0][0] == 202
+    assert fetch_calls[0] == 1
+    assert spawn_calls[0] == 1
+
+
+def test_systemd_and_windows_job_detach_guards(tmp_path):
+    """Under systemd, the worker is launched in a transient `systemd-run --scope` unit;
+    when detachment is impossible (missing systemd-run or kill-on-close Windows job), start refuses cleanly."""
+    mod = _load_mod()
+    _, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14")
+    state_path = root_plugin / ".iris-update" / "state.json"
+    script_path = Path(__file__).resolve().parents[1] / "bridge_update.py"
+
+    # Detect user and system systemd service scopes from cgroup text.
+    assert mod._linux_systemd_service_scope("0::/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway.service\n") == "user"
+    assert mod._linux_systemd_service_scope("0::/system.slice/hermes-gateway.service\n") == "system"
+    assert mod._linux_systemd_service_scope("0::/user.slice/user-1000.slice/session-1.scope\n") is None
+
+    # User systemd service -> wraps worker command in `systemd-run --user --scope --collect`.
+    cmd = mod._build_detached_worker_command(
+        state_path,
+        script_path,
+        systemd_scope_fn=lambda: "user",
+        systemd_run_finder=lambda: "/usr/bin/systemd-run",
+    )
+    assert cmd[:4] == ["/usr/bin/systemd-run", "--user", "--scope", "--collect"]
+    assert "--worker" in cmd
+
+    # Missing `systemd-run` inside a systemd service -> refuses cleanly before touching files.
+    can_detach, reason = mod._detach_capability(
+        systemd_scope_fn=lambda: "user",
+        systemd_run_finder=lambda: None,
+        windows_blocked_fn=lambda: False,
+    )
+    assert not can_detach
+    assert reason and "systemd-run" in reason
+
+    with pytest.raises(mod.UpdateError) as exc:
+        mod.start_bridge_update(
+            {"channel": "stable"},
+            plugin_dir=root_plugin,
+            hermes_finder=lambda: "/usr/bin/hermes",
+            detach_checker=lambda: (can_detach, reason),
+        )
+    assert exc.value.code == "cannot_restart"
+    assert "MARKER = 'v14'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+
+    # Windows kill-on-close job blocking breakaway -> refuses cleanly.
+    win_ok, win_reason = mod._detach_capability(
+        systemd_scope_fn=lambda: None,
+        windows_blocked_fn=lambda: True,
+    )
+    assert not win_ok
+    assert win_reason and "Windows service job" in win_reason
+
+
+def test_startup_reconciliation_restores_or_marks_honestly(tmp_path):
+    """When a detached worker dies unexpectedly:
+    - if the new plugin actually loaded, mark `updated`;
+    - if files were swapped and backups exist, ACTUALLY restore backups before marking `failed_restored`;
+    - if files were swapped and backups are missing, mark `failed` honestly (never `failed_restored`)."""
+    mod = _load_mod()
+    _, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14")
+    state_path = mod._state_file(root_plugin)
+
+    # Case A: Dead worker + swapped files + backup present -> ACTUALLY restores backup files.
+    mod.backup_plugin_dir(root_plugin)
+    (root_plugin / "__init__.py").write_text("MARKER = 'v15-half-written'\n", encoding="utf-8")
+    mod._write_json_atomic(
+        state_path,
+        {
+            "job_id": "job-a",
+            "status": "restarting",
+            "channel": "stable",
+            "from_version": "0.14.0",
+            "to_version": "0.15.0",
+            "to_fingerprint": "f" * 64,
+            "root_plugin_dir": str(root_plugin),
+            "targets": [str(root_plugin)],
+            "swapped": True,
+            "started_at": time.time() - 30.0,
+            "worker_pid": 999999,
+        },
+    )
+    reconciled_a = mod.reconcile_interrupted_update(
+        root_plugin, loaded_version="0.14.0", loaded_fingerprint="0" * 64, force_dead_worker=True
+    )
+    assert reconciled_a is not None and reconciled_a["status"] == "failed_restored"
+    assert "MARKER = 'v14'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+
+    # Case B: Dead worker + swapped files + NO backup -> marks `failed`, never falsely `failed_restored`.
+    (root_plugin / "__init__.py").write_text("MARKER = 'v15-unbacked'\n", encoding="utf-8")
+    mod._write_json_atomic(
+        state_path,
+        {
+            "job_id": "job-b",
+            "status": "verifying",
+            "channel": "stable",
+            "from_version": "0.14.0",
+            "to_version": "0.15.0",
+            "to_fingerprint": "f" * 64,
+            "root_plugin_dir": str(root_plugin),
+            "targets": [str(root_plugin)],
+            "swapped": True,
+            "started_at": time.time() - 30.0,
+            "worker_pid": 999999,
+        },
+    )
+    reconciled_b = mod.reconcile_interrupted_update(
+        root_plugin, loaded_version="0.14.0", loaded_fingerprint="0" * 64, force_dead_worker=True
+    )
+    assert reconciled_b is not None and reconciled_b["status"] == "failed"
+
+    # Case C: Dead worker + new plugin actually loaded -> marks `updated` and cleans up.
+    mod._write_json_atomic(
+        state_path,
+        {
+            "job_id": "job-c",
+            "status": "verifying",
+            "channel": "stable",
+            "from_version": "0.14.0",
+            "to_version": "0.15.0",
+            "to_fingerprint": "e" * 64,
+            "root_plugin_dir": str(root_plugin),
+            "targets": [str(root_plugin)],
+            "swapped": True,
+            "started_at": time.time() - 30.0,
+            "worker_pid": 999999,
+        },
+    )
+    reconciled_c = mod.reconcile_interrupted_update(
+        root_plugin, loaded_version="0.15.0", loaded_fingerprint="e" * 64, force_dead_worker=True
+    )
+    assert reconciled_c is not None and reconciled_c["status"] == "updated"

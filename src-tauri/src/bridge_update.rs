@@ -43,7 +43,7 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// Brief hand-off window when handing companion gateway updates off before Iris closes/restarts.
 /// One unresponsive gateway must never stall or block the Iris update itself.
-const COMPANION_HANDOFF_TIMEOUT: Duration = Duration::from_secs(12);
+const COMPANION_HANDOFF_TIMEOUT: Duration = Duration::from_secs(15);
 /// Batch results expire automatically after 24 hours so stale banners never linger forever.
 const BATCH_TTL_SECS: u64 = 24 * 60 * 60;
 const BATCH_FILE_NAME: &str = "bridge-update-batch.json";
@@ -82,7 +82,11 @@ pub struct BridgeUpdatePlan {
     pub online: bool,
     pub bridge_state: BridgePluginState,
     pub from_version: Option<String>,
-    pub to_version: String,
+    /// Actual version the gateway will install for this channel, or `None` when not known beforehand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_version: Option<String>,
+    /// Version compiled into this Iris build (shown for context, never misrepresented as the remote target).
+    pub bundled_version: String,
     #[serde(default)]
     pub fingerprint_mismatch: bool,
     #[serde(default)]
@@ -512,6 +516,12 @@ pub async fn inspect_host_bridge_update_inner(
     let channel = validate_channel(None, &cfg.ui.update_channel)
         .unwrap_or("stable")
         .to_string();
+    let parsed_channel = crate::updater::UpdateChannel::parse(Some(&channel));
+    let target_version = crate::updater::resolve_target_plugin_version_for_channel(
+        parsed_channel,
+        state.deploy.effective_repo_dir().as_deref(),
+    )
+    .await;
 
     Ok(BridgeUpdatePlan {
         host_id: host.id.clone(),
@@ -520,7 +530,8 @@ pub async fn inspect_host_bridge_update_inner(
         online: health.online,
         bridge_state: bridge.state,
         from_version: bridge.version,
-        to_version: bridge.expected_version,
+        to_version: target_version,
+        bundled_version: bridge.expected_version,
         fingerprint_mismatch: bridge.fingerprint_mismatch,
         behind_agents: bridge.behind_agents,
         self_update_supported: bridge.self_update_supported,

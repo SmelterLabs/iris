@@ -480,15 +480,19 @@ export function describeHostBridgeUpdateState(
         canInterrupt: false,
       };
     case 'waiting_for_idle': {
-      const live = state.liveSessions;
+      const live = typeof state.liveSessions === 'number' && state.liveSessions > 0 ? state.liveSessions : 0;
+      const bg = typeof state.backgroundTasks === 'number' && state.backgroundTasks > 0 ? state.backgroundTasks : 0;
+      const parts: string[] = [];
+      if (live > 0) parts.push(countLabel(live, 'live chat'));
+      if (bg > 0) parts.push(countLabel(bg, 'background task'));
       const title =
-        typeof live === 'number' && live > 0
-          ? `Waiting for ${countLabel(live, 'live chat')} to finish before restarting`
+        parts.length > 0
+          ? `Waiting for ${parts.join(' and ')} to finish before restarting`
           : 'Waiting for running work to finish before restarting';
       const detail =
         msg && !msg.toLowerCase().startsWith('waiting for ')
           ? msg
-          : 'The gateway will restart on its own once live chats finish, even if you close Iris.';
+          : 'The gateway will restart on its own once running work finishes, even if you close Iris.';
       return {
         status: state.status,
         tone: 'warn',
@@ -530,6 +534,15 @@ export function describeHostBridgeUpdateState(
         status: state.status,
         tone: 'err',
         title: 'Update failed — previous bridge plugin restored',
+        detail: msg,
+        active: false,
+        canInterrupt: false,
+      };
+    case 'failed':
+      return {
+        status: state.status,
+        tone: 'err',
+        title: 'Update failed — manual check needed',
         detail: msg,
         active: false,
         canInterrupt: false,

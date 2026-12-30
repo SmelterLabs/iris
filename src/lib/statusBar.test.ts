@@ -982,4 +982,70 @@ describe('gateway bridge plugin update signal', () => {
     expect(singleFail?.tone).toBe('danger');
     expect(singleFail?.text).toBe('Plugin restored · Staging Box');
   });
+
+  it('reconciles a handoff_failed timeout against a newer live downloading, waiting, or restored job', () => {
+    const now = 2_000_000;
+    const timedOutBatch = {
+      channel: 'main',
+      startedAtSecs: now - 40,
+      entries: [
+        {
+          hostId: 'h-slow',
+          hostName: 'Slow Box',
+          handoff: 'handoff_failed' as const,
+          detail: 'Gateway did not answer in time before Iris restarted.',
+        },
+      ],
+    };
+
+    // Gateway kept going and is now waiting for a background task -> shows waiting, not failed.
+    const waitingNow = describeBridgeUpdate(
+      [
+        host({
+          hostId: 'h-slow',
+          name: 'Slow Box',
+          bridgePlugin: {
+            state: 'behind',
+            version: '0.14.0',
+            expectedVersion: '0.15.0',
+            updateState: {
+              status: 'waiting_for_idle',
+              backgroundTasks: 2,
+              updatedAt: now - 10,
+            },
+          },
+        }),
+      ],
+      timedOutBatch,
+      now,
+    );
+    expect(waitingNow?.tone).toBe('warn');
+    expect(waitingNow?.text).toBe('Plugin waiting · Slow Box');
+    expect(waitingNow?.tooltip).toContain('waiting for 2 background tasks to finish');
+
+    // Gateway finished restoring after a bad health check -> shows restored, not handoff failed.
+    const restoredNow = describeBridgeUpdate(
+      [
+        host({
+          hostId: 'h-slow',
+          name: 'Slow Box',
+          bridgePlugin: {
+            state: 'behind',
+            version: '0.14.0',
+            expectedVersion: '0.15.0',
+            updateState: {
+              status: 'failed_restored',
+              message: 'New plugin failed to load; v0.14.0 restored.',
+              updatedAt: now - 5,
+            },
+          },
+        }),
+      ],
+      timedOutBatch,
+      now,
+    );
+    expect(restoredNow?.tone).toBe('danger');
+    expect(restoredNow?.text).toBe('Plugin restored · Slow Box');
+    expect(restoredNow?.tooltip).toContain('New plugin failed to load; v0.14.0 restored.');
+  });
 });

@@ -295,6 +295,70 @@ async fn fetch_stable_target_plugin_version(client: &reqwest::Client, tag: &str)
     parse_plugin_yaml_version(&text)
 }
 
+/// Best-effort lookup of the actual bridge plugin version a gateway will install for `channel`.
+/// Never substitutes the locally bundled version when the remote target cannot be queried.
+pub(crate) async fn resolve_target_plugin_version_for_channel(
+    channel: UpdateChannel,
+    repo_dir: Option<&Path>,
+) -> Option<String> {
+    match channel {
+        UpdateChannel::Main => {
+            if let Some(dir) = repo_dir {
+                let dir_owned = dir.to_path_buf();
+                let local_ver = tokio::task::spawn_blocking(move || {
+                    let target_ref =
+                        if run_git(&dir_owned, &["rev-parse", "--verify", "origin/main"]).is_ok() {
+                            "origin/main"
+                        } else {
+                            "HEAD"
+                        };
+                    git_target_plugin_info(&dir_owned, target_ref).0
+                })
+                .await
+                .ok()
+                .flatten();
+                if local_ver.is_some() {
+                    return local_ver;
+                }
+            }
+            let client = build_http_client().ok()?;
+            let url = format!(
+                "https://raw.githubusercontent.com/{GITHUB_REPO}/main/plugins/iris-gateway-bridge/plugin.yaml"
+            );
+            let resp = client
+                .get(&url)
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let text = resp.text().await.ok()?;
+            parse_plugin_yaml_version(&text)
+        }
+        UpdateChannel::Stable => {
+            let client = build_http_client().ok()?;
+            let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+            let resp = client
+                .get(&url)
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let release = resp.json::<GitHubRelease>().await.ok()?;
+            let tag = release.tag_name.trim();
+            if tag.is_empty() {
+                return None;
+            }
+            fetch_stable_target_plugin_version(&client, tag).await
+        }
+    }
+}
+
 pub async fn check_for_updates(
     channel: UpdateChannel,
     deploy: &Arc<DeployManager>,

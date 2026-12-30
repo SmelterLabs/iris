@@ -58,6 +58,8 @@ pub struct BridgeUpdateJobState {
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_sessions: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_tasks: Option<u32>,
     #[serde(default)]
     pub can_interrupt: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -238,6 +240,11 @@ pub fn parse_update_job_state(raw: &Value) -> Option<BridgeUpdateJobState> {
         live_sessions: obj
             .get("live_sessions")
             .or_else(|| obj.get("liveSessions"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        background_tasks: obj
+            .get("background_tasks")
+            .or_else(|| obj.get("backgroundTasks"))
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok()),
         can_interrupt: obj
@@ -719,6 +726,7 @@ mod tests {
                 "update_state": {
                     "status": "waiting_for_idle",
                     "live_sessions": 2,
+                    "background_tasks": 1,
                     "can_interrupt": true,
                     "message": "Waiting for 2 running chats"
                 }
@@ -740,6 +748,7 @@ mod tests {
                     to_version: None,
                     message: Some("Waiting for 2 running chats".into()),
                     live_sessions: Some(2),
+                    background_tasks: Some(1),
                     can_interrupt: true,
                     updated_at: None,
                 }),

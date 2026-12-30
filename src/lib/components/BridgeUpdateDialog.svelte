@@ -38,8 +38,10 @@
         : fmtVer(plan.fromVersion)
       : '…',
   );
-  const toLabel = $derived(plan?.toVersion ? fmtVer(plan.toVersion) : 'latest');
   const channelLabel = $derived(plan?.channel === 'main' ? 'Main' : 'Stable');
+  const toLabel = $derived(
+    plan?.toVersion ? fmtVer(plan.toVersion) : `latest on ${channelLabel}`,
+  );
 
   const runningChats = $derived(plan?.runningChats ?? []);
   const runningTasks = $derived(plan?.runningTasks ?? []);
@@ -186,8 +188,8 @@
 
           <div class="iris-hairline-t pt-2.5 space-y-2">
             <p class="text-[11px] iris-muted">
-              By default, the restart waits until running chats finish. You can leave this page or
-              close Iris once it starts.
+              By default, the restart waits until running chats and background tasks finish. You
+              can leave this page or close Iris once it starts.
             </p>
             <label class="flex items-start gap-2 cursor-pointer select-none">
               <input

@@ -1503,6 +1503,7 @@ const handlers: Record<string, Handler> = {
       bridgeState: 'current',
       fromVersion: '0.14.0',
       toVersion: '0.14.0',
+      bundledVersion: '0.14.0',
       fingerprintMismatch: false,
       behindAgents: [],
       selfUpdateSupported: true,

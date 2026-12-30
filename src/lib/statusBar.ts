@@ -700,34 +700,8 @@ export function evaluateBridgeUpdateBatch(
       job?.updatedAt && job.updatedAt >= batch.startedAtSecs - 10,
     );
 
-    if (entry.handoff === 'handoff_failed') {
-      if (liveOnline && bp?.state === 'current' && job?.status === 'updated' && jobUpdatedAfterBatch) {
-        return {
-          hostId: entry.hostId,
-          hostName: entry.hostName,
-          kind: 'updated',
-          summary: job.message?.trim() || 'updated',
-        };
-      }
-      return {
-        hostId: entry.hostId,
-        hostName: entry.hostName,
-        kind: 'handoff_failed',
-        summary: entry.detail?.trim() || 'could not start update',
-      };
-    }
-
-    if (entry.handoff === 'already_current') {
-      return {
-        hostId: entry.hostId,
-        hostName: entry.hostName,
-        kind: 'updated',
-        summary: 'already current',
-      };
-    }
-
-    // `handed_off` — reconcile against the gateway's live durable state.
-    if (liveOnline && job) {
+    const describeLiveJob = (): BatchGatewayOutcome | null => {
+      if (!liveOnline || !job) return null;
       if (job.status === 'failed_restored') {
         return {
           hostId: entry.hostId,
@@ -736,11 +710,23 @@ export function evaluateBridgeUpdateBatch(
           summary: job.message?.trim() || 'failed and previous plugin restored',
         };
       }
+      if (job.status === 'failed') {
+        return {
+          hostId: entry.hostId,
+          hostName: entry.hostName,
+          kind: 'handoff_failed',
+          summary: job.message?.trim() || 'update failed — manual check needed',
+        };
+      }
       if (job.status === 'waiting_for_idle') {
-        const live = job.liveSessions;
+        const live = typeof job.liveSessions === 'number' && job.liveSessions > 0 ? job.liveSessions : 0;
+        const bg = typeof job.backgroundTasks === 'number' && job.backgroundTasks > 0 ? job.backgroundTasks : 0;
+        const parts: string[] = [];
+        if (live > 0) parts.push(`${live} live chat${live === 1 ? '' : 's'}`);
+        if (bg > 0) parts.push(`${bg} background task${bg === 1 ? '' : 's'}`);
         const waitingText =
-          typeof live === 'number' && live > 0
-            ? `waiting for ${live} live chat${live === 1 ? '' : 's'} to finish`
+          parts.length > 0
+            ? `waiting for ${parts.join(' and ')} to finish`
             : 'waiting for running work to finish';
         return {
           hostId: entry.hostId,
@@ -766,7 +752,36 @@ export function evaluateBridgeUpdateBatch(
           summary: toVer ? `updated to v${toVer.replace(/^[vV]/, '')}` : 'updated',
         };
       }
+      return null;
+    };
+
+    if (entry.handoff === 'handoff_failed') {
+      // A slow download (e.g. Main tarball) can outlast the brief hand-off window while the
+      // gateway still accepts and runs the job; reconcile against any live job newer than the batch.
+      if (jobUpdatedAfterBatch) {
+        const reconciled = describeLiveJob();
+        if (reconciled) return reconciled;
+      }
+      return {
+        hostId: entry.hostId,
+        hostName: entry.hostName,
+        kind: 'handoff_failed',
+        summary: entry.detail?.trim() || 'could not start update',
+      };
     }
+
+    if (entry.handoff === 'already_current') {
+      return {
+        hostId: entry.hostId,
+        hostName: entry.hostName,
+        kind: 'updated',
+        summary: 'already current',
+      };
+    }
+
+    // `handed_off` — reconcile against the gateway's live durable state.
+    const liveOutcome = describeLiveJob();
+    if (liveOutcome) return liveOutcome;
 
     if (liveOnline && bp?.state === 'current') {
       const ver = bp.version?.trim();

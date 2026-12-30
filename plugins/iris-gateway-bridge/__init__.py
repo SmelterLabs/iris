@@ -589,3 +589,12 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
         delegation_models.install_delegation_provider(ctx)
     except Exception as exc:
         logger.warning("iris-gateway-bridge: delegation provider unavailable: %s", exc)
+    try:
+        # Record successful plugin load (used by bridge_update health verification) and
+        # reconcile any interrupted self-update whose detached worker exited unexpectedly.
+        from . import bridge_update
+
+        bridge_update.record_plugin_loaded()
+        bridge_update.reconcile_interrupted_update()
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: bridge update load marker unavailable: %s", exc)

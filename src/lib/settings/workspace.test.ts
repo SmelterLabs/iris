@@ -711,5 +711,44 @@ describe('describeHostBridgePlugin', () => {
       canInterrupt: false,
       title: 'Update failed — previous bridge plugin restored',
     });
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'waiting_for_idle',
+        backgroundTasks: 2,
+        canInterrupt: true,
+      }),
+    ).toMatchObject({
+      status: 'waiting_for_idle',
+      tone: 'warn',
+      active: true,
+      canInterrupt: true,
+      title: 'Waiting for 2 background tasks to finish before restarting',
+    });
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'waiting_for_idle',
+        liveSessions: 1,
+        backgroundTasks: 2,
+        canInterrupt: true,
+      }),
+    ).toMatchObject({
+      status: 'waiting_for_idle',
+      title: 'Waiting for 1 live chat and 2 background tasks to finish before restarting',
+    });
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'failed',
+        message: 'Update worker stopped and no backup was found.',
+      }),
+    ).toMatchObject({
+      status: 'failed',
+      tone: 'err',
+      active: false,
+      canInterrupt: false,
+      title: 'Update failed — manual check needed',
+    });
   });
 });

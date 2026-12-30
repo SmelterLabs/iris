@@ -715,4 +715,49 @@ describe('progressive per-host health polling', () => {
     expect(updatedBox?.textContent).toContain('Updated bridge plugin to v0.15.0');
     expect(document.querySelector('[data-bridge-update-btn="h-updated"]')).toBeNull();
   });
+
+  it('shows "latest on Stable" when the remote target version is not known ahead of time', async () => {
+    const hUnknownTo = hostView('h-unk', 'Edge Box', 'https://edge.example.test:8642');
+    commands.getWorkspace.mockResolvedValue({ hosts: [hUnknownTo], agents: [], projects: [] });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockResolvedValue(
+      healthStatus(hUnknownTo, {
+        bridgePlugin: {
+          state: 'behind',
+          version: '0.13.0',
+          expectedVersion: '0.15.0',
+          selfUpdateSupported: true,
+        },
+      }),
+    );
+    ipc.inspectHostBridgeUpdate.mockResolvedValue({
+      hostId: 'h-unk',
+      hostName: 'Edge Box',
+      channel: 'stable',
+      online: true,
+      bridgeState: 'behind',
+      fromVersion: '0.13.0',
+      toVersion: null,
+      bundledVersion: '0.15.0',
+      fingerprintMismatch: false,
+      behindAgents: [],
+      selfUpdateSupported: true,
+      selfUpdateReason: null,
+      updateState: null,
+      runningChats: [],
+      runningTasks: [],
+      activeRuns: 0,
+    });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    document.querySelector<HTMLButtonElement>('[data-bridge-update-btn="h-unk"]')!.click();
+    await settle();
+
+    const versions = document.querySelector('[data-bridge-update-versions]')?.textContent ?? '';
+    expect(versions).toContain('v0.13.0');
+    expect(versions).toContain('latest on Stable');
+    expect(versions).not.toContain('v0.15.0');
+  });
 });
