@@ -1,7 +1,5 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { viewport } from '../compactViewport.svelte';
-  import { portal } from '../menuKeys';
   import { gpuGb, gpuMemoryPercent, gpuTone, type GpuDevice, type GpuHost } from '../gpuStatus';
   import {
     applyLocalModel,
@@ -17,6 +15,7 @@
   import { listenEvent } from '../transport';
   import LocalModelConfirm from './LocalModelConfirm.svelte';
   import ModelLabel from './ModelLabel.svelte';
+  import StatusBarPanel from './StatusBarPanel.svelte';
 
   /**
    * GPU readings of the connected hosts and, under each host, the local models Iris manages
@@ -26,7 +25,7 @@
    */
   interface Props {
     id: string;
-    anchor: HTMLButtonElement;
+    anchor: HTMLElement;
     hosts: readonly GpuHost[];
     readings: Record<string, GpuDevice[]>;
     /** The configured profiles. A host's loaded models are read through its own profiles only. */
@@ -100,81 +99,41 @@
       if (alive) panel?.focus();
     }
   }
-  let placement = $state({ right: 8, bottom: 32, width: 320, maxHeight: 240 });
   const supported = $derived(hosts.filter((host) => readings[host.hostId]?.length));
   const loading = $derived(hosts.some((host) => readings[host.hostId] === undefined));
 
-  function reposition() {
-    // Above the status bar there is room; on a phone the panel takes the foot of the screen.
-    if (viewport.compact) {
-      placement = { width: window.innerWidth - 16, right: 8, bottom: 8, maxHeight: window.innerHeight - 16 };
-      return;
-    }
-    const rect = anchor.getBoundingClientRect();
-    const width = Math.max(1, Math.min(340, window.innerWidth - 16));
-    const bottom = window.innerHeight - rect.top + 6;
-    placement = {
-      width,
-      right: Math.max(8, Math.min(window.innerWidth - rect.right, window.innerWidth - width - 8)),
-      bottom,
-      maxHeight: Math.max(1, rect.top - 14),
-    };
+  function escape(): boolean {
+    if (!pending || busy) return false;
+    pending = null;
+    panel?.focus();
+    return true;
   }
 
   onMount(() => {
-    reposition();
-    panel?.focus();
-    const outside = (event: PointerEvent) => {
-      // An unload in progress keeps its panel, so its outcome is seen.
-      if (busy) return;
-      if (event.target instanceof Node && !anchor.contains(event.target) && !panel?.contains(event.target)) {
-        onClose(false);
-      }
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (pending && !busy) { pending = null; panel?.focus(); }
-      else if (!busy) onClose(true);
-    };
     let stopProgress: (() => void) | undefined;
     if (agents.length) {
       void listenEvent<LocalModelProgress>('iris://local-model-progress', ({ payload }) => {
         if (busy && payload.agentId === busy.agentId) progress = `${payload.phase}…`;
       }).then((stop) => { if (alive) stopProgress = stop; else stop(); }).catch(() => { /* The step names are a nicety. */ });
     }
-    window.addEventListener('resize', reposition);
-    window.addEventListener('keydown', escape, true);
-    document.addEventListener('pointerdown', outside, true);
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(reposition) : null;
-    if (anchor.parentElement) observer?.observe(anchor.parentElement);
     return () => {
       alive = false;
       stopProgress?.();
-      window.removeEventListener('resize', reposition);
-      window.removeEventListener('keydown', escape, true);
-      document.removeEventListener('pointerdown', outside, true);
-      observer?.disconnect();
     };
   });
 </script>
 
-<div
+<!-- An unload in progress keeps its panel, so its outcome is seen. -->
+<StatusBarPanel
   {id}
-  bind:this={panel}
-  use:portal
-  role="dialog"
-  aria-label="GPU status across connected hosts"
-  tabindex="-1"
-  data-phone-ui
-  class="iris-float gpu-panel fixed z-[60] text-xs iris-text"
-  style="right: {placement.right}px; bottom: {placement.bottom}px; width: {placement.width}px; max-height: {placement.maxHeight}px;"
+  {anchor}
+  title="GPU status"
+  label="GPU status across connected hosts"
+  locked={busy !== null}
+  onEscape={escape}
+  {onClose}
+  bind:panel
 >
-  <div class="flex items-center justify-between gap-2">
-    <h2 class="font-medium iris-ink">GPU status</h2>
-    <button type="button" class="iris-wash-hover iris-focus-ring rounded px-2 py-1 iris-muted" onclick={() => onClose(true)}>Close</button>
-  </div>
   {#each supported as host (host.hostId)}
     {@const models = loaded[host.hostId] ?? []}
     {@const working = busy?.hostId === host.hostId}
@@ -250,14 +209,13 @@
   {:else if !supported.length}
     <p class="iris-dim">No supported GPUs reported.</p>
   {/if}
-</div>
+</StatusBarPanel>
 
 <style>
-  .gpu-panel { padding: 0.65rem 0.8rem; overflow-y: auto; }
   .gpu-host { margin-top: 0.65rem; }
   .gpu-device { display: grid; gap: 0.25rem; padding: 0.45rem 0; }
   .gpu-models { display: grid; gap: 0.3rem; padding: 0.25rem 0 0.45rem; }
-  .gpu-panel :global(.gpu-confirm) { padding: 0.5rem 0; border-top: 1px solid var(--glass-hairline); }
+  .gpu-host :global(.gpu-confirm) { padding: 0.5rem 0; border-top: 1px solid var(--glass-hairline); }
   .gpu-memory { height: 0.35rem; border-radius: 999px; background: var(--accent-soft); overflow: hidden; }
   .gpu-fill { height: 100%; border-radius: inherit; background: var(--accent); }
   .gpu-warn { color: var(--warn-ink); }

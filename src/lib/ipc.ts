@@ -1084,6 +1084,11 @@ export async function getAccountUsage(agentId: string): Promise<ProviderUsage[]>
   return invokeCommand<ProviderUsage[]>('get_account_usage', { agentId });
 }
 
+/** How many accounts a usage source reports; rejects with what is wrong with it. */
+export async function checkUsageSource(url: string): Promise<number> {
+  return invokeCommand<number>('check_usage_source', { url });
+}
+
 export async function getAccountPool(agentId?: string | null): Promise<AccountPoolSnapshot> {
   if (!hasBackendRuntime()) {
     return {

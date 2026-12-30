@@ -16,6 +16,7 @@
   import Switch from '../Switch.svelte';
   import TextSizeControl from '../TextSizeControl.svelte';
   import ThemePicker from '../ThemePicker.svelte';
+  import UsageSourceRow from '../UsageSourceRow.svelte';
   import type { SettingsSectionProps } from '../types';
 
   let { ui, onUiChange }: SettingsSectionProps = $props();
@@ -154,5 +155,7 @@
       {/each}
     </div>
   </details>
+
+  <UsageSourceRow value={ui.usageSource ?? ''} onChange={(usageSource) => onUiChange({ usageSource })} />
 </SettingGroup>
 {/if}

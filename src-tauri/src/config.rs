@@ -410,6 +410,10 @@ pub struct UiPreferences {
     /// Whether the optional provider account usage strip is shown on the right side of the status bar.
     #[serde(default)]
     pub status_bar_account_usage: bool,
+    /// Address of the user's own that reports account usage beside the gateway (docs/models.md);
+    /// empty for none.
+    #[serde(default)]
+    pub usage_source: String,
     /// The theme: `dusk` (dark), `morning` (light) or `system`. The UI treats any other value
     /// as `dusk`.
     #[serde(default = "default_theme")]
@@ -1010,6 +1014,7 @@ impl Default for UiPreferences {
             status_bar_visible: true,
             status_bar_hidden_items: Vec::new(),
             status_bar_account_usage: false,
+            usage_source: String::new(),
             theme: default_theme(),
             menu_transparency: default_menu_transparency(),
             update_channel: default_update_channel(),

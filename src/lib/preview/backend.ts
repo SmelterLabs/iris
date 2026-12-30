@@ -2119,6 +2119,7 @@ const handlers: Record<string, Handler> = {
   }),
   get_account_pool: ({ agentId }) => clone(accountPool(agentId)),
   get_account_usage: () => previewAccountUsage(),
+  check_usage_source: () => 3,
   get_host_gpus: ({ hostId }) => {
     if (!state.config.hosts.some((host) => host.id === hostId)) return [];
     const gb = 1024 ** 3;
