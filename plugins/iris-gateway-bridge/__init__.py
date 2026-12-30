@@ -596,5 +596,6 @@ def register(ctx: Any) -> None:  # noqa: ARG001 - Hermes plugin hook signature
 
         bridge_update.record_plugin_loaded()
         bridge_update.reconcile_interrupted_update()
+        bridge_update.resume_busy_monitor_if_updating()
     except Exception as exc:
         logger.warning("iris-gateway-bridge: bridge update load marker unavailable: %s", exc)

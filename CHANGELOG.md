@@ -19,6 +19,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Settings → Accounts shows every sign-in:** a provider with one signed-in account is listed openly instead of folded away, and a subscription whose login is kept on the host itself shows as **Signed in** instead of missing. Only API keys stay folded, under **API keys**. A saved login that Hermes can no longer use now reads **Signed out on this host** instead of *dead (401)*, and cannot be picked as the first account.
 - **Compare shows the whole run:** **Compare** opens a column for every sub-agent of the current run, running or finished, instead of four picked from the whole chat. Up to four are in view and you scroll sideways to the others. Finished sub-agents of earlier runs stay in each column's list, under **Earlier in this chat**. A sub-agent that is still working shows what it is doing, its latest thought and its last steps, where the column used to say only *Still working…*. Only the columns near the view are read, so a large run stays light.
 
+### Fixed
+
+- **Bridge plugin self-updates on gateways bound to a single network address (bridge plugin `0.15.1`):** A gateway whose API server listens only on a single LAN or VPN IPv4/IPv6 address can now complete an in-app bridge plugin update in one restart instead of failing a loopback health check and rolling back. The update worker now checks `/health` at the exact plain-HTTP address the running gateway adapter is bound to (using same-family loopback for `0.0.0.0`, `::`, or empty, with proxies and redirects disabled, and falling back to the supervising unit and plugin load marker when the address cannot be determined or uses HTTPS). When a failed update rolls back, a gateway that answers and has loaded a plugin now waits for any running work that started after the restart to finish instead of interrupting it; only a gateway that is actually down is restarted at once.
+
 ## [0.6.0] - 2026-12-29
 
 ### Added
