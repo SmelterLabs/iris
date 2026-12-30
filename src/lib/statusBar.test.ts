@@ -22,8 +22,8 @@ import {
   formatSeconds,
   HIDEABLE_STATUS_ITEMS,
   effectiveHiddenStatusItems,
-  hasBehindBridgePlugin,
-  isBridgeUpdateBatchDone,
+  describeBridgeAttention,
+  bridgeUpdateBatchDoneAt,
   isStatusBarItemVisible,
   parseHiddenStatusItems,
   parseStatusBarAccountUsage,
@@ -879,7 +879,7 @@ describe('gateway bridge plugin update signal', () => {
         bridgePlugin: { state: 'unknown', version: null, expectedVersion: '0.14.0' },
       }),
     ];
-    expect(hasBehindBridgePlugin(states)).toBe(false);
+    expect(describeBridgeAttention(states)).toBeNull();
     expect(describeBridgeUpdate(states)).toBeNull();
   });
 
@@ -1019,11 +1019,26 @@ describe('gateway bridge plugin update signal', () => {
 
     // Only a batch in which every gateway is updated may clear by itself.
     const only = (i: number) => ({ ...batch, entries: [batch.entries[i]] });
-    expect(isBridgeUpdateBatchDone(only(0), states)).toBe(true);
-    expect(isBridgeUpdateBatchDone(only(1), states)).toBe(false);
-    expect(isBridgeUpdateBatchDone(only(2), states)).toBe(false);
-    expect(isBridgeUpdateBatchDone(batch, states)).toBe(false);
-    expect(isBridgeUpdateBatchDone(null, states)).toBe(false);
+    // It counts from when the gateway finished, not from when Iris was opened.
+    expect(bridgeUpdateBatchDoneAt(only(0), states)).toBe(now - 10);
+    expect(bridgeUpdateBatchDoneAt(only(1), states)).toBeNull();
+    expect(bridgeUpdateBatchDoneAt(only(2), states)).toBeNull();
+    expect(bridgeUpdateBatchDoneAt(batch, states)).toBeNull();
+    expect(bridgeUpdateBatchDoneAt(null, states)).toBeNull();
+
+    // The Gateways entry in Settings names only what needs a look; good news is not "behind".
+    expect(describeBridgeAttention([states[0]], only(0))).toBeNull();
+    expect(describeBridgeAttention([states[1]], only(1))).toBe('Plugin updating');
+    expect(describeBridgeAttention([states[2]], only(2))).toBe('Update failed');
+
+    // A gateway outside the batch that is behind is not hidden by the good news.
+    const other = host({
+      hostId: 'h-other',
+      name: 'Dev Box',
+      bridgePlugin: { state: 'behind', version: '0.14.0', expectedVersion: '0.15.0' },
+    });
+    expect(describeBridgeAttention([states[0], other], only(0))).toBe('Plugin behind');
+    expect(describeBridgeUpdate([states[0], other], only(0), now)?.text).toBe('Plugin behind · Dev Box');
   });
 
   it('reconciles a handoff_failed timeout against a newer live downloading, waiting, or restored job', () => {
@@ -1110,7 +1125,7 @@ describe('gateway bridge plugin update signal', () => {
         },
       },
     });
-    expect(hasBehindBridgePlugin([waitingHost], null)).toBe(true);
+    expect(describeBridgeAttention([waitingHost], null)).toBe('Plugin updating');
     const seg = describeBridgeUpdate([waitingHost], null);
     expect(seg).not.toBeNull();
     expect(seg?.text).toBe('Plugin waiting · Workstation');

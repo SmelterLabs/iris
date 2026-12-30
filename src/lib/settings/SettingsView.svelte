@@ -53,7 +53,8 @@
     status?: Snippet;
     updateAvailable?: boolean;
     /** True when any connected host has an outdated gateway bridge plugin. */
-    bridgeUpdateAvailable?: boolean;
+    /** What the Gateways entry says needs a look, such as a plugin that is behind. */
+    bridgeAttention?: string | null;
     /** Recent companion gateway update batch journal, if any. */
     bridgeUpdateBatch?: CompanionGatewayUpdateBatch | null;
     /** Clear the recent companion gateway update batch summary. */
@@ -62,7 +63,7 @@
     onHostHealthUpdate?: (status: HostHealthStatus) => void;
   }
 
-  let { sectionId, ui, app, config, shortcutLabel, onSectionChange, onUiChange, onOpenUpdate, onClose, reveal = null, onRevealed, pageRequest, status, updateAvailable = false, bridgeUpdateAvailable = false, bridgeUpdateBatch = null, onDismissBridgeUpdateBatch, onHostHealthUpdate }: Props = $props();
+  let { sectionId, ui, app, config, shortcutLabel, onSectionChange, onUiChange, onOpenUpdate, onClose, reveal = null, onRevealed, pageRequest, status, updateAvailable = false, bridgeAttention = null, bridgeUpdateBatch = null, onDismissBridgeUpdateBatch, onHostHealthUpdate }: Props = $props();
 
   const sections = $derived(settingsSections(!!status && viewport.compact));
   const active = $derived(findSettingsSection(sectionId, sections));
@@ -300,8 +301,8 @@
     {#if updateAvailable && section.id === STATUS_SECTION.id}
       <span class="iris-tint-accent ml-auto rounded-full px-2 py-0.5 text-[11px]" data-settings-update>Update available</span>
     {/if}
-    {#if bridgeUpdateAvailable && section.id === 'gateways'}
-      <span class="iris-tint-warn ml-auto rounded-full px-2 py-0.5 text-[11px]" data-settings-bridge-update>Plugin behind</span>
+    {#if bridgeAttention && section.id === 'gateways'}
+      <span class="iris-tint-warn ml-auto rounded-full px-2 py-0.5 text-[11px]" data-settings-bridge-update>{bridgeAttention}</span>
     {/if}
     {#if viewport.narrow}
       <SidebarIcon name="chevron" size={12} class="ml-auto iris-dim" />

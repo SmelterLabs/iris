@@ -832,13 +832,18 @@ export function evaluateBridgeUpdateBatch(
 /** How long a notice that everything went well stays before it clears by itself. */
 export const BRIDGE_SUCCESS_NOTICE_SECS = 10 * 60;
 
-/** True once every gateway of the batch is updated, so that nothing is left to follow or fix. */
-export function isBridgeUpdateBatchDone(
+/** When the last gateway of the batch finished (epoch seconds); null while one is left to follow or fix. */
+export function bridgeUpdateBatchDoneAt(
   batch: CompanionGatewayUpdateBatch | null | undefined,
   hostStates: readonly HostHealthStatus[] | null | undefined,
-): boolean {
+): number | null {
   const outcomes = evaluateBridgeUpdateBatch(batch, hostStates);
-  return outcomes.length > 0 && outcomes.every((o) => o.kind === 'updated');
+  if (!batch || outcomes.length === 0 || outcomes.some((o) => o.kind !== 'updated')) return null;
+  const batchIds = new Set(outcomes.map((o) => o.hostId));
+  const finished = (hostStates ?? [])
+    .filter((h) => batchIds.has(h.hostId))
+    .map((h) => h.bridgePlugin?.updateState?.updatedAt ?? 0);
+  return Math.max(batch.startedAtSecs, ...finished);
 }
 
 /** Connected hosts whose bridge plugin currently has an active update job (waiting, restarting, etc.). */
@@ -861,21 +866,23 @@ export function activeBridgeUpdateHosts(
   });
 }
 
-/** True when any connected host has a bridge plugin behind this Iris build, an active update, or a batch outcome. */
-export function hasBehindBridgePlugin(
+/** What the Gateways entry in Settings says needs a look; null when every plugin is fine. */
+export function describeBridgeAttention(
   hostStates: readonly HostHealthStatus[] | null | undefined,
   batch?: CompanionGatewayUpdateBatch | null,
-): boolean {
-  if (activeBridgeUpdateHosts(hostStates).length > 0) return true;
-  if (behindBridgeHosts(hostStates).length > 0) return true;
-  return Boolean(batch && batch.entries.length > 0);
+): string | null {
+  const kinds = new Set(evaluateBridgeUpdateBatch(batch, hostStates).map((o) => o.kind));
+  if (kinds.has('failed_restored') || kinds.has('handoff_failed')) return 'Update failed';
+  if (kinds.has('waiting') || activeBridgeUpdateHosts(hostStates).length > 0) return 'Plugin updating';
+  return behindBridgeHosts(hostStates).length > 0 ? 'Plugin behind' : null;
 }
 
 /**
  * Quiet update signal in the status bar (and Settings -> Status on phones):
  * - After a combined Iris update, shows how each companion gateway went (updated, still waiting,
  *   or failed and put back).
- * - Otherwise, shows when any connected host runs a bridge plugin behind this Iris build.
+ * - Otherwise, or when that all went well, shows when any connected host runs a bridge plugin
+ *   behind this Iris build.
  * - Returns null when all hosts are current and no recent batch needs reporting.
  */
 export function describeBridgeUpdate(
@@ -886,7 +893,9 @@ export function describeBridgeUpdate(
   const outcomes = evaluateBridgeUpdateBatch(batch, hostStates, nowSecs);
   const behind = behindBridgeHosts(hostStates);
 
-  if (outcomes.length > 0) {
+  const allUpdated = outcomes.every((o) => o.kind === 'updated');
+  // Good news must not hide a gateway that is still behind.
+  if (outcomes.length > 0 && !(allUpdated && behind.length > 0)) {
     const failed = outcomes.filter(
       (o) => o.kind === 'failed_restored' || o.kind === 'handoff_failed',
     );
