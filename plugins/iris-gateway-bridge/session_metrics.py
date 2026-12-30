@@ -68,6 +68,7 @@ SOURCE_LIVE = "live"
 SOURCE_LAST_TURN = "last_turn"
 SOURCE_STORED = "stored"
 SOURCE_NONE = "none"
+_DEFAULT_REGISTRY: Optional["MetricsRegistry"] = None
 
 # (answer key, ``usage_stats`` key). ``prompt`` is the whole prompt including cached tokens;
 # ``input`` is the part that was not served from the cache.
@@ -295,6 +296,14 @@ class MetricsRegistry:
     def now(self) -> float:
         return float(self._clock())
 
+    def live_count(self) -> int:
+        """Number of sessions currently mid-turn with a live agent reference."""
+        with self._lock:
+            stale = [sid for sid, (ref, _base) in self._live.items() if ref() is None]
+            for sid in stale:
+                del self._live[sid]
+            return len(self._live)
+
     def _read(self, agent: Any, session_id: str, source: str,
               base: dict[str, Optional[int]]) -> Optional[dict[str, Any]]:
         # Only an agent that has finished a model call is read: by then it has set up its own
@@ -516,7 +525,9 @@ def install(adapter_cls: Any, registry: Optional[MetricsRegistry] = None, turn_r
         return False
     if getattr(table, "_iris_session_metrics_patched", False):
         return True
+    global _DEFAULT_REGISTRY
     shared = registry if registry is not None else MetricsRegistry()
+    _DEFAULT_REGISTRY = shared
 
     runner_cls = turn_runner_cls if turn_runner_cls is not None else _hermes_turn_runner()
     # Both are wrapped when both exist: which one runs a turn is the gateway's choice at run time.

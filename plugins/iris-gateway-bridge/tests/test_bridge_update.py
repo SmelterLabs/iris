@@ -1025,3 +1025,206 @@ def test_startup_reconciliation_restores_or_marks_honestly(tmp_path):
         root_plugin, loaded_version="0.15.0", loaded_fingerprint="e" * 64, force_dead_worker=True
     )
     assert reconciled_c is not None and reconciled_c["status"] == "updated"
+
+
+def test_count_active_background_tasks_resolves_registry_dicts_and_ignores_exited(tmp_path, monkeypatch):
+    """Exercise the real `count_active_background_tasks()` against a ProcessRegistry stand-in
+    shaped like Hermes's registry (`list_sessions()` returns summary dicts, `get(id)` returns
+    process objects with `exited`). Recently finished tasks MUST NOT be counted as running."""
+    mod = _load_mod()
+    bp = mod._load_sibling_module("background_processes")
+    assert bp is not None
+
+    def _make_proc(proc_id: str, *, exited: bool, exit_code=None, completion_reason="exited", pid: int = 4100):
+        return SimpleNamespace(
+            id=proc_id,
+            command="pnpm run dev",
+            exited=exited,
+            exit_code=exit_code,
+            completion_reason=completion_reason,
+            pid=pid,
+        )
+
+    class _HermesLikeRegistry:
+        def __init__(self, procs):
+            self._procs = {p.id: p for p in procs}
+
+        def list_sessions(self):
+            # Matches Hermes's ProcessRegistry.list_sessions() & test_background_processes.FakeRegistry.
+            return [{"session_id": pid, "command": p.command} for pid, p in self._procs.items()]
+
+        def get(self, proc_id):
+            return self._procs.get(proc_id)
+
+    # 1 running + 1 exited + 1 killed -> only 1 active.
+    reg_mixed = _HermesLikeRegistry(
+        [
+            _make_proc("proc-run", exited=False),
+            _make_proc("proc-done", exited=True, exit_code=0),
+            _make_proc("proc-kill", exited=True, exit_code=-15, completion_reason="killed"),
+        ]
+    )
+    monkeypatch.setattr(bp, "load_registry", lambda: reg_mixed)
+    assert mod.count_active_background_tasks() == 1
+
+    # Paused (not exited) + exited -> 1 active.
+    paused_proc = _make_proc("proc-paused", exited=False, pid=5200)
+    bp._paused["proc-paused"] = 5200
+    try:
+        reg_paused = _HermesLikeRegistry(
+            [
+                paused_proc,
+                _make_proc("proc-done-2", exited=True, exit_code=0),
+            ]
+        )
+        monkeypatch.setattr(bp, "load_registry", lambda: reg_paused)
+        assert mod.count_active_background_tasks() == 1
+    finally:
+        bp._paused.pop("proc-paused", None)
+
+    # Only finished/killed tasks (kept in Hermes's registry for ~30 min) -> 0 active!
+    reg_idle = _HermesLikeRegistry(
+        [
+            _make_proc("proc-done-a", exited=True, exit_code=0),
+            _make_proc("proc-kill-b", exited=True, exit_code=-9, completion_reason="killed"),
+        ]
+    )
+    monkeypatch.setattr(bp, "load_registry", lambda: reg_idle)
+    assert mod.count_active_background_tasks() == 0
+
+    # End-to-end check: `start_bridge_update` with the REAL counter (no busy_counter injection)
+    # on a gateway with only finished tasks does NOT get stuck in `waiting_for_idle`.
+    _, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14")
+    fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.0", "v15"))
+    status, resp = mod.start_bridge_update(
+        {"channel": "stable", "interrupt": False},
+        plugin_dir=root_plugin,
+        fetcher=fetcher,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        detach_checker=lambda: (True, None),
+        worker_spawner=lambda _p: os.getpid(),
+    )
+    assert status == 202
+    assert resp["update"]["status"] == "queued"
+    assert resp["update"]["background_tasks"] is None
+
+
+def test_busy_monitor_survives_restarting_status_and_refusal_waits_without_reswapping(tmp_path, monkeypatch):
+    """(1) `_start_busy_monitor` keeps refreshing `busy.json` across `restarting` and stops only
+    on a terminal status; (2) after a Hermes live-session refusal, `run_worker` does NOT re-swap
+    files into the live plugin directory on subsequent refusal retries and still honors background
+    tasks that start while waiting."""
+    mod = _load_mod()
+    _, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14")
+    state_path = mod._state_file(root_plugin)
+
+    # Part 1: Busy monitor stays alive while status is `restarting` -> `waiting_for_idle`, then exits on `updated`.
+    bg_live = [0]
+    monkeypatch.setattr(mod, "count_running_api_sessions", lambda: 0)
+    monkeypatch.setattr(mod, "count_active_background_tasks", lambda: bg_live[0])
+
+    mod._write_json_atomic(
+        state_path,
+        {"job_id": "job-mon", "status": "restarting", "updated_at": int(time.time())},
+    )
+    monitor = mod._start_busy_monitor(root_plugin, job_id="job-mon", interval_secs=0.04)
+    try:
+        time.sleep(0.12)
+        assert monitor.is_alive(), "busy monitor must not exit while status is restarting"
+
+        # A background task starts after restart was refused -> monitor still writes it to busy.json.
+        bg_live[0] = 1
+        mod._write_json_atomic(
+            state_path,
+            {"job_id": "job-mon", "status": "waiting_for_idle", "updated_at": int(time.time())},
+        )
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if mod._read_busy_snapshot(root_plugin) == (0, 1):
+                break
+            time.sleep(0.03)
+        assert mod._read_busy_snapshot(root_plugin) == (0, 1)
+
+        # Terminal status stops the monitor cleanly.
+        mod._write_json_atomic(
+            state_path,
+            {"job_id": "job-mon", "status": "updated", "updated_at": int(time.time())},
+        )
+        monitor.join(timeout=2.0)
+        assert not monitor.is_alive()
+    finally:
+        mod._write_json_atomic(state_path, {"job_id": "other", "status": "idle"})
+        monitor.join(timeout=1.0)
+
+    # Part 2: Worker refused by a live cron/delegation does NOT re-swap files on subsequent retries,
+    # and pauses probing while a background task runs.
+    state_path.unlink()
+    fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.0", "v15"))
+    spawned: list[Path] = []
+    mod.start_bridge_update(
+        {"channel": "stable", "interrupt": False},
+        plugin_dir=root_plugin,
+        fetcher=fetcher,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        detach_checker=lambda: (True, None),
+        worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
+    )
+
+    swap_count = [0]
+    orig_apply = mod.apply_staged_to_target
+
+    def counting_apply(staging, target):
+        swap_count[0] += 1
+        return orig_apply(staging, target)
+
+    monkeypatch.setattr(mod, "apply_staged_to_target", counting_apply)
+
+    restart_attempt = [0]
+    bg_during_wait = [0]
+    now = [0.0]
+
+    def fake_restart(_bin: str, _interrupt: bool) -> tuple[int, str]:
+        restart_attempt[0] += 1
+        # Must NEVER restart while a background task is active.
+        assert bg_during_wait[0] == 0
+        if restart_attempt[0] == 1:
+            # First attempt (initial swap): Hermes refuses for a cron job -> worker restores v14.
+            return 1, "Refusing to restart the gateway: 1 live session(s) would be interrupted."
+        if restart_attempt[0] == 2:
+            # Second attempt (post-refusal probe): live files MUST still be v14 (no re-swap!).
+            assert "MARKER = 'v14'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+            assert swap_count[0] == 1
+            return 1, "Refusing to restart the gateway: 1 live session(s) would be interrupted."
+        if restart_attempt[0] == 3:
+            # Third attempt (probe succeeds — cron finished): still v14 before final swap!
+            assert "MARKER = 'v14'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+            assert swap_count[0] == 1
+            return 0, "Restarted."
+        # Fourth attempt: v15 has now been swapped in once for the final load restart.
+        assert "MARKER = 'v15'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+        assert swap_count[0] == 2
+        return 0, "Restarted."
+
+    sleep_ticks = [0]
+
+    def fake_sleep(secs: float) -> None:
+        now[0] += secs
+        if now[0] >= (sleep_ticks[0] + 1) * 1.0:
+            sleep_ticks[0] += 1
+            # Simulate a background task starting during tick 2, then finishing by tick 3.
+            bg_during_wait[0] = 1 if sleep_ticks[0] == 2 else 0
+
+    result = mod.run_worker(
+        spawned[0],
+        run_restart=fake_restart,
+        check_health=lambda *_a: (True, None),
+        busy_probe=lambda: (0, bg_during_wait[0]),
+        sleep_fn=fake_sleep,
+        clock_fn=lambda: now[0],
+        idle_retry_secs=1.0,
+    )
+    assert result["status"] == "updated"
+    assert restart_attempt[0] == 4
+    assert swap_count[0] == 2  # initial attempt + single final swap after idle; ZERO swaps during refusal wait!
+    assert "MARKER = 'v15'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")

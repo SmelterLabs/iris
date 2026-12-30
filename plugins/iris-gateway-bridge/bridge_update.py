@@ -792,64 +792,130 @@ def busy_work_phrase(live_sessions: int, background_tasks: int) -> str:
 
 def _load_sibling_module(name: str) -> Any:
     try:
-        return importlib.import_module(f"{__package__}.{name}") if __package__ else None
+        if __package__:
+            return importlib.import_module(f"{__package__}.{name}")
     except Exception:
         pass
+    mod_name = f"_iris_bridge_{name}_for_update"
+    cached = sys.modules.get(mod_name)
+    if cached is not None:
+        return cached
     path = PLUGIN_DIR / f"{name}.py"
     if not path.is_file():
         return None
     try:
-        spec = importlib.util.spec_from_file_location(f"_iris_bridge_{name}_for_update", path)
+        spec = importlib.util.spec_from_file_location(mod_name, path)
         if spec is None or spec.loader is None:
             return None
         mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = mod
         spec.loader.exec_module(mod)
         return mod
     except Exception:
+        sys.modules.pop(mod_name, None)
         return None
 
 
-def count_active_background_tasks() -> int:
-    """Count running or paused background processes in Hermes's process registry (0 when absent)."""
-    bp = _load_sibling_module("background_processes")
-    if bp is None or not callable(getattr(bp, "load_registry", None)):
+def count_active_background_tasks(
+    *,
+    registry: Any = None,
+    background_processes_mod: Any = None,
+) -> int:
+    """Count running or paused background processes in Hermes's process registry (0 when absent).
+
+    Hermes's ``ProcessRegistry.list_sessions()`` returns summary dicts
+    (``{"session_id": ..., "command": ...}``), so each entry is resolved via
+    ``registry.get(session_id)`` to inspect its real ``exited`` state (or
+    ``background_processes._status``). Exited/killed tasks kept for ~30 minutes
+    are never counted as running.
+    """
+    bp = background_processes_mod if background_processes_mod is not None else _load_sibling_module("background_processes")
+    reg = registry
+    if reg is None:
+        if bp is None or not callable(getattr(bp, "load_registry", None)):
+            return 0
+        try:
+            reg = bp.load_registry()
+        except Exception:
+            return 0
+    if reg is None or not callable(getattr(reg, "list_sessions", None)):
         return 0
     try:
-        registry = bp.load_registry()
-        if registry is None or not callable(getattr(registry, "list_sessions", None)):
-            return 0
-        sessions = registry.list_sessions()
-        if not sessions:
-            return 0
-        active = 0
-        for proc in sessions:
-            exited = getattr(proc, "exited", None)
-            if isinstance(exited, bool):
-                if not exited:
-                    active += 1
-                continue
-            status = str(getattr(proc, "status", "") or "").strip().lower()
-            if status in ("running", "paused"):
-                active += 1
-            elif not status and getattr(proc, "exit_code", None) is None:
-                active += 1
-        return active
+        entries = list(reg.list_sessions() or ())
     except Exception:
         return 0
+    if not entries:
+        return 0
+
+    get_proc = getattr(reg, "get", None)
+    status_fn = getattr(bp, "_status", None) if bp is not None else None
+    active = 0
+    for entry in entries:
+        proc: Any = None
+        if isinstance(entry, dict):
+            proc_id = entry.get("session_id") or entry.get("id")
+            if isinstance(proc_id, str) and proc_id and callable(get_proc):
+                try:
+                    proc = get_proc(proc_id)
+                except Exception:
+                    proc = None
+                if proc is None:
+                    continue
+            else:
+                exited_val = entry.get("exited")
+                if isinstance(exited_val, bool):
+                    if not exited_val:
+                        active += 1
+                    continue
+                st = str(entry.get("status") or "").strip().lower()
+                if st in ("running", "paused"):
+                    active += 1
+                continue
+        else:
+            proc = entry
+
+        if callable(status_fn):
+            try:
+                if status_fn(proc) in ("running", "paused"):
+                    active += 1
+                continue
+            except Exception:
+                pass
+
+        exited = getattr(proc, "exited", None)
+        if isinstance(exited, bool):
+            if not exited:
+                active += 1
+            continue
+        st = str(getattr(proc, "status", "") or "").strip().lower()
+        if st in ("running", "paused"):
+            active += 1
+    return active
 
 
 def count_running_api_sessions() -> int:
-    """Count API turns currently tracked as running inside the gateway (0 when absent)."""
+    """Count turns currently tracked as running inside the gateway (0 when absent)."""
+    api_count = 0
     rs = _load_sibling_module("running_sessions")
-    if rs is None:
-        return 0
-    reg = getattr(rs, "_DEFAULT_REGISTRY", None) or getattr(rs, "default_registry", None)
-    if reg is None or not callable(getattr(reg, "running", None)):
-        return 0
-    try:
-        return len(reg.running())
-    except Exception:
-        return 0
+    if rs is not None:
+        reg = getattr(rs, "_DEFAULT_REGISTRY", None) or getattr(rs, "default_registry", None)
+        if reg is not None and callable(getattr(reg, "running", None)):
+            try:
+                api_count = len(reg.running())
+            except Exception:
+                api_count = 0
+
+    metrics_count = 0
+    sm = _load_sibling_module("session_metrics")
+    if sm is not None:
+        mreg = getattr(sm, "_DEFAULT_REGISTRY", None)
+        if mreg is not None and callable(getattr(mreg, "live_count", None)):
+            try:
+                metrics_count = int(mreg.live_count())
+            except Exception:
+                metrics_count = 0
+
+    return max(api_count, metrics_count)
 
 
 def _busy_file(plugin_dir: Path) -> Path:
@@ -913,8 +979,8 @@ def _start_busy_monitor(
     *,
     job_id: str,
     interval_secs: float = 1.5,
-) -> None:
-    """Keep ``busy.json`` fresh inside the running gateway ONLY while this update job is waiting."""
+) -> threading.Thread:
+    """Keep ``busy.json`` fresh inside the running gateway for every non-final status of ``job_id``."""
 
     def _loop() -> None:
         while True:
@@ -923,13 +989,14 @@ def _start_busy_monitor(
             if (
                 not isinstance(st, dict)
                 or st.get("job_id") != job_id
-                or st.get("status") not in ("downloading", "queued", "waiting_for_idle")
+                or st.get("status") not in ACTIVE_STATUSES
             ):
                 return
             write_busy_snapshot(root_plugin_dir)
 
     thread = threading.Thread(target=_loop, name="iris-bridge-update-busy-monitor", daemon=True)
     thread.start()
+    return thread
 
 
 def record_plugin_loaded(
@@ -1703,6 +1770,7 @@ def run_worker(
         )
 
     waiting_since: Optional[float] = None
+    waiting_after_refusal = False
     swapped = False
     restart_started_at = 0.0
 
@@ -1736,6 +1804,46 @@ def run_worker(
                 sleep_or_interrupt()
                 continue
 
+        # After a Hermes live-session refusal (e.g. cron job or delegation not tracked in busy.json),
+        # keep probing for idle WITHOUT re-swapping new files into the running gateway on every tick.
+        if waiting_after_refusal and not interrupt:
+            code, output = restart_fn(hermes_bin, False)
+            if code != 0:
+                live = parse_live_session_refusal(output)
+                if live is not None:
+                    now = clock_fn()
+                    if waiting_since is None:
+                        waiting_since = now
+                    if now - waiting_since >= idle_wait_max_secs:
+                        _cleanup_work_artifacts(root_plugin_dir, targets)
+                        return save(
+                            "failed_restored",
+                            f"The gateway stayed busy with {live_session_phrase(live)} and did not restart in time. Nothing was stopped and the previous bridge plugin was kept.",
+                            swapped_flag=False,
+                        )
+                    save(
+                        "waiting_for_idle",
+                        f"Waiting for {live_session_phrase(live)} to finish before restarting the gateway…",
+                        live_sessions=live,
+                        swapped_flag=False,
+                    )
+                    sleep_or_interrupt()
+                    continue
+                _cleanup_work_artifacts(root_plugin_dir, targets)
+                first_line = (output.splitlines()[0].strip() if output.splitlines() else "").strip()
+                detail = f" ({first_line[:180]})" if first_line else ""
+                prev_label = f"v{from_version}" if from_version else "previous version"
+                return save(
+                    "failed_restored",
+                    f"Could not restart this gateway automatically{detail}. The {prev_label} bridge plugin was kept.",
+                    swapped_flag=False,
+                )
+            # Probe succeeded: blocking sessions finished. Re-check busy_fn once, then swap and load new plugin.
+            waiting_after_refusal = False
+            live_after, bg_after = busy_fn()
+            if live_after > 0 or bg_after > 0:
+                continue
+
         # Gateway is idle (or user explicitly chose interrupt): swap staged files once right before restart.
         if not swapped:
             try:
@@ -1767,13 +1875,14 @@ def run_worker(
         if code == 0:
             break
 
-        # Live-session refusal (e.g. a non-API platform turn started right before restart):
-        # Hermes stopped nothing. Immediately restore live files so the running gateway stays
-        # consistent, then wait without re-swapping until idle or interrupted.
+        # Live-session refusal (e.g. a non-API platform turn, cron job, or delegation started right
+        # before restart): Hermes stopped nothing. Immediately restore live files so the running
+        # gateway stays consistent, then wait without re-swapping until idle or interrupted.
         live = parse_live_session_refusal(output)
         if live is not None and not interrupt:
             restore_all()
             swapped = False
+            waiting_after_refusal = True
             now = clock_fn()
             if waiting_since is None:
                 waiting_since = now
