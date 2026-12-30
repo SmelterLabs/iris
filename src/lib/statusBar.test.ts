@@ -22,6 +22,7 @@ import {
   formatSeconds,
   HIDEABLE_STATUS_ITEMS,
   hasBehindBridgePlugin,
+  isBridgeUpdateBatchDone,
   parseHiddenStatusItems,
   parseStatusBarAccountUsage,
   providerUsageIcon,
@@ -981,6 +982,14 @@ describe('gateway bridge plugin update signal', () => {
     );
     expect(singleFail?.tone).toBe('danger');
     expect(singleFail?.text).toBe('Plugin restored · Staging Box');
+
+    // Only a batch in which every gateway is updated may clear by itself.
+    const only = (i: number) => ({ ...batch, entries: [batch.entries[i]] });
+    expect(isBridgeUpdateBatchDone(only(0), states)).toBe(true);
+    expect(isBridgeUpdateBatchDone(only(1), states)).toBe(false);
+    expect(isBridgeUpdateBatchDone(only(2), states)).toBe(false);
+    expect(isBridgeUpdateBatchDone(batch, states)).toBe(false);
+    expect(isBridgeUpdateBatchDone(null, states)).toBe(false);
   });
 
   it('reconciles a handoff_failed timeout against a newer live downloading, waiting, or restored job', () => {
