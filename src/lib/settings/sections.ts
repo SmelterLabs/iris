@@ -1,15 +1,14 @@
 import type { Component } from 'svelte';
 import AboutSection from './sections/AboutSection.svelte';
-import AccountsSection from './sections/AccountsSection.svelte';
 import AgentsListSection from './sections/AgentsListSection.svelte';
 import AppearanceSection from './sections/AppearanceSection.svelte';
 import ChatSection from './sections/ChatSection.svelte';
 import HostsGatewaysSection from './sections/HostsGatewaysSection.svelte';
 import KeyboardShortcutsSection from './sections/KeyboardShortcutsSection.svelte';
-import ModelsProvidersSection from './sections/ModelsProvidersSection.svelte';
 import ModelsSection from './sections/ModelsSection.svelte';
 import NotificationsSection from './sections/NotificationsSection.svelte';
 import ProjectsSection from './sections/ProjectsSection.svelte';
+import ProvidersAccountsSection from './sections/ProvidersAccountsSection.svelte';
 import SidebarSection from './sections/SidebarSection.svelte';
 import WebAccessSection from './sections/WebAccessSection.svelte';
 import SandboxesSection from './SandboxesSection.svelte';
@@ -44,17 +43,21 @@ export const SETTINGS_SECTION_ALIASES: Readonly<Record<string, string>> = {
   'new-session': 'chat',
   'agent-settings': 'models',
   voice: 'agents',
+  'models-providers': 'providers',
+  accounts: 'providers',
+  hosts: 'gateways',
+  'web-access': 'phone-web',
 };
 
 /**
- * "Web and mobile access" is switched, and devices are paired and removed, from the desktop
+ * "Phone & web" is switched, and devices are paired and removed, from the desktop
  * window only, so the section is never listed in the browser client.
  */
 const WEB_ACCESS_SECTION: SettingsSection = {
-  id: 'web-access',
+  id: 'phone-web',
   group: 'Connections',
   icon: 'phone',
-  label: 'Web and mobile access',
+  label: 'Phone & web',
   summary: 'Use this Iris from a phone, tablet or another browser, and choose which devices may.',
   // Reads and writes through its own commands; the shared section props are unused.
   component: WebAccessSection as unknown as Component<SettingsSectionProps>,
@@ -143,27 +146,19 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     component: ModelsSection as unknown as Component<SettingsSectionProps>,
   },
   {
-    id: 'models-providers',
+    id: 'providers',
     group: 'Models',
     icon: 'providers',
-    label: 'Models & providers',
-    summary: 'Which providers each host is signed in to, their models, and how to sign in.',
-    component: ModelsProvidersSection,
+    label: 'Providers & accounts',
+    summary: 'Where your models come from, and which account pays for them.',
+    component: ProvidersAccountsSection,
   },
   {
-    id: 'accounts',
-    group: 'Models',
-    icon: 'accounts',
-    label: 'Accounts',
-    summary: 'Provider accounts on each host: which one is active, and the order they are tried in.',
-    component: AccountsSection,
-  },
-  {
-    id: 'hosts',
+    id: 'gateways',
     group: 'Connections',
     icon: 'gateways',
-    label: 'Hosts & gateways',
-    summary: 'The gateways Iris connects to, their status and access tokens.',
+    label: 'Gateways',
+    summary: 'The Hermes gateways Iris connects to, their status and gateway keys.',
     component: HostsGatewaysSection,
   },
   WEB_ACCESS_SECTION,

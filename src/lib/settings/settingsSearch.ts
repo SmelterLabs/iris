@@ -30,11 +30,10 @@ const PAGE_WORDS: Record<string, string> = {
   shortcuts: 'keys hotkeys',
   about: 'version build updates',
   status: 'gateway offline update gpu video memory account usage quota cache tokens speed',
-  'models-providers': 'sign in login api key',
-  accounts: 'priority active credential pool',
-  hosts: 'server connection health add bridge plugin version',
-  'web-access': 'phone tablet browser remote',
-  sandboxes: 'remote browser docker add test connection',
+  providers: 'sign in login api key accounts priority active credential pool add account switch account ollama local custom',
+  gateways: 'hosts server connection health add bridge plugin version gateway key access token',
+  'phone-web': 'web mobile access phone tablet browser remote tailscale private address launch at login',
+  sandboxes: 'remote browser docker add test connection sandbox url',
 };
 
 const WHEN_ON = 'once it is on';
@@ -117,20 +116,22 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
   },
   { section: 'models', label: 'Favorite models', words: 'favourite star' },
 
-  { section: 'models-providers', label: 'Local & custom endpoints', words: 'base url commands gpu' },
+  { section: 'providers', label: 'Signed in', words: 'accounts sign in oauth priority first choice switch account add account' },
+  { section: 'providers', label: 'Local and custom', words: 'endpoints base url commands gpu ollama llama lm studio vllm' },
+  { section: 'providers', label: 'Not signed in', words: 'sign in api key' },
 
-  { section: 'hosts', label: 'Gateway address', words: 'url port', where: 'Edit a host' },
-  { section: 'hosts', label: 'Access token', words: 'api key password', where: 'Edit a host' },
-  { section: 'hosts', label: 'Hermes home', words: 'folder', where: 'Edit a local host' },
-  { section: 'hosts', label: 'Gateway restart command', where: 'Edit a local host' },
-  { section: 'hosts', label: 'Restart timeout', words: 'gateway seconds', where: 'Edit a local host' },
-  { section: 'hosts', label: 'Connection mode', words: 'native http api', where: 'Edit a local host' },
+  { section: 'gateways', label: 'Gateway address', words: 'host url port', where: 'Edit a gateway' },
+  { section: 'gateways', label: 'Gateway key', words: 'access token api key password', where: 'Edit a gateway' },
+  { section: 'gateways', label: 'Hermes home', words: 'folder', where: 'Edit a local gateway · Advanced' },
+  { section: 'gateways', label: 'Gateway restart command', where: 'Edit a local gateway · Advanced' },
+  { section: 'gateways', label: 'Restart timeout', words: 'gateway seconds', where: 'Edit a local gateway · Advanced' },
+  { section: 'gateways', label: 'Connection mode', words: 'native http api', where: 'Edit a local gateway · Advanced' },
 
-  { section: 'web-access', label: 'How will you connect?', words: 'private address home network', where: WHEN_ON },
-  { section: 'web-access', label: 'Pair a device', words: 'code qr phone tablet', where: WHEN_ON },
-  { section: 'web-access', label: 'Paired devices', words: 'rename remove phone tablet' },
-  { section: 'web-access', label: 'Start Iris when I sign in to this computer', words: 'autostart login', where: WHEN_ON },
-  { section: 'web-access', label: 'Port', where: WHEN_ON },
+  { section: 'phone-web', label: 'Pair a device', words: 'code qr phone tablet', where: WHEN_ON },
+  { section: 'phone-web', label: 'How will you connect?', words: 'private address home network tailscale', where: WHEN_ON },
+  { section: 'phone-web', label: 'Paired devices', words: 'rename remove phone tablet' },
+  { section: 'phone-web', label: 'Start Iris when I sign in to this computer', words: 'autostart launch at login', where: WHEN_ON },
+  { section: 'phone-web', label: 'Port', where: `${WHEN_ON} · Advanced` },
 ];
 
 /** Words a shortcut's description leaves out. */

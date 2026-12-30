@@ -153,20 +153,20 @@ export function validateBaseUrl(raw: string): string | null {
   if (!url) return 'Enter a full address that starts with http:// or https://.';
   if (!url.hostname) return 'The address is missing a host name.';
   if (url.username || url.password) {
-    return 'Do not put a user name or password in the address. Use the access token instead.';
+    return 'Do not put a user name or password in the address. Use the gateway key instead.';
   }
   if (url.search || url.hash) return 'The address cannot contain a query string or fragment.';
   return null;
 }
 
 /**
- * Warning (not an error) for an address that would send the access token unencrypted over a
+ * Warning (not an error) for an address that would send the gateway key unencrypted over a
  * network. Loopback addresses are fine over plain http.
  */
 export function baseUrlWarning(raw: string): string | null {
   const url = parseHttpUrl(raw);
   if (!url || url.protocol !== 'http:' || isLocalBaseUrl(raw)) return null;
-  return 'This address uses plain http, so the access token and your chats travel unencrypted. Use https, or only use it on a network you trust.';
+  return 'This address uses plain http, so the gateway key and your chats travel unencrypted. Use https, or only use it on a network you trust.';
 }
 
 function trimmedBaseUrl(raw: string): string {
@@ -245,7 +245,7 @@ export function describeHostSessionLink(
   }
   const unavailable = own.find((link) => link.state === 'unavailable');
   if (unavailable) {
-    const switchHint = 'Switch this host to HTTP API — older mode (:8642) in Edit if the gateway does not support native ticket connections.';
+    const switchHint = 'Switch this gateway to HTTP API — older mode (:8642) in Edit → Advanced if the gateway does not support native ticket connections.';
     return {
       text: 'Native connection: unavailable',
       detail: unavailable.detail ? `${unavailable.detail} ${switchHint}` : switchHint,
@@ -330,13 +330,13 @@ export function validateHostForm(
   const nameError = validateName(form.name);
   if (nameError) errors.name = nameError;
   else if (others.some((h) => h.name.trim().toLowerCase() === form.name.trim().toLowerCase())) {
-    errors.name = 'Another host already uses this name.';
+    errors.name = 'Another gateway already uses this name.';
   }
 
   const urlError = validateBaseUrl(form.baseUrl);
   if (urlError) errors.baseUrl = urlError;
   else if (others.some((h) => trimmedBaseUrl(h.baseUrl) === trimmedBaseUrl(form.baseUrl))) {
-    errors.baseUrl = 'Another host already uses this address.';
+    errors.baseUrl = 'Another gateway already uses this address.';
   }
 
   const timeout = parseTimeout(form.gatewayRestartTimeoutSecs);
@@ -401,7 +401,7 @@ export function describeHostHealth(health: HostHealthStatus | undefined): {
   const version = health.version ? `v${health.version}` : '';
   const facts = [`${health.latencyMs} ms`, version].filter(Boolean).join(' · ');
   if (health.status === 'auth_error') {
-    return { tone: 'warn', label: 'Token rejected', detail: facts };
+    return { tone: 'warn', label: 'Gateway key rejected', detail: facts };
   }
   if (health.status === 'ok') return { tone: 'ok', label: 'Online', detail: facts };
   return {
@@ -702,9 +702,9 @@ export function describeConnectionTest(result: ConnectionTestResult): { tone: To
     case 'degraded':
       return { tone: 'warn', title: 'Reachable, with a problem' };
     case 'token_required':
-      return { tone: 'warn', title: 'Reachable, token needed' };
+      return { tone: 'warn', title: 'Reachable, gateway key needed' };
     case 'token_rejected':
-      return { tone: 'err', title: 'Reachable, token rejected' };
+      return { tone: 'err', title: 'Reachable, gateway key rejected' };
     case 'not_a_gateway':
       return { tone: 'err', title: 'Not a Hermes gateway' };
     case 'invalid_url':

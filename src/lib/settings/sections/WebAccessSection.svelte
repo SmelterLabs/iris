@@ -3,6 +3,7 @@
   import { confirmDialog, quoteSubject } from '../../confirmDialog.svelte';
   import { openExternalUrl } from '../../ipc';
   import { listenEvent } from '../../transport';
+  import AdvancedBlock from '../AdvancedBlock.svelte';
   import SettingGroup from '../SettingGroup.svelte';
   import SettingRow from '../SettingRow.svelte';
   import Switch from '../Switch.svelte';
@@ -49,6 +50,7 @@
   let connecting = $state<'setup' | 'remove' | 'check' | null>(null);
   /** The device being renamed and the name typed so far. */
   let renaming = $state<{ id: string; name: string } | null>(null);
+  let advancedOpen = $state(false);
 
   const summary = $derived(info ? describeWebAccess(info) : null);
   const isOn = $derived(info?.status.state === 'on');
@@ -114,6 +116,7 @@
     const port = parsePort(portText);
     if (port === null) {
       problem = `Choose a port number from ${MIN_PORT} to ${MAX_PORT}.`;
+      advancedOpen = true;
       return;
     }
     if (port === info.port) {
@@ -175,13 +178,13 @@
   }
 </script>
 
-<SettingGroup label="Web and mobile access">
+<SettingGroup label="Phone & web">
   <SettingRow
-    label="Web and mobile access"
-    description="Use this Iris from the browser of a phone, tablet or another computer. It shows the same sessions and settings as this window, because it is the same Iris. Only devices you pair here can open it."
+    label="Phone & web"
+    description="Use this Iris from a phone, tablet or another browser. Only devices you pair here can open it."
   >
     <Switch
-      label="Web and mobile access"
+      label="Phone & web"
       checked={info?.enabled ?? false}
       disabled={!info || pending !== null}
       onChange={(next) => info && change(next ? 'on' : 'off', next)}
@@ -252,6 +255,68 @@
 {/snippet}
 
 {#if info && isOn && !pending}
+  <SettingGroup title="Pair a device" data-web-access-pairing>
+    <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
+      <div class="min-w-[12rem] flex-1">
+        <p class="text-xs leading-relaxed iris-muted">
+          {#if pairing}
+            This code works once.
+          {:else}
+            Shows a one-time code for the phone, tablet or computer you want to use Iris on. A device stays signed in until you remove it.
+          {/if}
+        </p>
+      </div>
+      <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={showCode} data-web-access-new-code>
+        {pairing ? 'Show a new code' : 'Pair a device'}
+      </button>
+    </div>
+
+    {#if pairing}
+      <div class="flex flex-wrap items-center gap-x-6 gap-y-4 px-4 py-3.5">
+        {#if pairing.qr}
+          {@const size = pairing.qr.length + 2 * QR_MARGIN}
+          <svg
+            viewBox="0 0 {size} {size}"
+            class="h-44 w-44 shrink-0 rounded-lg"
+            role="img"
+            aria-label="Pairing code to scan with the device's camera"
+            shape-rendering="crispEdges"
+            data-web-access-qr
+          >
+            <rect width={size} height={size} fill="#fff" />
+            <path d={qrPath(pairing.qr, QR_MARGIN)} fill="#000" />
+          </svg>
+        {/if}
+        <div class="min-w-[14rem] flex-1">
+          <ol class="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed iris-muted">
+            {#if pairing.qr}
+              <li>
+                {privateAddress?.state === 'ready'
+                  ? `Open the ${info.provider} app on the device and sign in to your account.`
+                  : 'Connect the device to the same Wi-Fi or network as this computer.'}
+              </li>
+              <li>Point its camera at the code and open the link it shows.</li>
+              <li>
+                Or open <span class="font-mono iris-ink">{info.address}</span> in its browser and type these six
+                digits:
+              </li>
+            {:else if info.privateOnly}
+              <li>Choose how to connect below, then choose <span class="iris-ink">Show a new code</span>.</li>
+            {:else}
+              <li>Connect this computer to a network, then choose <span class="iris-ink">Show a new code</span>.</li>
+            {/if}
+          </ol>
+          <div class="mt-2.5 select-all font-mono text-3xl font-semibold tracking-widest iris-ink" data-web-access-code>
+            {spellCode(pairing.code)}
+          </div>
+          <p class="mt-1.5 text-xs iris-dim" data-web-access-code-life>
+            Good for {formatCountdown(secondsLeft)} more.
+          </p>
+        </div>
+      </div>
+    {/if}
+  </SettingGroup>
+
   <SettingGroup title="How will you connect?" data-web-access-connect={privateAddress?.state ?? 'checking'}>
     <div class="px-4 py-3.5">
 
@@ -314,7 +379,7 @@
               </code>
               <button
                 type="button"
-                class="iris-control px-2.5 py-1 text-[11px]"
+                class="iris-control px-2.5 py-1 text-xs"
                 onclick={() => privateAddress.state === 'needsAdmin' && copyCommand(privateAddress.command)}
               >
                 {commandCopied ? 'Copied' : 'Copy command'}
@@ -402,69 +467,6 @@
     {/if}
     </div>
   </SettingGroup>
-
-  <SettingGroup title="Pair a device" data-web-access-pairing>
-    <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
-      <div class="min-w-[12rem] flex-1">
-        <p class="text-xs leading-relaxed iris-muted">
-          {#if pairing}
-            This code works once.
-          {:else}
-            Shows a one-time code for the phone, tablet or computer you want to use Iris on. You pair a device
-            once; it stays signed in until you remove it.
-          {/if}
-        </p>
-      </div>
-      <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={showCode} data-web-access-new-code>
-        {pairing ? 'Show a new code' : 'Pair a device'}
-      </button>
-    </div>
-
-    {#if pairing}
-      <div class="flex flex-wrap items-center gap-x-6 gap-y-4 px-4 py-3.5">
-        {#if pairing.qr}
-          {@const size = pairing.qr.length + 2 * QR_MARGIN}
-          <svg
-            viewBox="0 0 {size} {size}"
-            class="h-44 w-44 shrink-0 rounded-lg"
-            role="img"
-            aria-label="Pairing code to scan with the device's camera"
-            shape-rendering="crispEdges"
-            data-web-access-qr
-          >
-            <rect width={size} height={size} fill="#fff" />
-            <path d={qrPath(pairing.qr, QR_MARGIN)} fill="#000" />
-          </svg>
-        {/if}
-        <div class="min-w-[14rem] flex-1">
-          <ol class="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed iris-muted">
-            {#if pairing.qr}
-              <li>
-                {privateAddress?.state === 'ready'
-                  ? `Open the ${info.provider} app on the device and sign in to your account.`
-                  : 'Connect the device to the same Wi-Fi or network as this computer.'}
-              </li>
-              <li>Point its camera at the code and open the link it shows.</li>
-              <li>
-                Or open <span class="font-mono iris-ink">{info.address}</span> in its browser and type these six
-                digits:
-              </li>
-            {:else if info.privateOnly}
-              <li>Choose how to connect above, then choose <span class="iris-ink">Show a new code</span>.</li>
-            {:else}
-              <li>Connect this computer to a network, then choose <span class="iris-ink">Show a new code</span>.</li>
-            {/if}
-          </ol>
-          <div class="mt-2.5 select-all font-mono text-3xl font-semibold tracking-widest iris-ink" data-web-access-code>
-            {spellCode(pairing.code)}
-          </div>
-          <p class="mt-1.5 text-xs iris-dim" data-web-access-code-life>
-            Good for {formatCountdown(secondsLeft)} more.
-          </p>
-        </div>
-      </div>
-    {/if}
-  </SettingGroup>
 {/if}
 
 {#if info}
@@ -546,7 +548,7 @@
   <SettingGroup title="Options">
     <SettingRow
       label="Start Iris when I sign in to this computer"
-      description="Iris then starts quietly in the tray, without opening its window, so your devices can reach it after the computer restarts."
+      description="Iris starts quietly in the tray, without opening its window, so your devices can reach it after a restart."
     >
       <Switch
         label="Start Iris when I sign in to this computer"
@@ -556,11 +558,17 @@
         data-web-access-start-at-login
       />
     </SettingRow>
+  </SettingGroup>
 
-    <!-- A setting for when something is in the way; nothing a person meets before turning this on. -->
+  <AdvancedBlock
+    label="Advanced"
+    summary="Port {info.port}"
+    bind:open={advancedOpen}
+    data-web-access-advanced
+  >
     <SettingRow
       label="Port"
-      description="The number at the end of the home-network address. Change it only if Iris says the port is in use. Devices on your home network then open the new address and pair once more; a private address stays the same."
+      description="Change only if Iris says the port is in use. Home-network devices must pair again; a private address stays the same."
       controlId="settings-web-access-port"
     >
       <input
@@ -575,5 +583,5 @@
         onkeydown={(e) => e.key === 'Enter' && applyPort()}
       />
     </SettingRow>
-  </SettingGroup>
+  </AdvancedBlock>
 {/if}

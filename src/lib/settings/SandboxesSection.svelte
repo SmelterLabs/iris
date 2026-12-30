@@ -23,15 +23,17 @@
   import { onEventsMissed } from '../transport';
   import SettingGroup from './SettingGroup.svelte';
   import WorkspaceField from './WorkspaceField.svelte';
+  import type { SettingsSectionProps } from './types';
   import { parseCommandError } from './workspace';
 
   /**
    * "Sandboxes": the remote browsers shown in the Sandbox tab of the workspace rail. Add
    * (through the guided setup), edit, rename, remove and test them.
    *
-   * It does not use the shared section props: it reads and writes through its own commands,
-   * and the Sandbox tab follows through the `iris://sandboxes-changed` event.
+   * Reads and writes through its own commands, and the Sandbox tab follows through
+   * `iris://sandboxes-changed`.
    */
+  let { onHeaderActionChange }: Partial<SettingsSectionProps> = $props();
   const TINT: Record<SandboxTone, string> = {
     ok: 'iris-tint-ok',
     warn: 'iris-tint-warn',
@@ -101,6 +103,19 @@
     destroyed = true;
     unlisten?.();
     stopMissed();
+    onHeaderActionChange?.(null);
+  });
+
+  $effect(() => {
+    if (list.length > 0) {
+      onHeaderActionChange?.({
+        label: 'Add sandbox',
+        disabled: mode.kind === 'add',
+        onClick: () => (mode = { kind: 'add' }),
+      });
+    } else {
+      onHeaderActionChange?.(null);
+    }
   });
 
   function closeMode() {
@@ -206,7 +221,7 @@
 </script>
 
 {#snippet addSandboxAction()}
-  {#if list.length > 0}
+  {#if list.length > 0 && !onHeaderActionChange}
     <button
       type="button"
       class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"

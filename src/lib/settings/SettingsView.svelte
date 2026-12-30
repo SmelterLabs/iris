@@ -300,7 +300,7 @@
     {#if updateAvailable && section.id === STATUS_SECTION.id}
       <span class="iris-tint-accent ml-auto rounded-full px-2 py-0.5 text-[11px]" data-settings-update>Update available</span>
     {/if}
-    {#if bridgeUpdateAvailable && section.id === 'hosts'}
+    {#if bridgeUpdateAvailable && section.id === 'gateways'}
       <span class="iris-tint-warn ml-auto rounded-full px-2 py-0.5 text-[11px]" data-settings-bridge-update>Plugin behind</span>
     {/if}
     {#if viewport.narrow}

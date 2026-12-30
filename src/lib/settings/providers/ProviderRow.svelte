@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { viewport } from '../../compactViewport.svelte';
+  import { accountStatusText, isSignedOut } from '../../accountPool';
   import LabIcon from '../../components/LabIcon.svelte';
   import { describeProvider } from '../../modelDisplay';
   import {
@@ -9,7 +11,12 @@
     setProviderApiKey,
     startProviderLogin,
   } from '../../ipc';
-  import type { DeviceLoginStart, DeviceLoginStatus } from '../../types';
+  import type {
+    DeviceLoginStart,
+    DeviceLoginStatus,
+    ProviderAccountPool,
+  } from '../../types';
+  import { accountChoiceLabel, addAccountCommand } from '../providerAccounts';
   import {
     PROVIDER_STATE_LABELS,
     isLoginFinished,
@@ -17,16 +24,42 @@
     type ProviderView,
   } from '../providerAuth';
 
-  /** One provider: status line, and on demand the best sign-in action Iris can offer for it. */
+  /**
+   * One provider row with its optional pooled accounts directly beneath it, and on demand
+   * its sign-in, API key, or terminal-command controls.
+   */
   interface Props {
     view: ProviderView;
     agentId: string;
-    hostName: string;
-    /** Reload this host's list (after a sign-in, or when the user asks for a re-check). */
+    gatewayName: string;
+    profile: string | null;
+    pool?: ProviderAccountPool | null;
+    showAccounts?: boolean;
+    outsidePool?: boolean;
+    accountBusyKey?: string | null;
+    /** Reload this gateway's provider and account lists after a sign-in or key update. */
     onRecheck: () => Promise<void>;
+    onPromoteAccount?: (provider: string, credentialId: string) => Promise<void>;
+    onResetCooldowns?: (provider: string) => Promise<void>;
+    onRenameAccount?: (provider: string, credentialId: string, label: string) => Promise<boolean>;
+    onReorderAccounts?: (provider: string, orderedIds: string[]) => Promise<void>;
   }
 
-  let { view, agentId, hostName, onRecheck }: Props = $props();
+  let {
+    view,
+    agentId,
+    gatewayName,
+    profile,
+    pool = null,
+    showAccounts = false,
+    outsidePool = false,
+    accountBusyKey = null,
+    onRecheck,
+    onPromoteAccount,
+    onResetCooldowns,
+    onRenameAccount,
+    onReorderAccounts,
+  }: Props = $props();
 
   const brand = $derived(describeProvider(view.id, view.models));
 
@@ -48,6 +81,26 @@
   let keyNote = $state<string | null>(null);
   let confirmingReplace = $state(false);
 
+  // Inline rename and drag-to-reorder for pooled accounts under this provider.
+  let editingId = $state<string | null>(null);
+  let editingLabel = $state('');
+  let dragState = $state<{
+    draggedId: string;
+    previewIds: string[];
+    initialIds: string[];
+    listEl: HTMLElement;
+  } | null>(null);
+
+  const accounts = $derived(showAccounts && pool ? pool.accounts : []);
+  const hasPoolIssues = $derived(Boolean(pool && pool.accounts.some((a) => a.status !== 'ready')));
+  const orderedAccounts = $derived.by(() => {
+    if (!dragState) return accounts;
+    const byId = new Map(accounts.map((a) => [a.id, a]));
+    return dragState.previewIds
+      .map((id) => byId.get(id))
+      .filter((a): a is ProviderAccountPool['accounts'][number] => Boolean(a));
+  });
+
   const stateClass = $derived(
     view.state === 'signed_in'
       ? 'iris-tint-ok'
@@ -57,15 +110,36 @@
           ? 'iris-tint-warn'
           : 'iris-pill iris-dim',
   );
+
   const actionLabel = $derived(
-    view.isUserDefined
-      ? 'Details'
-      : view.state === 'signed_in'
-        ? 'Re-authenticate'
-        : view.state === 'signed_out' || view.state === 'unknown'
-          ? 'Sign in'
-          : 'Fix sign-in',
+    view.state === 'signed_in'
+      ? view.canSetApiKey && !view.canDeviceLogin && !showAccounts
+        ? 'API key'
+        : 'Sign in again'
+      : view.state === 'signed_out' || view.state === 'unknown'
+        ? view.canSetApiKey && !view.canDeviceLogin
+          ? 'Add API key'
+          : 'Sign in'
+        : 'Fix sign-in',
   );
+
+  const terminalHeading = $derived.by(() => {
+    if (view.state === 'signed_in' && (showAccounts || view.canDeviceLogin)) {
+      return `Add another account in a terminal on ${gatewayName}`;
+    }
+    return view.canDeviceLogin || view.canSetApiKey
+      ? `Or run this in a terminal on ${gatewayName}`
+      : `Run this in a terminal on ${gatewayName}`;
+  });
+
+  const terminalCommand = $derived.by(() => {
+    if (view.state === 'signed_in' && (showAccounts || view.canDeviceLogin)) {
+      if (view.command && /\bauth\s+add\b/.test(view.command)) return view.command;
+      return addAccountCommand(pool?.provider ?? view.id, profile);
+    }
+    return view.command;
+  });
+
   const loginPending = $derived(login !== null && (loginStatus?.status ?? 'pending') === 'pending');
 
   function messageOf(err: unknown): string {
@@ -97,7 +171,6 @@
         return;
       }
     } catch (err) {
-      // The gateway may be briefly unreachable; say so and keep trying until the code expires.
       loginError = `Could not check the sign-in: ${messageOf(err)}`;
     }
     if (login?.sessionId === started.sessionId) schedulePoll(started);
@@ -187,195 +260,437 @@
     }
   }
 
+  function startRename(accountId: string, currentLabel: string) {
+    editingId = accountId;
+    editingLabel = currentLabel;
+  }
+
+  function cancelRename() {
+    editingId = null;
+    editingLabel = '';
+  }
+
+  async function saveRename(accountId: string) {
+    if (!pool || !onRenameAccount) return;
+    const trimmed = editingLabel.trim();
+    if (!trimmed) return;
+    const ok = await onRenameAccount(pool.provider, accountId, trimmed);
+    if (ok) cancelRename();
+  }
+
+  function moveAccount(accountId: string, step: -1 | 1) {
+    if (!pool || !onReorderAccounts || accountBusyKey) return;
+    const ids = accounts.map((a) => a.id);
+    const from = ids.indexOf(accountId);
+    const to = from + step;
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    [ids[from], ids[to]] = [ids[to], ids[from]];
+    void onReorderAccounts(pool.provider, ids);
+  }
+
+  function startPointerDrag(e: PointerEvent, accountId: string) {
+    if (e.button !== 0 || accountBusyKey || editingId || !pool || !onReorderAccounts) return;
+    const handle = e.currentTarget as HTMLElement | null;
+    const listEl = handle?.closest('[data-account-pool-list]') as HTMLElement | null;
+    if (!listEl) return;
+    e.preventDefault();
+    const ids = accounts.map((a) => a.id);
+    dragState = {
+      draggedId: accountId,
+      previewIds: [...ids],
+      initialIds: ids,
+      listEl,
+    };
+  }
+
+  function handleWindowPointerMove(e: PointerEvent) {
+    if (!dragState) return;
+    const rows = Array.from(dragState.listEl.querySelectorAll<HTMLElement>('[data-account-row-id]'));
+    if (rows.length < 2) return;
+    const current = [...dragState.previewIds];
+    const fromIdx = current.indexOf(dragState.draggedId);
+    if (fromIdx < 0) return;
+
+    let targetIdx = rows.length - 1;
+    for (let i = 0; i < rows.length; i++) {
+      const rect = rows[i].getBoundingClientRect();
+      if (e.clientY < rect.top + rect.height / 2) {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx !== fromIdx) {
+      current.splice(fromIdx, 1);
+      current.splice(targetIdx, 0, dragState.draggedId);
+      dragState = { ...dragState, previewIds: current };
+    }
+  }
+
+  function handleWindowPointerUp() {
+    if (!dragState || !pool || !onReorderAccounts) {
+      dragState = null;
+      return;
+    }
+    const { previewIds, initialIds } = dragState;
+    dragState = null;
+    if (previewIds.some((id, idx) => id !== initialIds[idx])) {
+      void onReorderAccounts(pool.provider, previewIds);
+    }
+  }
+
   onDestroy(() => {
-    // A pending sign-in keeps running on the gateway and is picked up by the next refresh;
-    // Iris just stops asking about it.
     stopPolling();
   });
 </script>
 
-<li class="px-4 py-3">
-  <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+<svelte:window
+  onpointermove={handleWindowPointerMove}
+  onpointerup={handleWindowPointerUp}
+  onpointercancel={handleWindowPointerUp}
+/>
+
+<div data-provider-row={view.id}>
+  <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
     <div class="min-w-0 flex-1">
       <div class="flex flex-wrap items-center gap-1.5">
         <LabIcon icon={brand.icon} label={brand.iconLabel} class="text-[13px] iris-ink" />
         <span class="truncate text-[13px] font-medium iris-ink">{view.name}</span>
-        <span class="rounded-full px-1.5 py-0.5 text-[10px] {stateClass}">
-          {PROVIDER_STATE_LABELS[view.state]}
-        </span>
         {#if view.isCurrent}
-          <span class="iris-pill px-1.5 py-0.5 text-[10px]" title="The gateway's default provider">default</span>
-        {/if}
-        {#if view.isUserDefined}
-          <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-dim">custom endpoint</span>
+          <span class="iris-pill px-1.5 py-0.5 text-[10px]" title="The gateway's default provider">Default</span>
         {/if}
       </div>
-      <div class="mt-0.5 flex flex-wrap gap-x-2 text-[11px] iris-muted">
-        <span>{view.modelCount} {view.modelCount === 1 ? 'model' : 'models'}</span>
-        {#if view.hint}
-          <span class="select-text break-all iris-dim" title="Where the gateway found this sign-in">· {view.hint}</span>
-        {/if}
-        {#if view.expiry}
-          <span class="iris-dim">· {view.expiry}</span>
-        {/if}
-      </div>
+      {#if view.modelCount > 0 || view.hint || view.expiry || view.keyEnv}
+        <div class="mt-0.5 flex flex-wrap gap-x-2 text-xs iris-muted">
+          {#if view.modelCount > 0}
+            <span>{view.modelCount} {view.modelCount === 1 ? 'model' : 'models'}</span>
+          {/if}
+          {#if view.hint}
+            <span class="select-text break-all iris-dim" title="Where the gateway found this sign-in">
+              {view.modelCount > 0 ? '· ' : ''}{view.hint}
+            </span>
+          {:else if view.state === 'signed_in' && view.keyEnv && !showAccounts}
+            <span class="iris-dim">{view.modelCount > 0 ? '· ' : ''}API key</span>
+          {/if}
+          {#if view.expiry}
+            <span class="iris-dim">· {view.expiry}</span>
+          {/if}
+        </div>
+      {/if}
       {#if view.detail}
-        <p class="mt-1 select-text text-[11px] leading-relaxed {view.state === 'error' ? 'iris-muted' : 'iris-dim'}">
+        <p class="mt-1 select-text text-xs leading-relaxed {view.state === 'error' ? 'iris-muted' : 'iris-dim'}">
           {view.detail}
         </p>
       {/if}
     </div>
-    <button
-      type="button"
-      class="shrink-0 px-2.5 py-1 text-[11px] {expanded ? 'iris-control-active' : 'iris-control'}"
-      aria-expanded={expanded}
-      onclick={() => (expanded = !expanded)}
-    >
-      {actionLabel}
-    </button>
+    <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+      {#if view.state !== 'signed_out'}
+        <span class="rounded-full px-2 py-0.5 text-[11px] font-medium {stateClass}">
+          {PROVIDER_STATE_LABELS[view.state]}
+        </span>
+      {/if}
+      {#if hasPoolIssues && pool && onResetCooldowns}
+        <button
+          type="button"
+          class="iris-control px-2.5 py-1 text-xs disabled:opacity-50"
+          disabled={accountBusyKey === `${agentId}:${pool.provider}:reset`}
+          onclick={() => void onResetCooldowns(pool.provider)}
+        >
+          Try limited accounts again
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="shrink-0 px-2.5 py-1 text-xs {expanded ? 'iris-control-active' : 'iris-control'}"
+        aria-expanded={expanded}
+        onclick={() => (expanded = !expanded)}
+      >
+        {actionLabel}
+      </button>
+    </div>
   </div>
 
   {#if expanded}
-    <div class="iris-card-subtle mt-2.5 space-y-3 px-3 py-3 text-xs">
-      <p class="leading-relaxed iris-muted">{view.capabilityNote}</p>
+    <div class="iris-hairline-t px-4 py-3">
+      <div class="iris-card-subtle space-y-3 px-3.5 py-3 text-xs">
+        <p class="leading-relaxed iris-muted">{view.capabilityNote}</p>
 
-      {#if view.canDeviceLogin}
-        <div class="space-y-2">
-          <div class="text-[11px] font-medium iris-ink">Sign in with a one-time code</div>
-          {#if login && loginPending}
-            <div class="flex flex-wrap items-center gap-2">
-              <code class="iris-input select-all px-3 py-1.5 font-mono text-base tracking-widest iris-ink">
-                {login.userCode}
-              </code>
-              <button type="button" class="iris-control px-2.5 py-1.5 text-[11px]" onclick={() => void handleCopy('code', login!.userCode)}>
-                {copied === 'code' ? 'Copied' : 'Copy code'}
-              </button>
-              <button type="button" class="iris-btn-primary px-3 py-1.5 text-[11px]" onclick={() => void handleOpen(login!.verificationUrl)}>
-                Open sign-in page
-              </button>
-              <button type="button" class="iris-control px-2.5 py-1.5 text-[11px]" onclick={() => void handleCancelLogin()}>
-                Cancel
-              </button>
+        {#if view.canDeviceLogin}
+          <div class="space-y-2">
+            <div class="text-xs font-medium iris-ink">
+              {view.state === 'signed_in' ? 'Update sign-in with a one-time code' : 'Sign in with a one-time code'}
             </div>
-            <p class="select-text break-all text-[11px] iris-dim">
-              Enter the code at {login.verificationUrl}. It is valid for about
-              {Math.max(1, Math.round(login.expiresIn / 60))} minutes. The login is saved on
-              {hostName}; Iris never receives the token.
-            </p>
-          {:else}
-            <button
-              type="button"
-              class="iris-btn-primary px-3 py-1.5 text-[11px] disabled:opacity-50"
-              disabled={loginBusy}
-              onclick={() => void handleStartLogin()}
-            >
-              {loginBusy ? 'Asking the gateway for a code…' : 'Get a sign-in code'}
-            </button>
-          {/if}
-          {#if loginStatus}
-            <p
-              class="rounded-lg px-3 py-2 text-[11px] {loginStatus.status === 'approved'
-                ? 'iris-tint-ok'
-                : loginStatus.status === 'pending'
-                  ? 'iris-tint-accent'
-                  : 'iris-tint-warn'}"
-              role="status"
-            >
-              {loginStatusMessage(loginStatus)}
-            </p>
-          {/if}
-          {#if loginError}
-            <p class="iris-tint-err select-text rounded-lg px-3 py-2 text-[11px]" role="alert">{loginError}</p>
-          {/if}
-        </div>
-      {/if}
-
-      {#if view.canSetApiKey}
-        <div class="space-y-2">
-          <label for="provider-key-{agentId}-{view.id}" class="block text-[11px] font-medium iris-ink">
-            API key{view.keyEnv ? ` (${view.keyEnv})` : ''}
-          </label>
-          <div class="flex flex-wrap items-center gap-2">
-            <input
-              id="provider-key-{agentId}-{view.id}"
-              type="password"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="Paste the key"
-              class="iris-input min-w-[14rem] flex-1 px-2.5 py-1.5 font-mono text-xs disabled:opacity-50"
-              bind:value={apiKey}
-              disabled={keyBusy}
-              oninput={() => (confirmingReplace = false)}
-              onkeydown={(e) => {
-                if (e.key === 'Enter') void handleSaveKey();
-              }}
-            />
-            <button
-              type="button"
-              class="px-3 py-1.5 text-[11px] disabled:opacity-50 {confirmingReplace ? 'iris-btn-danger' : 'iris-btn-primary'}"
-              disabled={keyBusy || !apiKey.trim()}
-              onclick={() => void handleSaveKey()}
-            >
-              {keyBusy ? 'Sending…' : confirmingReplace ? 'Replace stored key' : 'Send to gateway'}
-            </button>
-            {#if confirmingReplace}
-              <button type="button" class="iris-control px-2.5 py-1.5 text-[11px]" onclick={() => (confirmingReplace = false)}>
-                Keep current key
+            {#if view.state === 'signed_in'}
+              <p class="text-xs iris-dim">
+                Re-authenticates this gateway's sign-in. To add a second account to the pool, use the terminal command below.
+              </p>
+            {/if}
+            {#if login && loginPending}
+              <div class="flex flex-wrap items-center gap-2">
+                <code class="iris-input select-all px-3 py-1.5 font-mono text-base tracking-widest iris-ink">
+                  {login.userCode}
+                </code>
+                <button type="button" class="iris-control px-2.5 py-1.5 text-xs" onclick={() => void handleCopy('code', login!.userCode)}>
+                  {copied === 'code' ? 'Copied' : 'Copy code'}
+                </button>
+                <button type="button" class="iris-btn-primary px-3 py-1.5 text-xs" onclick={() => void handleOpen(login!.verificationUrl)}>
+                  Open sign-in page
+                </button>
+                <button type="button" class="iris-control px-2.5 py-1.5 text-xs" onclick={() => void handleCancelLogin()}>
+                  Cancel
+                </button>
+              </div>
+              <p class="select-text break-all text-xs iris-dim">
+                Enter the code at {login.verificationUrl}. Valid for about
+                {Math.max(1, Math.round(login.expiresIn / 60))} minutes. Saved on {gatewayName}; Iris never receives the token.
+              </p>
+            {:else}
+              <button
+                type="button"
+                class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
+                disabled={loginBusy}
+                onclick={() => void handleStartLogin()}
+              >
+                {loginBusy ? 'Asking the gateway for a code…' : 'Get a sign-in code'}
               </button>
             {/if}
+            {#if loginStatus}
+              <p
+                class="rounded-lg px-3 py-2 text-xs {loginStatus.status === 'approved'
+                  ? 'iris-tint-ok'
+                  : loginStatus.status === 'pending'
+                    ? 'iris-tint-accent'
+                    : 'iris-tint-warn'}"
+                role="status"
+              >
+                {loginStatusMessage(loginStatus)}
+              </p>
+            {/if}
+            {#if loginError}
+              <p class="iris-tint-err select-text rounded-lg px-3 py-2 text-xs" role="alert">{loginError}</p>
+            {/if}
           </div>
-          {#if confirmingReplace}
-            <p class="iris-tint-warn rounded-lg px-3 py-2 text-[11px]" role="alert">
-              {view.name} is already signed in on {hostName}. Sending this key overwrites the one
-              stored there, which cannot be undone from Iris.
+        {/if}
+
+        {#if view.canSetApiKey}
+          <div class="space-y-2">
+            <label for="provider-key-{agentId}-{view.id}" class="block text-xs font-medium iris-ink">
+              API key{view.keyEnv ? ` (${view.keyEnv})` : ''}
+            </label>
+            <div class="flex flex-wrap items-center gap-2">
+              <input
+                id="provider-key-{agentId}-{view.id}"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Paste the key"
+                class="iris-input min-w-[14rem] flex-1 px-2.5 py-1.5 font-mono text-xs disabled:opacity-50"
+                bind:value={apiKey}
+                disabled={keyBusy}
+                oninput={() => (confirmingReplace = false)}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') void handleSaveKey();
+                }}
+              />
+              <button
+                type="button"
+                class="px-3 py-1.5 text-xs disabled:opacity-50 {confirmingReplace ? 'iris-btn-danger' : 'iris-btn-primary'}"
+                disabled={keyBusy || !apiKey.trim()}
+                onclick={() => void handleSaveKey()}
+              >
+                {keyBusy ? 'Sending…' : confirmingReplace ? 'Replace stored key' : 'Send to gateway'}
+              </button>
+              {#if confirmingReplace}
+                <button type="button" class="iris-control px-2.5 py-1.5 text-xs" onclick={() => (confirmingReplace = false)}>
+                  Keep current key
+                </button>
+              {/if}
+            </div>
+            {#if confirmingReplace}
+              <p class="iris-tint-warn rounded-lg px-3 py-2 text-xs" role="alert">
+                {view.name} is already signed in on {gatewayName}. Sending this key overwrites the one stored there.
+              </p>
+            {/if}
+            <p class="text-xs leading-relaxed iris-dim">
+              Sent directly to {gatewayName}, which writes it to its Hermes environment file. Iris never keeps it.
             </p>
-          {/if}
-          <p class="text-[11px] leading-relaxed iris-dim">
-            The key goes from this field to the gateway on {hostName}, which writes it to its
-            Hermes environment file. Iris does not save it, and it cannot be read back here.
-          </p>
-          {#if keyNote}
-            <p class="iris-tint-ok rounded-lg px-3 py-2 text-[11px]" role="status">{keyNote}</p>
-          {/if}
-          {#if keyError}
-            <p class="iris-tint-err select-text rounded-lg px-3 py-2 text-[11px]" role="alert">{keyError}</p>
-          {/if}
-        </div>
-      {/if}
-
-      {#if view.command}
-        <div class="space-y-2">
-          <div class="text-[11px] font-medium iris-ink">
-            {view.canDeviceLogin || view.canSetApiKey ? 'Or run' : 'Run'} this in a terminal on {hostName}
+            {#if keyNote}
+              <p class="iris-tint-ok rounded-lg px-3 py-2 text-xs" role="status">{keyNote}</p>
+            {/if}
+            {#if keyError}
+              <p class="iris-tint-err select-text rounded-lg px-3 py-2 text-xs" role="alert">{keyError}</p>
+            {/if}
           </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <code class="iris-input min-w-0 flex-1 select-all break-all px-2.5 max-md:basis-full max-md:[word-break:normal] max-md:[overflow-wrap:anywhere] py-1.5 font-mono text-[11px] iris-ink">
-              {view.command}
-            </code>
-            <button type="button" class="iris-control px-2.5 py-1.5 text-[11px]" onclick={() => void handleCopy('command', view.command!)}>
-              {copied === 'command' ? 'Copied' : 'Copy'}
-            </button>
-            <button
-              type="button"
-              class="iris-control px-2.5 py-1.5 text-[11px] disabled:opacity-50"
-              disabled={rechecking}
-              onclick={() => void handleRecheck()}
-            >
-              {rechecking ? 'Checking…' : 'Re-check'}
-            </button>
-          </div>
-          <p class="text-[11px] leading-relaxed iris-dim">
-            The command is interactive, so Iris cannot run it for you. Choose Re-check when it has
-            finished.
-          </p>
-        </div>
-      {/if}
+        {/if}
 
-      {#if view.docsUrl}
-        <button type="button" class="iris-accent-ink text-[11px] underline" onclick={() => void handleOpen(view.docsUrl!)}>
-          Provider documentation
-        </button>
-      {/if}
+        {#if terminalCommand}
+          <div class="space-y-2">
+            <div class="text-xs font-medium iris-ink">{terminalHeading}</div>
+            <div class="flex flex-wrap items-center gap-2">
+              <code class="iris-input min-w-0 flex-1 select-all break-all px-2.5 py-1.5 font-mono text-xs iris-ink max-md:basis-full max-md:[word-break:normal] max-md:[overflow-wrap:anywhere]">
+                {terminalCommand}
+              </code>
+              <button type="button" class="iris-control px-2.5 py-1.5 text-xs" onclick={() => void handleCopy('command', terminalCommand!)}>
+                {copied === 'command' ? 'Copied' : 'Copy'}
+              </button>
+              <button
+                type="button"
+                class="iris-control px-2.5 py-1.5 text-xs disabled:opacity-50"
+                disabled={rechecking}
+                onclick={() => void handleRecheck()}
+              >
+                {rechecking ? 'Checking…' : 'Re-check'}
+              </button>
+            </div>
+          </div>
+        {/if}
+
+        {#if view.docsUrl}
+          <button type="button" class="iris-accent-ink text-xs underline" onclick={() => void handleOpen(view.docsUrl!)}>
+            Provider documentation
+          </button>
+        {/if}
+      </div>
     </div>
   {/if}
-</li>
+
+  {#if outsidePool}
+    <div class="iris-hairline-t py-2.5 pl-9 pr-4 text-xs iris-muted max-md:pl-4" data-account-outside-pool={view.id}>
+      Signed in on the gateway itself; rename or switch accounts there.
+    </div>
+  {/if}
+
+  {#if pool && orderedAccounts.length > 0}
+    <div class="iris-hairline-t divide-y divide-[var(--glass-hairline)]" data-account-pool-list>
+      {#each orderedAccounts as account, index (account.id)}
+        {@const rowKey = `${agentId}:${pool.provider}:${account.id}`}
+        {@const isBusy =
+          accountBusyKey === rowKey ||
+          accountBusyKey === `${rowKey}:rename` ||
+          accountBusyKey === `${agentId}:${pool.provider}:order`}
+        {@const isEditing = editingId === account.id}
+        {@const isDraggingThis = dragState?.draggedId === account.id}
+        <div
+          data-account-row-id={account.id}
+          role="listitem"
+          class="flex items-center justify-between gap-2.5 py-2.5 pl-8 pr-4 text-xs transition-all max-md:flex-wrap max-md:pl-4 {isDraggingThis
+            ? 'opacity-80 ring-1 ring-indigo-400/80'
+            : ''}"
+        >
+          {#if viewport.compact && orderedAccounts.length > 1}
+            <div class="flex shrink-0 items-center gap-1">
+              {#each [{ step: -1 as const, label: 'Move up', sign: '↑' }, { step: 1 as const, label: 'Move down', sign: '↓' }] as move (move.step)}
+                <button
+                  type="button"
+                  class="iris-control px-2 py-1 text-xs disabled:opacity-40"
+                  aria-label="{move.label}: {account.label}"
+                  disabled={isEditing || Boolean(accountBusyKey) || (move.step === -1 ? index === 0 : index === orderedAccounts.length - 1)}
+                  onclick={() => moveAccount(account.id, move.step)}
+                >
+                  {move.sign}
+                </button>
+              {/each}
+            </div>
+          {:else if orderedAccounts.length > 1}
+            <button
+              type="button"
+              class="cursor-grab touch-none select-none rounded px-1 py-1 text-sm leading-none iris-muted hover:iris-text active:cursor-grabbing disabled:opacity-40"
+              title="Drag to reorder, or use Up and Down arrow keys"
+              aria-label="Reorder {account.label}"
+              disabled={isEditing || Boolean(accountBusyKey)}
+              onpointerdown={(e) => startPointerDrag(e, account.id)}
+              onkeydown={(e) => {
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  moveAccount(account.id, -1);
+                } else if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  moveAccount(account.id, 1);
+                }
+              }}
+            >
+              ⋮⋮
+            </button>
+          {/if}
+
+          <div class="min-w-0 flex-1">
+            {#if isEditing}
+              <input
+                type="text"
+                class="iris-input w-full max-w-xs px-2.5 py-1 text-xs"
+                bind:value={editingLabel}
+                disabled={isBusy}
+                aria-label="Account name"
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void saveRename(account.id);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    cancelRename();
+                  }
+                }}
+              />
+            {:else}
+              <div class="truncate text-[13px] font-medium iris-ink max-md:whitespace-normal max-md:[overflow-wrap:anywhere]">
+                {account.label}
+              </div>
+            {/if}
+            <div class="mt-0.5 text-xs iris-muted">
+              {accountChoiceLabel(index)}
+              {#if account.status !== 'ready'}
+                · <span class="iris-warn-ink">{accountStatusText(account)}</span>
+              {/if}
+            </div>
+          </div>
+
+          <div class="flex shrink-0 items-center gap-1.5 max-md:w-full max-md:justify-end">
+            {#if isEditing}
+              <button
+                type="button"
+                class="iris-btn-primary px-2.5 py-1 text-xs disabled:opacity-50"
+                disabled={isBusy || !editingLabel.trim()}
+                onclick={() => void saveRename(account.id)}
+              >
+                {isBusy ? 'Saving…' : 'Save'}
+              </button>
+              <button
+                type="button"
+                class="iris-control px-2.5 py-1 text-xs disabled:opacity-50"
+                disabled={isBusy}
+                onclick={cancelRename}
+              >
+                Cancel
+              </button>
+            {:else}
+              {#if onRenameAccount}
+                <button
+                  type="button"
+                  class="iris-control px-2.5 py-1 text-xs disabled:opacity-50"
+                  disabled={Boolean(accountBusyKey)}
+                  onclick={() => startRename(account.id, account.label)}
+                >
+                  Rename
+                </button>
+              {/if}
+              {#if account.active && !isSignedOut(account)}
+                <span class="iris-tint-ok rounded-full px-2.5 py-0.5 text-[11px] font-medium">
+                  In use
+                </span>
+              {:else if onPromoteAccount}
+                <button
+                  type="button"
+                  class="iris-control px-2.5 py-1 text-xs disabled:opacity-50"
+                  disabled={Boolean(accountBusyKey) || isSignedOut(account)}
+                  onclick={() => void onPromoteAccount(pool.provider, account.id)}
+                >
+                  {isBusy ? 'Switching…' : 'Use now'}
+                </button>
+              {/if}
+            {/if}
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
+</div>

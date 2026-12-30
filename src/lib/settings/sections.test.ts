@@ -38,9 +38,8 @@ describe('settings section registry', () => {
       'agents',
       'projects',
       'models',
-      'models-providers',
-      'accounts',
-      'hosts',
+      'providers',
+      'gateways',
       'sandboxes',
       'shortcuts',
       'about',
@@ -53,9 +52,8 @@ describe('settings section registry', () => {
       'Agents',
       'Projects',
       'Models',
-      'Models & providers',
-      'Accounts',
-      'Hosts & gateways',
+      'Providers & accounts',
+      'Gateways',
       'Sandboxes',
       'Keyboard shortcuts',
       'Updates & about',
@@ -72,15 +70,15 @@ describe('settings section registry', () => {
     expect(all.slice(-footer.length)).toEqual(footer);
   });
 
-  it('lists Web and mobile access in the desktop app only', () => {
+  it('lists Phone & web in the desktop app only', () => {
     // These tests run outside the desktop app, as the browser client does.
     expect(SETTINGS_SECTIONS).toEqual(listSettingsSections(false));
     const shown = listSettingsSections(true);
     expect(shown.length).toBe(SETTINGS_SECTIONS.length + 1);
-    const at = shown.findIndex((s) => s.id === 'web-access');
-    expect(shown[at].label).toBe('Web and mobile access');
-    expect(shown[at - 1].id).toBe('hosts');
-    expect(shown.filter((s) => s.id !== 'web-access')).toEqual(SETTINGS_SECTIONS);
+    const at = shown.findIndex((s) => s.id === 'phone-web');
+    expect(shown[at].label).toBe('Phone & web');
+    expect(shown[at - 1].id).toBe('gateways');
+    expect(shown.filter((s) => s.id !== 'phone-web')).toEqual(SETTINGS_SECTIONS);
   });
 
   it('gives every section a unique id, an icon, a label, a summary and a component', () => {
@@ -111,6 +109,10 @@ describe('settings section registry', () => {
     expect(findSettingsSection('new-session').id).toBe('chat');
     expect(findSettingsSection('agent-settings').id).toBe('models');
     expect(findSettingsSection('voice').id).toBe('agents');
+    expect(findSettingsSection('models-providers').id).toBe('providers');
+    expect(findSettingsSection('accounts').id).toBe('providers');
+    expect(findSettingsSection('hosts').id).toBe('gateways');
+    expect(findSettingsSection('web-access', listSettingsSections(true)).id).toBe('phone-web');
     expect(findSettingsSection('no-such-section')).toBe(SETTINGS_SECTIONS[0]);
     expect(findSettingsSection(null)).toBe(SETTINGS_SECTIONS[0]);
     expect(findSettingsSection(undefined)).toBe(SETTINGS_SECTIONS[0]);
@@ -126,7 +128,7 @@ describe('settings section registry', () => {
     expect(neighbourSettingsSectionId('about', 1)).toBe('appearance');
     expect(neighbourSettingsSectionId('appearance', -1)).toBe('about');
     expect(neighbourSettingsSectionId('agents', 1)).toBe('projects');
-    expect(neighbourSettingsSectionId('agent-settings', 1)).toBe('models-providers');
+    expect(neighbourSettingsSectionId('agent-settings', 1)).toBe('providers');
     expect(neighbourSettingsSectionId('no-such-section', 1)).toBe('chat');
   });
 });
@@ -134,15 +136,15 @@ describe('settings section registry', () => {
 describe('settings section aliases and app links', () => {
   it('resolves single-hop and chained aliases and guards against cycles', () => {
     const aliases = {
-      'old-accounts': 'accounts',
+      'old-accounts': 'providers',
       'very-old-accounts': 'old-accounts',
       'loop-a': 'loop-b',
       'loop-b': 'loop-a',
     };
-    expect(resolveSettingsSectionId('old-accounts', aliases)).toBe('accounts');
-    expect(resolveSettingsSectionId('very-old-accounts', aliases)).toBe('accounts');
-    expect(findSettingsSection('old-accounts', SETTINGS_SECTIONS, aliases).id).toBe('accounts');
-    expect(findSettingsSection('very-old-accounts', SETTINGS_SECTIONS, aliases).id).toBe('accounts');
+    expect(resolveSettingsSectionId('old-accounts', aliases)).toBe('providers');
+    expect(resolveSettingsSectionId('very-old-accounts', aliases)).toBe('providers');
+    expect(findSettingsSection('old-accounts', SETTINGS_SECTIONS, aliases).id).toBe('providers');
+    expect(findSettingsSection('very-old-accounts', SETTINGS_SECTIONS, aliases).id).toBe('providers');
     expect(resolveSettingsSectionId('loop-a', aliases)).toBe('loop-a');
     expect(findSettingsSection('loop-a', SETTINGS_SECTIONS, aliases)).toBe(SETTINGS_SECTIONS[0]);
     expect(resolveSettingsSectionId(null, aliases)).toBeNull();

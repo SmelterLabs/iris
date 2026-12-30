@@ -58,7 +58,7 @@ describe('settings search', () => {
   });
 
   it('says when a setting is not always on its page', () => {
-    expect(found('gateway address')[0].detail).toBe('Hosts & gateways · Edit a host');
+    expect(found('gateway address')[0].detail).toBe('Gateways · Edit a gateway');
   });
 
   it('finds nothing for an empty or unknown query, or on a page that is not listed', () => {

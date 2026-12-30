@@ -7,7 +7,7 @@ export function isSignedOut(account: PooledAccount): boolean {
 }
 
 export function accountStatusText(account: PooledAccount): string {
-  return isSignedOut(account) ? 'Signed out on this host' : (account.statusDetail ?? account.status);
+  return isSignedOut(account) ? 'Signed out on this gateway' : (account.statusDetail ?? account.status);
 }
 
 /** Hermes labels a credential it read from the environment with the variable's name. */
