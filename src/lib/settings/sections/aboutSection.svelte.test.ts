@@ -66,7 +66,6 @@ const UI: SettingsUiState = {
   showNewChatIdeas: true,
   agentSettings: { global: { defaultModel: null, fallbackModels: [] }, agents: [] },
   statusBarVisible: true,
-  statusBarAccountUsage: false,
   menuTransparency: 'glass',
   theme: 'dusk',
   updateChannel: 'stable',

@@ -65,7 +65,6 @@ export const UI_KEY_SCOPE = {
   environmentHiddenSections: 'device',
   statusBarVisible: 'device',
   statusBarHiddenItems: 'device',
-  statusBarAccountUsage: 'device',
   menuTransparency: 'device',
   mutedAlerts: 'device',
 } as const satisfies Record<keyof UiPreferences, UiScope>;

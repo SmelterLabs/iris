@@ -489,7 +489,6 @@ describe('Voice inside the agent page', () => {
         agentSettings: EMPTY_AGENT_SETTINGS,
         statusBarVisible: true,
         statusBarHiddenItems: [],
-        statusBarAccountUsage: false,
         menuTransparency: 'glass' as const,
         updateChannel: 'stable' as const,
         autoResumeAfterRestart: true,

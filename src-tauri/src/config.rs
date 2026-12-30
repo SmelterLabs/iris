@@ -407,9 +407,6 @@ pub struct UiPreferences {
     /// example `cache` or `rate`. The UI ignores ids it does not know.
     #[serde(default)]
     pub status_bar_hidden_items: Vec<String>,
-    /// Whether the optional provider account usage strip is shown on the right side of the status bar.
-    #[serde(default)]
-    pub status_bar_account_usage: bool,
     /// Address of the user's own that reports account usage beside the gateway (docs/models.md);
     /// empty for none.
     #[serde(default)]
@@ -1013,7 +1010,6 @@ impl Default for UiPreferences {
             sidebar_text_size: default_text_size(),
             status_bar_visible: true,
             status_bar_hidden_items: Vec::new(),
-            status_bar_account_usage: false,
             usage_source: String::new(),
             theme: default_theme(),
             menu_transparency: default_menu_transparency(),

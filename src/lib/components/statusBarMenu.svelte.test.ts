@@ -50,7 +50,7 @@ function render(initial: Record<string, unknown> = {}) {
     hermesHostName: 'Local Host',
     onOpenUpdate: () => {},
     hiddenItems: [] as string[],
-    showAccountUsage: false,
+    accountUsage: [] as unknown[],
     // The owner applies and saves the choice, as the app does.
     onHiddenItemsChange: ((next: string[]) => {
       changes.push(next);
@@ -202,20 +202,15 @@ describe('status bar right-click', () => {
     expect(menuLabels()).toEqual(['Copy usage figures']);
   });
 
-  it('renders the optional right-side Account Usage strip with provider icons, percentages, and refresh', () => {
+  it('renders the right-side Account Usage strip with provider icons, percentages, and refresh', () => {
     const onRefreshAccountUsage = vi.fn();
     const { props } = render({
-      showAccountUsage: false,
       accountUsage: [
         { provider: 'anthropic', name: 'Anthropic', icon: 'claude', percent: 38, tooltip: 'Anthropic: 38% used' },
         { provider: 'google', name: 'Google', icon: 'gemini', percent: 15, tooltip: 'Google: 15% used' },
       ],
       onRefreshAccountUsage,
     });
-    expect(bar().querySelector('[data-account-usage-strip]')).toBeNull();
-
-    props.showAccountUsage = true;
-    flushSync();
     const strip = bar().querySelector<HTMLElement>('[data-account-usage-strip]')!;
     expect(strip).not.toBeNull();
     expect(strip.textContent).toContain('Used');
@@ -230,6 +225,15 @@ describe('status bar right-click', () => {
     // Can also be hidden from the status bar right-click menu
     rightClick(bar());
     chooseMenuItem('toggle-account-usage');
+    expect(bar().querySelector('[data-account-usage-strip]')).toBeNull();
+    expect(props.hiddenItems).toEqual(['account-usage']);
+
+    // Where nothing reports its usage, the bar says nothing about it.
+    props.hiddenItems = [];
+    flushSync();
+    expect(bar().querySelector('[data-account-usage-strip]')).not.toBeNull();
+    props.accountUsage = [];
+    flushSync();
     expect(bar().querySelector('[data-account-usage-strip]')).toBeNull();
   });
 });
