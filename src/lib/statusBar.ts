@@ -1060,63 +1060,6 @@ export const HIDEABLE_STATUS_ITEMS: ReadonlyArray<{ id: string; label: string; t
   { id: 'version', label: 'Iris version', title: 'Iris version' },
 ];
 
-export interface StatusBarItemPrefs {
-  hiddenItems: readonly string[];
-  showAccountUsage: boolean;
-}
-
-/**
- * Whether a hideable status bar item (`HIDEABLE_STATUS_ITEMS`) is shown.
- * Both Settings → Appearance → Status bar and the status bar's right-click menu read this
- * so they always agree on every item, including `account-usage`.
- */
-export function isStatusBarItemVisible(id: string, prefs: StatusBarItemPrefs): boolean {
-  if (id === 'account-usage') {
-    return prefs.showAccountUsage && !prefs.hiddenItems.includes('account-usage');
-  }
-  return !prefs.hiddenItems.includes(id);
-}
-
-/** Ids of the hideable status bar items currently turned off, in bar order. */
-export function effectiveHiddenStatusItems(prefs: StatusBarItemPrefs): string[] {
-  return HIDEABLE_STATUS_ITEMS.map((item) => item.id).filter(
-    (id) => !isStatusBarItemVisible(id, prefs),
-  );
-}
-
-/**
- * Return the updated saved fields (`statusBarHiddenItems` and `statusBarAccountUsage`) after
- * switching one status bar item on or off, without changing the config format.
- */
-export function setStatusBarItemVisible(
-  prefs: StatusBarItemPrefs,
-  id: string,
-  visible: boolean,
-): { hiddenItems: string[]; showAccountUsage: boolean } {
-  if (id === 'account-usage') {
-    return {
-      hiddenItems: parseHiddenStatusItems(
-        prefs.hiddenItems.filter((item) => item !== 'account-usage'),
-      ),
-      showAccountUsage: visible,
-    };
-  }
-  const nextHidden = visible
-    ? prefs.hiddenItems.filter((item) => item !== id)
-    : [...prefs.hiddenItems, id];
-  return {
-    hiddenItems: parseHiddenStatusItems(nextHidden),
-    showAccountUsage: prefs.showAccountUsage,
-  };
-}
-
-export const DEFAULT_STATUS_BAR_ACCOUNT_USAGE = false;
-
-/** Read the saved status-bar account usage toggle; off unless explicitly `true`. */
-export function parseStatusBarAccountUsage(raw: unknown): boolean {
-  return raw === true;
-}
-
 /** Read the saved list: known ids only, each once, in the order of the bar. */
 export function parseHiddenStatusItems(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];

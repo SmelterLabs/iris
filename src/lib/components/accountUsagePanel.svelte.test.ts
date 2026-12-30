@@ -26,7 +26,7 @@ function open(overrides: Partial<ComponentProps<typeof StatusBar>> = {}) {
     props: {
       density: 'comfortable', sessionActive: false, metrics: null, lastUsage: null, sessionModel: null,
       liveRate: null, lastRate: null, streaming: false, appVersion: '1.0.0', buildSha: 'abc', buildDate: '',
-      deployStatus: null, deployCheckedAtMs: null, onOpenUpdate: () => {}, showAccountUsage: true,
+      deployStatus: null, deployCheckedAtMs: null, onOpenUpdate: () => {},
       accountUsage: summarizeAccountUsage(readAccountUsage(previewAccountUsage(), [], Date.now())),
       ...overrides,
     },

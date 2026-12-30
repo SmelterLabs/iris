@@ -56,7 +56,7 @@ beforeEach(async () => {
   seq = 0;
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
   const data = await (await vi.importActual<typeof ipc>('./lib/ipc')).getAppBootstrap();
-  Object.assign(data.config.ui, { statusBarVisible: true, statusBarAccountUsage: true });
+  Object.assign(data.config.ui, { statusBarVisible: true });
   vi.mocked(ipc.getAppBootstrap).mockResolvedValue(data);
   vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions: [session], errors: [] });
   vi.mocked(ipc.getSession).mockResolvedValue(session);

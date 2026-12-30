@@ -196,7 +196,6 @@ export interface UiPreferences {
   /** Ids of the status bar items the user hid; missing means none (see `statusBar.ts`). */
   statusBarHiddenItems?: string[];
   /** Whether the optional right-side provider account usage strip is shown in the status bar. */
-  statusBarAccountUsage?: boolean;
   /** Address that reports account usage beside the gateway; empty or missing for none. */
   usageSource?: string;
   /** Dark or light theme; missing means `dusk` (see `theme.svelte.ts`). */

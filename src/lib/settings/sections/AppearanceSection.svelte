@@ -6,8 +6,7 @@
   import { detectPlatform } from '../../shortcuts';
   import {
     HIDEABLE_STATUS_ITEMS,
-    isStatusBarItemVisible,
-    setStatusBarItemVisible,
+    toggleHiddenStatusItem,
   } from '../../statusBar';
   import { TEXT_ZOOM_MAX, TEXT_ZOOM_MIN, formatTextZoom } from '../../textZoom';
   import ChoiceGroup from '../ChoiceGroup.svelte';
@@ -37,22 +36,11 @@
   const platform = detectPlatform();
   const modifier = platform === 'mac' ? 'Cmd' : 'Ctrl';
 
-  const statusPrefs = $derived({
-    hiddenItems: ui.statusBarHiddenItems ?? (ui.statusBarGpu === false ? ['gpu'] : []),
-    showAccountUsage: ui.statusBarAccountUsage,
-  });
+  const hiddenItems = $derived(ui.statusBarHiddenItems ?? (ui.statusBarGpu === false ? ['gpu'] : []));
 
   const shownItemCount = $derived(
-    HIDEABLE_STATUS_ITEMS.filter((item) => isStatusBarItemVisible(item.id, statusPrefs)).length,
+    HIDEABLE_STATUS_ITEMS.filter((item) => !hiddenItems.includes(item.id)).length,
   );
-
-  function toggleStatusItem(id: string, visible: boolean) {
-    const next = setStatusBarItemVisible(statusPrefs, id, visible);
-    void onUiChange({
-      statusBarHiddenItems: next.hiddenItems,
-      statusBarAccountUsage: next.showAccountUsage,
-    });
-  }
 </script>
 
 <SettingGroup title="Theme">
@@ -148,8 +136,8 @@
         <SettingRow label={item.title} sub>
           <Switch
             label={item.title}
-            checked={isStatusBarItemVisible(item.id, statusPrefs)}
-            onChange={(visible) => toggleStatusItem(item.id, visible)}
+            checked={!hiddenItems.includes(item.id)}
+            onChange={() => onUiChange({ statusBarHiddenItems: toggleHiddenStatusItem(hiddenItems, item.id) })}
           />
         </SettingRow>
       {/each}

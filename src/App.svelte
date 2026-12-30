@@ -299,7 +299,6 @@
     type TargetedSessionRef,
   } from './lib/sessionList';
   import {
-    DEFAULT_STATUS_BAR_ACCOUNT_USAGE,
     activeBridgeUpdateHosts,
     BRIDGE_SUCCESS_NOTICE_SECS,
     bridgeUpdateBatchDoneAt,
@@ -307,7 +306,6 @@
     evaluateBridgeUpdateBatch,
     mergeSessionMetrics,
     parseHiddenStatusItems,
-    parseStatusBarAccountUsage,
     updateAvailable as appUpdateAvailable,
     toSessionMetricsView,
     type SessionMetricsView,
@@ -533,7 +531,6 @@
   let statusBarVisible = $state(true);
   /** Items taken off the status bar from its right-click menu. */
   let statusBarHiddenItems = $state<string[]>([]);
-  let statusBarAccountUsage = $state(DEFAULT_STATUS_BAR_ACCOUNT_USAGE);
   let usageSource = $state('');
   const accountUsageFeed = new AccountUsageFeed();
   let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
@@ -652,7 +649,6 @@
     if ('chatTextSize' in ui) ({ chatTextSize, sidebarTextSize } = parseTextZoomLevels(ui));
     if ('statusBarVisible' in ui) statusBarVisible = ui.statusBarVisible !== false;
     if ('statusBarHiddenItems' in ui) statusBarHiddenItems = parseHiddenStatusItems(ui.statusBarHiddenItems);
-    if ('statusBarAccountUsage' in ui) statusBarAccountUsage = parseStatusBarAccountUsage(ui.statusBarAccountUsage);
     if ('usageSource' in ui) usageSource = typeof ui.usageSource === 'string' ? ui.usageSource : '';
     if ('theme' in ui) theme = parseTheme(ui.theme);
     if ('menuTransparency' in ui) menuTransparency = parseMenuTransparency(ui.menuTransparency);
@@ -693,7 +689,6 @@
       sidebarTextSize,
       statusBarVisible,
       statusBarHiddenItems,
-      statusBarAccountUsage,
       usageSource,
       theme,
       menuTransparency,
@@ -725,7 +720,6 @@
     void selectedSessionKey;
     const enabled =
       statusBarVisible &&
-      statusBarAccountUsage &&
       !statusBarHiddenItems.includes('account-usage') &&
       Boolean(bootstrap);
     const agentId = accountUsageAgentId;
@@ -4199,7 +4193,6 @@
         ? statusBarHiddenItems.filter((id) => id !== 'gpu')
         : parseHiddenStatusItems([...statusBarHiddenItems, 'gpu']);
     }
-    if (patch.statusBarAccountUsage !== undefined) statusBarAccountUsage = patch.statusBarAccountUsage;
     if (patch.usageSource !== undefined) usageSource = patch.usageSource;
     if (patch.theme !== undefined) theme = patch.theme;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
@@ -6513,7 +6506,6 @@
             statusBarVisible,
             statusBarHiddenItems,
             statusBarGpu: !statusBarHiddenItems.includes('gpu'),
-            statusBarAccountUsage,
             usageSource,
             theme,
             menuTransparency,
@@ -6606,11 +6598,6 @@
       hiddenItems={statusBarHiddenItems}
       onHiddenItemsChange={(next) => {
         statusBarHiddenItems = next;
-        void persistUiQuietly();
-      }}
-      showAccountUsage={statusBarAccountUsage}
-      onShowAccountUsageChange={(next) => {
-        statusBarAccountUsage = next;
         void persistUiQuietly();
       }}
       accountUsage={accountUsageFeed.items}

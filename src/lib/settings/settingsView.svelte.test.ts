@@ -14,7 +14,7 @@ const ui = {
   showMessageTimestamps: true, showMessageUsage: true, density: 'comfortable', groupBy: 'updated',
   orderBy: 'updated', orderDirection: 'desc', projectOrder: [], projectOrderMode: 'recent',
   smartFolders: [], favoriteModels: [], startupAgentId: null, statusBarVisible: true,
-  statusBarAccountUsage: false, menuTransparency: 'glass', updateChannel: 'stable',
+  menuTransparency: 'glass', updateChannel: 'stable',
   autoResumeAfterRestart: true, mutedAlerts: [],
   newSessionDefaults: { hostId: null, agentId: null, projectId: null, autoName: true, namingModel: null },
   agentSettings: { defaultModel: null, fallbackModels: [], agents: [] },

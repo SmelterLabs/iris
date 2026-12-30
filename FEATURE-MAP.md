@@ -123,7 +123,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Model button** — switch model, make it the agent's default, star it.
 - **Files, terminal and rail tabs** — file actions and paths; copy, paste, clear, new and end shell, send the selection to the chat; reload or close a tab.
 - **Status bar** — copy the usage figures; hide or show single items (the open session's message count among them), remembered between starts.
-- **Account usage** — how much of each subscription's limit is used, in the status bar (off by default) and in **Settings → Status**; click a provider for every account and its reset times; an optional usage source for subscriptions Hermes has no figures for.
+- **Account usage** — how much of each subscription's limit is used, in the status bar once an account reports it, and in **Settings → Status**; click a provider for every account and its reset times; an optional usage source for subscriptions Hermes has no figures for.
 - **Sub-agents** — open the stream, steer, compare, copy the output or stop, from a pill, the agent pane or the Agents tab.
 
 ## Start a new session

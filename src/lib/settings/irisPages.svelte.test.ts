@@ -4,6 +4,8 @@
  * Notifications, Updates & about): Theme cards, status bar 9-item sync with the bar's
  * right-click menu, joined Start with agent, adaptive Sidebar Order, and every moved setting.
  */
+import { readAccountUsage, summarizeAccountUsage } from '../accountUsage';
+import { previewAccountUsage } from '../preview/fixtures';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_AGENT_SETTINGS } from '../agentModels';
@@ -74,7 +76,6 @@ function makeUi(overrides: Partial<SettingsUiState> = {}): SettingsUiState {
     agentSettings: EMPTY_AGENT_SETTINGS,
     statusBarVisible: true,
     statusBarHiddenItems: [],
-    statusBarAccountUsage: false,
     menuTransparency: 'glass',
     updateChannel: 'stable',
     autoResumeAfterRestart: true,
@@ -154,7 +155,7 @@ describe('Appearance theme cards and per-device note', () => {
 describe('Status bar settings and right-click menu share one saved state', () => {
   it('stays in sync across all 9 items when toggled from either Settings or the status bar menu', () => {
     const shared = $state({
-      ui: makeUi({ statusBarHiddenItems: [], statusBarAccountUsage: false }),
+      ui: makeUi({ statusBarHiddenItems: ['account-usage'] }),
     });
 
     const settingsHost = document.createElement('div');
@@ -199,12 +200,7 @@ describe('Status bar settings and right-click menu share one saved state', () =>
           onHiddenItemsChange: (next: string[]) => {
             shared.ui = { ...shared.ui, statusBarHiddenItems: next };
           },
-          get showAccountUsage() {
-            return shared.ui.statusBarAccountUsage;
-          },
-          onShowAccountUsageChange: (next: boolean) => {
-            shared.ui = { ...shared.ui, statusBarAccountUsage: next };
-          },
+          accountUsage: summarizeAccountUsage(readAccountUsage(previewAccountUsage(), [], Date.now())),
         },
       }),
     );
@@ -240,7 +236,7 @@ describe('Status bar settings and right-click menu share one saved state', () =>
     // Turn Account usage ON from Settings -> StatusBar renders the strip and menu flips to Hide.
     itemSwitch('Account usage').click();
     flushSync();
-    expect(shared.ui.statusBarAccountUsage).toBe(true);
+    expect(shared.ui.statusBarHiddenItems).toEqual([]);
     expect(barHost.querySelector('[data-account-usage-strip]')).not.toBeNull();
     expect(settingsHost.querySelector('[data-status-bar-count]')?.textContent?.trim()).toBe('9 of 9 on');
     menu = openBarMenu();
@@ -257,7 +253,7 @@ describe('Status bar settings and right-click menu share one saved state', () =>
     menu = openBarMenu();
     void menu.find((m) => m.id === 'toggle-account-usage')!.run!();
     flushSync();
-    expect(shared.ui.statusBarAccountUsage).toBe(false);
+    expect(shared.ui.statusBarHiddenItems).toEqual(['messages', 'account-usage']);
     expect(itemSwitch('Account usage').getAttribute('aria-checked')).toBe('false');
     expect(settingsHost.querySelector('[data-status-bar-count]')?.textContent?.trim()).toBe('7 of 9 on');
   });
