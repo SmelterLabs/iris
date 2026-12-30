@@ -62,6 +62,8 @@ pub struct BridgeUpdateJobState {
     pub background_tasks: Option<u32>,
     #[serde(default)]
     pub can_interrupt: bool,
+    #[serde(default)]
+    pub can_cancel: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<u64>,
 }
@@ -250,6 +252,11 @@ pub fn parse_update_job_state(raw: &Value) -> Option<BridgeUpdateJobState> {
         can_interrupt: obj
             .get("can_interrupt")
             .or_else(|| obj.get("canInterrupt"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        can_cancel: obj
+            .get("can_cancel")
+            .or_else(|| obj.get("canCancel"))
             .and_then(Value::as_bool)
             .unwrap_or(false),
         updated_at: obj
@@ -728,6 +735,7 @@ mod tests {
                     "live_sessions": 2,
                     "background_tasks": 1,
                     "can_interrupt": true,
+                    "can_cancel": true,
                     "message": "Waiting for 2 running chats"
                 }
             },
@@ -750,6 +758,7 @@ mod tests {
                     live_sessions: Some(2),
                     background_tasks: Some(1),
                     can_interrupt: true,
+                    can_cancel: true,
                     updated_at: None,
                 }),
             }

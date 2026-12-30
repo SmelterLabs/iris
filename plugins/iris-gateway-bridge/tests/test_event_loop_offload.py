@@ -501,3 +501,31 @@ def test_real_aiohttp_health_remains_responsive_during_blocking_routes(monkeypat
                 resp.release()
 
     asyncio.run(exercise())
+
+
+def test_approvals_list_offloads_bridge_meta_off_event_loop(monkeypatch):
+    approvals = _load_sub("approvals")
+    entered, release = threading.Event(), threading.Event()
+    main_thread = threading.get_ident()
+    worker_threads: list[int] = []
+
+    def blocking_meta():
+        worker_threads.append(threading.get_ident())
+        entered.set()
+        assert release.wait(timeout=2.0), "event loop was blocked during handle_list_approvals"
+        return {"version": 1, "self_update": True}
+
+    monkeypatch.setattr(approvals, "_bridge_meta", blocking_meta)
+    adapter = OpenAdapter()
+
+    response, ticks = _run_while_blocked(
+        lambda: approvals.handle_list_approvals(adapter, FakeRequest()),
+        entered,
+        release,
+    )
+    assert _status(response) == 200
+    body = _body(response)
+    assert body["bridge"]["self_update"] is True
+    assert body["approvals"] == []
+    assert ticks >= 4
+    assert worker_threads and worker_threads[0] != main_thread

@@ -13,6 +13,7 @@ without forking Hermes core.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import importlib.util
 import json
@@ -208,7 +209,8 @@ def collect_pending_approvals(adapter: Any) -> list[dict[str, Any]]:
 async def handle_list_approvals(adapter: Any, request: Any) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
-    return _json({"bridge": _bridge_meta(), "approvals": collect_pending_approvals(adapter)})
+    bridge = await asyncio.to_thread(_bridge_meta)
+    return _json({"bridge": bridge, "approvals": collect_pending_approvals(adapter)})
 
 
 async def handle_respond_approval(adapter: Any, request: Any) -> Any:

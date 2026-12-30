@@ -384,6 +384,7 @@ export type BridgeUpdateJobStatus =
   | 'verifying'
   | 'restoring'
   | 'updated'
+  | 'cancelled'
   | 'failed_restored'
   | 'failed';
 
@@ -397,6 +398,7 @@ export interface BridgeUpdateJobState {
   liveSessions?: number | null;
   backgroundTasks?: number | null;
   canInterrupt?: boolean;
+  canCancel?: boolean;
   updatedAt?: number | null;
 }
 
