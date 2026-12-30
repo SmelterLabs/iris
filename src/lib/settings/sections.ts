@@ -11,7 +11,6 @@ import ModelsSection from './sections/ModelsSection.svelte';
 import NotificationsSection from './sections/NotificationsSection.svelte';
 import ProjectsSection from './sections/ProjectsSection.svelte';
 import SidebarSection from './sections/SidebarSection.svelte';
-import VoiceSection from './sections/VoiceSection.svelte';
 import WebAccessSection from './sections/WebAccessSection.svelte';
 import SandboxesSection from './SandboxesSection.svelte';
 import type { SettingsIconName } from './SettingsIcon.svelte';
@@ -44,6 +43,7 @@ export interface SettingsSection {
 export const SETTINGS_SECTION_ALIASES: Readonly<Record<string, string>> = {
   'new-session': 'chat',
   'agent-settings': 'models',
+  voice: 'agents',
 };
 
 /**
@@ -133,14 +133,6 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     label: 'Projects',
     summary: 'Named folders that sessions are grouped under.',
     component: ProjectsSection,
-  },
-  {
-    id: 'voice',
-    group: 'Agents',
-    icon: 'voice',
-    label: 'Voice',
-    summary: 'The voice engines each agent can be called on, and the engine, voice and credential a call uses.',
-    component: VoiceSection,
   },
   {
     id: 'models',

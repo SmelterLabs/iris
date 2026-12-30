@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import FolderChooser from '../../components/FolderChooser.svelte';
+  import SidebarIcon from '../../components/SidebarIcon.svelte';
   import { hiddenProjectKey } from '../../hiddenProjects';
   import {
     defaultFolderHostId,
@@ -33,10 +34,10 @@
   } from '../workspaceIpc';
 
   /**
-   * Settings → Projects: configured project folders and hidden projects.
-   * Keeps the existing behavior until Step 4 adds the search filter redesign.
+   * Settings → Projects: compact, filterable list of configured project folders, each
+   * opening its edit/remove form in place, plus hidden projects with one-click Restore.
    */
-  let { ui }: SettingsSectionProps = $props();
+  let { ui, onHeaderActionChange }: SettingsSectionProps = $props();
 
   type Mode =
     | { kind: 'idle' }
@@ -47,6 +48,7 @@
   let workspace = $state<WorkspaceSnapshot | null>(null);
   let loadError = $state<string | null>(null);
 
+  let filterQuery = $state('');
   let mode = $state<Mode>({ kind: 'idle' });
   let errors = $state<FieldErrors>({});
   let formError = $state<string | null>(null);
@@ -69,6 +71,20 @@
   const projects = $derived(workspace?.projects ?? []);
   const projectHost = $derived(hosts.find((h) => h.id === projectHostId) ?? null);
 
+  const normalizedFilter = $derived(filterQuery.trim().toLowerCase());
+  const filteredProjects = $derived.by(() => {
+    if (!normalizedFilter) return projects;
+    return projects.filter((project) => {
+      const defaultAgentName =
+        agents.find((a) => a.id === project.defaultAgentId)?.name.toLowerCase() ?? '';
+      return (
+        project.name.toLowerCase().includes(normalizedFilter) ||
+        project.path.toLowerCase().includes(normalizedFilter) ||
+        defaultAgentName.includes(normalizedFilter)
+      );
+    });
+  });
+
   onMount(() => {
     void (async () => {
       try {
@@ -77,6 +93,18 @@
         loadError = parseCommandError(err).message;
       }
     })();
+  });
+
+  onDestroy(() => {
+    onHeaderActionChange?.(null);
+  });
+
+  $effect(() => {
+    onHeaderActionChange?.({
+      label: 'Add project',
+      disabled: !workspace || mode.kind === 'add-project',
+      onClick: openAddProject,
+    });
   });
 
   function hostName(hostId: string): string {
@@ -115,10 +143,21 @@
       path: project.path,
       defaultAgentId: project.defaultAgentId ?? '',
     };
-    projectHostId = defaultFolderHostId(hosts, agentsUsingProject(agents, project)[0]?.hostId ?? null);
+    projectHostId = defaultFolderHostId(
+      hosts,
+      agentsUsingProject(agents, project)[0]?.hostId ?? null,
+    );
     projectFolderBaseline = project.path;
     projectVerdict = null;
     mode = { kind: 'edit-project', id: project.id };
+  }
+
+  function toggleProjectRow(project: ProjectConfig) {
+    if ((mode.kind === 'edit-project' || mode.kind === 'remove-project') && mode.id === project.id) {
+      closeMode();
+      return;
+    }
+    openEditProject(project);
   }
 
   function handleProjectFolderChange(folder: string) {
@@ -130,6 +169,12 @@
   }
 
   async function jumpToProject(project: ProjectConfig) {
+    if (
+      normalizedFilter &&
+      !filteredProjects.some((p) => p.id === project.id)
+    ) {
+      filterQuery = '';
+    }
     openEditProject(project);
     await tick();
     document.getElementById(`settings-project-${project.id}`)?.scrollIntoView({ block: 'nearest' });
@@ -266,7 +311,7 @@
         label="Default agent"
         forId="{idPrefix}-agent"
         error={errors.defaultAgentId}
-        hint="New sessions in this project start on this agent. Automatic uses the agent whose default project this is, then the agent last used here, then the default agent for new sessions."
+        hint="New sessions in this project start on this agent."
       >
         <select
           id="{idPrefix}-agent"
@@ -292,184 +337,252 @@
   </div>
 {/snippet}
 
-{#snippet formActions(submitLabel: string, busyLabel: string)}
-  {#if formError}
-    <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{formError}</p>
-  {/if}
-  <div class="flex items-center justify-end gap-2">
-    <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={closeMode}>Cancel</button>
-    <button type="submit" class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50" disabled={busy}>
-      {busy ? busyLabel : submitLabel}
-    </button>
-  </div>
-{/snippet}
-
-{#snippet rowButtons(editing: boolean, removing: boolean, onEdit: () => void, onRemove: () => void)}
-  <div class="flex shrink-0 items-center gap-1.5">
-    <button
-      type="button"
-      class="{editing ? 'iris-control-active' : 'iris-control'} px-2.5 py-1 text-xs"
-      aria-expanded={editing}
-      onclick={() => (editing ? closeMode() : onEdit())}
-    >
-      Edit
-    </button>
-    <button
-      type="button"
-      class="{removing ? 'iris-control-active' : 'iris-control'} px-2.5 py-1 text-xs"
-      aria-expanded={removing}
-      onclick={() => (removing ? closeMode() : onRemove())}
-    >
-      Remove
-    </button>
-  </div>
-{/snippet}
-
 {#if loadError}
   <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{loadError}</p>
 {/if}
 
-{#snippet addProjectAction()}
-  <button
-    type="button"
-    class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
-    disabled={!workspace || mode.kind === 'add-project'}
-    onclick={openAddProject}
-  >
-    Add project
-  </button>
-{/snippet}
+<!-- Fallback Add project button when mounted standalone without SettingsView's header slot -->
+{#if !onHeaderActionChange}
+  <div class="flex justify-end">
+    <button
+      type="button"
+      class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
+      disabled={!workspace || mode.kind === 'add-project'}
+      onclick={openAddProject}
+    >
+      Add project
+    </button>
+  </div>
+{/if}
 
-<SettingGroup
-  title="Projects"
-  note="Named folders that sessions are grouped under."
-  action={addProjectAction}
->
-  {#if mode.kind === 'add-project'}
+{#if mode.kind === 'add-project'}
+  <SettingGroup title="New project">
     <form
-      class="space-y-3 px-4 py-3.5"
+      class="space-y-3.5 px-4 py-4"
       onsubmit={(e) => {
         e.preventDefault();
         void saveProject();
       }}
     >
-      <div class="text-[13px] font-medium iris-ink">New project</div>
       {@render projectFields('project-new')}
-      {@render formActions('Add project', 'Adding…')}
+      {#if formError}
+        <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{formError}</p>
+      {/if}
+      <div class="flex items-center justify-end gap-2">
+        <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={closeMode}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
+          disabled={busy}
+        >
+          {busy ? 'Adding…' : 'Add project'}
+        </button>
+      </div>
     </form>
-  {/if}
+  </SettingGroup>
+{/if}
 
+{#if projects.length > 0}
+  <div class="flex flex-wrap items-center gap-2.5">
+    <div class="relative min-w-[12rem] flex-1">
+      <input
+        type="search"
+        class="iris-input w-full py-1.5 pl-8 pr-2.5 text-xs compact:text-[16px]"
+        placeholder="Filter projects"
+        aria-label="Filter projects"
+        autocomplete="off"
+        spellcheck="false"
+        data-projects-filter
+        bind:value={filterQuery}
+      />
+      <SidebarIcon
+        name="search"
+        size={13}
+        class="pointer-events-none absolute left-2.5 top-1/2 z-10 -translate-y-1/2 iris-dim"
+      />
+    </div>
+    {#if normalizedFilter}
+      <span class="text-xs iris-muted" role="status" data-projects-filter-count>
+        {filteredProjects.length} of {projects.length}
+      </span>
+      <button
+        type="button"
+        class="iris-control px-2.5 py-1 text-xs"
+        aria-label="Clear project filter"
+        onclick={() => (filterQuery = '')}
+      >
+        Clear
+      </button>
+    {/if}
+  </div>
+{/if}
+
+<SettingGroup title="Projects" note={projects.length > 0 ? `${projects.length} configured` : undefined}>
   {#if workspace && projects.length === 0 && mode.kind !== 'add-project'}
     <p class="px-4 py-3.5 text-xs iris-muted">
       No projects yet. Without one, sessions are grouped by the name of their folder.
     </p>
-  {/if}
-
-  {#each projects as project (project.id)}
-    {@const editing = mode.kind === 'edit-project' && mode.id === project.id}
-    {@const removing = mode.kind === 'remove-project' && mode.id === project.id}
-    {@const dependents = agentsUsingProject(agents, project)}
-    {@const defaultAgent = agents.find((a) => a.id === project.defaultAgentId) ?? null}
-    <div id="settings-project-{project.id}" class="px-4 py-3.5">
-      <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-        <div class="min-w-0 flex-1 max-md:basis-full">
-          <div class="truncate text-[13px] font-medium iris-ink">{project.name}</div>
-          <div class="mt-1 select-text break-all font-mono text-xs iris-muted">{project.path}</div>
-          {#if dependents.length > 0}
-            <div class="mt-1 text-xs iris-dim">
-              Default project of {dependents.map((a) => a.name).join(', ')}
-            </div>
-          {/if}
-          {#if defaultAgent}
-            <div class="mt-1 text-xs iris-dim">New sessions start on {defaultAgent.name}</div>
-          {/if}
-        </div>
-        {@render rowButtons(
-          editing,
-          removing,
-          () => openEditProject(project),
-          () => openRemoveProject(project),
-        )}
-      </div>
-
-      {#if editing}
-        <form
-          class="iris-hairline-t mt-3 space-y-3 pt-3"
-          onsubmit={(e) => {
-            e.preventDefault();
-            void saveProject();
-          }}
-        >
-          {@render projectFields(`project-${project.id}`)}
-          {#if dependents.length > 0}
-            <p class="text-xs leading-relaxed iris-dim">
-              If you change the folder, {countLabel(dependents.length, 'agent')} with this default project
-              {dependents.length === 1 ? 'follows' : 'follow'} it.
-            </p>
-          {/if}
-          {@render formActions('Save project', 'Saving…')}
-        </form>
-      {/if}
-
-      {#if removing}
-        {@const others = projects.filter((p) => p.id !== project.id)}
-        <div class="iris-hairline-t mt-3 space-y-2.5 pt-3 text-xs">
-          <p class="leading-relaxed iris-text">
-            Remove <span class="font-medium iris-ink">{project.name}</span> from Iris? The folder and its
-            sessions are kept, but the sidebar's project list no longer shows them, and the project
-            loses its place in a custom sidebar order. Restore it from Hidden projects below.
-          </p>
-          {#if dependents.length > 0}
-            <p class="leading-relaxed iris-text">
-              It is the default project of
-              <span class="font-medium iris-ink">{dependents.map((a) => a.name).join(', ')}</span>.
-            </p>
-            <div class="space-y-1.5" role="radiogroup" aria-label="What happens to the default project">
-              <label class="flex items-center gap-2">
-                <input type="radio" name="project-remove-{project.id}" value="clear" bind:group={projectRemoveChoice} />
-                <span>Leave {dependents.length === 1 ? 'that agent' : 'those agents'} without a default project</span>
-              </label>
-              {#if others.length > 0}
-                <label class="flex flex-wrap items-center gap-2">
-                  <input
-                    type="radio"
-                    name="project-remove-{project.id}"
-                    value="reassign"
-                    bind:group={projectRemoveChoice}
-                  />
-                  <span>Use this project instead:</span>
-                  <select
-                    class="iris-control px-2 py-1 text-xs"
-                    aria-label="Project to use instead"
-                    bind:value={projectReassignTo}
-                    onchange={() => (projectRemoveChoice = 'reassign')}
-                  >
-                    {#each others as other (other.id)}
-                      <option value={other.id}>{other.name}</option>
-                    {/each}
-                  </select>
-                </label>
-              {/if}
-            </div>
-          {/if}
-          {#if formError}
-            <p class="iris-tint-err rounded-lg px-3 py-2" role="alert">{formError}</p>
-          {/if}
-          <div class="flex items-center justify-end gap-2">
-            <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={closeMode}>Cancel</button>
-            <button
-              type="button"
-              class="iris-btn-danger px-3 py-1.5 text-xs disabled:opacity-50"
-              disabled={busy}
-              onclick={() => confirmRemoveProject(project)}
-            >
-              {busy ? 'Removing…' : 'Remove project'}
-            </button>
-          </div>
-        </div>
-      {/if}
+  {:else if normalizedFilter && filteredProjects.length === 0}
+    <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 text-xs">
+      <span class="iris-muted">No project matches “{filterQuery.trim()}”.</span>
+      <button
+        type="button"
+        class="iris-control px-2.5 py-1 text-xs"
+        onclick={() => (filterQuery = '')}
+      >
+        Clear filter
+      </button>
     </div>
-  {/each}
+  {:else}
+    {#each filteredProjects as project (project.id)}
+      {@const editing = mode.kind === 'edit-project' && mode.id === project.id}
+      {@const removing = mode.kind === 'remove-project' && mode.id === project.id}
+      {@const open = editing || removing}
+      {@const dependents = agentsUsingProject(agents, project)}
+      {@const defaultAgent = agents.find((a) => a.id === project.defaultAgentId) ?? null}
+      <div id="settings-project-{project.id}" data-project-row={project.id}>
+        <button
+          type="button"
+          class="iris-wash-hover iris-focus-ring flex min-h-[50px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors"
+          aria-expanded={open}
+          data-project-toggle={project.id}
+          onclick={() => toggleProjectRow(project)}
+        >
+          <span class="min-w-0 flex-1">
+            <span class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span class="truncate text-[13px] font-medium leading-[1.3] iris-ink">{project.name}</span>
+              {#if defaultAgent}
+                <span class="iris-pill px-1.5 py-0.5 text-[11px] iris-muted">
+                  Starts on {defaultAgent.name}
+                </span>
+              {/if}
+              {#if dependents.length > 0}
+                <span class="text-xs iris-dim">
+                  Default for {dependents.map((a) => a.name).join(', ')}
+                </span>
+              {/if}
+            </span>
+            <span class="mt-0.5 block truncate font-mono text-xs iris-muted" title={project.path}>
+              {project.path}
+            </span>
+          </span>
+          <SidebarIcon
+            name="chevron"
+            size={12}
+            class="shrink-0 iris-dim transition-transform {open ? 'rotate-90' : ''}"
+          />
+        </button>
+
+        {#if editing}
+          <form
+            class="iris-hairline-t space-y-3.5 px-4 py-4"
+            onsubmit={(e) => {
+              e.preventDefault();
+              void saveProject();
+            }}
+          >
+            {@render projectFields(`project-${project.id}`)}
+            {#if dependents.length > 0}
+              <p class="text-xs leading-relaxed iris-dim">
+                If you change the folder, {countLabel(dependents.length, 'agent')} with this default project
+                {dependents.length === 1 ? 'follows' : 'follow'} it.
+              </p>
+            {/if}
+            {#if formError}
+              <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{formError}</p>
+            {/if}
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                class="iris-btn-danger px-3 py-1.5 text-xs"
+                onclick={() => openRemoveProject(project)}
+              >
+                Remove project
+              </button>
+              <div class="flex items-center gap-2">
+                <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={closeMode}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
+                  disabled={busy}
+                >
+                  {busy ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+            </div>
+          </form>
+        {/if}
+
+        {#if removing}
+          {@const others = projects.filter((p) => p.id !== project.id)}
+          <div class="iris-hairline-t space-y-2.5 px-4 py-4 text-xs">
+            <p class="leading-relaxed iris-text">
+              Remove <span class="font-medium iris-ink">{project.name}</span> from Iris? The folder and its
+              sessions are kept, but the sidebar's project list no longer shows them. Restore it from
+              Hidden projects below.
+            </p>
+            {#if dependents.length > 0}
+              <p class="leading-relaxed iris-text">
+                It is the default project of
+                <span class="font-medium iris-ink">{dependents.map((a) => a.name).join(', ')}</span>.
+              </p>
+              <div class="space-y-1.5" role="radiogroup" aria-label="What happens to the default project">
+                <label class="flex items-center gap-2">
+                  <input type="radio" name="project-remove-{project.id}" value="clear" bind:group={projectRemoveChoice} />
+                  <span>Leave {dependents.length === 1 ? 'that agent' : 'those agents'} without a default project</span>
+                </label>
+                {#if others.length > 0}
+                  <label class="flex flex-wrap items-center gap-2">
+                    <input
+                      type="radio"
+                      name="project-remove-{project.id}"
+                      value="reassign"
+                      bind:group={projectRemoveChoice}
+                    />
+                    <span>Use this project instead:</span>
+                    <select
+                      class="iris-control px-2 py-1 text-xs"
+                      aria-label="Project to use instead"
+                      bind:value={projectReassignTo}
+                      onchange={() => (projectRemoveChoice = 'reassign')}
+                    >
+                      {#each others as other (other.id)}
+                        <option value={other.id}>{other.name}</option>
+                      {/each}
+                    </select>
+                  </label>
+                {/if}
+              </div>
+            {/if}
+            {#if formError}
+              <p class="iris-tint-err rounded-lg px-3 py-2" role="alert">{formError}</p>
+            {/if}
+            <div class="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                class="iris-control px-3 py-1.5 text-xs"
+                onclick={() => openEditProject(project)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="iris-btn-danger px-3 py-1.5 text-xs disabled:opacity-50"
+                disabled={busy}
+                onclick={() => confirmRemoveProject(project)}
+              >
+                {busy ? 'Removing…' : 'Remove project'}
+              </button>
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/each}
+  {/if}
 </SettingGroup>
 
 {#if hiddenProjects.length > 0}

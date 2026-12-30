@@ -55,6 +55,7 @@
     type WorkspaceSnapshot,
   } from '../workspace';
   import { listHostProfiles, removeAgent, updateAgent } from '../workspaceIpc';
+  import AgentVoiceTab from './AgentVoiceTab.svelte';
   import ComputerUseModelRow from './ComputerUseModelRow.svelte';
   import ComputerUseToolsEditor from './ComputerUseToolsEditor.svelte';
   import FallbackModelsList from './FallbackModelsList.svelte';
@@ -130,6 +131,7 @@
     savingDelegation?: boolean;
     delegationError?: string | null;
     onChangeDelegationBackend?: (backend: string) => Promise<void> | void;
+    onOpenSection?: (id: string) => void;
     onWorkspaceUpdated: (snapshot: WorkspaceSnapshot) => void;
     onRemoved: (snapshot: WorkspaceSnapshot) => void;
   }
@@ -171,13 +173,14 @@
     savingDelegation = false,
     delegationError = null,
     onChangeDelegationBackend = () => {},
+    onOpenSection,
     onWorkspaceUpdated,
     onRemoved,
   }: Props = $props();
 
-  // Room left for the Voice tab, which Step 4 adds between Models and Details.
   const tabChoices: ReadonlyArray<{ value: AgentPageTab; label: string }> = [
     { value: 'models', label: 'Models' },
+    { value: 'voice', label: 'Voice' },
     { value: 'details', label: 'Details' },
   ];
 
@@ -1064,6 +1067,8 @@
         {/if}
       </AdvancedBlock>
     {/if}
+  {:else if tab === 'voice'}
+    <AgentVoiceTab {agent} {onOpenSection} />
   {:else}
     <!-- Details tab -->
     <SettingGroup title="Details">

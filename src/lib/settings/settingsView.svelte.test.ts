@@ -85,7 +85,7 @@ describe('Settings view', () => {
     ]);
     expect(groups).toEqual([
       ['Iris', ['Appearance', 'Chat', 'Sidebar', 'Notifications']],
-      ['Agents', ['Agents', 'Projects', 'Voice']],
+      ['Agents', ['Agents', 'Projects']],
       ['Models', ['Models', 'Models & providers', 'Accounts']],
       ['Connections', ['Hosts & gateways', 'Sandboxes']],
     ]);
@@ -94,7 +94,7 @@ describe('Settings view', () => {
     );
     expect(footer).toEqual(['Keyboard shortcuts', 'Updates & about']);
     // Every page item carries an icon, and the misleading "Changes are saved" note is gone.
-    expect(document.querySelectorAll('nav [data-settings-icon]').length).toBe(14);
+    expect(document.querySelectorAll('nav [data-settings-icon]').length).toBe(13);
     expect(document.body.textContent).not.toContain('Changes are saved as you make them');
     expect(document.body.textContent).not.toContain('Choose Save after editing a Smart Folder');
     // Status bar description no longer claims context usage.

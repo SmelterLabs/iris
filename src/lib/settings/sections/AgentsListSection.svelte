@@ -41,7 +41,7 @@
    * Settings → Agents: compact list grouped by gateway showing each agent's model,
    * overrides, and problems; clicking one opens its dedicated page (Models and Details).
    */
-  let { ui, config, onUiChange, onSubpageChange, onHeaderActionChange }: SettingsSectionProps = $props();
+  let { ui, config, onUiChange, onOpenSection, onSubpageChange, onHeaderActionChange }: SettingsSectionProps = $props();
 
   const CUSTOM_FOLDER = '__custom__';
 
@@ -319,6 +319,7 @@
     delegationError={ctrl.delegationError[selectedAgent.id] ?? null}
     onChangeDelegationBackend={(backend) =>
       ctrl.handleChangeDelegationBackend(selectedAgent.id, backend)}
+    {onOpenSection}
     onWorkspaceUpdated={handleAgentWorkspaceUpdated}
     onRemoved={handleAgentRemoved}
   />

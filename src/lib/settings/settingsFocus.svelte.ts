@@ -7,7 +7,7 @@
  * and opens Settings on the section; the section takes the request once it has mounted.
  * Taking it clears it. Nothing here is saved.
  */
-export type AgentPageTab = 'models' | 'details';
+export type AgentPageTab = 'models' | 'voice' | 'details';
 
 const pending = $state<{
   projectId: string | null;

@@ -24,13 +24,12 @@ interface SettingEntry {
 const PAGE_WORDS: Record<string, string> = {
   chat: 'new session defaults reading transcript',
   notifications: 'alerts permission sound',
-  agents: 'roster profile add edit remove',
-  projects: 'folders hide restore',
+  agents: 'roster profile add edit remove voice calls speech engine preview',
+  projects: 'folders hide restore filter',
   models: 'default fallback sub-agent computer use favorites',
   shortcuts: 'keys hotkeys',
   about: 'version build updates',
   status: 'gateway offline update gpu video memory account usage quota cache tokens speed',
-  voice: 'calls speech engine preview',
   'models-providers': 'sign in login api key',
   accounts: 'priority active credential pool',
   hosts: 'server connection health add bridge plugin version',
@@ -100,6 +99,9 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
     words: 'browser desktop mcp servers',
     where: 'Agent models · Advanced',
   },
+  { section: 'agents', label: 'Engine', words: 'voice calls gpt-live grok gemini automatic chained', where: 'Agent voice' },
+  { section: 'agents', label: 'Credential', words: 'voice subscription api key sign-in', where: 'Agent voice' },
+  { section: 'agents', label: 'Voice', words: 'calls speech preview', where: 'Agent voice' },
 
   { section: 'projects', label: 'Default agent', where: 'Edit a project' },
   { section: 'projects', label: 'Hidden projects', words: 'restore removed hide project', where: 'while any is hidden' },
@@ -114,9 +116,6 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
     where: 'on gateways that support it',
   },
   { section: 'models', label: 'Favorite models', words: 'favourite star' },
-
-  { section: 'voice', label: 'Active default', words: 'default voice engine' },
-  { section: 'voice', label: 'Credential', words: 'subscription api key', where: 'for engines with a sign-in' },
 
   { section: 'models-providers', label: 'Local & custom endpoints', words: 'base url commands gpu' },
 

@@ -37,7 +37,6 @@ describe('settings section registry', () => {
       'notifications',
       'agents',
       'projects',
-      'voice',
       'models',
       'models-providers',
       'accounts',
@@ -53,7 +52,6 @@ describe('settings section registry', () => {
       'Notifications',
       'Agents',
       'Projects',
-      'Voice',
       'Models',
       'Models & providers',
       'Accounts',
@@ -112,6 +110,7 @@ describe('settings section registry', () => {
     expect(findSettingsSection('about').label).toBe('Updates & about');
     expect(findSettingsSection('new-session').id).toBe('chat');
     expect(findSettingsSection('agent-settings').id).toBe('models');
+    expect(findSettingsSection('voice').id).toBe('agents');
     expect(findSettingsSection('no-such-section')).toBe(SETTINGS_SECTIONS[0]);
     expect(findSettingsSection(null)).toBe(SETTINGS_SECTIONS[0]);
     expect(findSettingsSection(undefined)).toBe(SETTINGS_SECTIONS[0]);

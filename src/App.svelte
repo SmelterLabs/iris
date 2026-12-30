@@ -4645,7 +4645,7 @@
   }
 
   /** Open one agent's page directly in Settings → Agents. */
-  function openAgentSettings(agentId: string, tab: 'models' | 'details' = 'models') {
+  function openAgentSettings(agentId: string, tab: 'models' | 'voice' | 'details' = 'models') {
     settingsFocus.openAgent(agentId, tab);
     openSettingsSection('agents');
   }

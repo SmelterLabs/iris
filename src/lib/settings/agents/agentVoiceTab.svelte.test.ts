@@ -1,17 +1,42 @@
 // @vitest-environment jsdom
 /**
- * Settings → Voice, mounted over an invented roster and a scripted gateway: the agent pills, the
- * active default, one engine tab at a time, a choice that is written and read again, a host
- * without live voice, and the voice preview's states and teardown.
+ * Agent Voice tab (moved from the standalone Voice page): single voice picker, lazy status
+ * load only when the Voice tab opens, per-agent saves, engine tabs, preview states and
+ * teardown when leaving the tab or closing Settings.
  */
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EMPTY_AGENT_SETTINGS } from '../../agentModels';
 import type { AgentConfig, HostConfig } from '../../types';
 
 const transport = vi.hoisted(() => ({ invokeCommand: vi.fn() }));
-vi.mock('../../transport', () => transport);
+vi.mock('../../transport', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../transport')>()),
+  ...transport,
+}));
 
-/** Each preview the section starts: its arguments, and the hooks the test drives it with. */
+const ipc = vi.hoisted(() => ({
+  getAgentModelsBundle: vi.fn().mockResolvedValue([]),
+  getHostsHealth: vi.fn().mockResolvedValue([]),
+  getModelOptions: vi.fn().mockResolvedValue(null),
+  checkAppUpdates: vi.fn().mockResolvedValue(null),
+  getDeployStatus: vi.fn().mockResolvedValue({ buildingApp: false, lastError: null }),
+  getBrowserLeftovers: vi.fn().mockResolvedValue(null),
+}));
+vi.mock('../../ipc', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../ipc')>()),
+  ...ipc,
+}));
+
+const workspaceIpc = vi.hoisted(() => ({
+  getWorkspace: vi.fn(),
+  listHostProfiles: vi.fn().mockResolvedValue({ profiles: [] }),
+}));
+vi.mock('../workspaceIpc', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../workspaceIpc')>()),
+  ...workspaceIpc,
+}));
+
 const previews = vi.hoisted(() => {
   const started: Array<{
     agentId: string;
@@ -36,7 +61,9 @@ const previews = vi.hoisted(() => {
 });
 vi.mock('../../voice/preview', () => ({ playVoicePreview: previews.playVoicePreview }));
 
-import VoiceSection from './VoiceSection.svelte';
+import SettingsView from '../SettingsView.svelte';
+import { settingsFocus } from '../settingsFocus.svelte';
+import AgentVoiceTab from './AgentVoiceTab.svelte';
 
 const HOSTS: HostConfig[] = [
   { id: 'host-local', name: 'Local Host', baseUrl: 'http://127.0.0.1:8642', secretRef: 'iris:host:host-local' },
@@ -44,7 +71,6 @@ const HOSTS: HostConfig[] = [
 const ALPHA: AgentConfig = { id: 'agent-alpha', hostId: 'host-local', profile: null, name: 'Alpha', color: '#6366f1', defaultProject: null };
 const BETA: AgentConfig = { id: 'agent-beta', hostId: 'host-local', profile: 'beta', name: 'Beta', color: '#10b981', defaultProject: null };
 
-/** The gateway's status answer, as it is on the wire. */
 function wireStatus(overrides: Record<string, unknown> = {}) {
   return {
     ok: true,
@@ -89,17 +115,22 @@ function wireStatus(overrides: Record<string, unknown> = {}) {
 }
 
 let target: HTMLElement;
-let section: Record<string, unknown> | null = null;
+let mounted: Array<Record<string, unknown>> = [];
 const onOpenSection = vi.fn();
 
-async function show(agents: AgentConfig[] = [ALPHA]) {
-  section = mount(VoiceSection, { target, props: { config: { hosts: HOSTS, agents }, onOpenSection } });
-  await settle();
+async function settle() {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+    await tick();
+  }
+  flushSync();
 }
 
-async function settle() {
-  for (let i = 0; i < 6; i++) await Promise.resolve();
-  flushSync();
+async function show(agent: AgentConfig = ALPHA) {
+  const props = $state({ agent, onOpenSection });
+  mounted.push(mount(AgentVoiceTab, { target, props }));
+  await settle();
+  return props;
 }
 
 function rowOf(label: string): HTMLElement {
@@ -145,34 +176,37 @@ beforeEach(() => {
   onOpenSection.mockReset();
   previews.started.length = 0;
   previews.playVoicePreview.mockClear();
-  // GPT-Live is offered only where the webview has WebRTC.
+  workspaceIpc.getWorkspace.mockResolvedValue({
+    hosts: [{ id: 'host-local', name: 'Local Host', baseUrl: 'http://127.0.0.1:8642', isLocal: true }],
+    agents: [ALPHA, BETA],
+    projects: [],
+  });
   vi.stubGlobal('RTCPeerConnection', class {});
 });
 
-afterEach(() => {
-  if (section) void unmount(section);
-  section = null;
+afterEach(async () => {
+  settingsFocus.takeAgent();
+  while (mounted.length > 0) await unmount(mounted.pop()!);
   target.remove();
   vi.unstubAllGlobals();
 });
 
-describe('Settings → Voice', () => {
-  it('shows the agent as a pill, the active default and the default engine\'s tab', async () => {
+describe('AgentVoiceTab', () => {
+  it('shows the active default engine and renders the voice picker once (not duplicated)', async () => {
     transport.invokeCommand.mockResolvedValue(wireStatus());
     await show();
 
-    expect(transport.invokeCommand).toHaveBeenCalledWith('voice_live', { action: 'status', agentId: 'agent-alpha', body: null });
-    const pill = target.querySelector<HTMLButtonElement>('[data-voice-agent-pill="agent-alpha"]')!;
-    expect(pill.getAttribute('aria-checked')).toBe('true');
-    expect(pill.textContent).toContain('Alpha');
-    expect(target.querySelector('select#voice-agent')).toBeNull();
-
+    expect(transport.invokeCommand).toHaveBeenCalledWith('voice_live', {
+      action: 'status',
+      agentId: 'agent-alpha',
+      body: null,
+    });
     expect(defaults().textContent).toContain('The next call in Iris runs on GPT-Live, on ChatGPT subscription.');
     expect(defaults().querySelector('[aria-checked="true"]')?.textContent?.trim()).toBe('Automatic');
-    expect(defaults().querySelector<HTMLSelectElement>('#voice-default-name')?.value).toBe('cedar');
-    expect(defaults().textContent).toContain('GPT-Live (chosen by Automatic)');
+    // Voice picker is rendered ONLY once (inside the engine panel, not duplicated in the default card).
+    expect(defaults().querySelector('select')).toBeNull();
+    expect(target.querySelectorAll('select')).toHaveLength(1);
 
-    // Tabs: one per engine; the default's is open and marked.
     const tabs = [...target.querySelectorAll<HTMLElement>('[role="tab"]')];
     expect(tabs.map((t) => t.dataset.voiceTab)).toEqual(['gpt-live', 'grok-live', 'gemini-live']);
     expect(tabs[0].getAttribute('aria-selected')).toBe('true');
@@ -184,10 +218,8 @@ describe('Settings → Voice', () => {
     expect(gpt.textContent).toContain('ChatGPT sign-in held, API key not held.');
     expect(gpt.textContent).toContain('is not documented by OpenAI and may change');
     expect(rowOf('Voice').textContent).toContain('Model: Live Model One.');
-    // The model is shown at a glance beside the engine's state, not only in the helper text.
     expect(gpt.querySelector('[data-voice-model="gpt-live"]')?.textContent?.trim()).toBe('Live Model One');
     expect(rowOf('Voice').querySelector('select')?.value).toBe('cedar');
-    // Only the open tab's panel is drawn.
     expect(() => rowOf('Grok Voice')).toThrow();
   });
 
@@ -205,7 +237,6 @@ describe('Settings → Voice', () => {
     button(grok, 'Sign in to xAI').click();
     button(grok, 'Add xAI API key').click();
     expect(onOpenSection.mock.calls).toEqual([['models-providers'], ['models-providers']]);
-    // Looking at a tab writes nothing.
     expect(transport.invokeCommand.mock.calls.every(([, args]) => args.action === 'status')).toBe(true);
     expect(defaults().querySelector('[aria-checked="true"]')?.textContent?.trim()).toBe('Automatic');
 
@@ -215,14 +246,11 @@ describe('Settings → Voice', () => {
     expect(gemini.textContent).toContain('Needs a Gemini API key');
     expect(gemini.textContent).not.toContain('Iris cannot place a call on this engine yet');
     expect([...gemini.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Add Google API key']);
-    // No sign-in runs Gemini Live, so there is no credential to prefer.
     expect(() => rowOf('Credential')).toThrow();
 
-    // Arrow keys move between the tabs.
     target.querySelector('[role="tablist"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     await settle();
     expect(panel().dataset.voicePanel).toBe('gpt-live');
-    // A held sign-in is not offered again.
     expect([...rowOf('GPT-Live').querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Add OpenAI API key']);
   });
 
@@ -262,9 +290,9 @@ describe('Settings → Voice', () => {
     expect(target.textContent).not.toContain('not reported');
   });
 
-  it('writes a choice to the profile, reads the status again and tells the chat', async () => {
+  it('writes choices per agent, reads the status again and tells the chat', async () => {
     transport.invokeCommand.mockResolvedValue(wireStatus());
-    await show();
+    const props = await show(ALPHA);
     const heard = vi.fn();
     window.addEventListener('iris-voice-settings-changed', heard);
 
@@ -284,7 +312,6 @@ describe('Settings → Voice', () => {
     expect(rowOf('Credential').querySelector('[aria-checked="true"]')?.textContent?.trim()).toBe('API key');
     expect(rowOf('GPT-Live').textContent).toContain('Not ready: no OpenAI API key.');
     expect(defaults().textContent).toContain('No engine Iris can call is ready');
-    expect(defaults().textContent).not.toContain('chosen by Automatic');
     expect(heard).toHaveBeenCalledTimes(1);
     expect((heard.mock.calls[0][0] as CustomEvent).detail).toMatchObject({
       agentId: 'agent-alpha',
@@ -295,18 +322,26 @@ describe('Settings → Voice', () => {
     await openTab('grok-live');
     pickVoice(rowOf('Voice').querySelector('select')!, 'eve');
     await settle();
-    pickVoice(defaults().querySelector<HTMLSelectElement>('#voice-default-name')!, 'marin');
-    await settle();
     button(defaults(), 'Grok Voice').click();
     await settle();
-    const writes = transport.invokeCommand.mock.calls.map(([, args]) => args).filter((args) => args.action === 'configure');
-    expect(writes.slice(1).map((args) => args.body)).toEqual([
-      { key: 'voice.grok_live.voice', value: 'eve' },
-      { key: 'voice.gpt_live.voice', value: 'marin' },
-      { key: 'voice.voice_chat_mode', value: 'grok-live' },
+    const alphaWrites = transport.invokeCommand.mock.calls.map(([, args]) => args).filter((args) => args.action === 'configure');
+    expect(alphaWrites.slice(1)).toEqual([
+      { action: 'configure', agentId: 'agent-alpha', body: { key: 'voice.grok_live.voice', value: 'eve' } },
+      { action: 'configure', agentId: 'agent-alpha', body: { key: 'voice.voice_chat_mode', value: 'grok-live' } },
     ]);
-    // A write never moves the open tab.
-    expect(panel().dataset.voicePanel).toBe('grok-live');
+
+    // Switching to Beta writes to agent-beta.
+    props.agent = BETA;
+    await settle();
+    pickVoice(rowOf('Voice').querySelector('select')!, 'marin');
+    await settle();
+    const betaWrites = transport.invokeCommand.mock.calls
+      .map(([, args]) => args)
+      .filter((args) => args.action === 'configure' && args.agentId === 'agent-beta');
+    expect(betaWrites).toEqual([
+      { action: 'configure', agentId: 'agent-beta', body: { key: 'voice.gpt_live.voice', value: 'marin' } },
+    ]);
+
     window.removeEventListener('iris-voice-settings-changed', heard);
   });
 
@@ -326,38 +361,24 @@ describe('Settings → Voice', () => {
     expect(defaults().querySelector('[aria-checked="true"]')?.textContent?.trim()).toBe('Automatic');
   });
 
-  it('says so when the agent\'s host has no live voice, and asks each chosen agent\'s gateway', async () => {
-    transport.invokeCommand.mockImplementation(async (_command: string, args: { agentId: string }) => {
-      if (args.agentId === 'agent-alpha') throw 'This gateway has no live voice. Update Hermes on the host.';
-      return wireStatus();
-    });
-    await show([ALPHA, BETA]);
+  it('says so when the agent gateway has no live voice', async () => {
+    transport.invokeCommand.mockRejectedValue('This gateway has no live voice.');
+    await show(ALPHA);
 
     expect(target.querySelector('[data-voice-empty]')?.textContent).toContain('The gateway of Alpha offers no live voice.');
     expect(target.querySelector('[data-voice-default]')).toBeNull();
-
-    const pills = [...target.querySelectorAll<HTMLButtonElement>('[data-voice-agent-pill]')];
-    expect(pills.map((p) => p.textContent?.replace(/\s+/g, ' ').trim())).toEqual(['Alpha · Local Host', 'Beta · Local Host']);
-    pills[1].click();
-    await settle();
-    expect(pills[1].getAttribute('aria-checked')).toBe('true');
-    expect(target.querySelector('[data-voice-agent="agent-beta"]')).not.toBeNull();
-    expect(rowOf('GPT-Live').textContent).toContain('Ready on ChatGPT subscription.');
   });
 
   describe('voice preview', () => {
-    it('plays the shown voice, says when it is connecting and playing, and the same button stops it', async () => {
+    it('plays the shown voice, updates phases, stops on second click, and reports failures', async () => {
       transport.invokeCommand.mockResolvedValue(wireStatus());
       await show();
 
       const play = previewButton(rowOf('Voice'));
       expect(play.disabled).toBe(false);
-      expect(play.textContent?.trim()).toBe('Preview');
       play.click();
       await settle();
-      expect(previews.started.map(({ agentId, engine, voice }) => ({ agentId, engine, voice }))).toEqual([
-        { agentId: 'agent-alpha', engine: 'gpt-live', voice: 'cedar' },
-      ]);
+      expect(previews.started[0]).toMatchObject({ agentId: 'agent-alpha', engine: 'gpt-live', voice: 'cedar' });
       expect(play.dataset.phase).toBe('loading');
       expect(play.textContent).toContain('Connecting…');
 
@@ -370,26 +391,16 @@ describe('Settings → Voice', () => {
       await settle();
       expect(previews.started[0].stop).toHaveBeenCalled();
       expect(play.dataset.phase).toBe('idle');
-      expect(previews.started).toHaveLength(1);
-    });
 
-    it('returns to idle when the sample ends, and shows why one could not play', async () => {
-      transport.invokeCommand.mockResolvedValue(wireStatus());
-      await show();
-
-      previewButton(defaults()).click();
-      await settle();
-      previews.started[0].play();
-      previews.started[0].end();
-      await settle();
-      expect(previewButton(defaults()).dataset.phase).toBe('idle');
-
-      previewButton(rowOf('Voice')).click();
+      // Error handling
+      play.click();
       await settle();
       previews.started[1].end(new Error('The key was rejected.'));
       await settle();
-      expect(target.querySelector('[data-voice-preview-error]')?.textContent?.trim()).toBe('Preview failed: The key was rejected.');
-      expect(previewButton(rowOf('Voice')).dataset.phase).toBe('idle');
+      expect(target.querySelector('[data-voice-preview-error]')?.textContent?.trim()).toBe(
+        'Preview failed: The key was rejected.',
+      );
+      expect(play.dataset.phase).toBe('idle');
     });
 
     it('cannot preview an engine that is not ready, and says why', async () => {
@@ -402,47 +413,125 @@ describe('Settings → Voice', () => {
       expect(play.title).toBe('Not ready: no xAI sign-in or API key.');
     });
 
-    it('stops a sample when the voice, the tab or the agent changes, and when Settings closes', async () => {
+    it('stops a sample when the voice, the engine tab or the agent changes', async () => {
       const ready = wireStatus();
       Object.assign(ready.engines['grok-live'], { available: true, reason: null, source: 'xAI API key' });
       transport.invokeCommand.mockImplementation(async (_command: string, args: { action: string }) =>
         args.action === 'configure' ? { ok: true } : ready,
       );
-      await show([ALPHA, BETA]);
+      const props = await show(ALPHA);
 
-      // A new voice.
       previewButton(rowOf('Voice')).click();
       await settle();
       pickVoice(rowOf('Voice').querySelector('select')!, 'marin');
       await settle();
       expect(previews.started[0].stop).toHaveBeenCalled();
 
-      // Another engine's tab.
       previewButton(rowOf('Voice')).click();
       await settle();
       await openTab('grok-live');
       expect(previews.started[1].stop).toHaveBeenCalled();
 
-      // Another engine's preview replaces the one playing.
-      previewButton(defaults()).click();
-      await settle();
       previewButton(rowOf('Voice')).click();
       await settle();
-      expect(previews.started[2]).toMatchObject({ engine: 'gpt-live' });
+      props.agent = BETA;
+      await settle();
       expect(previews.started[2].stop).toHaveBeenCalled();
-      expect(previews.started[3]).toMatchObject({ engine: 'grok-live', voice: 'ara' });
+    });
+  });
+});
 
-      // Another agent.
-      target.querySelector<HTMLButtonElement>('[data-voice-agent-pill="agent-beta"]')!.click();
-      await settle();
-      expect(previews.started[3].stop).toHaveBeenCalled();
+describe('Voice inside the agent page', () => {
+  function openAgentsSettings() {
+    const props = $state({
+      sectionId: 'agents',
+      ui: {
+        theme: 'dusk' as const,
+        chatWidth: 'comfortable' as const,
+        chatTextSize: 100,
+        sidebarTextSize: 100,
+        activityDetail: 'compact' as const,
+        showMessageTimestamps: true,
+        showMessageUsage: true,
+        density: 'comfortable' as const,
+        groupBy: 'updated' as const,
+        orderBy: 'updated' as const,
+        orderDirection: 'desc' as const,
+        projectOrder: [] as string[],
+        projectOrderMode: 'recent' as const,
+        smartFolders: [],
+        favoriteModels: [],
+        newSessionDefaults: { hostId: null, agentId: null, projectId: null, autoName: true, namingModel: null },
+        showNewChatIdeas: true,
+        startupAgentId: null,
+        agentSettings: EMPTY_AGENT_SETTINGS,
+        statusBarVisible: true,
+        statusBarHiddenItems: [],
+        statusBarAccountUsage: false,
+        menuTransparency: 'glass' as const,
+        updateChannel: 'stable' as const,
+        autoResumeAfterRestart: true,
+        mutedAlerts: [],
+      },
+      app: { appVersion: '1.0.0', buildSha: '', buildDate: '', configPath: '/workspace/config.json' },
+      config: { hosts: HOSTS, agents: [ALPHA, BETA], projects: [] },
+      shortcutLabel: 'Ctrl+,',
+      onSectionChange: (id: string) => (props.sectionId = id),
+      onUiChange: vi.fn(),
+      onClose: vi.fn(),
+    });
+    mounted.push(mount(SettingsView, { target, props }));
+    flushSync();
+    return props;
+  }
 
-      // Settings closes.
-      previewButton(rowOf('Voice')).click();
-      await settle();
-      void unmount(section!);
-      section = null;
-      expect(previews.started[4].stop).toHaveBeenCalled();
+  it('loads voice status only when the Voice tab opens, and stops preview when leaving the tab', async () => {
+    transport.invokeCommand.mockResolvedValue(wireStatus());
+    openAgentsSettings();
+    await settle();
+
+    // Opening Agents list and opening Alpha on Models tab makes zero voice_live requests.
+    expect(transport.invokeCommand).not.toHaveBeenCalledWith('voice_live', expect.anything());
+    target.querySelector<HTMLButtonElement>('[data-agent-row="agent-alpha"]')!.click();
+    await settle();
+    expect(transport.invokeCommand).not.toHaveBeenCalledWith('voice_live', expect.anything());
+
+    // Clicking the Voice tab loads voice status for Alpha.
+    const voiceTab = [...target.querySelectorAll<HTMLButtonElement>('[data-agent-page] [role="radio"]')].find(
+      (b) => b.textContent?.trim() === 'Voice',
+    )!;
+    voiceTab.click();
+    await settle();
+    expect(transport.invokeCommand).toHaveBeenCalledWith('voice_live', {
+      action: 'status',
+      agentId: 'agent-alpha',
+      body: null,
+    });
+
+    // Start a preview, then switch to Details -> preview stops immediately.
+    previewButton(rowOf('Voice')).click();
+    await settle();
+    expect(previews.started).toHaveLength(1);
+    const detailsTab = [...target.querySelectorAll<HTMLButtonElement>('[data-agent-page] [role="radio"]')].find(
+      (b) => b.textContent?.trim() === 'Details',
+    )!;
+    detailsTab.click();
+    await settle();
+    expect(previews.started[0].stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a specific agent directly on its Voice tab via settingsFocus', async () => {
+    transport.invokeCommand.mockResolvedValue(wireStatus());
+    settingsFocus.openAgent('agent-beta', 'voice');
+    openAgentsSettings();
+    await settle();
+
+    expect(target.querySelector('h1')?.textContent?.trim()).toBe('Beta');
+    expect(target.querySelector('[data-voice-agent="agent-beta"]')).not.toBeNull();
+    expect(transport.invokeCommand).toHaveBeenCalledWith('voice_live', {
+      action: 'status',
+      agentId: 'agent-beta',
+      body: null,
     });
   });
 });

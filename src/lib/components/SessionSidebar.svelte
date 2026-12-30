@@ -160,8 +160,8 @@
     onDelete: (session: SessionSummary) => Promise<void>;
     /** Open Settings on one section; the agent chips' menu offers it when given. */
     onOpenSettings?: ((sectionId: string) => void) | null;
-    /** Open one agent's page directly in Settings → Agents (on Models or Details). */
-    onOpenAgentSettings?: ((agentId: string, tab: 'models' | 'details') => void) | null;
+    /** Open one agent's page directly in Settings → Agents (on Models, Voice, or Details). */
+    onOpenAgentSettings?: ((agentId: string, tab: 'models' | 'voice' | 'details') => void) | null;
     /** Save a new name for a project. Rejects with the reason when it cannot. */
     onRenameProject?: ((project: ProjectConfig, name: string) => Promise<void>) | null;
     /** Open the project's editor, where its folder is chosen. */
@@ -1050,7 +1050,10 @@
       toggleFilter: () => (agentFilter = agentFilter === agent.id ? null : agent.id),
       openSettings: onOpenAgentSettings
         ? (sectionId) =>
-            onOpenAgentSettings(agent.id, sectionId === 'agent-settings' ? 'models' : 'details')
+            onOpenAgentSettings(
+              agent.id,
+              sectionId === 'voice' ? 'voice' : sectionId === 'agent-settings' ? 'models' : 'details',
+            )
         : onOpenSettings,
       order:
         onAgentOrderChange && group

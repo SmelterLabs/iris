@@ -318,8 +318,8 @@ const TAILWIND_INFINITE_POLICY: Record<string, MotionPolicy> = {
   'lib/components/SessionSidebar.svelte': 'smooth',
   'lib/components/StatusBar.svelte': 'smooth',
   'lib/components/VoiceControl.svelte': 'stepped',
+  'lib/settings/agents/AgentVoiceTab.svelte': 'smooth',
   'lib/settings/sections/AboutSection.svelte': 'smooth',
-  'lib/settings/sections/VoiceSection.svelte': 'smooth',
 };
 
 describe('infinite animation policy audit', () => {
