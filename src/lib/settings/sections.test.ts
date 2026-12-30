@@ -32,8 +32,9 @@ describe('settings section registry', () => {
   it('lists the sections in display order with Shortcuts and About at the foot', () => {
     expect(SETTINGS_SECTIONS.map((s) => s.id)).toEqual([
       'appearance',
+      'chat',
       'sidebar',
-      'new-session',
+      'notifications',
       'agents',
       'agent-settings',
       'voice',
@@ -46,8 +47,9 @@ describe('settings section registry', () => {
     ]);
     expect(SETTINGS_SECTIONS.map((s) => s.label)).toEqual([
       'Appearance',
+      'Chat',
       'Sidebar',
-      'New session defaults',
+      'Notifications',
       'Agents & projects',
       'Agent models',
       'Voice',
@@ -56,7 +58,7 @@ describe('settings section registry', () => {
       'Hosts & gateways',
       'Sandboxes',
       'Keyboard shortcuts',
-      'About',
+      'Updates & about',
     ]);
   });
 
@@ -105,21 +107,24 @@ describe('settings section registry', () => {
   });
 
   it('finds a section by id and falls back to the first for unknown ids', () => {
-    expect(findSettingsSection('about').label).toBe('About');
+    expect(findSettingsSection('about').label).toBe('Updates & about');
+    expect(findSettingsSection('new-session').id).toBe('chat');
     expect(findSettingsSection('no-such-section')).toBe(SETTINGS_SECTIONS[0]);
     expect(findSettingsSection(null)).toBe(SETTINGS_SECTIONS[0]);
     expect(findSettingsSection(undefined)).toBe(SETTINGS_SECTIONS[0]);
   });
 
   it('steps between neighbouring sections and wraps at both ends', () => {
-    expect(neighbourSettingsSectionId('appearance', 1)).toBe('sidebar');
-    expect(neighbourSettingsSectionId('new-session', 1)).toBe('agents');
+    expect(neighbourSettingsSectionId('appearance', 1)).toBe('chat');
+    expect(neighbourSettingsSectionId('chat', 1)).toBe('sidebar');
+    expect(neighbourSettingsSectionId('new-session', 1)).toBe('sidebar');
+    expect(neighbourSettingsSectionId('notifications', 1)).toBe('agents');
     expect(neighbourSettingsSectionId('sandboxes', 1)).toBe('shortcuts');
     expect(neighbourSettingsSectionId('shortcuts', 1)).toBe('about');
     expect(neighbourSettingsSectionId('about', 1)).toBe('appearance');
     expect(neighbourSettingsSectionId('appearance', -1)).toBe('about');
     expect(neighbourSettingsSectionId('agents', 1)).toBe('agent-settings');
-    expect(neighbourSettingsSectionId('no-such-section', 1)).toBe('sidebar');
+    expect(neighbourSettingsSectionId('no-such-section', 1)).toBe('chat');
   });
 });
 

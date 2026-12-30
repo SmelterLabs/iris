@@ -18,7 +18,10 @@
     describeTurnTokens,
     describeUpdate,
     describeVersion,
+    effectiveHiddenStatusItems,
+    isStatusBarItemVisible,
     resolveSegmentModes,
+    setStatusBarItemVisible,
     toggleHiddenStatusItem,
     usageFiguresText,
     type ProviderUsageSummary,
@@ -89,6 +92,8 @@
     onHiddenItemsChange?: ((next: string[]) => void) | null;
     /** Whether the optional right-side provider account usage strip is enabled. */
     showAccountUsage?: boolean;
+    /** Save a new choice for the optional account usage strip. */
+    onShowAccountUsageChange?: ((next: boolean) => void) | null;
     /** Summarized provider account usage entries (from gateway account pool). */
     accountUsage?: readonly ProviderUsageSummary[];
     /** Whether a manual refresh of account usage is in flight. */
@@ -133,6 +138,7 @@
     hiddenItems = [],
     onHiddenItemsChange = null,
     showAccountUsage = false,
+    onShowAccountUsageChange = null,
     accountUsage = [],
     refreshingAccountUsage = false,
     onRefreshAccountUsage = null,
@@ -272,12 +278,31 @@
       ? `Context window: ${describeContextUsage({ metrics, lastUsage, sessionModel }).summary}`
       : '';
     const usage = [context, usageFiguresText(allSegments)].filter(Boolean).join('\n');
-    const change = onHiddenItemsChange;
+    const changeHidden = onHiddenItemsChange;
+    const changeAccountUsage = onShowAccountUsageChange;
+    const prefs = { hiddenItems, showAccountUsage };
+    const effectiveHidden = changeAccountUsage ? effectiveHiddenStatusItems(prefs) : hiddenItems;
     return statusBarMenuItems(
-      { usage, hidden: hiddenItems },
+      { usage, hidden: effectiveHidden },
       {
         copyUsage: () => copyText(usage).catch(() => {}),
-        toggleItem: change ? (id) => change(toggleHiddenStatusItem(hiddenItems, id)) : null,
+        toggleItem: changeHidden
+          ? (id) => {
+              if (id === 'account-usage' && changeAccountUsage) {
+                const updated = setStatusBarItemVisible(
+                  prefs,
+                  id,
+                  !isStatusBarItemVisible(id, prefs),
+                );
+                if (updated.hiddenItems.length !== hiddenItems.length) {
+                  changeHidden(updated.hiddenItems);
+                }
+                changeAccountUsage(updated.showAccountUsage);
+                return;
+              }
+              changeHidden(toggleHiddenStatusItem(hiddenItems, id));
+            }
+          : null,
       },
     );
   }

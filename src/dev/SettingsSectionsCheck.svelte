@@ -4,10 +4,10 @@
   import { EMPTY_NEW_SESSION_DEFAULTS, resolveNewSessionPrefill } from '../lib/sessionDefaults';
   import ModelNoticeLine from '../lib/components/ModelNoticeLine.svelte';
   import AgentsSection from '../lib/settings/sections/AgentsSection.svelte';
+  import ChatSection from '../lib/settings/sections/ChatSection.svelte';
   import KeyboardShortcutsSection from '../lib/settings/sections/KeyboardShortcutsSection.svelte';
-  import NewSessionDefaultsSection from '../lib/settings/sections/NewSessionDefaultsSection.svelte';
   import { startPendingSession } from '../lib/sessionSetup';
-  import type { AgentSettings, FavoriteModel, NewSessionDefaults } from '../lib/types';
+  import type { ActivityDetailMode, AgentSettings, FavoriteModel, NewSessionDefaults } from '../lib/types';
   import {
     CHECK_AGENTS,
     CHECK_AGENT_SETTINGS,
@@ -25,13 +25,16 @@
   let newSessionDefaults = $state<NewSessionDefaults>(
     startMissing ? CHECK_MISSING_DEFAULTS : { ...EMPTY_NEW_SESSION_DEFAULTS },
   );
-  let startupAgentId = $state<string | null>(startMissing ? 'agent-removed' : null);
   // `?agents` starts with saved model settings, among them ones a host no longer offers.
   let agentSettings = $state<AgentSettings>(
     new URLSearchParams(window.location.search).has('agents')
       ? CHECK_AGENT_SETTINGS
       : EMPTY_AGENT_SETTINGS,
   );
+  let activityDetail = $state<ActivityDetailMode>('compact');
+  let showMessageTimestamps = $state(true);
+  let showMessageUsage = $state(true);
+  let autoResumeAfterRestart = $state(true);
   let showNewChatIdeas = $state(true);
   let lastRequest = $state('');
 
@@ -40,13 +43,19 @@
   );
 
   async function handleUiChange(patch: {
+    activityDetail?: ActivityDetailMode;
+    showMessageTimestamps?: boolean;
+    showMessageUsage?: boolean;
+    autoResumeAfterRestart?: boolean;
     favoriteModels?: FavoriteModel[];
     newSessionDefaults?: NewSessionDefaults;
-    startupAgentId?: string | null;
     showNewChatIdeas?: boolean;
     agentSettings?: AgentSettings;
   }) {
-    if (patch.startupAgentId !== undefined) startupAgentId = patch.startupAgentId;
+    if (patch.activityDetail !== undefined) activityDetail = patch.activityDetail;
+    if (patch.showMessageTimestamps !== undefined) showMessageTimestamps = patch.showMessageTimestamps;
+    if (patch.showMessageUsage !== undefined) showMessageUsage = patch.showMessageUsage;
+    if (patch.autoResumeAfterRestart !== undefined) autoResumeAfterRestart = patch.autoResumeAfterRestart;
     if (patch.showNewChatIdeas !== undefined) showNewChatIdeas = patch.showNewChatIdeas;
     if (patch.favoriteModels) favoriteModels = patch.favoriteModels;
     if (patch.agentSettings) agentSettings = patch.agentSettings;
@@ -72,9 +81,17 @@
 <div class="flex h-screen w-screen min-h-0 iris-text">
   <div class="min-h-0 flex-1 overflow-y-auto px-6 py-5">
     <div class="mx-auto w-full max-w-2xl space-y-3">
-      <h1 class="text-sm font-semibold iris-ink">New session defaults</h1>
-      <NewSessionDefaultsSection
-        ui={{ favoriteModels, newSessionDefaults, startupAgentId, showNewChatIdeas }}
+      <h1 class="text-sm font-semibold iris-ink">Chat</h1>
+      <ChatSection
+        ui={{
+          activityDetail,
+          showMessageTimestamps,
+          showMessageUsage,
+          favoriteModels,
+          newSessionDefaults,
+          showNewChatIdeas,
+          autoResumeAfterRestart,
+        }}
         {config}
         onUiChange={handleUiChange}
       />

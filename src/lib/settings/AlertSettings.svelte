@@ -99,7 +99,7 @@
 
   <SettingRow
     label="Alert when long work finishes"
-    description="For work that ran two minutes or longer, with the agent's name and the first line of its reply."
+    description="For work that ran two minutes or longer."
   >
     <Switch
       label="Alert when long work finishes"
@@ -108,7 +108,7 @@
     />
   </SettingRow>
 
-  <SettingRow label="Alert when work fails" description="For every failure, however short the work was. Stopping an agent yourself is not a failure.">
+  <SettingRow label="Alert when work fails" description="For every failure, unless you stopped the agent yourself.">
     <Switch
       label="Alert when work fails"
       checked={enabled('failed')}

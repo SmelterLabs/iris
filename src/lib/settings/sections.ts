@@ -4,10 +4,11 @@ import AccountsSection from './sections/AccountsSection.svelte';
 import AgentsProjectsSection from './sections/AgentsProjectsSection.svelte';
 import AgentsSection from './sections/AgentsSection.svelte';
 import AppearanceSection from './sections/AppearanceSection.svelte';
+import ChatSection from './sections/ChatSection.svelte';
 import HostsGatewaysSection from './sections/HostsGatewaysSection.svelte';
 import KeyboardShortcutsSection from './sections/KeyboardShortcutsSection.svelte';
 import ModelsProvidersSection from './sections/ModelsProvidersSection.svelte';
-import NewSessionDefaultsSection from './sections/NewSessionDefaultsSection.svelte';
+import NotificationsSection from './sections/NotificationsSection.svelte';
 import SidebarSection from './sections/SidebarSection.svelte';
 import VoiceSection from './sections/VoiceSection.svelte';
 import WebAccessSection from './sections/WebAccessSection.svelte';
@@ -39,7 +40,9 @@ export interface SettingsSection {
  * Maps retired or legacy Settings section ids to their canonical section id so menus,
  * status bar actions, update dialogs and deep links keep opening the right page.
  */
-export const SETTINGS_SECTION_ALIASES: Readonly<Record<string, string>> = {};
+export const SETTINGS_SECTION_ALIASES: Readonly<Record<string, string>> = {
+  'new-session': 'chat',
+};
 
 /**
  * "Web and mobile access" is switched, and devices are paired and removed, from the desktop
@@ -86,24 +89,32 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     group: 'Iris',
     icon: 'appearance',
     label: 'Appearance',
-    summary: 'Theme, chat width, text sizes, activity detail, session list density, menu transparency, the status bar and alerts.',
+    summary: 'How Iris looks on this device.',
     component: AppearanceSection,
+  },
+  {
+    id: 'chat',
+    group: 'Iris',
+    icon: 'chat',
+    label: 'Chat',
+    summary: 'What a chat shows, and what a new session starts with.',
+    component: ChatSection as unknown as Component<SettingsSectionProps>,
   },
   {
     id: 'sidebar',
     group: 'Iris',
     icon: 'sidebar',
     label: 'Sidebar',
-    summary: 'Grouping, ordering and Smart Folders.',
+    summary: 'Grouping, order, density and Smart Folders.',
     component: SidebarSection,
   },
   {
-    id: 'new-session',
+    id: 'notifications',
     group: 'Iris',
-    icon: 'chat',
-    label: 'New session defaults',
-    summary: 'The host, agent and project a new session starts with, and your favorite models.',
-    component: NewSessionDefaultsSection,
+    icon: 'bell',
+    label: 'Notifications',
+    summary: 'Alerts on this device.',
+    component: NotificationsSection,
   },
   {
     id: 'agents',
@@ -177,8 +188,8 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     id: 'about',
     group: null,
     icon: 'about',
-    label: 'About',
-    summary: 'Version, build and where Iris keeps its configuration.',
+    label: 'Updates & about',
+    summary: 'Version, update channel and configuration folder.',
     component: AboutSection,
   },
 ];

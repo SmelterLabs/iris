@@ -58,7 +58,9 @@ export interface SettingsUiState {
   /** Default and fallback models for all agents and per agent; saved outside `ui`. */
   agentSettings: AgentSettings;
   statusBarVisible: boolean;
-  /** The GPU item shares the status bar's saved hidden-items list. */
+  /** Ids of the hideable status bar items turned off (`HIDEABLE_STATUS_ITEMS`). */
+  statusBarHiddenItems?: readonly string[];
+  /** Legacy alias for the GPU status bar item; kept for callers that only patch GPU. */
   statusBarGpu?: boolean;
   /** Whether the optional provider account usage strip is shown on the right of the status bar. */
   statusBarAccountUsage: boolean;

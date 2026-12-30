@@ -132,7 +132,7 @@ describe('where models are displayed', () => {
       'components/ModelPicker.svelte',
       'components/ModelPickerPopover.svelte',
       'components/CronsWorkspace.svelte',
-      'settings/sections/NewSessionDefaultsSection.svelte',
+      'settings/sections/ChatSection.svelte',
     ];
     for (const suffix of expected) {
       const entry = Object.entries(SOURCES).find(([path]) => path.replace(/\\/g, '/').endsWith(suffix));

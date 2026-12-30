@@ -152,31 +152,21 @@ describe('AboutSection', () => {
     expect(ipc.applyAppUpdate).not.toHaveBeenCalled();
   });
 
-  it('defaults Resume active sessions after restarts to On and persists toggle changes', async () => {
+  it('explains the Stable and Main update channels and persists channel changes', async () => {
     const { target, onUiChange } = await mountAbout(APP);
-    const toggle = target.querySelector<HTMLButtonElement>(
-      '[role="switch"][aria-label="Resume active sessions after restarts"]',
-    );
-    expect(toggle).not.toBeNull();
-    expect(toggle!.getAttribute('aria-checked')).toBe('true');
+    expect(target.textContent).toContain('less tested');
+    expect(target.textContent).not.toContain('Resume active sessions after restarts');
 
-    // Turning it off persists autoResumeAfterRestart: false.
-    toggle!.click();
+    const mainBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Update channel"] button'),
+    ).find((b) => b.textContent?.trim() === 'Main');
+    expect(mainBtn).toBeDefined();
+    expect(mainBtn!.getAttribute('aria-checked')).toBe('false');
+
+    mainBtn!.click();
     await settle();
     expect(onUiChange).toHaveBeenCalledTimes(1);
-    expect(onUiChange).toHaveBeenCalledWith({ autoResumeAfterRestart: false });
-  });
-
-  it('allows turning Resume active sessions after restarts back On when disabled', async () => {
-    const { target, onUiChange } = await mountAbout(APP, { autoResumeAfterRestart: false });
-    const toggle = target.querySelector<HTMLButtonElement>(
-      '[role="switch"][aria-label="Resume active sessions after restarts"]',
-    );
-    expect(toggle?.getAttribute('aria-checked')).toBe('false');
-
-    toggle!.click();
-    await settle();
-    expect(onUiChange).toHaveBeenCalledWith({ autoResumeAfterRestart: true });
+    expect(onUiChange).toHaveBeenCalledWith({ updateChannel: 'main' });
   });
 
   describe('old Browser tab data', () => {

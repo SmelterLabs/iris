@@ -127,12 +127,12 @@ it('finds the Status page on a phone, in place of the settings of a status bar i
     press('k', { ctrlKey: true });
     await vi.dynamicImportSettled();
     await type('gpu');
-    expect(settings()).toContain('setting:appearance:Status bar GPU status');
+    expect(settings()).toContain('setting:appearance:What it shows');
     expect(settings()).not.toContain('page:status');
 
     setWidth(384);
     expect(settings()).toContain('page:status');
-    expect(settings()).not.toContain('setting:appearance:Status bar GPU status');
+    expect(settings()).not.toContain('setting:appearance:What it shows');
 
     query('[data-search-result="page:status"]')!.click();
     await settle();

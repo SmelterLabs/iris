@@ -37,8 +37,8 @@ describe('settings search', () => {
 
   it('leads to the Status page, and not to settings of a bar that is not there, on a phone', () => {
     const labels = (query: string) => searchSettings(query, [STATUS_SECTION, ...sections]).map((r) => r.label);
-    expect(names('status bar')).toContain('Status bar');
-    expect(labels('status bar')).not.toContain('Status bar');
+    expect(names('status bar')).toContain('Show the status bar');
+    expect(labels('status bar')).not.toContain('Show the status bar');
     expect(labels('gpu')[0]).toBe('Status');
   });
 
@@ -52,7 +52,7 @@ describe('settings search', () => {
   });
 
   it('finds settings by other words, by the words in any order and by the keys', () => {
-    expect(names('sort')).toEqual(expect.arrayContaining(['Ordering', 'Reverse order']));
+    expect(names('sort')).toEqual(expect.arrayContaining(['Ordering', 'Order']));
     expect(names('size  CHAT')[0]).toBe('Chat text size');
     expect(names('ctrl+shift+a')).toEqual(['Jump to the next session waiting for approval']);
   });

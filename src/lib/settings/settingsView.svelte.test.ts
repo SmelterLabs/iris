@@ -84,7 +84,7 @@ describe('Settings view', () => {
       [...group.querySelectorAll('button')].map((b) => b.textContent!.trim()),
     ]);
     expect(groups).toEqual([
-      ['Iris', ['Appearance', 'Sidebar', 'New session defaults']],
+      ['Iris', ['Appearance', 'Chat', 'Sidebar', 'Notifications']],
       ['Agents', ['Agents & projects', 'Agent models', 'Voice']],
       ['Models', ['Models & providers', 'Accounts']],
       ['Connections', ['Hosts & gateways', 'Sandboxes']],
@@ -92,14 +92,14 @@ describe('Settings view', () => {
     const footer = [...document.querySelectorAll('[data-settings-nav-footer] button')].map((b) =>
       b.textContent!.trim(),
     );
-    expect(footer).toEqual(['Keyboard shortcuts', 'About']);
+    expect(footer).toEqual(['Keyboard shortcuts', 'Updates & about']);
     // Every page item carries an icon, and the misleading "Changes are saved" note is gone.
-    expect(document.querySelectorAll('nav [data-settings-icon]').length).toBe(12);
+    expect(document.querySelectorAll('nav [data-settings-icon]').length).toBe(13);
     expect(document.body.textContent).not.toContain('Changes are saved as you make them');
     expect(document.body.textContent).not.toContain('Choose Save after editing a Smart Folder');
     // Status bar description no longer claims context usage.
     const statusBarRow = [...document.querySelectorAll('[data-setting-row]')].find((r) =>
-      r.textContent?.includes('Status bar'),
+      r.textContent?.includes('Show the status bar'),
     );
     expect(statusBarRow?.textContent).not.toContain('context usage');
   });
@@ -107,12 +107,12 @@ describe('Settings view', () => {
   it('opens the page of a setting with Enter and marks the setting', async () => {
     open();
     type('reverse');
-    expect(results()).toEqual(['Reverse order']);
+    expect(results()).toEqual(['Order']);
     await press('Enter');
     expect(title()).toBe('Sidebar');
-    expect(marked()?.textContent).toContain('Reverse order');
+    expect(marked()?.textContent).toContain('Order');
     // The results stay, so the next one can be tried.
-    expect(results()).toEqual(['Reverse order']);
+    expect(results()).toEqual(['Order']);
   });
 
   it('moves through the results with the arrow keys and opens a shortcut on its page', async () => {
@@ -165,10 +165,9 @@ describe('Settings view', () => {
     expect(title()).toBe('Agents & projects');
     expect(marked()).toBeNull();
     type('');
-    document.querySelector<HTMLElement>('[data-settings-nav="new-session"]')!.click();
+    document.querySelector<HTMLElement>('[data-settings-nav="chat"]')!.click();
     for (let i = 0; i < 5; i += 1) await tick();
-    // This page has a setting of the same name.
-    expect(texts('[role="dialog"]')[0]).toContain('Default project');
+    expect(texts('[role="dialog"]')[0]).toContain('Start in project');
     expect(marked()).toBeNull();
   });
 
@@ -226,10 +225,12 @@ describe('words for grouping and ordering', () => {
 
   it('saves the same direction values as before', () => {
     const onUiChange = open('sidebar');
-    const toggle = document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Reverse order"]')!;
-    expect(toggle).not.toBeNull();
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    toggle.click();
+    const oldest = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Order"] button'),
+    ].find((b) => b.textContent?.trim() === 'Oldest first')!;
+    expect(oldest).toBeDefined();
+    expect(oldest.getAttribute('aria-checked')).toBe('false');
+    oldest.click();
     expect(onUiChange).toHaveBeenCalledWith({ orderDirection: 'asc' });
   });
 });
@@ -254,7 +255,7 @@ describe('Settings on a phone', () => {
     setWindow(390, 844);
     open('about', {}, { pageRequest: 1 });
     expect(list()).toBeNull();
-    expect(title()).toBe('About');
+    expect(title()).toBe('Updates & about');
   });
 
   it('shows the list beside the page on its side, and on a desktop', () => {

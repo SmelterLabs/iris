@@ -2859,12 +2859,152 @@ button.iris-file-crumb:hover {
   border-top: 1px solid var(--glass-hairline);
 }
 
+/* Theme picture cards in Appearance (ThemePicker.svelte). */
+.iris-theme-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.iris-theme-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  outline: none;
+  transition: color var(--g-ease);
+}
+
+.iris-theme-card:hover {
+  color: var(--ink);
+}
+
+.iris-theme-card[aria-checked="true"] {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.iris-theme-thumb {
+  position: relative;
+  display: block;
+  height: 62px;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--glass-hairline-strong);
+  transition: outline-color var(--g-ease), box-shadow var(--g-ease);
+}
+
+.iris-theme-thumb::before {
+  content: "";
+  position: absolute;
+  inset: 0 72% 0 0;
+  background: var(--theme-preview-sidebar);
+}
+
+.iris-theme-thumb::after {
+  content: "";
+  position: absolute;
+  left: 36%;
+  right: 12%;
+  top: 18px;
+  height: 6px;
+  border-radius: 4px;
+  background: var(--theme-preview-accent);
+  box-shadow:
+    0 12px 0 var(--theme-preview-line),
+    0 24px 0 var(--theme-preview-line-faint);
+}
+
+.iris-theme-thumb-system {
+  background: linear-gradient(100deg, var(--theme-preview-light) 50%, var(--theme-preview-dark) 50%);
+}
+
+.iris-theme-thumb-dusk {
+  background: var(--theme-preview-dark);
+}
+
+.iris-theme-thumb-morning {
+  background: var(--theme-preview-light);
+}
+
+.iris-theme-card[aria-checked="true"] .iris-theme-thumb {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.iris-theme-card:focus-visible .iris-theme-thumb {
+  outline: 2px solid var(--glass-input-focus);
+  outline-offset: 2px;
+}
+
+/* Inline disclosure inside a settings card (e.g. Status bar -> What it shows). */
+.iris-setting-disclosure-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  min-height: 44px;
+  padding: 9px 16px 9px 34px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  outline: none;
+  transition: background var(--g-ease);
+}
+
+.iris-setting-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.iris-setting-disclosure-summary:hover {
+  background: var(--glass-wash-hover);
+}
+
+.iris-setting-disclosure-summary:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--glass-input-focus);
+}
+
+.iris-setting-disclosure-chevron {
+  color: var(--text-dim);
+  transition: transform var(--g-ease);
+}
+
+.iris-setting-disclosure[open] > .iris-setting-disclosure-summary .iris-setting-disclosure-chevron {
+  transform: rotate(90deg);
+}
+
+.iris-setting-disclosure-body {
+  border-top: 1px solid var(--glass-hairline);
+}
+
+.iris-setting-disclosure-body > :not(:first-child) {
+  border-top: 1px solid var(--glass-hairline);
+}
+
+@media (max-width: 520px) {
+  .iris-setting-disclosure-summary {
+    padding-left: 24px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .iris-switch-track,
   .iris-switch-track::after,
   .iris-segmented-btn,
   .iris-setting-advanced-summary,
-  .iris-setting-advanced-chevron {
+  .iris-setting-advanced-chevron,
+  .iris-theme-card,
+  .iris-theme-thumb,
+  .iris-setting-disclosure-summary,
+  .iris-setting-disclosure-chevron {
     transition: none;
   }
 }

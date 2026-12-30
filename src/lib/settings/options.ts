@@ -24,6 +24,7 @@ function optionsFrom<T extends string>(labels: Record<T, string>): SettingOption
 export const VIEW_LABELS = {
   grouping: 'Grouping',
   ordering: 'Ordering',
+  order: 'Order',
   reverseOrder: 'Reverse order',
   projectOrder: 'Project order',
 } as const;
@@ -51,10 +52,33 @@ export const REVERSE_ORDER_OPTIONS = optionsFrom<OrderDirection>({
   asc: 'On',
 });
 
+/**
+ * Plain-language direction choices for Settings → Sidebar → Order, matching what
+ * `compareSessions` does for each `orderBy`.
+ */
+export function orderDirectionOptions(orderBy: OrderByDial): SettingOption<OrderDirection>[] {
+  if (orderBy === 'title' || orderBy === 'project' || orderBy === 'agent') {
+    return [
+      { value: 'asc', label: 'A to Z' },
+      { value: 'desc', label: 'Z to A' },
+    ];
+  }
+  if (orderBy === 'status') {
+    return [
+      { value: 'desc', label: 'Urgent first' },
+      { value: 'asc', label: 'Least urgent' },
+    ];
+  }
+  return [
+    { value: 'desc', label: 'Newest first' },
+    { value: 'asc', label: 'Oldest first' },
+  ];
+}
+
 /** The automatic project order lists projects by name while the ordering names the groups. */
 export function projectOrderModeOptions(orderBy: OrderByDial): SettingOption<ProjectOrderMode>[] {
   return optionsFrom<ProjectOrderMode>({
-    manual: 'Manual',
+    manual: 'As I arranged them',
     recent: groupsOrderedByName('project', orderBy) ? 'By name' : 'Most recent first',
   });
 }

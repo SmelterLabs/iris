@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toggleFavorite } from '../modelPicker';
 import { EMPTY_AGENT_SETTINGS } from '../agentModels';
 import AgentsSection from '../settings/sections/AgentsSection.svelte';
-import NewSessionDefaultsSection from '../settings/sections/NewSessionDefaultsSection.svelte';
+import ChatSection from '../settings/sections/ChatSection.svelte';
+import SidebarSection from '../settings/sections/SidebarSection.svelte';
 import type {
   AgentConfig,
   FavoriteModel,
@@ -1003,38 +1004,81 @@ describe('shared model picker', () => {
   });
 });
 
-describe('new session defaults settings section', () => {
-  function renderSection(
-    overrides: { favorites?: FavoriteModel[]; agents?: AgentConfig[]; startupAgentId?: string } = {},
+describe('chat and sidebar settings sections', () => {
+  function renderChatSection(
+    overrides: { favorites?: FavoriteModel[]; agents?: AgentConfig[] } = {},
   ) {
     const props = $state({
       ui: {
+        activityDetail: 'compact' as const,
+        showMessageTimestamps: true,
+        showMessageUsage: true,
         favoriteModels: overrides.favorites ?? [],
         newSessionDefaults: NO_DEFAULTS,
-        startupAgentId: (overrides.startupAgentId ?? null) as string | null,
+        showNewChatIdeas: true,
+        autoResumeAfterRestart: true,
       },
       config: { hosts: HOSTS, agents: overrides.agents ?? AGENTS, projects: PROJECTS },
       onUiChange: vi.fn(
         async (patch: {
           favoriteModels?: FavoriteModel[];
           newSessionDefaults?: NewSessionDefaults;
-          startupAgentId?: string | null;
+          showNewChatIdeas?: boolean;
+          autoResumeAfterRestart?: boolean;
         }) => {
           props.ui = { ...props.ui, ...patch };
         },
       ),
     });
-    return render(NewSessionDefaultsSection, props);
+    return render(ChatSection, props);
+  }
+
+  function renderSidebarSection(
+    overrides: { agents?: AgentConfig[]; startupAgentId?: string } = {},
+  ) {
+    const props = $state({
+      ui: {
+        theme: 'dusk' as const,
+        chatWidth: 'comfortable' as const,
+        chatTextSize: 100,
+        sidebarTextSize: 100,
+        activityDetail: 'compact' as const,
+        showMessageTimestamps: true,
+        showMessageUsage: true,
+        density: 'comfortable' as const,
+        groupBy: 'updated' as const,
+        orderBy: 'updated' as const,
+        orderDirection: 'desc' as const,
+        projectOrder: [] as string[],
+        projectOrderMode: 'recent' as const,
+        smartFolders: [],
+        favoriteModels: [],
+        newSessionDefaults: NO_DEFAULTS,
+        showNewChatIdeas: true,
+        startupAgentId: (overrides.startupAgentId ?? null) as string | null,
+        agentSettings: EMPTY_AGENT_SETTINGS,
+        statusBarVisible: true,
+        statusBarAccountUsage: false,
+        menuTransparency: 'glass' as const,
+        updateChannel: 'stable' as const,
+        autoResumeAfterRestart: true,
+        mutedAlerts: [],
+      },
+      app: { appVersion: '1.0.0', buildSha: '', buildDate: '', configPath: '/workspace/config.json' },
+      config: { hosts: HOSTS, agents: overrides.agents ?? AGENTS, projects: PROJECTS },
+      onUiChange: vi.fn(async (patch: Record<string, unknown>) => {
+        props.ui = { ...props.ui, ...patch };
+      }),
+    });
+    return render(SidebarSection, props);
   }
 
   it('does not hold the default model, which has its own page', async () => {
-    renderSection();
+    renderChatSection();
     await settle();
     expect([...document.querySelectorAll('select')].map((s) => s.id)).toEqual([
-      'settings-default-host',
-      'settings-default-agent',
+      'settings-start-with-agent',
       'settings-default-project',
-      'settings-startup-agent',
     ]);
     // The one model picker left on this page chooses the model that names sessions.
     expect([...document.querySelectorAll('[data-model-picker-trigger]')].map((t) => t.id)).toEqual([
@@ -1043,8 +1087,8 @@ describe('new session defaults settings section', () => {
     expect(document.body.textContent).not.toContain('Default model');
   });
 
-  it('offers the agent shown at startup and saves a choice at once', async () => {
-    const view = renderSection();
+  it('offers the agent shown at startup on Sidebar and saves a choice at once', async () => {
+    const view = renderSidebarSection();
     await settle();
     const select = document.querySelector<HTMLSelectElement>('#settings-startup-agent')!;
     expect(select.value).toBe('');
@@ -1058,21 +1102,24 @@ describe('new session defaults settings section', () => {
   });
 
   it('shows a removed startup agent as no longer available and can clear it', async () => {
-    const view = renderSection({ startupAgentId: 'agent-removed' });
+    const view = renderSidebarSection({ startupAgentId: 'agent-removed' });
     await settle();
     const select = document.querySelector<HTMLSelectElement>('#settings-startup-agent')!;
     const card = select.closest('.iris-card')!;
     expect(select.value).toBe('agent-removed');
     expect(card.textContent).toContain('No longer available');
     expect(card.textContent).toContain('The sidebar opens on All agents instead.');
-    card.querySelector<HTMLButtonElement>('button')!.click();
+    const clearBtn = [...card.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent?.trim() === 'Clear',
+    )!;
+    clearBtn.click();
     await settle();
     expect(view.onUiChange).toHaveBeenLastCalledWith({ startupAgentId: null });
     expect(card.textContent).not.toContain('No longer available');
   });
 
   it('marks a favorite the default agent no longer offers', async () => {
-    renderSection({ favorites: [{ provider: 'provider-alpha', model: 'alpha-retired' }] });
+    renderChatSection({ favorites: [{ provider: 'provider-alpha', model: 'alpha-retired' }] });
     await settle();
     expect(document.querySelector('section[aria-label="Favorite models"]')!.textContent).toContain(
       'no longer available',

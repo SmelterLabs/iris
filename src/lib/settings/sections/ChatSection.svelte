@@ -1,19 +1,25 @@
 <script lang="ts">
-  import ModelPicker from '../../components/ModelPicker.svelte';
   import ModelLabel from '../../components/ModelLabel.svelte';
+  import ModelPicker from '../../components/ModelPicker.svelte';
   import { getModelOptions } from '../../ipc';
   import { labelModels, modelAccessibleName, modelDisplayName } from '../../modelDisplay';
   import { resolveFavorites, toggleFavorite } from '../../modelPicker';
   import {
+    START_WITH_AGENT_AUTO,
+    applyStartWithAgentChoice,
     describeNewSessionDefaults,
+    describeStartWithAgent,
     modelSelectValue,
     moveFavorite,
     removeFavoriteAt,
     resolveDefaultAgent,
-    withDefaultHost,
+    startWithAgentAgentValue,
+    startWithAgentHostValue,
   } from '../../sessionDefaults';
   import { pickNamingModel } from '../../sessionTitles';
+  import { ACTIVITY_DETAIL_OPTIONS } from '../../transcript';
   import type {
+    ActivityDetailMode,
     AgentConfig,
     FavoriteModel,
     HostConfig,
@@ -21,27 +27,34 @@
     NewSessionDefaults,
     ProjectConfig,
   } from '../../types';
+  import ChoiceGroup from '../ChoiceGroup.svelte';
   import SettingGroup from '../SettingGroup.svelte';
   import SettingRow from '../SettingRow.svelte';
   import Switch from '../Switch.svelte';
 
   /**
-   * What a new session starts with, and the favorite models list.
-   * Each change is applied and saved at once through `onUiChange`.
+   * What a chat shows, what a new session starts with, session naming, restart resume,
+   * and (until Models gets its own page) favorite models.
    */
   interface Props {
     ui: {
+      activityDetail: ActivityDetailMode;
+      showMessageTimestamps: boolean;
+      showMessageUsage: boolean;
       favoriteModels: FavoriteModel[];
       newSessionDefaults: NewSessionDefaults;
-      startupAgentId: string | null;
       showNewChatIdeas: boolean;
+      autoResumeAfterRestart: boolean;
     };
     config: { hosts: HostConfig[]; agents: AgentConfig[]; projects: ProjectConfig[] };
     onUiChange: (patch: {
+      activityDetail?: ActivityDetailMode;
+      showMessageTimestamps?: boolean;
+      showMessageUsage?: boolean;
       favoriteModels?: FavoriteModel[];
       newSessionDefaults?: NewSessionDefaults;
-      startupAgentId?: string | null;
       showNewChatIdeas?: boolean;
+      autoResumeAfterRestart?: boolean;
     }) => void | Promise<void>;
   }
 
@@ -49,6 +62,12 @@
 
   const defaults = $derived(ui.newSessionDefaults);
   const favorites = $derived(ui.favoriteModels);
+
+  const activityChoices = ACTIVITY_DETAIL_OPTIONS.map((option) => ({
+    value: option.id,
+    label: option.label,
+    title: option.description,
+  }));
 
   let modelOptions = $state<ModelOptionsResponse | null>(null);
   let loadingModels = $state(false);
@@ -60,8 +79,6 @@
   const probeAgent = $derived(resolveDefaultAgent(defaults, config) ?? config.agents[0] ?? null);
   const probeAgentId = $derived(probeAgent?.id ?? null);
 
-  // One request per visit (and per agent change or manual refresh); nothing repeats on a timer.
-  // Without an answer, favorites are listed without the "no longer available" check.
   $effect(() => {
     void reloadTick;
     modelOptions = null;
@@ -86,25 +103,18 @@
   });
 
   const status = $derived(describeNewSessionDefaults(defaults, config));
-  const startupAgentMissing = $derived(
-    ui.startupAgentId !== null && !config.agents.some((a) => a.id === ui.startupAgentId),
-  );
-  const defaultHost = $derived(config.hosts.find((h) => h.id === defaults.hostId) ?? null);
-  const agentChoices = $derived(
-    defaultHost ? config.agents.filter((a) => a.hostId === defaultHost.id) : config.agents,
-  );
+  const startAgent = $derived(describeStartWithAgent(defaults, config));
+
   /** The small model naming falls back to on this agent when none is chosen. */
   const automaticNaming = $derived(pickNamingModel(modelOptions));
   const namingMissing = $derived.by(() => {
     const chosen = defaults.namingModel;
     if (!chosen || !modelOptions) return false;
     const provider = modelOptions.providers.find((p) => p.slug === chosen.provider);
-    // The same test naming applies: a signed-out provider's model is not used either.
     if (!provider || provider.authenticated === false) return true;
     return ![...provider.models, ...provider.featuredModels].includes(chosen.model);
   });
   const resolvedFavorites = $derived(resolveFavorites(favorites, modelOptions));
-  // The same model can be a favorite through two providers; the labels tell them apart.
   const favoriteLabels = $derived(labelModels(resolvedFavorites));
 
   function agentLabel(agent: AgentConfig): string {
@@ -129,19 +139,6 @@
   }
 </script>
 
-{#snippet agentOptions()}
-  {#each config.hosts as host (host.id)}
-    {@const hostAgents = config.agents.filter((a) => a.hostId === host.id)}
-    {#if hostAgents.length > 0}
-      <optgroup label={host.name}>
-        {#each hostAgents as agent (agent.id)}
-          <option value={agent.id}>{agentLabel(agent)}</option>
-        {/each}
-      </optgroup>
-    {/if}
-  {/each}
-{/snippet}
-
 {#snippet missingNote(what: string, instead: string, onClear: () => void)}
   <p class="flex w-full flex-wrap items-center gap-2 text-xs">
     <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium">No longer available</span>
@@ -152,102 +149,116 @@
   </p>
 {/snippet}
 
-<SettingGroup title="New sessions">
+<SettingGroup title="Reading">
   <SettingRow
-    label="Default host"
-    description="New sessions start on this host. Without a default agent, the first agent on the host is used."
-    controlId="settings-default-host"
+    label="Agent activity"
+    description="What stays on screen after the agent finishes: tool calls, reasoning, updates."
   >
-    <select
-      id="settings-default-host"
-      class="iris-control max-w-full px-2.5 py-1.5 text-xs"
-      value={defaults.hostId ?? ''}
-      onchange={(e) =>
-        setDefaults(withDefaultHost(defaults, e.currentTarget.value || null, config.agents))}
-    >
-      <option value="">No default host</option>
-      {#each config.hosts as host (host.id)}
-        <option value={host.id}>{host.name}</option>
-      {/each}
-      {#if status.host === 'missing'}
-        <option value={defaults.hostId}>{defaults.hostId} (no longer available)</option>
-      {/if}
-    </select>
-    {#snippet below()}
-      {#if status.host === 'missing'}
-        {@render missingNote(
-          `The host “${defaults.hostId}” was removed.`,
-          'New sessions use the automatic choice instead.',
-          () => setDefaults({ ...defaults, hostId: null }),
-        )}
-      {/if}
-    {/snippet}
+    <ChoiceGroup
+      label="Agent activity"
+      value={ui.activityDetail}
+      choices={activityChoices}
+      onChange={(activityDetail) => void apply({ activityDetail })}
+    />
   </SettingRow>
 
+  <SettingRow label="Message times">
+    <Switch
+      label="Message times"
+      checked={ui.showMessageTimestamps}
+      onChange={(showMessageTimestamps) => void apply({ showMessageTimestamps })}
+    />
+  </SettingRow>
+
+  <SettingRow label="Token count on replies">
+    <Switch
+      label="Token count on replies"
+      checked={ui.showMessageUsage}
+      onChange={(showMessageUsage) => void apply({ showMessageUsage })}
+    />
+  </SettingRow>
+</SettingGroup>
+
+<SettingGroup title="New sessions">
   <SettingRow
-    label="Default agent"
-    description="The agent a new session starts on. Starting a session from a sidebar group or from inside a chat still uses that group's or chat's agent."
-    controlId="settings-default-agent"
+    label="Start with agent"
+    description="Used when you start outside a project or agent."
+    controlId="settings-start-with-agent"
   >
     <select
-      id="settings-default-agent"
+      id="settings-start-with-agent"
       class="iris-control max-w-full px-2.5 py-1.5 text-xs"
-      value={defaults.agentId ?? ''}
-      onchange={(e) => setDefaults({ ...defaults, agentId: e.currentTarget.value || null })}
+      value={startAgent.value}
+      onchange={(e) =>
+        setDefaults(applyStartWithAgentChoice(defaults, e.currentTarget.value, config.agents))}
     >
-      <option value="">
-        {defaultHost ? `First agent on ${defaultHost.name}` : 'Automatic (agent of the session in view)'}
+      <option value={START_WITH_AGENT_AUTO} selected={startAgent.value === START_WITH_AGENT_AUTO}>
+        Same as the open session
       </option>
-      {#if defaultHost}
-        {#each agentChoices as agent (agent.id)}
-          <option value={agent.id}>{agentLabel(agent)}</option>
-        {/each}
-      {:else}
-        {@render agentOptions()}
-      {/if}
-      {#if status.agent === 'missing'}
-        <option value={defaults.agentId}>{defaults.agentId} (no longer available)</option>
+      {#each config.hosts as host (host.id)}
+        {@const hostAgents = config.agents.filter((a) => a.hostId === host.id)}
+        {@const hostValue = startWithAgentHostValue(host.id)}
+        <optgroup label={host.name}>
+          <option value={hostValue} selected={startAgent.value === hostValue}>
+            First agent on {host.name}
+          </option>
+          {#each hostAgents as agent (agent.id)}
+            {@const agentValue = startWithAgentAgentValue(agent.id)}
+            <option value={agentValue} selected={startAgent.value === agentValue}>
+              {agentLabel(agent)}
+            </option>
+          {/each}
+        </optgroup>
+      {/each}
+      {#if startAgent.kind === 'missing-agent' || startAgent.kind === 'missing-host'}
+        <option value={startAgent.value} selected>{startAgent.missingId} (no longer available)</option>
       {/if}
     </select>
     {#snippet below()}
-      {#if status.agent === 'missing'}
+      {#if startAgent.kind === 'missing-agent'}
         {@render missingNote(
-          `The agent “${defaults.agentId}” was removed.`,
-          'New sessions use the automatic choice instead.',
-          () => setDefaults({ ...defaults, agentId: null }),
+          `The agent “${startAgent.missingId}” was removed.`,
+          startAgent.host && config.agents.some((a) => a.hostId === startAgent.host!.id)
+            ? `New sessions start on the first agent of ${startAgent.host.name} instead.`
+            : "New sessions use the open session's agent instead.",
+          () => setDefaults({ ...defaults, hostId: null, agentId: null }),
         )}
-      {:else if defaultHost && agentChoices.length === 0}
+      {:else if startAgent.kind === 'missing-host'}
+        {@render missingNote(
+          `The gateway “${startAgent.missingId}” was removed.`,
+          "New sessions use the open session's agent instead.",
+          () => setDefaults({ ...defaults, hostId: null, agentId: null }),
+        )}
+      {:else if startAgent.kind === 'empty-host' && startAgent.host}
         <p class="w-full text-xs iris-muted">
-          {defaultHost.name} has no agents yet, so the automatic choice is used.
+          {startAgent.host.name} has no agents yet, so new sessions use the open session's agent.
         </p>
       {/if}
     {/snippet}
   </SettingRow>
 
-  <SettingRow
-    label="Default project"
-    description="The project folder a new session starts in. Automatic uses the project of the session in view when it belongs to the same agent, otherwise the agent's default project."
-    controlId="settings-default-project"
-  >
+  <SettingRow label="Start in project" controlId="settings-default-project">
     <select
       id="settings-default-project"
       class="iris-control max-w-full px-2.5 py-1.5 text-xs"
       value={defaults.projectId ?? ''}
       onchange={(e) => setDefaults({ ...defaults, projectId: e.currentTarget.value || null })}
     >
-      <option value="">Automatic</option>
+      <option value="" selected={!defaults.projectId}>Same as the open session</option>
       {#each config.projects as project (project.id)}
-        <option value={project.id} title={project.path}>{project.name}</option>
+        <option value={project.id} selected={defaults.projectId === project.id} title={project.path}>
+          {project.name}
+        </option>
       {/each}
       {#if status.project === 'missing'}
-        <option value={defaults.projectId}>{defaults.projectId} (no longer available)</option>
+        <option value={defaults.projectId} selected>{defaults.projectId} (no longer available)</option>
       {/if}
     </select>
     {#snippet below()}
       {#if status.project === 'missing'}
         {@render missingNote(
           `The project “${defaults.projectId}” was removed.`,
-          'New sessions use the automatic choice instead.',
+          "New sessions use the open session's project instead.",
           () => setDefaults({ ...defaults, projectId: null }),
         )}
       {/if}
@@ -255,62 +266,31 @@
   </SettingRow>
 
   <SettingRow
-    label="Ideas in a new chat"
-    description="Three ready-made requests under the message box of a new chat. A click puts one in the box; it is not sent. Requests you saved yourself show there either way."
+    label="Show ideas"
+    description="Three ready-made requests under the message box."
   >
     <Switch
-      label="Ideas in a new chat"
+      label="Show ideas"
       checked={ui.showNewChatIdeas}
       onChange={(showNewChatIdeas) => void apply({ showNewChatIdeas })}
     />
   </SettingRow>
 </SettingGroup>
 
-<SettingGroup title="Startup">
-  <SettingRow
-    label="Agent shown at startup"
-    description="The sidebar opens filtered to this agent. You can still switch agents at any time."
-    controlId="settings-startup-agent"
-  >
-    <select
-      id="settings-startup-agent"
-      class="iris-control max-w-full px-2.5 py-1.5 text-xs"
-      value={ui.startupAgentId ?? ''}
-      onchange={(e) => void apply({ startupAgentId: e.currentTarget.value || null })}
-    >
-      <option value="">All agents</option>
-      {@render agentOptions()}
-      {#if startupAgentMissing}
-        <option value={ui.startupAgentId}>{ui.startupAgentId} (no longer available)</option>
-      {/if}
-    </select>
-    {#snippet below()}
-      {#if startupAgentMissing}
-        {@render missingNote(
-          `The agent “${ui.startupAgentId}” was removed.`,
-          'The sidebar opens on All agents instead.',
-          () => void apply({ startupAgentId: null }),
-        )}
-      {/if}
-    {/snippet}
-  </SettingRow>
-</SettingGroup>
-
 <SettingGroup title="Session names">
   <SettingRow
-    label="Auto-name sessions"
-    description="Gives each new session a short name written by a model from your first message, a few seconds after you send it. A name you type yourself is never replaced. When this is off, a session shows the start of its first message until you rename it or the gateway names it."
+    label="Name sessions for me"
+    description="From your first message. A name you type is never replaced."
   >
     <Switch
-      label="Auto-name sessions"
+      label="Name sessions for me"
       checked={defaults.autoName}
       onChange={(autoName) => setDefaults({ ...defaults, autoName })}
     />
   </SettingRow>
 
   <SettingRow
-    label="Naming model"
-    description="The model that writes session names. Naming uses a small number of tokens per session, so a small, fast model is the best fit. The request runs on the gateway, beside your turn, and never appears in the conversation."
+    label="Model that writes the names"
     controlId="settings-naming-model"
     sub
     dimmed={!defaults.autoName}
@@ -322,7 +302,7 @@
         ? `Models offered by ${probeAgent.name} on ${hostName(probeAgent.hostId)}. Naming uses a small number of tokens per session.`
         : null}
       defaultOption={{
-        label: 'Automatic (a small, fast model)',
+        label: 'Automatic: small and fast',
         hint: 'Iris picks a small model from what each gateway offers. Naming uses a small number of tokens per session.',
       }}
       currentModel={defaults.namingModel?.model ?? null}
@@ -333,8 +313,8 @@
       {favorites}
       triggerClass="iris-control flex min-w-0 max-w-[22rem] items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs"
       triggerAriaLabel={defaults.namingModel
-        ? `Naming model: ${modelAccessibleName(defaults.namingModel.model, { provider: defaults.namingModel.provider })}. Change model`
-        : 'Naming model: automatic. Change model'}
+        ? `Model that writes the names: ${modelAccessibleName(defaults.namingModel.model, { provider: defaults.namingModel.provider })}. Change model`
+        : 'Model that writes the names: automatic. Change model'}
       onRefresh={probeAgentId ? () => (reloadTick += 1) : null}
       onToggleFavorite={(fav) => void apply({ favoriteModels: toggleFavorite(favorites, fav) })}
       onSelect={(selection) =>
@@ -361,6 +341,19 @@
         {/if}
       </p>
     {/snippet}
+  </SettingRow>
+</SettingGroup>
+
+<SettingGroup title="After a restart">
+  <SettingRow
+    label="Continue interrupted sessions"
+    description="Sessions waiting for your answer are left alone."
+  >
+    <Switch
+      label="Continue interrupted sessions"
+      checked={ui.autoResumeAfterRestart}
+      onChange={(autoResumeAfterRestart) => void apply({ autoResumeAfterRestart })}
+    />
   </SettingRow>
 </SettingGroup>
 

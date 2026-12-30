@@ -18,15 +18,14 @@
   import { formatBuildCommit, formatBuildStamp } from '../options';
   import SettingGroup from '../SettingGroup.svelte';
   import SettingRow from '../SettingRow.svelte';
-  import Switch from '../Switch.svelte';
   import type { SettingsSectionProps } from '../types';
 
   let { ui, app, onUiChange, onOpenUpdate }: SettingsSectionProps = $props();
   const build = $derived(formatAppVersion(app));
 
-  const channelChoices: ReadonlyArray<{ value: UpdateChannel; label: string }> = [
-    { value: 'stable', label: 'Stable' },
-    { value: 'main', label: 'Main' },
+  const channelChoices: ReadonlyArray<{ value: UpdateChannel; label: string; title: string }> = [
+    { value: 'stable', label: 'Stable', title: 'Tagged releases (default).' },
+    { value: 'main', label: 'Main', title: 'Newest changes, less tested.' },
   ];
 
   // Data of the Browser tab that earlier versions had. Null while there is none: no row then.
@@ -136,11 +135,6 @@
     await onUiChange({ updateChannel: next });
   }
 
-  async function handleAutoResumeChange(next: boolean) {
-    if (next === ui.autoResumeAfterRestart) return;
-    await onUiChange({ autoResumeAfterRestart: next });
-  }
-
   function handleOpenUpdate() {
     if (updating || !onOpenUpdate) return;
     onOpenUpdate(updateCheck);
@@ -181,8 +175,8 @@
   <SettingRow
     label="Update channel"
     description={ui.updateChannel === 'main'
-      ? 'Tracks the latest commits on the main branch.'
-      : 'Receives tagged releases (default).'}
+      ? 'Main: newest changes, less tested.'
+      : 'Stable: tagged releases. Main has the newest changes and is less tested.'}
   >
     <ChoiceGroup
       label="Update channel"
@@ -190,17 +184,6 @@
       choices={channelChoices}
       disabled={updating}
       onChange={(next) => void handleChannelChange(next)}
-    />
-  </SettingRow>
-
-  <SettingRow
-    label="Resume active sessions after restarts"
-    description="Re-attaches still-running chats after app updates and automatically continues interrupted turns after a gateway restart. Chats waiting on approval or a question are always left for you."
-  >
-    <Switch
-      label="Resume active sessions after restarts"
-      checked={ui.autoResumeAfterRestart}
-      onChange={(next) => void handleAutoResumeChange(next)}
     />
   </SettingRow>
 
@@ -258,7 +241,7 @@
 <SettingGroup title="Storage">
   <SettingRow
     label="Configuration file"
-    description="Hosts, agents, projects and these settings are stored in this file. Gateway keys are not: they stay in the system credential store."
+    description="Gateways, agents, projects and settings. Gateway keys stay in the system credential store."
   >
     {#if isTauriRuntime() || !viewport.compact}
       <button

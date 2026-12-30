@@ -1029,17 +1029,67 @@ export function describeBridgeUpdate(
  * The choice is saved as `ui.statusBarHiddenItems` in the config file. An id that is no
  * longer an item of the bar (`context`, now the ring in the composer) is dropped on read.
  */
-export const HIDEABLE_STATUS_ITEMS: ReadonlyArray<{ id: string; label: string }> = [
-  { id: 'cache', label: 'prompt cache' },
-  { id: 'turn-tokens', label: 'turn tokens' },
-  { id: 'rate', label: 'tokens per second' },
-  { id: 'messages', label: 'message count' },
-  { id: 'gpu', label: 'GPU status' },
-  { id: 'account-usage', label: 'account usage' },
-  { id: 'behind', label: 'commits behind' },
-  { id: 'hermes-version', label: 'Hermes version' },
-  { id: 'version', label: 'Iris version' },
+export const HIDEABLE_STATUS_ITEMS: ReadonlyArray<{ id: string; label: string; title: string }> = [
+  { id: 'cache', label: 'prompt cache', title: 'Prompt cache' },
+  { id: 'turn-tokens', label: 'turn tokens', title: 'Turn tokens' },
+  { id: 'rate', label: 'tokens per second', title: 'Tokens per second' },
+  { id: 'messages', label: 'message count', title: 'Message count' },
+  { id: 'gpu', label: 'GPU status', title: 'GPU status' },
+  { id: 'account-usage', label: 'account usage', title: 'Account usage' },
+  { id: 'behind', label: 'commits behind', title: 'Commits behind' },
+  { id: 'hermes-version', label: 'Hermes version', title: 'Hermes version' },
+  { id: 'version', label: 'Iris version', title: 'Iris version' },
 ];
+
+export interface StatusBarItemPrefs {
+  hiddenItems: readonly string[];
+  showAccountUsage: boolean;
+}
+
+/**
+ * Whether a hideable status bar item (`HIDEABLE_STATUS_ITEMS`) is shown.
+ * Both Settings → Appearance → Status bar and the status bar's right-click menu read this
+ * so they always agree on every item, including `account-usage`.
+ */
+export function isStatusBarItemVisible(id: string, prefs: StatusBarItemPrefs): boolean {
+  if (id === 'account-usage') {
+    return prefs.showAccountUsage && !prefs.hiddenItems.includes('account-usage');
+  }
+  return !prefs.hiddenItems.includes(id);
+}
+
+/** Ids of the hideable status bar items currently turned off, in bar order. */
+export function effectiveHiddenStatusItems(prefs: StatusBarItemPrefs): string[] {
+  return HIDEABLE_STATUS_ITEMS.map((item) => item.id).filter(
+    (id) => !isStatusBarItemVisible(id, prefs),
+  );
+}
+
+/**
+ * Return the updated saved fields (`statusBarHiddenItems` and `statusBarAccountUsage`) after
+ * switching one status bar item on or off, without changing the config format.
+ */
+export function setStatusBarItemVisible(
+  prefs: StatusBarItemPrefs,
+  id: string,
+  visible: boolean,
+): { hiddenItems: string[]; showAccountUsage: boolean } {
+  if (id === 'account-usage') {
+    return {
+      hiddenItems: parseHiddenStatusItems(
+        prefs.hiddenItems.filter((item) => item !== 'account-usage'),
+      ),
+      showAccountUsage: visible,
+    };
+  }
+  const nextHidden = visible
+    ? prefs.hiddenItems.filter((item) => item !== id)
+    : [...prefs.hiddenItems, id];
+  return {
+    hiddenItems: parseHiddenStatusItems(nextHidden),
+    showAccountUsage: prefs.showAccountUsage,
+  };
+}
 
 export const DEFAULT_STATUS_BAR_ACCOUNT_USAGE = false;
 

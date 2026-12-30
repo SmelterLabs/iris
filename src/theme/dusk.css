@@ -230,4 +230,12 @@
     0 30px 64px -24px rgb(0 0 0 / 0.62);
   --float-scrim: rgb(12 11 19 / 0.58);
   --float-scrim-blur: blur(6px);
+
+  /* Theme picker mini-window thumbnails (always show dark/light regardless of active theme). */
+  --theme-preview-dark: #1b1927;
+  --theme-preview-light: #f4f6fb;
+  --theme-preview-sidebar: rgb(128 128 160 / 0.22);
+  --theme-preview-accent: rgb(144 128 248 / 0.78);
+  --theme-preview-line: rgb(128 128 160 / 0.45);
+  --theme-preview-line-faint: rgb(128 128 160 / 0.30);
 }
