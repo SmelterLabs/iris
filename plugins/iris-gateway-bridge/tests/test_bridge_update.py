@@ -267,6 +267,7 @@ def test_refuses_downgrade_and_missing_stable_checksum(tmp_path):
             fetcher=fake_fetch,
             hermes_finder=lambda: "/usr/bin/hermes",
             detach_checker=lambda: (True, None),
+            cgroup_unit_fn=lambda: None,
             worker_spawner=lambda _p: 99999,
         )
     assert exc.value.code == "version_downgrade"
@@ -385,6 +386,7 @@ def test_busy_gateway_waits_repeated_request_changes_nothing_and_interrupt_proce
         fetcher=fetcher,
         hermes_finder=lambda: "/usr/bin/hermes",
         detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
         worker_spawner=lambda p: (spawned_states.append(p), os.getpid())[1],
         busy_counter=lambda: (0, 0),
     )
@@ -399,6 +401,7 @@ def test_busy_gateway_waits_repeated_request_changes_nothing_and_interrupt_proce
         fetcher=fetcher,
         hermes_finder=lambda: "/usr/bin/hermes",
         detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
         worker_spawner=lambda p: (spawned_states.append(p), os.getpid())[1],
         busy_counter=lambda: (0, 0),
     )
@@ -477,6 +480,7 @@ def test_failed_health_check_restores_previous_plugin_across_all_profiles(tmp_pa
         fetcher=fetcher,
         hermes_finder=lambda: "/usr/bin/hermes",
         detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
         worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
         busy_counter=lambda: (0, 0),
     )
@@ -522,6 +526,7 @@ def test_unrestartable_gateway_leaves_files_untouched(tmp_path):
             {"channel": "stable"},
             plugin_dir=root_plugin,
             hermes_finder=lambda: None,
+            cgroup_unit_fn=lambda: None,
         )
     assert exc.value.code == "cannot_restart"
     assert "MARKER = 'v14'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
@@ -624,6 +629,7 @@ def test_disposable_gateway_detached_worker_survives_client_closing(tmp_path):
             fetcher=fetcher,
             hermes_finder=lambda: str(fake_hermes),
             detach_checker=lambda: (True, None),
+            cgroup_unit_fn=lambda: None,
             worker_spawner=lambda p: mod.spawn_detached_worker(
                 p, systemd_scope_fn=lambda: None, windows_blocked_fn=lambda: False
             ),
@@ -651,6 +657,7 @@ def test_disposable_gateway_detached_worker_survives_client_closing(tmp_path):
             fetcher=fetcher,
             hermes_finder=lambda: str(fake_hermes),
             detach_checker=lambda: (True, None),
+            cgroup_unit_fn=lambda: None,
             worker_spawner=lambda p: mod.spawn_detached_worker(
                 p, systemd_scope_fn=lambda: None, windows_blocked_fn=lambda: False
             ),
@@ -724,6 +731,7 @@ def test_waits_for_background_tasks_without_swapping_live_files(tmp_path):
         fetcher=fetcher,
         hermes_finder=lambda: "/usr/bin/hermes",
         detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
         worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
         busy_counter=lambda: (0, 2),
     )
@@ -811,6 +819,7 @@ def test_plugin_load_failure_with_healthy_gateway_restores_old_copy(tmp_path):
             fetcher=fetcher,
             hermes_finder=lambda: "/usr/bin/hermes",
             detach_checker=lambda: (True, None),
+            cgroup_unit_fn=lambda: None,
             worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
             busy_counter=lambda: (0, 0),
         )
@@ -878,6 +887,7 @@ def test_concurrent_start_during_download_spawns_only_one_worker(tmp_path):
                     fetcher=slow_fetcher,
                     hermes_finder=lambda: "/usr/bin/hermes",
                     detach_checker=lambda: (True, None),
+                    cgroup_unit_fn=lambda: None,
                     worker_spawner=lambda _p: (spawn_calls.__setitem__(0, spawn_calls[0] + 1), os.getpid())[1],
                     busy_counter=lambda: (0, 0),
                 )
@@ -896,6 +906,7 @@ def test_concurrent_start_during_download_spawns_only_one_worker(tmp_path):
         fetcher=slow_fetcher,
         hermes_finder=lambda: "/usr/bin/hermes",
         detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
         worker_spawner=lambda _p: (spawn_calls.__setitem__(0, spawn_calls[0] + 1), os.getpid())[1],
         busy_counter=lambda: (0, 0),
     )
@@ -951,6 +962,7 @@ def test_systemd_and_windows_job_detach_guards(tmp_path):
             plugin_dir=root_plugin,
             hermes_finder=lambda: "/usr/bin/hermes",
             detach_checker=lambda: (can_detach, reason),
+            cgroup_unit_fn=lambda: None,
         )
     assert exc.value.code == "cannot_restart"
     assert "MARKER = 'v14'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
@@ -1119,6 +1131,7 @@ def test_count_active_background_tasks_resolves_registry_dicts_and_ignores_exite
         fetcher=fetcher,
         hermes_finder=lambda: "/usr/bin/hermes",
         detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
         worker_spawner=lambda _p: os.getpid(),
     )
     assert status == 202
@@ -1184,6 +1197,7 @@ def test_busy_monitor_survives_restarting_status_and_refusal_waits_without_reswa
         fetcher=fetcher,
         hermes_finder=lambda: "/usr/bin/hermes",
         detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
         worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
         busy_counter=lambda: (0, 0),
     )
