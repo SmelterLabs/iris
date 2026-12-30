@@ -125,11 +125,12 @@ export function formatUsageTime(value: string | number): string {
   });
 }
 
-/** Whole percent, rounded down, so that 100 is only said of a limit that is reached. */
+/** The nearest whole percent, except that 100 is only said of a limit that is reached. */
 export function wholePercent(value: number): number {
-  return Math.floor(value + 1e-6);
+  return value < 100 - 1e-6 ? Math.min(99, Math.round(value)) : Math.round(value);
 }
 
+/** By the exact figure, not the rounded one, so that no warning comes early. */
 export function usageTone(percent: number): UsageTone {
   if (percent >= DANGER_PERCENT) return 'danger';
   return percent >= WARN_PERCENT ? 'warn' : 'normal';
@@ -155,7 +156,7 @@ export function summarizeAccountUsage(readings: readonly ProviderReading[]): Pro
     const limited = account.state === 'limited';
     const shares = account.windows.filter((w) => w.scope !== 'model').map((w) => w.usedPercent);
     if (!limited && !provider.accounts.some((a) => a.windows.length > 0)) return [];
-    const percent = limited || shares.length === 0 ? null : wholePercent(Math.max(...shares));
+    const share = limited || shares.length === 0 ? null : Math.max(...shares);
     const lines = [provider.name];
     if (provider.accounts.length === 1) {
       lines.push(...accountLines(account));
@@ -172,9 +173,9 @@ export function summarizeAccountUsage(readings: readonly ProviderReading[]): Pro
         provider: provider.provider,
         name: provider.name,
         icon: providerUsageIcon(provider.provider),
-        percent,
+        percent: share === null ? null : wholePercent(share),
         statusLabel: limited ? 'limit reached' : null,
-        tone: limited ? 'danger' : usageTone(percent ?? 0),
+        tone: limited ? 'danger' : usageTone(share ?? 0),
         tooltip: lines.join('\n'),
         accounts: provider.accounts,
         inUseId: account.id,

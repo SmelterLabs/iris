@@ -25,7 +25,7 @@
     {/if}
     {#each account.windows as window (window.label)}
       {@const percent = wholePercent(window.usedPercent)}
-      {@const tone = usageTone(percent)}
+      {@const tone = usageTone(window.usedPercent)}
       <div class="usage-window">
         <div class="flex justify-between gap-2">
           <span>{window.label}</span>
