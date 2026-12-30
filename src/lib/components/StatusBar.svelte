@@ -451,7 +451,7 @@
         class="{bridgeUpdate.tone === 'ok' ? 'iris-tint-ok' : bridgeUpdate.tone === 'danger' ? 'iris-tint-err' : 'iris-tint-warn'} w-full rounded-lg px-4 py-2 text-left text-xs leading-relaxed"
         data-segment="bridge-update"
         title={bridgeUpdate.tooltip}
-        onclick={() => onOpenSection?.('hosts')}
+        onclick={() => (bridgeUpdate.action === 'open-update' ? onOpenUpdate() : onOpenSection?.('hosts'))}
       >
         <div class="font-medium">{bridgeUpdate.text}</div>
         <div class="mt-0.5 opacity-85">

@@ -3,6 +3,7 @@
   import { confirmGatewayRestart } from '../gatewayRestartGuard.svelte';
   import { applyAppUpdate, openExternalUrl } from '../ipc';
   import { portal } from '../menuKeys';
+  import { behindBridgeHosts } from '../statusBar';
   import { isWebBackendRuntime } from '../transport';
   import type { DeployStatus, HostHealthStatus, UpdateChannel, UpdateCheckResult } from '../types';
   import {
@@ -78,6 +79,12 @@
   const otherGateways = $derived(
     classifyOtherGatewaysForUpdate(hostStates, deployStatus?.localGatewayHostId ?? null, check),
   );
+
+  /** Behind gateways this update does not already list, named so the dialog accounts for each. */
+  const otherBehind = $derived.by(() => {
+    const listed = new Set([...otherGateways.updatable, ...otherGateways.manualOnly].map((gw) => gw.hostId));
+    return behindBridgeHosts(hostStates).filter((host) => !listed.has(host.hostId));
+  });
 
   const selectedGatewayIds = $derived(
     otherGateways.updatable
@@ -313,6 +320,20 @@
                 {/each}
               </div>
             {/if}
+          </div>
+        {/if}
+
+        {#if !checking && otherBehind.length > 0}
+          <div class="iris-card-subtle rounded-lg px-3 py-2.5 leading-relaxed iris-text" data-update-behind-gateways>
+            Gateway plugin behind on {otherBehind.map((host) => host.name).join(', ')}.
+            <button
+              type="button"
+              class="ml-1 font-medium underline underline-offset-2 disabled:opacity-50"
+              disabled={applying}
+              onclick={openSettingsHosts}
+            >
+              Open Hosts &amp; gateways
+            </button>
           </div>
         {/if}
 
