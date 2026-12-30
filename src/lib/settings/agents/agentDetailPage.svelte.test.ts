@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
- * Focused component tests for AgentModelCard's sub-agent model & reasoning effort controls,
- * host drift detection, effort-only override, named-route hint, and older-bridge degradation.
+ * Focused component tests for AgentDetailPage's Models tab: sub-agent model & reasoning effort
+ * controls, gateway drift detection, effort-only override, named-route hint, older-bridge
+ * degradation, computer-use model & Advanced tools/routing disclosures.
  */
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,10 +22,17 @@ import type {
   ModelOptionsResponse,
   SubagentModelConfig,
 } from '../../types';
-import AgentModelCard from './AgentModelCard.svelte';
+import AgentDetailPage from './AgentDetailPage.svelte';
 import { UNKNOWN_HOST_CHAIN } from './hostChain';
 import { hostDelegationResult, type HostDelegationView } from './hostDelegation';
 import { hostToolRoutesResult, type HostToolRoutesView } from './hostToolRoutes';
+
+const workspaceIpc = vi.hoisted(() => ({
+  listHostProfiles: vi.fn(async () => ({ profiles: [], source: 'local' })),
+  updateAgent: vi.fn(),
+  removeAgent: vi.fn(),
+}));
+vi.mock('../workspaceIpc', () => workspaceIpc);
 
 const LOCAL_OPTIONS: ModelOptionsResponse = {
   model: 'alpha-large',
@@ -62,6 +70,8 @@ const ALPHA: AgentConfig = {
   color: '#6366f1',
   defaultProject: null,
 };
+
+const HOSTS = [{ id: 'host-local', name: 'Local Host', baseUrl: 'http://127.0.0.1:8642', isLocal: true }];
 
 const BETA_ONE: FavoriteModel = { provider: 'provider-beta', model: 'beta-one' };
 const GAMMA_ONE: FavoriteModel = { provider: 'provider-gamma', model: 'gamma-one' };
@@ -117,7 +127,7 @@ function readyToolRoutes(
   });
 }
 
-function renderCard(overrides: {
+function renderDetail(overrides: {
   settings?: AgentSettings;
   options?: ModelOptionsResponse | null;
   hostDelegation?: HostDelegationView;
@@ -136,11 +146,16 @@ function renderCard(overrides: {
   const props = $state({
     agent: ALPHA,
     hostName: 'Local Host',
+    hosts: HOSTS,
+    agents: [ALPHA],
+    projects: [],
     settings: overrides.settings ?? EMPTY_AGENT_SETTINGS,
     options: overrides.options === undefined ? LOCAL_OPTIONS : overrides.options,
     loading: false,
     loadError: null as string | null,
     favorites: [] as FavoriteModel[],
+    tab: 'models' as const,
+    onTabChange: vi.fn(),
     onRefresh: vi.fn(),
     onToggleFavorite: vi.fn(),
     onSettingsChange: vi.fn(),
@@ -162,11 +177,13 @@ function renderCard(overrides: {
     onAdoptHostComputerUse,
     delegationRouting: overrides.delegationRouting ?? null,
     onChangeDelegationBackend,
+    onWorkspaceUpdated: vi.fn(),
+    onRemoved: vi.fn(),
   });
 
   const target = document.createElement('div');
   document.body.appendChild(target);
-  mounted.push(mount(AgentModelCard, { target, props }));
+  mounted.push(mount(AgentDetailPage, { target, props }));
   flushSync();
   return {
     target,
@@ -188,10 +205,10 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-describe('AgentModelCard sub-agent model & effort', () => {
+describe('AgentDetailPage sub-agent model & effort', () => {
   it('renders all four model/effort states accurately and exposes compact Effort selector when Same as agent', () => {
     // 1. Inherit model + inherit effort
-    let view = renderCard({
+    let view = renderDetail({
       hostDelegation: readyDelegation({ model: null, reasoningEffort: null }),
     });
     let sub = view.target.querySelector('[data-agent-subagent]')!;
@@ -223,7 +240,7 @@ describe('AgentModelCard sub-agent model & effort', () => {
     document.body.innerHTML = '';
 
     // 2. Inherit model + pinned effort
-    view = renderCard({
+    view = renderDetail({
       settings: setAgentSubagentModel(EMPTY_AGENT_SETTINGS, ALPHA, {
         model: null,
         reasoningEffort: 'xhigh',
@@ -239,7 +256,7 @@ describe('AgentModelCard sub-agent model & effort', () => {
     document.body.innerHTML = '';
 
     // 3. Pinned model + inherit effort (compact effort select hidden; picker shows "Inherit")
-    view = renderCard({
+    view = renderDetail({
       settings: setAgentSubagentModel(EMPTY_AGENT_SETTINGS, ALPHA, {
         model: BETA_ONE,
         reasoningEffort: null,
@@ -254,7 +271,7 @@ describe('AgentModelCard sub-agent model & effort', () => {
     document.body.innerHTML = '';
 
     // 4. Pinned model + pinned effort
-    view = renderCard({
+    view = renderDetail({
       settings: setAgentSubagentModel(EMPTY_AGENT_SETTINGS, ALPHA, {
         model: BETA_ONE,
         reasoningEffort: 'high',
@@ -266,14 +283,15 @@ describe('AgentModelCard sub-agent model & effort', () => {
     expect(sub.querySelector('[data-agent-subagent-effort]')).toBeNull();
   });
 
-  it('detects host drift and offers Keep host setting and Use global actions', () => {
-    const view = renderCard({
+  it('detects gateway drift and offers Keep it and Use Iris\'s actions', () => {
+    const view = renderDetail({
       settings: EMPTY_AGENT_SETTINGS,
       hostDelegation: readyDelegation({ model: BETA_ONE, reasoningEffort: 'medium' }),
     });
     const sub = view.target.querySelector('[data-agent-subagent]')!;
     expect(sub.getAttribute('data-agent-subagent')).toBe('host');
     expect(sub.querySelector('[data-agent-subagent-host-differs]')).not.toBeNull();
+    expect(text(sub)).toContain('Set on the gateway.');
 
     sub.querySelector<HTMLButtonElement>('[data-agent-adopt-subagent]')!.click();
     expect(view.onAdoptHostSubagent).toHaveBeenCalledTimes(1);
@@ -282,8 +300,8 @@ describe('AgentModelCard sub-agent model & effort', () => {
     expect(view.onSubagentChange).toHaveBeenCalledWith(null);
   });
 
-  it('warns inline when a saved sub-agent model is not offered by this host', () => {
-    const view = renderCard({
+  it('warns inline when a saved sub-agent model is not offered by this gateway', () => {
+    const view = renderDetail({
       settings: setGlobalSubagentModel(EMPTY_AGENT_SETTINGS, {
         model: GAMMA_ONE,
         reasoningEffort: 'low',
@@ -295,9 +313,9 @@ describe('AgentModelCard sub-agent model & effort', () => {
     expect(text(warning)).toContain('Local Host does not offer the global sub-agent model');
   });
 
-  it('shows a quiet named-route hint only for model_map and profile_routes backends', () => {
+  it('shows a quiet named-route hint only for model_map and profile_routes backends, and places routing under Advanced', () => {
     for (const backend of ['model_map', 'profile_routes']) {
-      const view = renderCard({
+      const view = renderDetail({
         delegationRouting: {
           supported: true,
           configured: backend,
@@ -308,11 +326,17 @@ describe('AgentModelCard sub-agent model & effort', () => {
       });
       const hint = view.target.querySelector('[data-agent-subagent-route-hint]');
       expect(text(hint)).toContain(`Named routes (${backend}) override the default sub-agent model`);
+      const adv = view.target.querySelector<HTMLDetailsElement>('[data-agent-advanced]')!;
+      expect(adv.open).toBe(false);
+      const select = adv.querySelector<HTMLSelectElement>('[data-agent-delegation-routing]')!;
+      select.value = 'iris_models';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      expect(view.onChangeDelegationBackend).toHaveBeenCalledWith('iris_models');
       for (const c of mounted.splice(0)) unmount(c);
       document.body.innerHTML = '';
     }
 
-    const irisModelsView = renderCard({
+    const irisModelsView = renderDetail({
       delegationRouting: {
         supported: true,
         configured: 'iris_models',
@@ -324,8 +348,8 @@ describe('AgentModelCard sub-agent model & effort', () => {
     expect(irisModelsView.target.querySelector('[data-agent-subagent-route-hint]')).toBeNull();
   });
 
-  it('degrades gracefully when bridgeAvailable is false or host is read-only', () => {
-    const absentView = renderCard({
+  it('degrades gracefully when bridgeAvailable is false, read-only, or custom endpoint', () => {
+    const absentView = renderDetail({
       hostDelegation: hostDelegationResult({
         bridgeAvailable: false,
         writable: false,
@@ -342,7 +366,7 @@ describe('AgentModelCard sub-agent model & effort', () => {
     for (const c of mounted.splice(0)) unmount(c);
     document.body.innerHTML = '';
 
-    const roView = renderCard({
+    const roView = renderDetail({
       hostDelegation: readyDelegation({ model: BETA_ONE, reasoningEffort: 'low' }, false),
     });
     const roSub = roView.target.querySelector('[data-agent-subagent]')!;
@@ -355,7 +379,7 @@ describe('AgentModelCard sub-agent model & effort', () => {
     for (const c of mounted.splice(0)) unmount(c);
     document.body.innerHTML = '';
 
-    const customView = renderCard({
+    const customView = renderDetail({
       hostDelegation: hostDelegationResult({
         bridgeAvailable: true,
         writable: true,
@@ -371,12 +395,12 @@ describe('AgentModelCard sub-agent model & effort', () => {
     expect(text(customSub.querySelector('[data-agent-subagent-custom-endpoint]'))).toBe(
       'Custom endpoint · Low',
     );
-    expect(text(customSub)).toContain('Edit this custom endpoint on the host');
+    expect(text(customSub)).toContain('Edit this custom endpoint on the gateway');
     expect(customSub.querySelector('[data-model-picker-trigger]')).toBeNull();
   });
 });
 
-describe('AgentModelCard computer use model', () => {
+describe('AgentDetailPage computer use model', () => {
   const CU_BETA: ComputerUseRouteConfig = {
     enabled: true,
     model: BETA_ONE,
@@ -388,8 +412,8 @@ describe('AgentModelCard computer use model', () => {
     activation: 'second_call',
   };
 
-  it('detects host-custom computer-use drift and offers Keep host setting and Use global actions', () => {
-    const view = renderCard({
+  it('detects gateway-custom computer-use drift and offers Keep it and Use Iris\'s actions', () => {
+    const view = renderDetail({
       settings: EMPTY_AGENT_SETTINGS,
       hostToolRoutes: readyToolRoutes(CU_BETA),
     });
@@ -404,8 +428,8 @@ describe('AgentModelCard computer use model', () => {
     expect(view.onComputerUseChange).toHaveBeenCalledWith(null);
   });
 
-  it('warns inline when a saved global computer-use model is not offered by this host', () => {
-    const view = renderCard({
+  it('warns inline when a saved global computer-use model is not offered by this gateway', () => {
+    const view = renderDetail({
       settings: setGlobalComputerUse(EMPTY_AGENT_SETTINGS, { ...CU_BETA, model: GAMMA_ONE }),
       hostToolRoutes: readyToolRoutes(null),
     });
@@ -414,8 +438,8 @@ describe('AgentModelCard computer use model', () => {
     expect(text(warning)).toContain('Local Host does not offer the global computer-use model');
   });
 
-  it('has no computer-use row until the host has reported support', () => {
-    const view = renderCard({
+  it('has no computer-use row until the gateway has reported support', () => {
+    const view = renderDetail({
       settings: setAgentComputerUse(EMPTY_AGENT_SETTINGS, ALPHA, CU_BETA),
       showComputerUse: false,
     });

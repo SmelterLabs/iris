@@ -115,7 +115,7 @@
   }
 
   function isCurrent(target: string, seq: number): boolean {
-    return !destroyed && loadSeqByAgent.get(target) === seq;
+    return !destroyed && loadSeqByAgent.get(target) === seq && agents.some((a) => a.id === target);
   }
 
   async function loadAgent(target: string, deep = false) {
@@ -348,7 +348,7 @@
     <button
       type="button"
       class="iris-control ml-auto px-3 py-1.5 text-xs disabled:opacity-50"
-      disabled={!activeAgent || activeLoading || activeRefreshing}
+      disabled={!activeAgent}
       aria-busy={activeLoading || activeRefreshing}
       title="Ask the gateway to re-check every provider, account and endpoint"
       onclick={handleRefresh}

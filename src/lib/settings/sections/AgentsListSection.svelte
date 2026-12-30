@@ -520,7 +520,7 @@
     {#if hosts.length === 0}
       <SettingGroup label="Agents">
         <p class="px-4 py-3.5 text-xs iris-muted">
-          Add a gateway under Hosts &amp; gateways before adding agents.
+          Add a gateway under Gateways before adding agents.
         </p>
       </SettingGroup>
     {:else if agents.length === 0 && !addingAgent}

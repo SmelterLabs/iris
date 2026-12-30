@@ -93,6 +93,12 @@
 
   const accounts = $derived(showAccounts && pool ? pool.accounts : []);
   const hasPoolIssues = $derived(Boolean(pool && pool.accounts.some((a) => a.status !== 'ready')));
+  const hiddenPoolIssue = $derived(
+    !showAccounts && pool ? (pool.accounts.find((a) => a.status !== 'ready') ?? null) : null,
+  );
+  const allHiddenSignedOut = $derived(
+    Boolean(!showAccounts && pool && pool.accounts.length > 0 && pool.accounts.every((a) => isSignedOut(a))),
+  );
   const orderedAccounts = $derived.by(() => {
     if (!dragState) return accounts;
     const byId = new Map(accounts.map((a) => [a.id, a]));
@@ -101,14 +107,20 @@
       .filter((a): a is ProviderAccountPool['accounts'][number] => Boolean(a));
   });
 
+  const statusPillLabel = $derived(
+    allHiddenSignedOut ? 'Signed out' : PROVIDER_STATE_LABELS[view.state],
+  );
+
   const stateClass = $derived(
-    view.state === 'signed_in'
-      ? 'iris-tint-ok'
-      : view.state === 'error'
-        ? 'iris-tint-err'
-        : view.state === 'expired'
-          ? 'iris-tint-warn'
-          : 'iris-pill iris-dim',
+    allHiddenSignedOut
+      ? 'iris-tint-warn'
+      : view.state === 'signed_in'
+        ? 'iris-tint-ok'
+        : view.state === 'error'
+          ? 'iris-tint-err'
+          : view.state === 'expired'
+            ? 'iris-tint-warn'
+            : 'iris-pill iris-dim',
   );
 
   const actionLabel = $derived(
@@ -359,7 +371,7 @@
           <span class="iris-pill px-1.5 py-0.5 text-[10px]" title="The gateway's default provider">Default</span>
         {/if}
       </div>
-      {#if view.modelCount > 0 || view.hint || view.expiry || view.keyEnv}
+      {#if view.modelCount > 0 || view.hint || view.expiry || view.keyEnv || hiddenPoolIssue}
         <div class="mt-0.5 flex flex-wrap gap-x-2 text-xs iris-muted">
           {#if view.modelCount > 0}
             <span>{view.modelCount} {view.modelCount === 1 ? 'model' : 'models'}</span>
@@ -374,6 +386,11 @@
           {#if view.expiry}
             <span class="iris-dim">· {view.expiry}</span>
           {/if}
+          {#if hiddenPoolIssue}
+            <span class="iris-warn-ink" data-provider-pool-status>
+              {view.modelCount > 0 || view.hint || view.expiry || (view.state === 'signed_in' && view.keyEnv) ? '· ' : ''}{accountStatusText(hiddenPoolIssue)}
+            </span>
+          {/if}
         </div>
       {/if}
       {#if view.detail}
@@ -383,9 +400,9 @@
       {/if}
     </div>
     <div class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-      {#if view.state !== 'signed_out'}
+      {#if view.state !== 'signed_out' || allHiddenSignedOut}
         <span class="rounded-full px-2 py-0.5 text-[11px] font-medium {stateClass}">
-          {PROVIDER_STATE_LABELS[view.state]}
+          {statusPillLabel}
         </span>
       {/if}
       {#if hasPoolIssues && pool && onResetCooldowns}

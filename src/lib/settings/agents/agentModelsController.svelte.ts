@@ -761,7 +761,7 @@ export function createAgentModelsController(deps: AgentModelsControllerDeps) {
     deps.getAgents().length === 0
       ? 'Add an agent to list its models.'
       : !merged && unavailableCount > 0
-        ? 'No host could be reached, so no models are listed. Saved values are kept.'
+        ? 'No gateway could be reached, so no models are listed. Saved values are kept.'
         : null,
   );
   const globalDefault = $derived(deps.getSettings().global.defaultModel);
@@ -814,8 +814,8 @@ export function createAgentModelsController(deps: AgentModelsControllerDeps) {
   );
   const globalSourceNote = $derived(
     deps.getHosts().length > 1
-      ? 'Models offered by any of your hosts'
-      : 'Models offered by your host',
+      ? 'Models offered by any of your gateways'
+      : 'Models offered by your gateway',
   );
   const orphans = $derived(orphanedOverrides(deps.getSettings(), deps.getAgents()));
 

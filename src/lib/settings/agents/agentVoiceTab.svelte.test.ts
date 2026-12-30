@@ -322,8 +322,11 @@ describe('AgentVoiceTab', () => {
     await openTab('grok-live');
     pickVoice(rowOf('Voice').querySelector('select')!, 'eve');
     await settle();
+    // A configure write leaves the open engine tab where the user put it.
+    expect(target.querySelector('[data-voice-tab="grok-live"]')?.getAttribute('aria-selected')).toBe('true');
     button(defaults(), 'Grok Voice').click();
     await settle();
+    expect(target.querySelector('[data-voice-tab="grok-live"]')?.getAttribute('aria-selected')).toBe('true');
     const alphaWrites = transport.invokeCommand.mock.calls.map(([, args]) => args).filter((args) => args.action === 'configure');
     expect(alphaWrites.slice(1)).toEqual([
       { action: 'configure', agentId: 'agent-alpha', body: { key: 'voice.grok_live.voice', value: 'eve' } },
@@ -392,10 +395,21 @@ describe('AgentVoiceTab', () => {
       expect(previews.started[0].stop).toHaveBeenCalled();
       expect(play.dataset.phase).toBe('idle');
 
+      // A preview that finishes normally returns the button to idle without an error.
+      play.click();
+      await settle();
+      previews.started[1].play();
+      await settle();
+      expect(play.dataset.phase).toBe('playing');
+      previews.started[1].end();
+      await settle();
+      expect(play.dataset.phase).toBe('idle');
+      expect(target.querySelector('[data-voice-preview-error]')).toBeNull();
+
       // Error handling
       play.click();
       await settle();
-      previews.started[1].end(new Error('The key was rejected.'));
+      previews.started[2].end(new Error('The key was rejected.'));
       await settle();
       expect(target.querySelector('[data-voice-preview-error]')?.textContent?.trim()).toBe(
         'Preview failed: The key was rejected.',
@@ -437,6 +451,14 @@ describe('AgentVoiceTab', () => {
       props.agent = BETA;
       await settle();
       expect(previews.started[2].stop).toHaveBeenCalled();
+
+      // Unmounting the Voice tab (e.g. closing Settings) stops a playing preview.
+      previewButton(rowOf('Voice')).click();
+      await settle();
+      expect(previews.started[3].stop).not.toHaveBeenCalled();
+      while (mounted.length > 0) await unmount(mounted.pop()!);
+      flushSync();
+      expect(previews.started[3].stop).toHaveBeenCalled();
     });
   });
 });

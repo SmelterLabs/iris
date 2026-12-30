@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 /**
- * Settings → Agent models, mounted for real over an invented roster: the global block, the
- * per-agent cards (inherited and overridden values), the fallback list (add, remove,
- * reorder, duplicates) and the chain kept on each agent's gateway.
+ * Settings → Models and Settings → Agents (list + per-agent detail page), mounted for real
+ * over an invented roster: global defaults on ModelsSection, per-agent pages on
+ * AgentsListSection → AgentDetailPage, fallback lists, reconciliation, sub-agent defaults,
+ * computer-use routing, and host-batched loading.
  */
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,7 +23,9 @@ import type {
 } from '../../types';
 import ConfirmDialogHost from '../../components/ConfirmDialogHost.svelte';
 import { settleConfirmDialog } from '../../confirmDialog.svelte';
-import AgentsSection from '../agents/ModelsControllerHarness.svelte';
+import type { SettingsSubpage } from '../types';
+import AgentsListSection from './AgentsListSection.svelte';
+import ModelsSection from './ModelsSection.svelte';
 
 const ipc = vi.hoisted(() => ({
   getModelOptions: vi.fn(),
@@ -36,6 +39,15 @@ const ipc = vi.hoisted(() => ({
   setAgentToolRoutes: vi.fn(),
 }));
 vi.mock('../../ipc', () => ipc);
+
+const workspaceIpc = vi.hoisted(() => ({
+  getWorkspace: vi.fn(),
+  createAgent: vi.fn(),
+  updateAgent: vi.fn(),
+  removeAgent: vi.fn(),
+  listHostProfiles: vi.fn(async () => ({ profiles: [], source: 'local' })),
+}));
+vi.mock('../workspaceIpc', () => workspaceIpc);
 
 function provider(slug: string, name: string, models: string[]): ModelProviderOption {
   return { slug, name, isCurrent: false, isUserDefined: false, authenticated: true, models, featuredModels: [] };
@@ -95,20 +107,122 @@ interface Overrides {
   agents?: AgentConfig[];
 }
 
-function renderSection(overrides: Overrides = {}) {
+function makeWorkspaceSnapshot(hosts: HostConfig[], agents: AgentConfig[]) {
+  return {
+    hosts: hosts.map((h) => ({
+      id: h.id,
+      name: h.name,
+      baseUrl: h.baseUrl,
+      isLocal: h.id === 'host-local',
+      hasToken: true,
+      tokenSource: 'keyring' as const,
+      secretRef: h.secretRef,
+      hermesHome: null,
+      restartCommand: null,
+      restartTimeoutSecs: null,
+      connectionMode: 'http' as const,
+    })),
+    agents,
+    projects: [],
+  };
+}
+
+/**
+ * Mounts the real shipped Settings → Models (`ModelsSection`) or Settings → Agents
+ * (`AgentsListSection` → `AgentDetailPage`) with shared reactive `ui` and `config`,
+ * allowing tests to switch between the two real pages just like SettingsView.
+ */
+function renderPages(start: 'models' | 'agents', overrides: Overrides = {}) {
+  const hosts = overrides.hosts ?? HOSTS;
+  const agents = overrides.agents ?? [ALPHA, BETA];
+  workspaceIpc.getWorkspace.mockResolvedValue(makeWorkspaceSnapshot(hosts, agents));
+
   const props = $state({
     ui: { agentSettings: overrides.settings ?? EMPTY_AGENT_SETTINGS, favoriteModels: [] as FavoriteModel[] },
-    config: { hosts: overrides.hosts ?? HOSTS, agents: overrides.agents ?? [ALPHA, BETA] },
+    config: { hosts, agents, projects: [] },
     onUiChange: vi.fn(async (patch: { agentSettings?: AgentSettings; favoriteModels?: FavoriteModel[] }) => {
       props.ui = { ...props.ui, ...patch };
     }),
   });
+
   const target = document.createElement('div');
   document.body.appendChild(target);
+  const pageHost = document.createElement('div');
+  target.appendChild(pageHost);
   mounted.push(mount(ConfirmDialogHost, { target }));
-  mounted.push(mount(AgentsSection, { target, props }));
-  flushSync();
-  return props;
+
+  let currentPage: Record<string, unknown> | null = null;
+  let currentSubpage: SettingsSubpage | null = null;
+
+  function unmountCurrent() {
+    if (currentPage) {
+      const idx = mounted.indexOf(currentPage);
+      if (idx >= 0) mounted.splice(idx, 1);
+      unmount(currentPage);
+      currentPage = null;
+      currentSubpage = null;
+    }
+  }
+
+  function mountModels() {
+    unmountCurrent();
+    currentPage = mount(ModelsSection, { target: pageHost, props });
+    mounted.push(currentPage);
+    flushSync();
+  }
+
+  function mountAgents() {
+    unmountCurrent();
+    currentPage = mount(AgentsListSection as never, {
+      target: pageHost,
+      props: {
+        get ui() {
+          return props.ui;
+        },
+        get config() {
+          return props.config;
+        },
+        onUiChange: props.onUiChange,
+        onSubpageChange: (next: SettingsSubpage | null) => {
+          currentSubpage = next;
+        },
+      },
+    } as never);
+    mounted.push(currentPage);
+    flushSync();
+  }
+
+  if (start === 'models') mountModels();
+  else mountAgents();
+
+  return {
+    props,
+    get onUiChange() {
+      return props.onUiChange;
+    },
+    showModels() {
+      mountModels();
+    },
+    showAgents() {
+      mountAgents();
+    },
+    backToList() {
+      if (currentSubpage) {
+        currentSubpage.onBack();
+        flushSync();
+      }
+    },
+    openAgent(agent: AgentConfig) {
+      if (currentSubpage) {
+        currentSubpage.onBack();
+        flushSync();
+      }
+      const row = document.querySelector<HTMLButtonElement>(`[data-agent-row="${agent.id}"]`);
+      if (!row) throw new Error(`Agent row not found for ${agent.id}`);
+      row.click();
+      flushSync();
+    },
+  };
 }
 
 async function settle() {
@@ -142,8 +256,8 @@ async function pick(trigger: HTMLElement, providerName: string, modelName: strin
   await settle();
 }
 
-const lastSaved = (props: ReturnType<typeof renderSection>): AgentSettings =>
-  props.onUiChange.mock.calls.filter(([patch]) => patch.agentSettings).at(-1)![0].agentSettings!;
+const lastSaved = (session: ReturnType<typeof renderPages>): AgentSettings =>
+  session.props.onUiChange.mock.calls.filter(([patch]) => patch.agentSettings).at(-1)![0].agentSettings!;
 
 /** The models of a fallback list as shown, in order. */
 function chainShown(root: ParentNode): string[] {
@@ -154,6 +268,7 @@ function chainShown(root: ParentNode): string[] {
 
 beforeEach(() => {
   for (const fn of Object.values(ipc)) fn.mockReset();
+  workspaceIpc.getWorkspace.mockReset();
   ipc.getModelOptions.mockImplementation(async (agentId: string) => {
     if (agentId === 'agent-alpha') return LOCAL_OPTIONS;
     if (agentId === 'agent-beta') return REMOTE_OPTIONS;
@@ -203,37 +318,47 @@ afterEach(() => {
 });
 
 describe('layout', () => {
-  it('shows the global block first, then a card per agent grouped by host', async () => {
-    renderSection();
+  it('shows All agents on Models, and agents grouped by gateway on Agents with per-agent detail pages', async () => {
+    const session = renderPages('models');
     await settle();
     expect(text(globalBlock().querySelector('h2'))).toBe('All agents');
-    expect([...document.querySelectorAll('[data-agents-host]')].map((h) => text(h))).toEqual([
-      'Local Host',
-      'Remote Host',
-    ]);
-    expect([...document.querySelectorAll('[data-agent-card]')].map((c) => c.getAttribute('data-agent-card'))).toEqual([
-      'host-local/agent-alpha',
-      'host-remote/agent-beta',
-    ]);
-    // The global block comes before every card.
-    const first = document.querySelector('[data-agents-global], [data-agent-card]')!;
-    expect(first.hasAttribute('data-agents-global')).toBe(true);
-  });
 
-  it('has no host headings with a single host', async () => {
-    renderSection({ hosts: [HOSTS[0]], agents: [ALPHA] });
+    session.showAgents();
     await settle();
-    expect(document.querySelector('[data-agents-host]')).toBeNull();
-    expect(document.querySelectorAll('[data-agent-card]')).toHaveLength(1);
+    expect([...document.querySelectorAll('[data-agents-host]')].map((h) => h.getAttribute('data-agents-host'))).toEqual([
+      'host-local',
+      'host-remote',
+    ]);
+    expect([...document.querySelectorAll('[data-agent-row]')].map((r) => r.getAttribute('data-agent-row'))).toEqual([
+      'agent-alpha',
+      'agent-beta',
+    ]);
+
+    session.openAgent(ALPHA);
+    await settle();
+    expect(card(ALPHA)).not.toBeNull();
+    session.openAgent(BETA);
+    await settle();
+    expect(card(BETA)).not.toBeNull();
   });
 
-  it('lists the union of every host in the global pickers', async () => {
-    renderSection();
+  it('lists one gateway group with a single gateway and opens its agent detail page', async () => {
+    const session = renderPages('agents', { hosts: [HOSTS[0]], agents: [ALPHA] });
+    await settle();
+    expect(document.querySelectorAll('[data-agents-host]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-agent-row]')).toHaveLength(1);
+    session.openAgent(ALPHA);
+    await settle();
+    expect(card(ALPHA)).not.toBeNull();
+  });
+
+  it('lists the union of every gateway in the global pickers on Models', async () => {
+    renderPages('models');
     await settle();
     document.getElementById('agents-global-default')!.click();
     await settle();
     const panel = popover()!;
-    expect(text(panel)).toContain('Models offered by any of your hosts');
+    expect(text(panel)).toContain('Models offered by any of your gateways');
     for (const name of ['Provider Alpha', 'Provider Beta', 'Provider Gamma']) {
       expect(() => buttonByText(panel, name)).not.toThrow();
     }
@@ -241,32 +366,38 @@ describe('layout', () => {
 });
 
 describe('default model: inherited and overridden', () => {
-  it('shows the inherited global default in a muted style, labelled inherited', async () => {
-    renderSection({ settings: { global: { defaultModel: LARGE, fallbackModels: [] }, agents: [] } });
+  it('shows the inherited global default in a muted style, labelled Following Models', async () => {
+    const session = renderPages('agents', { settings: { global: { defaultModel: LARGE, fallbackModels: [] }, agents: [] } });
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
     const trigger = card(ALPHA).querySelector<HTMLElement>('[data-agent-default] [data-model-picker-trigger]')!;
     const inherited = trigger.querySelector('[data-picker-inherited]');
     expect(inherited).not.toBeNull();
-    expect(text(trigger)).toMatch(/Alpha Large.*inherited/);
+    expect(text(trigger)).toMatch(/Alpha Large.*Following Models/);
     expect(card(ALPHA).querySelector('[data-agent-clear-default]')).toBeNull();
   });
 
-  it("shows the host's own default when nothing is set globally", async () => {
-    renderSection();
+  it("shows the gateway's own default when nothing is set globally", async () => {
+    const session = renderPages('agents');
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
     const trigger = card(ALPHA).querySelector<HTMLElement>('[data-agent-default] [data-model-picker-trigger]')!;
-    expect(text(trigger)).toMatch(/Alpha Small.*host default/);
+    expect(text(trigger)).toMatch(/Alpha Small.*Gateway default/);
   });
 
   it('sets an override when a model is picked, and shows it as the agent own value', async () => {
-    const props = renderSection({ settings: { global: { defaultModel: LARGE, fallbackModels: [] }, agents: [] } });
+    const session = renderPages('agents', { settings: { global: { defaultModel: LARGE, fallbackModels: [] }, agents: [] } });
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
     await pick(
       card(ALPHA).querySelector<HTMLElement>('[data-agent-default] [data-model-picker-trigger]')!,
       'Provider Beta',
       'Beta Two',
     );
-    expect(lastSaved(props).agents).toEqual([
+    expect(lastSaved(session).agents).toEqual([
       {
         hostId: 'host-local',
         agentId: 'agent-alpha',
@@ -279,52 +410,62 @@ describe('default model: inherited and overridden', () => {
     const trigger = card(ALPHA).querySelector<HTMLElement>('[data-agent-default] [data-model-picker-trigger]')!;
     expect(text(trigger)).toContain('Beta Two');
     expect(trigger.querySelector('[data-picker-inherited]')).toBeNull();
-    // The other agent still inherits.
+    // The other agent still follows Models.
+    session.openAgent(BETA);
+    await settle();
     expect(card(BETA).querySelector('[data-agent-clear-default]')).toBeNull();
   });
 
-  it('removes the override with "Use global" and goes back to the inherited value', async () => {
-    const props = renderSection({
+  it('removes the override with Reset and goes back to the inherited value', async () => {
+    const session = renderPages('agents', {
       settings: {
         global: { defaultModel: LARGE, fallbackModels: [] },
         agents: [{ hostId: 'host-local', agentId: 'agent-alpha', defaultModel: BETA_TWO, fallbackModels: null }],
       },
     });
     await settle();
+    session.openAgent(ALPHA);
+    await settle();
     card(ALPHA).querySelector<HTMLElement>('[data-agent-clear-default]')!.click();
     await settle();
-    expect(lastSaved(props).agents).toEqual([]);
+    expect(lastSaved(session).agents).toEqual([]);
     const trigger = card(ALPHA).querySelector<HTMLElement>('[data-agent-default] [data-model-picker-trigger]')!;
-    expect(text(trigger)).toMatch(/Alpha Large.*inherited/);
+    expect(text(trigger)).toMatch(/Alpha Large.*Following Models/);
   });
 
-  it('warns on the row of an agent whose host does not offer the global default', async () => {
-    renderSection({ settings: { global: { defaultModel: LARGE, fallbackModels: [] }, agents: [] } });
+  it('warns on the row of an agent whose gateway does not offer the global default', async () => {
+    const session = renderPages('agents', { settings: { global: { defaultModel: LARGE, fallbackModels: [] }, agents: [] } });
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
     expect(card(ALPHA).querySelector('[data-agent-warning="default"]')).toBeNull();
+    session.openAgent(BETA);
+    await settle();
     const warning = card(BETA).querySelector('[data-agent-warning="default"]');
     expect(text(warning)).toContain('Remote Host does not offer the global default');
   });
 
   it('keeps a stale choice of an agent, warns, and says what is used instead', async () => {
     const stale = { provider: 'provider-alpha', model: 'alpha-retired' };
-    const props = renderSection({
+    const session = renderPages('agents', {
       settings: {
         global: { defaultModel: LARGE, fallbackModels: [] },
         agents: [{ hostId: 'host-local', agentId: 'agent-alpha', defaultModel: stale, fallbackModels: null }],
       },
     });
     await settle();
+    session.openAgent(ALPHA);
+    await settle();
     const warning = card(ALPHA).querySelector('[data-agent-warning="default"]');
     expect(text(warning)).toContain('no longer offers');
     expect(text(warning)).toContain('new sessions start on Alpha Large');
-    expect(props.onUiChange).not.toHaveBeenCalled();
+    expect(session.onUiChange).not.toHaveBeenCalled();
   });
 });
 
 describe('fallback list', () => {
   it('starts with a single picker labelled Fallback', async () => {
-    renderSection();
+    renderPages('models');
     await settle();
     const list = globalBlock().querySelector<HTMLElement>('[data-fallback-list]')!;
     expect(list.querySelectorAll('[data-fallback-entry]')).toHaveLength(0);
@@ -334,11 +475,11 @@ describe('fallback list', () => {
   });
 
   it('adds entries in order: Fallback, then Fallback 2 and 3', async () => {
-    const props = renderSection();
+    const session = renderPages('models');
     await settle();
     const list = () => globalBlock().querySelector<HTMLElement>('[data-fallback-list]')!;
     await pick(list().querySelector<HTMLElement>('[data-fallback-draft] [data-model-picker-trigger]')!, 'Provider Beta', 'Beta One');
-    expect(lastSaved(props).global.fallbackModels).toEqual([BETA_ONE]);
+    expect(lastSaved(session).global.fallbackModels).toEqual([BETA_ONE]);
 
     list().querySelector<HTMLElement>('[data-fallback-add]')!.click();
     flushSync();
@@ -347,41 +488,41 @@ describe('fallback list', () => {
     flushSync();
     await pick(list().querySelector<HTMLElement>('[data-fallback-draft] [data-model-picker-trigger]')!, 'Provider Gamma', 'Gamma One');
 
-    expect(lastSaved(props).global.fallbackModels).toEqual([BETA_ONE, SMALL, GAMMA]);
+    expect(lastSaved(session).global.fallbackModels).toEqual([BETA_ONE, SMALL, GAMMA]);
     expect(chainShown(list())).toEqual(['beta-one', 'alpha-small', 'gamma-one']);
     const labels = [...list().querySelectorAll('[data-fallback-entry]')].map((row) => text(row).match(/Fallback \d/)?.[0]);
     expect(labels).toEqual(['Fallback 1', 'Fallback 2', 'Fallback 3']);
   });
 
   it('removes an entry and an empty list means no fallback', async () => {
-    const props = renderSection({ settings: { global: { defaultModel: null, fallbackModels: [BETA_ONE, GAMMA] }, agents: [] } });
+    const session = renderPages('models', { settings: { global: { defaultModel: null, fallbackModels: [BETA_ONE, GAMMA] }, agents: [] } });
     await settle();
     const list = () => globalBlock().querySelector<HTMLElement>('[data-fallback-list]')!;
     list().querySelector<HTMLElement>('[aria-label^="Remove Fallback 1"]')!.click();
     await settle();
-    expect(lastSaved(props).global.fallbackModels).toEqual([GAMMA]);
+    expect(lastSaved(session).global.fallbackModels).toEqual([GAMMA]);
     list().querySelector<HTMLElement>('[aria-label^="Remove Fallback"]')!.click();
     await settle();
     expect(text(dialog())).toContain('Gamma One');
     await answer(true);
-    expect(lastSaved(props).global.fallbackModels).toEqual([]);
+    expect(lastSaved(session).global.fallbackModels).toEqual([]);
     expect(list().querySelector('[data-fallback-draft]')).not.toBeNull();
   });
 
   it('reorders with the move buttons and with the arrow keys on the handle', async () => {
-    const props = renderSection({
+    const session = renderPages('models', {
       settings: { global: { defaultModel: null, fallbackModels: [BETA_ONE, GAMMA, LARGE] }, agents: [] },
     });
     await settle();
     const list = () => globalBlock().querySelector<HTMLElement>('[data-fallback-list]')!;
     list().querySelector<HTMLElement>('[aria-label^="Move Fallback 3"][aria-label$="up"]')!.click();
     await settle();
-    expect(lastSaved(props).global.fallbackModels).toEqual([BETA_ONE, LARGE, GAMMA]);
+    expect(lastSaved(session).global.fallbackModels).toEqual([BETA_ONE, LARGE, GAMMA]);
 
     const handle = list().querySelector<HTMLElement>('[aria-label^="Reorder Fallback 1"]')!;
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
     await settle();
-    expect(lastSaved(props).global.fallbackModels).toEqual([LARGE, BETA_ONE, GAMMA]);
+    expect(lastSaved(session).global.fallbackModels).toEqual([LARGE, BETA_ONE, GAMMA]);
     expect(chainShown(list())).toEqual(['alpha-large', 'beta-one', 'gamma-one']);
 
     // The ends cannot move further.
@@ -390,7 +531,7 @@ describe('fallback list', () => {
   });
 
   it('disables a model already used as the default or earlier in the chain, with a hint', async () => {
-    renderSection({ settings: { global: { defaultModel: LARGE, fallbackModels: [BETA_ONE] }, agents: [] } });
+    renderPages('models', { settings: { global: { defaultModel: LARGE, fallbackModels: [BETA_ONE] }, agents: [] } });
     await settle();
     const list = globalBlock().querySelector<HTMLElement>('[data-fallback-list]')!;
     list.querySelector<HTMLElement>('[data-fallback-add]')!.click();
@@ -422,18 +563,18 @@ describe('agents that are no longer configured', () => {
     ],
   };
 
-  it('keeps their settings in a collapsed group with a remove action', async () => {
-    const props = renderSection({ settings });
+  it('keeps their settings in a collapsed group at the foot of Agents with a remove action', async () => {
+    const session = renderPages('agents', { settings });
     await settle();
     const group = document.querySelector<HTMLDetailsElement>('details[data-agents-orphans]')!;
     expect(group.open).toBe(false);
     expect(text(group.querySelector('summary'))).toBe('No longer available (1)');
     expect(text(group)).toContain('agent-removed');
-    expect(props.onUiChange).not.toHaveBeenCalled();
+    expect(session.onUiChange).not.toHaveBeenCalled();
 
     buttonByText(group, 'Remove').click();
     await settle();
-    expect(lastSaved(props).agents.map((a) => a.agentId)).toEqual(['agent-alpha']);
+    expect(lastSaved(session).agents.map((a) => a.agentId)).toEqual(['agent-alpha']);
     expect(document.querySelector('details[data-agents-orphans]')).toBeNull();
   });
 });
@@ -441,7 +582,7 @@ describe('agents that are no longer configured', () => {
 describe('gateway offline', () => {
   it('still shows saved values, marks the list as unavailable and writes nothing', async () => {
     const gamma: AgentConfig = { id: 'agent-gamma', hostId: 'host-remote', profile: 'gamma', name: 'Gamma', color: '#f59e0b', defaultProject: null };
-    const props = renderSection({
+    const session = renderPages('models', {
       agents: [ALPHA, gamma],
       settings: {
         global: { defaultModel: LARGE, fallbackModels: [BETA_ONE] },
@@ -450,18 +591,26 @@ describe('gateway offline', () => {
     });
     await settle();
     expect(text(globalBlock())).toContain('One agent could not be reached; its models are not listed.');
+
+    session.showAgents();
+    await settle();
+    session.openAgent(gamma);
+    await settle();
     const offline = card(gamma);
     expect(text(offline.querySelector('[data-agent-unavailable]'))).toContain('Model list unavailable');
     expect(text(offline.querySelector('[data-agent-default] [data-model-picker-trigger]'))).toContain('Gamma One');
-    // Nothing is called missing while the host cannot be asked.
+    // Nothing is called missing while the gateway cannot be asked.
     expect(offline.querySelector('[data-agent-warning]')).toBeNull();
-    expect(props.onUiChange).not.toHaveBeenCalled();
+    expect(session.onUiChange).not.toHaveBeenCalled();
   });
 
-  it('loads the models again once the host answers its health check', async () => {
+  it('loads the models again once the gateway answers its health check', async () => {
     vi.useFakeTimers();
     const gamma: AgentConfig = { id: 'agent-gamma', hostId: 'host-remote', profile: 'gamma', name: 'Gamma', color: '#f59e0b', defaultProject: null };
-    renderSection({ agents: [gamma] });
+    const session = renderPages('agents', { agents: [gamma] });
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    session.openAgent(gamma);
     await vi.advanceTimersByTimeAsync(0);
     flushSync();
     expect(card(gamma).querySelector('[data-agent-unavailable]')).not.toBeNull();
@@ -538,8 +687,14 @@ describe('keyboard focus across fallback saves', () => {
   it.each(['global', 'agent'])('follows the same model through repeated %s moves', async (scope) => {
     const chain = [LARGE, BETA_ONE, BETA_TWO];
     profiles(chain);
-    renderSection({ settings: scope === 'global' ? globalSettings(...chain) : alphaSettings(...chain) });
+    const session = renderPages(scope === 'global' ? 'models' : 'agents', {
+      settings: scope === 'global' ? globalSettings(...chain) : alphaSettings(...chain),
+    });
     await settle();
+    if (scope === 'agent') {
+      session.openAgent(ALPHA);
+      await settle();
+    }
     const list = scope === 'global' ? globalBlock() : fallback();
     const handle = (n: number) => list.querySelector<HTMLElement>(`[aria-label^="Reorder Fallback ${n}"]`)!;
     await activate(handle(1), 'ArrowDown');
@@ -557,8 +712,12 @@ describe('keyboard focus across fallback saves', () => {
   it.each(['global', 'agent', 'host'])('returns to %s Remove on cancel and the empty picker after clearing', async (scope) => {
     profiles([LARGE]);
     const settings = scope === 'global' ? globalSettings(LARGE) : scope === 'agent' ? alphaSettings(LARGE) : globalSettings();
-    const props = renderSection({ settings });
+    const session = renderPages(scope === 'global' ? 'models' : 'agents', { settings });
     await settle();
+    if (scope !== 'global') {
+      session.openAgent(ALPHA);
+      await settle();
+    }
     const list = scope === 'global' ? globalBlock() : fallback();
     if (scope === 'host') {
       buttonByText(list, 'Edit this list').click();
@@ -569,7 +728,7 @@ describe('keyboard focus across fallback saves', () => {
     expect(document.activeElement).toBe(dialog()!.querySelector('[data-confirm-cancel]'));
     await answer(false);
     expect(document.activeElement).toBe(remove);
-    expect(props.onUiChange).not.toHaveBeenCalled();
+    expect(session.onUiChange).not.toHaveBeenCalled();
     expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
     await activate(remove);
     await answer(true);
@@ -581,7 +740,9 @@ describe('keyboard focus across fallback saves', () => {
     profiles([LARGE, BETA_TWO]);
     const pending = pendingChain();
     ipc.setAgentFallbackChain.mockReturnValueOnce(pending.promise);
-    renderSection({ settings: alphaSettings(LARGE, BETA_TWO) });
+    const session = renderPages('agents', { settings: alphaSettings(LARGE, BETA_TWO) });
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
     await activate(buttonByText(fallback(), 'Remove'));
     const outside = document.createElement('button');
@@ -595,53 +756,66 @@ describe('keyboard focus across fallback saves', () => {
 
 describe('the actual profile list', () => {
   it.each([[BETA_TWO], [BETA_TWO, LARGE]].map((chain) => ({ chain })))(
-    'shows existing host fallbacks in order with an empty global list ($chain)', async ({ chain }) => {
+    'shows existing gateway fallbacks in order with an empty global list ($chain)',
+    async ({ chain }) => {
       profiles(chain);
-      const props = renderSection();
+      const session = renderPages('agents');
       await settle();
-      expect(text(fallback())).toContain('Configured directly on Local Host');
-      expect(text(fallback())).not.toMatch(/No fallback|inherited|Apply this list/i);
+      session.openAgent(ALPHA);
+      await settle();
+      expect(text(fallback())).toContain('Set on the gateway.');
+      expect(text(fallback())).not.toMatch(/No fallback|Following Models|Apply this list/i);
       expect(rows()).toEqual(chain.map((m) => m.model));
-      expect(text(fallback(BETA))).toContain('No fallback · inherited');
-      expect(props.onUiChange).not.toHaveBeenCalled();
+      session.openAgent(BETA);
+      await settle();
+      expect(text(fallback(BETA))).toContain('Following Models');
+      expect(text(fallback(BETA))).toContain('No fallback');
+      expect(session.onUiChange).not.toHaveBeenCalled();
       expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
     },
   );
 
-  it('keeps compact numbered inherited rows and creates an editable override without a host write', async () => {
+  it('keeps compact numbered inherited rows and creates an editable override without a gateway write', async () => {
     profiles([LARGE, BETA_TWO], [GAMMA]);
-    const props = renderSection({ settings: globalSettings(LARGE, BETA_TWO, GAMMA) });
+    const session = renderPages('agents', { settings: globalSettings(LARGE, BETA_TWO, GAMMA) });
+    await settle();
+    session.openAgent(BETA);
     await settle();
     expect(rows(BETA)).toEqual(['gamma-one']);
     expect(text(fallback(BETA))).toContain('Only models offered here');
-    expect(text(fallback())).toMatch(/1 Alpha Large.*inherited.*2 Beta Two.*inherited/);
-    expect(fallback().querySelector('[data-agent-inherited-chain]')).not.toBeNull();
-    buttonByText(fallback(), 'Set for this agent').click();
+    session.openAgent(ALPHA);
     await settle();
-    expect(lastSaved(props).agents[0].fallbackModels).toEqual([LARGE, BETA_TWO]);
+    expect(text(fallback())).toContain('Following Models');
+    expect(rows()).toEqual(['alpha-large', 'beta-two']);
+    expect(fallback().querySelector('[data-agent-inherited-chain]')).not.toBeNull();
+    buttonByText(fallback(), 'Change for Alpha').click();
+    await settle();
+    expect(lastSaved(session).agents[0].fallbackModels).toEqual([LARGE, BETA_TWO]);
     expect(chainShown(fallback())).toEqual(['alpha-large', 'beta-two']);
     expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
     fallback().querySelector<HTMLElement>('[aria-label^="Move Fallback 2"]')!.click();
     await settle();
     expect(dialog()).toBeNull();
     expect(ipc.setAgentFallbackChain).toHaveBeenCalledWith(ALPHA.id, [BETA_TWO, LARGE]);
-    expect(lastSaved(props).global).toEqual(globalSettings(LARGE, BETA_TWO, GAMMA).global);
+    expect(lastSaved(session).global).toEqual(globalSettings(LARGE, BETA_TWO, GAMMA).global);
   });
 
-  it('edits the host list in place without dropping a custom entry or saving on open', async () => {
+  it('edits the gateway list in place without dropping a custom entry or saving on open', async () => {
     const custom = { provider: 'custom', model: 'extra' };
     profiles([BETA_TWO, custom]);
-    const props = renderSection({ settings: alphaSettings(LARGE) });
+    const session = renderPages('agents', { settings: alphaSettings(LARGE) });
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
     buttonByText(fallback(), 'Edit this list').click();
     flushSync();
     expect(chainShown(fallback())).toEqual(['beta-two', 'extra']);
-    expect(props.onUiChange).not.toHaveBeenCalled();
+    expect(session.onUiChange).not.toHaveBeenCalled();
     fallback().querySelector<HTMLElement>('[data-fallback-add]')!.click();
     flushSync();
     await pick(fallback().querySelector<HTMLElement>('[data-fallback-draft] button')!, 'Provider Alpha', 'Alpha Large');
     expect(dialog()).toBeNull();
-    expect(lastSaved(props).agents[0].fallbackModels).toEqual([BETA_TWO, custom, LARGE]);
+    expect(lastSaved(session).agents[0].fallbackModels).toEqual([BETA_TWO, custom, LARGE]);
     expect(ipc.setAgentFallbackChain).toHaveBeenCalledWith(ALPHA.id, [BETA_TWO, custom, LARGE]);
     expect(chainShown(fallback())).toEqual(['beta-two', 'extra', 'alpha-large']);
   });
@@ -649,20 +823,24 @@ describe('the actual profile list', () => {
   it('recognizes a preserved custom entry alongside filtered global models', async () => {
     const custom = { provider: 'custom', model: 'extra' };
     profiles([custom, LARGE]);
-    renderSection({ settings: globalSettings(custom, LARGE, GAMMA) });
+    const session = renderPages('agents', { settings: globalSettings(custom, LARGE, GAMMA) });
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
     expect(rows()).toEqual(['extra', 'alpha-large']);
     expect(fallback().querySelector('[data-agent-inherited-chain]')).not.toBeNull();
     expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
   });
 
-  it('keeps a host list as an override with no gateway mutation', async () => {
+  it('keeps a gateway list as an override with Keep it and no gateway mutation', async () => {
     profiles([BETA_TWO, GAMMA]);
-    const props = renderSection();
+    const session = renderPages('agents');
     await settle();
-    buttonByText(fallback(), 'Keep host list').click();
+    session.openAgent(ALPHA);
     await settle();
-    expect(lastSaved(props)).toEqual(alphaSettings(BETA_TWO, GAMMA));
+    buttonByText(fallback(), 'Keep it').click();
+    await settle();
+    expect(lastSaved(session)).toEqual(alphaSettings(BETA_TWO, GAMMA));
     expect(chainShown(fallback())).toEqual(['beta-two', 'gamma-one']);
     expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
   });
@@ -670,21 +848,27 @@ describe('the actual profile list', () => {
   it('shows an oversized list in full without truncating it for an edit', async () => {
     const long = Array.from({ length: 12 }, (_, i) => ({ provider: 'custom', model: `extra-${i}` }));
     profiles(long);
-    renderSection({ settings: alphaSettings(...long.slice(0, 10)) });
+    const session = renderPages('agents', { settings: alphaSettings(...long.slice(0, 10)) });
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
     expect(rows()).toHaveLength(12);
-    expect(text(fallback())).toContain('Edit this list on the host');
+    expect(text(fallback())).toContain('Edit this list on the gateway');
     expect(fallback().querySelector('button')).toBeNull();
   });
 
   it('never sends a fallback update for global or per-agent default changes', async () => {
     profiles([BETA_TWO], [GAMMA]);
-    const props = renderSection();
+    const session = renderPages('models');
     await settle();
     await pick(document.getElementById('agents-global-default')!, 'Provider Beta', 'Beta Two');
+    session.showAgents();
+    await settle();
+    session.openAgent(ALPHA);
+    await settle();
     await pick(card(ALPHA).querySelector<HTMLElement>('[data-agent-default] button')!, 'Provider Alpha', 'Alpha Large');
-    expect(lastSaved(props).agents[0].fallbackModels).toBeNull();
-    expect(lastSaved(props).global.fallbackModels).toEqual([]);
+    expect(lastSaved(session).agents[0].fallbackModels).toBeNull();
+    expect(lastSaved(session).global.fallbackModels).toEqual([]);
     expect(rows()).toEqual(['beta-two']);
     expect(dialog()).toBeNull();
     expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
@@ -692,45 +876,52 @@ describe('the actual profile list', () => {
 });
 
 describe('clearing fallbacks', () => {
-  it('cancels and confirms using an empty global list on a host with two backups', async () => {
+  it("cancels and confirms Use Iris's with an empty global list on a gateway with two backups", async () => {
     const chains = profiles([BETA_TWO, LARGE]);
-    const props = renderSection();
+    const session = renderPages('agents');
     await settle();
-    buttonByText(fallback(), 'Use global and clear').click();
+    session.openAgent(ALPHA);
+    await settle();
+    buttonByText(fallback(), "Use Iris's").click();
     await settle();
     expect(text(dialog())).toMatch(/Alpha on Local Host.*Beta Two.*Alpha Large/);
     expect(document.activeElement).toBe(dialog()!.querySelector('[data-confirm-cancel]'));
     await answer(false);
-    expect(props.onUiChange).not.toHaveBeenCalled();
+    expect(session.onUiChange).not.toHaveBeenCalled();
     expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
     expect(chains[ALPHA.id]).toEqual([BETA_TWO, LARGE]);
-    buttonByText(fallback(), 'Use global and clear').click();
+    buttonByText(fallback(), "Use Iris's").click();
     await settle();
     await answer(true);
     expect(ipc.setAgentFallbackChain).toHaveBeenCalledExactlyOnceWith(ALPHA.id, []);
-    expect(text(fallback())).toContain('No fallback · inherited');
+    expect(text(fallback())).toContain('Following Models');
+    expect(text(fallback())).toContain('No fallback');
   });
 
-  it('protects the last saved override even when the host is already empty', async () => {
+  it('protects the last saved override even when the gateway is already empty', async () => {
     profiles([]);
-    const props = renderSection({ settings: alphaSettings(LARGE) });
+    const session = renderPages('agents', { settings: alphaSettings(LARGE) });
     await settle();
-    buttonByText(fallback(), 'Keep host list').click();
+    session.openAgent(ALPHA);
+    await settle();
+    buttonByText(fallback(), 'Keep it').click();
     await settle();
     expect(text(dialog())).toMatch(/saved list for Alpha on Local Host.*Alpha Large/);
     await answer(false);
-    expect(props.onUiChange).not.toHaveBeenCalled();
+    expect(session.onUiChange).not.toHaveBeenCalled();
     expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
   });
 
   it('confirms only the last removal and keeps an explicitly empty override', async () => {
     profiles([BETA_TWO, LARGE]);
-    const props = renderSection({ settings: alphaSettings(BETA_TWO, LARGE) });
+    const session = renderPages('agents', { settings: alphaSettings(BETA_TWO, LARGE) });
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
     buttonByText(fallback(), 'Remove').click();
     await settle();
     expect(dialog()).toBeNull();
-    expect(lastSaved(props)).toEqual(alphaSettings(LARGE));
+    expect(lastSaved(session)).toEqual(alphaSettings(LARGE));
     buttonByText(fallback(), 'Remove').click();
     await settle();
     expect(text(dialog())).toMatch(/Alpha on Local Host.*Alpha Large/);
@@ -739,94 +930,124 @@ describe('clearing fallbacks', () => {
     buttonByText(fallback(), 'Remove').click();
     await settle();
     await answer(true);
-    expect(lastSaved(props)).toEqual(alphaSettings());
-    expect(text(fallback())).toContain('Set for this agent');
+    expect(lastSaved(session)).toEqual(alphaSettings());
+    expect(text(fallback())).toContain('Changed for Alpha');
     expect(ipc.setAgentFallbackChain).toHaveBeenLastCalledWith(ALPHA.id, []);
   });
 
-  it('confirms a per-agent clear of inherited backups and restores the global list without a prompt', async () => {
+  it('confirms a per-agent clear of inherited backups and restores the global list with Reset without a prompt', async () => {
     profiles([LARGE]);
-    const props = renderSection({ settings: globalSettings(LARGE) });
+    const session = renderPages('agents', { settings: globalSettings(LARGE) });
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
     buttonByText(fallback(), 'Clear fallbacks').click();
     await settle();
     await answer(true);
-    expect(lastSaved(props).agents[0].fallbackModels).toEqual([]);
-    buttonByText(fallback(), 'Use global').click();
+    expect(lastSaved(session).agents[0].fallbackModels).toEqual([]);
+    buttonByText(fallback(), 'Reset').click();
     await settle();
     expect(dialog()).toBeNull();
-    expect(lastSaved(props).agents).toEqual([]);
+    expect(lastSaved(session).agents).toEqual([]);
     expect(ipc.setAgentFallbackChain).toHaveBeenLastCalledWith(ALPHA.id, [LARGE]);
   });
 
-  it('names all affected profiles in one dialog, before the save or any writes', async () => {
+  it('names all affected profiles in one dialog on Models, before the save or any writes', async () => {
     profiles([BETA_ONE], [BETA_ONE]);
-    const props = renderSection({ settings: globalSettings(BETA_ONE) });
+    const session = renderPages('models', { settings: globalSettings(BETA_ONE) });
     await settle();
     buttonByText(globalBlock(), 'Remove').click();
     await settle();
     expect(text(dialog())).toMatch(/global list.*Alpha on Local Host.*Beta One.*Beta on Remote Host.*Beta One/);
     await answer(false);
-    expect(props.onUiChange).not.toHaveBeenCalled();
+    expect(session.onUiChange).not.toHaveBeenCalled();
     expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
     buttonByText(globalBlock(), 'Remove').click();
     await settle();
     await answer(true);
-    expect(lastSaved(props)).toEqual(globalSettings());
+    expect(lastSaved(session)).toEqual(globalSettings());
     expect(ipc.setAgentFallbackChain.mock.calls).toEqual([[ALPHA.id, []], [BETA.id, []]]);
   });
 
   it('confirms a filtered empty replacement even when the global list remains nonempty', async () => {
     profiles([BETA_ONE, LARGE], [BETA_ONE]);
-    const props = renderSection({ settings: globalSettings(BETA_ONE, LARGE) });
+    const session = renderPages('models', { settings: globalSettings(BETA_ONE, LARGE) });
     await settle();
     buttonByText(globalBlock(), 'Remove').click();
     await settle();
     expect(text(dialog())).toMatch(/Beta on Remote Host.*Beta One/);
     expect(text(dialog())).not.toContain('Local Host');
     await answer(false);
-    expect(props.onUiChange).not.toHaveBeenCalled();
+    expect(session.onUiChange).not.toHaveBeenCalled();
     expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
   });
 });
 
 describe('safe reconciliation and recovery', () => {
-  it('excludes a host-specific list from global edits, including a profile changed since opening', async () => {
+  it('excludes a gateway-specific list from global edits, including a profile changed since opening', async () => {
     const chains = profiles([BETA_TWO], []);
-    renderSection();
+    const session = renderPages('models');
     await settle();
     chains[BETA.id] = [GAMMA];
     await pick(globalBlock().querySelector<HTMLElement>('[data-fallback-draft] button')!, 'Provider Beta', 'Beta One');
     expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
+
+    session.showAgents();
+    await settle();
+    session.openAgent(ALPHA);
+    await settle();
     expect(rows()).toEqual(['beta-two']);
+    session.openAgent(BETA);
+    await settle();
     expect(rows(BETA)).toEqual(['gamma-one']);
   });
 
-  it('updates only the inheriting profile and filters the global list for that host', async () => {
+  it('updates only the inheriting profile and filters the global list for that gateway', async () => {
     profiles([BETA_TWO], [BETA_ONE]);
-    renderSection({ settings: globalSettings(BETA_ONE, LARGE) });
+    const session = renderPages('models', { settings: globalSettings(BETA_ONE, LARGE) });
     await settle();
     globalBlock().querySelector<HTMLElement>('[data-fallback-add]')!.click();
     flushSync();
     await pick(globalBlock().querySelector<HTMLElement>('[data-fallback-draft] button')!, 'Provider Gamma', 'Gamma One');
     expect(ipc.setAgentFallbackChain).toHaveBeenCalledExactlyOnceWith(BETA.id, [BETA_ONE, GAMMA]);
-    expect(rows()).toEqual(['beta-two']);
-    expect(rows(BETA)).toEqual(['beta-one', 'gamma-one']);
     expect(dialog()).toBeNull();
+
+    session.showAgents();
+    await settle();
+    session.openAgent(ALPHA);
+    await settle();
+    expect(rows()).toEqual(['beta-two']);
+    session.openAgent(BETA);
+    await settle();
+    expect(rows(BETA)).toEqual(['beta-one', 'gamma-one']);
   });
 
   it('skips a loading chain and a read-only profile, then shows the real answers', async () => {
     const pending = pendingChain();
     ipc.getAgentFallbackChain.mockImplementation(async (id: string) =>
       id === ALPHA.id ? pending.promise : { ...ready([GAMMA]), writable: false });
-    renderSection();
+
+    // On Models: global edit skips loading Alpha and read-only Beta.
+    const session = renderPages('models');
+    await settle();
+    await pick(globalBlock().querySelector<HTMLElement>('[data-fallback-draft] button')!, 'Provider Beta', 'Beta One');
+    expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
+
+    // On Agents: loading Alpha shows "Checking fallbacks", read-only Beta has no buttons, then Alpha resolves.
+    session.showAgents();
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
     expect(text(fallback())).toContain('Checking fallbacks');
     expect(text(fallback())).not.toContain('No fallback');
+    session.openAgent(BETA);
+    await settle();
     expect(text(fallback(BETA))).toContain('Read-only');
     expect(rows(BETA)).toEqual(['gamma-one']);
     expect(fallback(BETA).querySelector('button')).toBeNull();
-    await pick(globalBlock().querySelector<HTMLElement>('[data-fallback-draft] button')!, 'Provider Beta', 'Beta One');
+
+    session.openAgent(ALPHA);
+    await settle();
     pending.resolve(ready([BETA_TWO]));
     await settle();
     expect(rows()).toEqual(['beta-two']);
@@ -837,26 +1058,37 @@ describe('safe reconciliation and recovery', () => {
     vi.useFakeTimers();
     ipc.getAgentFallbackChain.mockRejectedValueOnce(new Error('offline'));
     ipc.getHostsHealth.mockResolvedValue([{ hostId: ALPHA.hostId, online: true }]);
-    const props = renderSection({ settings: globalSettings(LARGE) });
+    const session = renderPages('agents', { settings: globalSettings(LARGE) });
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+
+    session.openAgent(BETA);
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(text(fallback(BETA))).toContain('keeps its own fallback configuration');
+    expect(rows(BETA)).toEqual([]);
+
+    session.openAgent(ALPHA);
     await vi.advanceTimersByTimeAsync(0);
     flushSync();
     expect(text(fallback())).toContain('Could not verify');
-    expect(text(fallback(BETA))).toContain('keeps its own fallback configuration');
     expect(rows()).toEqual([]);
-    expect(rows(BETA)).toEqual([]);
+
     profiles([BETA_TWO]);
     await vi.advanceTimersByTimeAsync(10500);
     flushSync();
     expect(rows()).toEqual(['beta-two']);
-    expect(props.onUiChange).not.toHaveBeenCalled();
+    expect(session.onUiChange).not.toHaveBeenCalled();
     expect(ipc.setAgentFallbackChain).not.toHaveBeenCalled();
   });
 
-  it('does not overwrite a host changed during confirmation', async () => {
+  it('does not overwrite a gateway changed during confirmation', async () => {
     const chains = profiles([BETA_TWO]);
-    renderSection();
+    const session = renderPages('agents');
     await settle();
-    buttonByText(fallback(), 'Use global and clear').click();
+    session.openAgent(ALPHA);
+    await settle();
+    buttonByText(fallback(), "Use Iris's").click();
     await settle();
     chains[ALPHA.id] = [LARGE];
     await answer(true);
@@ -867,9 +1099,11 @@ describe('safe reconciliation and recovery', () => {
 
   it('leaves the confirmed list alone if local persistence fails', async () => {
     profiles([BETA_TWO]);
-    const props = renderSection({ settings: alphaSettings(BETA_TWO) });
+    const session = renderPages('agents', { settings: alphaSettings(BETA_TWO) });
     await settle();
-    props.onUiChange.mockRejectedValueOnce(new Error('save failed'));
+    session.openAgent(ALPHA);
+    await settle();
+    session.onUiChange.mockRejectedValueOnce(new Error('save failed'));
     buttonByText(fallback(), 'Remove').click();
     await settle();
     await answer(true);
@@ -882,12 +1116,13 @@ describe('safe reconciliation and recovery', () => {
     profiles([BETA_TWO]);
     const pending = pendingChain();
     ipc.setAgentFallbackChain.mockReturnValueOnce(pending.promise);
-    renderSection({ settings: globalSettings(LARGE) });
+    const session = renderPages('agents', { settings: globalSettings(LARGE) });
     await settle();
-    buttonByText(fallback(), 'Use global').click();
+    session.openAgent(ALPHA);
+    await settle();
+    buttonByText(fallback(), "Use Iris's").click();
     await settle();
     expect(text(fallback())).toContain('Updating Local Host');
-    expect(text(fallback())).not.toContain('In use');
     expect(rows()).toEqual(['beta-two']);
     pending.reject(new Error('HTTP 409'));
     await settle();
@@ -904,9 +1139,11 @@ describe('safe reconciliation and recovery', () => {
     profiles([BETA_TWO]);
     ipc.setAgentFallbackChain.mockRejectedValueOnce(new Error('timeout'));
     ipc.getHostsHealth.mockResolvedValue([{ hostId: ALPHA.hostId, online: true }]);
-    const props = renderSection({ settings: globalSettings(LARGE) });
+    const session = renderPages('agents', { settings: globalSettings(LARGE) });
     await settle();
-    buttonByText(fallback(), 'Use global').click();
+    session.openAgent(ALPHA);
+    await settle();
+    buttonByText(fallback(), "Use Iris's").click();
     await settle();
     ipc.getModelOptions.mockResolvedValue(REMOTE_OPTIONS);
     buttonByText(fallback(), 'Retry with').click();
@@ -914,7 +1151,7 @@ describe('safe reconciliation and recovery', () => {
     expect(text(dialog())).toMatch(/Alpha on Local Host.*Beta Two/);
     await answer(false);
     expect(ipc.setAgentFallbackChain).toHaveBeenCalledExactlyOnceWith(ALPHA.id, [LARGE]);
-    expect(props.onUiChange).toHaveBeenCalledTimes(1);
+    expect(session.onUiChange).toHaveBeenCalledTimes(1);
     expect(rows()).toEqual(['beta-two']);
     buttonByText(fallback(), 'Retry clearing').click();
     await settle();
@@ -928,8 +1165,12 @@ describe('safe reconciliation and recovery', () => {
     profiles([BETA_TWO]);
     ipc.setAgentFallbackChain.mockRejectedValueOnce(new Error('timeout'));
     ipc.getHostsHealth.mockResolvedValue([{ hostId: ALPHA.hostId, online: true }]);
-    const props = renderSection({ settings: alphaSettings(BETA_TWO) });
+    const session = renderPages('agents', { settings: alphaSettings(BETA_TWO) });
     await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    session.openAgent(ALPHA);
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
     buttonByText(fallback(), 'Remove').click();
     await vi.advanceTimersByTimeAsync(0);
     settleConfirmDialog(true);
@@ -941,7 +1182,7 @@ describe('safe reconciliation and recovery', () => {
     settleConfirmDialog(false);
     await vi.advanceTimersByTimeAsync(25000);
     expect(rows()).toEqual(['beta-two']);
-    expect(props.onUiChange).toHaveBeenCalledTimes(1);
+    expect(session.onUiChange).toHaveBeenCalledTimes(1);
     expect(ipc.setAgentFallbackChain).toHaveBeenCalledTimes(1);
   });
 });
@@ -970,9 +1211,9 @@ describe('sub-agent default model & reasoning effort', () => {
 
   const subRow = (agent = ALPHA) => card(agent).querySelector<HTMLElement>('[data-agent-subagent]')!;
 
-  it('defaults to Same as agent + Inherit effort globally and syncs global effort-only overrides to inheriting hosts', async () => {
+  it('defaults to Same as agent + Inherit effort globally and syncs global effort-only overrides to inheriting gateways', async () => {
     const state = delegationProfiles();
-    const props = renderSection();
+    const session = renderPages('models');
     await settle();
 
     const globalRow = globalBlock().querySelector<HTMLElement>('[data-global-subagent]')!;
@@ -984,7 +1225,7 @@ describe('sub-agent default model & reasoning effort', () => {
     effortSelect.dispatchEvent(new Event('change', { bubbles: true }));
     await settle();
 
-    expect(lastSaved(props).global.subagentModel).toEqual({ model: null, reasoningEffort: 'low' });
+    expect(lastSaved(session).global.subagentModel).toEqual({ model: null, reasoningEffort: 'low' });
     expect(ipc.setAgentDelegationDefaults.mock.calls).toEqual([
       [ALPHA.id, { model: null, reasoningEffort: 'low' }],
       [BETA.id, { model: null, reasoningEffort: 'low' }],
@@ -993,16 +1234,13 @@ describe('sub-agent default model & reasoning effort', () => {
     expect(state[BETA.id]).toEqual({ model: null, reasoningEffort: 'low' });
   });
 
-  it('syncs a pinned global model only where offered and leaves host-drifted agents untouched', async () => {
+  it("syncs a pinned global model only where offered and leaves gateway-drifted agents untouched, supporting Keep it and Use Iris's", async () => {
     const state = delegationProfiles(
       { model: null, reasoningEffort: null },
       { model: GAMMA, reasoningEffort: 'high' }, // drifted directly on Remote Host
     );
-    const props = renderSection();
+    const session = renderPages('models');
     await settle();
-
-    expect(subRow(BETA).getAttribute('data-agent-subagent')).toBe('host');
-    expect(subRow(BETA).querySelector('[data-agent-subagent-host-differs]')).not.toBeNull();
 
     // Pick Beta Two globally (with Inherit effort preserved).
     await pick(
@@ -1010,7 +1248,7 @@ describe('sub-agent default model & reasoning effort', () => {
       'Provider Beta',
       'Beta Two',
     );
-    expect(lastSaved(props).global.subagentModel).toEqual({ model: BETA_TWO, reasoningEffort: null });
+    expect(lastSaved(session).global.subagentModel).toEqual({ model: BETA_TWO, reasoningEffort: null });
     // Only Alpha (inheriting) was updated; drifted Beta was left untouched.
     expect(ipc.setAgentDelegationDefaults).toHaveBeenCalledExactlyOnceWith(ALPHA.id, {
       model: BETA_TWO,
@@ -1018,10 +1256,18 @@ describe('sub-agent default model & reasoning effort', () => {
     });
     expect(state[BETA.id]).toEqual({ model: GAMMA, reasoningEffort: 'high' });
 
-    // Keep host setting on Beta adopts it in Iris without writing to Beta's host.
+    // Open Beta's real AgentDetailPage: shows Set on the gateway with Keep it and Use Iris's.
+    session.showAgents();
+    await settle();
+    session.openAgent(BETA);
+    await settle();
+    expect(subRow(BETA).getAttribute('data-agent-subagent')).toBe('host');
+    expect(subRow(BETA).querySelector('[data-agent-subagent-host-differs]')).not.toBeNull();
+
+    // Keep it adopts Beta's gateway setting in Iris without writing to Beta's gateway.
     subRow(BETA).querySelector<HTMLButtonElement>('[data-agent-adopt-subagent]')!.click();
     await settle();
-    expect(lastSaved(props).agents).toContainEqual({
+    expect(lastSaved(session).agents).toContainEqual({
       hostId: BETA.hostId,
       agentId: BETA.id,
       defaultModel: null,
@@ -1031,10 +1277,10 @@ describe('sub-agent default model & reasoning effort', () => {
     });
     expect(ipc.setAgentDelegationDefaults).toHaveBeenCalledTimes(1);
 
-    // Use global on Beta clears its override and falls back to model: null (since Beta lacks Beta Two).
+    // Reset clears Beta's override and falls back to model: null (since Beta lacks Beta Two).
     subRow(BETA).querySelector<HTMLButtonElement>('[data-agent-clear-subagent]')!.click();
     await settle();
-    expect(lastSaved(props).agents).toEqual([]);
+    expect(lastSaved(session).agents).toEqual([]);
     expect(ipc.setAgentDelegationDefaults).toHaveBeenLastCalledWith(BETA.id, {
       model: null,
       reasoningEffort: null,
@@ -1044,12 +1290,14 @@ describe('sub-agent default model & reasoning effort', () => {
 
   it('supports per-agent explicit Same as agent override despite a global sub-agent model', async () => {
     delegationProfiles({ model: BETA_ONE, reasoningEffort: 'medium' }, { model: BETA_ONE, reasoningEffort: 'medium' });
-    const props = renderSection({
+    const session = renderPages('agents', {
       settings: {
         global: { defaultModel: null, fallbackModels: [], subagentModel: { model: BETA_ONE, reasoningEffort: 'medium' } },
         agents: [],
       },
     });
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
 
     // Open Alpha's sub-agent picker and click "Same as agent".
@@ -1059,7 +1307,7 @@ describe('sub-agent default model & reasoning effort', () => {
     await settle();
 
     // Alpha now overrides global with model: null (effort carried as medium, editable via compact Effort select).
-    expect(lastSaved(props).agents[0].subagentModel).toEqual({ model: null, reasoningEffort: 'medium' });
+    expect(lastSaved(session).agents[0].subagentModel).toEqual({ model: null, reasoningEffort: 'medium' });
     expect(ipc.setAgentDelegationDefaults).toHaveBeenLastCalledWith(ALPHA.id, {
       model: null,
       reasoningEffort: 'medium',
@@ -1072,7 +1320,7 @@ describe('sub-agent default model & reasoning effort', () => {
     await settle();
 
     // Explicit { model: null, reasoningEffort: null } override is retained so Alpha stays Same as agent.
-    expect(lastSaved(props).agents[0].subagentModel).toEqual({ model: null, reasoningEffort: null });
+    expect(lastSaved(session).agents[0].subagentModel).toEqual({ model: null, reasoningEffort: null });
     expect(ipc.setAgentDelegationDefaults).toHaveBeenLastCalledWith(ALPHA.id, {
       model: null,
       reasoningEffort: null,
@@ -1082,9 +1330,9 @@ describe('sub-agent default model & reasoning effort', () => {
   const differing = () =>
     [...globalBlock().querySelectorAll<HTMLElement>('[data-differs-agent]')].map((el) => el.dataset.differsAgent);
 
-  it('names the agents that do not follow the global row, and matches one on request', async () => {
+  it('names the agents that do not follow the global row on Models, and matches one on request', async () => {
     const state = delegationProfiles(undefined, { model: GAMMA, reasoningEffort: 'max' });
-    renderSection();
+    renderPages('models');
     await settle();
 
     expect(differing()).toEqual([BETA.id]);
@@ -1105,7 +1353,7 @@ describe('sub-agent default model & reasoning effort', () => {
 
   it('keeps naming an agent whose different setting is saved in Iris, and drops it on Match', async () => {
     delegationProfiles({ model: LARGE, reasoningEffort: null });
-    const props = renderSection({
+    const session = renderPages('models', {
       settings: {
         ...EMPTY_AGENT_SETTINGS,
         agents: [
@@ -1125,13 +1373,13 @@ describe('sub-agent default model & reasoning effort', () => {
 
     buttonByText(globalBlock().querySelector(`[data-differs-agent="${ALPHA.id}"]`)!, 'Match').click();
     await settle();
-    expect(lastSaved(props).agents).toEqual([]);
+    expect(lastSaved(session).agents).toEqual([]);
     expect(differing()).toEqual([]);
   });
 
-  it('does not call an agent different because its host lacks the global model', async () => {
+  it('does not call an agent different because its gateway lacks the global model', async () => {
     delegationProfiles({ model: BETA_TWO, reasoningEffort: null }, { model: null, reasoningEffort: null });
-    renderSection({
+    renderPages('models', {
       settings: {
         ...EMPTY_AGENT_SETTINGS,
         global: { ...EMPTY_AGENT_SETTINGS.global, subagentModel: { model: BETA_TWO, reasoningEffort: null } },
@@ -1143,26 +1391,28 @@ describe('sub-agent default model & reasoning effort', () => {
 
   it('says which agents it could not check', async () => {
     delegationProfiles();
-    const answer = ipc.getAgentDelegationDefaults.getMockImplementation()!;
+    const answerImpl = ipc.getAgentDelegationDefaults.getMockImplementation()!;
     ipc.getAgentDelegationDefaults.mockImplementation(async (id: string) => {
       if (id === BETA.id) throw new Error('offline');
-      return answer(id);
+      return answerImpl(id);
     });
-    renderSection();
+    renderPages('models');
     await settle();
     expect(differing()).toEqual([]);
     expect(text(globalBlock().querySelector('[data-global-subagent-unverified]'))).toContain('Could not check: Beta.');
   });
 
   it('degrades cleanly when bridgeAvailable is false', async () => {
-    renderSection();
+    const session = renderPages('agents');
+    await settle();
+    session.openAgent(ALPHA);
     await settle();
     expect(subRow(ALPHA).getAttribute('data-agent-host-delegation')).toBe('absent');
     expect(text(subRow(ALPHA))).toContain('keeps its own sub-agent settings');
     expect(ipc.setAgentDelegationDefaults).not.toHaveBeenCalled();
   });
 
-  it('never overwrites a host with a custom-endpoint sub-agent setup on global edits', async () => {
+  it('never overwrites a gateway with a custom-endpoint sub-agent setup on global edits', async () => {
     ipc.getAgentDelegationDefaults.mockImplementation(async (id: string) =>
       id === ALPHA.id
         ? {
@@ -1185,14 +1435,12 @@ describe('sub-agent default model & reasoning effort', () => {
     ipc.setAgentDelegationDefaults.mockImplementation(async (_id: string, next: SubagentModelConfig) =>
       readyDefaults(next),
     );
-    renderSection();
+    const session = renderPages('models');
     await settle();
 
-    expect(subRow(BETA).getAttribute('data-agent-subagent')).toBe('host');
-    expect(subRow(BETA).querySelector('[data-agent-subagent-host-differs]')).not.toBeNull();
     // Named beside the global row, without an action that could not be carried out.
     const differs = globalBlock().querySelector<HTMLElement>(`[data-differs-agent="${BETA.id}"]`)!;
-    expect(text(differs)).toContain('a custom endpoint set on the host');
+    expect(text(differs)).toContain('a custom endpoint set on the gateway');
     expect(differs.querySelector('button')).toBeNull();
 
     // Global effort-only edit updates Alpha, never touching Beta's custom endpoint.
@@ -1205,6 +1453,14 @@ describe('sub-agent default model & reasoning effort', () => {
       model: null,
       reasoningEffort: 'low',
     });
+
+    // Opening Beta on Agents shows Set on the gateway + custom endpoint text.
+    session.showAgents();
+    await settle();
+    session.openAgent(BETA);
+    await settle();
+    expect(subRow(BETA).getAttribute('data-agent-subagent')).toBe('host');
+    expect(subRow(BETA).querySelector('[data-agent-subagent-host-differs]')).not.toBeNull();
   });
 });
 
@@ -1266,9 +1522,9 @@ describe('computer use model settings', () => {
   const cuRow = (agent = ALPHA) =>
     card(agent).querySelector<HTMLElement>('[data-agent-computer-use]')!;
 
-  it('syncs global computer-use model and activation to inheriting hosts and skips hosts that do not offer it', async () => {
+  it('syncs global computer-use model and activation to inheriting gateways and skips gateways that do not offer it', async () => {
     const state = toolRouteProfiles();
-    const props = renderSection();
+    const session = renderPages('models');
     await settle();
 
     // Pick Beta Two globally (offered on Alpha, not offered on Beta).
@@ -1277,7 +1533,7 @@ describe('computer use model settings', () => {
       'Provider Beta',
       'Beta Two',
     );
-    expect(lastSaved(props).global.computerUse).toMatchObject({
+    expect(lastSaved(session).global.computerUse).toMatchObject({
       enabled: true,
       model: BETA_TWO,
       includeBuiltinTools: true,
@@ -1288,22 +1544,26 @@ describe('computer use model settings', () => {
       expect.objectContaining({ enabled: true, model: BETA_TWO, activation: 'second_call' }),
     );
     expect(state[BETA.id]).toBeNull();
-    expect(text(card(BETA).querySelector('[data-agent-warning="computer-use"]'))).toContain(
-      'Not offered',
-    );
 
-    // Switch global activation to immediate -> updates Alpha on host too.
+    // Switch global activation to immediate -> updates Alpha on gateway too.
     const activation = globalBlock().querySelector<HTMLSelectElement>(
       '[data-global-computer-use] [data-computer-use-activation]',
     )!;
     activation.value = 'immediate';
     activation.dispatchEvent(new Event('change', { bubbles: true }));
     await settle();
-    expect(lastSaved(props).global.computerUse?.activation).toBe('immediate');
+    expect(lastSaved(session).global.computerUse?.activation).toBe('immediate');
     expect(state[ALPHA.id]?.activation).toBe('immediate');
+
+    // Beta's real AgentDetailPage warns that Remote Host does not offer the global computer-use model.
+    session.showAgents();
+    await settle();
+    session.openAgent(BETA);
+    await settle();
+    expect(text(card(BETA).querySelector('[data-agent-warning="computer-use"]'))).toContain('Not offered');
   });
 
-  it('lets an agent override MCP server chips without overwriting other agents', async () => {
+  it('lets an agent override MCP server chips under Advanced without overwriting other agents', async () => {
     const state = toolRouteProfiles(
       {
         enabled: true,
@@ -1317,7 +1577,7 @@ describe('computer use model settings', () => {
       },
       null,
     );
-    const props = renderSection({
+    const session = renderPages('agents', {
       settings: {
         global: {
           defaultModel: null,
@@ -1337,14 +1597,19 @@ describe('computer use model settings', () => {
       },
     });
     await settle();
+    session.openAgent(ALPHA);
+    await settle();
 
-    // Toggle browser-tools MCP chip on Alpha's card.
-    const chip = cuRow(ALPHA).querySelector<HTMLButtonElement>(
-      '[data-computer-use-mcp="browser-tools"]',
-    )!;
+    // Computer use tools live inside the Advanced disclosure on AgentDetailPage.
+    const adv = document.querySelector<HTMLDetailsElement>('[data-agent-advanced]')!;
+    expect(adv.open).toBe(false);
+    adv.querySelector('summary')!.click();
+    flushSync();
+
+    const chip = adv.querySelector<HTMLButtonElement>('[data-computer-use-mcp="browser-tools"]')!;
     chip.click();
     await settle();
-    expect(lastSaved(props).agents[0].computerUse?.mcpServers).toEqual(['browser-tools']);
+    expect(lastSaved(session).agents[0].computerUse?.mcpServers).toEqual(['browser-tools']);
     expect(state[ALPHA.id]?.mcpServers).toEqual(['browser-tools']);
   });
 
@@ -1366,57 +1631,76 @@ describe('computer use model settings', () => {
 
   it.each([
     ['the bridge is absent', NO_TOOL_ROUTES_PLUGIN],
-    ['the host does not support it', { ...NO_TOOL_ROUTES_PLUGIN, bridgeAvailable: true, writable: true }],
+    ['the gateway does not support it', { ...NO_TOOL_ROUTES_PLUGIN, bridgeAvailable: true, writable: true }],
   ])('hides the setting everywhere when %s, and leaves a saved choice alone', async (_, answer) => {
     ipc.getAgentToolRoutes.mockResolvedValue(answer);
-    const props = renderSection({ settings: SAVED_SETTINGS });
+    const session = renderPages('models', { settings: SAVED_SETTINGS });
     await settle();
     expect(globalRow()).toBeNull();
+
+    session.showAgents();
+    await settle();
+    session.openAgent(ALPHA);
+    await settle();
     expect(cuRow(ALPHA)).toBeNull();
+    session.openAgent(BETA);
+    await settle();
     expect(cuRow(BETA)).toBeNull();
-    expect(props.onUiChange).not.toHaveBeenCalled();
+    expect(session.onUiChange).not.toHaveBeenCalled();
     expect(ipc.setAgentToolRoutes).not.toHaveBeenCalled();
   });
 
-  it('shows it only on the agent whose host supports it, and under All agents', async () => {
+  it('shows it only on the agent whose gateway supports it, and under All agents on Models', async () => {
     ipc.getAgentToolRoutes.mockImplementation(async (id: string) =>
       readyToolRoutes(null, { supported: id === ALPHA.id }),
     );
-    renderSection();
+    const session = renderPages('models');
     expect(globalRow()).toBeNull(); // nothing has answered yet
     await settle();
     expect(globalRow()).not.toBeNull();
+
+    session.showAgents();
+    await settle();
+    session.openAgent(ALPHA);
+    await settle();
     expect(cuRow(ALPHA)).not.toBeNull();
+    session.openAgent(BETA);
+    await settle();
     expect(cuRow(BETA)).toBeNull();
   });
 
-  it('stays hidden while a host has never answered', async () => {
+  it('stays hidden while a gateway has never answered', async () => {
     ipc.getAgentToolRoutes.mockRejectedValue(new Error('offline'));
-    renderSection({ settings: SAVED_SETTINGS });
+    const session = renderPages('models', { settings: SAVED_SETTINGS });
     await settle();
     expect(globalRow()).toBeNull();
+    session.showAgents();
+    await settle();
+    session.openAgent(ALPHA);
+    await settle();
     expect(cuRow(ALPHA)).toBeNull();
   });
 
-  it('keeps the row when a supporting host drops out while the page is open', async () => {
+  it('keeps the row when a supporting gateway drops out while the page is open', async () => {
     toolRouteProfiles(SAVED, null);
-    renderSection({ settings: SAVED_SETTINGS });
+    const session = renderPages('agents', { settings: SAVED_SETTINGS });
     await settle();
+    session.openAgent(ALPHA);
+    await settle();
+
     ipc.getAgentToolRoutes.mockRejectedValue(new Error('offline'));
-    // An edit re-reads the hosts first, and now cannot.
-    const activation = globalBlock().querySelector<HTMLSelectElement>(
-      '[data-global-computer-use] [data-computer-use-activation]',
-    )!;
+    // An edit re-reads the gateway first, and now cannot.
+    const activation = cuRow(ALPHA).querySelector<HTMLSelectElement>('[data-computer-use-activation]')!;
     activation.value = 'immediate';
     activation.dispatchEvent(new Event('change', { bubbles: true }));
     await settle();
-    expect(globalRow()).not.toBeNull();
+    expect(cuRow(ALPHA)).not.toBeNull();
     expect(text(cuRow(ALPHA))).toContain('Could not verify computer-use settings');
   });
 });
 
 describe('host-batched loading and isolation', () => {
-  it('loads a multi-host roster with exactly one bundled RPC per host instead of 5xN individual calls', async () => {
+  it('loads a multi-gateway roster with exactly one bundled RPC per gateway instead of 5xN individual calls', async () => {
     const hosts: HostConfig[] = [
       { id: 'host-0', name: 'Host 0', baseUrl: 'http://127.0.0.1:19000', secretRef: 'iris:host:host-0' },
       { id: 'host-1', name: 'Host 1', baseUrl: 'http://127.0.0.1:19001', secretRef: 'iris:host:host-1' },
@@ -1444,10 +1728,10 @@ describe('host-batched loading and isolation', () => {
       })),
     );
 
-    renderSection({ hosts, agents });
+    renderPages('agents', { hosts, agents });
     await settle();
 
-    // Count guard: 12 agents across 3 hosts -> 3 host-batched RPCs, 0 direct per-agent reads.
+    // Count guard: 12 agents across 3 gateways -> 3 gateway-batched RPCs, 0 direct per-agent reads.
     expect(ipc.getAgentModelsBundle).toHaveBeenCalledTimes(3);
     expect(ipc.getAgentModelsBundle.mock.calls.map(([ids]) => ids)).toEqual([
       ['agent-0-0', 'agent-0-1', 'agent-0-2', 'agent-0-3'],
@@ -1458,10 +1742,10 @@ describe('host-batched loading and isolation', () => {
     expect(ipc.getAgentFallbackChain).not.toHaveBeenCalled();
     expect(ipc.getAgentDelegationDefaults).not.toHaveBeenCalled();
     expect(ipc.getAgentToolRoutes).not.toHaveBeenCalled();
-    expect(document.querySelectorAll('[data-agent-card]')).toHaveLength(12);
+    expect(document.querySelectorAll('[data-agent-row]')).toHaveLength(12);
   });
 
-  it('renders healthy hosts immediately while another host bundle is still pending', async () => {
+  it('renders healthy gateways immediately while another gateway bundle is still pending', async () => {
     let resolveHung: ((value: unknown) => void) | null = null;
     ipc.getAgentModelsBundle.mockImplementation((agentIds: string[]) => {
       if (agentIds.includes(BETA.id)) {
@@ -1482,16 +1766,18 @@ describe('host-batched loading and isolation', () => {
       );
     });
 
-    renderSection();
+    const session = renderPages('agents');
     await settle();
 
-    // Local host is already rendered while Remote host is still hung.
+    // Local gateway is already rendered while Remote gateway is still hung.
+    session.openAgent(ALPHA);
+    await settle();
     expect(text(card(ALPHA).querySelector('[data-agent-default] [data-model-picker-trigger]'))).toMatch(
-      /Alpha Small.*host default/,
+      /Alpha Small.*Gateway default/,
     );
     expect(resolveHung).not.toBeNull();
 
-    // Resolving the slow host later populates its card without disturbing Alpha.
+    // Resolving the slow gateway later populates Beta without disturbing Alpha.
     resolveHung!([
       {
         agentId: BETA.id,
@@ -1504,12 +1790,14 @@ describe('host-batched loading and isolation', () => {
       },
     ]);
     await settle();
+    session.openAgent(BETA);
+    await settle();
     expect(text(card(BETA).querySelector('[data-agent-default] [data-model-picker-trigger]'))).toMatch(
-      /Beta One.*host default/,
+      /Beta One.*Gateway default/,
     );
   });
 
-  it('keeps distinct per-agent catalogs isolated when two profiles share one host', async () => {
+  it('keeps distinct per-agent catalogs isolated when two profiles share one gateway', async () => {
     const alphaTwo: AgentConfig = { ...ALPHA, id: 'agent-alpha-2', profile: 'alt', name: 'Alpha Two' };
     ipc.getAgentModelsBundle.mockResolvedValueOnce([
       {
@@ -1532,15 +1820,19 @@ describe('host-batched loading and isolation', () => {
       },
     ]);
 
-    renderSection({ hosts: [HOSTS[0]], agents: [ALPHA, alphaTwo] });
+    const session = renderPages('agents', { hosts: [HOSTS[0]], agents: [ALPHA, alphaTwo] });
     await settle();
 
     expect(ipc.getAgentModelsBundle).toHaveBeenCalledTimes(1);
+    session.openAgent(ALPHA);
+    await settle();
     expect(text(card(ALPHA).querySelector('[data-agent-default] [data-model-picker-trigger]'))).toMatch(
-      /Alpha Small.*host default/,
+      /Alpha Small.*Gateway default/,
     );
+    session.openAgent(alphaTwo);
+    await settle();
     expect(text(card(alphaTwo).querySelector('[data-agent-default] [data-model-picker-trigger]'))).toMatch(
-      /Beta One.*host default/,
+      /Beta One.*Gateway default/,
     );
   });
 
@@ -1553,11 +1845,11 @@ describe('host-batched loading and isolation', () => {
         }),
     );
 
-    renderSection();
+    renderPages('agents');
     await settle();
     expect(resolvers).toHaveLength(2);
 
-    // Unmount before either host finishes.
+    // Unmount before either gateway finishes.
     for (const component of mounted.splice(0)) unmount(component);
     resolvers[0]([
       {
@@ -1582,6 +1874,6 @@ describe('host-batched loading and isolation', () => {
       },
     ]);
     await settle();
-    expect(document.querySelector('[data-agent-card]')).toBeNull();
+    expect(document.querySelector('[data-agent-row]')).toBeNull();
   });
 });

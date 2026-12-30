@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { customEndpoints } from '../../ipc';
   import type {
     CustomEndpoint,
@@ -232,9 +232,15 @@
     }
   }
 
+  let lastLoadedAgentId: string | null = null;
   $effect(() => {
-    void agentId;
+    const currentAgent = agentId;
     void refreshToken;
+    const agentChanged = currentAgent !== lastLoadedAgentId;
+    lastLoadedAgentId = currentAgent;
+    if (!agentChanged && untrack(() => editing || runtimeEndpoint !== null)) {
+      return;
+    }
     void load();
   });
 
@@ -330,9 +336,15 @@
             </div>
           {/if}
         </div>
-        <span class="rounded-full px-2 py-0.5 text-[11px] font-medium {provider.authenticated === false ? 'iris-pill iris-dim' : 'iris-tint-ok'}">
-          {provider.authenticated === false ? 'Offline' : 'Loaded'}
-        </span>
+        {#if provider.authenticated === false}
+          <span class="iris-pill iris-dim rounded-full px-2 py-0.5 text-[11px] font-medium">
+            Offline
+          </span>
+        {:else if provider.authenticated === true && models.length > 0}
+          <span class="iris-tint-ok rounded-full px-2 py-0.5 text-[11px] font-medium">
+            Loaded
+          </span>
+        {/if}
       </div>
     {/each}
     <p class="px-4 py-3 text-xs iris-muted">
