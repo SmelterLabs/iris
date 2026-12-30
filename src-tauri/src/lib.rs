@@ -1,4 +1,5 @@
 pub mod account_pool;
+pub mod account_usage;
 pub mod custom_endpoints;
 #[cfg(feature = "desktop")]
 pub mod local_models;
@@ -2203,6 +2204,7 @@ pub fn run() {
             restart_resume::get_restart_resume_state,
             restart_resume::run_restart_resume,
             account_pool::get_account_pool,
+            account_usage::get_account_usage,
             gpu::get_host_gpus,
             voice::voice_live,
             microphone::reset_microphone_permission,

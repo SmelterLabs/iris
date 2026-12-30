@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Account usage in the status bar shows real figures:** the optional **Used** strip showed a dash for every provider, and could call an account limited because of an error from long ago. It now shows how much of each subscription's limit is used, as Hermes reports it, for the account in use and the limit closest to being reached. It turns amber from 80% and red from 95%; hover a figure for every limit and when it resets. Providers that report no limits, such as API keys, are left out. **Settings → Status** shows the same.
 - **The gateway on this computer no longer stays "behind" after an update:** Files that an earlier bridge plugin version had left in its folder made an up-to-date plugin look different. Iris now removes them when it syncs the plugin.
 - **"Plugin updated" clears by itself:** The notice in the status bar and in **Hosts & gateways** goes away ten minutes after every gateway is updated, also when Iris is restarted in between. A waiting or failed gateway keeps it.
 - **Settings no longer calls an updated gateway "behind":** After a successful gateway update, **Gateways** in the Settings list said **Plugin behind** as long as the "Plugin updated" notice was shown. It now says **Plugin behind**, **Plugin updating** or **Update failed** only when that is so, and the status bar names a gateway that is still behind even right after another one was updated.

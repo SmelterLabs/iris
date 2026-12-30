@@ -1648,6 +1648,22 @@ pub async fn get_model_options_native(
     }
 }
 
+/// The answer to `model.options` as the gateway sent it; `None` without a native connection.
+pub async fn get_raw_model_options_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+) -> Result<Option<Value>, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Ok(None);
+    };
+    host_link
+        .rpc_call(profile.as_deref(), "model.options", json!({}), RPC_TIMEOUT)
+        .await
+        .map(Some)
+        .map_err(map_native_err)
+}
+
 pub async fn list_skills_native(
     state: &AppState,
     cfg: &IrisConfig,

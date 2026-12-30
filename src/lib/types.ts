@@ -1705,6 +1705,35 @@ export interface ProviderAccountPool {
   accounts: PooledAccount[];
 }
 
+/** One plan limit, such as the 5-hour or weekly one. */
+export interface UsageWindow {
+  label: string;
+  /** 0..100. */
+  usedPercent: number;
+  resetsAt: string | null;
+  /** `model` caps one model family only; anything else caps the whole account. */
+  scope: string;
+}
+
+export interface AccountUsage {
+  /** Non-secret id of the login; empty for a provider's only login. */
+  id: string;
+  label: string;
+  /** `ready`, `limited`, `unknown` or `unavailable`. */
+  state: string;
+  resetsAt: string | null;
+  windows: UsageWindow[];
+  /** Set when the gateway sent an earlier reading. */
+  asOf: string | null;
+}
+
+export interface ProviderUsage {
+  provider: string;
+  name: string;
+  /** In the order Hermes tries them. */
+  accounts: AccountUsage[];
+}
+
 export interface AccountPoolSnapshot {
   bridgeAvailable: boolean;
   agentId: string;

@@ -7,6 +7,7 @@ import {
 } from './transport';
 import type {
   AccountPoolSnapshot,
+  ProviderUsage,
   AgentModelsBundleItem,
   AgentModelsBundleResponse,
   AgentSettings,
@@ -1076,6 +1077,12 @@ export async function applyAppUpdate(
 }
 
 // --- Stock Hermes account pool (iris-gateway-bridge) ---
+
+/** How much of each signed-in subscription is used, for the providers that report it. */
+export async function getAccountUsage(agentId: string): Promise<ProviderUsage[]> {
+  if (!hasBackendRuntime()) return [];
+  return invokeCommand<ProviderUsage[]>('get_account_usage', { agentId });
+}
 
 export async function getAccountPool(agentId?: string | null): Promise<AccountPoolSnapshot> {
   if (!hasBackendRuntime()) {

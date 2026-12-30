@@ -14,6 +14,7 @@ import type {
   PersistedMessage,
   ProjectConfig,
   ProviderAuthSnapshot,
+  ProviderUsage,
   SkillInfo,
 } from '../types';
 
@@ -785,6 +786,33 @@ export function previewModelOptions(): ModelOptionsResponse {
       },
     ],
   };
+}
+
+export function previewAccountUsage(nowMs = Date.now()): ProviderUsage[] {
+  const inHours = (hours: number) => new Date(nowMs + hours * 3_600_000).toISOString();
+  const window = (label: string, usedPercent: number, hours: number) => ({
+    label, usedPercent, resetsAt: inHours(hours), scope: 'account',
+  });
+  return [
+    {
+      provider: 'anthropic',
+      name: 'Anthropic',
+      accounts: [
+        {
+          id: 'sample-main', label: 'Main', state: 'ready', resetsAt: null, asOf: null,
+          windows: [window('Current session', 38, 3), window('Current week', 55, 70)],
+        },
+        { id: 'sample-spare', label: 'Spare', state: 'limited', resetsAt: inHours(5), asOf: null, windows: [] },
+      ],
+    },
+    {
+      provider: 'openai',
+      name: 'OpenAI',
+      accounts: [
+        { id: '', label: '', state: 'ready', resetsAt: null, asOf: null, windows: [window('Weekly', 84, 40)] },
+      ],
+    },
+  ];
 }
 
 export const PREVIEW_SKILLS: SkillInfo[] = [

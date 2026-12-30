@@ -104,9 +104,11 @@ it('calls the backend for the turn, not for each streamed piece', async () => {
   // The end of the turn reads again what the turn can have changed.
   send('run.completed', { output: 'Done', usage: { input_tokens: 10, output_tokens: PIECES } });
   await settle(25);
-  const after = calls();
-  // Turn completion refreshes account pool and jobs; capabilities/routing stay cached per agent.
-  for (const name of ['getAccountPool', 'listAgentJobs']) {
-    expect([name, after[name] > during[name]]).toEqual([name, true]);
-  }
+  let after = calls();
+  // Turn completion refreshes the jobs; capabilities/routing stay cached per agent.
+  expect(after.listAgentJobs).toBeGreaterThan(during.listAgentJobs);
+  // Account usage follows too, at most once a minute.
+  await settle(60_000);
+  after = calls();
+  expect(after.getAccountUsage).toBeGreaterThan(during.getAccountUsage);
 });

@@ -65,7 +65,6 @@
     getRun,
     getSession,
     getSessionLinks,
-    getAccountPool,
     getRestartResumeState,
     getSessionMessages,
     getSessionSeen,
@@ -310,11 +309,10 @@
     parseHiddenStatusItems,
     parseStatusBarAccountUsage,
     updateAvailable as appUpdateAvailable,
-    summarizeAccountUsage,
     toSessionMetricsView,
-    type ProviderUsageSummary,
     type SessionMetricsView,
   } from './lib/statusBar';
+  import { AccountUsageFeed } from './lib/accountUsageFeed.svelte';
   import { railRequests } from './lib/railRequests.svelte';
   import { settingsFocus } from './lib/settings/settingsFocus.svelte';
   import { terminalAvailable } from './lib/terminalIpc';
@@ -536,8 +534,7 @@
   /** Items taken off the status bar from its right-click menu. */
   let statusBarHiddenItems = $state<string[]>([]);
   let statusBarAccountUsage = $state(DEFAULT_STATUS_BAR_ACCOUNT_USAGE);
-  let accountUsageItems = $state<ProviderUsageSummary[]>([]);
-  let refreshingAccountUsage = $state(false);
+  const accountUsageFeed = new AccountUsageFeed();
   let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
   let updateChannel = $state<UpdateChannel>(DEFAULT_UPDATE_CHANNEL);
   let autoResumeAfterRestart = $state(DEFAULT_AUTO_RESUME_AFTER_RESTART);
@@ -712,35 +709,8 @@
     };
   }
 
-  let accountUsageRequestSeq = 0;
-  let accountUsageInFlightAgentId: string | null = null;
-
-  async function refreshAccountUsage(requestedAgentId?: string | null) {
-    const agentId = requestedAgentId ?? selectedSession?.agentId ?? bootstrap?.config.agents[0]?.id ?? null;
-    if (!agentId) {
-      accountUsageRequestSeq += 1;
-      accountUsageInFlightAgentId = null;
-      refreshingAccountUsage = false;
-      accountUsageItems = [];
-      return;
-    }
-    if (refreshingAccountUsage && accountUsageInFlightAgentId === agentId) return;
-    const seq = ++accountUsageRequestSeq;
-    accountUsageInFlightAgentId = agentId;
-    refreshingAccountUsage = true;
-    try {
-      const snapshot = await getAccountPool(agentId);
-      if (seq !== accountUsageRequestSeq) return;
-      accountUsageItems = summarizeAccountUsage(snapshot);
-    } catch {
-      if (seq !== accountUsageRequestSeq) return;
-      accountUsageItems = [];
-    } finally {
-      if (seq === accountUsageRequestSeq) {
-        accountUsageInFlightAgentId = null;
-        refreshingAccountUsage = false;
-      }
-    }
+  function refreshAccountUsage() {
+    if (accountUsageAgentId) accountUsageFeed.refresh(accountUsageAgentId);
   }
 
   const accountUsageAgentId = $derived.by(
@@ -757,7 +727,7 @@
       Boolean(bootstrap);
     const agentId = accountUsageAgentId;
     if (!enabled || !agentId) return;
-    void untrack(() => refreshAccountUsage(agentId));
+    untrack(() => accountUsageFeed.show(agentId));
   });
 
   /** Select a host, or All hosts with null, and remember the choice. */
@@ -6637,8 +6607,8 @@
         statusBarAccountUsage = next;
         void persistUiQuietly();
       }}
-      accountUsage={accountUsageItems}
-      {refreshingAccountUsage}
+      accountUsage={accountUsageFeed.items}
+      refreshingAccountUsage={accountUsageFeed.refreshing}
       onRefreshAccountUsage={refreshAccountUsage}
       gpuHostId={barSession?.hostId ?? null}
       gpuHosts={hostHealth.filter((host) => host.online)}

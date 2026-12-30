@@ -63,6 +63,7 @@ import {
   type SampleBackgroundTask,
   hoursTo,
   previewAccountPool,
+  previewAccountUsage,
   previewConfig,
   previewModelOptions,
   previewProviderAuth,
@@ -2117,6 +2118,7 @@ const handlers: Record<string, Handler> = {
     modelMapOptions: [],
   }),
   get_account_pool: ({ agentId }) => clone(accountPool(agentId)),
+  get_account_usage: () => previewAccountUsage(),
   get_host_gpus: ({ hostId }) => {
     if (!state.config.hosts.some((host) => host.id === hostId)) return [];
     const gb = 1024 ** 3;

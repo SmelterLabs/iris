@@ -370,6 +370,13 @@ Registered like the other bridge routes, each behind the gateway's bearer check.
 
 `get_account_pool`, `set_account_pool_priority`, `reorder_account_pool_credentials`, `rename_account_pool_credential` and `reset_account_pool_cooldowns`, each taking an optional agent id. Without one, or with an unknown one, the first root-profile agent is used, else the first agent. Answers are rebuilt from an allow-list; provider ids are limited to 128 characters of `[A-Za-z0-9._-]`. 404 and 405 come back as `bridgeAvailable: false`.
 
+### Account usage
+
+`get_account_usage` ([`account_usage.rs`](../src-tauri/src/account_usage.rs)) reads the plan limits Hermes attaches to the provider rows of its stock model list (`usage`, `usage_pending`, `limit`; `model.options` or `GET /api/model/options`), so it needs no bridge plugin. Only labels, percentages, reset times, states and Hermes's non-secret account ids go on. It is a command of its own because the figures change all the time while the model catalogs are compared and cached. The error marks of the credential pool are not used: they stay after the error has passed.
+
+- Hermes answers from its cache and fetches in the background. [`accountUsageFeed.svelte.ts`](../src/lib/accountUsageFeed.svelte.ts) therefore looks once more after 8 seconds when the account in use had no current figure. It reads when the agent changes and after a turn, at most once a minute, and never on a timer of its own.
+- [`accountUsage.ts`](../src/lib/accountUsage.ts) picks the account Hermes uses next (the first that is not limited or signed out) and its highest account-wide limit. Limits of a single model are only in the tooltip. An earlier figure stays for up to six hours, or until its reset, while Hermes has no current one.
+
 ### Account surfaces
 
 - **Accounts menu in the top bar ([`AccountSwitcherPill.svelte`](../src/lib/components/AccountSwitcherPill.svelte)):** shown only when the gateway of the selected session's agent (with no session selected, the first root-profile agent) has a provider with more than one pooled account. The pill always reads **Accounts**; its tooltip lists the active account of each such provider. The menu (portaled, `Esc` or a click outside closes it) lists each multi-account provider with its accounts, their status, **Active**, **Refresh** and, when an account is not ready, **Reset cooldowns**. Clicking an account promotes it (`priority`) and then refreshes every session list. The pill re-reads the pool silently when the selected agent changes and every 60 seconds.
