@@ -829,6 +829,18 @@ export function evaluateBridgeUpdateBatch(
   });
 }
 
+/** How long a notice that everything went well stays before it clears by itself. */
+export const BRIDGE_SUCCESS_NOTICE_SECS = 10 * 60;
+
+/** True once every gateway of the batch is updated, so that nothing is left to follow or fix. */
+export function isBridgeUpdateBatchDone(
+  batch: CompanionGatewayUpdateBatch | null | undefined,
+  hostStates: readonly HostHealthStatus[] | null | undefined,
+): boolean {
+  const outcomes = evaluateBridgeUpdateBatch(batch, hostStates);
+  return outcomes.length > 0 && outcomes.every((o) => o.kind === 'updated');
+}
+
 /** Connected hosts whose bridge plugin currently has an active update job (waiting, restarting, etc.). */
 export function activeBridgeUpdateHosts(
   hostStates: readonly HostHealthStatus[] | null | undefined,

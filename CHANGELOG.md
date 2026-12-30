@@ -21,6 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **The gateway on this computer no longer stays "behind" after an update:** Files that an earlier bridge plugin version had left in its folder made an up-to-date plugin look different. Iris now removes them when it syncs the plugin.
+- **"Plugin updated" clears by itself:** The notice in the status bar and in **Hosts & gateways** goes away ten minutes after every gateway is updated. A waiting or failed gateway keeps it.
 - **Bridge plugin self-updates on gateways bound to a single network address (bridge plugin `0.15.1`):** A gateway whose API server listens only on a single LAN or VPN IPv4/IPv6 address can now complete an in-app bridge plugin update in one restart instead of failing a loopback health check and rolling back. The update worker now checks `/health` at the exact plain-HTTP address the running gateway adapter is bound to (using same-family loopback for `0.0.0.0`, `::`, or empty, with proxies and redirects disabled, and falling back to the supervising unit and plugin load marker when the address cannot be determined or uses HTTPS). When a failed update rolls back, a gateway that answers and has loaded a plugin now waits for any running work that started after the restart to finish instead of interrupting it; only a gateway that is actually down is restarted at once.
 
 ## [0.6.0] - 2026-12-29

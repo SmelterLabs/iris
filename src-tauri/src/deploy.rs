@@ -1980,8 +1980,22 @@ fn plugin_sync_file_names(src_dir: &Path) -> Vec<String> {
     names
 }
 
+/// Python files in the installed copy that the checkout no longer has. The plugin's code
+/// fingerprint covers them, so one left behind keeps the host marked as behind. Empty when the
+/// checkout has no Python files at all: it could not be read, and nothing may be removed then.
+fn leftover_plugin_files(dst_dir: &Path, file_names: &[String]) -> Vec<String> {
+    let is_python = |name: &String| name.ends_with(".py");
+    if !file_names.iter().any(is_python) {
+        return Vec::new();
+    }
+    plugin_sync_file_names(dst_dir)
+        .into_iter()
+        .filter(|name| is_python(name) && !file_names.contains(name))
+        .collect()
+}
+
 fn plugin_files_match(src_dir: &Path, dst_dir: &Path, file_names: &[String]) -> bool {
-    if !dst_dir.is_dir() {
+    if !dst_dir.is_dir() || !leftover_plugin_files(dst_dir, file_names).is_empty() {
         return false;
     }
     for name in file_names {
@@ -1997,7 +2011,7 @@ fn plugin_files_match(src_dir: &Path, dst_dir: &Path, file_names: &[String]) -> 
 }
 
 /// Compare the installed plugin with the checkout, byte for byte, over exactly the files a
-/// sync would copy, across the root Hermes home and every non-disabled named profile under
+/// sync would copy or remove, across the root Hermes home and every non-disabled named profile under
 /// `<hermes_home>/profiles/`. This is the source of truth for plugin staleness: it survives
 /// Iris relaunches and does not depend on which commit the running binary was built from.
 fn inspect_installed_plugin(
@@ -2036,7 +2050,8 @@ fn inspect_installed_plugin(
     PluginInstall::Matches
 }
 
-/// Sync non-test top-level files of `plugins/iris-gateway-bridge/` to the Hermes plugins directory.
+/// Sync non-test top-level files of `plugins/iris-gateway-bridge/` to the Hermes plugins directory
+/// and remove Python files the plugin no longer has.
 pub fn sync_plugin_dir(src_dir: &Path, dst_dir: &Path) -> Result<usize, String> {
     if !src_dir.is_dir() {
         return Err(format!(
@@ -2047,10 +2062,11 @@ pub fn sync_plugin_dir(src_dir: &Path, dst_dir: &Path) -> Result<usize, String> 
     fs::create_dir_all(dst_dir)
         .map_err(|e| format!("Failed creating plugin dir {}: {e}", dst_dir.display()))?;
 
+    let file_names = plugin_sync_file_names(src_dir);
     let mut copied = 0usize;
-    for name in plugin_sync_file_names(src_dir) {
-        let path = src_dir.join(&name);
-        let target = dst_dir.join(&name);
+    for name in &file_names {
+        let path = src_dir.join(name);
+        let target = dst_dir.join(name);
         fs::copy(&path, &target).map_err(|e| {
             format!(
                 "Failed copying plugin file {} to {}: {e}",
@@ -2059,6 +2075,11 @@ pub fn sync_plugin_dir(src_dir: &Path, dst_dir: &Path) -> Result<usize, String> 
             )
         })?;
         copied += 1;
+    }
+    for name in leftover_plugin_files(dst_dir, &file_names) {
+        let target = dst_dir.join(name);
+        fs::remove_file(&target)
+            .map_err(|e| format!("Failed removing old plugin file {}: {e}", target.display()))?;
     }
     Ok(copied)
 }
@@ -3412,6 +3433,37 @@ mod tests {
             inspect_installed_plugin(&repo, Some(&home), false),
             PluginInstall::Differs
         );
+    }
+
+    #[test]
+    fn sync_removes_python_files_the_plugin_no_longer_has() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let src = plugin_source_dir(&repo);
+        let home = dir.path().join("home");
+        let dst = installed_plugin_dir(&home);
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("__init__.py"), "VERSION = 2\n").unwrap();
+        sync_plugin_dir(&src, &dst).unwrap();
+
+        fs::write(dst.join("retired.py"), "OLD = 1\n").unwrap();
+        fs::write(dst.join("notes.txt"), "kept\n").unwrap();
+        fs::write(dst.join(".hidden.py"), "kept\n").unwrap();
+        fs::create_dir_all(dst.join("state")).unwrap();
+        fs::write(dst.join("state").join("job.py"), "kept\n").unwrap();
+        assert_eq!(inspect_installed_plugin(&repo, Some(&home), false), PluginInstall::Differs);
+
+        sync_plugin_dir(&src, &dst).unwrap();
+        assert!(!dst.join("retired.py").exists());
+        for kept in ["__init__.py", "notes.txt", ".hidden.py", "state/job.py"] {
+            assert!(dst.join(kept).exists(), "{kept}");
+        }
+        assert_eq!(inspect_installed_plugin(&repo, Some(&home), false), PluginInstall::Matches);
+
+        // A checkout without any Python file could not be read; the installed copy stays whole.
+        fs::remove_file(src.join("__init__.py")).unwrap();
+        sync_plugin_dir(&src, &dst).unwrap();
+        assert!(dst.join("__init__.py").exists());
     }
 
     #[test]

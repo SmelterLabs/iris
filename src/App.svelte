@@ -302,7 +302,9 @@
   import {
     DEFAULT_STATUS_BAR_ACCOUNT_USAGE,
     activeBridgeUpdateHosts,
+    BRIDGE_SUCCESS_NOTICE_SECS,
     evaluateBridgeUpdateBatch,
+    isBridgeUpdateBatchDone,
     hasBehindBridgePlugin,
     mergeSessionMetrics,
     parseHiddenStatusItems,
@@ -4353,6 +4355,19 @@
       clearInterval(timer);
       if (bridgeBatchPollTimer === timer) bridgeBatchPollTimer = null;
     };
+  });
+
+  // Good news clears by itself; a waiting or failed gateway keeps the notice.
+  const doneBridgeBatchStart = $derived(
+    isBridgeUpdateBatchDone(bridgeUpdateBatch, hostHealth) ? bridgeUpdateBatch?.startedAtSecs : null,
+  );
+  $effect(() => {
+    if (doneBridgeBatchStart == null) return;
+    const timer = setTimeout(
+      () => void handleDismissBridgeUpdateBatch(),
+      BRIDGE_SUCCESS_NOTICE_SECS * 1000,
+    );
+    return () => clearTimeout(timer);
   });
   /** A larger window says it in the status bar, which a phone does not have. */
   const updateOnGear = $derived(
