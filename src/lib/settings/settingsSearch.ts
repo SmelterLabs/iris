@@ -45,7 +45,7 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
   { section: 'appearance', label: 'Show message usage', words: 'tokens' },
   { section: 'appearance', label: 'Session list density', words: 'compact comfortable rows' },
   { section: 'appearance', label: 'Menu transparency', words: 'glass solid contrast' },
-  { section: 'appearance', label: 'Status bar', words: 'context cache tokens', bar: true },
+  { section: 'appearance', label: 'Status bar', words: 'gpu versions cache tokens', bar: true },
   { section: 'appearance', label: 'Status bar GPU status', words: 'video memory', bar: true },
   { section: 'appearance', label: 'Status bar account usage', words: 'quota', bar: true },
   { section: 'appearance', label: 'Alerts on this device', words: 'notifications blocked permission test' },
@@ -221,7 +221,7 @@ export function findSettingElement(
     if (el.childElementCount > 0) continue;
     const text = shown(el);
     if (text === result.label || text.startsWith(`${result.label} (`)) {
-      return el.closest<HTMLElement>('.iris-card') ?? el;
+      return el.closest<HTMLElement>('[data-setting-row]') ?? el.closest<HTMLElement>('.iris-card') ?? el;
     }
   }
   return null;

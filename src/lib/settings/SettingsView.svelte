@@ -2,12 +2,15 @@
   import { onMount, tick, untrack, type Snippet } from 'svelte';
   import { viewport } from '../compactViewport.svelte';
   import SidebarIcon from '../components/SidebarIcon.svelte';
+  import SettingsIcon from './SettingsIcon.svelte';
   import {
     SETTINGS_GROUPS,
     STATUS_SECTION,
     settingsSections,
     findSettingsSection,
     neighbourSettingsSectionId,
+    resolveSettingsSectionId,
+    type SettingsSection,
   } from './sections';
   import { findSettingElement, searchSettings, type SettingsSearchResult } from './settingsSearch';
   import type { CompanionGatewayUpdateBatch, HostHealthStatus, UpdateCheckResult } from '../types';
@@ -76,17 +79,28 @@
     if (pageRequest) listOpen = false;
   });
 
-  /** The headings with their pages. A phone has little use for the keyboard shortcuts: they come last. */
-  const groups = $derived.by(() => {
-    const list = SETTINGS_GROUPS.map((name) => ({
+  /** Grouped sections shown under the four headings. */
+  const groups = $derived(
+    SETTINGS_GROUPS.map((name) => ({
       name: name as string,
-      sections: sections.filter((section) => section.group === name && !(viewport.narrow && section.id === 'shortcuts')),
-    }));
-    if (viewport.narrow) {
-      list.push({ name: 'With a keyboard', sections: sections.filter((section) => section.id === 'shortcuts') });
-    }
-    return list;
+      sections: sections.filter((section) => section.group === name),
+    })).filter((group) => group.sections.length > 0),
+  );
+
+  /** Foot-of-list sections (Shortcuts and About). On a phone, Shortcuts comes last. */
+  const footerSections = $derived.by(() => {
+    const items = sections.filter((section) => section.group === null);
+    if (!viewport.narrow) return items;
+    const withoutShortcuts = items.filter((s) => s.id !== 'shortcuts');
+    const shortcuts = items.filter((s) => s.id === 'shortcuts');
+    return [...withoutShortcuts, ...shortcuts];
   });
+
+  /** Visual navigation order matching the rendered sidebar (for arrow keys). */
+  const navOrder = $derived<readonly SettingsSection[]>([
+    ...groups.flatMap((group) => group.sections),
+    ...footerSections,
+  ]);
 
   function openPage(id: string) {
     onSectionChange(id);
@@ -121,7 +135,7 @@
 
   $effect(() => {
     const target = reveal;
-    if (!target || target.sectionId !== active.id) return;
+    if (!target || resolveSettingsSectionId(target.sectionId) !== active.id) return;
     untrack(() => {
       onRevealed?.();
       void tick().then(() => {
@@ -183,12 +197,22 @@
   /** Ends the wait for a setting, or takes its mark away. */
   let stopLooking = () => {};
 
+  /** Open any closed `<details>` (such as an Advanced block) that hides `el`. */
+  function openAncestors(el: HTMLElement) {
+    let details = el.closest('details');
+    while (details) {
+      details.open = true;
+      details = details.parentElement?.closest('details') ?? null;
+    }
+  }
+
   /** Bring the setting into view and mark it briefly, once its page shows it. */
   function showSetting(page: HTMLElement, result: SettingsSearchResult) {
     const mark = () => {
       const el = findSettingElement(page, result);
       if (!el) return false;
       stopLooking();
+      openAncestors(el);
       const offset = el.getBoundingClientRect().top - page.getBoundingClientRect().top;
       page.scrollTop += offset - page.clientHeight / 4;
       el.dataset.settingFound = '';
@@ -213,13 +237,39 @@
     const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
     if (step === 0) return;
     e.preventDefault();
-    const nextId = neighbourSettingsSectionId(active.id, step, sections);
+    const nextId = neighbourSettingsSectionId(active.id, step, navOrder);
     onSectionChange(nextId);
     queueMicrotask(() => {
       rootEl?.querySelector<HTMLElement>(`[data-settings-nav="${nextId}"]`)?.focus();
     });
   }
 </script>
+
+{#snippet navButton(section: SettingsSection)}
+  {@const selected = section.id === active.id}
+  <button
+    type="button"
+    data-settings-nav={section.id}
+    aria-current={selected ? 'page' : undefined}
+    tabindex={selected ? 0 : -1}
+    class="iris-row flex shrink-0 items-center gap-2.5 whitespace-nowrap px-2.5 py-1.5 text-left text-[13px] outline-none max-md:text-[15px] {selected
+      ? 'iris-row-selected font-medium'
+      : 'iris-wash-hover'}"
+    onclick={() => openPage(section.id)}
+  >
+    <SettingsIcon name={section.icon} size={15} class={selected ? 'opacity-100' : 'opacity-80'} />
+    <span class="truncate">{section.label}</span>
+    {#if updateAvailable && section.id === STATUS_SECTION.id}
+      <span class="iris-tint-accent ml-auto rounded-full px-2 py-0.5 text-[11px]" data-settings-update>Update available</span>
+    {/if}
+    {#if bridgeUpdateAvailable && section.id === 'hosts'}
+      <span class="iris-tint-warn ml-auto rounded-full px-2 py-0.5 text-[11px]" data-settings-bridge-update>Plugin behind</span>
+    {/if}
+    {#if viewport.narrow}
+      <SidebarIcon name="chevron" size={12} class="ml-auto iris-dim" />
+    {/if}
+  </button>
+{/snippet}
 
 <div
   bind:this={rootEl}
@@ -230,32 +280,39 @@
 >
   {#if showList}
   <div
-    class="iris-sidebar flex min-h-0 flex-1 flex-col gap-2 p-2 md:w-[220px] md:flex-none md:p-2.5"
+    class="iris-sidebar flex min-h-0 flex-1 flex-col gap-1.5 p-2.5 md:w-[232px] md:flex-none md:px-3 md:py-3.5"
     data-settings-list
   >
     {#if viewport.narrow}
-      <div class="flex shrink-0 items-center justify-between gap-3 pl-2">
+      <div class="flex shrink-0 items-center justify-between gap-3 pl-2 pb-1">
         <h1 class="text-base font-semibold iris-ink">Settings</h1>
         <button type="button" class="iris-control px-3.5" onclick={onClose}>Close</button>
       </div>
     {/if}
-    <input
-      bind:this={searchEl}
-      bind:value={query}
-      type="search"
-      role="combobox"
-      placeholder="Search settings"
-      aria-label="Search settings"
-      aria-autocomplete="list"
-      aria-expanded={searching}
-      aria-controls="settings-results"
-      aria-activedescendant={results.length > 0 ? `settings-result-${highlighted}` : undefined}
-      autocomplete="off"
-      spellcheck="false"
-      class="iris-input w-full shrink-0 px-2.5 py-1.5 text-xs compact:text-[16px]"
-      oninput={() => (highlighted = 0)}
-      onkeydown={handleSearchKeydown}
-    />
+    <div class="relative shrink-0 pb-1">
+      <SidebarIcon
+        name="search"
+        size={13}
+        class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-[calc(50%+2px)] iris-dim"
+      />
+      <input
+        bind:this={searchEl}
+        bind:value={query}
+        type="search"
+        role="combobox"
+        placeholder="Search settings"
+        aria-label="Search settings"
+        aria-autocomplete="list"
+        aria-expanded={searching}
+        aria-controls="settings-results"
+        aria-activedescendant={results.length > 0 ? `settings-result-${highlighted}` : undefined}
+        autocomplete="off"
+        spellcheck="false"
+        class="iris-input w-full py-1.5 pl-8 pr-2.5 text-xs compact:text-[16px]"
+        oninput={() => (highlighted = 0)}
+        onkeydown={handleSearchKeydown}
+      />
+    </div>
     {#if searching}
       <div
         id="settings-results"
@@ -288,7 +345,7 @@
         aria-label="Settings sections"
         onkeydown={handleNavKeydown}
       >
-        {#each groups as group (group.name)}
+        {#each groups as group, groupIndex (group.name)}
           <div
             role="group"
             aria-labelledby="settings-group-{group.name}"
@@ -296,36 +353,31 @@
           >
             <div
               id="settings-group-{group.name}"
-              class="shrink-0 px-2.5 pb-1 pt-3 text-[11px] font-medium iris-dim max-md:text-xs"
+              class="shrink-0 px-2.5 pb-1 text-[11px] font-medium iris-dim max-md:text-xs {groupIndex === 0
+                ? 'pt-2'
+                : 'pt-3.5'}"
             >
               {group.name}
             </div>
             {#each group.sections as section (section.id)}
-              <button
-                type="button"
-                data-settings-nav={section.id}
-                aria-current={section.id === active.id ? 'page' : undefined}
-                tabindex={section.id === active.id ? 0 : -1}
-                class="iris-row shrink-0 whitespace-nowrap px-2.5 py-1.5 text-left text-[13px] outline-none max-md:flex max-md:items-center max-md:gap-2 max-md:text-[15px] {section.id ===
-                active.id
-                  ? 'iris-row-selected'
-                  : 'iris-wash-hover'}"
-                onclick={() => openPage(section.id)}
-              >
-                {section.label}
-                {#if updateAvailable && section.id === STATUS_SECTION.id}
-                  <span class="iris-tint-accent rounded-full px-2 py-0.5 text-[11px]" data-settings-update>Update available</span>
-                {/if}
-                {#if bridgeUpdateAvailable && section.id === 'hosts'}
-                  <span class="iris-tint-warn rounded-full px-2 py-0.5 text-[11px]" data-settings-bridge-update>Plugin behind</span>
-                {/if}
-                {#if viewport.narrow}
-                  <SidebarIcon name="chevron" size={12} class="ml-auto iris-dim" />
-                {/if}
-              </button>
+              {@render navButton(section)}
             {/each}
           </div>
         {/each}
+
+        {#if footerSections.length > 0}
+          <div class="min-h-4 flex-1" aria-hidden="true"></div>
+          <div
+            role="group"
+            aria-label="Reference and about"
+            data-settings-nav-footer
+            class="iris-hairline-t flex shrink-0 flex-col items-stretch gap-0.5 pt-2"
+          >
+            {#each footerSections as section (section.id)}
+              {@render navButton(section)}
+            {/each}
+          </div>
+        {/if}
       </nav>
     {/if}
     <p class="px-2 text-[11px] iris-dim {searching && results.length === 0 ? '' : 'sr-only'}" role="status">
@@ -335,16 +387,13 @@
           : `${results.length} result${results.length === 1 ? '' : 's'}`}
       {/if}
     </p>
-    <div class="mt-auto shrink-0 px-2 pb-1 text-[11px] leading-relaxed iris-dim">
-      {active.id === 'sidebar' ? 'Choose Save after editing a Smart Folder.' : 'Changes are saved as you make them.'}
-    </div>
   </div>
   {/if}
 
   {#if showPage}
   <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-settings-page>
-    <header class="iris-chat-header flex shrink-0 items-center justify-between gap-3 px-4 py-2.5 max-md:gap-1 max-md:px-2 max-md:py-1 sm:px-6">
-      {#if viewport.narrow}
+    {#if viewport.narrow}
+      <div class="iris-chat-header flex shrink-0 items-center justify-between gap-2 px-2 py-1">
         <button
           type="button"
           class="iris-wash-hover iris-focus-ring grid shrink-0 place-items-center rounded-lg iris-dim"
@@ -354,30 +403,46 @@
         >
           <SidebarIcon name="chevron" size={16} class="rotate-180" />
         </button>
-      {/if}
-      <div class="min-w-0 flex-1">
-        <h1 class="truncate text-sm font-semibold iris-ink max-md:text-base">{active.label}</h1>
-        <!-- A small window has no room for the whole line; the pages explain themselves. -->
-        <p class="truncate text-[11px] iris-muted compact:hidden">{active.summary}</p>
+        <button
+          type="button"
+          class="iris-control inline-flex shrink-0 items-center gap-2 px-3 py-1 text-xs"
+          onclick={onClose}
+          title="Close settings (Esc or {shortcutLabel})"
+        >
+          Close
+        </button>
       </div>
-      <button
-        type="button"
-        class="iris-control inline-flex shrink-0 items-center gap-2 px-2.5 py-1 text-[11px]"
-        onclick={onClose}
-        title="Close settings (Esc or {shortcutLabel})"
-      >
-        Close
-        <kbd class="hidden font-mono text-[10px] iris-dim sm:inline compact:hidden">Esc</kbd>
-      </button>
-    </header>
+    {/if}
 
-    <div bind:this={pageEl} class="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
-      <div class="mx-auto w-full max-w-2xl space-y-3">
-        {#if ActiveSection}
-          <ActiveSection {ui} {app} {config} {onUiChange} {onOpenUpdate} onOpenSection={openPage} {onHostHealthUpdate} {bridgeUpdateBatch} {onDismissBridgeUpdateBatch} />
-        {:else}
-          {@render status?.()}
-        {/if}
+    <div bind:this={pageEl} class="min-h-0 flex-1 overflow-y-auto px-4 py-5 pb-16 sm:px-8 sm:py-[30px]">
+      <div class="mx-auto w-full max-w-[740px]" data-settings-column>
+        <header class="mb-[22px] flex items-start justify-between gap-4">
+          <div class="min-w-0 flex-1">
+            <h1 class="text-[21px] font-semibold leading-[1.25] tracking-[-0.01em] iris-ink">
+              {active.label}
+            </h1>
+            <p class="mt-1 text-[13px] leading-relaxed iris-muted">{active.summary}</p>
+          </div>
+          {#if !viewport.narrow}
+            <button
+              type="button"
+              class="iris-control inline-flex shrink-0 items-center gap-2 px-3 py-1.5 text-xs"
+              onclick={onClose}
+              title="Close settings (Esc or {shortcutLabel})"
+            >
+              Close
+              <kbd class="hidden font-mono text-[11px] iris-dim sm:inline compact:hidden">Esc</kbd>
+            </button>
+          {/if}
+        </header>
+
+        <div class="space-y-6">
+          {#if ActiveSection}
+            <ActiveSection {ui} {app} {config} {onUiChange} {onOpenUpdate} onOpenSection={openPage} {onHostHealthUpdate} {bridgeUpdateBatch} {onDismissBridgeUpdateBatch} />
+          {:else}
+            {@render status?.()}
+          {/if}
+        </div>
       </div>
     </div>
   </div>

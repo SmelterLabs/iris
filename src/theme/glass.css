@@ -2617,3 +2617,254 @@ button.iris-file-crumb:hover {
     transition: none;
   }
 }
+
+/* ============================================================================
+ * Settings Shared Parts (Groups, Rows, Switch, Joined Buttons, Advanced)
+ * ============================================================================ */
+
+.iris-setting-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  margin: 0 0 8px 2px;
+}
+
+.iris-setting-group-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.iris-setting-group-note {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.iris-setting-group-action {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.iris-setting-card > :not(:first-child) {
+  border-top: 1px solid var(--glass-hairline);
+}
+
+.iris-setting-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 20px;
+  row-gap: 10px;
+  min-height: 52px;
+  padding: 10px 16px;
+}
+
+.iris-setting-row-sub {
+  min-height: 44px;
+  padding-left: 34px;
+}
+
+.iris-setting-row-text {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.iris-setting-row-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+
+.iris-setting-row-below {
+  flex-basis: 100%;
+  min-width: 0;
+}
+
+/* Immediate on/off switch. On compact/phone viewports phone.css widens the outer
+   button hit area to 44x44 while the inner pill track keeps its clean proportions. */
+.iris-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 2px;
+  border-radius: var(--g-radius-pill);
+  background: transparent;
+  cursor: pointer;
+  outline: none;
+}
+
+.iris-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.iris-switch-track {
+  position: relative;
+  display: block;
+  width: 34px;
+  height: 20px;
+  border-radius: var(--g-radius-pill);
+  background: var(--glass-pill);
+  box-shadow: inset 0 0 0 1px var(--glass-hairline-strong);
+  transition: background var(--g-ease), box-shadow var(--g-ease);
+}
+
+.iris-switch:hover:not(:disabled) .iris-switch-track {
+  background: var(--glass-pill-hover);
+}
+
+.iris-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--g-radius-pill);
+  background: var(--text-muted);
+  transition: transform var(--g-ease), background var(--g-ease);
+}
+
+.iris-switch[aria-checked="true"] .iris-switch-track {
+  background: var(--accent);
+  box-shadow: none;
+}
+
+.iris-switch[aria-checked="true"]:hover:not(:disabled) .iris-switch-track {
+  background: var(--accent-hover);
+}
+
+.iris-switch[aria-checked="true"] .iris-switch-track::after {
+  transform: translateX(14px);
+  background: var(--switch-thumb-on);
+}
+
+.iris-switch:focus-visible .iris-switch-track {
+  outline: 2px solid var(--glass-input-focus);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .iris-switch-track {
+    outline: 1px solid ButtonText;
+  }
+
+  .iris-switch-track::after {
+    background: ButtonText;
+  }
+}
+
+/* Joined choice buttons for 2 to 4 options (ChoiceGroup.svelte). */
+.iris-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--glass-input);
+  box-shadow: inset 0 0 0 1px var(--glass-hairline);
+}
+
+.iris-segmented-btn {
+  padding: 4px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-muted);
+  white-space: nowrap;
+  outline: none;
+  transition: background var(--g-ease), color var(--g-ease), box-shadow var(--g-ease);
+}
+
+.iris-segmented-btn:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.iris-segmented-btn[aria-checked="true"] {
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.iris-segmented-btn:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--glass-input-focus);
+}
+
+.iris-segmented-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Collapsible Advanced block, closed by default (AdvancedBlock.svelte). */
+.iris-setting-advanced-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 10px 16px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  outline: none;
+  border-radius: var(--g-radius-card);
+  transition: background var(--g-ease);
+}
+
+.iris-setting-advanced-summary::-webkit-details-marker {
+  display: none;
+}
+
+.iris-setting-advanced-summary:hover {
+  background: var(--glass-wash-hover);
+}
+
+.iris-setting-advanced-summary:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--glass-input-focus);
+}
+
+.iris-setting-advanced[open] > .iris-setting-advanced-summary {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.iris-setting-advanced-chevron {
+  color: var(--text-dim);
+  transition: transform var(--g-ease);
+}
+
+.iris-setting-advanced[open] > .iris-setting-advanced-summary .iris-setting-advanced-chevron {
+  transform: rotate(90deg);
+}
+
+.iris-setting-advanced-body {
+  border-top: 1px solid var(--glass-hairline);
+}
+
+.iris-setting-advanced-body > :not(:first-child) {
+  border-top: 1px solid var(--glass-hairline);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris-switch-track,
+  .iris-switch-track::after,
+  .iris-segmented-btn,
+  .iris-setting-advanced-summary,
+  .iris-setting-advanced-chevron {
+    transition: none;
+  }
+}

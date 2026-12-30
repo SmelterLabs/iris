@@ -12,6 +12,7 @@ import SidebarSection from './sections/SidebarSection.svelte';
 import VoiceSection from './sections/VoiceSection.svelte';
 import WebAccessSection from './sections/WebAccessSection.svelte';
 import SandboxesSection from './SandboxesSection.svelte';
+import type { SettingsIconName } from './SettingsIcon.svelte';
 import { isTauriRuntime } from '../transport';
 import type { SettingsSectionProps } from './types';
 
@@ -22,8 +23,10 @@ export type SettingsGroup = (typeof SETTINGS_GROUPS)[number];
 export interface SettingsSection {
   /** Stable id, unique in the registry. */
   id: string;
-  /** The heading it is listed under. */
-  group: SettingsGroup;
+  /** The heading it is listed under, or null for pages placed at the foot of the list. */
+  group: SettingsGroup | null;
+  /** Icon shown beside the name in the page list. */
+  icon: SettingsIconName;
   /** Name shown in the section list and as the page heading. */
   label: string;
   /** One line shown under the heading. */
@@ -33,12 +36,19 @@ export interface SettingsSection {
 }
 
 /**
+ * Maps retired or legacy Settings section ids to their canonical section id so menus,
+ * status bar actions, update dialogs and deep links keep opening the right page.
+ */
+export const SETTINGS_SECTION_ALIASES: Readonly<Record<string, string>> = {};
+
+/**
  * "Web and mobile access" is switched, and devices are paired and removed, from the desktop
  * window only, so the section is never listed in the browser client.
  */
 const WEB_ACCESS_SECTION: SettingsSection = {
   id: 'web-access',
   group: 'Connections',
+  icon: 'phone',
   label: 'Web and mobile access',
   summary: 'Use this Iris from a phone, tablet or another browser, and choose which devices may.',
   // Reads and writes through its own commands; the shared section props are unused.
@@ -52,13 +62,15 @@ const WEB_ACCESS_SECTION: SettingsSection = {
 export const STATUS_SECTION: SettingsSection = {
   id: 'status',
   group: 'Iris',
+  icon: 'status',
   label: 'Status',
   summary: 'Gateways, updates, GPUs, account usage and the figures of the open chat.',
   component: null,
 };
 
 /**
- * Every section of the Settings view, in display order: the sections of a group are together.
+ * Every section of the Settings view, in display order: the sections of each heading are
+ * together, followed by the foot-of-list pages (Shortcuts and About).
  *
  * To add a section: create a component under `sections/` that takes
  * `SettingsSectionProps`, then add one entry here and list its
@@ -72,6 +84,7 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'appearance',
     group: 'Iris',
+    icon: 'appearance',
     label: 'Appearance',
     summary: 'Theme, chat width, text sizes, activity detail, session list density, menu transparency, the status bar and alerts.',
     component: AppearanceSection,
@@ -79,6 +92,7 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'sidebar',
     group: 'Iris',
+    icon: 'sidebar',
     label: 'Sidebar',
     summary: 'Grouping, ordering and Smart Folders.',
     component: SidebarSection,
@@ -86,28 +100,15 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'new-session',
     group: 'Iris',
+    icon: 'chat',
     label: 'New session defaults',
     summary: 'The host, agent and project a new session starts with, and your favorite models.',
     component: NewSessionDefaultsSection,
   },
   {
-    id: 'shortcuts',
-    group: 'Iris',
-    label: 'Keyboard shortcuts',
-    summary: 'Every keyboard shortcut, by area.',
-    // Takes no props; the ones every section is given are simply unused.
-    component: KeyboardShortcutsSection as unknown as Component<SettingsSectionProps>,
-  },
-  {
-    id: 'about',
-    group: 'Iris',
-    label: 'About',
-    summary: 'Version, build and where Iris keeps its configuration.',
-    component: AboutSection,
-  },
-  {
     id: 'agents',
     group: 'Agents',
+    icon: 'agents',
     label: 'Agents & projects',
     summary: 'The agents Iris shows and the project folders sessions are grouped under.',
     component: AgentsProjectsSection,
@@ -116,6 +117,7 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     // `agents` is the id of "Agents & projects" (the roster); this one holds the model settings.
     id: 'agent-settings',
     group: 'Agents',
+    icon: 'models',
     label: 'Agent models',
     summary: 'The default model and the fallback models, for all agents and for each agent.',
     component: AgentsSection,
@@ -123,6 +125,7 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'voice',
     group: 'Agents',
+    icon: 'voice',
     label: 'Voice',
     summary: 'The voice engines each agent can be called on, and the engine, voice and credential a call uses.',
     component: VoiceSection,
@@ -130,6 +133,7 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'models-providers',
     group: 'Models',
+    icon: 'providers',
     label: 'Models & providers',
     summary: 'Which providers each host is signed in to, their models, and how to sign in.',
     component: ModelsProvidersSection,
@@ -137,6 +141,7 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'accounts',
     group: 'Models',
+    icon: 'accounts',
     label: 'Accounts',
     summary: 'Provider accounts on each host: which one is active, and the order they are tried in.',
     component: AccountsSection,
@@ -144,6 +149,7 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'hosts',
     group: 'Connections',
+    icon: 'gateways',
     label: 'Hosts & gateways',
     summary: 'The gateways Iris connects to, their status and access tokens.',
     component: HostsGatewaysSection,
@@ -152,10 +158,28 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: 'sandboxes',
     group: 'Connections',
+    icon: 'sandboxes',
     label: 'Sandboxes',
     summary: 'Your own remote browsers, shown in the Sandbox tab of the workspace rail.',
     // Reads and writes through its own commands; the shared section props are unused.
     component: SandboxesSection as unknown as Component<SettingsSectionProps>,
+  },
+  {
+    id: 'shortcuts',
+    group: null,
+    icon: 'shortcuts',
+    label: 'Keyboard shortcuts',
+    summary: 'Every keyboard shortcut, by area.',
+    // Takes no props; the ones every section is given are simply unused.
+    component: KeyboardShortcutsSection as unknown as Component<SettingsSectionProps>,
+  },
+  {
+    id: 'about',
+    group: null,
+    icon: 'about',
+    label: 'About',
+    summary: 'Version, build and where Iris keeps its configuration.',
+    component: AboutSection,
   },
 ];
 
@@ -168,12 +192,29 @@ export function settingsSections(status: boolean): readonly SettingsSection[] {
 
 export const DEFAULT_SETTINGS_SECTION_ID = SETTINGS_SECTIONS[0].id;
 
-/** The section with this id, or the first section when the id is unknown or missing. */
+/** Resolve a section id through the alias map (safely guarding against cycles). */
+export function resolveSettingsSectionId(
+  id: string | null | undefined,
+  aliases: Readonly<Record<string, string>> = SETTINGS_SECTION_ALIASES,
+): string | null {
+  if (!id) return null;
+  let current = id;
+  const seen = new Set<string>();
+  while (Object.prototype.hasOwnProperty.call(aliases, current) && !seen.has(current)) {
+    seen.add(current);
+    current = aliases[current];
+  }
+  return current;
+}
+
+/** The section with this id (or its alias target), or the first section when unknown or missing. */
 export function findSettingsSection(
   id: string | null | undefined,
   sections: readonly SettingsSection[] = SETTINGS_SECTIONS,
+  aliases: Readonly<Record<string, string>> = SETTINGS_SECTION_ALIASES,
 ): SettingsSection {
-  return sections.find((section) => section.id === id) ?? sections[0];
+  const resolved = resolveSettingsSectionId(id, aliases);
+  return (resolved ? sections.find((section) => section.id === resolved) : undefined) ?? sections[0];
 }
 
 /** Id of the section `step` places away from `id`, wrapping at both ends. */
@@ -182,9 +223,10 @@ export function neighbourSettingsSectionId(
   step: 1 | -1,
   sections: readonly SettingsSection[] = SETTINGS_SECTIONS,
 ): string {
+  const resolved = resolveSettingsSectionId(id);
   const index = Math.max(
     0,
-    sections.findIndex((section) => section.id === id),
+    sections.findIndex((section) => section.id === resolved),
   );
   return sections[(index + step + sections.length) % sections.length].id;
 }
