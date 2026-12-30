@@ -230,8 +230,24 @@ describe('Settings → Web and mobile access: the switch', () => {
     expect(toggle().getAttribute('aria-checked')).toBe('false');
   });
 
+  it('places Pair a device before How will you connect and keeps Port closed under Advanced', async () => {
+    await render(ON);
+    const pairing = one('[data-web-access-pairing]')!;
+    const connect = connectArea()!;
+    expect(pairing.compareDocumentPosition(connect) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const advanced = one<HTMLDetailsElement>('[data-web-access-advanced]')!;
+    expect(advanced).not.toBeNull();
+    expect(advanced.open).toBe(false);
+    expect(advanced.contains(portField())).toBe(true);
+  });
+
   it('saves a new port, and refuses one that is not a usable number without asking', async () => {
     await render(ON);
+    const advanced = one<HTMLDetailsElement>('[data-web-access-advanced]')!;
+    expect(advanced.open).toBe(false);
+    advanced.open = true;
+    flushSync();
     expect(portField().value).toBe('8760');
     for (const bad of ['', 'abc', '80', '70000', '87.6', '-8760']) {
       await typePort(bad);
@@ -336,7 +352,6 @@ describe('Settings → Web and mobile access: starting with the computer', () =>
     toggle().click();
     await settle();
     expect(startSwitch()!.getAttribute('aria-checked')).toBe('false');
-    expect(startSwitch()!.textContent?.trim()).toBe('Off');
     expect(document.body.textContent).toContain('Start Iris when I sign in to this computer');
     expect(document.body.textContent).toContain('starts quietly in the tray, without opening its window');
   });
@@ -491,7 +506,7 @@ describe('Settings → Web and mobile access: how will you connect', () => {
     expect(text()).not.toContain('Until then: home network');
     // No address is handed out that nothing answers on, and pairing does not blame the network.
     expect(one('[data-web-access-address]')).toBeNull();
-    expect(one('[data-web-access-pairing]')!.textContent).toContain('Choose how to connect above');
+    expect(one('[data-web-access-pairing]')!.textContent).toContain('Choose how to connect below');
     expect(one('[data-web-access-pairing]')!.textContent).not.toContain('Connect this computer to a network');
   });
 

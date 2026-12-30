@@ -88,13 +88,13 @@ export interface ActivityDetailOption {
 export const ACTIVITY_DETAIL_OPTIONS: readonly ActivityDetailOption[] = [
   {
     id: 'compact',
-    label: 'Compact',
+    label: 'Folded',
     description:
       'Activity is listed while the agent works, then folds into one summary line when the turn ends.',
   },
   {
     id: 'expanded',
-    label: 'Expanded',
+    label: 'Open',
     description: 'Activity is listed while the agent works and stays open afterwards.',
   },
   {

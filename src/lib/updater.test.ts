@@ -174,7 +174,7 @@ describe('updater', () => {
           tone: 'warn',
           text:
             'Your local Hermes gateway will restart. 2 active runs will be interrupted and will not continue on their own. ' +
-            'Turn on “Resume active sessions after restarts” in Settings → About to continue them automatically.',
+            'Turn on “Continue interrupted sessions” in Settings → Chat to continue them automatically.',
           linksResumeSetting: true,
         },
       ]);

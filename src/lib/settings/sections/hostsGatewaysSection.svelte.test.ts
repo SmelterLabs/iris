@@ -122,14 +122,14 @@ describe('the token of a host whose address is edited', () => {
     await openEdit();
     await type('host-host-remote-url', NEW_ADDRESS);
     await type('host-host-remote-token', 'made-up-token');
-    button('Save host')!.click();
+    button('Save gateway')!.click();
     await settle();
     expect(commands.updateHost.mock.calls[0][1].baseUrl).toBe(NEW_ADDRESS);
     expect(commands.setHostToken.mock.calls).toEqual([['host-remote', 'made-up-token', NEW_ADDRESS]]);
     expect(commands.updateHost.mock.invocationCallOrder[0]).toBeLessThan(
       commands.setHostToken.mock.invocationCallOrder[0],
     );
-    expect(button('Save host')).toBeUndefined();
+    expect(button('Save gateway')).toBeUndefined();
   });
 
   it('is not saved when the address is refused, and its own failure is shown', async () => {
@@ -137,7 +137,7 @@ describe('the token of a host whose address is edited', () => {
     await type('host-host-remote-url', NEW_ADDRESS);
     await type('host-host-remote-token', 'made-up-token');
     commands.updateHost.mockRejectedValueOnce({ message: 'Not saved.', fields: [] });
-    button('Save host')!.click();
+    button('Save gateway')!.click();
     await settle();
     expect(commands.setHostToken).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain('Not saved.');
@@ -145,7 +145,7 @@ describe('the token of a host whose address is edited', () => {
     expect((document.getElementById('host-host-remote-token') as HTMLInputElement).value).toBe('made-up-token');
 
     commands.setHostToken.mockRejectedValueOnce({ message: 'The store is locked.', fields: [] });
-    button('Save host')!.click();
+    button('Save gateway')!.click();
     await settle();
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('The store is locked.');
     // The address is saved, so the token can now be set on its own.
@@ -168,7 +168,17 @@ describe('the token of a host whose address is edited', () => {
     expect(document.getElementById('host-host-remote-token')).toBeNull();
     await type('host-host-remote-url', NEW_ADDRESS);
     expect(document.getElementById('host-host-remote-token')).not.toBeNull();
-    expect(document.body.textContent).toContain('does not get the token from');
+    expect(document.body.textContent).toContain('does not get the gateway key from');
+  });
+
+  it('places local connection and restart options under Advanced, closed by default', async () => {
+    await openEdit({ isLocal: true, baseUrl: 'http://127.0.0.1:8642' });
+    const advanced = document.querySelector<HTMLDetailsElement>('[data-gateway-advanced]')!;
+    expect(advanced).not.toBeNull();
+    expect(advanced.open).toBe(false);
+    expect(advanced.textContent).toContain('Hermes home');
+    expect(advanced.textContent).toContain('Gateway restart command');
+    expect(advanced.textContent).toContain('Connection mode');
   });
 });
 
@@ -214,7 +224,7 @@ function healthStatus(
 }
 
 function cardFor(hostName: string): HTMLElement {
-  const card = [...document.querySelectorAll<HTMLElement>('.iris-card')].find((el) =>
+  const card = [...document.querySelectorAll<HTMLElement>('[data-host-row]')].find((el) =>
     el.textContent?.includes(hostName),
   );
   if (!card) throw new Error(`Missing card for ${hostName}`);
@@ -412,7 +422,7 @@ describe('progressive per-host health polling', () => {
     editBtn.click();
     await settle();
     await type(`host-${HUNG.id}-url`, FIXED.baseUrl);
-    button('Save host')!.click();
+    button('Save gateway')!.click();
     await settle();
 
     expect(hungCalls).toBe(2);
@@ -433,7 +443,7 @@ describe('progressive per-host health polling', () => {
     )!;
     removeBtn.click();
     await settle();
-    button('Remove host')!.click();
+    button('Remove gateway')!.click();
     await settle();
     expect(document.body.textContent).not.toContain(HUNG.name);
   });
@@ -514,7 +524,7 @@ describe('progressive per-host health polling', () => {
     await settle();
 
     const card = (name: string) =>
-      [...document.querySelectorAll('.iris-card')].find((el) => el.textContent?.includes(name))!;
+      [...document.querySelectorAll('[data-host-row]')].find((el) => el.textContent?.includes(name))!;
 
     expect(card('Local Box').querySelector('[data-bridge-plugin]')?.getAttribute('data-bridge-state')).toBe('current');
     expect(card('Local Box').textContent).toContain('Bridge plugin: v0.14.0 · current');

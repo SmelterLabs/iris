@@ -1,5 +1,6 @@
 <script lang="ts">
   import { buildShortcutGroups, detectPlatform } from '../../shortcuts';
+  import SettingGroup from '../SettingGroup.svelte';
 
   /**
    * Read-only reference of every keyboard shortcut. The rows come from the same registry
@@ -13,49 +14,48 @@
   const matchCount = $derived(groups.reduce((n, g) => n + g.rows.length, 0));
 </script>
 
-<div class="iris-card flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+<div class="flex flex-wrap items-center gap-x-4 gap-y-2">
   <input
     bind:value={query}
     type="search"
     placeholder="Search shortcuts…"
     aria-label="Search shortcuts"
-    class="iris-input min-w-[12rem] flex-1 px-2.5 py-1.5 text-xs"
+    class="iris-input min-w-[12rem] flex-1 px-3 py-1.5 text-xs"
   />
-  <span class="text-[11px] iris-dim" aria-live="polite">
+  <span class="text-xs iris-dim" aria-live="polite">
     {matchCount} shortcut{matchCount === 1 ? '' : 's'}
   </span>
 </div>
 
 {#if groups.length === 0}
-  <p class="iris-card px-4 py-6 text-center text-xs iris-dim">
-    No shortcut matches “{query.trim()}”.
-  </p>
+  <SettingGroup label="Shortcuts">
+    <p class="px-4 py-6 text-center text-xs iris-dim">
+      No shortcut matches “{query.trim()}”.
+    </p>
+  </SettingGroup>
 {/if}
 
 {#each groups as group (group.area)}
-  <section class="iris-card px-4 py-3" aria-label={group.area}>
-    <h2 class="mb-1.5 text-[11px] font-semibold uppercase tracking-wider iris-dim">
-      {group.area}
-    </h2>
-    <dl>
-      {#each group.rows as row, i (row.id)}
+  <SettingGroup title={group.area}>
+    <dl class="divide-y divide-[var(--glass-hairline)]">
+      {#each group.rows as row (row.id)}
         <div
           data-shortcut-id={row.id}
-          class="flex items-center justify-between gap-4 py-1.5 {i > 0 ? 'iris-hairline-t' : ''}"
+          class="flex items-center justify-between gap-4 px-4 py-2.5"
         >
-          <dt class="min-w-0 text-xs iris-text">
+          <dt class="min-w-0 text-[13px] iris-text">
             {row.description}
             {#if row.when}
-              <span class="iris-dim">· {row.when}</span>
+              <span class="text-xs iris-dim">· {row.when}</span>
             {/if}
           </dt>
           <dd class="flex shrink-0 items-center gap-1.5" aria-label={row.label}>
             {#each row.keys as chord, c}
-              {#if c > 0}<span class="text-[10px] iris-dim">or</span>{/if}
+              {#if c > 0}<span class="text-xs iris-dim">or</span>{/if}
               <span class="inline-flex items-center gap-0.5">
                 {#each chord as cap, k}
-                  {#if k > 0}<span class="text-[10px] iris-dim">+</span>{/if}
-                  <kbd class="iris-control px-1.5 py-0.5 font-mono text-[10.5px]">{cap}</kbd>
+                  {#if k > 0}<span class="text-xs iris-dim">+</span>{/if}
+                  <kbd class="iris-control px-2 py-0.5 font-mono text-[11px]">{cap}</kbd>
                 {/each}
               </span>
             {/each}
@@ -63,9 +63,9 @@
         </div>
       {/each}
     </dl>
-  </section>
+  </SettingGroup>
 {/each}
 
-<p class="px-1 text-[11px] leading-relaxed iris-dim">
+<p class="px-1 text-xs leading-relaxed iris-dim">
   Shortcuts cannot be changed yet.
 </p>

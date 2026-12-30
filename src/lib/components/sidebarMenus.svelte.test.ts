@@ -148,6 +148,19 @@ describe('agent chip', () => {
     expect(onOpenSettings.mock.calls).toEqual([['agent-settings'], ['agents']]);
   });
 
+  it('opens that specific agent on Models or Details when onOpenAgentSettings is provided', () => {
+    const onOpenAgentSettings = vi.fn();
+    const { root } = renderSidebar({ onOpenAgentSettings } as never);
+    rightClick(chip(root, 'agent-beta'));
+    choose('Set default model…');
+    rightClick(chip(root, 'agent-beta'));
+    choose('Agent settings…');
+    expect(onOpenAgentSettings.mock.calls).toEqual([
+      ['agent-beta', 'models'],
+      ['agent-beta', 'details'],
+    ]);
+  });
+
   it('filters the list to the agent and back', () => {
     const { root } = renderSidebar();
     rightClick(chip(root, 'agent-beta'));
@@ -345,7 +358,7 @@ describe('project header', () => {
     expect(options).toMatchObject({ title: 'Remove from sidebar?', confirmLabel: 'Remove', destructive: true });
     expect(options.detail).toContain('/work/notes, /srv/notes');
     expect(options.detail).toContain('sessions are kept');
-    expect(options.detail).toContain('Settings → Agents & projects');
+    expect(options.detail).toContain('Settings → Projects');
     settleConfirmDialog(false);
     await tick();
     expect(handlers.onHideProjects).not.toHaveBeenCalled();

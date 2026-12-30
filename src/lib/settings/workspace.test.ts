@@ -219,7 +219,7 @@ describe('host form', () => {
       ]),
     ).toEqual({
       text: 'Native connection: unavailable',
-      detail: 'the gateway is not ready Switch this host to HTTP API — older mode (:8642) in Edit if the gateway does not support native ticket connections.',
+      detail: 'the gateway is not ready Switch this gateway to HTTP API — older mode (:8642) in Edit → Advanced if the gateway does not support native ticket connections.',
       tone: 'warn',
       contractWarning: null,
     });
@@ -266,8 +266,8 @@ describe('host form', () => {
   it('rejects a name or address another host uses, but not its own', () => {
     const form = { ...emptyHostForm(), name: 'host remote', baseUrl: 'HTTP://127.0.0.1:8642/' };
     expect(validateHostForm(form, hosts, null)).toEqual({
-      name: 'Another host already uses this name.',
-      baseUrl: 'Another host already uses this address.',
+      name: 'Another gateway already uses this name.',
+      baseUrl: 'Another gateway already uses this address.',
     });
     expect(validateHostForm(hostFormFrom(hostRemote), hosts, 'host-remote')).toEqual({});
   });
@@ -315,7 +315,7 @@ describe('host status wording', () => {
     expect(describeHostHealth({ ...base, version: null }).detail).toBe('12 ms');
     expect(describeHostHealth({ ...base, status: 'auth_error' })).toMatchObject({
       tone: 'warn',
-      label: 'Token rejected',
+      label: 'Gateway key rejected',
     });
     expect(describeHostHealth({ ...base, status: 'degraded' }).label).toBe('Online, degraded');
     expect(describeHostHealth({ ...base, online: false, error: 'connection refused' })).toEqual({
@@ -338,7 +338,7 @@ describe('host status wording', () => {
     expect(result('healthy', true)).toEqual({ tone: 'ok', title: 'Healthy' });
     expect(result('healthy', false)).toEqual({ tone: 'ok', title: 'Reachable' });
     expect(result('unreachable')).toEqual({ tone: 'err', title: 'Unreachable' });
-    expect(result('token_rejected')).toEqual({ tone: 'err', title: 'Reachable, token rejected' });
+    expect(result('token_rejected')).toEqual({ tone: 'err', title: 'Reachable, gateway key rejected' });
     expect(result('token_required').tone).toBe('warn');
     expect(result('degraded').tone).toBe('warn');
     expect(result('not_a_gateway').tone).toBe('err');

@@ -173,6 +173,114 @@ export function withDefaultHost(
   return { ...defaults, hostId, agentId: keepAgent ? defaults.agentId : null };
 }
 
+/** Encoded `<select>` option values for the joined "Start with agent" choice. */
+export const START_WITH_AGENT_AUTO = '';
+export const startWithAgentHostValue = (hostId: string) => `host:${hostId}`;
+export const startWithAgentAgentValue = (agentId: string) => `agent:${agentId}`;
+
+export interface StartWithAgentState {
+  /** Selected `<option>` value for the joined "Start with agent" control. */
+  value: string;
+  kind: 'auto' | 'host' | 'agent' | 'empty-host' | 'missing-host' | 'missing-agent';
+  /** The missing agent or gateway id when `kind` is `'missing-agent'` or `'missing-host'`. */
+  missingId: string | null;
+  /** The gateway whose first agent applies (or that has no agents yet), when applicable. */
+  host: HostConfig | null;
+  /** The selected agent, when `kind === 'agent'`. */
+  agent: AgentConfig | null;
+}
+
+/**
+ * Read the saved `(hostId, agentId)` pair into the single state shown by Settings → Chat →
+ * Start with agent, handling every saved combination including a gateway with no agents and
+ * an agent or gateway that was removed.
+ */
+export function describeStartWithAgent(
+  defaults: Pick<NewSessionDefaults, 'hostId' | 'agentId'>,
+  roster: Pick<Roster, 'hosts' | 'agents'>,
+): StartWithAgentState {
+  if (defaults.agentId) {
+    const agent = roster.agents.find((a) => a.id === defaults.agentId) ?? null;
+    if (agent) {
+      const host = roster.hosts.find((h) => h.id === agent.hostId) ?? null;
+      return {
+        value: startWithAgentAgentValue(agent.id),
+        kind: 'agent',
+        missingId: null,
+        host,
+        agent,
+      };
+    }
+    const fallbackHost = defaults.hostId
+      ? (roster.hosts.find((h) => h.id === defaults.hostId) ?? null)
+      : null;
+    return {
+      value: `missing-agent:${defaults.agentId}`,
+      kind: 'missing-agent',
+      missingId: defaults.agentId,
+      host: fallbackHost,
+      agent: null,
+    };
+  }
+
+  if (defaults.hostId) {
+    const host = roster.hosts.find((h) => h.id === defaults.hostId) ?? null;
+    if (!host) {
+      return {
+        value: `missing-host:${defaults.hostId}`,
+        kind: 'missing-host',
+        missingId: defaults.hostId,
+        host: null,
+        agent: null,
+      };
+    }
+    const hasAgent = roster.agents.some((a) => a.hostId === host.id);
+    return {
+      value: startWithAgentHostValue(host.id),
+      kind: hasAgent ? 'host' : 'empty-host',
+      missingId: null,
+      host,
+      agent: null,
+    };
+  }
+
+  return {
+    value: START_WITH_AGENT_AUTO,
+    kind: 'auto',
+    missingId: null,
+    host: null,
+    agent: null,
+  };
+}
+
+/**
+ * Write a choice from the joined "Start with agent" `<select>` back to the existing
+ * `hostId` and `agentId` fields of `NewSessionDefaults`.
+ */
+export function applyStartWithAgentChoice(
+  defaults: NewSessionDefaults,
+  value: string,
+  agents: readonly AgentConfig[],
+): NewSessionDefaults {
+  if (value === START_WITH_AGENT_AUTO) {
+    return { ...defaults, hostId: null, agentId: null };
+  }
+  if (value.startsWith('host:')) {
+    const hostId = value.slice('host:'.length) || null;
+    return { ...defaults, hostId, agentId: null };
+  }
+  if (value.startsWith('agent:')) {
+    const agentId = value.slice('agent:'.length) || null;
+    const agent = agentId ? agents.find((a) => a.id === agentId) : undefined;
+    return {
+      ...defaults,
+      hostId: agent?.hostId ?? null,
+      agentId,
+    };
+  }
+  return defaults;
+}
+
 /** Value used by `<select>` elements for a provider and model pair. */
 export function modelSelectValue(model: FavoriteModel): string {
   return `${model.provider}::${model.model}`;

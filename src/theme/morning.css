@@ -27,6 +27,7 @@
   --accent-hover: #5b48d6;
   --accent-ink: #4636b4;
   --accent-on-fill: #ffffff;
+  --switch-thumb-on: #ffffff;
   --accent-soft: rgb(123 104 238 / 0.14);
   --accent-selection: rgb(123 104 238 / 0.24);
   --brand-gradient: linear-gradient(135deg, #8b7cf8, #5b48d6);
@@ -210,6 +211,14 @@
   --color-red-950: #fbd9de;
   --color-rose-400: #d43452;
   --color-sky-400: #1c86c4;
+
+  /* Theme picker mini-window thumbnails (same dark/light previews in both themes). */
+  --theme-preview-dark: #1b1927;
+  --theme-preview-light: #f4f6fb;
+  --theme-preview-sidebar: rgb(128 128 160 / 0.22);
+  --theme-preview-accent: rgb(144 128 248 / 0.78);
+  --theme-preview-line: rgb(128 128 160 / 0.45);
+  --theme-preview-line-faint: rgb(128 128 160 / 0.30);
 }
 
 /* This shade is both a button's fill, which stays light, and text, which cannot. */

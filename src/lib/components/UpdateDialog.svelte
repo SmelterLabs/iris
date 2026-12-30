@@ -36,6 +36,7 @@
     onUpdateStarted: () => void;
     onBatchStarted?: (() => void) | null;
     onOpenSettingsAbout: () => void;
+    onOpenSettingsChat?: (() => void) | null;
     onOpenSettingsHosts?: (() => void) | null;
   }
 
@@ -58,6 +59,7 @@
     onUpdateStarted,
     onBatchStarted = null,
     onOpenSettingsAbout,
+    onOpenSettingsChat = null,
     onOpenSettingsHosts = null,
   }: Props = $props();
 
@@ -121,6 +123,12 @@
   function openSettingsAbout() {
     onClose();
     onOpenSettingsAbout();
+  }
+
+  function openSettingsChat() {
+    onClose();
+    if (onOpenSettingsChat) onOpenSettingsChat();
+    else onOpenSettingsAbout();
   }
 
   $effect(() => {
@@ -332,7 +340,7 @@
               disabled={applying}
               onclick={openSettingsHosts}
             >
-              Open Hosts &amp; gateways
+              Open Gateways
             </button>
           </div>
         {/if}
@@ -348,7 +356,7 @@
                 type="button"
                 class="ml-1 font-medium underline underline-offset-2 disabled:opacity-50"
                 disabled={applying}
-                onclick={openSettingsAbout}
+                onclick={openSettingsChat}
               >
                 Open Settings
               </button>

@@ -164,7 +164,7 @@
           type="button"
           class="iris-focus-ring ml-1.5 rounded px-1 iris-accent-ink hover:underline pointer-coarse:min-h-11 pointer-coarse:min-w-11"
           aria-label="Hide ideas"
-          title="Turn the ideas off. Settings → New session defaults turns them back on."
+          title="Turn the ideas off. Settings → Chat turns them back on."
           onclick={onHideIdeas}
         >Hide</button>
       </p>

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-/** Settings → Agents & projects: the Hidden projects list and its Restore button. */
+/** Settings → Projects: the Hidden projects list and its Restore button. */
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HiddenProject } from '../../types';
-import AgentsProjectsSection from './AgentsProjectsSection.svelte';
+import ProjectsSection from './ProjectsSection.svelte';
 
 const ipc = vi.hoisted(() => ({
   getWorkspace: vi.fn(),
@@ -26,7 +26,7 @@ async function render(hiddenProjects?: HiddenProject[]) {
   ipc.getWorkspace.mockResolvedValue({ hosts: HOSTS, agents: [], projects: [] });
   const target = document.createElement('div');
   document.body.appendChild(target);
-  component = mount(AgentsProjectsSection as never, { target, props: { ui: { hiddenProjects } } } as never);
+  component = mount(ProjectsSection as never, { target, props: { ui: { hiddenProjects } } } as never);
   await vi.waitFor(() => expect(target.textContent).toContain('No projects yet'));
   return target;
 }

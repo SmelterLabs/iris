@@ -22,94 +22,123 @@ interface SettingEntry {
 
 /** Other words for whole pages. */
 const PAGE_WORDS: Record<string, string> = {
-  shortcuts: 'keys hotkeys',
-  about: 'version build',
+  chat: 'new session defaults reading transcript',
+  notifications: 'alerts permission sound',
+  agents: 'roster profile add edit remove voice calls speech engine preview',
+  projects: 'folders hide restore filter',
+  models: 'default fallback sub-agent computer use favorites',
+  shortcuts: 'keyboard shortcuts keys hotkeys',
+  about: 'version build updates',
   status: 'gateway offline update gpu video memory account usage quota cache tokens speed',
-  voice: 'calls speech engine preview',
-  'models-providers': 'sign in login api key',
-  accounts: 'priority active credential pool',
-  hosts: 'server connection health add bridge plugin version',
-  'web-access': 'phone tablet browser remote',
-  sandboxes: 'remote browser docker add test connection',
+  providers: 'sign in login api key accounts priority active credential pool add account switch account ollama local custom',
+  gateways: 'hosts server connection health add bridge plugin version gateway key access token',
+  'phone-web': 'web mobile access phone tablet browser remote tailscale private address launch at login',
+  sandboxes: 'remote browser docker add test connection sandbox url',
 };
 
 const WHEN_ON = 'once it is on';
 
 export const SETTING_ENTRIES: readonly SettingEntry[] = [
   { section: 'appearance', label: 'Theme', words: 'dark light mode system dusk morning colour color' },
+  { section: 'appearance', label: 'Menu transparency', words: 'glass solid contrast' },
   { section: 'appearance', label: 'Chat width', words: 'narrow comfortable wide full column' },
   { section: 'appearance', label: 'Chat text size', words: 'font zoom larger smaller' },
   { section: 'appearance', label: 'Sidebar text size', words: 'font zoom larger smaller' },
-  { section: 'appearance', label: 'Activity detail', words: 'tool calls reasoning compact expanded hidden' },
-  { section: 'appearance', label: 'Show message timestamps', words: 'time date' },
-  { section: 'appearance', label: 'Show message usage', words: 'tokens' },
-  { section: 'appearance', label: 'Session list density', words: 'compact comfortable rows' },
-  { section: 'appearance', label: 'Menu transparency', words: 'glass solid contrast' },
-  { section: 'appearance', label: 'Status bar', words: 'context cache tokens', bar: true },
-  { section: 'appearance', label: 'Status bar GPU status', words: 'video memory', bar: true },
-  { section: 'appearance', label: 'Status bar account usage', words: 'quota', bar: true },
-  { section: 'appearance', label: 'Alerts on this device', words: 'notifications blocked permission test' },
-  { section: 'appearance', label: 'Alert when an agent needs you', words: 'notifications approval question' },
-  { section: 'appearance', label: 'Alert when long work finishes', words: 'notifications done completed' },
-  { section: 'appearance', label: 'Alert when work fails', words: 'notifications failure error' },
+  { section: 'appearance', label: 'Show the status bar', words: 'status bar bottom line', bar: true },
+  {
+    section: 'appearance',
+    label: 'What it shows',
+    words: 'status bar prompt cache turn tokens tokens per second message count gpu video memory account usage quota commits behind hermes version iris version',
+    where: 'Status bar',
+    bar: true,
+  },
+
+  { section: 'chat', label: 'Agent activity', words: 'activity detail tool calls reasoning folded open compact expanded hidden' },
+  { section: 'chat', label: 'Message times', words: 'show message timestamps time date' },
+  { section: 'chat', label: 'Token count on replies', words: 'show message usage tokens' },
+  { section: 'chat', label: 'Start with agent', words: 'default host gateway agent new session' },
+  { section: 'chat', label: 'Start in project', words: 'default project folder new session' },
+  { section: 'chat', label: 'Show ideas', words: 'ideas in a new chat starters suggestions' },
+  { section: 'chat', label: 'Name sessions for me', words: 'auto-name automatic title' },
+  { section: 'chat', label: 'Model that writes the names', words: 'naming model title' },
+  { section: 'chat', label: 'Continue interrupted sessions', words: 'resume active sessions after restarts' },
 
   { section: 'sidebar', label: 'Grouping', words: 'group sessions by date' },
   { section: 'sidebar', label: 'Ordering', words: 'sort sessions by title sorting' },
-  { section: 'sidebar', label: 'Reverse order', words: 'sort direction ascending descending oldest newest' },
-  { section: 'sidebar', label: 'Project order', words: 'sort manual most recent first' },
+  { section: 'sidebar', label: 'Order', words: 'reverse order sort direction ascending descending oldest newest a to z' },
+  { section: 'sidebar', label: 'Project order', words: 'sort manual as i arranged them most recent first' },
+  { section: 'sidebar', label: 'Session list density', words: 'compact comfortable rows' },
+  { section: 'sidebar', label: 'Open the sidebar on', words: 'agent shown at startup filter' },
   { section: 'sidebar', label: 'Smart Folders', words: 'title rules' },
 
-  { section: 'new-session', label: 'Default host' },
-  { section: 'new-session', label: 'Default agent' },
-  { section: 'new-session', label: 'Default project', words: 'folder' },
-  { section: 'new-session', label: 'Agent shown at startup', words: 'filter' },
-  { section: 'new-session', label: 'Auto-name sessions', words: 'automatic title' },
-  { section: 'new-session', label: 'Naming model', words: 'title' },
-  { section: 'new-session', label: 'Ideas in a new chat', words: 'starters suggestions hide show' },
-  { section: 'new-session', label: 'Favorite models', words: 'favourite star' },
+  { section: 'notifications', label: 'Alerts on this device', words: 'notifications blocked permission test' },
+  { section: 'notifications', label: 'Alert when an agent needs you', words: 'notifications approval question' },
+  { section: 'notifications', label: 'Alert when long work finishes', words: 'notifications done completed' },
+  { section: 'notifications', label: 'Alert when work fails', words: 'notifications failure error' },
 
   { section: 'about', label: 'Iris app', words: 'version build commit date' },
   { section: 'about', label: 'Updates', words: 'check for updates status' },
   { section: 'about', label: 'Update channel', words: 'stable main release' },
-  { section: 'about', label: 'Resume active sessions after restarts', words: 'continue' },
   { section: 'about', label: 'Configuration file', words: 'config folder path' },
   { section: 'about', label: 'Old Browser tab data', words: 'delete', where: 'while any is left' },
 
-  { section: 'agents', label: 'Agents', words: 'add edit remove roster' },
-  { section: 'agents', label: 'Color', words: 'agent colour', where: 'Edit an agent' },
-  { section: 'agents', label: 'Hermes profile', where: 'Edit an agent' },
-  { section: 'agents', label: 'Default project', words: 'folder', where: 'Edit an agent' },
-  { section: 'agents', label: 'Projects', words: 'add edit remove folder' },
-  { section: 'agents', label: 'Default agent', where: 'Edit a project' },
-  { section: 'agents', label: 'Hidden projects', words: 'restore removed', where: 'while any is hidden' },
-
-  { section: 'agent-settings', label: 'Default model', words: 'new session reasoning effort' },
-  { section: 'agent-settings', label: 'Fallback models', words: 'chain' },
-  { section: 'agent-settings', label: 'Sub-agent model', words: 'subagent delegation reasoning effort routing' },
+  { section: 'agents', label: 'Gateway', words: 'host agent', where: 'Agent details' },
+  { section: 'agents', label: 'Color', words: 'agent colour', where: 'Agent details' },
+  { section: 'agents', label: 'Hermes profile', where: 'Agent details' },
+  { section: 'agents', label: 'Default project', words: 'folder', where: 'Agent details' },
   {
-    section: 'agent-settings',
-    label: 'Computer use model',
-    words: 'browser desktop tools',
-    where: 'on hosts that support it',
+    section: 'agents',
+    label: 'How sub-agents pick a model',
+    words: 'subagent routing delegation iris_models @model',
+    where: 'Agent models · Advanced',
   },
+  {
+    section: 'agents',
+    label: 'Computer use tools',
+    words: 'browser desktop mcp servers',
+    where: 'Agent models · Advanced',
+  },
+  { section: 'agents', label: 'Engine', words: 'voice calls gpt-live grok gemini automatic chained', where: 'Agent voice' },
+  { section: 'agents', label: 'Credential', words: 'voice subscription api key sign-in', where: 'Agent voice' },
+  { section: 'agents', label: 'Voice', words: 'calls speech preview', where: 'Agent voice' },
 
-  { section: 'voice', label: 'Active default', words: 'default voice engine' },
-  { section: 'voice', label: 'Credential', words: 'subscription api key', where: 'for engines with a sign-in' },
+  { section: 'projects', label: 'Default agent', where: 'Edit a project' },
+  { section: 'projects', label: 'Hidden projects', words: 'restore removed hide project', where: 'while any is hidden' },
 
-  { section: 'models-providers', label: 'Local & custom endpoints', words: 'base url commands gpu' },
+  { section: 'models', label: 'Default model', words: 'new session reasoning effort' },
+  { section: 'models', label: 'Fallback models', words: 'chain' },
+  { section: 'models', label: 'Sub-agent model', words: 'subagent delegation reasoning effort routing' },
+  {
+    section: 'models',
+    label: 'Computer use model',
+    words: 'browser desktop tools mcp',
+    where: 'on gateways that support it',
+  },
+  { section: 'models', label: 'Favorite models', words: 'favourite star' },
 
-  { section: 'hosts', label: 'Gateway address', words: 'url port', where: 'Edit a host' },
-  { section: 'hosts', label: 'Access token', words: 'api key password', where: 'Edit a host' },
-  { section: 'hosts', label: 'Hermes home', words: 'folder', where: 'Edit a local host' },
-  { section: 'hosts', label: 'Gateway restart command', where: 'Edit a local host' },
-  { section: 'hosts', label: 'Restart timeout', words: 'gateway seconds', where: 'Edit a local host' },
-  { section: 'hosts', label: 'Connection mode', words: 'native http api', where: 'Edit a local host' },
+  { section: 'providers', label: 'Signed in', words: 'accounts sign in oauth priority first choice switch account add account' },
+  { section: 'providers', label: 'Local and custom', words: 'endpoints base url commands gpu ollama llama lm studio vllm' },
+  { section: 'providers', label: 'API base URL', words: 'local custom endpoint ollama llama url', where: 'Add or edit an endpoint' },
+  { section: 'providers', label: 'Model ID', words: 'local custom endpoint model', where: 'Add or edit an endpoint' },
+  { section: 'providers', label: 'Local commands', words: 'start stop executable arguments gpu exclusivity group conflict port', where: 'Loopback endpoint' },
+  { section: 'providers', label: 'Not signed in', words: 'sign in api key' },
 
-  { section: 'web-access', label: 'How will you connect?', words: 'private address home network', where: WHEN_ON },
-  { section: 'web-access', label: 'Pair a device', words: 'code qr phone tablet', where: WHEN_ON },
-  { section: 'web-access', label: 'Paired devices', words: 'rename remove phone tablet' },
-  { section: 'web-access', label: 'Start Iris when I sign in to this computer', words: 'autostart login', where: WHEN_ON },
-  { section: 'web-access', label: 'Port', where: WHEN_ON },
+  { section: 'gateways', label: 'Gateway address', words: 'host url port', where: 'Edit a gateway' },
+  { section: 'gateways', label: 'Gateway key', words: 'access token api key password', where: 'Edit a gateway' },
+  { section: 'gateways', label: 'Hermes home', words: 'folder', where: 'Edit a local gateway · Advanced' },
+  { section: 'gateways', label: 'Gateway restart command', where: 'Edit a local gateway · Advanced' },
+  { section: 'gateways', label: 'Restart timeout', words: 'gateway seconds', where: 'Edit a local gateway · Advanced' },
+  { section: 'gateways', label: 'Connection mode', words: 'native http api', where: 'Edit a local gateway · Advanced' },
+
+  { section: 'phone-web', label: 'Pair a device', words: 'code qr phone tablet', where: WHEN_ON },
+  { section: 'phone-web', label: 'How will you connect?', words: 'private address home network tailscale', where: WHEN_ON },
+  { section: 'phone-web', label: 'Paired devices', words: 'rename remove phone tablet' },
+  { section: 'phone-web', label: 'Start Iris when I sign in to this computer', words: 'autostart launch at login', where: WHEN_ON },
+  { section: 'phone-web', label: 'Port', where: `${WHEN_ON} · Advanced` },
+
+  { section: 'sandboxes', label: 'Address', words: 'sandbox url link http https', where: 'Add or edit a sandbox' },
+  { section: 'sandboxes', label: 'Open when an agent uses these tools', words: 'sandbox auto open tools mcp', where: 'Add or edit a sandbox' },
+  { section: 'sandboxes', label: 'Close when an agent uses these tools', words: 'sandbox auto close release tools', where: 'Add or edit a sandbox' },
 ];
 
 /** Words a shortcut's description leaves out. */
@@ -209,6 +238,14 @@ export function searchSettings(
 
 const shown = (el: Element) => (el.textContent ?? '').replace(/\s+/g, ' ').trim();
 
+const ownText = (el: Element) =>
+  [...el.childNodes]
+    .filter((node) => node.nodeType === Node.TEXT_NODE)
+    .map((node) => node.textContent ?? '')
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
 /** The card or row of a result on its open page, or null when the page does not show it. */
 export function findSettingElement(
   page: ParentNode,
@@ -218,10 +255,15 @@ export function findSettingElement(
     return page.querySelector<HTMLElement>(`[data-shortcut-id="${result.shortcutId}"]`);
   }
   for (const el of page.querySelectorAll<HTMLElement>('h2, h3, label, div')) {
-    if (el.childElementCount > 0) continue;
-    const text = shown(el);
+    const text = el.childElementCount === 0 ? shown(el) : el.tagName === 'LABEL' ? ownText(el) : '';
+    if (!text) continue;
     if (text === result.label || text.startsWith(`${result.label} (`)) {
-      return el.closest<HTMLElement>('.iris-card') ?? el;
+      return (
+        el.closest<HTMLElement>('[data-setting-row]') ??
+        el.closest<HTMLElement>('.iris-card') ??
+        el.closest<HTMLElement>('[data-setting-group]') ??
+        el
+      );
     }
   }
   return null;

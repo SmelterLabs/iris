@@ -135,7 +135,7 @@ function capabilityNote(view: {
   hasRow: boolean;
 }): string {
   if (view.isUserDefined) {
-    return 'A custom endpoint defined in Hermes. Iris shows whether it is connected; change it with Hermes on the gateway host.';
+    return 'A custom endpoint defined in Hermes. Iris shows whether it is connected; change it with Hermes on the gateway.';
   }
   if (view.canDeviceLogin && view.canSetApiKey) {
     return 'Sign in here with a one-time code, or send an API key to the gateway.';
@@ -147,12 +147,12 @@ function capabilityNote(view: {
     return `Send an API key from here. The gateway stores it in its Hermes environment file${view.keyEnv ? ` as ${view.keyEnv}` : ''}; Iris does not keep it.`;
   }
   if (!view.bridgeAvailable) {
-    return 'Status only. This gateway does not have the iris-gateway-bridge plugin, so sign-in has to be run in a terminal on the gateway host.';
+    return 'Status only. This gateway does not have the iris-gateway-bridge plugin, so sign-in has to be run in a terminal on the gateway.';
   }
   if (!view.hasRow) {
-    return 'Status only. The gateway reports no sign-in method for this provider; configure it with Hermes on the gateway host.';
+    return 'Status only. The gateway reports no sign-in method for this provider; configure it with Hermes on the gateway.';
   }
-  return 'Status only. Hermes allows this sign-in only from a terminal on the gateway host, so Iris shows the command to run there.';
+  return 'Status only. Hermes allows this sign-in only from a terminal on the gateway, so Iris shows the command to run there.';
 }
 
 /**

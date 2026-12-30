@@ -4219,7 +4219,9 @@
     if (patch.projectOrder !== undefined) projectOrder = patch.projectOrder;
     if (patch.projectOrderMode !== undefined) projectOrderMode = patch.projectOrderMode;
     if (patch.statusBarVisible !== undefined) statusBarVisible = patch.statusBarVisible;
-    if (patch.statusBarGpu !== undefined) {
+    if (patch.statusBarHiddenItems !== undefined) {
+      statusBarHiddenItems = parseHiddenStatusItems(patch.statusBarHiddenItems);
+    } else if (patch.statusBarGpu !== undefined) {
       statusBarHiddenItems = patch.statusBarGpu
         ? statusBarHiddenItems.filter((id) => id !== 'gpu')
         : parseHiddenStatusItems([...statusBarHiddenItems, 'gpu']);
@@ -4654,6 +4656,12 @@
   /** A project's "Change folder": its editor in Settings, where the folder is chosen. */
   function editProjectInSettings(project: ProjectConfig) {
     settingsFocus.editProject(project.id);
+    openSettingsSection('projects');
+  }
+
+  /** Open one agent's page directly in Settings → Agents. */
+  function openAgentSettings(agentId: string, tab: 'models' | 'voice' | 'details' = 'models') {
+    settingsFocus.openAgent(agentId, tab);
     openSettingsSection('agents');
   }
 
@@ -6213,6 +6221,7 @@
         onArchiveToggle={handleArchiveToggle}
         onDelete={handleDelete}
         onOpenSettings={openSettingsSection}
+        onOpenAgentSettings={openAgentSettings}
         onRenameProject={renameProject}
         onChangeProjectFolder={editProjectInSettings}
         onOpenProjectInFiles={openProjectInFiles}
@@ -6526,6 +6535,7 @@
             startupAgentId,
             agentSettings,
             statusBarVisible,
+            statusBarHiddenItems,
             statusBarGpu: !statusBarHiddenItems.includes('gpu'),
             statusBarAccountUsage,
             theme,
@@ -6622,6 +6632,10 @@
         void persistUiQuietly();
       }}
       showAccountUsage={statusBarAccountUsage}
+      onShowAccountUsageChange={(next) => {
+        statusBarAccountUsage = next;
+        void persistUiQuietly();
+      }}
       accountUsage={accountUsageItems}
       {refreshingAccountUsage}
       onRefreshAccountUsage={refreshAccountUsage}
@@ -6659,6 +6673,7 @@
     void refreshBridgeUpdateBatch();
   }}
   onOpenSettingsAbout={() => openSettingsSection('about')}
+  onOpenSettingsChat={() => openSettingsSection('chat')}
   onOpenSettingsHosts={() => openSettingsSection('hosts')}
 />
 

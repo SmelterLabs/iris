@@ -9,8 +9,9 @@
     type AlertKind,
   } from '../alerts.svelte';
   import { isTauriRuntime } from '../transport';
-  import ChoiceGroup from './ChoiceGroup.svelte';
+  import SettingGroup from './SettingGroup.svelte';
   import SettingRow from './SettingRow.svelte';
+  import Switch from './Switch.svelte';
 
   interface Props {
     /** The kinds turned off. */
@@ -61,13 +62,9 @@
       : 'Allowed. Iris alerts you when you are not looking at the chat it is about. Clicking an alert opens that chat.';
   });
 
-  const onOff: { value: 'on' | 'off'; label: string }[] = [
-    { value: 'on', label: 'On' },
-    { value: 'off', label: 'Off' },
-  ];
-  const value = (kind: AlertKind) => (muted.includes(kind) ? 'off' : 'on');
-  const set = (kind: AlertKind, choice: 'on' | 'off') =>
-    onChange(ALERT_KINDS.filter((k) => (k === kind ? choice === 'off' : muted.includes(k))));
+  const enabled = (kind: AlertKind) => !muted.includes(kind);
+  const set = (kind: AlertKind, on: boolean) =>
+    onChange(ALERT_KINDS.filter((k) => (k === kind ? !on : muted.includes(k))));
 
   async function allow() {
     asking = true;
@@ -83,40 +80,39 @@
 
 <svelte:window onfocus={check} />
 
-<SettingRow label="Alerts on this device" description={explanation}>
-  {#if access === 'ready'}
-    <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={test}>Send a test alert</button>
-  {:else if access === 'ask' || (access === 'blocked' && desktop)}
-    <button type="button" class="iris-control px-3 py-1.5 text-xs" disabled={asking} onclick={allow}>Allow alerts</button>
-  {/if}
-</SettingRow>
+<SettingGroup title="Alerts">
+  <SettingRow label="Alerts on this device" description={explanation}>
+    {#if access === 'ready'}
+      <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={test}>Send a test alert</button>
+    {:else if access === 'ask' || (access === 'blocked' && desktop)}
+      <button type="button" class="iris-control px-3 py-1.5 text-xs" disabled={asking} onclick={allow}>Allow alerts</button>
+    {/if}
+  </SettingRow>
 
-<SettingRow label="Alert when an agent needs you" description="An approval or a question is waiting.">
-  <ChoiceGroup
-    label="Alert when an agent needs you"
-    value={value('waiting')}
-    choices={onOff}
-    onChange={(choice) => set('waiting', choice)}
-  />
-</SettingRow>
+  <SettingRow label="Alert when an agent needs you" description="An approval or a question is waiting.">
+    <Switch
+      label="Alert when an agent needs you"
+      checked={enabled('waiting')}
+      onChange={(on) => set('waiting', on)}
+    />
+  </SettingRow>
 
-<SettingRow
-  label="Alert when long work finishes"
-  description="For work that ran two minutes or longer, with the agent's name and the first line of its reply."
->
-  <ChoiceGroup
+  <SettingRow
     label="Alert when long work finishes"
-    value={value('finished')}
-    choices={onOff}
-    onChange={(choice) => set('finished', choice)}
-  />
-</SettingRow>
+    description="For work that ran two minutes or longer."
+  >
+    <Switch
+      label="Alert when long work finishes"
+      checked={enabled('finished')}
+      onChange={(on) => set('finished', on)}
+    />
+  </SettingRow>
 
-<SettingRow label="Alert when work fails" description="For every failure, however short the work was. Stopping an agent yourself is not a failure.">
-  <ChoiceGroup
-    label="Alert when work fails"
-    value={value('failed')}
-    choices={onOff}
-    onChange={(choice) => set('failed', choice)}
-  />
-</SettingRow>
+  <SettingRow label="Alert when work fails" description="For every failure, unless you stopped the agent yourself.">
+    <Switch
+      label="Alert when work fails"
+      checked={enabled('failed')}
+      onChange={(on) => set('failed', on)}
+    />
+  </SettingRow>
+</SettingGroup>

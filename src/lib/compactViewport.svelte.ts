@@ -18,17 +18,27 @@ export function isCompactViewport(width: number, height: number): boolean {
 
 /** Readers are told only when the answer changes, not on every pixel of a resize. */
 function follow(read: () => boolean): () => boolean {
-  let last = false;
+  let value = false;
+  let listening = false;
   const subscribe = createSubscriber((update) => {
+    listening = true;
+    value = read();
     const onResize = () => {
-      if (read() !== last) update();
+      const next = read();
+      if (next !== value) {
+        value = next;
+        update();
+      }
     };
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    return () => {
+      listening = false;
+      window.removeEventListener('resize', onResize);
+    };
   });
   return () => {
     subscribe();
-    return (last = read());
+    return listening ? value : read();
   };
 }
 

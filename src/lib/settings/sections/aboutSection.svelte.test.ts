@@ -152,44 +152,21 @@ describe('AboutSection', () => {
     expect(ipc.applyAppUpdate).not.toHaveBeenCalled();
   });
 
-  it('defaults Resume active sessions after restarts to On and persists toggle changes', async () => {
+  it('explains the Stable and Main update channels and persists channel changes', async () => {
     const { target, onUiChange } = await mountAbout(APP);
-    const group = target.querySelector<HTMLElement>(
-      '[role="radiogroup"][aria-label="Resume active sessions after restarts"]',
-    );
-    expect(group).not.toBeNull();
-    const radios = Array.from(group!.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
-    const onBtn = radios.find((b) => b.textContent?.trim() === 'On');
-    const offBtn = radios.find((b) => b.textContent?.trim() === 'Off');
-    expect(onBtn?.getAttribute('aria-checked')).toBe('true');
-    expect(offBtn?.getAttribute('aria-checked')).toBe('false');
+    expect(target.textContent).toContain('less tested');
+    expect(target.textContent).not.toContain('Resume active sessions after restarts');
 
-    // Clicking the already-selected option does nothing.
-    onBtn!.click();
-    await settle();
-    expect(onUiChange).not.toHaveBeenCalled();
+    const mainBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Update channel"] button'),
+    ).find((b) => b.textContent?.trim() === 'Main');
+    expect(mainBtn).toBeDefined();
+    expect(mainBtn!.getAttribute('aria-checked')).toBe('false');
 
-    // Turning it off persists autoResumeAfterRestart: false.
-    offBtn!.click();
+    mainBtn!.click();
     await settle();
     expect(onUiChange).toHaveBeenCalledTimes(1);
-    expect(onUiChange).toHaveBeenCalledWith({ autoResumeAfterRestart: false });
-  });
-
-  it('allows turning Resume active sessions after restarts back On when disabled', async () => {
-    const { target, onUiChange } = await mountAbout(APP, { autoResumeAfterRestart: false });
-    const group = target.querySelector<HTMLElement>(
-      '[role="radiogroup"][aria-label="Resume active sessions after restarts"]',
-    );
-    const radios = Array.from(group!.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
-    const onBtn = radios.find((b) => b.textContent?.trim() === 'On');
-    const offBtn = radios.find((b) => b.textContent?.trim() === 'Off');
-    expect(onBtn?.getAttribute('aria-checked')).toBe('false');
-    expect(offBtn?.getAttribute('aria-checked')).toBe('true');
-
-    onBtn!.click();
-    await settle();
-    expect(onUiChange).toHaveBeenCalledWith({ autoResumeAfterRestart: true });
+    expect(onUiChange).toHaveBeenCalledWith({ updateChannel: 'main' });
   });
 
   describe('old Browser tab data', () => {

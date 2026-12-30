@@ -77,29 +77,55 @@ afterEach(async () => {
 });
 
 describe('Settings view', () => {
-  it('lists the pages under four headings', () => {
+  it('lists the pages under four headings with Shortcuts and About at the foot and no saved note', () => {
     open();
-    const groups = [...document.querySelectorAll('nav [role="group"]')].map((group) => [
+    const groups = [...document.querySelectorAll('nav [role="group"]:not([data-settings-nav-footer])')].map((group) => [
       group.firstElementChild!.textContent!.trim(),
       [...group.querySelectorAll('button')].map((b) => b.textContent!.trim()),
     ]);
     expect(groups).toEqual([
-      ['Iris', ['Appearance', 'Sidebar', 'New session defaults', 'Keyboard shortcuts', 'About']],
-      ['Agents', ['Agents & projects', 'Agent models', 'Voice']],
-      ['Models', ['Models & providers', 'Accounts']],
-      ['Connections', ['Hosts & gateways', 'Sandboxes']],
+      ['Iris', ['Appearance', 'Chat', 'Sidebar', 'Notifications']],
+      ['Agents', ['Agents', 'Projects']],
+      ['Models', ['Models', 'Providers & accounts']],
+      ['Connections', ['Gateways', 'Sandboxes']],
     ]);
+    const footer = [...document.querySelectorAll('[data-settings-nav-footer] button')].map((b) =>
+      b.textContent!.trim(),
+    );
+    expect(footer).toEqual(['Shortcuts', 'Updates & about']);
+    // Every page item carries an icon, and the misleading "Changes are saved" note is gone.
+    expect(document.querySelectorAll('nav [data-settings-icon]').length).toBe(12);
+    expect(document.body.textContent).not.toContain('Changes are saved as you make them');
+    expect(document.body.textContent).not.toContain('Choose Save after editing a Smart Folder');
+    // Status bar description no longer claims context usage.
+    const statusBarRow = [...document.querySelectorAll('[data-setting-row]')].find((r) =>
+      r.textContent?.includes('Show the status bar'),
+    );
+    expect(statusBarRow?.textContent).not.toContain('context usage');
   });
 
   it('opens the page of a setting with Enter and marks the setting', async () => {
     open();
     type('reverse');
-    expect(results()).toEqual(['Reverse order']);
+    expect(results()).toEqual(['Order']);
     await press('Enter');
     expect(title()).toBe('Sidebar');
-    expect(marked()?.textContent).toContain('Reverse order');
+    expect(marked()?.textContent).toContain('Order');
     // The results stay, so the next one can be tried.
-    expect(results()).toEqual(['Reverse order']);
+    expect(results()).toEqual(['Order']);
+  });
+
+  it('expands a closed disclosure block when a search result lives inside it', async () => {
+    open('chat');
+    type('message count');
+    expect(results()).toContain('What it shows');
+    await press('Enter');
+    expect(title()).toBe('Appearance');
+    const markedEl = marked();
+    expect(markedEl?.textContent).toContain('What it shows');
+    const details = markedEl?.closest('details') ?? markedEl?.querySelector('details');
+    expect(details).not.toBeNull();
+    expect(details!.open).toBe(true);
   });
 
   it('moves through the results with the arrow keys and opens a shortcut on its page', async () => {
@@ -109,7 +135,7 @@ describe('Settings view', () => {
     for (let i = 0; i < at; i += 1) await press('ArrowDown');
     expect(box().getAttribute('aria-activedescendant')).toBe(`settings-result-${at}`);
     await press('Enter');
-    expect(title()).toBe('Keyboard shortcuts');
+    expect(title()).toBe('Shortcuts');
     expect(marked()?.getAttribute('data-shortcut-id')).toBe('app.textSizeIncrease');
   });
 
@@ -146,16 +172,15 @@ describe('Settings view', () => {
   it('stops looking for a setting when another page opens', async () => {
     open();
     type('default project');
-    // The agents page shows this setting only while an agent is edited.
+    // The agents page shows this setting only inside an agent's Details tab.
     document.querySelector<HTMLElement>('[data-settings-result="setting:agents:Default project"]')!.click();
     for (let i = 0; i < 5; i += 1) await tick();
-    expect(title()).toBe('Agents & projects');
+    expect(title()).toBe('Agents');
     expect(marked()).toBeNull();
     type('');
-    document.querySelector<HTMLElement>('[data-settings-nav="new-session"]')!.click();
+    document.querySelector<HTMLElement>('[data-settings-nav="chat"]')!.click();
     for (let i = 0; i < 5; i += 1) await tick();
-    // This page has a setting of the same name.
-    expect(texts('[role="dialog"]')[0]).toContain('Default project');
+    expect(texts('[role="dialog"]')[0]).toContain('Start in project');
     expect(marked()).toBeNull();
   });
 
@@ -213,9 +238,12 @@ describe('words for grouping and ordering', () => {
 
   it('saves the same direction values as before', () => {
     const onUiChange = open('sidebar');
-    const group = document.querySelector('[role="radiogroup"][aria-label="Reverse order"]')!;
-    expect(group.querySelector('[aria-checked="true"]')!.textContent!.trim()).toBe('Off');
-    group.querySelector<HTMLElement>('[data-choice="asc"]')!.click();
+    const oldest = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Order"] button'),
+    ].find((b) => b.textContent?.trim() === 'Oldest first')!;
+    expect(oldest).toBeDefined();
+    expect(oldest.getAttribute('aria-checked')).toBe('false');
+    oldest.click();
     expect(onUiChange).toHaveBeenCalledWith({ orderDirection: 'asc' });
   });
 });
@@ -240,7 +268,7 @@ describe('Settings on a phone', () => {
     setWindow(390, 844);
     open('about', {}, { pageRequest: 1 });
     expect(list()).toBeNull();
-    expect(title()).toBe('About');
+    expect(title()).toBe('Updates & about');
   });
 
   it('shows the list beside the page on its side, and on a desktop', () => {
@@ -254,11 +282,14 @@ describe('Settings on a phone', () => {
     }
   });
 
-  it('has the readings of the status bar as its first page, and says there that an update waits', () => {
+  it('has the readings of the status bar as its first page, Shortcuts last, and says there that an update waits', () => {
     setWindow(390, 844);
     open('appearance', {}, { pageRequest: 0, status, updateAvailable: true });
-    const first = document.querySelector<HTMLElement>('[data-settings-nav]')!;
+    const navButtons = [...document.querySelectorAll<HTMLElement>('[data-settings-nav]')];
+    const first = navButtons[0]!;
+    const last = navButtons.at(-1)!;
     expect(first.dataset.settingsNav).toBe('status');
+    expect(last.dataset.settingsNav).toBe('shortcuts');
     expect(first.querySelector('[data-settings-update]')).not.toBeNull();
     first.click();
     flushSync();

@@ -160,6 +160,8 @@
     onDelete: (session: SessionSummary) => Promise<void>;
     /** Open Settings on one section; the agent chips' menu offers it when given. */
     onOpenSettings?: ((sectionId: string) => void) | null;
+    /** Open one agent's page directly in Settings → Agents (on Models, Voice, or Details). */
+    onOpenAgentSettings?: ((agentId: string, tab: 'models' | 'voice' | 'details') => void) | null;
     /** Save a new name for a project. Rejects with the reason when it cannot. */
     onRenameProject?: ((project: ProjectConfig, name: string) => Promise<void>) | null;
     /** Open the project's editor, where its folder is chosen. */
@@ -229,6 +231,7 @@
     onArchiveToggle,
     onDelete,
     onOpenSettings = null,
+    onOpenAgentSettings = null,
     onRenameProject = null,
     onChangeProjectFolder = null,
     onOpenProjectInFiles = null,
@@ -1045,7 +1048,13 @@
     return agentChipMenuItems(agent, agentFilter === agent.id, {
       newSession: () => onNewSession({ agentId: agent.id }),
       toggleFilter: () => (agentFilter = agentFilter === agent.id ? null : agent.id),
-      openSettings: onOpenSettings,
+      openSettings: onOpenAgentSettings
+        ? (sectionId) =>
+            onOpenAgentSettings(
+              agent.id,
+              sectionId === 'voice' ? 'voice' : sectionId === 'agent-settings' ? 'models' : 'details',
+            )
+        : onOpenSettings,
       order:
         onAgentOrderChange && group
           ? {
@@ -1105,7 +1114,7 @@
   }
 
   const RESTORE_HINT =
-    'Search, Pinned and the other groupings still show the sessions. To bring it back, open Settings → Agents & projects → Hidden projects.';
+    'Search, Pinned and the other groupings still show the sessions. To bring it back, open Settings → Projects → Hidden projects.';
 
   /** Ask before removing. The menu has closed and given the focus back by now. */
   async function confirmRemoveProject(project: ProjectConfig, others: HiddenProject[]) {
@@ -2363,7 +2372,7 @@
         {#if !listed.length && (groupBy !== 'project' || groups.length === 0)}
           {@render emptyNote(
             view.regular.length > 0
-              ? 'These projects are hidden. Restore them in Settings → Agents & projects.'
+              ? 'These projects are hidden. Restore them in Settings → Projects.'
               : view.search.length > view.pinned.length
               ? 'Matching sessions are in Smart Folders below.'
               : agentFilter || hostFilter

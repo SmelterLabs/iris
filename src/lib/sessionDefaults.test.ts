@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   EMPTY_NEW_SESSION_DEFAULTS,
+  START_WITH_AGENT_AUTO,
+  applyStartWithAgentChoice,
   describeNewSessionDefaults,
+  describeStartWithAgent,
   modelSelectValue,
   moveFavorite,
   parseModelSelectValue,
@@ -9,6 +12,8 @@ import {
   removeFavoriteAt,
   resolveDefaultAgent,
   resolveNewSessionPrefill,
+  startWithAgentAgentValue,
+  startWithAgentHostValue,
   withDefaultHost,
 } from './sessionDefaults';
 import type {
@@ -274,5 +279,130 @@ describe('favorites editing', () => {
   it('removes by position', () => {
     expect(removeFavoriteAt(favs, 1).map((f) => f.model)).toEqual(['alpha-large', 'beta-one']);
     expect(removeFavoriteAt(favs, 9)).toBe(favs);
+  });
+});
+
+describe('joined Start with agent choice', () => {
+  const hostEmpty: HostConfig = {
+    id: 'host-empty',
+    name: 'Empty Gateway',
+    baseUrl: 'http://10.0.0.3:8642',
+    secretRef: 'iris:host:host-empty',
+  };
+  const extendedRoster = { hosts: [...hosts, hostEmpty], agents };
+
+  it('reads every saved combination of hostId and agentId accurately', () => {
+    expect(describeStartWithAgent(EMPTY_NEW_SESSION_DEFAULTS, extendedRoster)).toEqual({
+      value: START_WITH_AGENT_AUTO,
+      kind: 'auto',
+      missingId: null,
+      host: null,
+      agent: null,
+    });
+
+    expect(describeStartWithAgent(defaults({ hostId: 'host-remote' }), extendedRoster)).toMatchObject({
+      value: startWithAgentHostValue('host-remote'),
+      kind: 'host',
+      missingId: null,
+      host: hosts[1],
+      agent: null,
+    });
+
+    expect(describeStartWithAgent(defaults({ hostId: 'host-empty' }), extendedRoster)).toMatchObject({
+      value: startWithAgentHostValue('host-empty'),
+      kind: 'empty-host',
+      missingId: null,
+      host: hostEmpty,
+      agent: null,
+    });
+
+    // Specific agent with matching host, null host, or even a stale/different host all resolve to that agent.
+    for (const saved of [
+      defaults({ hostId: 'host-remote', agentId: 'agent-gamma' }),
+      defaults({ hostId: null, agentId: 'agent-gamma' }),
+      defaults({ hostId: 'host-local', agentId: 'agent-gamma' }),
+      defaults({ hostId: 'host-removed', agentId: 'agent-gamma' }),
+    ]) {
+      expect(describeStartWithAgent(saved, extendedRoster)).toMatchObject({
+        value: startWithAgentAgentValue('agent-gamma'),
+        kind: 'agent',
+        missingId: null,
+        host: hosts[1],
+        agent: agents[2],
+      });
+    }
+
+    // Removed agent with a valid host reports missing-agent and keeps the fallback host.
+    expect(
+      describeStartWithAgent(defaults({ hostId: 'host-remote', agentId: 'agent-removed' }), extendedRoster),
+    ).toMatchObject({
+      value: 'missing-agent:agent-removed',
+      kind: 'missing-agent',
+      missingId: 'agent-removed',
+      host: hosts[1],
+      agent: null,
+    });
+
+    // Removed agent with null or removed host reports missing-agent with null host.
+    expect(
+      describeStartWithAgent(defaults({ hostId: null, agentId: 'agent-removed' }), extendedRoster),
+    ).toMatchObject({
+      value: 'missing-agent:agent-removed',
+      kind: 'missing-agent',
+      missingId: 'agent-removed',
+      host: null,
+      agent: null,
+    });
+
+    // Removed host with no agent reports missing-host.
+    expect(
+      describeStartWithAgent(defaults({ hostId: 'host-removed', agentId: null }), extendedRoster),
+    ).toMatchObject({
+      value: 'missing-host:host-removed',
+      kind: 'missing-host',
+      missingId: 'host-removed',
+      host: null,
+      agent: null,
+    });
+  });
+
+  it('writes existing hostId and agentId fields and round-trips every choice', () => {
+    const base = defaults({ projectId: 'demo-app', autoName: false });
+
+    const auto = applyStartWithAgentChoice(
+      defaults({ ...base, hostId: 'host-remote', agentId: 'agent-gamma' }),
+      START_WITH_AGENT_AUTO,
+      agents,
+    );
+    expect(auto).toEqual({ ...base, hostId: null, agentId: null });
+    expect(describeStartWithAgent(auto, extendedRoster).kind).toBe('auto');
+    expect(resolveDefaultAgent(auto, extendedRoster)).toBeNull();
+
+    const firstOnRemote = applyStartWithAgentChoice(
+      base,
+      startWithAgentHostValue('host-remote'),
+      agents,
+    );
+    expect(firstOnRemote).toEqual({ ...base, hostId: 'host-remote', agentId: null });
+    expect(describeStartWithAgent(firstOnRemote, extendedRoster).value).toBe('host:host-remote');
+    expect(resolveDefaultAgent(firstOnRemote, extendedRoster)?.id).toBe('agent-beta');
+
+    const firstOnEmpty = applyStartWithAgentChoice(
+      base,
+      startWithAgentHostValue('host-empty'),
+      agents,
+    );
+    expect(firstOnEmpty).toEqual({ ...base, hostId: 'host-empty', agentId: null });
+    expect(describeStartWithAgent(firstOnEmpty, extendedRoster).kind).toBe('empty-host');
+    expect(resolveDefaultAgent(firstOnEmpty, extendedRoster)).toBeNull();
+
+    const specific = applyStartWithAgentChoice(
+      base,
+      startWithAgentAgentValue('agent-gamma'),
+      agents,
+    );
+    expect(specific).toEqual({ ...base, hostId: 'host-remote', agentId: 'agent-gamma' });
+    expect(describeStartWithAgent(specific, extendedRoster).value).toBe('agent:agent-gamma');
+    expect(resolveDefaultAgent(specific, extendedRoster)?.id).toBe('agent-gamma');
   });
 });

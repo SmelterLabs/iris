@@ -149,7 +149,7 @@ describe('Project order choice in the view menu', () => {
     const { menu, options } = openProjectOrder(root);
     expect(menu.querySelector('[data-section-toggle="projectOrder"]')!.textContent).toContain('Manual');
     expect(options.map((o) => [o.textContent?.trim(), o.getAttribute('aria-checked')])).toEqual([
-      ['Manual', 'true'],
+      ['As I arranged them', 'true'],
       ['Most recent first', 'false'],
     ]);
     expect(menu.textContent).not.toContain('Reset project order');
@@ -244,7 +244,10 @@ describe('Project order choice in the view menu', () => {
 
   it('names the automatic order By name while the ordering lists projects by name', () => {
     const { root } = renderSidebar({ orderBy: 'title' });
-    expect(openProjectOrder(root).options.map((o) => o.textContent?.trim())).toEqual(['Manual', 'By name']);
+    expect(openProjectOrder(root).options.map((o) => o.textContent?.trim())).toEqual([
+      'As I arranged them',
+      'By name',
+    ]);
   });
 
   it('uses the mode that keeps the list unchanged when none is given', () => {

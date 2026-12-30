@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import BridgeUpdateDialog from '../../components/BridgeUpdateDialog.svelte';
   import FolderChooser from '../../components/FolderChooser.svelte';
   import {
@@ -19,6 +19,8 @@
     HostHealthStatus,
     SessionLinkStatus,
   } from '../../types';
+  import AdvancedBlock from '../AdvancedBlock.svelte';
+  import SettingGroup from '../SettingGroup.svelte';
   import WorkspaceField from '../WorkspaceField.svelte';
   import type { SettingsSectionProps } from '../types';
   import {
@@ -146,6 +148,18 @@
   const batchOutcomes = $derived(
     evaluateBridgeUpdateBatch(props.bridgeUpdateBatch, Object.values(health)),
   );
+
+  onDestroy(() => {
+    props.onHeaderActionChange?.(null);
+  });
+
+  $effect(() => {
+    props.onHeaderActionChange?.({
+      label: 'Add gateway',
+      disabled: !workspace || mode.kind === 'add',
+      onClick: openAdd,
+    });
+  });
 
   function isOnScreen(): boolean {
     return (
@@ -562,7 +576,7 @@
           workspace = await setHostToken(editingId, token, form.baseUrl);
         } catch (err) {
           tokenInput = token;
-          tokenError = `The address was saved, but the token was not: ${parseCommandError(err).message}`;
+          tokenError = `The address was saved, but the gateway key was not: ${parseCommandError(err).message}`;
           return;
         }
       }
@@ -610,14 +624,14 @@
     tokenNotice = null;
     confirmingClear = false;
     if (!token.trim()) {
-      tokenError = 'Enter an access token.';
+      tokenError = 'Enter a gateway key.';
       return;
     }
     tokenError = null;
     tokenBusy = true;
     try {
       workspace = await setHostToken(host.id, token, host.baseUrl);
-      tokenNotice = host.tokenSet ? 'The access token was replaced.' : 'The access token was saved.';
+      tokenNotice = host.tokenSet ? 'The gateway key was replaced.' : 'The gateway key was saved.';
       testResult = null;
       refreshHealth({ forceHostIds: [host.id] });
     } catch (err) {
@@ -635,7 +649,7 @@
     tokenBusy = true;
     try {
       workspace = await clearHostToken(host.id);
-      tokenNotice = 'The access token was cleared.';
+      tokenNotice = 'The gateway key was cleared.';
       testResult = null;
       refreshHealth({ forceHostIds: [host.id] });
     } catch (err) {
@@ -648,7 +662,7 @@
 
   function removeBlocker(host: HostView): string | null {
     if (agentsOnHost(agents, host.id).length === 0 || removeChoice === 'remove') return null;
-    if (!reassignTo) return 'Choose the host to move the agents to.';
+    if (!reassignTo) return 'Choose the gateway to move the agents to.';
     return reassignConflict(agents, host.id, reassignTo);
   }
 
@@ -674,14 +688,14 @@
   }
 
   function tokenLabel(host: HostView): { tone: Tone; text: string } {
-    if (host.tokenError) return { tone: 'err', text: 'Token unreadable' };
+    if (host.tokenError) return { tone: 'err', text: 'Key unreadable' };
     if (host.tokenEnvVar) {
       return {
         tone: host.tokenSet ? 'ok' : 'warn',
-        text: host.tokenSet ? 'Token set (environment)' : 'Token not set (environment)',
+        text: host.tokenSet ? 'Key set (environment)' : 'Key not set (environment)',
       };
     }
-    return host.tokenSet ? { tone: 'ok', text: 'Token set' } : { tone: 'warn', text: 'Token not set' };
+    return host.tokenSet ? { tone: 'ok', text: 'Key set' } : { tone: 'warn', text: 'Key not set' };
   }
 </script>
 
@@ -695,7 +709,7 @@
     >
       {testing ? 'Testing…' : 'Test connection'}
     </button>
-    <span class="text-[11px] iris-dim">Checks the address and token above without saving.</span>
+    <span class="text-xs iris-dim">Checks the address and gateway key above without saving.</span>
   </div>
   {#if testResult}
     {@const view = describeConnectionTest(testResult)}
@@ -753,71 +767,78 @@
   </div>
 
   {#if localFields}
-    <div class="iris-card-subtle space-y-3 px-3 py-3">
-      <p class="text-[11px] leading-relaxed iris-muted">
-        Only for a gateway on this computer. Leave these empty to use the defaults.
-      </p>
-      <WorkspaceField
-        label="Hermes home (optional)"
-        forId="{idPrefix}-home-choose"
-        hint="The Hermes data folder. Iris reads session folders from it and installs its gateway plugin there."
-      >
-        <FolderChooser
-          host={null}
-          bind:path={form.hermesHome}
-          idPrefix="{idPrefix}-home"
-          emptyText="Default: .hermes in your home folder"
-          pickerTitle="Choose the Hermes home folder"
-          clearable
-        />
-      </WorkspaceField>
-      <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
+    <AdvancedBlock
+      label="Advanced"
+      summary="Hermes home, restart, connection"
+      open={Boolean(errors.gatewayRestartTimeoutSecs)}
+      data-gateway-advanced
+    >
+      <div class="space-y-3 px-4 py-3.5">
+        <p class="text-xs leading-relaxed iris-muted">
+          Only for a gateway on this computer. Leave these empty to use the defaults.
+        </p>
         <WorkspaceField
-          label="Gateway restart command (optional)"
-          forId="{idPrefix}-restart"
-          hint="Run when you restart the gateway from Iris."
+          label="Hermes home (optional)"
+          forId="{idPrefix}-home-choose"
+          hint="The Hermes data folder where session folders and the bridge plugin live."
         >
-          <input
-            id="{idPrefix}-restart"
-            type="text"
-            spellcheck="false"
-            class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
-            placeholder="hermes gateway restart"
-            bind:value={form.gatewayRestartCommand}
+          <FolderChooser
+            host={null}
+            bind:path={form.hermesHome}
+            idPrefix="{idPrefix}-home"
+            emptyText="Default: .hermes in your home folder"
+            pickerTitle="Choose the Hermes home folder"
+            clearable
           />
         </WorkspaceField>
+        <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
+          <WorkspaceField
+            label="Gateway restart command (optional)"
+            forId="{idPrefix}-restart"
+            hint="Run when you restart the gateway from Iris."
+          >
+            <input
+              id="{idPrefix}-restart"
+              type="text"
+              spellcheck="false"
+              class="iris-input w-full px-2.5 py-1.5 font-mono text-xs"
+              placeholder="hermes gateway restart"
+              bind:value={form.gatewayRestartCommand}
+            />
+          </WorkspaceField>
+          <WorkspaceField
+            label="Restart timeout (seconds)"
+            forId="{idPrefix}-timeout"
+            error={errors.gatewayRestartTimeoutSecs}
+          >
+            <input
+              id="{idPrefix}-timeout"
+              type="text"
+              inputmode="numeric"
+              class="iris-input w-full px-2.5 py-1.5 font-mono text-xs"
+              placeholder={String(DEFAULT_RESTART_TIMEOUT_SECS)}
+              aria-invalid={errors.gatewayRestartTimeoutSecs ? 'true' : undefined}
+              bind:value={form.gatewayRestartTimeoutSecs}
+              oninput={() => clearError('gatewayRestartTimeoutSecs')}
+            />
+          </WorkspaceField>
+        </div>
         <WorkspaceField
-          label="Restart timeout (seconds)"
-          forId="{idPrefix}-timeout"
-          error={errors.gatewayRestartTimeoutSecs}
+          label="Connection mode"
+          forId="{idPrefix}-session-connection"
+          hint="Native mode connects directly to Hermes without the :8642 HTTP API."
         >
-          <input
-            id="{idPrefix}-timeout"
-            type="text"
-            inputmode="numeric"
-            class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
-            placeholder={String(DEFAULT_RESTART_TIMEOUT_SECS)}
-            aria-invalid={errors.gatewayRestartTimeoutSecs ? 'true' : undefined}
-            bind:value={form.gatewayRestartTimeoutSecs}
-            oninput={() => clearError('gatewayRestartTimeoutSecs')}
-          />
+          <select
+            id="{idPrefix}-session-connection"
+            class="iris-input w-full px-2.5 py-1.5 text-xs"
+            bind:value={form.sessionConnection}
+          >
+            <option value="auto">Native gateway connection (recommended)</option>
+            <option value="api">HTTP API — older mode (:8642)</option>
+          </select>
         </WorkspaceField>
       </div>
-      <WorkspaceField
-        label="Connection mode"
-        forId="{idPrefix}-session-connection"
-        hint="Native mode connects directly to Hermes without the :8642 HTTP API and keeps background sub-agents moving automatically. Use HTTP API (older mode) only for gateways without native ticket support; Iris never falls back silently."
-      >
-        <select
-          id="{idPrefix}-session-connection"
-          class="iris-input w-full px-2.5 py-1.5 text-xs"
-          bind:value={form.sessionConnection}
-        >
-          <option value="auto">Native gateway connection (recommended)</option>
-          <option value="api">HTTP API — older mode (:8642)</option>
-        </select>
-      </WorkspaceField>
-    </div>
+    </AdvancedBlock>
   {/if}
 {/snippet}
 
@@ -827,7 +848,7 @@
     type="password"
     autocomplete="off"
     spellcheck="false"
-    class="iris-input min-w-0 flex-1 px-2.5 py-1.5 font-mono text-[11px]"
+    class="iris-input min-w-0 flex-1 px-2.5 py-1.5 font-mono text-xs"
     {placeholder}
     bind:value={tokenInput}
     oninput={() => {
@@ -837,22 +858,20 @@
   />
 {/snippet}
 
-<div bind:this={rootEl} class="space-y-3">
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <p class="min-w-[14rem] flex-1 text-xs leading-relaxed iris-muted">
-      Each host is one Hermes gateway. Access tokens are kept in your system credential store and
-      are never shown again after you enter them.
-    </p>
+{#snippet addHostAction()}
+  {#if !props.onHeaderActionChange}
     <button
       type="button"
       class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
       disabled={!workspace || mode.kind === 'add'}
       onclick={openAdd}
     >
-      Add host
+      Add gateway
     </button>
-  </div>
+  {/if}
+{/snippet}
 
+<div bind:this={rootEl} class="space-y-6">
   {#if loadError}
     <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{loadError}</p>
   {/if}
@@ -878,7 +897,7 @@
         {#if props.onDismissBridgeUpdateBatch && !anyWaiting}
           <button
             type="button"
-            class="iris-control px-2 py-0.5 text-[11px]"
+            class="iris-control px-2 py-0.5 text-xs"
             data-bridge-batch-dismiss
             onclick={() => props.onDismissBridgeUpdateBatch?.()}
           >
@@ -886,7 +905,7 @@
           </button>
         {/if}
       </div>
-      <ul class="mt-1.5 space-y-0.5 text-[11.5px] leading-relaxed">
+      <ul class="mt-1.5 space-y-0.5 text-xs leading-relaxed">
         {#each batchOutcomes as item (item.hostId)}
           <li data-bridge-batch-item={item.hostId} data-bridge-batch-kind={item.kind}>
             <span class="font-medium">{item.hostName}:</span> {item.summary}
@@ -896,24 +915,29 @@
     </div>
   {/if}
 
+  <SettingGroup
+    title="Gateways"
+    note="Gateway keys stay in your system credential store."
+    action={addHostAction}
+  >
   {#if mode.kind === 'add'}
     <form
-      class="iris-card space-y-3 px-4 py-3.5"
+      class="space-y-3 px-4 py-3.5"
       onsubmit={(e) => {
         e.preventDefault();
         void saveHost();
       }}
     >
-      <div class="text-[13px] font-medium iris-ink">New host</div>
+      <div class="text-[13px] font-medium iris-ink">New gateway</div>
       {@render hostFields('host-new')}
       <WorkspaceField
-        label="Access token (optional)"
+        label="Gateway key (optional)"
         forId="host-new-token"
         error={tokenError}
-        hint="The gateway's API key. It is stored in your system credential store when you add the host."
+        hint="Stored in your system credential store when you add the gateway."
       >
         <div class="flex">
-          {@render tokenInputField('host-new-token', 'Paste the gateway API key')}
+          {@render tokenInputField('host-new-token', 'Paste the gateway key')}
         </div>
       </WorkspaceField>
       {@render testBlock()}
@@ -925,15 +949,15 @@
           Cancel
         </button>
         <button type="submit" class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50" disabled={saving}>
-          {saving ? 'Adding…' : 'Add host'}
+          {saving ? 'Adding…' : 'Add gateway'}
         </button>
       </div>
     </form>
   {/if}
 
   {#if workspace && hosts.length === 0 && mode.kind !== 'add'}
-    <p class="iris-card-subtle px-4 py-3 text-xs iris-muted">
-      No hosts yet. Add the gateway you want to work with.
+    <p class="px-4 py-3.5 text-xs iris-muted">
+      No gateways yet. Add the gateway you want to work with.
     </p>
   {/if}
 
@@ -946,7 +970,7 @@
     {@const editing = mode.kind === 'edit' && mode.id === host.id}
     {@const moved = editing && !isSameAddress(form.baseUrl, host.baseUrl)}
     {@const removingThis = mode.kind === 'remove' && mode.id === host.id}
-    <div class="iris-card px-4 py-3.5">
+    <div class="px-4 py-3.5" data-host-row={host.id}>
       <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div class="min-w-0 flex-1 max-md:basis-full">
           <div class="flex items-center gap-2">
@@ -1090,13 +1114,13 @@
             {/if}
             {#if bridge.state === 'behind' && !bridge.selfUpdateSupported && !updateActive}
               <div
-                class="iris-card-subtle mt-1.5 rounded-lg px-2.5 py-2 text-[11px] leading-relaxed"
+                class="iris-card-subtle mt-1.5 rounded-lg px-2.5 py-2 text-xs leading-relaxed"
                 data-bridge-manual-steps={host.id}
               >
                 <div class="font-medium iris-text">
                   {bridge.selfUpdateReason
                     ? bridge.selfUpdateReason
-                    : 'Manual update needed on this host first:'}
+                    : 'Manual update needed on this gateway first:'}
                 </div>
                 <ol class="mt-1 list-decimal space-y-0.5 pl-4 iris-muted">
                   {#each MANUAL_BRIDGE_UPDATE_STEPS as step}
@@ -1139,39 +1163,39 @@
 
           <div class="space-y-1.5">
             <div class="flex flex-wrap items-center gap-2">
-              <label for="host-{host.id}-token" class="text-[11px] font-medium iris-muted">
-                Access token
+              <label for="host-{host.id}-token" class="text-xs font-medium iris-muted">
+                Gateway key
               </label>
               {#if !moved}
-                <span class="{TINT[token.tone]} rounded-full px-2 py-0.5 text-[10.5px]">
+                <span class="{TINT[token.tone]} rounded-full px-2 py-0.5 text-[11px]">
                   {host.tokenSet ? 'Set' : 'Not set'}
                 </span>
               {/if}
             </div>
             {#if moved}
               <div class="flex">
-                {@render tokenInputField(`host-${host.id}-token`, 'Paste the API key for the new address')}
+                {@render tokenInputField(`host-${host.id}-token`, 'Paste the gateway key for the new address')}
               </div>
               {#if tokenError}
-                <p class="text-[11px]" style="color: var(--err-ink);" role="alert">{tokenError}</p>
+                <p class="text-xs" style="color: var(--err-ink);" role="alert">{tokenError}</p>
               {/if}
               {#if host.tokenEnvVar}
                 <p class="iris-tint-warn rounded-lg px-3 py-2 text-xs leading-relaxed" role="status">
-                  The new address does not get the token from
-                  <span class="font-mono">{host.tokenEnvVar}</span>. Enter its token here; it is saved
+                  The new address does not get the gateway key from
+                  <span class="font-mono">{host.tokenEnvVar}</span>. Enter its key here; it is saved
                   together with the address.
                 </p>
               {:else if host.tokenSet}
                 <p class="iris-tint-warn rounded-lg px-3 py-2 text-xs leading-relaxed" role="status">
-                  The saved token is only for the saved address. <strong class="font-medium">Save host</strong>
-                  deletes it, so enter the token for the new address here.
+                  The saved key is only for the saved address. <strong class="font-medium">Save gateway</strong>
+                  deletes it, so enter the key for the new address here.
                 </p>
               {:else}
-                <p class="text-[11px] leading-relaxed iris-dim">Saved together with the new address.</p>
+                <p class="text-xs leading-relaxed iris-dim">Saved together with the new address.</p>
               {/if}
             {:else if host.tokenEnvVar}
-              <p class="text-[11px] leading-relaxed iris-dim">
-                This host reads its token from the environment variable
+              <p class="text-xs leading-relaxed iris-dim">
+                This gateway reads its key from the environment variable
                 <span class="font-mono iris-muted">{host.tokenEnvVar}</span>, so it cannot be changed
                 here.
               </p>
@@ -1179,7 +1203,7 @@
               <div class="flex flex-wrap items-center gap-2">
                 {@render tokenInputField(
                   `host-${host.id}-token`,
-                  host.tokenSet ? 'Enter a new token to replace the stored one' : 'Paste the gateway API key',
+                  host.tokenSet ? 'Enter a new key to replace the stored one' : 'Paste the gateway key',
                 )}
                 <button
                   type="button"
@@ -1202,7 +1226,7 @@
               </div>
               {#if confirmingClear}
                 <div class="iris-tint-warn flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs">
-                  <span>Delete the stored token? Iris cannot use this host's sessions without one.</span>
+                  <span>Delete the stored gateway key? Iris cannot use this gateway's sessions without one.</span>
                   <span class="flex gap-1.5">
                     <button type="button" class="iris-control px-2.5 py-1 text-xs" onclick={() => (confirmingClear = false)}>
                       Keep
@@ -1213,23 +1237,23 @@
                       disabled={tokenBusy}
                       onclick={() => clearToken(host)}
                     >
-                      Clear token
+                      Clear key
                     </button>
                   </span>
                 </div>
               {/if}
               {#if tokenError}
-                <p class="text-[11px]" style="color: var(--err-ink);" role="alert">{tokenError}</p>
+                <p class="text-xs" style="color: var(--err-ink);" role="alert">{tokenError}</p>
               {:else if tokenNotice}
-                <p class="text-[11px]" style="color: var(--ok-ink);" role="status">{tokenNotice}</p>
+                <p class="text-xs" style="color: var(--ok-ink);" role="status">{tokenNotice}</p>
               {:else}
-                <p class="text-[11px] leading-relaxed iris-dim">
-                  The stored token is never shown. Set, Replace and Clear take effect at once.
+                <p class="text-xs leading-relaxed iris-dim">
+                  The stored key is never shown. Set, Replace and Clear take effect at once.
                 </p>
               {/if}
             {/if}
             {#if host.tokenError}
-              <p class="text-[11px]" style="color: var(--err-ink);">{host.tokenError}</p>
+              <p class="text-xs" style="color: var(--err-ink);">{host.tokenError}</p>
             {/if}
           </div>
 
@@ -1242,7 +1266,7 @@
               Close
             </button>
             <button type="submit" class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50" disabled={saving}>
-              {saving ? 'Saving…' : 'Save host'}
+              {saving ? 'Saving…' : 'Save gateway'}
             </button>
           </div>
         </form>
@@ -1254,24 +1278,24 @@
         <div class="iris-hairline-t mt-3 space-y-2.5 pt-3 text-xs">
           {#if dependents.length === 0}
             <p class="leading-relaxed iris-text">
-              Remove <span class="font-medium iris-ink">{host.name}</span> from Iris? Its stored access
-              token is deleted too. Nothing changes on the gateway itself.
+              Remove <span class="font-medium iris-ink">{host.name}</span> from Iris? Its stored gateway
+              key is deleted too. Nothing changes on the gateway itself.
             </p>
           {:else}
             <p class="leading-relaxed iris-text">
               {countLabel(dependents.length, 'agent')}
-              {dependents.length === 1 ? 'uses' : 'use'} this host:
+              {dependents.length === 1 ? 'uses' : 'use'} this gateway:
               <span class="font-medium iris-ink">{dependents.map((a) => a.name).join(', ')}</span>.
               Choose what happens to {dependents.length === 1 ? 'it' : 'them'}.
             </p>
-            <div class="space-y-1.5" role="radiogroup" aria-label="What happens to this host's agents">
+            <div class="space-y-1.5" role="radiogroup" aria-label="What happens to this gateway's agents">
               {#if others.length > 0}
                 <label class="flex flex-wrap items-center gap-2">
                   <input type="radio" name="host-remove-{host.id}" value="reassign" bind:group={removeChoice} />
                   <span>Move {dependents.length === 1 ? 'it' : 'them'} to</span>
                   <select
                     class="iris-control px-2 py-1 text-xs"
-                    aria-label="Host to move the agents to"
+                    aria-label="Gateway to move the agents to"
                     bind:value={reassignTo}
                     onchange={() => (removeChoice = 'reassign')}
                   >
@@ -1291,7 +1315,7 @@
             </div>
           {/if}
           {#if blocker}
-            <p class="text-[11px] leading-relaxed" style="color: var(--err-ink);" role="alert">{blocker}</p>
+            <p class="text-xs leading-relaxed" style="color: var(--err-ink);" role="alert">{blocker}</p>
           {/if}
           {#if removeError}
             <p class="iris-tint-err rounded-lg px-3 py-2" role="alert">{removeError}</p>
@@ -1306,13 +1330,14 @@
               disabled={removing || Boolean(blocker)}
               onclick={() => confirmRemove(host)}
             >
-              {removing ? 'Removing…' : 'Remove host'}
+              {removing ? 'Removing…' : 'Remove gateway'}
             </button>
           </div>
         </div>
       {/if}
     </div>
   {/each}
+  </SettingGroup>
 
   {#if updateTargetHost}
     <BridgeUpdateDialog

@@ -82,8 +82,12 @@
 
   const groupingLabel = $derived(GROUP_BY_OPTIONS.find((g) => g.value === groupBy)?.label ?? '');
   const orderingLabel = $derived(ORDER_BY_OPTIONS.find((o) => o.value === orderBy)?.label ?? '');
+  const projectOrderChoices = $derived(projectOrderModeOptions(orderBy));
+  const manualOrderLabel = $derived(
+    projectOrderChoices.find((o) => o.value === 'manual')?.label ?? 'As I arranged them',
+  );
   const automaticOrderLabel = $derived(
-    projectOrderModeOptions(orderBy).find((o) => o.value === 'recent')?.label ?? '',
+    projectOrderChoices.find((o) => o.value === 'recent')?.label ?? '',
   );
   // Short form for the section header, which has to fit on one line beside its name.
   const projectOrderLabel = $derived(
@@ -342,7 +346,7 @@
             onclick={() => onProjectOrderModeChange('manual')}
           >
             {@render check(projectOrderMode === 'manual')}
-            Manual
+            {manualOrderLabel}
           </button>
           <button
             type="button"
