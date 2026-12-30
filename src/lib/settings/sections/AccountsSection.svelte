@@ -9,6 +9,7 @@
     resetAccountPoolCooldowns,
     setAccountPoolPriority,
   } from '../../ipc';
+  import { accountStatusText, isAccountProvider, isSignedOut, signInsOutsidePool } from '../../accountPool';
   import { describeProvider } from '../../modelDisplay';
   import type { AccountPoolSnapshot, ModelOptionsResponse, ProviderAccountPool } from '../../types';
   import LabIcon from '../../components/LabIcon.svelte';
@@ -17,7 +18,7 @@
   let { config }: SettingsSectionProps = $props();
 
   let snapshots = $state<Record<string, AccountPoolSnapshot>>({});
-  let fallbackModels = $state<Record<string, ModelOptionsResponse>>({});
+  let hostModels = $state<Record<string, ModelOptionsResponse>>({});
   let errors = $state<Record<string, string>>({});
   let loadingByAgent = $state<Record<string, boolean>>({});
   let busyKey = $state<string | null>(null);
@@ -72,21 +73,13 @@
       if (!isCurrent(gen)) return;
       snapshots = { ...snapshots, [agentId]: snap };
       errors = clearKey(errors, agentId);
-      if (snap.bridgeAvailable) {
-        fallbackModels = clearKey(fallbackModels, agentId);
-      } else {
-        const opts = await getModelOptions(agentId).catch(() => null);
-        if (!isCurrent(gen)) return;
-        if (opts) {
-          fallbackModels = { ...fallbackModels, [agentId]: opts };
-        } else {
-          fallbackModels = clearKey(fallbackModels, agentId);
-        }
-      }
+      const opts = await getModelOptions(agentId).catch(() => null);
+      if (!isCurrent(gen)) return;
+      hostModels = opts ? { ...hostModels, [agentId]: opts } : clearKey(hostModels, agentId);
     } catch (err) {
       if (!isCurrent(gen)) return;
       snapshots = clearKey(snapshots, agentId);
-      fallbackModels = clearKey(fallbackModels, agentId);
+      hostModels = clearKey(hostModels, agentId);
       errors = { ...errors, [agentId]: err instanceof Error ? err.message : String(err) };
     } finally {
       if (isCurrent(gen)) {
@@ -103,8 +96,8 @@
     snapshots = Object.fromEntries(
       Object.entries(snapshots).filter(([id]) => activeIds.has(id)),
     );
-    fallbackModels = Object.fromEntries(
-      Object.entries(fallbackModels).filter(([id]) => activeIds.has(id)),
+    hostModels = Object.fromEntries(
+      Object.entries(hostModels).filter(([id]) => activeIds.has(id)),
     );
     errors = {};
     loadingByAgent = Object.fromEntries(reps.map((rep) => [rep.agentId, true]));
@@ -355,7 +348,7 @@
       {:else if !snap && hostLoading}
         <p class="text-xs iris-muted">Loading pooled accounts…</p>
       {:else if snap && !snap.bridgeAvailable}
-        {@const connected = (fallbackModels[rep.agentId]?.providers ?? []).filter(
+        {@const connected = (hostModels[rep.agentId]?.providers ?? []).filter(
           (p) => p.authenticated === true || p.isUserDefined,
         )}
         <div class="space-y-2.5 text-xs">
@@ -385,16 +378,36 @@
           {/if}
         </div>
       {:else if snap}
-        {@const multi = snap.providers.filter((p) => p.accounts.length > 1)}
-        {@const single = snap.providers.filter((p) => p.accounts.length === 1)}
-        {#if multi.length === 0}
-          <p class="text-xs iris-muted">
-            No providers with multiple pooled accounts on this host yet. Add another login with
-            <code class="font-mono">hermes auth add</code>.
-          </p>
+        {@const listed = snap.providers.filter(isAccountProvider)}
+        {@const keys = snap.providers.filter((p) => !isAccountProvider(p))}
+        {@const outside = signInsOutsidePool(hostModels[rep.agentId], snap.providers)}
+        {#if listed.length === 0 && outside.length === 0}
+          {#if !hostLoading}
+            <p class="text-xs iris-muted">
+              No accounts are signed in on this host. Add one with
+              <code class="font-mono">hermes auth add</code>.
+            </p>
+          {/if}
         {:else}
           <div class="space-y-4">
-            {#each multi as group (group.provider)}
+            {#each outside as provider (provider.slug)}
+              {@const lab = describeProvider(provider.slug).icon}
+              <div class="space-y-1.5" data-account-outside-pool={provider.slug}>
+                <div class="flex items-center gap-2 text-xs font-medium iris-ink">
+                  {#if lab}
+                    <LabIcon icon={lab} />
+                  {/if}
+                  <span>{provider.name}</span>
+                </div>
+                <div class="iris-card-subtle rounded-lg px-2.5 py-2 text-xs">
+                  <div class="font-medium iris-text">Signed in</div>
+                  <div class="mt-0.5 text-[11px] iris-muted">
+                    This login is set up on the host itself, so it can't be renamed or switched here.
+                  </div>
+                </div>
+              </div>
+            {/each}
+            {#each listed as group (group.provider)}
               {@const lab = describeProvider(group.provider).icon}
               {@const hasIssues = group.accounts.some((a) => a.status !== 'ready')}
               <div class="space-y-1.5">
@@ -437,7 +450,7 @@
                         ? 'opacity-80 ring-1 ring-indigo-400/80 shadow-md'
                         : ''}"
                     >
-                      {#if viewport.compact}
+                      {#if viewport.compact && group.accounts.length > 1}
                         {#each [{ step: -1, label: 'Move up', sign: '↑' }, { step: 1, label: 'Move down', sign: '↓' }] as const as move (move.step)}
                           <button
                             type="button"
@@ -449,7 +462,7 @@
                             {move.sign}
                           </button>
                         {/each}
-                      {:else}
+                      {:else if group.accounts.length > 1}
                       <button
                         type="button"
                         class="cursor-grab touch-none select-none rounded px-1 py-1 text-sm leading-none iris-muted hover:iris-text active:cursor-grabbing disabled:opacity-40"
@@ -486,7 +499,7 @@
                         <div class="mt-0.5 text-[11px] iris-muted">
                           Priority {account.priority}
                           {#if account.status !== 'ready'}
-                            · <span class="text-amber-300">{account.statusDetail ?? account.status}</span>
+                            · <span class="text-amber-300">{accountStatusText(account)}</span>
                           {/if}
                         </div>
                       </div>
@@ -526,7 +539,7 @@
                             <button
                               type="button"
                               class="iris-control px-2.5 py-1 text-[11px] disabled:opacity-50"
-                              disabled={Boolean(busyKey)}
+                              disabled={Boolean(busyKey) || isSignedOut(account)}
                               onclick={() => handlePromote(rep.agentId, group.provider, account.id)}
                             >
                               {isBusy ? 'Switching…' : 'Use now'}
@@ -542,13 +555,13 @@
           </div>
         {/if}
 
-        {#if single.length > 0}
+        {#if keys.length > 0}
           <details class="iris-card-subtle rounded-lg px-3 py-2 text-xs">
             <summary class="cursor-pointer select-none text-[11px] font-medium iris-muted">
-              Single-account providers ({single.length})
+              API keys ({keys.length})
             </summary>
             <div class="mt-2 space-y-1">
-              {#each single as group (group.provider)}
+              {#each keys as group (group.provider)}
                 {@const lab = describeProvider(group.provider).icon}
                 {@const account = group.accounts[0]}
                 <div class="flex items-center justify-between gap-3 py-1">
@@ -561,7 +574,7 @@
                   <div class="flex min-w-0 items-center gap-2 text-[11px] iris-muted">
                     <span class="truncate font-mono">{account.label}</span>
                     {#if account.status !== 'ready'}
-                      <span class="text-amber-300">· {account.statusDetail ?? account.status}</span>
+                      <span class="text-amber-300">· {accountStatusText(account)}</span>
                     {/if}
                   </div>
                 </div>

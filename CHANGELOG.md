@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Settings → Accounts shows every sign-in:** a provider with one signed-in account is listed openly instead of folded away, and a subscription whose login is kept on the host itself shows as **Signed in** instead of missing. Only API keys stay folded, under **API keys**. A saved login that Hermes can no longer use now reads **Signed out on this host** instead of *dead (401)*, and cannot be picked as the first account.
 - **Compare shows the whole run:** **Compare** opens a column for every sub-agent of the current run, running or finished, instead of four picked from the whole chat. Up to four are in view and you scroll sideways to the others. Finished sub-agents of earlier runs stay in each column's list, under **Earlier in this chat**. A sub-agent that is still working shows what it is doing, its latest thought and its last steps, where the column used to say only *Still working…*. Only the columns near the view are read, so a large run stays light.
 
 ## [0.6.0] - 2026-12-29
