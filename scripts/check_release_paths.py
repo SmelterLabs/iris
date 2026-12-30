@@ -8,7 +8,8 @@ Usage:
     python scripts/check_release_paths.py INSTALLER_ARCHIVE_OR_FOLDER ...
 
 An installer (`.exe`) is unpacked with 7-Zip, and both the installer and every file inside it are
-scanned. The bridge plugin archive (`.tar.gz`) is unpacked and scanned too. A folder is scanned file by file: pass the frontend output (`dist`) as well, because its
+scanned. The bridge plugin archive (`.tar.gz`) is read
+file by file too. A folder is scanned file by file: pass the frontend output (`dist`) as well, because its
 files sit compressed inside the program, where a scan cannot read them.
 
 Two things count as a leak, in UTF-8 or UTF-16, in any letter case, with either slash:
@@ -129,12 +130,23 @@ def unpack(installer: Path, into: Path) -> None:
         raise CheckError(f"{installer} unpacked without {PROGRAM}: not an installer of this app")
 
 
-def unpack_archive(archive: Path, into: Path) -> None:
+def scan_archive(archive: Path, folders: list[Path]) -> tuple[int, dict[str, Counter[str]]]:
+    """Read the files inside a `.tar.gz`, without writing them anywhere."""
+    count, hits = 0, {}
     try:
         with tarfile.open(archive, "r:gz") as tar:
-            tar.extractall(into, filter="data")
+            for member in tar:
+                content = tar.extractfile(member)
+                if content is None:
+                    continue
+                count += 1
+                if found := find_paths(content.read(), folders):
+                    hits[member.name] = found
     except (tarfile.TarError, EOFError, zlib.error) as error:
-        raise CheckError(f"could not unpack {archive}: {error}") from error
+        raise CheckError(f"could not read {archive}: {error}") from error
+    if not count:
+        raise CheckError(f"nothing to check in {archive}")
+    return count, hits
 
 
 def scan_folder(folder: Path, folders: list[Path]) -> tuple[int, dict[str, Counter[str]]]:
@@ -160,9 +172,7 @@ def check(target: Path, folders: list[Path]) -> bool:
         if found := find_paths(target.read_bytes(), folders):
             hits[target.name] = found
     elif target.is_file() and target.name.lower().endswith(".tar.gz"):
-        with tempfile.TemporaryDirectory(prefix="iris-archive-") as temporary:
-            unpack_archive(target, Path(temporary))
-            count, hits = scan_folder(Path(temporary), folders)
+        count, hits = scan_archive(target, folders)
     else:
         raise CheckError(f"not a folder, a Windows installer or a .tar.gz archive: {target}")
     for name, found in hits.items():
