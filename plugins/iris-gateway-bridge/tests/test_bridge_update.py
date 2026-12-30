@@ -612,7 +612,9 @@ def test_disposable_gateway_detached_worker_survives_client_closing(tmp_path):
             fetcher=fetcher,
             hermes_finder=lambda: str(fake_hermes),
             detach_checker=lambda: (True, None),
-            worker_spawner=lambda p: mod.spawn_detached_worker(p, windows_blocked_fn=lambda: False),
+            worker_spawner=lambda p: mod.spawn_detached_worker(
+                p, systemd_scope_fn=lambda: None, windows_blocked_fn=lambda: False
+            ),
             busy_counter=lambda: (0, 0),
         )
         assert status == 202
@@ -637,7 +639,9 @@ def test_disposable_gateway_detached_worker_survives_client_closing(tmp_path):
             fetcher=fetcher,
             hermes_finder=lambda: str(fake_hermes),
             detach_checker=lambda: (True, None),
-            worker_spawner=lambda p: mod.spawn_detached_worker(p, windows_blocked_fn=lambda: False),
+            worker_spawner=lambda p: mod.spawn_detached_worker(
+                p, systemd_scope_fn=lambda: None, windows_blocked_fn=lambda: False
+            ),
             busy_counter=lambda: (0, 0),
         )
         assert status2 == 200

@@ -790,12 +790,27 @@ def busy_work_phrase(live_sessions: int, background_tasks: int) -> str:
     return " and ".join(parts) if parts else "running work"
 
 
+_SIBLING_MODULES = frozenset({"background_processes", "running_sessions", "session_metrics"})
+
+
 def _load_sibling_module(name: str) -> Any:
-    try:
-        if __package__:
-            return importlib.import_module(f"{__package__}.{name}")
-    except Exception:
-        pass
+    if name not in _SIBLING_MODULES:
+        return None
+    if __package__:
+        try:
+            if name == "background_processes":
+                from . import background_processes as sibling
+
+                return sibling
+            if name == "running_sessions":
+                from . import running_sessions as sibling
+
+                return sibling
+            from . import session_metrics as sibling
+
+            return sibling
+        except Exception:
+            pass
     mod_name = f"_iris_bridge_{name}_for_update"
     cached = sys.modules.get(mod_name)
     if cached is not None:
