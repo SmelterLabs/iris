@@ -6673,6 +6673,7 @@
     void refreshBridgeUpdateBatch();
   }}
   onOpenSettingsAbout={() => openSettingsSection('about')}
+  onOpenSettingsChat={() => openSettingsSection('chat')}
   onOpenSettingsHosts={() => openSettingsSection('hosts')}
 />
 

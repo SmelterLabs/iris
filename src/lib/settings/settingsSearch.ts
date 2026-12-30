@@ -27,7 +27,7 @@ const PAGE_WORDS: Record<string, string> = {
   agents: 'roster profile add edit remove voice calls speech engine preview',
   projects: 'folders hide restore filter',
   models: 'default fallback sub-agent computer use favorites',
-  shortcuts: 'keys hotkeys',
+  shortcuts: 'keyboard shortcuts keys hotkeys',
   about: 'version build updates',
   status: 'gateway offline update gpu video memory account usage quota cache tokens speed',
   providers: 'sign in login api key accounts priority active credential pool add account switch account ollama local custom',
@@ -118,6 +118,9 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
 
   { section: 'providers', label: 'Signed in', words: 'accounts sign in oauth priority first choice switch account add account' },
   { section: 'providers', label: 'Local and custom', words: 'endpoints base url commands gpu ollama llama lm studio vllm' },
+  { section: 'providers', label: 'API base URL', words: 'local custom endpoint ollama llama url', where: 'Add or edit an endpoint' },
+  { section: 'providers', label: 'Model ID', words: 'local custom endpoint model', where: 'Add or edit an endpoint' },
+  { section: 'providers', label: 'Local commands', words: 'start stop executable arguments gpu exclusivity group conflict port', where: 'Loopback endpoint' },
   { section: 'providers', label: 'Not signed in', words: 'sign in api key' },
 
   { section: 'gateways', label: 'Gateway address', words: 'host url port', where: 'Edit a gateway' },
@@ -132,6 +135,10 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
   { section: 'phone-web', label: 'Paired devices', words: 'rename remove phone tablet' },
   { section: 'phone-web', label: 'Start Iris when I sign in to this computer', words: 'autostart launch at login', where: WHEN_ON },
   { section: 'phone-web', label: 'Port', where: `${WHEN_ON} · Advanced` },
+
+  { section: 'sandboxes', label: 'Address', words: 'sandbox url link http https', where: 'Add or edit a sandbox' },
+  { section: 'sandboxes', label: 'Open when an agent uses these tools', words: 'sandbox auto open tools mcp', where: 'Add or edit a sandbox' },
+  { section: 'sandboxes', label: 'Close when an agent uses these tools', words: 'sandbox auto close release tools', where: 'Add or edit a sandbox' },
 ];
 
 /** Words a shortcut's description leaves out. */
@@ -231,6 +238,14 @@ export function searchSettings(
 
 const shown = (el: Element) => (el.textContent ?? '').replace(/\s+/g, ' ').trim();
 
+const ownText = (el: Element) =>
+  [...el.childNodes]
+    .filter((node) => node.nodeType === Node.TEXT_NODE)
+    .map((node) => node.textContent ?? '')
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
 /** The card or row of a result on its open page, or null when the page does not show it. */
 export function findSettingElement(
   page: ParentNode,
@@ -240,10 +255,15 @@ export function findSettingElement(
     return page.querySelector<HTMLElement>(`[data-shortcut-id="${result.shortcutId}"]`);
   }
   for (const el of page.querySelectorAll<HTMLElement>('h2, h3, label, div')) {
-    if (el.childElementCount > 0) continue;
-    const text = shown(el);
+    const text = el.childElementCount === 0 ? shown(el) : el.tagName === 'LABEL' ? ownText(el) : '';
+    if (!text) continue;
     if (text === result.label || text.startsWith(`${result.label} (`)) {
-      return el.closest<HTMLElement>('[data-setting-row]') ?? el.closest<HTMLElement>('.iris-card') ?? el;
+      return (
+        el.closest<HTMLElement>('[data-setting-row]') ??
+        el.closest<HTMLElement>('.iris-card') ??
+        el.closest<HTMLElement>('[data-setting-group]') ??
+        el
+      );
     }
   }
   return null;

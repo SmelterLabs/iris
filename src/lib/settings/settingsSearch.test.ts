@@ -8,10 +8,14 @@ const sections = listSettingsSections(true);
 const found = (query: string) => searchSettings(query, sections);
 const names = (query: string) => found(query).map((r) => r.label);
 
-/** The source of every page, with the names the view choices share written out. */
+/** The source of every page (including SandboxForm), with shared view labels written out. */
 const sources = Object.fromEntries(
   Object.entries(
-    import.meta.glob<string>('./**/*.svelte', { query: '?raw', import: 'default', eager: true }),
+    import.meta.glob<string>(['./**/*.svelte', '../components/SandboxForm.svelte'], {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    }),
   ).map(([path, source]) => [
     path,
     source
@@ -21,7 +25,16 @@ const sources = Object.fromEntries(
 );
 
 /** Fields that name or place the thing being added, not settings to look for. */
-const NOT_SETTINGS = ['Name', 'New name', 'Host', 'Folder', 'Folder is on', 'Status', 'Voice'];
+const NOT_SETTINGS = [
+  'Name',
+  'New name',
+  'Description',
+  'Host',
+  'Folder',
+  'Folder is on',
+  'Status',
+  'Voice',
+];
 
 describe('settings search', () => {
   it('finds a setting and a shortcut by name, with the page each is on', () => {
@@ -32,7 +45,7 @@ describe('settings search', () => {
     ]);
     const larger = results.find((r) => r.label.startsWith('Make the text larger'))!;
     expect(larger).toMatchObject({ kind: 'shortcut', sectionId: 'shortcuts' });
-    expect(larger.detail).toMatch(/^Keyboard shortcuts · .*=/);
+    expect(larger.detail).toMatch(/^Shortcuts · .*=/);
   });
 
   it('leads to the Status page, and not to settings of a bar that is not there, on a phone', () => {
@@ -72,13 +85,35 @@ describe('settings search', () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
-  it('lists every labelled setting of the pages', () => {
+  it('finds every previously missed real setting query', () => {
+    const cases: Array<[string, string]> = [
+      ['add account', 'providers'],
+      ['switch account', 'providers'],
+      ['launch at login', 'phone-web'],
+      ['tailscale', 'phone-web'],
+      ['ollama', 'providers'],
+      ['mcp', 'models'],
+      ['message count', 'appearance'],
+      ['hide project', 'projects'],
+      ['sandbox url', 'sandboxes'],
+    ];
+    for (const [query, expectedSection] of cases) {
+      const hits = found(query);
+      expect(hits.length, `query "${query}" should return at least one result`).toBeGreaterThan(0);
+      expect(
+        hits.some((r) => r.sectionId === expectedSection),
+        `query "${query}" should point to section "${expectedSection}", got ${hits.map((h) => `${h.sectionId}:${h.label}`).join(', ')}`,
+      ).toBe(true);
+    }
+  });
+
+  it('lists every labelled setting of the pages, including forms and Advanced blocks', () => {
     const listed = new Set(SETTING_ENTRIES.map((entry) => entry.label));
     const pages = new Set(sections.map((section) => section.label));
     const missing: string[] = [];
     let seen = 0;
     for (const [path, source] of Object.entries(sources)) {
-      for (const [, label] of source.matchAll(/<(?:SettingRow|WorkspaceField)\s+label="([^"{]+)"/g)) {
+      for (const [, label] of source.matchAll(/<(?:SettingRow|WorkspaceField)\s+[^>]*\blabel="([^"{]+)"/g)) {
         seen += 1;
         const name = label.replace(/ \(.*\)$/, '');
         if (!listed.has(name) && !pages.has(name) && !NOT_SETTINGS.includes(name)) {
@@ -86,7 +121,7 @@ describe('settings search', () => {
         }
       }
     }
-    expect(seen).toBeGreaterThan(30);
+    expect(seen).toBeGreaterThan(35);
     expect(missing).toEqual([]);
   });
 

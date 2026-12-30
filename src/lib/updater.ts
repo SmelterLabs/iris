@@ -86,7 +86,7 @@ export function describeGatewayRestartNotice(options: {
       const one = running === 1;
       parts.push(
         `${countRuns(running, 'active run')} will be interrupted and will not continue on ${one ? 'its' : 'their'} own.`,
-        `Turn on “Resume active sessions after restarts” in Settings → About to continue ${one ? 'it' : 'them'} automatically.`,
+        `Turn on “Continue interrupted sessions” in Settings → Chat to continue ${one ? 'it' : 'them'} automatically.`,
       );
       tone = 'warn';
       linksResumeSetting = true;

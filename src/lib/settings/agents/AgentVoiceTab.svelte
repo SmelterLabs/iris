@@ -397,7 +397,7 @@
                   <button
                     type="button"
                     class="iris-control px-2.5 py-1 text-xs"
-                    title="Opens Models & providers, where sign-ins are managed"
+                    title="Opens Providers & accounts, where sign-ins are managed"
                     onclick={() => onOpenSection?.('models-providers')}
                   >
                     Sign in to {signIn.account}
@@ -407,7 +407,7 @@
                   <button
                     type="button"
                     class="iris-control px-2.5 py-1 text-xs"
-                    title="Opens Models & providers, where API keys are entered"
+                    title="Opens Providers & accounts, where API keys are entered"
                     onclick={() => onOpenSection?.('models-providers')}
                   >
                     Add {LIVE_ENGINE_VENDOR[engine]} API key

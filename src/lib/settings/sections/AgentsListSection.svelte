@@ -152,7 +152,7 @@
       onHeaderActionChange?.({
         label: 'Add agent',
         disabled: hosts.length === 0 || addingAgent,
-        title: hosts.length === 0 ? 'Add a gateway first, under Hosts & gateways' : undefined,
+        title: hosts.length === 0 ? 'Add a gateway first, under Gateways' : undefined,
         onClick: openAddAgent,
       });
     }

@@ -15,8 +15,8 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Profile suggestions** — discover local profiles or enter an existing remote profile manually.
 - **Dependent agents** — move or remove a host’s agents with profile conflict checks, not data migration.
 - **Host health** — inspect status and version per host, retry and refresh after partial outages.
-- **Bridge plugin status** — every connected host in **Settings → Hosts & gateways** reports its installed `iris-gateway-bridge` version and whether it is current, behind (naming behind agents on multi-profile hosts), or not installed, while offline or unreachable hosts show as unknown. [Details](docs/transport.md#bridge-plugin-core)
-- **Update a gateway's bridge plugin** — behind hosts with bridge `0.14.0+` (`0.15.0+` for non-root systemd system services and custom systemd user units) offer **Update** in **Settings → Hosts & gateways** with a confirmation naming the host, version delta, gateway restart, and running chats and background tasks; waits up to 24 hours for idle work (chats, scheduled jobs, delegations, and background tasks) while staying visible in the status bar and cancellable (**Cancel update**), verifies downloaded archives from the official repository, updates only the plugin copies owned and served by that gateway, restarts under its own supervisor, survives Iris closing, rolls back automatically within one restart if unhealthy, requires a paired browser on the web, and shows short manual steps with the reason when self-update is unavailable. [Details](docs/transport.md#bridge-plugin-core)
+- **Bridge plugin status** — every connected gateway in **Settings → Gateways** reports its installed `iris-gateway-bridge` version and whether it is current, behind (naming behind agents on multi-profile gateways), or not installed, while offline or unreachable gateways show as unknown. [Details](docs/transport.md#bridge-plugin-core)
+- **Update a gateway's bridge plugin** — behind gateways with bridge `0.14.0+` (`0.15.0+` for non-root systemd system services and custom systemd user units) offer **Update** in **Settings → Gateways** with a confirmation naming the gateway, version delta, gateway restart, and running chats and background tasks; waits up to 24 hours for idle work (chats, scheduled jobs, delegations, and background tasks) while staying visible in the status bar and cancellable (**Cancel update**), verifies downloaded archives from the official repository, updates only the plugin copies owned and served by that gateway, restarts under its own supervisor, survives Iris closing, rolls back automatically within one restart if unhealthy, requires a paired browser on the web, and shows short manual steps with the reason when self-update is unavailable. [Details](docs/transport.md#bridge-plugin-core)
 
 ## Browse and organize sessions
 
@@ -24,7 +24,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Session sidebar** — one list of the sessions of every agent on every host, up to 100 per agent.
 - **Grouping** — group by Updated (recent run plus calendar ranges), Project, Status, Agent or None.
-- **Ordering** — order by Updated, Created, Status, Name, Project or Agent, with Reverse order.
+- **Ordering** — order by Updated, Created, Status, Name, Project or Agent, with **Order** (**Newest first** / **Oldest first**, or **A to Z** / **Z to A**).
 - **Compact rows** — one line per session instead of two.
 - **Pinned section** — pinned sessions listed apart; Shift-click a row to pin or unpin.
 - **Collapsing** — collapse sections and groups, remembered per grouping across restarts; Collapse all / Expand all.
@@ -53,7 +53,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Host pills** — All or one host, in a labelled **Hosts** group on the left of the top bar; the selection is remembered across restarts.
 - **Agent chips** — filter the list to one agent, with a subtle trailing unread count badge (`99+` cap) per agent that stays visible across agent filters and search; grouped by host in the All view of several hosts.
 - **Agent chip order** — drag a chip, Alt+Left / Alt+Right or the chip menu to reorder within its host; remembered, with Reset agent order.
-- **Agent shown at startup** — a fixed agent chip to open on, set in New session defaults.
+- **Open the sidebar on** — a fixed agent chip to open on, set in **Settings → Sidebar**.
 - **Scrolling chip rows** — chips and host pills scroll sideways with wheel, edge arrows or scrollbar.
 
 ## Search and filters
@@ -134,7 +134,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **New chat layout** — a larger message box in the middle, which moves to the bottom with the first message.
 - **Saved requests** — keep a sent message for one project or every project; a click fills the box, never sends.
 - **Ideas** — three ready-made requests under the box, which can be hidden.
-- **New session defaults** — preset host, agent and project, with automatic choices if a saved entry is missing.
+- **New session defaults** — **Start with agent** (joining gateway and agent) and **Start in project** in **Settings → Chat**, with automatic choices if a saved entry is missing.
 - **Project and agent choice** — the project acted on or in view, and that project's agent, by fixed rules.
 - **Reuse untouched session** — asking again in an empty new session for the same project returns to it.
 - **Agent and folder controls** — change agent and folder beside the message box until the first message.
@@ -175,7 +175,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Naming placeholder** — Naming… while the name is written.
 - **First-message fallback** — the start of the first message when naming fails.
 - **Regenerate title** — a new name from the conversation so far (bridge plugin).
-- **Naming model and auto-name switch** — set in New session defaults.
+- **Name sessions for me and naming model** — set in **Settings → Chat**.
 - **Name catch-up** — older unnamed sessions are named when opened or scrolled into view.
 
 ## Deep links
@@ -291,7 +291,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Live reasoning block** — the reasoning step being written streams into a wrapped, scrolling block that follows its end; finished steps are one line that opens the same block on a click.
 - **Folded summaries** — finished turns fold into Worked, Stopped or Failed summaries, with the user's choice remembered.
 - **Errors stay visible** — failed lines show when folded and are counted when scrolled out of view.
-- **Activity detail setting** — Compact, Expanded or Hidden.
+- **Agent activity setting** — Folded, Open or Hidden (in **Settings → Chat**).
 
 ## Approve tool use
 
@@ -320,8 +320,8 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Voice call** — talk to the open chat through Hermes' GPT-Live, Grok Voice or Gemini Live engine, on the host's sign-in or API key (Gemini Live: API key only).
 - **Engine choice** — with more than one engine set up the microphone button lists them with their credentials; right-click shows the list at any time, with the reason beside an engine that is not set up.
-- **Voice settings** — Settings → Voice shows each engine's readiness, credential, model and voice per agent, and stores the engine, voice and credential preference in the agent's Hermes profile.
-- **Platforms** — Windows, macOS and paired browsers (Web and mobile access / `iris-web`, over HTTPS or `localhost`) ask for the microphone on the first call; Linux asks nothing and offers GPT-Live only where the system webview has WebRTC, with the reason shown otherwise.
+- **Voice settings** — **Settings → Agents → \<agent\> → Voice** shows each engine's readiness, credential, model and voice for that agent (with a single voice picker and preview), and stores the engine, voice and credential preference in the agent's Hermes profile.
+- **Platforms** — Windows, macOS and paired browsers (**Phone & web** / `iris-web`, over HTTPS or `localhost`) ask for the microphone on the first call; Linux asks nothing and offers GPT-Live only where the system webview has WebRTC, with the reason shown otherwise.
 - **Refused microphone** — after a Block on Windows, **Try again** in the call's note forgets the answer and asks once more.
 - **Hand-off** — what you ask for becomes a normal turn in your words; the reply is read back, long ones from their start.
 - **Spoken lines** — the voice's own lines and small talk it answered itself stay in the chat as quiet rows, shown only and kept until Iris closes.
@@ -393,7 +393,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Provider groups and search** — Browse the connected providers, with the rest folded under Not connected, or search by name, id, lab or provider and pick the first match with Enter.
 - **Custom model availability** — See Ready or Stopped for each custom model when opening a shared model picker. The probe checks the exact model ID on its profile's endpoint.
 - **Favorite models** — Star models to pin them at the top of every picker.
-- **Favorite order** — Reorder or remove favorites in Settings → New session defaults.
+- **Favorite order** — Reorder or remove favorites in **Settings → Models**.
 - **Reload a model list** — Reload an agent's models from the picker, with a retry when the gateway is unreachable.
 
 ## Read model names and logos
@@ -417,8 +417,8 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Per-agent fallback list** — Set, inherit, clear or keep the host's own fallback list for one agent.
 - **Host fallback list view** — See the list Hermes actually uses, including read-only and longer host lists.
 - **Confirmed clearing** — Confirm once before any fallback list is cleared, with every affected agent named.
-- **Global & per-agent sub-agent default model and reasoning effort** — Set a global or per-agent default sub-agent model and reasoning effort in Settings → Agent models (all four inherit/pin combinations, compact effort selector when Same as agent, host drift detection with Keep host setting / Use global, a **Different** list with **Match** under the All agents row, inline availability warning, quiet named-route hint for `model_map`/`profile_routes`, and graceful degradation without the bridge), synced directly to each profile's `delegation.provider`, `delegation.model`, and `delegation.reasoning_effort`.
-- **Global & per-agent computer use model** — Configure a temporary model and reasoning effort for multi-step browser, desktop, and MCP tool loops in Settings → Agent models (activation after 2nd step or immediately on 1st step, built-in toolset toggle, per-agent collapsible scope disclosure with dynamically discovered MCP server chips and optional extra/exit tool lists, host drift detection with Keep host setting / Use global, inline availability warnings, shown only when a connected host reports `tool_routes` support, which no released Hermes version has yet), synced to each profile's `tool_routes` (`name: computer_use`). [Details](docs/models.md#computer-use-model-routing)
+- **Global & per-agent sub-agent default model and reasoning effort** — Set a global default in **Settings → Models** or a per-agent override in **Settings → Agents → \<agent\> → Models** (all four inherit/pin combinations, compact effort selector when Same as agent, gateway drift detection with **Keep it** / **Use Iris's**, a **Different** list with **Match** under the global row, inline availability warning, quiet named-route hint for `model_map`/`profile_routes`, and graceful degradation without the bridge), synced directly to each profile's `delegation.provider`, `delegation.model`, and `delegation.reasoning_effort`.
+- **Global & per-agent computer use model** — Configure a temporary model and reasoning effort for multi-step browser, desktop, and MCP tool loops in **Settings → Models** and **Settings → Agents → \<agent\> → Models** (activation after 2nd step or immediately on 1st step, built-in toolset toggle, per-agent **Computer use tools** under **Advanced** with dynamically discovered MCP server chips and optional extra/exit tool lists, gateway drift detection with **Keep it** / **Use Iris's**, inline availability warnings, shown only when a connected gateway reports `tool_routes` support, which no released Hermes version has yet), synced to each profile's `tool_routes` (`name: computer_use`). [Details](docs/models.md#computer-use-model-routing)
 - **Failed host update recovery** — See when a host did not take a list and retry after a fresh check.
 - **Removed agents' settings** — Keep or remove model settings of agents that are no longer configured.
 - **Offline host recovery** — Keep saved values while a host is offline and reload when it answers.
@@ -451,7 +451,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Accounts menu** — Switch which pooled account a provider uses first from the top bar.
 - **Account order** — Drag pooled accounts into the order they are tried.
 - **Rename an account** — Give a pooled account a readable name.
-- **Reset cooldowns** — Clear rate-limit and quota marks on a provider's accounts.
+- **Try limited accounts again** — Clear rate-limit and quota marks on a provider's accounts in **Settings → Providers & accounts**.
 
 ## Sub-agents and @model routing
 
@@ -464,7 +464,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **[Floating background tasks](src/lib/components/BackgroundTasksWorkingPane.svelte)** — Scan sleek single-line command rows (with spinning running indicator, plain-language titles, elapsed times, and a collapsible finished-tasks section) docked flush to the right edge of the chat, and select a task to open its output and controls in Agents. Collapse or tuck the list into a micro-count pull-out pill lip independently beneath sub-agents. It starts as that count when the list would cover the messages. Check both panes alongside Agents in the [pills fixture](dev-checks/subagent-pills.html).
 - **Background tasks** — In the Agents tab: the commands agents left running in the background, for **This chat** or **All profiles**, with agent badge, link to the owning chat, live run time and state; in-place output viewer (follow, **Jump to latest**, **Refresh**); **Pause** / **Resume** where the gateway supports it and **Stop** behind a confirmation. Compact rows leave room for both details. The two sections scroll independently. Refresh preserves output and marks unavailable tasks stale until confirmed. Both scopes discover new commands during a running turn. The visible list also polls for running or paused tasks and connecting gateways. It explains what is missing on hosts that cannot list tasks. A gateway restart from Iris (banner or update) first lists the running tasks with Cancel, stop-and-continue and continue-without-stopping.
 - **Compare modal** — Side-by-side comparison of a whole run's final answers or full transcripts, one column per worker with up to four in view and the rest a sideways scroll away, with **Add worker** and per-column remove (`Esc` closes). A working column shows its current step, latest thought, last steps and latest message until the answer is there; only columns in or near the view read transcripts. Workers of other runs are never opened by themselves (except beside a run of one): they are counted (**10 in this run · 22 earlier**) and listed under their own heading in the pickers. A glass panel on a dimmed backdrop; each column's heading carries its model's tint and logo, a status pill (green Returned, red Failed or Needs approval, amber Stopped, accent Working, plain Queued, always with the words), chips for time, tool calls and tokens, and its own Copy, dimmed while there is nothing to copy. Full transcript opens on the newest 200 rows with **Load earlier** for the rest. Focus stays inside the view and the two views are keyboard tabs. Each column's picker is a bounded list of one-line entries (model, status, duration, start of the task) with full keyboard support, and final answers render as markdown. Offered wherever a session has two or more workers; the right-click **Compare…** item is left out below that.
-- **First-class `@model` routing** — Unified `@` composer palette inserts `@model:<provider>/<model>` chips; `iris_models` delegation provider routes `delegate_task` with fail-closed validation against authenticated providers; [bridge sync](src-tauri/src/deploy.rs) enables it in existing configurations that allow the bridge and have no backend set and preserves explicit choices in Settings → Agent models.
+- **First-class `@model` routing** — Unified `@` composer palette inserts `@model:<provider>/<model>` chips; `iris_models` delegation provider routes `delegate_task` with fail-closed validation against authenticated providers; [bridge sync](src-tauri/src/deploy.rs) enables it in existing configurations that allow the bridge and have no backend set and preserves explicit choices in **Settings → Agents → \<agent\> → Models → Advanced**.
 - **Inline model mention pills** — `@model:` mentions in the composer and sent user messages render as static model-tinted pills with the model's logo and readable name: recognised models, every model the composer offers (custom providers included) and named routes. A pill is selected as one unit, the typed text stays what is selected and copied, a screen reader reads it as text in the sentence, and unknown or malformed mentions stay plain text. The composer's draft chips read the text by the same rules.
 
 ## Workspace rail frame
@@ -583,7 +583,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Source updates** — switch to the selected tag or fast-forward Main, rebuild and relaunch where supported.
 - **Local build detection** — distinguish a development reload, a ready executable and a required rebuild.
 - **Bridge synchronization** — detect installed file changes and sync the optional plugin on the local host.
-- **Outdated gateway bridge signal** — when any connected host (local or remote) runs a bridge plugin behind the version (or code fingerprint on Main) carried by this Iris build, a quiet **Plugin behind · \<host\>** button appears in the status bar (and on **Settings → Status** on a phone) and opens **Settings → Hosts & gateways**; hidden when all hosts are current or without the plugin. [Details](docs/transport.md#bridge-plugin-core)
+- **Outdated gateway bridge signal** — when any connected gateway (local or remote) runs a bridge plugin behind the version (or code fingerprint on Main) carried by this Iris build, a quiet **Plugin behind · \<gateway\>** button appears in the status bar (and on **Settings → Status** on a phone) and opens the update dialog / **Settings → Gateways**; hidden when all gateways are current or without the plugin. [Details](docs/transport.md#bridge-plugin-core)
 - **Update other gateways together with Iris** — the Iris update dialog pre-ticks every other connected gateway whose bridge plugin will be behind after the update (for both Stable installers and Main/Stable checkouts, including paired browsers), hands off wait-for-idle updates before Iris restarts without interrupting work or duplicating the local gateway's sync, and reports each gateway's result (**updated**, **waiting**, or **failed and restored**) in the quiet status bar slot once Iris is back. [Details](docs/transport.md#bridge-plugin-core)
 - **Gateway recovery** — track restart stages and late health recovery without treating degraded status alone as a restart request.
 
@@ -600,7 +600,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/transport.md#web-transport-iris-web)
 
 - **Web server** — `iris-web` serves the Iris interface and supported commands over HTTP, with live events over SSE.
-- **Web and mobile access** — a switch in the desktop app's Settings serves this Iris to your phones, tablets and other browsers, over a private address or the home network. [Details](docs/transport.md#web-and-mobile-access-desktop-app)
+- **Phone & web** — a switch in the desktop app's **Settings → Phone & web** serves this Iris to your phones, tablets and other browsers, over a private address or the home network. [Details](docs/transport.md#web-and-mobile-access-desktop-app)
 - **Device pairing** — a browser pairs once with a one-time code, scanned as a QR code or typed as six digits, and stays signed in with a key of its own that never leaves it; nothing but the pairing page answers an unpaired browser. [Details](docs/transport.md#device-pairing)
 - **Paired devices** — list, rename and remove devices in Settings; removing one signs it out at once, and turning access off keeps the list.
 - **A layout per device** — sidebar, rail, text sizes, density, chat width and status bar are kept by each browser for itself; Smart Folders, grouping, ordering, favorites and the other workspace settings are shared and follow to every open device. [Details](docs/workspace.md#saved-preferences-per-device-or-shared)

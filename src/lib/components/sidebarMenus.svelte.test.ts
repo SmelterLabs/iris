@@ -358,7 +358,7 @@ describe('project header', () => {
     expect(options).toMatchObject({ title: 'Remove from sidebar?', confirmLabel: 'Remove', destructive: true });
     expect(options.detail).toContain('/work/notes, /srv/notes');
     expect(options.detail).toContain('sessions are kept');
-    expect(options.detail).toContain('Settings → Agents & projects');
+    expect(options.detail).toContain('Settings → Projects');
     settleConfirmDialog(false);
     await tick();
     expect(handlers.onHideProjects).not.toHaveBeenCalled();

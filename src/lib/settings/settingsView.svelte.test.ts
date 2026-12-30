@@ -92,7 +92,7 @@ describe('Settings view', () => {
     const footer = [...document.querySelectorAll('[data-settings-nav-footer] button')].map((b) =>
       b.textContent!.trim(),
     );
-    expect(footer).toEqual(['Keyboard shortcuts', 'Updates & about']);
+    expect(footer).toEqual(['Shortcuts', 'Updates & about']);
     // Every page item carries an icon, and the misleading "Changes are saved" note is gone.
     expect(document.querySelectorAll('nav [data-settings-icon]').length).toBe(12);
     expect(document.body.textContent).not.toContain('Changes are saved as you make them');
@@ -115,6 +115,19 @@ describe('Settings view', () => {
     expect(results()).toEqual(['Order']);
   });
 
+  it('expands a closed disclosure block when a search result lives inside it', async () => {
+    open('chat');
+    type('message count');
+    expect(results()).toContain('What it shows');
+    await press('Enter');
+    expect(title()).toBe('Appearance');
+    const markedEl = marked();
+    expect(markedEl?.textContent).toContain('What it shows');
+    const details = markedEl?.closest('details') ?? markedEl?.querySelector('details');
+    expect(details).not.toBeNull();
+    expect(details!.open).toBe(true);
+  });
+
   it('moves through the results with the arrow keys and opens a shortcut on its page', async () => {
     open();
     type('text size');
@@ -122,7 +135,7 @@ describe('Settings view', () => {
     for (let i = 0; i < at; i += 1) await press('ArrowDown');
     expect(box().getAttribute('aria-activedescendant')).toBe(`settings-result-${at}`);
     await press('Enter');
-    expect(title()).toBe('Keyboard shortcuts');
+    expect(title()).toBe('Shortcuts');
     expect(marked()?.getAttribute('data-shortcut-id')).toBe('app.textSizeIncrease');
   });
 

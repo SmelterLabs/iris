@@ -931,7 +931,7 @@ export function describeBridgeUpdate(
     for (const host of otherBehind) {
       lines.push(`${host.name}: behind`);
     }
-    lines.push('Click to open Settings → Hosts & gateways.');
+    lines.push('Click to open Settings → Gateways.');
 
     return {
       id: 'bridge-update',
@@ -977,7 +977,7 @@ export function describeBridgeUpdate(
         lines.push(`${host.name}: behind`);
       }
     }
-    lines.push('Click to open Settings → Hosts & gateways.');
+    lines.push('Click to open Settings → Gateways.');
     return {
       id: 'bridge-update',
       side: 'right',

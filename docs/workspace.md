@@ -40,7 +40,7 @@ The rail's maximised state and the sandbox sessions are not saved at all.
 | Client | Device keys | Shared keys |
 |---|---|---|
 | Desktop window | Read from and saved to the config file, as before. | Read from and saved to the config file. |
-| Browser client (`iris-web`, Web and mobile access) | Kept in the browser's own storage (`localStorage`, key `iris.deviceLayout`) and never sent. Until the device has saved an arrangement of its own, it starts from the config file's values, except that the workspace rail starts closed (on a phone an open rail covers the whole screen). | Read from the config file. A save sends only the shared keys this device changed, so a page that was asleep does not write old values back. |
+| Browser client (`iris-web`, Phone & web) | Kept in the browser's own storage (`localStorage`, key `iris.deviceLayout`) and never sent. Until the device has saved an arrangement of its own, it starts from the config file's values, except that the workspace rail starts closed (on a phone an open rail covers the whole screen). | Read from the config file. A save sends only the shared keys this device changed, so a page that was asleep does not write old values back. |
 | Preview mode | In memory, like everything else there. | In memory. |
 
 How it is wired:

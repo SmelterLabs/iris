@@ -55,7 +55,7 @@ describe('settings section registry', () => {
       'Providers & accounts',
       'Gateways',
       'Sandboxes',
-      'Keyboard shortcuts',
+      'Shortcuts',
       'Updates & about',
     ]);
   });

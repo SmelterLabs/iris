@@ -12,7 +12,7 @@ Iris is a client, not a bundled model or agent server. Your Hermes gateways run 
 
 - **Local gateways:** Iris connects directly over Hermes's native gateway connection — sharing one multiplexed socket across all local agents with live push updates, automatic continuation when background sub-agents finish, and zero `:8642` HTTP API required.
 - **Remote and legacy gateways:** Remote hosts (and older local gateways explicitly set to **HTTP API — older mode**) connect over HTTP/SSE with bearer tokens stored exclusively in your OS credential manager (Windows Credential Manager, macOS Keychain, or Linux Secret Service) and injected only by Rust.
-- **Web and mobile access:** The desktop app can serve the same interface to your phone, tablet, or another browser: turn on **Web and mobile access** in Settings, pair the device once with a QR code or six-digit code (optionally over a private Tailscale HTTPS address), and it stays signed in ([how](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet), with [a few desktop-only differences](USER-GUIDE.md#whats-different-in-the-browser)). A headless `iris-web` server offers the same interface without a desktop.
+- **Phone and web access:** The desktop app can serve the same interface to your phone, tablet, or another browser: turn on **Phone & web** in Settings, pair the device once with a QR code or six-digit code (optionally over a private Tailscale HTTPS address), and it stays signed in ([how](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet), with [a few desktop-only differences](USER-GUIDE.md#whats-different-in-the-browser)). A headless `iris-web` server offers the same interface without a desktop.
 - **Zero Hermes core fork:** An optional standalone companion plugin ([`iris-gateway-bridge`](plugins/iris-gateway-bridge/README.md)) adds session `cwd`/git metadata persistence, remote folder and file browsing, streamed remote uploads and media, live context and GPU metrics, fallback and sub-agent config sync, title generation, gateway-wide approvals, account pool controls, and provider sign-in helpers — while degrading cleanly whenever it isn't installed.
 
 ## Highlights
@@ -50,7 +50,7 @@ Iris is a client, not a bundled model or agent server. Your Hermes gateways run 
 
 ### Use your workspace on a phone, tablet, or browser — safely
 
-- **Your Iris on every screen:** Turn on **Web and mobile access** in Settings, pair a device once by QR code or six-digit code (with an optional Tailscale private HTTPS address), keep Iris running in the tray while access is on, and keep an independent layout per device.
+- **Your Iris on every screen:** Turn on **Phone & web** in Settings, pair a device once by QR code or six-digit code (with an optional Tailscale private HTTPS address), keep Iris running in the tray while access is on, and keep an independent layout per device.
 - **Made for touch:** Every screen fits a phone, with thumb-sized controls, long-press and **⋮** menus, large approval buttons, dialogs that stay above the keyboard, and a **Status** page for gateways, GPUs, account usage, and versions.
 - **Security by default:** Gateway bearer tokens stay in your OS credential store, are tied to the host address you saved them for, and never touch browser `localStorage` or the frontend webview; paired browsers authenticate with device-bound keys; external media in replies waits for a click; and sensitive files (`.env`, SSH/cloud keys, Hermes and Iris secrets, `.git`, and links to network shares) are refused across previews, diffs, downloads, and file listings.
 
@@ -67,9 +67,9 @@ See the [changelog](CHANGELOG.md) and [Releases](https://github.com/SmelterLabs/
 
 ## Install and first steps
 
-1. Have a running local [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateway (native connection works out of the box), or a remote Hermes gateway's base address and access token. A model must be available on the gateway to get a reply.
+1. Have a running local [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateway (native connection works out of the box), or a remote Hermes gateway's base address and gateway key. A model must be available on the gateway to get a reply.
 2. On Windows, download **Iris_0.6.0_x64-setup.exe** from [Releases](https://github.com/SmelterLabs/iris/releases) and run it — or click **Update available** inside an existing Iris install. Want Iris on your phone too? Once it runs on your computer, see [Use your own Iris from a phone or tablet](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet). Using someone else's `iris-web` server instead? Open the private address its operator gave you.
-3. In **Settings → Hosts & gateways**, review **Local Gateway** or add a remote host, test the connection, and save it. In **Agents & projects**, verify your agents and project folders.
+3. In **Settings → Gateways**, review **Local Gateway** or add a remote gateway, test the connection, and save it. In **Agents** and **Projects**, verify your agents and project folders.
 4. Start in the new chat (or choose **Sessions → + New**), pick the agent, folder, model, and effort level, and send a message. See [First conversation](USER-GUIDE.md#first-conversation) for the full setup.
 
 ### Build from source

@@ -175,7 +175,7 @@ const ALL_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     id: 'shortcuts',
     group: null,
     icon: 'shortcuts',
-    label: 'Keyboard shortcuts',
+    label: 'Shortcuts',
     summary: 'Every keyboard shortcut, by area.',
     // Takes no props; the ones every section is given are simply unused.
     component: KeyboardShortcutsSection as unknown as Component<SettingsSectionProps>,

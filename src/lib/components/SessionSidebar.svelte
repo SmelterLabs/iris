@@ -1114,7 +1114,7 @@
   }
 
   const RESTORE_HINT =
-    'Search, Pinned and the other groupings still show the sessions. To bring it back, open Settings → Agents & projects → Hidden projects.';
+    'Search, Pinned and the other groupings still show the sessions. To bring it back, open Settings → Projects → Hidden projects.';
 
   /** Ask before removing. The menu has closed and given the focus back by now. */
   async function confirmRemoveProject(project: ProjectConfig, others: HiddenProject[]) {
@@ -2372,7 +2372,7 @@
         {#if !listed.length && (groupBy !== 'project' || groups.length === 0)}
           {@render emptyNote(
             view.regular.length > 0
-              ? 'These projects are hidden. Restore them in Settings → Agents & projects.'
+              ? 'These projects are hidden. Restore them in Settings → Projects.'
               : view.search.length > view.pinned.length
               ? 'Matching sessions are in Smart Folders below.'
               : agentFilter || hostFilter
