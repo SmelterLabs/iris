@@ -555,6 +555,12 @@ When another app or another agent's message starts a turn in one of your session
 - **Approximate and unusual figures:** a leading `~` means the gateway estimated the size or the model declares no window. If another model answered the last turn than the one the session is set to (a fallback, or a model you just picked), the details name both, and the figures move to the new model's window after its first turn. A full red ring above 100% means the provider counted more tokens than the reported limit.
 - The ring is in every session and does not depend on the status bar being shown.
 
+**Context compaction.** When a chat gets long, Hermes summarizes its earlier part to make room. While it does, an amber **Compacting context** strip on top of the message box counts up. It turns green at 100% when the gateway reports that it is done, and goes away about two seconds later.
+
+- **The percentage is an estimate,** so it has a `~`. Hermes does not say how far it is; Iris goes by how long this agent's last compactions took, and stays below 100% until it is really done. A summary that Hermes prepared in advance is finished within seconds and jumps to 100%.
+- If the compaction is given up, the strip goes away without turning green and the turn goes on.
+- It appears for gateways on the computer Iris runs on, also on a phone or browser paired with it. Remote gateways do not report compaction, and neither does the `/compress` command: its reply says how it went.
+
 The left end of the status bar describes the open session (turn the bar off in **Settings → Appearance → Status bar**):
 
 - **Prompt cache** — `Cache warm · 4m` (with a warm orange flame icon) counting down while your next message can reuse the provider's cached prompt, then `Cache cold` (with an icy blue snowflake icon). `Cache —` means the expiry is not known.

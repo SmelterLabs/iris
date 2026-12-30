@@ -864,6 +864,8 @@ struct SessionTrack {
     provider_seen: Option<String>,
     prompts: HashMap<String, Prompt>,
     active: Option<String>,
+    /// When the context compaction under way was first announced.
+    compacting_since: Option<Instant>,
     /// Number of `prompt.submit` RPCs currently awaiting a response on this session.
     in_flight: u32,
     /// Admissions already claimed from inbound events while `in_flight > 0` and not yet
@@ -873,6 +875,29 @@ struct SessionTrack {
 }
 
 impl SessionTrack {
+    /// Follows a context compaction through the session's events and says what to announce.
+    ///
+    /// Hermes announces the start, repeats that about once a minute, and announces the end only of
+    /// a compaction that succeeded. One that was given up is over when the turn goes on or ends.
+    fn compaction_step(&mut self, kind: &str, payload: &Value) -> Option<(CompactionState, Duration)> {
+        let status = payload.get("kind").and_then(Value::as_str).unwrap_or("");
+        let state = match (kind, status) {
+            ("status.update", "compacting") => CompactionState::Running,
+            ("status.update", "compacted") => CompactionState::Completed,
+            (
+                "message.start" | "message.delta" | "message.interim" | "message.complete" | "reasoning.delta"
+                | "tool.start" | "error",
+                _,
+            ) => CompactionState::Ended,
+            _ => return None,
+        };
+        let since = match state {
+            CompactionState::Running => *self.compacting_since.get_or_insert_with(Instant::now),
+            _ => self.compacting_since.take()?,
+        };
+        Some((state, since.elapsed()))
+    }
+
     fn expecting_remaining(&self) -> u32 {
         self.in_flight
             .saturating_sub(self.claimed_events.len() as u32)
@@ -1297,10 +1322,33 @@ pub struct SessionSubagentEvent {
     pub event: Value,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CompactionState {
+    Running,
+    /// The gateway reported success.
+    Completed,
+    /// Over without a report of success.
+    Ended,
+}
+
+/// A step of a session's context compaction, announced with `iris://session-compaction`. It is
+/// session-scoped because a compaction can also run between turns.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCompaction {
+    pub agent_id: String,
+    pub session_id: String,
+    pub state: CompactionState,
+    /// Time since the compaction was announced. A duration, because a phone has its own clock.
+    pub elapsed_ms: u64,
+}
+
 enum Out {
     Frame(RunStreamPayload),
     Turn(SessionTurn),
     SubagentEvent(SessionSubagentEvent),
+    Compaction(SessionCompaction),
     SessionsChanged(Value),
     CronChanged(Value),
 }
@@ -1487,6 +1535,7 @@ impl HostLink {
                     self.emitter.emit("iris://session-turn", &turn);
                 }
                 Out::SubagentEvent(ev) => self.emitter.emit("iris://subagent-event", &ev),
+                Out::Compaction(step) => self.emitter.emit("iris://session-compaction", &step),
                 Out::SessionsChanged(payload) => {
                     self.invalidate_etag_prefix("/api/sessions");
                     self.emitter.emit("iris://sessions-changed", &payload);
@@ -2350,6 +2399,14 @@ impl HostLink {
         if let Some(generation) = params.get("execution_generation").and_then(Value::as_i64) {
             track.generation = track.generation.max(generation);
         }
+        if let Some((step, elapsed)) = track.compaction_step(kind, payload) {
+            out.push(Out::Compaction(SessionCompaction {
+                agent_id: agent_id.clone(),
+                session_id: session_id.to_string(),
+                state: step,
+                elapsed_ms: elapsed.as_millis() as u64,
+            }));
+        }
         let mut pending_route_frame: Option<Value> = None;
         match kind {
             "session.info" => {
@@ -2877,6 +2934,18 @@ impl HostLink {
             || (fresh && snap_last_seq < track.last_seq);
         track.conn = conn_id;
         track.replay_epoch = next_epoch;
+        if fresh || epoch_changed {
+            // Its end may have been announced while the connection was down. One still running is
+            // announced again within a minute.
+            if let Some(since) = track.compacting_since.take() {
+                out.push(Out::Compaction(SessionCompaction {
+                    agent_id: agent_id.to_string(),
+                    session_id: session_id.to_string(),
+                    state: CompactionState::Ended,
+                    elapsed_ms: since.elapsed().as_millis() as u64,
+                }));
+            }
+        }
         if epoch_changed {
             // The gateway restarted or rotated its replay stream: old sequence numbers and
             // prompt IDs belong to the dead process, so reset the watermark and stale prompts.

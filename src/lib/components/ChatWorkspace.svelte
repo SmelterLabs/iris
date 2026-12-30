@@ -209,6 +209,8 @@
   import ScreenshotPicker from './ScreenshotPicker.svelte';
   import RailToggleButton from './RailToggleButton.svelte';
   import ChatJobsChip from './ChatJobsChip.svelte';
+  import CompactionMeter from './CompactionMeter.svelte';
+  import type { Compaction } from '../compaction.svelte';
   import { isJobTool } from '../chatJobs';
   import SidebarIcon from './SidebarIcon.svelte';
   import type { ModelPickerSelection } from '../modelPicker';
@@ -324,6 +326,8 @@
     onStop: () => Promise<void>;
     /** The message this chat holds until the agent has finished. */
     held?: HeldMessage | null;
+    /** The compaction of this session's context that is under way or has just finished. */
+    compaction?: Compaction | null;
     /** Hold a message until the running turn has finished; throws when it cannot be held. */
     onHold?: ((text: string, attachments: ChatAttachment[]) => void) | null;
     /** Send the held message, or let it wait for the turn that is running. */
@@ -462,6 +466,7 @@
     onDenyAndSend = null,
     onStop,
     held = null,
+    compaction = null,
     onHold = null,
     onSendHeld = () => {},
     onEditHeld = () => {},
@@ -4818,6 +4823,10 @@
           onPreview={previewChip}
           onRetry={(chip) => void startUpload(viewKey, session.agentId, chip)}
         />
+      {/if}
+
+      {#if compaction}
+        <CompactionMeter {compaction} />
       {/if}
 
       <div
