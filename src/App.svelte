@@ -534,6 +534,7 @@
   /** Items taken off the status bar from its right-click menu. */
   let statusBarHiddenItems = $state<string[]>([]);
   let statusBarAccountUsage = $state(DEFAULT_STATUS_BAR_ACCOUNT_USAGE);
+  let usageSource = $state('');
   const accountUsageFeed = new AccountUsageFeed();
   let menuTransparency = $state<MenuTransparency>(DEFAULT_MENU_TRANSPARENCY);
   let updateChannel = $state<UpdateChannel>(DEFAULT_UPDATE_CHANNEL);
@@ -652,6 +653,7 @@
     if ('statusBarVisible' in ui) statusBarVisible = ui.statusBarVisible !== false;
     if ('statusBarHiddenItems' in ui) statusBarHiddenItems = parseHiddenStatusItems(ui.statusBarHiddenItems);
     if ('statusBarAccountUsage' in ui) statusBarAccountUsage = parseStatusBarAccountUsage(ui.statusBarAccountUsage);
+    if ('usageSource' in ui) usageSource = typeof ui.usageSource === 'string' ? ui.usageSource : '';
     if ('theme' in ui) theme = parseTheme(ui.theme);
     if ('menuTransparency' in ui) menuTransparency = parseMenuTransparency(ui.menuTransparency);
     if ('updateChannel' in ui) updateChannel = parseUpdateChannel(ui.updateChannel);
@@ -692,6 +694,7 @@
       statusBarVisible,
       statusBarHiddenItems,
       statusBarAccountUsage,
+      usageSource,
       theme,
       menuTransparency,
       updateChannel,
@@ -4197,6 +4200,7 @@
         : parseHiddenStatusItems([...statusBarHiddenItems, 'gpu']);
     }
     if (patch.statusBarAccountUsage !== undefined) statusBarAccountUsage = patch.statusBarAccountUsage;
+    if (patch.usageSource !== undefined) usageSource = patch.usageSource;
     if (patch.theme !== undefined) theme = patch.theme;
     if (patch.menuTransparency !== undefined) menuTransparency = patch.menuTransparency;
     if (patch.startupAgentId !== undefined) startupAgentId = patch.startupAgentId;
@@ -4220,6 +4224,7 @@
       ) {
         await saveCurrentUi();
       }
+      if (patch.usageSource !== undefined) refreshAccountUsage();
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       if (patch.smartFolders !== undefined) {
@@ -6509,6 +6514,7 @@
             statusBarHiddenItems,
             statusBarGpu: !statusBarHiddenItems.includes('gpu'),
             statusBarAccountUsage,
+            usageSource,
             theme,
             menuTransparency,
             updateChannel,

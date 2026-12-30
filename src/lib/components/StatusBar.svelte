@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
   import { createGpuPoller, describeGpu, getHostGpus, GPU_IDLE_INTERVAL_MS, GPU_STREAMING_INTERVAL_MS, type GpuDevice, type GpuHost } from '../gpuStatus';
+  import AccountUsageList from './AccountUsageList.svelte';
   import GpuStatusPanel from './GpuStatusPanel.svelte';
+  import StatusBarPanel from './StatusBarPanel.svelte';
   import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
   import { copyText } from '../contextMenus/clipboard';
   import { describeContextUsage } from '../contextUsage';
@@ -153,11 +155,33 @@
     showAccountUsage && !hiddenItems.includes('account-usage'),
   );
 
+  /** The provider whose accounts are open, and the button that opened them. */
+  let usageOpen = $state<{ provider: string; trigger: HTMLButtonElement } | null>(null);
+  const usageOpenItem = $derived(
+    usageOpen && accountUsageVisible
+      ? (accountUsage.find((item) => item.provider === usageOpen?.provider) ?? null)
+      : null,
+  );
+  $effect(() => {
+    if (usageOpen && !usageOpenItem) usageOpen = null;
+  });
+
+  function toggleUsage(provider: string, trigger: HTMLButtonElement) {
+    usageOpen = usageOpen?.provider === provider ? null : { provider, trigger };
+  }
+
+  function closeUsage(restoreFocus: boolean) {
+    const trigger = usageOpen?.trigger;
+    usageOpen = null;
+    if (restoreFocus) trigger?.focus();
+  }
+
   let gpuReadings = $state<Record<string, GpuDevice[]>>({});
   let gpuOpen = $state(false);
   let gpuTrigger = $state<HTMLButtonElement | null>(null);
   let pageVisible = $state(typeof document === 'undefined' || !document.hidden);
   const gpuPanelId = $props.id();
+  const usagePanelId = `${gpuPanelId}-usage`;
   const gpuEnabled = $derived(asPage || (!hiddenItems.includes('gpu') && gpuHostId !== null));
   const gpuTargets = $derived.by(() => {
     if (!gpuEnabled) return [];
@@ -555,7 +579,7 @@
             <span class="min-w-0 flex-1 iris-ink">{item.name}</span>
             <span class="iris-text">{item.percent !== null ? `${item.percent}% used` : (item.statusLabel ?? DASH)}</span>
           </div>
-          <p class="mt-0.5 whitespace-pre-line text-xs leading-relaxed iris-muted [overflow-wrap:anywhere]">{item.tooltip}</p>
+          <div class="text-xs iris-muted"><AccountUsageList {item} /></div>
         </div>
       {:else}
         <p class="py-2 text-xs iris-muted">
@@ -612,16 +636,22 @@
         {:else}
           <span class="iris-dim" title="How much of each subscription's limit is used">Used</span>
           {#each accountUsage as item (item.provider)}
-            <span
-              class="inline-flex items-center gap-1 whitespace-nowrap"
-              title={item.tooltip}
+            {@const open = usageOpenItem?.provider === item.provider}
+            <button
+              type="button"
+              class="iris-wash-hover iris-focus-ring inline-flex items-center gap-1 whitespace-nowrap rounded px-0.5"
+              title={open ? undefined : item.tooltip}
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              aria-controls={open ? usagePanelId : undefined}
               data-account-usage-provider={item.provider}
+              onclick={(event) => toggleUsage(item.provider, event.currentTarget)}
             >
               <LabIcon icon={item.icon} label={item.name} />
               <span class="font-mono text-[10.5px] {item.tone && item.tone !== 'normal' ? TONE_CLASS[item.tone] : ''}">
                 {item.percent !== null ? `${item.percent}%` : (item.statusLabel ?? DASH)}
               </span>
-            </span>
+            </button>
           {/each}
         {/if}
         {#if onRefreshAccountUsage}
@@ -658,6 +688,12 @@
     {/each}
   </div>
 </footer>
+{/if}
+
+{#if usageOpen && usageOpenItem}
+  <StatusBarPanel id={usagePanelId} anchor={usageOpen.trigger} title={usageOpenItem.name} onClose={closeUsage}>
+    <AccountUsageList item={usageOpenItem} />
+  </StatusBarPanel>
 {/if}
 
 {#if gpuOpen && gpuTrigger}

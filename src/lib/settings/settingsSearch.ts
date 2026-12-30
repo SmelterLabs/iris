@@ -44,6 +44,7 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
   { section: 'appearance', label: 'Chat width', words: 'narrow comfortable wide full column' },
   { section: 'appearance', label: 'Chat text size', words: 'font zoom larger smaller' },
   { section: 'appearance', label: 'Sidebar text size', words: 'font zoom larger smaller' },
+  { section: 'appearance', label: 'Usage source', words: 'account usage limits quota subscription percent', bar: true },
   { section: 'appearance', label: 'Show the status bar', words: 'status bar bottom line', bar: true },
   {
     section: 'appearance',

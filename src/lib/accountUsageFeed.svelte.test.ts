@@ -1,5 +1,6 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AccountUsageFeed, USAGE_READ_INTERVAL_MS, USAGE_SECOND_LOOK_MS } from './accountUsageFeed.svelte';
+import { AccountUsageFeed, USAGE_READ_INTERVAL_MS, USAGE_SECOND_LOOK_MS, USAGE_STORAGE_KEY } from './accountUsageFeed.svelte';
 import { getAccountUsage } from './ipc';
 import type { ProviderUsage } from './types';
 
@@ -15,7 +16,7 @@ function usage(percent: number | null): ProviderUsage[] {
 }
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
-beforeEach(() => { vi.useFakeTimers(); read.mockReset(); });
+beforeEach(() => { vi.useFakeTimers(); read.mockReset(); localStorage.clear(); });
 afterEach(() => vi.useRealTimers());
 
 it('reads at most once a minute while a turn runs, and once more after it', async () => {
@@ -64,4 +65,25 @@ it('keeps each agent apart, ignores a late answer, and keeps the figure when a r
   expect(feed.refreshing).toBe(false);
   expect(feed.items[0].percent).toBe(20);
   expect(feed.items[0].tooltip).toContain('As of ');
+});
+
+it('keeps an earlier figure over a restart, without account names in storage', async () => {
+  const named = usage(55);
+  named[0].accounts[0].label = 'main@example.test';
+  read.mockResolvedValueOnce(named).mockResolvedValue(usage(null));
+  new AccountUsageFeed().show('agent-alpha');
+  await pass(0);
+  expect(localStorage.getItem(USAGE_STORAGE_KEY)).not.toContain('example.test');
+
+  const restarted = new AccountUsageFeed();
+  restarted.show('agent-alpha');
+  expect(restarted.items).toEqual([]);
+  await pass(0);
+  expect(restarted.items[0].percent).toBe(55);
+  expect(restarted.items[0].tooltip).toContain('As of ');
+
+  for (const broken of ['{', '{}', '[["agent-alpha",[{}]]]', '[null]']) {
+    localStorage.setItem(USAGE_STORAGE_KEY, broken);
+    expect(() => new AccountUsageFeed()).not.toThrow();
+  }
 });

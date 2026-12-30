@@ -48,6 +48,7 @@ export const UI_KEY_SCOPE = {
   showMessageUsage: 'shared',
   updateChannel: 'shared',
   autoResumeAfterRestart: 'shared',
+  usageSource: 'shared',
   // How this screen is arranged: each device has its own.
   theme: 'device',
   density: 'device',

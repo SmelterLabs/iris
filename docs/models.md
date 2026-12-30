@@ -377,6 +377,31 @@ Registered like the other bridge routes, each behind the gateway's bearer check.
 - Hermes answers from its cache and fetches in the background. [`accountUsageFeed.svelte.ts`](../src/lib/accountUsageFeed.svelte.ts) therefore looks once more after 8 seconds when the account in use had no current figure. It reads when the agent changes and after a turn, at most once a minute, and never on a timer of its own.
 - [`accountUsage.ts`](../src/lib/accountUsage.ts) picks the account Hermes uses next (the first that is not limited or signed out) and its highest account-wide limit. Limits of a single model are only in the tooltip. An earlier figure stays for up to six hours, or until its reset, while Hermes has no current one.
 
+- A **usage source** (`ui.usageSource`, shared by all devices) is an address the backend reads with every request: `GET`, 5 seconds, 256 KB, no redirects. `merge_source` puts its figures and names on the gateway's providers with the same slug, matching accounts by `email` or `label`, and keeps the gateway's order and its limited or signed-out logins. Other providers are added at the end. When the source does not answer, the gateway's figures stand alone. `check_usage_source` reads an address before it is saved. The answer:
+
+  ```json
+  {
+    "providers": [
+      {
+        "provider": "openai-codex",
+        "name": "OpenAI",
+        "accounts": [
+          {
+            "label": "Main",
+            "email": "main@example.test",
+            "asOf": null,
+            "windows": [
+              { "label": "Weekly", "usedPercent": 42.5, "resetsAt": "2030-01-02T19:00:00Z", "scope": "account" }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+  ```
+
+  `provider` is the Hermes provider slug where there is one, else any id. `asOf` is set only when the figures are an earlier reading. `scope` is `model` for a limit of one model family, which the box lists but the percentage leaves out. `name`, `email`, `asOf`, `resetsAt` and `scope` may be missing.
+
 ### Account surfaces
 
 - **Accounts menu in the top bar ([`AccountSwitcherPill.svelte`](../src/lib/components/AccountSwitcherPill.svelte)):** shown only when the gateway of the selected session's agent (with no session selected, the first root-profile agent) has a provider with more than one pooled account. The pill always reads **Accounts**; its tooltip lists the active account of each such provider. The menu (portaled, `Esc` or a click outside closes it) lists each multi-account provider with its accounts, their status, **Active**, **Refresh** and, when an account is not ready, **Reset cooldowns**. Clicking an account promotes it (`priority`) and then refreshes every session list. The pill re-reads the pool silently when the selected agent changes and every 60 seconds.

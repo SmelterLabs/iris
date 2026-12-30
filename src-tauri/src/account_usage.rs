@@ -3,13 +3,18 @@
 //! Hermes attaches plan limits (percent used and reset time) to the provider rows of its stock
 //! model list. It answers from its own cache and refreshes that cache in the background, so a
 //! read never waits for a provider. Only the display fields below leave this module.
+//!
+//! A usage source is an address of the user's own that reports more: providers Hermes has no
+//! figures for, and every account of a provider (format: docs/models.md, Account usage).
 
+use crate::config::IrisConfig;
 use crate::gateway::GatewayError;
 use crate::AppState;
 use crate::IrisState as State;
 use reqwest::Method;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -128,26 +133,220 @@ fn parse_usage(options: &Value) -> Vec<ProviderUsage> {
         .collect()
 }
 
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn get_account_usage(
-    state: State<'_, AppState>,
-    agent_id: String,
+async fn gateway_usage(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
 ) -> Result<Vec<ProviderUsage>, String> {
-    let cfg = state.snapshot_config()?;
     if let Some(options) =
-        crate::native_gateway::get_raw_model_options_native(&state, &cfg, &agent_id).await?
+        crate::native_gateway::get_raw_model_options_native(state, cfg, agent_id).await?
     {
         return Ok(parse_usage(&options));
     }
     match state
         .gateway
-        .agent_json(&cfg, &agent_id, Method::GET, "/api/model/options", None)
+        .agent_json(cfg, agent_id, Method::GET, "/api/model/options", None)
         .await
     {
         Ok(options) => Ok(parse_usage(&options)),
         Err(GatewayError::Api { status: 404 | 405, .. }) => Ok(Vec::new()),
         Err(err) => Err(err.to_string()),
     }
+}
+
+// --- A usage source of the user's own ----------------------------------------------------------
+
+const SOURCE_TIMEOUT: Duration = Duration::from_secs(5);
+const SOURCE_MAX_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Deserialize)]
+struct SourceAnswer {
+    providers: Vec<SourceProvider>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SourceProvider {
+    provider: String,
+    name: Option<String>,
+    accounts: Vec<SourceAccount>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceAccount {
+    label: String,
+    /// The login's address, to recognise it among the gateway's logins. It goes no further.
+    email: Option<String>,
+    as_of: Option<String>,
+    #[serde(default)]
+    windows: Vec<SourceWindow>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceWindow {
+    label: String,
+    used_percent: f64,
+    resets_at: Option<String>,
+    scope: Option<String>,
+}
+
+fn short(value: &str) -> String {
+    value.trim().chars().take(160).collect()
+}
+
+impl SourceAccount {
+    fn usage(&self) -> AccountUsage {
+        let windows: Vec<UsageWindow> = self
+            .windows
+            .iter()
+            .filter(|w| w.used_percent.is_finite())
+            .map(|w| UsageWindow {
+                label: short(&w.label),
+                used_percent: w.used_percent.clamp(0.0, 100.0),
+                resets_at: w.resets_at.as_deref().map(short),
+                scope: w.scope.as_deref().map_or_else(|| "account".to_string(), short),
+            })
+            .collect();
+        let full = windows.iter().find(|w| w.scope != "model" && w.used_percent >= 100.0);
+        AccountUsage {
+            id: format!("source:{}", short(&self.label)),
+            label: short(&self.label),
+            state: match (full.is_some(), windows.is_empty()) {
+                (true, _) => "limited",
+                (false, false) => "ready",
+                (false, true) => "unknown",
+            }
+            .to_string(),
+            resets_at: full.and_then(|w| w.resets_at.clone()),
+            windows,
+            as_of: self.as_of.as_deref().map(short),
+        }
+    }
+
+    fn is_login(&self, account: &AccountUsage) -> bool {
+        let label = account.label.trim();
+        !label.is_empty()
+            && (self.label.trim().eq_ignore_ascii_case(label)
+                || self.email.as_deref().is_some_and(|email| email.trim().eq_ignore_ascii_case(label)))
+    }
+}
+
+/// The accounts of one provider that both sides know: the source has the figures and names, the
+/// gateway the order in which Hermes uses the logins and which of them cannot be used now.
+fn merge_accounts(gateway: Vec<AccountUsage>, source: &[SourceAccount]) -> Vec<AccountUsage> {
+    let mut left: Vec<&SourceAccount> = source.iter().collect();
+    let mut found: Vec<Option<&SourceAccount>> = gateway
+        .iter()
+        .map(|account| {
+            let at = left.iter().position(|candidate| candidate.is_login(account))?;
+            Some(left.remove(at))
+        })
+        .collect();
+    // One login left over on each side: the same one under two names.
+    if left.len() == 1 && found.iter().filter(|f| f.is_none()).count() == 1 {
+        if let Some(slot) = found.iter_mut().find(|f| f.is_none()) {
+            *slot = left.pop();
+        }
+    }
+    let mut merged: Vec<AccountUsage> = gateway
+        .into_iter()
+        .zip(found)
+        .filter_map(|(account, found)| match found {
+            Some(source) => {
+                let mut usage = source.usage();
+                if matches!(account.state.as_str(), "limited" | "unavailable") {
+                    usage.state = account.state;
+                    usage.resets_at = account.resets_at.or(usage.resets_at);
+                }
+                Some(usage)
+            }
+            // Without a name there is nothing to tell it from the source's accounts.
+            None => (!account.label.is_empty()).then_some(account),
+        })
+        .collect();
+    merged.extend(left.into_iter().map(SourceAccount::usage));
+    merged
+}
+
+fn merge_source(gateway: Vec<ProviderUsage>, source: Vec<SourceProvider>) -> Vec<ProviderUsage> {
+    let mut source = source;
+    let mut merged: Vec<ProviderUsage> = gateway
+        .into_iter()
+        .map(|provider| {
+            match source.iter().position(|s| s.provider.trim() == provider.provider) {
+                Some(at) => {
+                    let known = source.remove(at);
+                    ProviderUsage {
+                        accounts: merge_accounts(provider.accounts, &known.accounts),
+                        ..provider
+                    }
+                }
+                None => provider,
+            }
+        })
+        .collect();
+    merged.extend(source.into_iter().filter(|s| !s.accounts.is_empty()).map(|s| {
+        let provider = short(&s.provider);
+        ProviderUsage {
+            name: s.name.as_deref().map_or_else(|| provider.clone(), short),
+            provider,
+            accounts: s.accounts.iter().map(SourceAccount::usage).collect(),
+        }
+    }));
+    merged
+}
+
+async fn read_source(url: &str) -> Result<Vec<SourceProvider>, String> {
+    let url = reqwest::Url::parse(url)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .ok_or("Enter an address that starts with http:// or https://.")?;
+    let client = reqwest::Client::builder()
+        .timeout(SOURCE_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "This address cannot be read.")?;
+    // The address may hold a key: errors name what went wrong, never the address.
+    let mut resp = client.get(url).send().await.map_err(|err| {
+        if err.is_timeout() { "The usage source did not answer in time." } else { "The usage source does not answer." }
+    })?;
+    if !resp.status().is_success() {
+        return Err(format!("The usage source answered with status {}.", resp.status().as_u16()));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| "The usage source stopped answering.")? {
+        body.extend_from_slice(&chunk);
+        if body.len() > SOURCE_MAX_BYTES {
+            return Err("The usage source answered with too much data.".to_string());
+        }
+    }
+    serde_json::from_slice::<SourceAnswer>(&body)
+        .map(|answer| answer.providers)
+        .map_err(|_| "The usage source did not answer in the expected format.".to_string())
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn get_account_usage(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<Vec<ProviderUsage>, String> {
+    let cfg = state.snapshot_config()?;
+    let url = cfg.ui.usage_source.trim();
+    if url.is_empty() {
+        return gateway_usage(&state, &cfg, &agent_id).await;
+    }
+    match tokio::join!(gateway_usage(&state, &cfg, &agent_id), read_source(url)) {
+        (gateway, Ok(source)) => Ok(merge_source(gateway.unwrap_or_default(), source)),
+        (gateway, Err(_)) => gateway,
+    }
+}
+
+/// Read a usage source before it is saved: how many accounts it reports, or what is wrong.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn check_usage_source(url: String) -> Result<usize, String> {
+    let providers = read_source(url.trim()).await?;
+    Ok(providers.iter().map(|p| p.accounts.len()).sum())
 }
 
 #[cfg(test)]
@@ -205,5 +404,97 @@ mod tests {
         assert_eq!(usage[0].accounts[0].resets_at.as_deref(), Some("2030-01-01T10:00:00+00:00"));
         assert_eq!(usage[2].accounts[0].as_of.as_deref(), Some("2030-01-01T08:00:00+00:00"));
         assert!(parse_usage(&json!({})).is_empty());
+    }
+
+    fn source(value: Value) -> Vec<SourceProvider> {
+        serde_json::from_value::<SourceAnswer>(value).unwrap().providers
+    }
+
+    fn account(label: &str, state: &str) -> AccountUsage {
+        AccountUsage {
+            id: format!("fp:{label}"),
+            label: label.to_string(),
+            state: state.to_string(),
+            resets_at: None,
+            windows: Vec::new(),
+            as_of: None,
+        }
+    }
+
+    #[test]
+    fn a_source_adds_figures_in_the_order_hermes_uses_the_logins() {
+        let gateway = vec![
+            ProviderUsage {
+                provider: "provider-alpha".into(),
+                name: "Alpha".into(),
+                accounts: vec![account("two@example.test", "limited"), account("one@example.test", "unknown")],
+            },
+            ProviderUsage { provider: "provider-beta".into(), name: "Beta".into(), accounts: vec![account("", "ready")] },
+        ];
+        let merged = merge_source(gateway, source(json!({ "providers": [
+            { "provider": "provider-alpha", "accounts": [
+                { "label": "One", "email": "One@example.test", "windows": [{ "label": "Weekly", "usedPercent": 12 }] },
+                { "label": "Two", "email": "two@example.test", "windows": [{ "label": "Weekly", "usedPercent": 40 }] },
+                { "label": "Three", "windows": [
+                    { "label": "Weekly", "usedPercent": 130, "resetsAt": "2030-01-01T10:00:00Z" },
+                    { "label": "One model", "usedPercent": 3, "scope": "model" } ] }
+            ] },
+            { "provider": "provider-gamma", "name": "Gamma", "accounts": [{ "label": "Gamma" }] },
+            { "provider": "provider-empty", "accounts": [] }
+        ] })));
+
+        assert_eq!(
+            merged.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["Alpha", "Beta", "Gamma"]
+        );
+        let alpha: Vec<_> = merged[0].accounts.iter().map(|a| (a.label.as_str(), a.state.as_str())).collect();
+        assert_eq!(alpha, [("Two", "limited"), ("One", "ready"), ("Three", "limited")]);
+        assert_eq!(merged[0].accounts[2].windows[0].used_percent, 100.0);
+        assert_eq!(merged[0].accounts[2].resets_at.as_deref(), Some("2030-01-01T10:00:00Z"));
+        assert_eq!(merged[2].accounts[0].state, "unknown");
+        assert!(!serde_json::to_string(&merged).unwrap().contains("example.test"));
+    }
+
+    #[test]
+    fn logins_that_cannot_be_matched_are_neither_guessed_nor_shown_twice() {
+        let one = source(json!({ "providers": [{ "provider": "p", "accounts": [
+            { "label": "Main", "email": "main@example.test" }, { "label": "Spare" } ] }] }));
+        let labels = |accounts: Vec<AccountUsage>| accounts.into_iter().map(|a| a.label).collect::<Vec<_>>();
+        // The last one on each side is the same login under two names.
+        let gateway = vec![account("device login", "ready"), account("main@example.test", "ready")];
+        assert_eq!(labels(merge_accounts(gateway, &one[0].accounts)), ["Spare", "Main"]);
+        // A nameless login gives way to the named ones; a named one that is unknown stays.
+        assert_eq!(labels(merge_accounts(vec![account("", "ready")], &one[0].accounts)), ["Main", "Spare"]);
+        assert_eq!(labels(merge_accounts(vec![account("other", "ready")], &one[0].accounts)), ["other", "Main", "Spare"]);
+    }
+
+    async fn answer_once(response: String) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/usage", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request).await;
+            let _ = stream.write_all(response.as_bytes()).await;
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn reads_a_source_and_says_what_is_wrong_with_one() {
+        let ok = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let good = ok(r#"{"providers":[{"provider":"p","accounts":[{"label":"One"},{"label":"Two"}]}]}"#);
+        assert_eq!(check_usage_source(answer_once(good).await).await, Ok(2));
+
+        for (response, words) in [
+            (ok("<html>"), "expected format"),
+            (ok(&" ".repeat(SOURCE_MAX_BYTES + 1)), "too much data"),
+            ("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), "status 302"),
+        ] {
+            let error = check_usage_source(answer_once(response).await).await.unwrap_err();
+            assert!(error.contains(words), "{error}");
+        }
+        assert!(check_usage_source("file:///etc/hosts".into()).await.unwrap_err().contains("http://"));
     }
 }

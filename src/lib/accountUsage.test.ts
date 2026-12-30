@@ -59,8 +59,10 @@ describe('account usage', () => {
     });
     expect(summary(account({ state: 'unknown' }))).toEqual([]);
     expect(summary(account({ state: 'unavailable' }))).toEqual([]);
-    // Another account's figure is not shown as if it were the one in use.
-    expect(summary(account({ id: 'a', state: 'unknown' }), account({ id: 'b', windows: [window(40)] }))).toEqual([]);
+    // Another account's figure is not shown as if it were the one in use, but it can be opened.
+    const [item] = summary(account({ id: 'a', state: 'unknown' }), account({ id: 'b', windows: [window(40)] }));
+    expect(item).toMatchObject({ percent: null, statusLabel: null, tone: 'normal', inUseId: 'a' });
+    expect(item.accounts.map((a) => a.windows.length)).toEqual([0, 1]);
   });
 
   it('keeps an earlier figure with its time until it resets or is too old', () => {
@@ -86,6 +88,8 @@ describe('account usage', () => {
     expect(providerUsageIcon('google')).toBe('gemini');
     expect(providerUsageIcon('openai')).toBe('openai');
     expect(providerUsageIcon('xai')).toBe('grok');
+    expect(providerUsageIcon('xai-oauth')).toBe('grok');
+    expect(providerUsageIcon('muse')).toBe('meta');
     expect(providerUsageIcon('unknown-provider')).toBe('generic');
   });
 });

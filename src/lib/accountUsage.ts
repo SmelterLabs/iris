@@ -25,9 +25,15 @@ export interface ProviderUsageSummary {
   percent: number | null;
   /** Shown instead of a percentage. */
   statusLabel?: string | null;
-  tone?: 'normal' | 'warn' | 'danger';
+  tone?: UsageTone;
   tooltip: string;
+  /** Every account, in the order Hermes tries them. */
+  accounts: AccountReading[];
+  /** The id of the account the figure is for. */
+  inUseId: string;
 }
+
+export type UsageTone = 'normal' | 'warn' | 'danger';
 
 /** Map a provider slug to its bundled SVG icon id in `src/assets/lab-icons/`. */
 export function providerUsageIcon(provider: string): IconId {
@@ -35,7 +41,8 @@ export function providerUsageIcon(provider: string): IconId {
   if (slug.includes('anthropic') || slug.includes('claude')) return 'claude';
   if (slug.includes('google') || slug.includes('gemini')) return 'gemini';
   if (slug.includes('openai') || slug.includes('codex')) return 'openai';
-  if (slug === 'xai' || slug.includes('grok')) return 'grok';
+  if (slug.startsWith('xai') || slug.includes('grok')) return 'grok';
+  if (slug.startsWith('meta') || slug.includes('muse')) return 'meta';
   if (slug.includes('antigravity')) return 'antigravity';
   if (slug.includes('openrouter')) return 'openrouter';
   if (slug.includes('deepseek')) return 'deepseek';
@@ -108,7 +115,7 @@ export function awaitsReading(readings: readonly ProviderReading[]): boolean {
   });
 }
 
-function formatTime(value: string | number): string {
+export function formatUsageTime(value: string | number): string {
   return new Date(value).toLocaleString(undefined, {
     weekday: 'short',
     month: 'short',
@@ -119,31 +126,36 @@ function formatTime(value: string | number): string {
 }
 
 /** Whole percent, rounded down, so that 100 is only said of a limit that is reached. */
-function wholePercent(value: number): number {
+export function wholePercent(value: number): number {
   return Math.floor(value + 1e-6);
+}
+
+export function usageTone(percent: number): UsageTone {
+  if (percent >= DANGER_PERCENT) return 'danger';
+  return percent >= WARN_PERCENT ? 'warn' : 'normal';
 }
 
 function accountLines(account: AccountReading): string[] {
   const lines = account.windows.map(
     (w) =>
-      `${w.label}: ${wholePercent(w.usedPercent)}% used${w.resetsAt ? `, resets ${formatTime(w.resetsAt)}` : ''}`,
+      `${w.label}: ${wholePercent(w.usedPercent)}% used${w.resetsAt ? `, resets ${formatUsageTime(w.resetsAt)}` : ''}`,
   );
   if (account.state === 'limited') {
-    lines.unshift(`Limit reached${account.resetsAt ? `, resets ${formatTime(account.resetsAt)}` : ''}`);
+    lines.unshift(`Limit reached${account.resetsAt ? `, resets ${formatUsageTime(account.resetsAt)}` : ''}`);
   }
-  if (account.earlier) lines.push(`As of ${formatTime(account.readAtMs)}`);
+  if (account.earlier) lines.push(`As of ${formatUsageTime(account.readAtMs)}`);
   return lines;
 }
 
-/** One entry per provider whose account in use has a figure or is at its limit. */
+/** One entry per provider of which any account has a figure or is at its limit. */
 export function summarizeAccountUsage(readings: readonly ProviderReading[]): ProviderUsageSummary[] {
   return readings.flatMap((provider): ProviderUsageSummary[] => {
     const account = accountInUse(provider);
     if (!account) return [];
     const limited = account.state === 'limited';
     const shares = account.windows.filter((w) => w.scope !== 'model').map((w) => w.usedPercent);
-    if (!limited && shares.length === 0) return [];
-    const percent = limited ? null : wholePercent(Math.max(...shares));
+    if (!limited && !provider.accounts.some((a) => a.windows.length > 0)) return [];
+    const percent = limited || shares.length === 0 ? null : wholePercent(Math.max(...shares));
     const lines = [provider.name];
     if (provider.accounts.length === 1) {
       lines.push(...accountLines(account));
@@ -162,13 +174,10 @@ export function summarizeAccountUsage(readings: readonly ProviderReading[]): Pro
         icon: providerUsageIcon(provider.provider),
         percent,
         statusLabel: limited ? 'limit reached' : null,
-        tone:
-          percent === null || percent >= DANGER_PERCENT
-            ? 'danger'
-            : percent >= WARN_PERCENT
-              ? 'warn'
-              : 'normal',
+        tone: limited ? 'danger' : usageTone(percent ?? 0),
         tooltip: lines.join('\n'),
+        accounts: provider.accounts,
+        inUseId: account.id,
       },
     ];
   });

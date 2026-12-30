@@ -64,6 +64,8 @@ export interface SettingsUiState {
   statusBarGpu?: boolean;
   /** Whether the optional provider account usage strip is shown on the right of the status bar. */
   statusBarAccountUsage: boolean;
+  /** Address that reports account usage beside the gateway; empty or missing for none. */
+  usageSource?: string;
   /** How see-through menus, popovers and dialogs are. */
   menuTransparency: MenuTransparency;
   /** Release channel for in-app updates (`stable` default, or `main`). */

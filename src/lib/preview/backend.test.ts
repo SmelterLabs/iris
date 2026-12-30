@@ -650,6 +650,7 @@ describe('the Preview mode backend', () => {
       'get_deploy_status',
       'get_account_pool',
       'get_account_usage',
+      'check_usage_source',
       'get_host_gpus',
       'set_active_session_hint',
       'get_restart_resume_state',

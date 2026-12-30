@@ -2205,6 +2205,7 @@ pub fn run() {
             restart_resume::run_restart_resume,
             account_pool::get_account_pool,
             account_usage::get_account_usage,
+            account_usage::check_usage_source,
             gpu::get_host_gpus,
             voice::voice_live,
             microphone::reset_microphone_permission,
