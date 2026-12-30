@@ -47,7 +47,10 @@ function setWidth(width: number) {
   flushSync();
 }
 
-beforeEach(() => setWidth(390));
+beforeEach(() => {
+  setWidth(390);
+  ipc.getModelOptions.mockResolvedValue({ providers: [] });
+});
 afterEach(() => {
   if (component) void unmount(component);
   component = null;
@@ -361,5 +364,73 @@ describe('progressive per-host account loading', () => {
       expect(order()).toEqual(['agent-0-1', 'agent-0-2', 'agent-1-1', 'agent-1-2']),
     );
     expect(document.querySelectorAll('[role="alert"]').length).toBe(0);
+  });
+});
+
+describe('which sign-ins a host shows', () => {
+  const config = {
+    hosts: [{ id: 'host-local', name: 'Local Host' }],
+    agents: [{ id: 'agent-alpha', hostId: 'host-local', profile: null, name: 'Alpha' }],
+    projects: [],
+  };
+  const account = (id: string, label: string, authType: string, extra = {}) => ({
+    id, label, authType, priority: 0, active: true, status: 'ready', statusDetail: null, requestCount: 0, ...extra,
+  });
+  function show(providers: unknown[], options: unknown[] = []) {
+    setWidth(1280);
+    ipc.getAccountPool.mockResolvedValue({
+      bridgeAvailable: true, agentId: 'agent-alpha', hostName: 'Local Host', providers,
+    });
+    ipc.getModelOptions.mockResolvedValue({ providers: options });
+    component = mount(AccountsSection as never, { target: document.body, props: { config } } as never);
+  }
+  const claude = { slug: 'claude-cli', name: 'Claude plan', authenticated: true, authType: 'external_process' };
+
+  it('lists a single sign-in openly and folds API keys and environment tokens away', async () => {
+    show([
+      { provider: 'openai-codex', name: 'ChatGPT', accounts: [account('a', 'alex@example.com', 'oauth')] },
+      { provider: 'deepseek', name: 'DeepSeek', accounts: [account('b', 'DEEPSEEK_API_KEY', 'api_key')] },
+      { provider: 'anthropic', name: 'Anthropic', accounts: [account('c', 'EXAMPLE_OAUTH_TOKEN', 'oauth')] },
+    ]);
+    await vi.waitFor(() => expect(order()).toEqual(['a']));
+    expect(document.querySelector('details')!.textContent).toContain('API keys (2)');
+    expect(document.querySelector('[title="Drag to reorder priority"]')).toBeNull();
+  });
+
+  it('shows a login kept on the host, once, and only when it is signed in', async () => {
+    show([], [claude, { ...claude, slug: 'other-cli', authenticated: false }]);
+    await vi.waitFor(() => expect(document.querySelector('[data-account-outside-pool="claude-cli"]')).not.toBeNull());
+    expect(document.querySelectorAll('[data-account-outside-pool]')).toHaveLength(1);
+    expect(document.body.textContent).not.toContain('No accounts are signed in');
+  });
+
+  it('does not repeat a login that is already in the pool', async () => {
+    show([{ provider: 'claude-cli', name: 'Claude plan', accounts: [account('a', 'alex@example.com', 'oauth')] }], [claude]);
+    await vi.waitFor(() => expect(order()).toEqual(['a']));
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain('Refreshing'));
+    expect(document.querySelector('[data-account-outside-pool]')).toBeNull();
+  });
+
+  it('calls a dead login signed out and does not let it be used first', async () => {
+    show([{
+      provider: 'openai-codex', name: 'ChatGPT', accounts: [
+        account('a', 'alex@example.com', 'oauth'),
+        account('b', 'sam@example.com', 'oauth', { priority: 1, active: false, status: 'error', statusDetail: 'dead (401)' }),
+      ],
+    }]);
+    await vi.waitFor(() => expect(order()).toEqual(['a', 'b']));
+    const row = document.querySelector<HTMLElement>('[data-account-row-id="b"]')!;
+    expect(row.textContent).toContain('Signed out on this host');
+    expect(row.textContent).not.toContain('dead');
+    const use = [...row.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Use now')!;
+    expect(use.disabled).toBe(true);
+  });
+
+  it('does not call a signed-out login active', async () => {
+    show([{ provider: 'openai-codex', name: 'ChatGPT', accounts: [
+      account('a', 'alex@example.com', 'oauth', { status: 'error', statusDetail: 'dead' }),
+    ] }]);
+    await vi.waitFor(() => expect(order()).toEqual(['a']));
+    expect(document.querySelector('[data-account-row-id="a"]')!.textContent).not.toContain('Active');
   });
 });

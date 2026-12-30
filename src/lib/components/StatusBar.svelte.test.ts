@@ -212,8 +212,9 @@ describe('the status bar as a page of Settings', () => {
     }
   });
 
-  it('shows the quiet bridge plugin behind signal on the bar and status page, opening Hosts & gateways', () => {
+  it('shows the quiet bridge plugin behind signal on the bar and status page, opening the update dialog', () => {
     const onOpenSection = vi.fn();
+    const onOpenUpdate = vi.fn();
     const behindHosts = [
       {
         hostId: 'host-local',
@@ -252,17 +253,17 @@ describe('the status bar as a page of Settings', () => {
       },
     ];
 
-    // Desktop status bar shows the quiet behind button and opens Settings -> hosts on click.
+    // Desktop status bar shows the quiet behind button and opens the update dialog on click.
     component = mount(StatusBar, {
       target: document.body,
-      props: { ...props, asPage: false, hostStates: behindHosts, onOpenSection } as never,
+      props: { ...props, asPage: false, hostStates: behindHosts, onOpenSection, onOpenUpdate } as never,
     });
     flushSync();
     const barBtn = document.querySelector<HTMLButtonElement>('[data-segment="bridge-update"]');
     expect(barBtn).not.toBeNull();
     expect(barBtn?.textContent).toContain('Plugin behind · Studio Server');
     barBtn?.click();
-    expect(onOpenSection).toHaveBeenCalledWith('hosts');
+    expect(onOpenUpdate).toHaveBeenCalledTimes(1);
 
     void unmount(component);
     component = undefined;
@@ -272,14 +273,15 @@ describe('the status bar as a page of Settings', () => {
     // Phone status page shows the same quiet button and per-host bridge state.
     component = mount(StatusBar, {
       target: document.body,
-      props: { ...props, asPage: true, hostStates: behindHosts, onOpenSection } as never,
+      props: { ...props, asPage: true, hostStates: behindHosts, onOpenSection, onOpenUpdate } as never,
     });
     flushSync();
     const pageBtn = document.querySelector<HTMLButtonElement>('[data-segment="bridge-update"]');
     expect(pageBtn?.textContent).toContain('Plugin behind · Studio Server');
     expect(text('[data-status-host="host-remote"]')).toContain('Bridge plugin: v0.13.0 · behind');
     pageBtn?.click();
-    expect(onOpenSection).toHaveBeenCalledWith('hosts');
+    expect(onOpenUpdate).toHaveBeenCalledTimes(2);
+    expect(onOpenSection).not.toHaveBeenCalled();
 
     void unmount(component);
     component = undefined;

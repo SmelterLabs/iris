@@ -848,7 +848,7 @@ describe('gateway bridge plugin update signal', () => {
     expect(describeBridgeUpdate(states)).toBeNull();
   });
 
-  it('quietly names a behind host and its behind agents, opening Hosts & gateways', () => {
+  it('quietly names a behind host and its behind agents, opening the update dialog', () => {
     const seg = describeBridgeUpdate([
       host({
         hostId: 'h1',
@@ -868,11 +868,11 @@ describe('gateway bridge plugin update signal', () => {
     ]);
     expect(seg).not.toBeNull();
     expect(seg?.id).toBe('bridge-update');
-    expect(seg?.action).toBe('open-hosts');
+    expect(seg?.action).toBe('open-update');
     expect(seg?.tone).toBe('warn');
     expect(seg?.text).toBe('Plugin behind · Studio Server');
     expect(seg?.tooltip).toContain('Studio Server: v0.13.0 (Iris carries v0.14.0) on Juniper');
-    expect(seg?.tooltip).toContain('Settings → Hosts & gateways');
+    expect(seg?.tooltip).toContain('check for an Iris update');
   });
 
   it('summarizes multiple behind hosts, missing version fields, and Main fingerprint mismatches', () => {

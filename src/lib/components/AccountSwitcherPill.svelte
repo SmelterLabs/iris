@@ -7,6 +7,7 @@
   } from '../ipc';
   import { viewport } from '../compactViewport.svelte';
   import { clampPopupPosition, portal } from '../menuKeys';
+  import { accountStatusText, isSignedOut } from '../accountPool';
   import { describeProvider } from '../modelDisplay';
   import type { AccountPoolSnapshot, ProviderAccountPool } from '../types';
   import LabIcon from './LabIcon.svelte';
@@ -241,19 +242,19 @@
                       class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors {account.active
                         ? 'iris-tint-accent font-medium iris-ink'
                         : 'iris-menu-item iris-text'}"
-                      disabled={Boolean(switchingId)}
+                      disabled={Boolean(switchingId) || isSignedOut(account)}
                       onclick={() => handleSelectAccount(group.provider, account.id)}
                     >
                       <span class="min-w-0 flex-1 truncate compact:min-w-24 compact:whitespace-normal compact:text-left">{account.label}</span>
                       <span class="flex shrink-0 items-center compact:min-w-0 compact:shrink compact:text-left gap-1.5 text-[10px]">
                         {#if account.status !== 'ready'}
                           <span class="iris-tint-warn rounded px-1.5 py-0.5">
-                            {account.statusDetail ?? account.status}
+                            {accountStatusText(account)}
                           </span>
                         {/if}
                         {#if busy}
                           <span class="iris-muted">Switching…</span>
-                        {:else if account.active}
+                        {:else if account.active && !isSignedOut(account)}
                           <span class="rounded bg-emerald-500/20 px-1.5 py-0.5 text-emerald-300">Active</span>
                         {/if}
                       </span>

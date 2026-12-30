@@ -1007,7 +1007,7 @@ export function describeBridgeUpdate(
       bp.behindAgents && bp.behindAgents.length > 0 ? ` on ${bp.behindAgents.join(', ')}` : '';
     lines.push(`${host.name}: ${summary}${agents}`);
   }
-  lines.push('Click to open Settings → Hosts & gateways.');
+  lines.push('Click to check for an Iris update and see these gateways.');
   return {
     id: 'bridge-update',
     side: 'right',
@@ -1015,7 +1015,7 @@ export function describeBridgeUpdate(
     text,
     compactText: '',
     tone: 'warn',
-    action: 'open-hosts',
+    action: 'open-update',
     label: 'Gateway bridge plugin update',
     tooltip: lines.join('\n'),
   };
