@@ -10,6 +10,7 @@
  * work here says so instead of looking broken.
  */
 import type { FilePreview } from '../artifacts';
+import type { SessionCompactionEvent } from '../compaction.svelte';
 import type {
   AgentConfig,
   AgentSettings,
@@ -780,6 +781,9 @@ function startApprovalReply(session: StoredSession, run: PreviewRun): PreviewRun
 const PREVIEW_FALLBACK_MODEL = { provider: 'anthropic', model: 'claude-opus-5-5' };
 const PREVIEW_FALLBACK_ALT_MODEL = { provider: 'openrouter', model: 'google/gemini-4-neon' };
 
+/** How long the scripted compaction takes. */
+export const PREVIEW_COMPACTION_MS = 20_000;
+
 /** Store the user's message and stream a scripted reply to it, as a gateway run would. */
 function startReply(agentId: string, sessionId: string, prompt: string) {
   const session = findSession(agentId, sessionId);
@@ -829,6 +833,13 @@ function startReply(agentId: string, sessionId: string, prompt: string) {
   };
 
   later(0, () => emitRunFrame(run, { event: 'run.started' }));
+  // "compact" in the message: the gateway compacts the context before it answers.
+  if (/\bcompact\b/i.test(prompt)) {
+    const step = (state: SessionCompactionEvent['state'], elapsedMs: number) => () =>
+      emit('iris://session-compaction', { agentId, sessionId, state, elapsedMs } satisfies SessionCompactionEvent);
+    later(300, step('running', 0));
+    later(PREVIEW_COMPACTION_MS, step('completed', PREVIEW_COMPACTION_MS));
+  }
   // "fallback" in the message: the chosen model cannot respond and a backup answers, as a
   // gateway reports it (a recorded switch whose reason is the gateway's whole notice).
   const chosen = { provider: session.provider ?? 'anthropic', model: session.model ?? 'claude-fable-5-2' };

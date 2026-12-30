@@ -363,6 +363,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/conversation.md#session-metrics)
 
 - **Context ring** — beside Send in the composer: the provider's context use against the model's window, green, amber from 50% and red from 80%, with a popover of the figures on hover, focus or click (needs the bridge plugin).
+- **Compaction meter** — an amber strip on top of the message box while the gateway compacts the context, with an estimated percentage; green at 100% when it succeeds, then gone (gateways on this computer). Check: send a message with the word `compact` in Preview mode.
 - **Prompt cache countdown** — time left on the provider's cached prompt (needs the bridge plugin).
 - **Turn tokens** — input and output tokens of one turn with cache reads and writes.
 - **Tokens per second** — live streaming estimate and final streamed generation or active model-time rate (excluding tool, approval, and question waits) with time to first token.

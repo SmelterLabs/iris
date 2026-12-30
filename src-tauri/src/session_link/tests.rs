@@ -2147,7 +2147,37 @@ async fn post_turn_background_subagent_events_emit_without_admission_id() {
     assert_eq!(ev2["event"]["duration_seconds"], 3.5);
 }
 
+#[tokio::test]
+async fn a_context_compaction_is_announced_from_its_start_to_its_end() {
+    let fake = Fake::start(basic(|_, _| None)).await;
+    let mut bench = bench(&fake);
+    bench.link.watch(Some(SID)).await.expect("watch");
+    let status = |seq, kind: &str| fake.event("status.update", seq, None, json!({ "kind": kind, "text": "…" }));
 
+    // Succeeds. The start is repeated while it runs, with the time since the first one.
+    status(1, "compacting");
+    let (name, started) = bench.next().await;
+    assert_eq!(name, "iris://session-compaction");
+    assert_eq!(started["sessionId"], SID);
+    assert_eq!(started["state"], "running");
+    // The time runs from the start, which has been handled by now.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    status(2, "compacting");
+    let repeated = bench.next().await.1;
+    assert_eq!(repeated["state"], "running");
+    assert!(repeated["elapsedMs"].as_u64().unwrap() >= 30);
+    status(3, "compacted");
+    assert_eq!(bench.next().await.1["state"], "completed");
+
+    // Nothing runs now, so neither a stray end nor new text announces anything; the next
+    // compaction is given up without a report, and the turn simply goes on.
+    status(4, "compacted");
+    fake.event("message.delta", 5, None, json!({ "text": "Hi" }));
+    status(6, "compacting");
+    fake.event("message.delta", 7, None, json!({ "text": "Going on" }));
+    assert_eq!(bench.next().await.1["state"], "running");
+    assert_eq!(bench.next().await.1["state"], "ended");
+}
 
 // --- Steering with attachments -----------------------------------------------------------
 

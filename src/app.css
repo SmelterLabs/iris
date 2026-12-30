@@ -1188,6 +1188,80 @@
   }
 }
 
+/* The meter on top of the message box while the context is compacted: amber, green once done.
+   It sits between the box's rounded corners and shares its upper edge. */
+.iris-compaction {
+  --meter: var(--warn);
+  --meter-ink: var(--warn-ink);
+  --meter-soft: var(--warn-soft);
+  --meter-edge: var(--warn-edge);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-inline: 18px;
+  padding: calc(5px * var(--iris-text-scale, 1)) 12px;
+  overflow: hidden;
+  border: 1px solid var(--meter-edge);
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+  background: var(--meter-soft);
+  color: var(--meter-ink);
+  font-size: calc(12px * var(--iris-text-scale, 1));
+  font-weight: 600;
+  animation: iris-activity-in 180ms ease-out;
+}
+
+.iris-compaction[data-compaction='done'] {
+  --meter: var(--ok);
+  --meter-ink: var(--ok-ink);
+  --meter-soft: var(--ok-soft);
+  --meter-edge: var(--ok-edge);
+  animation: iris-compaction-out 400ms ease-in 1800ms forwards;
+}
+
+.iris-compaction > * {
+  position: relative;
+}
+
+.iris-compaction > .iris-compaction-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--meter);
+  opacity: 0.2;
+  transform-origin: left;
+  transition: transform 250ms ease-out;
+}
+
+.iris-compaction-glyph {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: calc(0.75rem * var(--iris-text-scale, 1));
+  height: calc(0.75rem * var(--iris-text-scale, 1));
+}
+
+.iris-compaction .iris-activity-spinner {
+  --accent-ink: var(--meter-ink);
+}
+
+@keyframes iris-compaction-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iris-compaction,
+  .iris-compaction[data-compaction='done'] {
+    animation: none;
+  }
+
+  .iris-compaction > .iris-compaction-fill {
+    transition: none;
+  }
+}
+
 /* New lines of a running stream fade in; nothing else moves. */
 .iris-activity[data-live='true'] .iris-activity-item {
   animation: iris-activity-in 180ms ease-out;

@@ -597,6 +597,7 @@ export async function getSessionLinks(): Promise<SessionLinkStatus[]> {
   return invokeCommand<SessionLinkStatus[]>('get_session_links');
 }
 
+import type { SessionCompactionEvent } from './compaction.svelte';
 import type {
   SubagentEventEnvelope,
   SubagentListResponse,
@@ -672,6 +673,16 @@ export async function listenSubagentEvents(
 ): Promise<UnlistenFn> {
   if (!hasBackendRuntime()) return () => {};
   return listenEvent<SubagentEventEnvelope>('iris://subagent-event', (event) => {
+    handler(event.payload);
+  });
+}
+
+/** Steps of a context compaction, pushed over the native gateway socket. */
+export async function listenSessionCompactions(
+  handler: (event: SessionCompactionEvent) => void,
+): Promise<UnlistenFn> {
+  if (!hasBackendRuntime()) return () => {};
+  return listenEvent<SessionCompactionEvent>('iris://session-compaction', (event) => {
     handler(event.payload);
   });
 }

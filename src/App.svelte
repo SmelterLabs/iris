@@ -85,6 +85,7 @@
     listenSessionsChanged,
     listenSessionTurns,
     listenSubagentEvents,
+    listenSessionCompactions,
     listSessionSubagents,
     loadLocalSessionState,
     missedRunEvents,
@@ -239,6 +240,7 @@
   import type { MessageTarget } from './lib/messageSearch';
   import type { SettingsSearchResult } from './lib/settings/settingsSearch';
   import { viewport } from './lib/compactViewport.svelte';
+  import { Compactions } from './lib/compaction.svelte';
   import { nextWaitingChat } from './lib/waitingChats';
   import {
     failedItems,
@@ -932,6 +934,8 @@
   let unlistenRunEvents: UnlistenFn | null = null;
   let unlistenSessionTurns: UnlistenFn | null = null;
   let unlistenSubagentEvents: UnlistenFn | null = null;
+  let unlistenSessionCompactions: UnlistenFn | null = null;
+  const compactions = new Compactions();
   let unlistenSessionsChanged: UnlistenFn | null = null;
   let unlistenHostLinkReady: UnlistenFn | null = null;
   let unlistenCronChanged: UnlistenFn | null = null;
@@ -3179,6 +3183,7 @@
   }
 
   async function finalizeCompletedRun(key: string, run: ActiveRunState) {
+    compactions.end(key);
     notifyWorkEnded(run);
     if (run.usage) {
       lastUsageBySession = { ...lastUsageBySession, [key]: run.usage };
@@ -3563,6 +3568,7 @@
    */
   function handleEventsMissed() {
     streamCoalescer.flush();
+    compactions.endAll();
     for (const [key, run] of Object.entries(activeRuns)) {
       if (!isRunTerminal(run.status)) holdAndCatchUp(key, run.runId);
     }
@@ -4016,6 +4022,9 @@
         listenRunEvents(handleRunStreamEvent),
         listenSessionTurns(handleSessionTurn),
         listenSubagentEvents(handleSubagentEvent),
+        listenSessionCompactions((step) =>
+          compactions.apply(sessionKey({ agentId: step.agentId, id: step.sessionId }), step),
+        ),
         listenSessionsChanged(handleSessionsChanged),
         listenCronChanged(readJobsSoon),
         listenHostLinkReady(() => {
@@ -4050,6 +4059,7 @@
         unlistenRunEvents,
         unlistenSessionTurns,
         unlistenSubagentEvents,
+        unlistenSessionCompactions,
         unlistenSessionsChanged,
         unlistenCronChanged,
         unlistenHostLinkReady,
@@ -4076,6 +4086,7 @@
     streamCoalescer.destroy();
     unlistenSessionTurns?.();
     unlistenSubagentEvents?.();
+    unlistenSessionCompactions?.();
     unlistenSessionsChanged?.();
     unlistenHostLinkReady?.();
     unlistenCronChanged?.();
@@ -6299,6 +6310,7 @@
           onDenyAndSend={(approval, text, atts) => handleDenyAndSend(selectedSession, approval, text, atts)}
           onStop={() => handleStopTurn(selectedSession)}
           held={heldBySession[selKey] ?? null}
+          compaction={compactions.of(selKey)}
           onHold={(text, atts) => handleHold(selKey, text, atts)}
           onSendHeld={() => handleSendHeld(selKey)}
           onEditHeld={() => handleEditHeld(selKey)}
