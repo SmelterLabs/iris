@@ -2156,20 +2156,18 @@ async fn a_context_compaction_is_announced_from_its_start_to_its_end() {
 
     // Succeeds. The start is repeated while it runs, with the time since the first one.
     status(1, "compacting");
+    let (name, started) = bench.next().await;
+    assert_eq!(name, "iris://session-compaction");
+    assert_eq!(started["sessionId"], SID);
+    assert_eq!(started["state"], "running");
+    // The time runs from the start, which has been handled by now.
     tokio::time::sleep(Duration::from_millis(30)).await;
     status(2, "compacting");
+    let repeated = bench.next().await.1;
+    assert_eq!(repeated["state"], "running");
+    assert!(repeated["elapsedMs"].as_u64().unwrap() >= 30);
     status(3, "compacted");
-    let mut steps = Vec::new();
-    for _ in 0..3 {
-        let (name, step) = bench.next().await;
-        assert_eq!(name, "iris://session-compaction");
-        assert_eq!(step["sessionId"], SID);
-        steps.push(step);
-    }
-    assert_eq!(steps[0]["state"], "running");
-    assert_eq!(steps[1]["state"], "running");
-    assert!(steps[1]["elapsedMs"].as_u64().unwrap() >= 25);
-    assert_eq!(steps[2]["state"], "completed");
+    assert_eq!(bench.next().await.1["state"], "completed");
 
     // Nothing runs now, so neither a stray end nor new text announces anything; the next
     // compaction is given up without a report, and the turn simply goes on.
