@@ -26,8 +26,8 @@
 
 <section
   class="iris-setting-group {className}"
-  aria-labelledby={title ? headingId : undefined}
-  aria-label={!title ? label : undefined}
+  aria-labelledby={!label && title ? headingId : undefined}
+  aria-label={label}
   {...rest}
 >
   {#if title || action}

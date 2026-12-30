@@ -3,6 +3,7 @@
   import { getAppBootstrap } from '../../ipc';
   import type { AgentConfig, HostConfig } from '../../types';
   import ProviderHostCard from '../providers/ProviderHostCard.svelte';
+  import SettingGroup from '../SettingGroup.svelte';
   import type { SettingsSectionProps } from '../types';
 
   /**
@@ -39,11 +40,15 @@
 </p>
 
 {#if !loaded}
-  <div class="iris-card px-4 py-3.5 text-xs iris-muted">Loading hosts…</div>
+  <SettingGroup label="Providers">
+    <p class="px-4 py-3.5 text-xs iris-muted">Loading hosts…</p>
+  </SettingGroup>
 {:else if loadError}
   <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{loadError}</p>
 {:else if hosts.length === 0}
-  <div class="iris-card px-4 py-3.5 text-xs iris-muted">No hosts are configured.</div>
+  <SettingGroup label="Providers">
+    <p class="px-4 py-3.5 text-xs iris-muted">No hosts are configured.</p>
+  </SettingGroup>
 {:else}
   {#each hosts as host (host.id)}
     <ProviderHostCard {host} agents={agents.filter((agent) => agent.hostId === host.id)} />

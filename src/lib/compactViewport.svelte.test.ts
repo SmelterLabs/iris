@@ -53,4 +53,24 @@ describe('compact viewport', () => {
     setWindow(1280, 800);
     expect([viewport.short, viewport.narrow]).toEqual([false, false]);
   });
+
+  it('notifies independent narrow subscribers even when a compact subscriber reads narrow during resize', () => {
+    setWindow(1280, 800);
+    const narrowOnly: boolean[] = [];
+    const both: Array<[boolean, boolean]> = [];
+    const stop = $effect.root(() => {
+      $effect(() => {
+        both.push([viewport.compact, viewport.narrow]);
+      });
+      $effect(() => {
+        narrowOnly.push(viewport.narrow);
+      });
+    });
+    flushSync();
+    setWindow(390, 844);
+    setWindow(1280, 800);
+    stop();
+    expect(narrowOnly).toEqual([false, true, false]);
+    expect(both.at(-1)).toEqual([false, false]);
+  });
 });

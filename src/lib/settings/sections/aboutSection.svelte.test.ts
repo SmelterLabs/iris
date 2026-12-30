@@ -154,23 +154,14 @@ describe('AboutSection', () => {
 
   it('defaults Resume active sessions after restarts to On and persists toggle changes', async () => {
     const { target, onUiChange } = await mountAbout(APP);
-    const group = target.querySelector<HTMLElement>(
-      '[role="radiogroup"][aria-label="Resume active sessions after restarts"]',
+    const toggle = target.querySelector<HTMLButtonElement>(
+      '[role="switch"][aria-label="Resume active sessions after restarts"]',
     );
-    expect(group).not.toBeNull();
-    const radios = Array.from(group!.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
-    const onBtn = radios.find((b) => b.textContent?.trim() === 'On');
-    const offBtn = radios.find((b) => b.textContent?.trim() === 'Off');
-    expect(onBtn?.getAttribute('aria-checked')).toBe('true');
-    expect(offBtn?.getAttribute('aria-checked')).toBe('false');
-
-    // Clicking the already-selected option does nothing.
-    onBtn!.click();
-    await settle();
-    expect(onUiChange).not.toHaveBeenCalled();
+    expect(toggle).not.toBeNull();
+    expect(toggle!.getAttribute('aria-checked')).toBe('true');
 
     // Turning it off persists autoResumeAfterRestart: false.
-    offBtn!.click();
+    toggle!.click();
     await settle();
     expect(onUiChange).toHaveBeenCalledTimes(1);
     expect(onUiChange).toHaveBeenCalledWith({ autoResumeAfterRestart: false });
@@ -178,16 +169,12 @@ describe('AboutSection', () => {
 
   it('allows turning Resume active sessions after restarts back On when disabled', async () => {
     const { target, onUiChange } = await mountAbout(APP, { autoResumeAfterRestart: false });
-    const group = target.querySelector<HTMLElement>(
-      '[role="radiogroup"][aria-label="Resume active sessions after restarts"]',
+    const toggle = target.querySelector<HTMLButtonElement>(
+      '[role="switch"][aria-label="Resume active sessions after restarts"]',
     );
-    const radios = Array.from(group!.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
-    const onBtn = radios.find((b) => b.textContent?.trim() === 'On');
-    const offBtn = radios.find((b) => b.textContent?.trim() === 'Off');
-    expect(onBtn?.getAttribute('aria-checked')).toBe('false');
-    expect(offBtn?.getAttribute('aria-checked')).toBe('true');
+    expect(toggle?.getAttribute('aria-checked')).toBe('false');
 
-    onBtn!.click();
+    toggle!.click();
     await settle();
     expect(onUiChange).toHaveBeenCalledWith({ autoResumeAfterRestart: true });
   });

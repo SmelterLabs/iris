@@ -137,10 +137,10 @@
   }
 </script>
 
-<section class="iris-hairline-t space-y-3 px-4 py-3" aria-label="Local & custom endpoints">
+<section class="space-y-3 px-4 py-3.5" aria-label="Local & custom endpoints">
   <div class="flex items-center justify-between gap-2">
-    <h3 class="text-xs font-medium iris-ink">Local &amp; custom endpoints</h3>
-    <button type="button" class="iris-control px-2.5 py-1 text-[11px]"
+    <h3 class="text-[13px] font-medium iris-ink">Local &amp; custom endpoints</h3>
+    <button type="button" class="iris-control px-2.5 py-1 text-xs"
       disabled={busy || !snapshot?.writable || editing || runtimeEndpoint !== null} onclick={() => edit()}>Add endpoint</button>
   </div>
   {#if error}

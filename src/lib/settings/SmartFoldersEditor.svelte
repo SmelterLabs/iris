@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { normalizeSmartFolder } from '../smartFolders';
   import type { SmartFolderRule } from '../types';
+  import SettingGroup from './SettingGroup.svelte';
 
   let { folders, onSave }: {
     folders: SmartFolderRule[];
@@ -12,7 +13,7 @@
   let saving = $state(false);
   let error = $state('');
   let nameInput = $state<HTMLInputElement>();
-  let addButton: HTMLButtonElement;
+  let addButton = $state<HTMLButtonElement>();
   let opener: HTMLButtonElement;
 
   async function edit(button: HTMLButtonElement, folder?: SmartFolderRule) {
@@ -60,20 +61,27 @@
   }
 </script>
 
-<section class="iris-card space-y-3 px-4 py-3.5 text-xs" aria-label="Smart Folders">
-  <div class="flex flex-wrap items-center justify-between gap-2">
-    <div class="min-w-[12rem] flex-1">
-      <h2 class="text-[13px] font-medium iris-ink">Smart Folders</h2>
-      <p class="mt-0.5 leading-relaxed iris-muted">Collect sessions across projects by the start of their titles.</p>
-    </div>
-    <button type="button" class="iris-control px-2.5 py-1.5" disabled={!!draft || saving}
-      bind:this={addButton} onclick={(e) => edit(e.currentTarget)}>Add folder</button>
-  </div>
+{#snippet addAction()}
+  <button
+    type="button"
+    class="iris-control px-2.5 py-1 text-xs"
+    disabled={!!draft || saving}
+    bind:this={addButton}
+    onclick={(e) => edit(e.currentTarget)}
+  >
+    Add folder
+  </button>
+{/snippet}
+
+<SettingGroup title="Smart Folders" note="Collect sessions across projects by the start of their titles." action={addAction}>
+  {#if folders.length === 0 && !draft}
+    <div class="px-4 py-3.5 text-xs iris-muted">No Smart Folders yet.</div>
+  {/if}
 
   {#each folders as folder (folder.id)}
-    <div class="iris-hairline-t flex flex-wrap items-center gap-2 pt-3">
+    <div class="flex flex-wrap items-center gap-2 px-4 py-3 text-xs">
       <div class="min-w-[8rem] flex-1 [overflow-wrap:anywhere]">
-        <div class="font-medium iris-ink">{folder.name}</div>
+        <div class="text-[13px] font-medium iris-ink">{folder.name}</div>
         <div class="mt-0.5 iris-muted">Starts with <code>{folder.titlePrefix}</code>
           · {folder.alsoShowInRegular ? 'Also in regular sessions' : 'Folder only'}</div>
       </div>
@@ -86,7 +94,7 @@
   {/each}
 
   {#if draft}
-    <form class="iris-hairline-t space-y-3 pt-3" onsubmit={(e) => { e.preventDefault(); submit(); }}>
+    <form class="space-y-3 px-4 py-3.5 text-xs" onsubmit={(e) => { e.preventDefault(); submit(); }}>
       <div class="grid gap-3 sm:grid-cols-2">
         <label>Folder name
           <input class="iris-input mt-1 block w-full px-2.5 py-1.5" bind:this={nameInput}
@@ -110,6 +118,6 @@
     </form>
   {/if}
   {#if error}
-    <p role="alert" class="text-[var(--err-ink)] [overflow-wrap:anywhere]">{error}</p>
+    <p role="alert" class="px-4 py-3 text-xs text-[var(--err-ink)] [overflow-wrap:anywhere]">{error}</p>
   {/if}
-</section>
+</SettingGroup>

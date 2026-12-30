@@ -213,7 +213,7 @@ function healthStatus(
 }
 
 function cardFor(hostName: string): HTMLElement {
-  const card = [...document.querySelectorAll<HTMLElement>('.iris-card')].find((el) =>
+  const card = [...document.querySelectorAll<HTMLElement>('[data-host-row]')].find((el) =>
     el.textContent?.includes(hostName),
   );
   if (!card) throw new Error(`Missing card for ${hostName}`);
@@ -513,7 +513,7 @@ describe('progressive per-host health polling', () => {
     await settle();
 
     const card = (name: string) =>
-      [...document.querySelectorAll('.iris-card')].find((el) => el.textContent?.includes(name))!;
+      [...document.querySelectorAll('[data-host-row]')].find((el) => el.textContent?.includes(name))!;
 
     expect(card('Local Box').querySelector('[data-bridge-plugin]')?.getAttribute('data-bridge-state')).toBe('current');
     expect(card('Local Box').textContent).toContain('Bridge plugin: v0.14.0 · current');

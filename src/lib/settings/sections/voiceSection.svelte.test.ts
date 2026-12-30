@@ -103,7 +103,7 @@ async function settle() {
 }
 
 function rowOf(label: string): HTMLElement {
-  const row = [...target.querySelectorAll<HTMLElement>('.iris-card')].find(
+  const row = [...target.querySelectorAll<HTMLElement>('[data-setting-row]')].find(
     (card) => card.querySelector('.font-medium')?.textContent?.trim() === label,
   );
   if (!row) throw new Error(`no row labelled ${label}`);

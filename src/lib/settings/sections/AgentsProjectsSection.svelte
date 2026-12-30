@@ -11,6 +11,7 @@
   } from '../../projectFolder';
   import { hiddenProjectKey } from '../../hiddenProjects';
   import type { AgentConfig, HiddenProject, ProjectConfig } from '../../types';
+  import SettingGroup from '../SettingGroup.svelte';
   import WorkspaceField from '../WorkspaceField.svelte';
   import type { SettingsSectionProps } from '../types';
   import {
@@ -622,36 +623,33 @@
   <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{loadError}</p>
 {/if}
 
-<!-- Agents -->
-<section class="space-y-3" aria-labelledby="settings-agents-heading">
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <div class="min-w-[14rem] flex-1">
-      <h2 id="settings-agents-heading" class="text-[13px] font-semibold iris-ink">Agents</h2>
-      <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-        An agent is one Hermes profile on one host. Its sessions appear in the sidebar under its
-        name and color.
-      </p>
-    </div>
-    <button
-      type="button"
-      class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
-      disabled={!workspace || hosts.length === 0 || mode.kind === 'add-agent'}
-      title={hosts.length === 0 ? 'Add a host first, under Hosts & gateways' : undefined}
-      onclick={openAddAgent}
-    >
-      Add agent
-    </button>
-  </div>
+{#snippet addAgentAction()}
+  <button
+    type="button"
+    class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
+    disabled={!workspace || hosts.length === 0 || mode.kind === 'add-agent'}
+    title={hosts.length === 0 ? 'Add a host first, under Hosts & gateways' : undefined}
+    onclick={openAddAgent}
+  >
+    Add agent
+  </button>
+{/snippet}
 
+<!-- Agents -->
+<SettingGroup
+  title="Agents"
+  note="Each agent is one Hermes profile on one host."
+  action={addAgentAction}
+>
   {#if workspace && hosts.length === 0}
-    <p class="iris-card-subtle px-4 py-3 text-xs iris-muted">
+    <p class="px-4 py-3.5 text-xs iris-muted">
       Add a host under Hosts &amp; gateways before adding agents.
     </p>
   {/if}
 
   {#if mode.kind === 'add-agent'}
     <form
-      class="iris-card space-y-3 px-4 py-3.5"
+      class="space-y-3 px-4 py-3.5"
       onsubmit={(e) => {
         e.preventDefault();
         void saveAgent();
@@ -664,7 +662,7 @@
   {/if}
 
   {#if workspace && agents.length === 0 && hosts.length > 0 && mode.kind !== 'add-agent'}
-    <p class="iris-card-subtle px-4 py-3 text-xs iris-muted">
+    <p class="px-4 py-3.5 text-xs iris-muted">
       No agents yet. Add one to see its sessions.
     </p>
   {/if}
@@ -672,7 +670,7 @@
   {#each agents as agent (agent.id)}
     {@const editing = mode.kind === 'edit-agent' && mode.id === agent.id}
     {@const removing = mode.kind === 'remove-agent' && mode.id === agent.id}
-    <div class="iris-card px-4 py-3.5">
+    <div class="px-4 py-3.5">
       <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div class="min-w-0 flex-1 max-md:basis-full">
           <div class="flex items-center gap-2">
@@ -683,7 +681,7 @@
             ></span>
             <span class="truncate text-[13px] font-medium iris-ink">{agent.name}</span>
           </div>
-          <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] iris-muted">
+          <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs iris-muted">
             <span>{hostName(agent.hostId)}</span>
             <span class="font-mono iris-dim">
               {agent.profile?.trim() ? `profile ${agent.profile}` : 'main profile'}
@@ -742,31 +740,28 @@
       {/if}
     </div>
   {/each}
-</section>
+</SettingGroup>
+
+{#snippet addProjectAction()}
+  <button
+    type="button"
+    class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
+    disabled={!workspace || mode.kind === 'add-project'}
+    onclick={openAddProject}
+  >
+    Add project
+  </button>
+{/snippet}
 
 <!-- Projects -->
-<section class="space-y-3 pt-4" aria-labelledby="settings-projects-heading">
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <div class="min-w-[14rem] flex-1">
-      <h2 id="settings-projects-heading" class="text-[13px] font-semibold iris-ink">Projects</h2>
-      <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-        A project is a named folder. Sessions that work in that folder, or below it, are grouped
-        under the project's name.
-      </p>
-    </div>
-    <button
-      type="button"
-      class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
-      disabled={!workspace || mode.kind === 'add-project'}
-      onclick={openAddProject}
-    >
-      Add project
-    </button>
-  </div>
-
+<SettingGroup
+  title="Projects"
+  note="Named folders that sessions are grouped under."
+  action={addProjectAction}
+>
   {#if mode.kind === 'add-project'}
     <form
-      class="iris-card space-y-3 px-4 py-3.5"
+      class="space-y-3 px-4 py-3.5"
       onsubmit={(e) => {
         e.preventDefault();
         void saveProject();
@@ -779,7 +774,7 @@
   {/if}
 
   {#if workspace && projects.length === 0 && mode.kind !== 'add-project'}
-    <p class="iris-card-subtle px-4 py-3 text-xs iris-muted">
+    <p class="px-4 py-3.5 text-xs iris-muted">
       No projects yet. Without one, sessions are grouped by the name of their folder.
     </p>
   {/if}
@@ -789,18 +784,18 @@
     {@const removing = mode.kind === 'remove-project' && mode.id === project.id}
     {@const dependents = agentsUsingProject(agents, project)}
     {@const defaultAgent = agents.find((a) => a.id === project.defaultAgentId) ?? null}
-    <div id="settings-project-{project.id}" class="iris-card px-4 py-3.5">
+    <div id="settings-project-{project.id}" class="px-4 py-3.5">
       <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div class="min-w-0 flex-1 max-md:basis-full">
           <div class="truncate text-[13px] font-medium iris-ink">{project.name}</div>
-          <div class="mt-1 select-text break-all font-mono text-[11px] iris-muted">{project.path}</div>
+          <div class="mt-1 select-text break-all font-mono text-xs iris-muted">{project.path}</div>
           {#if dependents.length > 0}
-            <div class="mt-1 text-[11px] iris-dim">
+            <div class="mt-1 text-xs iris-dim">
               Default project of {dependents.map((a) => a.name).join(', ')}
             </div>
           {/if}
           {#if defaultAgent}
-            <div class="mt-1 text-[11px] iris-dim">New sessions start on {defaultAgent.name}</div>
+            <div class="mt-1 text-xs iris-dim">New sessions start on {defaultAgent.name}</div>
           {/if}
         </div>
         {@render rowButtons(
@@ -821,7 +816,7 @@
         >
           {@render projectFields(`project-${project.id}`)}
           {#if dependents.length > 0}
-            <p class="text-[11px] leading-relaxed iris-dim">
+            <p class="text-xs leading-relaxed iris-dim">
               If you change the folder, {countLabel(dependents.length, 'agent')} with this default project
               {dependents.length === 1 ? 'follows' : 'follow'} it.
             </p>
@@ -889,30 +884,27 @@
       {/if}
     </div>
   {/each}
-</section>
+</SettingGroup>
 
 {#if hiddenProjects.length > 0}
-  <section class="space-y-3 pt-4" aria-labelledby="settings-hidden-projects-heading">
-    <div>
-      <h2 id="settings-hidden-projects-heading" class="text-[13px] font-semibold iris-ink">Hidden projects</h2>
-      <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-        Taken out of the sidebar's project list. Their folders and sessions are kept.
-      </p>
-    </div>
+  <SettingGroup
+    title="Hidden projects"
+    note="Taken out of the sidebar's project list. Folders and sessions are kept."
+  >
     {#if restoreError}
-      <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{restoreError}</p>
+      <p class="iris-tint-err px-4 py-3 text-xs" role="alert">{restoreError}</p>
     {/if}
-    <ul class="iris-card px-4">
-      {#each hiddenProjects as entry, index (hiddenProjectKey(entry))}
+    <ul class="divide-y divide-[var(--glass-hairline)]">
+      {#each hiddenProjects as entry (hiddenProjectKey(entry))}
         <li
-          class="flex items-center justify-between gap-4 py-2.5 {index > 0 ? 'iris-hairline-t' : ''}"
+          class="flex items-center justify-between gap-4 px-4 py-3"
           data-hidden-project={entry.path}
         >
           <div class="min-w-0 flex-1">
             <div class="truncate text-[13px] font-medium iris-ink">{entry.name}</div>
-            <div class="mt-0.5 select-text break-all font-mono text-[11px] iris-muted">{entry.path}</div>
+            <div class="mt-0.5 select-text break-all font-mono text-xs iris-muted">{entry.path}</div>
             {#if entry.hostId && hosts.length > 1}
-              <div class="mt-0.5 text-[11px] iris-dim">On {hostName(entry.hostId)}</div>
+              <div class="mt-0.5 text-xs iris-dim">On {hostName(entry.hostId)}</div>
             {/if}
           </div>
           <button
@@ -927,5 +919,5 @@
         </li>
       {/each}
     </ul>
-  </section>
+  </SettingGroup>
 {/if}

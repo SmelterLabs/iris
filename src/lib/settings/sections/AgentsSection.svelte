@@ -56,6 +56,8 @@
   import AgentModelCard from '../agents/AgentModelCard.svelte';
   import ComputerUseModelRow from '../agents/ComputerUseModelRow.svelte';
   import FallbackModelsList from '../agents/FallbackModelsList.svelte';
+  import AdvancedBlock from '../AdvancedBlock.svelte';
+  import SettingGroup from '../SettingGroup.svelte';
   import { confirmDialog } from '../../confirmDialog.svelte';
   import { captureFallbackFocus } from '../agents/fallbackFocus';
   import { chainNames, chainSource, hostResult, UNKNOWN_HOST_CHAIN, type HostChainView } from '../agents/hostChain';
@@ -812,29 +814,32 @@
 </p>
 
 <!-- All agents -->
-<section inert={busy} class="iris-card px-4 py-3.5" aria-label="All agents" data-agents-global>
-  <h2 class="text-[13px] font-medium iris-ink">All agents</h2>
-  <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-    Defaults for agents without an override.
-    {#if checking.length}
-      <span role="status">Checking host lists…</span>
-    {:else if busy && !confirming}
-      <span role="status">Saving…</span>
-    {:else if anyLoading}
-      <span role="status">Loading models…</span>
-    {:else if unavailableCount > 0 && merged}
-      <span role="status">
+<SettingGroup
+  title="All agents"
+  note="Defaults for agents without an override."
+  inert={busy}
+  data-agents-global
+>
+  {#if checking.length || (busy && !confirming) || anyLoading || (unavailableCount > 0 && merged)}
+    <p class="px-4 py-2.5 text-xs iris-muted" role="status">
+      {#if checking.length}
+        Checking host lists…
+      {:else if busy && !confirming}
+        Saving…
+      {:else if anyLoading}
+        Loading models…
+      {:else if unavailableCount > 0 && merged}
         {unavailableCount === 1
           ? 'One agent could not be reached; its models are not listed.'
           : `${unavailableCount} agents could not be reached; their models are not listed.`}
-      </span>
-    {/if}
-  </p>
+      {/if}
+    </p>
+  {/if}
 
-  <div class="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2" data-global-default>
-    <div class="min-w-[10rem] flex-1">
-      <label for="agents-global-default" class="text-xs font-medium iris-text">Default model</label>
-      <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
+  <div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 px-4 py-3.5" data-setting-row data-global-default>
+    <div class="min-w-[12rem] flex-1">
+      <label for="agents-global-default" class="text-[13px] font-medium iris-ink">Default model</label>
+      <p class="mt-0.5 text-xs leading-relaxed iris-muted">
         New sessions start on this model. An agent whose host does not offer it starts on
         its host's own default.
       </p>
@@ -870,8 +875,8 @@
       />
     </div>
     {#if globalDefaultMissing && globalDefault}
-      <p class="w-full text-[11px]" data-global-warning="default">
-        <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">No longer offered</span>
+      <p class="w-full text-xs" data-global-warning="default">
+        <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium">No longer offered</span>
         <span class="iris-muted">
           No host offers {modelDisplayName(globalDefault.model, { provider: globalDefault.provider })}
           now. The choice is kept and skipped until a host offers it again.
@@ -880,9 +885,9 @@
     {/if}
   </div>
 
-  <div class="iris-hairline-t mt-3 pt-3" data-global-fallback>
-    <div class="text-xs font-medium iris-text">Fallback models</div>
-    <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
+  <div class="px-4 py-3.5" data-setting-row data-global-fallback>
+    <div class="text-[13px] font-medium iris-ink">Fallback models</div>
+    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
       Updates only connected, writable agents that already use the global list.
     </p>
     <div class="mt-2">
@@ -905,12 +910,13 @@
   </div>
 
   <div
-    class="iris-hairline-t mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 pt-3"
+    class="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 px-4 py-3.5"
+    data-setting-row
     data-global-subagent
   >
-    <div class="min-w-[10rem] flex-1">
-      <label for="agents-global-subagent" class="text-xs font-medium iris-text">Sub-agent model</label>
-      <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
+    <div class="min-w-[12rem] flex-1">
+      <label for="agents-global-subagent" class="text-[13px] font-medium iris-ink">Sub-agent model</label>
+      <p class="mt-0.5 text-xs leading-relaxed iris-muted">
         Default model and reasoning effort for delegated sub-agents. Updates connected, writable
         agents that already use the global setting.
       </p>
@@ -1040,24 +1046,27 @@
       onChange={(next) => changeComputerUse(setGlobalComputerUse(settings, next))}
     />
   {/if}
-</section>
+</SettingGroup>
 
 <!-- Each agent -->
 {#if config.agents.length === 0}
-  <div class="iris-card px-4 py-3.5 text-xs iris-muted">
-    No agents are configured yet. Add one under Agents & projects.
-  </div>
+  <SettingGroup label="Agents">
+    <p class="px-4 py-3.5 text-xs iris-muted">
+      No agents are configured yet. Add one under Agents &amp; projects.
+    </p>
+  </SettingGroup>
 {:else}
   {#each groups as group (group.host.id)}
-    {#if groups.length > 1}
-      <h2
-        class="px-1 pt-2 text-[11px] font-semibold uppercase tracking-wider iris-dim"
-        data-agents-host={group.host.id}
-      >
-        {group.host.name}
-      </h2>
-    {/if}
-    {#each group.agents as agent (agent.id)}
+    <div class="space-y-4">
+      {#if groups.length > 1}
+        <h2
+          class="px-0.5 text-[13px] font-semibold iris-ink"
+          data-agents-host={group.host.id}
+        >
+          {group.host.name}
+        </h2>
+      {/if}
+      {#each group.agents as agent (agent.id)}
       {@const state = stateOf(agent.id)}
       <AgentModelCard
         {agent}
@@ -1110,30 +1119,28 @@
         delegationError={delegationError[agent.id] ?? null}
         onChangeDelegationBackend={(backend) => handleChangeDelegationBackend(agent.id, backend)}
       />
-    {/each}
+      {/each}
+    </div>
   {/each}
 {/if}
 
 <!-- Saved settings of agents that are no longer configured -->
 {#if orphans.length > 0}
-  <details class="iris-card px-4 py-3" data-agents-orphans>
-    <summary class="cursor-pointer text-[13px] font-medium iris-ink">
-      No longer available ({orphans.length})
-    </summary>
-    <p class="mt-1.5 text-xs leading-relaxed iris-muted">
+  <AdvancedBlock label="No longer available ({orphans.length})" data-agents-orphans>
+    <p class="px-4 py-3 text-xs leading-relaxed iris-muted">
       Settings saved for agents that are not configured any more. They are kept in case the
       agent comes back, and apply again if it does.
     </p>
-    <ul class="mt-2">
-      {#each orphans as entry, i (entry.hostId + '\u0000' + entry.agentId)}
-        <li class="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 {i > 0 ? 'iris-hairline-t' : ''}">
+    <ul class="divide-y divide-[var(--glass-hairline)]">
+      {#each orphans as entry (entry.hostId + '\u0000' + entry.agentId)}
+        <li class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
           <div class="min-w-0 flex-1 text-xs">
             <div class="iris-text">
               <span class="font-mono">{entry.agentId}</span>
               <span class="iris-dim">on</span>
               <span>{hostName(entry.hostId)}</span>
             </div>
-            <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] iris-muted">
+            <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs iris-muted">
               {#if entry.defaultModel}
                 <span class="flex items-center gap-1">
                   Default:
@@ -1161,7 +1168,7 @@
           </div>
           <button
             type="button"
-            class="iris-control px-2 py-0.5 text-[11px]"
+            class="iris-control px-2.5 py-1 text-xs"
             aria-label="Remove the saved settings of {entry.agentId} on {hostName(entry.hostId)}"
             disabled={busy}
             onclick={() => removeOrphan(entry)}
@@ -1171,7 +1178,7 @@
         </li>
       {/each}
     </ul>
-  </details>
+  </AdvancedBlock>
 {/if}
 
 {#if saveError}

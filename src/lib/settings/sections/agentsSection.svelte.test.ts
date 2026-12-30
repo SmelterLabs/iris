@@ -1339,8 +1339,8 @@ describe('computer use model settings', () => {
     await settle();
 
     // Toggle browser-tools MCP chip on Alpha's card.
-    const chip = cuRow(ALPHA).querySelector<HTMLInputElement>(
-      '[data-computer-use-mcp="browser-tools"] input',
+    const chip = cuRow(ALPHA).querySelector<HTMLButtonElement>(
+      '[data-computer-use-mcp="browser-tools"]',
     )!;
     chip.click();
     await settle();

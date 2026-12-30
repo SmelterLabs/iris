@@ -77,18 +77,31 @@ afterEach(async () => {
 });
 
 describe('Settings view', () => {
-  it('lists the pages under four headings', () => {
+  it('lists the pages under four headings with Shortcuts and About at the foot and no saved note', () => {
     open();
-    const groups = [...document.querySelectorAll('nav [role="group"]')].map((group) => [
+    const groups = [...document.querySelectorAll('nav [role="group"]:not([data-settings-nav-footer])')].map((group) => [
       group.firstElementChild!.textContent!.trim(),
       [...group.querySelectorAll('button')].map((b) => b.textContent!.trim()),
     ]);
     expect(groups).toEqual([
-      ['Iris', ['Appearance', 'Sidebar', 'New session defaults', 'Keyboard shortcuts', 'About']],
+      ['Iris', ['Appearance', 'Sidebar', 'New session defaults']],
       ['Agents', ['Agents & projects', 'Agent models', 'Voice']],
       ['Models', ['Models & providers', 'Accounts']],
       ['Connections', ['Hosts & gateways', 'Sandboxes']],
     ]);
+    const footer = [...document.querySelectorAll('[data-settings-nav-footer] button')].map((b) =>
+      b.textContent!.trim(),
+    );
+    expect(footer).toEqual(['Keyboard shortcuts', 'About']);
+    // Every page item carries an icon, and the misleading "Changes are saved" note is gone.
+    expect(document.querySelectorAll('nav [data-settings-icon]').length).toBe(12);
+    expect(document.body.textContent).not.toContain('Changes are saved as you make them');
+    expect(document.body.textContent).not.toContain('Choose Save after editing a Smart Folder');
+    // Status bar description no longer claims context usage.
+    const statusBarRow = [...document.querySelectorAll('[data-setting-row]')].find((r) =>
+      r.textContent?.includes('Status bar'),
+    );
+    expect(statusBarRow?.textContent).not.toContain('context usage');
   });
 
   it('opens the page of a setting with Enter and marks the setting', async () => {
@@ -213,9 +226,10 @@ describe('words for grouping and ordering', () => {
 
   it('saves the same direction values as before', () => {
     const onUiChange = open('sidebar');
-    const group = document.querySelector('[role="radiogroup"][aria-label="Reverse order"]')!;
-    expect(group.querySelector('[aria-checked="true"]')!.textContent!.trim()).toBe('Off');
-    group.querySelector<HTMLElement>('[data-choice="asc"]')!.click();
+    const toggle = document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Reverse order"]')!;
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    toggle.click();
     expect(onUiChange).toHaveBeenCalledWith({ orderDirection: 'asc' });
   });
 });
@@ -254,11 +268,14 @@ describe('Settings on a phone', () => {
     }
   });
 
-  it('has the readings of the status bar as its first page, and says there that an update waits', () => {
+  it('has the readings of the status bar as its first page, Shortcuts last, and says there that an update waits', () => {
     setWindow(390, 844);
     open('appearance', {}, { pageRequest: 0, status, updateAvailable: true });
-    const first = document.querySelector<HTMLElement>('[data-settings-nav]')!;
+    const navButtons = [...document.querySelectorAll<HTMLElement>('[data-settings-nav]')];
+    const first = navButtons[0]!;
+    const last = navButtons.at(-1)!;
     expect(first.dataset.settingsNav).toBe('status');
+    expect(last.dataset.settingsNav).toBe('shortcuts');
     expect(first.querySelector('[data-settings-update]')).not.toBeNull();
     first.click();
     flushSync();

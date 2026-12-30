@@ -302,31 +302,31 @@
 
 <section
   inert={busy}
-  class="iris-card px-4 py-3.5"
+  class="iris-card iris-setting-card"
   aria-label="{agent.name} on {hostName}"
   data-agent-card="{agent.hostId}/{agent.id}"
 >
-  <header class="flex flex-wrap items-center gap-x-2 gap-y-1">
-    <span class="iris-agent-dot h-2 w-2 shrink-0 rounded-full" style={agentColorStyle(agent.color)} aria-hidden="true"></span>
-    <h3 class="text-[13px] font-medium iris-ink">{agent.name}</h3>
-    <span class="font-mono text-[10px] iris-dim">{profileLabel}</span>
+  <header class="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-3">
+    <span class="iris-agent-dot h-2.5 w-2.5 shrink-0 rounded-full" style={agentColorStyle(agent.color)} aria-hidden="true"></span>
+    <h3 class="text-[13px] font-semibold iris-ink">{agent.name}</h3>
+    <span class="font-mono text-xs iris-dim">{profileLabel}</span>
     {#if loading}
-      <span class="text-[11px] iris-dim" role="status">Loading models…</span>
+      <span class="text-xs iris-dim" role="status">Loading models…</span>
     {:else if loadError}
-      <span class="text-[11px] iris-dim" role="status" title={loadError} data-agent-unavailable>
+      <span class="text-xs iris-dim" role="status" title={loadError} data-agent-unavailable>
         Model list unavailable
       </span>
-      <button type="button" class="iris-control px-2 py-0.5 text-[11px]" onclick={onRefresh}>
+      <button type="button" class="iris-control px-2.5 py-1 text-xs" onclick={onRefresh}>
         Try again
       </button>
     {/if}
   </header>
 
   <!-- Default model -->
-  <div class="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2" data-agent-default>
-    <div class="min-w-[10rem] flex-1">
-      <label for="{idPrefix}-default" class="text-xs font-medium iris-text">Default model</label>
-      <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
+  <div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 px-4 py-3.5" data-setting-row data-agent-default>
+    <div class="min-w-[12rem] flex-1">
+      <label for="{idPrefix}-default" class="text-[13px] font-medium iris-ink">Default model</label>
+      <p class="mt-0.5 text-xs leading-relaxed iris-muted">
         {#if ownDefault}
           Set for this agent.
         {:else}
@@ -400,14 +400,15 @@
 
   <!-- Only the profile response supplies rows, including the starting point of an edit. -->
   <div
-    class="iris-hairline-t mt-3 pt-3"
+    class="px-4 py-3.5"
+    data-setting-row
     data-agent-fallback={source === 'agent' ? 'own' : source === 'global' ? 'inherited' : source ?? 'unknown'}
     data-agent-host-chain={hostChain.status}
   >
-    <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5">
-      <div class="min-w-[10rem] flex-1">
-        <div class="text-xs font-medium iris-text">Fallback models</div>
-        <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
+    <div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
+      <div class="min-w-[12rem] flex-1">
+        <div class="text-[13px] font-medium iris-ink">Fallback models</div>
+        <p class="mt-0.5 text-xs leading-relaxed iris-muted">
           {#if checking}
             <span role="status">Checking fallbacks on {hostName}…</span>
           {:else if hostChain.pushing}
@@ -564,16 +565,17 @@
 
   <!-- Sub-agent default model, reasoning effort, and delegation routing -->
   <div
-    class="iris-hairline-t mt-3 pt-3"
+    class="px-4 py-3.5"
+    data-setting-row
     data-agent-subagent={subSource === 'agent' ? 'own' : subSource === 'global' ? 'inherited' : subSource ?? 'unknown'}
     data-agent-host-delegation={hostDelegation.status}
   >
-    <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-      <div class="min-w-[10rem] flex-1">
-        <label for="{idPrefix}-subagent" class="text-xs font-medium iris-text">
+    <div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5">
+      <div class="min-w-[12rem] flex-1">
+        <label for="{idPrefix}-subagent" class="text-[13px] font-medium iris-ink">
           Sub-agent model &amp; effort
         </label>
-        <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
+        <p class="mt-0.5 text-xs leading-relaxed iris-muted">
           {#if checkingSubagent || hostDelegation.status === 'loading'}
             <span role="status">Checking sub-agent settings on {hostName}…</span>
           {:else if hostDelegation.pushing}

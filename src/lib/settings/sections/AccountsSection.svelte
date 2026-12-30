@@ -13,6 +13,7 @@
   import { describeProvider } from '../../modelDisplay';
   import type { AccountPoolSnapshot, ModelOptionsResponse, ProviderAccountPool } from '../../types';
   import LabIcon from '../../components/LabIcon.svelte';
+  import SettingGroup from '../SettingGroup.svelte';
   import type { SettingsSectionProps } from '../types';
 
   let { config }: SettingsSectionProps = $props();
@@ -329,19 +330,20 @@
 </div>
 
 {#if hostRepresentatives.length === 0}
-  <div class="iris-card px-4 py-3.5 text-xs iris-muted">No hosts are configured yet.</div>
+  <SettingGroup label="Accounts">
+    <p class="px-4 py-3.5 text-xs iris-muted">No hosts are configured yet.</p>
+  </SettingGroup>
 {:else}
   {#each hostRepresentatives as rep (rep.agentId)}
     {@const snap = snapshots[rep.agentId] ?? null}
     {@const hostErr = errors[rep.agentId] ?? null}
     {@const hostLoading = Boolean(loadingByAgent[rep.agentId])}
-    <div class="iris-card space-y-3 px-4 py-3.5" data-account-host-id={rep.hostId}>
-      <div class="flex items-center justify-between gap-2">
-        <div class="text-[13px] font-medium iris-ink">{rep.hostName}</div>
-        {#if hostLoading && snap}
-          <span class="text-[11px] iris-muted">Refreshing…</span>
-        {/if}
-      </div>
+    <SettingGroup
+      title={rep.hostName}
+      note={hostLoading && snap ? 'Refreshing…' : ''}
+      data-account-host-id={rep.hostId}
+    >
+      <div class="space-y-3 px-4 py-3.5">
 
       {#if hostErr}
         <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{hostErr}</p>
@@ -583,6 +585,7 @@
           </details>
         {/if}
       {/if}
-    </div>
+      </div>
+    </SettingGroup>
   {/each}
 {/if}

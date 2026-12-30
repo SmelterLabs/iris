@@ -18,6 +18,7 @@
     HostHealthStatus,
     SessionLinkStatus,
   } from '../../types';
+  import SettingGroup from '../SettingGroup.svelte';
   import WorkspaceField from '../WorkspaceField.svelte';
   import type { SettingsSectionProps } from '../types';
   import {
@@ -806,22 +807,18 @@
   />
 {/snippet}
 
-<div bind:this={rootEl} class="space-y-3">
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <p class="min-w-[14rem] flex-1 text-xs leading-relaxed iris-muted">
-      Each host is one Hermes gateway. Access tokens are kept in your system credential store and
-      are never shown again after you enter them.
-    </p>
-    <button
-      type="button"
-      class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
-      disabled={!workspace || mode.kind === 'add'}
-      onclick={openAdd}
-    >
-      Add host
-    </button>
-  </div>
+{#snippet addHostAction()}
+  <button
+    type="button"
+    class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
+    disabled={!workspace || mode.kind === 'add'}
+    onclick={openAdd}
+  >
+    Add host
+  </button>
+{/snippet}
 
+<div bind:this={rootEl} class="space-y-6">
   {#if loadError}
     <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{loadError}</p>
   {/if}
@@ -847,7 +844,7 @@
         {#if props.onDismissBridgeUpdateBatch && !anyWaiting}
           <button
             type="button"
-            class="iris-control px-2 py-0.5 text-[11px]"
+            class="iris-control px-2 py-0.5 text-xs"
             data-bridge-batch-dismiss
             onclick={() => props.onDismissBridgeUpdateBatch?.()}
           >
@@ -855,7 +852,7 @@
           </button>
         {/if}
       </div>
-      <ul class="mt-1.5 space-y-0.5 text-[11.5px] leading-relaxed">
+      <ul class="mt-1.5 space-y-0.5 text-xs leading-relaxed">
         {#each batchOutcomes as item (item.hostId)}
           <li data-bridge-batch-item={item.hostId} data-bridge-batch-kind={item.kind}>
             <span class="font-medium">{item.hostName}:</span> {item.summary}
@@ -865,9 +862,14 @@
     </div>
   {/if}
 
+  <SettingGroup
+    title="Gateways"
+    note="Access tokens stay in your system credential store."
+    action={addHostAction}
+  >
   {#if mode.kind === 'add'}
     <form
-      class="iris-card space-y-3 px-4 py-3.5"
+      class="space-y-3 px-4 py-3.5"
       onsubmit={(e) => {
         e.preventDefault();
         void saveHost();
@@ -901,7 +903,7 @@
   {/if}
 
   {#if workspace && hosts.length === 0 && mode.kind !== 'add'}
-    <p class="iris-card-subtle px-4 py-3 text-xs iris-muted">
+    <p class="px-4 py-3.5 text-xs iris-muted">
       No hosts yet. Add the gateway you want to work with.
     </p>
   {/if}
@@ -915,7 +917,7 @@
     {@const editing = mode.kind === 'edit' && mode.id === host.id}
     {@const moved = editing && !isSameAddress(form.baseUrl, host.baseUrl)}
     {@const removingThis = mode.kind === 'remove' && mode.id === host.id}
-    <div class="iris-card px-4 py-3.5">
+    <div class="px-4 py-3.5" data-host-row={host.id}>
       <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div class="min-w-0 flex-1 max-md:basis-full">
           <div class="flex items-center gap-2">
@@ -1267,6 +1269,7 @@
       {/if}
     </div>
   {/each}
+  </SettingGroup>
 
   {#if updateTargetHost}
     <BridgeUpdateDialog

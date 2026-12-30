@@ -21,6 +21,9 @@
     NewSessionDefaults,
     ProjectConfig,
   } from '../../types';
+  import SettingGroup from '../SettingGroup.svelte';
+  import SettingRow from '../SettingRow.svelte';
+  import Switch from '../Switch.svelte';
 
   /**
    * What a new session starts with, and the favorite models list.
@@ -140,211 +143,178 @@
 {/snippet}
 
 {#snippet missingNote(what: string, instead: string, onClear: () => void)}
-  <p class="flex w-full flex-wrap items-center gap-2 text-[11px]">
-    <span class="iris-tint-warn rounded px-1.5 py-0.5 font-medium">No longer available</span>
+  <p class="flex w-full flex-wrap items-center gap-2 text-xs">
+    <span class="iris-tint-warn rounded px-1.5 py-0.5 text-[11px] font-medium">No longer available</span>
     <span class="iris-muted">{what} {instead}</span>
-    <button type="button" class="iris-control px-2 py-0.5 text-[11px]" onclick={onClear}>
+    <button type="button" class="iris-control px-2 py-0.5 text-xs" onclick={onClear}>
       Clear
     </button>
   </p>
 {/snippet}
 
-<!-- Default host -->
-<div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
-  <div class="min-w-[12rem] flex-1">
-    <label for="settings-default-host" class="text-[13px] font-medium iris-ink">Default host</label>
-    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      New sessions start on this host. Without a default agent, the first agent on the host is used.
-    </p>
-  </div>
-  <select
-    id="settings-default-host"
-    class="iris-control max-w-full px-2.5 py-1.5 text-xs"
-    value={defaults.hostId ?? ''}
-    onchange={(e) =>
-      setDefaults(withDefaultHost(defaults, e.currentTarget.value || null, config.agents))}
+<SettingGroup title="New sessions">
+  <SettingRow
+    label="Default host"
+    description="New sessions start on this host. Without a default agent, the first agent on the host is used."
+    controlId="settings-default-host"
   >
-    <option value="">No default host</option>
-    {#each config.hosts as host (host.id)}
-      <option value={host.id}>{host.name}</option>
-    {/each}
-    {#if status.host === 'missing'}
-      <option value={defaults.hostId}>{defaults.hostId} (no longer available)</option>
-    {/if}
-  </select>
-  {#if status.host === 'missing'}
-    {@render missingNote(
-      `The host “${defaults.hostId}” was removed.`,
-      'New sessions use the automatic choice instead.',
-      () => setDefaults({ ...defaults, hostId: null }),
-    )}
-  {/if}
-</div>
-
-<!-- Default agent -->
-<div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
-  <div class="min-w-[12rem] flex-1">
-    <label for="settings-default-agent" class="text-[13px] font-medium iris-ink">Default agent</label>
-    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The agent a new session starts on. Starting a session from a sidebar group or from
-      inside a chat still uses that group's or chat's agent.
-    </p>
-  </div>
-  <select
-    id="settings-default-agent"
-    class="iris-control max-w-full px-2.5 py-1.5 text-xs"
-    value={defaults.agentId ?? ''}
-    onchange={(e) => setDefaults({ ...defaults, agentId: e.currentTarget.value || null })}
-  >
-    <option value="">
-      {defaultHost ? `First agent on ${defaultHost.name}` : 'Automatic (agent of the session in view)'}
-    </option>
-    {#if defaultHost}
-      {#each agentChoices as agent (agent.id)}
-        <option value={agent.id}>{agentLabel(agent)}</option>
+    <select
+      id="settings-default-host"
+      class="iris-control max-w-full px-2.5 py-1.5 text-xs"
+      value={defaults.hostId ?? ''}
+      onchange={(e) =>
+        setDefaults(withDefaultHost(defaults, e.currentTarget.value || null, config.agents))}
+    >
+      <option value="">No default host</option>
+      {#each config.hosts as host (host.id)}
+        <option value={host.id}>{host.name}</option>
       {/each}
-    {:else}
+      {#if status.host === 'missing'}
+        <option value={defaults.hostId}>{defaults.hostId} (no longer available)</option>
+      {/if}
+    </select>
+    {#snippet below()}
+      {#if status.host === 'missing'}
+        {@render missingNote(
+          `The host “${defaults.hostId}” was removed.`,
+          'New sessions use the automatic choice instead.',
+          () => setDefaults({ ...defaults, hostId: null }),
+        )}
+      {/if}
+    {/snippet}
+  </SettingRow>
+
+  <SettingRow
+    label="Default agent"
+    description="The agent a new session starts on. Starting a session from a sidebar group or from inside a chat still uses that group's or chat's agent."
+    controlId="settings-default-agent"
+  >
+    <select
+      id="settings-default-agent"
+      class="iris-control max-w-full px-2.5 py-1.5 text-xs"
+      value={defaults.agentId ?? ''}
+      onchange={(e) => setDefaults({ ...defaults, agentId: e.currentTarget.value || null })}
+    >
+      <option value="">
+        {defaultHost ? `First agent on ${defaultHost.name}` : 'Automatic (agent of the session in view)'}
+      </option>
+      {#if defaultHost}
+        {#each agentChoices as agent (agent.id)}
+          <option value={agent.id}>{agentLabel(agent)}</option>
+        {/each}
+      {:else}
+        {@render agentOptions()}
+      {/if}
+      {#if status.agent === 'missing'}
+        <option value={defaults.agentId}>{defaults.agentId} (no longer available)</option>
+      {/if}
+    </select>
+    {#snippet below()}
+      {#if status.agent === 'missing'}
+        {@render missingNote(
+          `The agent “${defaults.agentId}” was removed.`,
+          'New sessions use the automatic choice instead.',
+          () => setDefaults({ ...defaults, agentId: null }),
+        )}
+      {:else if defaultHost && agentChoices.length === 0}
+        <p class="w-full text-xs iris-muted">
+          {defaultHost.name} has no agents yet, so the automatic choice is used.
+        </p>
+      {/if}
+    {/snippet}
+  </SettingRow>
+
+  <SettingRow
+    label="Default project"
+    description="The project folder a new session starts in. Automatic uses the project of the session in view when it belongs to the same agent, otherwise the agent's default project."
+    controlId="settings-default-project"
+  >
+    <select
+      id="settings-default-project"
+      class="iris-control max-w-full px-2.5 py-1.5 text-xs"
+      value={defaults.projectId ?? ''}
+      onchange={(e) => setDefaults({ ...defaults, projectId: e.currentTarget.value || null })}
+    >
+      <option value="">Automatic</option>
+      {#each config.projects as project (project.id)}
+        <option value={project.id} title={project.path}>{project.name}</option>
+      {/each}
+      {#if status.project === 'missing'}
+        <option value={defaults.projectId}>{defaults.projectId} (no longer available)</option>
+      {/if}
+    </select>
+    {#snippet below()}
+      {#if status.project === 'missing'}
+        {@render missingNote(
+          `The project “${defaults.projectId}” was removed.`,
+          'New sessions use the automatic choice instead.',
+          () => setDefaults({ ...defaults, projectId: null }),
+        )}
+      {/if}
+    {/snippet}
+  </SettingRow>
+
+  <SettingRow
+    label="Ideas in a new chat"
+    description="Three ready-made requests under the message box of a new chat. A click puts one in the box; it is not sent. Requests you saved yourself show there either way."
+  >
+    <Switch
+      label="Ideas in a new chat"
+      checked={ui.showNewChatIdeas}
+      onChange={(showNewChatIdeas) => void apply({ showNewChatIdeas })}
+    />
+  </SettingRow>
+</SettingGroup>
+
+<SettingGroup title="Startup">
+  <SettingRow
+    label="Agent shown at startup"
+    description="The sidebar opens filtered to this agent. You can still switch agents at any time."
+    controlId="settings-startup-agent"
+  >
+    <select
+      id="settings-startup-agent"
+      class="iris-control max-w-full px-2.5 py-1.5 text-xs"
+      value={ui.startupAgentId ?? ''}
+      onchange={(e) => void apply({ startupAgentId: e.currentTarget.value || null })}
+    >
+      <option value="">All agents</option>
       {@render agentOptions()}
-    {/if}
-    {#if status.agent === 'missing'}
-      <option value={defaults.agentId}>{defaults.agentId} (no longer available)</option>
-    {/if}
-  </select>
-  {#if status.agent === 'missing'}
-    {@render missingNote(
-      `The agent “${defaults.agentId}” was removed.`,
-      'New sessions use the automatic choice instead.',
-      () => setDefaults({ ...defaults, agentId: null }),
-    )}
-  {:else if defaultHost && agentChoices.length === 0}
-    <p class="mt-2 w-full text-[11px] iris-muted">
-      {defaultHost.name} has no agents yet, so the automatic choice is used.
-    </p>
-  {/if}
-</div>
+      {#if startupAgentMissing}
+        <option value={ui.startupAgentId}>{ui.startupAgentId} (no longer available)</option>
+      {/if}
+    </select>
+    {#snippet below()}
+      {#if startupAgentMissing}
+        {@render missingNote(
+          `The agent “${ui.startupAgentId}” was removed.`,
+          'The sidebar opens on All agents instead.',
+          () => void apply({ startupAgentId: null }),
+        )}
+      {/if}
+    {/snippet}
+  </SettingRow>
+</SettingGroup>
 
-<!-- Default project -->
-<div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
-  <div class="min-w-[12rem] flex-1">
-    <label for="settings-default-project" class="text-[13px] font-medium iris-ink">
-      Default project
-    </label>
-    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The project folder a new session starts in. Automatic uses the project of the session
-      in view when it belongs to the same agent, otherwise the agent's default project.
-    </p>
-  </div>
-  <select
-    id="settings-default-project"
-    class="iris-control max-w-full px-2.5 py-1.5 text-xs"
-    value={defaults.projectId ?? ''}
-    onchange={(e) => setDefaults({ ...defaults, projectId: e.currentTarget.value || null })}
+<SettingGroup title="Session names">
+  <SettingRow
+    label="Auto-name sessions"
+    description="Gives each new session a short name written by a model from your first message, a few seconds after you send it. A name you type yourself is never replaced. When this is off, a session shows the start of its first message until you rename it or the gateway names it."
   >
-    <option value="">Automatic</option>
-    {#each config.projects as project (project.id)}
-      <option value={project.id} title={project.path}>{project.name}</option>
-    {/each}
-    {#if status.project === 'missing'}
-      <option value={defaults.projectId}>{defaults.projectId} (no longer available)</option>
-    {/if}
-  </select>
-  {#if status.project === 'missing'}
-    {@render missingNote(
-      `The project “${defaults.projectId}” was removed.`,
-      'New sessions use the automatic choice instead.',
-      () => setDefaults({ ...defaults, projectId: null }),
-    )}
-  {/if}
-</div>
+    <Switch
+      label="Auto-name sessions"
+      checked={defaults.autoName}
+      onChange={(autoName) => setDefaults({ ...defaults, autoName })}
+    />
+  </SettingRow>
 
-<!-- Agent shown at startup: about what the sidebar shows, not about new sessions -->
-<div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
-  <div class="min-w-[12rem] flex-1">
-    <label for="settings-startup-agent" class="text-[13px] font-medium iris-ink">
-      Agent shown at startup
-    </label>
-    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The sidebar opens filtered to this agent. You can still switch agents at any time.
-    </p>
-  </div>
-  <select
-    id="settings-startup-agent"
-    class="iris-control max-w-full px-2.5 py-1.5 text-xs"
-    value={ui.startupAgentId ?? ''}
-    onchange={(e) => void apply({ startupAgentId: e.currentTarget.value || null })}
+  <SettingRow
+    label="Naming model"
+    description="The model that writes session names. Naming uses a small number of tokens per session, so a small, fast model is the best fit. The request runs on the gateway, beside your turn, and never appears in the conversation."
+    controlId="settings-naming-model"
+    sub
+    dimmed={!defaults.autoName}
   >
-    <option value="">All agents</option>
-    {@render agentOptions()}
-    {#if startupAgentMissing}
-      <option value={ui.startupAgentId}>{ui.startupAgentId} (no longer available)</option>
-    {/if}
-  </select>
-  {#if startupAgentMissing}
-    {@render missingNote(
-      `The agent “${ui.startupAgentId}” was removed.`,
-      'The sidebar opens on All agents instead.',
-      () => void apply({ startupAgentId: null }),
-    )}
-  {/if}
-</div>
-
-<!-- Auto-name sessions -->
-<div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
-  <div class="min-w-[12rem] flex-1">
-    <div class="text-[13px] font-medium iris-ink">Auto-name sessions</div>
-    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      Gives each new session a short name written by a model from your first message, a few
-      seconds after you send it. A name you type yourself is never replaced. When this is off,
-      a session shows the start of its first message until you rename it or the gateway names it.
-    </p>
-  </div>
-  <button
-    type="button"
-    role="switch"
-    aria-checked={defaults.autoName}
-    aria-label="Auto-name sessions"
-    class="px-3 py-1.5 text-xs {defaults.autoName ? 'iris-control-active font-medium' : 'iris-control'}"
-    onclick={() => setDefaults({ ...defaults, autoName: !defaults.autoName })}
-  >
-    {defaults.autoName ? 'On' : 'Off'}
-  </button>
-</div>
-
-<!-- Ideas in a new chat -->
-<div class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
-  <div class="min-w-[12rem] flex-1">
-    <div class="text-[13px] font-medium iris-ink">Ideas in a new chat</div>
-    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      Three ready-made requests under the message box of a new chat. A click puts one in the box;
-      it is not sent. Requests you saved yourself show there either way.
-    </p>
-  </div>
-  <button
-    type="button"
-    role="switch"
-    aria-checked={ui.showNewChatIdeas}
-    aria-label="Ideas in a new chat"
-    class="px-3 py-1.5 text-xs {ui.showNewChatIdeas ? 'iris-control-active font-medium' : 'iris-control'}"
-    onclick={() => void apply({ showNewChatIdeas: !ui.showNewChatIdeas })}
-  >
-    {ui.showNewChatIdeas ? 'On' : 'Off'}
-  </button>
-</div>
-
-<!-- Naming model -->
-<div
-  class="iris-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5"
-  class:opacity-60={!defaults.autoName}
->
-  <div class="min-w-[12rem] flex-1">
-    <label for="settings-naming-model" class="text-[13px] font-medium iris-ink">Naming model</label>
-    <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-      The model that writes session names. Naming uses a small number of tokens per session,
-      so a small, fast model is the best fit. The request runs on the gateway, beside your
-      turn, and never appears in the conversation.
-    </p>
-  </div>
-  <div class="min-w-0 max-w-full">
     <ModelPicker
       triggerId="settings-naming-model"
       title="Naming Model"
@@ -373,40 +343,36 @@
           namingModel: selection ? { provider: selection.provider, model: selection.model } : null,
         })}
     />
-  </div>
-  <p class="w-full text-[11px] iris-dim" aria-live="polite">
-    {#if !defaults.autoName}
-      Auto-naming is off; this model is still used when you choose Regenerate title.
-    {:else if defaults.namingModel && namingMissing && probeAgent}
-      {probeAgent.name} does not offer this model or is not signed in to its provider, so its sessions are named by the automatic choice.
-    {:else if defaults.namingModel}
-      Used wherever a gateway offers it; other gateways use the automatic choice.
-    {:else if automaticNaming}
-      Automatic currently picks {modelDisplayName(automaticNaming.model, { provider: automaticNaming.provider })}
-      on {probeAgent?.name ?? 'this agent'}.
-    {:else if modelOptions}
-      No small model is listed, so the gateway's own naming model is used.
-    {:else}
-      A small model is picked from what each gateway offers.
-    {/if}
-  </p>
-</div>
+    {#snippet below()}
+      <p class="w-full text-xs iris-dim" aria-live="polite">
+        {#if !defaults.autoName}
+          Auto-naming is off; this model is still used when you choose Regenerate title.
+        {:else if defaults.namingModel && namingMissing && probeAgent}
+          {probeAgent.name} does not offer this model or is not signed in to its provider, so its sessions are named by the automatic choice.
+        {:else if defaults.namingModel}
+          Used wherever a gateway offers it; other gateways use the automatic choice.
+        {:else if automaticNaming}
+          Automatic currently picks {modelDisplayName(automaticNaming.model, { provider: automaticNaming.provider })}
+          on {probeAgent?.name ?? 'this agent'}.
+        {:else if modelOptions}
+          No small model is listed, so the gateway's own naming model is used.
+        {:else}
+          A small model is picked from what each gateway offers.
+        {/if}
+      </p>
+    {/snippet}
+  </SettingRow>
+</SettingGroup>
 
-<!-- Favorite models -->
-<section class="iris-card px-4 py-3.5" aria-label="Favorite models">
-  <div class="text-[13px] font-medium iris-ink">Favorite models</div>
-  <p class="mt-0.5 text-xs leading-relaxed iris-muted">
-    Favorites appear at the top of the model picker in this order. Star a model in the picker
-    to add it here.
-  </p>
+<SettingGroup title="Favorite models" label="Favorite models" note="Star a model in the picker to add it here.">
   {#if favorites.length === 0}
-    <p class="mt-3 text-xs iris-dim">No favorite models yet.</p>
+    <p class="px-4 py-3.5 text-xs iris-muted">No favorite models yet.</p>
   {:else}
-    <ol class="mt-2.5">
+    <ol class="divide-y divide-[var(--glass-hairline)]">
       {#each resolvedFavorites as fav, i (modelSelectValue(fav))}
         {@const favName = modelAccessibleName(fav.model, { provider: fav.provider })}
-        <li class="flex items-center gap-2 py-1.5 {i > 0 ? 'iris-hairline-t' : ''}">
-          <span class="w-4 shrink-0 text-right font-mono text-[10px] iris-dim">{i + 1}</span>
+        <li class="flex items-center gap-2 px-4 py-2.5">
+          <span class="w-4 shrink-0 text-right font-mono text-[11px] iris-dim">{i + 1}</span>
           <span class="flex min-w-0 flex-1 items-center gap-1.5">
             <ModelLabel
               model={fav.model}
@@ -417,7 +383,7 @@
             />
             {#if !fav.available}
               <span
-                class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-dim"
+                class="iris-pill shrink-0 px-1.5 py-0.5 text-[11px] iris-dim"
                 title="Not offered by {probeAgent?.name ?? 'this agent'}; another agent may still offer it"
               >
                 no longer available
@@ -426,7 +392,7 @@
           </span>
           <button
             type="button"
-            class="iris-control px-1.5 py-0.5 text-xs disabled:opacity-40"
+            class="iris-control px-2 py-1 text-xs disabled:opacity-40"
             disabled={i === 0}
             aria-label="Move {favName} up"
             title="Move up"
@@ -436,7 +402,7 @@
           </button>
           <button
             type="button"
-            class="iris-control px-1.5 py-0.5 text-xs disabled:opacity-40"
+            class="iris-control px-2 py-1 text-xs disabled:opacity-40"
             disabled={i === favorites.length - 1}
             aria-label="Move {favName} down"
             title="Move down"
@@ -446,7 +412,7 @@
           </button>
           <button
             type="button"
-            class="iris-control px-2 py-0.5 text-[11px]"
+            class="iris-control px-2.5 py-1 text-xs"
             aria-label="Remove {favName} from favorites"
             onclick={() => apply({ favoriteModels: removeFavoriteAt(favorites, i) })}
           >
@@ -456,7 +422,7 @@
       {/each}
     </ol>
   {/if}
-</section>
+</SettingGroup>
 
 {#if saveError}
   <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{saveError}</p>

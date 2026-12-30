@@ -154,10 +154,9 @@ describe('ComputerUseModelRow', () => {
     flushSync();
     expect(view.onChange).toHaveBeenCalledWith(expect.objectContaining({ activation: 'immediate' }));
 
-    const builtin = view.target.querySelector<HTMLInputElement>('[data-computer-use-builtin]')!;
-    expect(builtin.checked).toBe(true);
-    builtin.checked = false;
-    builtin.dispatchEvent(new Event('change', { bubbles: true }));
+    const builtin = view.target.querySelector<HTMLButtonElement>('[data-computer-use-builtin]')!;
+    expect(builtin.getAttribute('aria-checked')).toBe('true');
+    builtin.click();
     flushSync();
     expect(view.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ includeBuiltinTools: false }),
@@ -179,11 +178,11 @@ describe('ComputerUseModelRow', () => {
     expect(text(scope.querySelector('[data-computer-use-mcp="docs-reader"]'))).toContain('(disabled)');
 
     // Toggle desktop-control MCP chip on.
-    const desktopCheckbox = scope.querySelector<HTMLInputElement>(
-      '[data-computer-use-mcp="desktop-control"] input',
+    const desktopChip = scope.querySelector<HTMLButtonElement>(
+      '[data-computer-use-mcp="desktop-control"]',
     )!;
-    expect(desktopCheckbox.checked).toBe(false);
-    desktopCheckbox.click();
+    expect(desktopChip.getAttribute('aria-checked')).toBe('false');
+    desktopChip.click();
     flushSync();
     expect(view.onChange).toHaveBeenCalledWith(
       expect.objectContaining({ mcpServers: ['browser-tools', 'desktop-control'] }),

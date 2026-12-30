@@ -336,7 +336,6 @@ describe('Settings → Web and mobile access: starting with the computer', () =>
     toggle().click();
     await settle();
     expect(startSwitch()!.getAttribute('aria-checked')).toBe('false');
-    expect(startSwitch()!.textContent?.trim()).toBe('Off');
     expect(document.body.textContent).toContain('Start Iris when I sign in to this computer');
     expect(document.body.textContent).toContain('starts quietly in the tray, without opening its window');
   });

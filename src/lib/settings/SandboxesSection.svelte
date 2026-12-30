@@ -21,6 +21,7 @@
     updateSandbox,
   } from '../sandboxesIpc';
   import { onEventsMissed } from '../transport';
+  import SettingGroup from './SettingGroup.svelte';
   import WorkspaceField from './WorkspaceField.svelte';
   import { parseCommandError } from './workspace';
 
@@ -204,26 +205,21 @@
   }
 </script>
 
-<div class="space-y-3" data-sandboxes-section>
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <p class="min-w-[14rem] flex-1 text-xs leading-relaxed iris-muted">
-      A sandbox is a browser you run yourself, on this computer or on a server. Iris shows it in
-      the Sandbox tab of the workspace rail. Iris stores only its name and address; you sign in
-      inside the sandbox.
-    </p>
-    {#if list.length > 0}
-      <button
-        type="button"
-        class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
-        data-sandbox-add
-        disabled={mode.kind === 'add'}
-        onclick={() => (mode = { kind: 'add' })}
-      >
-        Add sandbox
-      </button>
-    {/if}
-  </div>
+{#snippet addSandboxAction()}
+  {#if list.length > 0}
+    <button
+      type="button"
+      class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
+      data-sandbox-add
+      disabled={mode.kind === 'add'}
+      onclick={() => (mode = { kind: 'add' })}
+    >
+      Add sandbox
+    </button>
+  {/if}
+{/snippet}
 
+<div class="space-y-6" data-sandboxes-section>
   {#if loadError}
     <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert">{loadError}</p>
   {/if}
@@ -233,154 +229,161 @@
   {/if}
 
   {#if showGuide}
-    <div class="iris-card space-y-3 px-4 py-3.5">
-      <div class="text-[13px] font-medium iris-ink">
-        {list.length === 0 ? 'Connect your first sandbox' : 'New sandbox'}
+    <SettingGroup title={list.length === 0 ? 'Connect your first sandbox' : 'New sandbox'}>
+      <div class="px-4 py-3.5">
+        <SandboxSetupGuide
+          sandboxes={list}
+          idPrefix="settings-sandbox-new"
+          onSaved={handleSaved}
+          onCancel={list.length > 0 ? closeMode : undefined}
+        />
       </div>
-      <SandboxSetupGuide
-        sandboxes={list}
-        idPrefix="settings-sandbox-new"
-        onSaved={handleSaved}
-        onCancel={list.length > 0 ? closeMode : undefined}
-      />
-    </div>
+    </SettingGroup>
   {/if}
 
-  {#each list as sandbox (sandbox.id)}
-    {@const editing = mode.kind === 'edit' && mode.id === sandbox.id}
-    {@const renamingThis = mode.kind === 'rename' && mode.id === sandbox.id}
-    {@const test = tests[sandbox.id]}
-    {@const summary = test ? describeProbe(test.result) : null}
-    <div class="iris-card px-4 py-3.5" data-sandbox-row={sandbox.id}>
-      <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-        <div class="min-w-0 flex-1 max-md:basis-full">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="truncate text-[13px] font-medium iris-ink" data-sandbox-name>{sandbox.name}</span>
-            <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-dim" data-sandbox-mode={sandbox.displayMode}>
-              {displayModeLabel(sandbox.displayMode)}
-            </span>
+  {#if list.length > 0}
+    <SettingGroup
+      title="Configured sandboxes"
+      note="Iris stores only the name and address; you sign in inside the sandbox."
+      action={addSandboxAction}
+    >
+      {#each list as sandbox (sandbox.id)}
+        {@const editing = mode.kind === 'edit' && mode.id === sandbox.id}
+        {@const renamingThis = mode.kind === 'rename' && mode.id === sandbox.id}
+        {@const test = tests[sandbox.id]}
+        {@const summary = test ? describeProbe(test.result) : null}
+        <div class="px-4 py-3.5" data-sandbox-row={sandbox.id}>
+          <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+            <div class="min-w-0 flex-1 max-md:basis-full">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="truncate text-[13px] font-medium iris-ink" data-sandbox-name>{sandbox.name}</span>
+                <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-dim" data-sandbox-mode={sandbox.displayMode}>
+                  {displayModeLabel(sandbox.displayMode)}
+                </span>
+              </div>
+              <div class="mt-1 select-text break-all font-mono text-xs iris-muted">{sandbox.url}</div>
+              {#if sandbox.description}
+                <div class="mt-1 break-words text-xs leading-relaxed iris-dim">{sandbox.description}</div>
+              {/if}
+            </div>
+            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                class="iris-control px-2.5 py-1 text-xs disabled:opacity-50"
+                data-sandbox-row-test
+                disabled={testingId !== null}
+                onclick={() => void testRow(sandbox)}
+              >
+                {testingId === sandbox.id ? 'Testing…' : 'Test connection'}
+              </button>
+              <button
+                type="button"
+                class="{renamingThis ? 'iris-control-active' : 'iris-control'} px-2.5 py-1 text-xs"
+                aria-expanded={renamingThis}
+                data-sandbox-rename
+                onclick={() => (renamingThis ? closeMode() : openRename(sandbox))}
+              >
+                Rename
+              </button>
+              <button
+                type="button"
+                class="{editing ? 'iris-control-active' : 'iris-control'} px-2.5 py-1 text-xs"
+                aria-expanded={editing}
+                data-sandbox-edit
+                onclick={() => (editing ? closeMode() : (mode = { kind: 'edit', id: sandbox.id }))}
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                class="iris-control px-2.5 py-1 text-xs"
+                data-sandbox-remove
+                onclick={(e) => void confirmRemove(sandbox, e.currentTarget)}
+              >
+                Remove
+              </button>
+            </div>
           </div>
-          <div class="mt-1 select-text break-all font-mono text-[11px] iris-muted">{sandbox.url}</div>
-          {#if sandbox.description}
-            <div class="mt-1 break-words text-[11px] leading-relaxed iris-dim">{sandbox.description}</div>
-          {/if}
-        </div>
-        <div class="flex shrink-0 flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            class="iris-control px-2.5 py-1 text-xs disabled:opacity-50"
-            data-sandbox-row-test
-            disabled={testingId !== null}
-            onclick={() => void testRow(sandbox)}
-          >
-            {testingId === sandbox.id ? 'Testing…' : 'Test connection'}
-          </button>
-          <button
-            type="button"
-            class="{renamingThis ? 'iris-control-active' : 'iris-control'} px-2.5 py-1 text-xs"
-            aria-expanded={renamingThis}
-            data-sandbox-rename
-            onclick={() => (renamingThis ? closeMode() : openRename(sandbox))}
-          >
-            Rename
-          </button>
-          <button
-            type="button"
-            class="{editing ? 'iris-control-active' : 'iris-control'} px-2.5 py-1 text-xs"
-            aria-expanded={editing}
-            data-sandbox-edit
-            onclick={() => (editing ? closeMode() : (mode = { kind: 'edit', id: sandbox.id }))}
-          >
-            Edit
-          </button>
-          <button
-            type="button"
-            class="iris-control px-2.5 py-1 text-xs"
-            data-sandbox-remove
-            onclick={(e) => void confirmRemove(sandbox, e.currentTarget)}
-          >
-            Remove
-          </button>
-        </div>
-      </div>
 
-      {#if rowErrors[sandbox.id]}
-        <p class="iris-tint-err mt-3 rounded-lg px-3 py-2 text-xs" role="alert">
-          {rowErrors[sandbox.id]}
-        </p>
-      {/if}
-
-      {#if test && summary}
-        <div
-          class="{TINT[summary.tone]} mt-3 space-y-1 rounded-lg px-3 py-2 text-xs"
-          role="status"
-          data-sandbox-test-result={test.result.outcome}
-        >
-          <div class="font-medium">
-            {summary.title}{#if test.result.latencyMs !== null && test.result.outcome === 'reachable'}
-              <span class="font-normal iris-dim">&nbsp;· {test.result.latencyMs} ms</span>{/if}
-          </div>
-          <p class="leading-relaxed">{test.result.message}</p>
-          {#if test.changedTo}
-            <p class="leading-relaxed" data-sandbox-mode-changed={test.changedTo}>
-              Saved: this sandbox now {test.changedTo === 'window'
-                ? 'opens in its own window'
-                : 'shows inside the rail'}.
+          {#if rowErrors[sandbox.id]}
+            <p class="iris-tint-err mt-3 rounded-lg px-3 py-2 text-xs" role="alert">
+              {rowErrors[sandbox.id]}
             </p>
           {/if}
-        </div>
-      {/if}
 
-      {#if renamingThis}
-        <form
-          class="mt-3 flex flex-wrap items-start gap-2"
-          novalidate
-          onsubmit={(e) => {
-            e.preventDefault();
-            void saveRename(sandbox);
-          }}
-        >
-          <div class="min-w-[12rem] flex-1">
-            <WorkspaceField label="New name" forId="sandbox-rename-{sandbox.id}" error={renameError}>
-              <input
-                id="sandbox-rename-{sandbox.id}"
-                type="text"
-                class="iris-input w-full px-2.5 py-1.5 text-xs"
-                autocomplete="off"
-                use:focusAndSelect
-                aria-invalid={renameError ? 'true' : undefined}
-                bind:value={renameValue}
-                oninput={() => (renameError = null)}
-              />
-            </WorkspaceField>
-          </div>
-          <div class="mt-[1.15rem] flex items-center gap-2">
-            <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={closeMode}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
-              disabled={renaming}
+          {#if test && summary}
+            <div
+              class="{TINT[summary.tone]} mt-3 space-y-1 rounded-lg px-3 py-2 text-xs"
+              role="status"
+              data-sandbox-test-result={test.result.outcome}
             >
-              {renaming ? 'Saving…' : 'Save name'}
-            </button>
-          </div>
-        </form>
-      {/if}
+              <div class="font-medium">
+                {summary.title}{#if test.result.latencyMs !== null && test.result.outcome === 'reachable'}
+                  <span class="font-normal iris-dim">&nbsp;· {test.result.latencyMs} ms</span>{/if}
+              </div>
+              <p class="leading-relaxed">{test.result.message}</p>
+              {#if test.changedTo}
+                <p class="leading-relaxed" data-sandbox-mode-changed={test.changedTo}>
+                  Saved: this sandbox now {test.changedTo === 'window'
+                    ? 'opens in its own window'
+                    : 'shows inside the rail'}.
+                </p>
+              {/if}
+            </div>
+          {/if}
 
-      {#if editing}
-        <div class="iris-hairline-t mt-3 pt-3">
-          <SandboxForm
-            sandboxes={list}
-            editing={sandbox}
-            initial={sandboxFormFrom(sandbox)}
-            idPrefix="settings-sandbox-{sandbox.id}"
-            onSaved={handleSaved}
-            onCancel={closeMode}
-          />
+          {#if renamingThis}
+            <form
+              class="mt-3 flex flex-wrap items-start gap-2"
+              novalidate
+              onsubmit={(e) => {
+                e.preventDefault();
+                void saveRename(sandbox);
+              }}
+            >
+              <div class="min-w-[12rem] flex-1">
+                <WorkspaceField label="New name" forId="sandbox-rename-{sandbox.id}" error={renameError}>
+                  <input
+                    id="sandbox-rename-{sandbox.id}"
+                    type="text"
+                    class="iris-input w-full px-2.5 py-1.5 text-xs"
+                    autocomplete="off"
+                    use:focusAndSelect
+                    aria-invalid={renameError ? 'true' : undefined}
+                    bind:value={renameValue}
+                    oninput={() => (renameError = null)}
+                  />
+                </WorkspaceField>
+              </div>
+              <div class="mt-[1.15rem] flex items-center gap-2">
+                <button type="button" class="iris-control px-3 py-1.5 text-xs" onclick={closeMode}>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
+                  disabled={renaming}
+                >
+                  {renaming ? 'Saving…' : 'Save name'}
+                </button>
+              </div>
+            </form>
+          {/if}
+
+          {#if editing}
+            <div class="iris-hairline-t mt-3 pt-3">
+              <SandboxForm
+                sandboxes={list}
+                editing={sandbox}
+                initial={sandboxFormFrom(sandbox)}
+                idPrefix="settings-sandbox-{sandbox.id}"
+                onSaved={handleSaved}
+                onCancel={closeMode}
+              />
+            </div>
+          {/if}
         </div>
-      {/if}
-    </div>
-  {/each}
+      {/each}
+    </SettingGroup>
+  {/if}
 </div>

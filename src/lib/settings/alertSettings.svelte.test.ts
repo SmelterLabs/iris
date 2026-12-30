@@ -59,11 +59,12 @@ afterEach(() => {
 it('turns each kind off and on by itself', () => {
   stub('granted');
   const onChange = show(['failed']);
-  const choice = (label: string, value: string) =>
-    document.querySelector<HTMLElement>(`[aria-label="${label}"] [data-choice="${value}"]`)!;
-  expect(choice('Alert when work fails', 'off').getAttribute('aria-checked')).toBe('true');
-  choice('Alert when long work finishes', 'off').click();
-  choice('Alert when work fails', 'on').click();
+  const toggle = (label: string) =>
+    document.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!;
+  expect(toggle('Alert when work fails').getAttribute('aria-checked')).toBe('false');
+  expect(toggle('Alert when long work finishes').getAttribute('aria-checked')).toBe('true');
+  toggle('Alert when long work finishes').click();
+  toggle('Alert when work fails').click();
   expect(onChange.mock.calls).toEqual([[['finished', 'failed']], [[]]]);
 });
 

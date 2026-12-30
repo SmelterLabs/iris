@@ -3,7 +3,9 @@
   import { confirmDialog, quoteSubject } from '../../confirmDialog.svelte';
   import { openExternalUrl } from '../../ipc';
   import { listenEvent } from '../../transport';
+  import SettingGroup from '../SettingGroup.svelte';
   import SettingRow from '../SettingRow.svelte';
+  import Switch from '../Switch.svelte';
   import {
     MAX_PORT,
     MIN_PORT,
@@ -173,48 +175,45 @@
   }
 </script>
 
-<SettingRow
-  label="Web and mobile access"
-  description="Use this Iris from the browser of a phone, tablet or another computer. It shows the same sessions and settings as this window, because it is the same Iris. Only devices you pair here can open it."
->
-  <button
-    type="button"
-    role="switch"
-    aria-checked={info?.enabled ?? false}
-    aria-label="Web and mobile access"
-    disabled={!info || pending !== null}
-    class="px-3 py-1.5 text-xs disabled:opacity-60 {info?.enabled ? 'iris-control-active font-medium' : 'iris-control'}"
-    onclick={() => info && change(info.enabled ? 'off' : 'on', !info.enabled)}
-    data-web-access-switch
+<SettingGroup label="Web and mobile access">
+  <SettingRow
+    label="Web and mobile access"
+    description="Use this Iris from the browser of a phone, tablet or another computer. It shows the same sessions and settings as this window, because it is the same Iris. Only devices you pair here can open it."
   >
-    {info?.enabled ? 'On' : 'Off'}
-  </button>
-</SettingRow>
+    <Switch
+      label="Web and mobile access"
+      checked={info?.enabled ?? false}
+      disabled={!info || pending !== null}
+      onChange={(next) => info && change(next ? 'on' : 'off', next)}
+      data-web-access-switch
+    />
+  </SettingRow>
 
-{#if info && summary}
-  <div class="iris-card px-4 py-3.5" role="status" data-web-access-status={pending ? 'busy' : summary.tone}>
-    {#if pending}
-      <div class="text-[13px] font-medium iris-ink">
-        {pending === 'on' ? 'Turning on…' : pending === 'off' ? 'Turning off…' : 'Changing the port…'}
-      </div>
-    {:else}
-      <div class="flex items-center gap-2 text-[13px] font-medium iris-ink">
-        <span
-          class="inline-block h-2 w-2 shrink-0 rounded-full {summary.tone === 'on'
-            ? 'bg-emerald-400'
-            : summary.tone === 'error'
-              ? 'bg-red-400'
-              : 'bg-white/25'}"
-          aria-hidden="true"
-        ></span>
-        {summary.headline}
-      </div>
-      {#if summary.detail}
-        <p class="mt-1 text-xs leading-relaxed iris-muted">{summary.detail}</p>
+  {#if info && summary}
+    <div class="px-4 py-3.5" role="status" data-web-access-status={pending ? 'busy' : summary.tone}>
+      {#if pending}
+        <div class="text-[13px] font-medium iris-ink">
+          {pending === 'on' ? 'Turning on…' : pending === 'off' ? 'Turning off…' : 'Changing the port…'}
+        </div>
+      {:else}
+        <div class="flex items-center gap-2 text-[13px] font-medium iris-ink">
+          <span
+            class="inline-block h-2 w-2 shrink-0 rounded-full {summary.tone === 'on'
+              ? 'bg-emerald-400'
+              : summary.tone === 'error'
+                ? 'bg-red-400'
+                : 'bg-white/25'}"
+            aria-hidden="true"
+          ></span>
+          {summary.headline}
+        </div>
+        {#if summary.detail}
+          <p class="mt-1 text-xs leading-relaxed iris-muted">{summary.detail}</p>
+        {/if}
       {/if}
-    {/if}
-  </div>
-{/if}
+    </div>
+  {/if}
+</SettingGroup>
 
 {#if problem}
   <p class="iris-tint-err rounded-lg px-3 py-2 text-xs" role="alert" data-web-access-problem>{problem}</p>
@@ -253,8 +252,8 @@
 {/snippet}
 
 {#if info && isOn && !pending}
-  <div class="iris-card px-4 py-3.5" data-web-access-connect={privateAddress?.state ?? 'checking'}>
-    <div class="text-[13px] font-medium iris-ink">How will you connect?</div>
+  <SettingGroup title="How will you connect?" data-web-access-connect={privateAddress?.state ?? 'checking'}>
+    <div class="px-4 py-3.5">
 
     {#if !privateAddress}
       <p class="mt-1 text-xs leading-relaxed iris-muted" role="status">Checking what this computer has…</p>
@@ -401,13 +400,13 @@
         {/if}
       </div>
     {/if}
-  </div>
+    </div>
+  </SettingGroup>
 
-  <div class="iris-card px-4 py-3.5" data-web-access-pairing>
-    <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+  <SettingGroup title="Pair a device" data-web-access-pairing>
+    <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
       <div class="min-w-[12rem] flex-1">
-        <div class="text-[13px] font-medium iris-ink">Pair a device</div>
-        <p class="mt-0.5 text-xs leading-relaxed iris-muted">
+        <p class="text-xs leading-relaxed iris-muted">
           {#if pairing}
             This code works once.
           {:else}
@@ -422,7 +421,7 @@
     </div>
 
     {#if pairing}
-      <div class="mt-3 flex flex-wrap items-center gap-x-6 gap-y-4 border-t border-white/10 pt-3.5">
+      <div class="flex flex-wrap items-center gap-x-6 gap-y-4 px-4 py-3.5">
         {#if pairing.qr}
           {@const size = pairing.qr.length + 2 * QR_MARGIN}
           <svg
@@ -459,56 +458,34 @@
           <div class="mt-2.5 select-all font-mono text-3xl font-semibold tracking-widest iris-ink" data-web-access-code>
             {spellCode(pairing.code)}
           </div>
-          <p class="mt-1.5 text-[11px] iris-dim" data-web-access-code-life>
+          <p class="mt-1.5 text-xs iris-dim" data-web-access-code-life>
             Good for {formatCountdown(secondsLeft)} more.
           </p>
         </div>
       </div>
     {/if}
-  </div>
-{/if}
-
-{#if info?.enabled}
-  {@const startAtLogin = info.startAtLogin}
-  <SettingRow
-    label="Start Iris when I sign in to this computer"
-    description="Iris then starts quietly in the tray, without opening its window, so your devices can reach it after the computer restarts."
-  >
-    <button
-      type="button"
-      role="switch"
-      aria-checked={startAtLogin}
-      aria-label="Start Iris when I sign in to this computer"
-      disabled={pending !== null}
-      class="px-3 py-1.5 text-xs disabled:opacity-60 {startAtLogin ? 'iris-control-active font-medium' : 'iris-control'}"
-      onclick={() => run(() => setStartAtLogin(!startAtLogin))}
-      data-web-access-start-at-login
-    >
-      {startAtLogin ? 'On' : 'Off'}
-    </button>
-  </SettingRow>
+  </SettingGroup>
 {/if}
 
 {#if info}
-  <div class="iris-card px-4 py-3.5" data-web-access-devices>
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="text-[13px] font-medium iris-ink">Paired devices</div>
-      {#if info.devices.length > 0}
-        <button type="button" class="iris-control px-2.5 py-1 text-[11px]" onclick={removeAll} data-web-access-remove-all>
-          Remove all devices
-        </button>
-      {/if}
-    </div>
+  {#snippet removeAllAction()}
+    {#if info && info.devices.length > 0}
+      <button type="button" class="iris-control px-2.5 py-1 text-xs" onclick={removeAll} data-web-access-remove-all>
+        Remove all devices
+      </button>
+    {/if}
+  {/snippet}
+  <SettingGroup title="Paired devices" action={removeAllAction} data-web-access-devices>
     {#if info.devices.length === 0}
-      <p class="mt-1 text-xs leading-relaxed iris-muted">
+      <p class="px-4 py-3.5 text-xs leading-relaxed iris-muted">
         {isOn
           ? 'No device is paired yet. Choose Pair a device above to add one.'
           : 'No device is paired yet. Turn this on to pair one.'}
       </p>
     {:else}
-      <ul class="mt-2 divide-y divide-white/10">
+      <ul class="divide-y divide-[var(--glass-hairline)]">
         {#each info.devices as device (device.id)}
-          <li class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5" data-web-access-device={device.id}>
+          <li class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3" data-web-access-device={device.id}>
             {#if renaming?.id === device.id}
               <input
                 class="iris-input min-w-0 flex-1 px-2.5 py-1.5 text-xs"
@@ -526,22 +503,22 @@
                 {@attach (field) => field.select()}
               />
               <div class="flex shrink-0 gap-1.5">
-                <button type="button" class="iris-control-active px-2.5 py-1 text-[11px] font-medium" onclick={saveName}>
+                <button type="button" class="iris-control-active px-2.5 py-1 text-xs font-medium" onclick={saveName}>
                   Save
                 </button>
-                <button type="button" class="iris-control px-2.5 py-1 text-[11px]" onclick={() => (renaming = null)}>
+                <button type="button" class="iris-control px-2.5 py-1 text-xs" onclick={() => (renaming = null)}>
                   Cancel
                 </button>
               </div>
             {:else}
               <div class="min-w-0 flex-1">
-                <div class="truncate text-[13px] iris-ink">{device.name}</div>
-                <div class="text-[11px] iris-dim">{describeDevice(device, nowSecs)}</div>
+                <div class="truncate text-[13px] font-medium iris-ink">{device.name}</div>
+                <div class="text-xs iris-dim">{describeDevice(device, nowSecs)}</div>
               </div>
               <div class="flex shrink-0 gap-1.5">
                 <button
                   type="button"
-                  class="iris-control px-2.5 py-1 text-[11px]"
+                  class="iris-control px-2.5 py-1 text-xs"
                   onclick={() => (renaming = { id: device.id, name: device.name })}
                   aria-label="Rename {device.name}"
                 >
@@ -549,7 +526,7 @@
                 </button>
                 <button
                   type="button"
-                  class="iris-control px-2.5 py-1 text-[11px]"
+                  class="iris-control px-2.5 py-1 text-xs"
                   onclick={() => remove(device)}
                   aria-label="Remove {device.name}"
                 >
@@ -561,26 +538,42 @@
         {/each}
       </ul>
     {/if}
-  </div>
+  </SettingGroup>
 {/if}
 
-<!-- A setting for when something is in the way; nothing a person meets before turning this on. -->
 {#if info?.enabled}
-  <SettingRow
-    label="Port"
-    description="The number at the end of the home-network address. Change it only if Iris says the port is in use. Devices on your home network then open the new address and pair once more; a private address stays the same."
-    controlId="settings-web-access-port"
-  >
-    <input
-      id="settings-web-access-port"
-      class="iris-input w-24 px-2.5 py-1.5 text-xs"
-      type="text"
-      inputmode="numeric"
-      autocomplete="off"
-      bind:value={portText}
-      disabled={pending !== null}
-      onblur={applyPort}
-      onkeydown={(e) => e.key === 'Enter' && applyPort()}
-    />
-  </SettingRow>
+  {@const startAtLogin = info.startAtLogin}
+  <SettingGroup title="Options">
+    <SettingRow
+      label="Start Iris when I sign in to this computer"
+      description="Iris then starts quietly in the tray, without opening its window, so your devices can reach it after the computer restarts."
+    >
+      <Switch
+        label="Start Iris when I sign in to this computer"
+        checked={startAtLogin}
+        disabled={pending !== null}
+        onChange={(next) => void run(() => setStartAtLogin(next))}
+        data-web-access-start-at-login
+      />
+    </SettingRow>
+
+    <!-- A setting for when something is in the way; nothing a person meets before turning this on. -->
+    <SettingRow
+      label="Port"
+      description="The number at the end of the home-network address. Change it only if Iris says the port is in use. Devices on your home network then open the new address and pair once more; a private address stays the same."
+      controlId="settings-web-access-port"
+    >
+      <input
+        id="settings-web-access-port"
+        class="iris-input w-24 px-2.5 py-1.5 text-xs"
+        type="text"
+        inputmode="numeric"
+        autocomplete="off"
+        bind:value={portText}
+        disabled={pending !== null}
+        onblur={applyPort}
+        onkeydown={(e) => e.key === 'Enter' && applyPort()}
+      />
+    </SettingRow>
+  </SettingGroup>
 {/if}

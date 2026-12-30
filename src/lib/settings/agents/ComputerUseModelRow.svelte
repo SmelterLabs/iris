@@ -1,5 +1,6 @@
 <script lang="ts">
   import ModelPicker from '../../components/ModelPicker.svelte';
+  import Switch from '../Switch.svelte';
   import { modelAccessibleName } from '../../modelDisplay';
   import { parseReasoningEffort } from '../../reasoningEffort';
   import type {
@@ -168,17 +169,18 @@
 </script>
 
 <div
-  class="iris-hairline-t mt-3 pt-3"
+  class="px-4 py-3.5"
+  data-setting-row
   data-global-computer-use={mode === 'global' ? '' : undefined}
   data-agent-computer-use={agentAttr}
   data-agent-host-tool-routes={mode === 'agent' ? hostToolRoutes.status : undefined}
 >
-  <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-    <div class="min-w-[10rem] flex-1">
-      <label for="{idPrefix}-computer-use" class="text-xs font-medium iris-text">
+  <div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5">
+    <div class="min-w-[12rem] flex-1">
+      <label for="{idPrefix}-computer-use" class="text-[13px] font-medium iris-ink">
         Computer use model
       </label>
-      <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
+      <p class="mt-0.5 text-xs leading-relaxed iris-muted">
         {#if mode === 'global'}
           Temporary model for multi-step browser and desktop tool loops. Updates connected,
           writable agents that already use the global setting.
@@ -298,41 +300,37 @@
       </label>
 
       {#if mode === 'global'}
-        <label class="flex cursor-pointer items-center gap-1.5 select-none">
-          <input
-            type="checkbox"
-            class="accent-[var(--accent)]"
-            data-computer-use-builtin
+        <div class="flex items-center gap-2 select-none">
+          <Switch
+            label="Built-in browser & computer-use tools"
             checked={value.includeBuiltinTools}
             disabled={busy}
-            onchange={(e) =>
-              update({ includeBuiltinTools: (e.currentTarget as HTMLInputElement).checked })}
+            data-computer-use-builtin
+            onChange={(includeBuiltinTools) => update({ includeBuiltinTools })}
           />
-          <span class="iris-text">Built-in browser &amp; computer-use tools</span>
-        </label>
+          <span class="text-xs iris-text">Built-in browser &amp; computer-use tools</span>
+        </div>
       {/if}
     </div>
 
     {#if mode === 'agent'}
       <details class="mt-2.5 rounded-lg border border-white/10 px-3 py-2" data-computer-use-scope>
-        <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-[11px] font-medium iris-text select-none">
+        <summary class="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-xs font-medium iris-text select-none">
           <span>Tools &amp; MCP scope</span>
           <span class="font-normal iris-dim" data-computer-use-scope-summary>{scopeSummary}</span>
         </summary>
 
-        <div class="mt-2.5 space-y-3 text-[11px]">
-          <label class="flex cursor-pointer items-center gap-2 select-none">
-            <input
-              type="checkbox"
-              class="accent-[var(--accent)]"
-              data-computer-use-builtin
+        <div class="mt-2.5 space-y-3 text-xs">
+          <div class="flex items-center justify-between gap-3 select-none">
+            <span class="iris-text">Built-in browser &amp; computer-use toolsets</span>
+            <Switch
+              label="Built-in browser & computer-use toolsets"
               checked={value.includeBuiltinTools}
               disabled={busy}
-              onchange={(e) =>
-                update({ includeBuiltinTools: (e.currentTarget as HTMLInputElement).checked })}
+              data-computer-use-builtin
+              onChange={(includeBuiltinTools) => update({ includeBuiltinTools })}
             />
-            <span class="iris-text">Built-in browser &amp; computer-use toolsets</span>
-          </label>
+          </div>
 
           <div data-computer-use-mcp-list>
             <div class="font-medium iris-text">MCP servers discovered on this agent</div>
@@ -344,40 +342,36 @@
               <div class="mt-1.5 flex flex-wrap gap-1.5">
                 {#each discoveredMcp as server (server.name)}
                   {@const checked = value.mcpServers.includes(server.name)}
-                  <label
-                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors select-none {checked
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={checked}
+                    disabled={busy}
+                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors select-none disabled:opacity-50 {checked
                       ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] iris-ink'
                       : 'border-white/10 iris-muted hover:border-white/20'}"
                     data-computer-use-mcp={server.name}
+                    onclick={() => toggleMcpServer(server.name)}
                   >
-                    <input
-                      type="checkbox"
-                      class="accent-[var(--accent)]"
-                      {checked}
-                      disabled={busy}
-                      onchange={() => toggleMcpServer(server.name)}
-                    />
                     <span class="font-mono">{server.name}</span>
                     {#if !server.enabled}
                       <span class="iris-dim">(disabled)</span>
                     {/if}
-                  </label>
+                  </button>
                 {/each}
                 {#each extraSavedMcp as savedName (savedName)}
-                  <label
-                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--accent)]/60 bg-[var(--accent-soft)] px-2 py-1 text-[11px] iris-ink select-none"
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={true}
+                    disabled={busy}
+                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--accent)]/60 bg-[var(--accent-soft)] px-2.5 py-1 text-xs iris-ink select-none disabled:opacity-50"
                     data-computer-use-mcp={savedName}
+                    onclick={() => toggleMcpServer(savedName)}
                   >
-                    <input
-                      type="checkbox"
-                      class="accent-[var(--accent)]"
-                      checked={true}
-                      disabled={busy}
-                      onchange={() => toggleMcpServer(savedName)}
-                    />
                     <span class="font-mono">{savedName}</span>
                     <span class="iris-dim">(not listed)</span>
-                  </label>
+                  </button>
                 {/each}
               </div>
             {/if}

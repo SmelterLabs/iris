@@ -15,6 +15,7 @@
   } from '../providerAuth';
   import ProviderRow from './ProviderRow.svelte';
   import CustomEndpoints from './CustomEndpoints.svelte';
+  import SettingGroup from '../SettingGroup.svelte';
 
   /**
    * Providers of one host. Loads once when shown and again only when asked (Refresh, Re-check,
@@ -98,59 +99,53 @@
   });
 </script>
 
-<section class="iris-card overflow-hidden" aria-label="Providers on {host.name}">
-  <header class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
-    <div class="min-w-0">
-      <h2 class="truncate text-[13px] font-medium iris-ink">{host.name}</h2>
-      <p class="truncate text-[11px] iris-muted">
-        {#if !agent}
-          No agent uses this host.
-        {:else if loading && !options}
-          Asking the gateway…
-        {:else if options}
-          {summary.signedIn} of {summary.total} providers signed in{summary.attention > 0
-            ? ` · ${summary.attention} need attention`
-            : ''}
-        {:else}
-          Not loaded
-        {/if}
-      </p>
-    </div>
-    <div class="flex shrink-0 flex-wrap items-center gap-1.5 max-md:w-full max-md:flex-nowrap">
-      {#if agents.length > 1}
-        <label class="sr-only" for="provider-profile-{host.id}">Agent profile on {host.name}</label>
-        <select
-          id="provider-profile-{host.id}"
-          class="iris-control px-2 py-1 text-[11px] max-md:flex-1"
-          value={agentId}
-          disabled={loading || refreshing}
-          title="Each agent profile on a host has its own provider sign-ins"
-          onchange={(e) => handleProfileChange(e.currentTarget.value)}
-        >
-          {#each agents as a (a.id)}
-            <option value={a.id}>{a.name}{(a.profile ?? '').trim() ? ` (${a.profile})` : ''}</option>
-          {/each}
-        </select>
-      {/if}
-      <button
-        type="button"
-        class="iris-control px-2.5 py-1 text-[11px] disabled:opacity-50"
-        disabled={!agent || loading || refreshing}
-        title="Ask the gateway to re-check every provider and its models"
-        onclick={() => void load(true)}
+{#snippet headerAction()}
+  <div class="flex shrink-0 flex-wrap items-center gap-1.5 max-md:w-full max-md:flex-nowrap">
+    {#if agents.length > 1}
+      <label class="sr-only" for="provider-profile-{host.id}">Agent profile on {host.name}</label>
+      <select
+        id="provider-profile-{host.id}"
+        class="iris-control px-2.5 py-1 text-xs max-md:flex-1"
+        value={agentId}
+        disabled={loading || refreshing}
+        title="Each agent profile on a host has its own provider sign-ins"
+        onchange={(e) => handleProfileChange(e.currentTarget.value)}
       >
-        {refreshing ? 'Refreshing…' : 'Refresh'}
-      </button>
-    </div>
-  </header>
+        {#each agents as a (a.id)}
+          <option value={a.id}>{a.name}{(a.profile ?? '').trim() ? ` (${a.profile})` : ''}</option>
+        {/each}
+      </select>
+    {/if}
+    <button
+      type="button"
+      class="iris-control px-2.5 py-1 text-xs disabled:opacity-50"
+      disabled={!agent || loading || refreshing}
+      title="Ask the gateway to re-check every provider and its models"
+      onclick={() => void load(true)}
+    >
+      {refreshing ? 'Refreshing…' : 'Refresh'}
+    </button>
+  </div>
+{/snippet}
 
+<SettingGroup
+  title={host.name}
+  note={!agent
+    ? 'No agent uses this host.'
+    : loading && !options
+      ? 'Asking the gateway…'
+      : options
+        ? `${summary.signedIn} of ${summary.total} providers signed in${summary.attention > 0 ? ` · ${summary.attention} need attention` : ''}`
+        : 'Not loaded'}
+  action={headerAction}
+>
   {#if error}
-    <div class="iris-hairline-t space-y-2 px-4 py-3">
+    <div class="space-y-2 px-4 py-3">
       <p class="iris-tint-err select-text rounded-lg px-3 py-2 text-xs" role="alert">
         {options ? 'Refresh failed; showing the last list. ' : `${host.name} did not answer. `}{error}
       </p>
       {#if !options}
-        <button type="button" class="iris-control px-2.5 py-1 text-[11px]" disabled={loading} onclick={() => void load()}>
+        <button type="button" class="iris-control px-2.5 py-1 text-xs" disabled={loading} onclick={() => void load()}>
           {loading ? 'Trying…' : 'Try again'}
         </button>
       {/if}
@@ -159,18 +154,18 @@
 
   {#if options && agent}
     {#if auth && !auth.bridgeAvailable}
-      <p class="iris-hairline-t px-4 py-2.5 text-[11px] leading-relaxed iris-muted">
+      <p class="px-4 py-2.5 text-xs leading-relaxed iris-muted">
         This gateway does not have the optional <span class="iris-ink">iris-gateway-bridge</span>
         plugin (or has an older copy), so Iris can show which providers are connected but cannot
         show sign-in details or sign in from here. Each provider lists the command to run on the
         host instead.
       </p>
     {:else if authError}
-      <p class="iris-hairline-t select-text px-4 py-2.5 text-[11px] leading-relaxed iris-muted">
+      <p class="select-text px-4 py-2.5 text-xs leading-relaxed iris-muted">
         Sign-in details could not be read ({authError}). Showing only what the model list reports.
       </p>
     {:else if auth && (!auth.deviceLogin || !auth.apiKeyWrite)}
-      <p class="iris-hairline-t px-4 py-2.5 text-[11px] leading-relaxed iris-muted">
+      <p class="px-4 py-2.5 text-xs leading-relaxed iris-muted">
         This gateway's Hermes version does not support
         {!auth.deviceLogin && !auth.apiKeyWrite
           ? 'signing in or storing API keys'
@@ -181,9 +176,9 @@
     {/if}
 
     {#if views.length === 0}
-      <p class="iris-hairline-t px-4 py-3 text-xs iris-muted">The gateway reports no providers.</p>
+      <p class="px-4 py-3 text-xs iris-muted">The gateway reports no providers.</p>
     {:else}
-      <ul>
+      <ul class="divide-y divide-[var(--glass-hairline)]">
         {#each prominent as view (view.id)}
           <ProviderRow {view} agentId={agent.id} hostName={host.name} onRecheck={() => load()} />
         {/each}
@@ -194,10 +189,10 @@
         {/if}
       </ul>
       {#if signedOut.length > 0}
-        <div class="iris-hairline-t px-4 py-2">
+        <div class="px-4 py-2.5">
           <button
             type="button"
-            class="iris-wash-hover rounded px-1.5 py-1 text-[11px] iris-muted"
+            class="iris-wash-hover rounded px-1.5 py-1 text-xs iris-muted"
             aria-expanded={showSignedOut}
             onclick={() => (showSignedOut = !showSignedOut)}
           >
@@ -230,4 +225,4 @@
       }} />
     {/key}
   {/if}
-</section>
+</SettingGroup>
