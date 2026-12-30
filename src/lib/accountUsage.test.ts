@@ -5,6 +5,7 @@ import {
   providerUsageIcon,
   readAccountUsage,
   summarizeAccountUsage,
+  wholePercent,
 } from './accountUsage';
 import type { AccountUsage, ProviderUsage, UsageWindow } from './types';
 
@@ -42,6 +43,12 @@ describe('account usage', () => {
     const at = (percent: number) => summary(account({ windows: [window(percent)] }))[0];
     expect([at(79.9).tone, at(80).tone, at(95).tone]).toEqual(['normal', 'warn', 'danger']);
     expect([at(0).percent, at(99.9).percent, at(100).percent]).toEqual([0, 99, 100]);
+  });
+
+  it('rounds to the nearest percent, but to 100 only when the limit is reached', () => {
+    expect([0.4, 22.4, 22.6, 99.4, 99.9, 100, 104.6].map(wholePercent)).toEqual([0, 22, 23, 99, 99, 100, 105]);
+    // A share of 1 that lost a little in the arithmetic is a limit that is reached.
+    expect(wholePercent(99.99999999)).toBe(100);
   });
 
   it('reads the account Hermes uses next and names it', () => {
