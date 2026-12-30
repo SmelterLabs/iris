@@ -671,6 +671,18 @@ def rpc_bridge_update_interrupt(
         raise ValueError(exc.message) from None
 
 
+def rpc_bridge_update_cancel(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    from . import bridge_update
+
+    _ = session_id
+    try:
+        return bridge_update.cancel_bridge_update(params)
+    except bridge_update.UpdateError as exc:
+        raise ValueError(exc.message) from None
+
+
 RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("custom_endpoints", rpc_custom_endpoints),
     ("approvals", rpc_approvals),
@@ -696,6 +708,7 @@ RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("bridge_update_status", rpc_bridge_update_status),
     ("bridge_update_start", rpc_bridge_update_start),
     ("bridge_update_interrupt", rpc_bridge_update_interrupt),
+    ("bridge_update_cancel", rpc_bridge_update_cancel),
 )
 
 

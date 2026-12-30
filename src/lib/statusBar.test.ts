@@ -1048,4 +1048,31 @@ describe('gateway bridge plugin update signal', () => {
     expect(restoredNow?.text).toBe('Plugin restored · Slow Box');
     expect(restoredNow?.tooltip).toContain('New plugin failed to load; v0.14.0 restored.');
   });
+
+  it('keeps a single-host waiting bridge update visible in the status bar without a combined batch', () => {
+    const waitingHost = host({
+      hostId: 'h-busy',
+      name: 'Workstation',
+      bridgePlugin: {
+        state: 'behind',
+        version: '0.14.0',
+        expectedVersion: '0.15.0',
+        selfUpdateSupported: true,
+        updateState: {
+          status: 'waiting_for_idle',
+          liveSessions: 1,
+          canInterrupt: true,
+          canCancel: true,
+          message: 'Waiting for 1 running chat to finish before restarting the gateway…',
+        },
+      },
+    });
+    expect(hasBehindBridgePlugin([waitingHost], null)).toBe(true);
+    const seg = describeBridgeUpdate([waitingHost], null);
+    expect(seg).not.toBeNull();
+    expect(seg?.text).toBe('Plugin waiting · Workstation');
+    expect(seg?.tone).toBe('warn');
+    expect(seg?.action).toBe('open-hosts');
+    expect(seg?.tooltip).toContain('Waiting for 1 running chat');
+  });
 });

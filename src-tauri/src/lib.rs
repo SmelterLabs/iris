@@ -2263,6 +2263,7 @@ pub fn run() {
             bridge_update::inspect_host_bridge_update,
             bridge_update::start_host_bridge_update,
             bridge_update::interrupt_host_bridge_update,
+            bridge_update::cancel_host_bridge_update,
             bridge_update::get_host_bridge_update_status,
             bridge_update::get_bridge_update_batch,
             bridge_update::dismiss_bridge_update_batch,

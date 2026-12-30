@@ -748,7 +748,22 @@ describe('describeHostBridgePlugin', () => {
       tone: 'err',
       active: false,
       canInterrupt: false,
+      canCancel: false,
       title: 'Update failed — manual check needed',
+    });
+
+    expect(
+      describeHostBridgeUpdateState({
+        status: 'cancelled',
+        message: 'Bridge plugin update cancelled. The previous bridge plugin was kept.',
+      }),
+    ).toMatchObject({
+      status: 'cancelled',
+      tone: 'dim',
+      active: false,
+      canInterrupt: false,
+      canCancel: false,
+      title: 'Bridge plugin update cancelled',
     });
   });
 });

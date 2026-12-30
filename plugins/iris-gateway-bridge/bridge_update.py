@@ -32,7 +32,10 @@ import logging
 import os
 import re
 import shutil
+import signal
+import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tarfile
@@ -89,6 +92,7 @@ STATE_FILE_NAME = "state.json"
 STAGING_DIR_NAME = "staging"
 BACKUP_DIR_NAME = "backup"
 INTERRUPT_FLAG_NAME = "interrupt"
+CANCEL_FLAG_NAME = "cancel"
 LOCK_FILE_NAME = "lock"
 BUSY_FILE_NAME = "busy.json"
 LOADED_MARKER_NAME = "loaded.json"
@@ -96,17 +100,43 @@ LOADED_MARKER_NAME = "loaded.json"
 ROUTE_PREFIX = "/api/iris/bridge/update"
 RESTART_REFUSAL_MARKER = "Refusing to restart the gateway:"
 IDLE_RETRY_SECS = 5.0
-IDLE_WAIT_MAX_SECS = 30 * 60.0
+IDLE_WAIT_MAX_SECS = 24 * 60 * 60.0
 BUSY_SNAPSHOT_MAX_AGE_SECS = 15.0
 HEALTH_VERIFY_TIMEOUT_SECS = 90.0
 HEALTH_POLL_INTERVAL_SECS = 1.0
+PLUGIN_LOAD_AFTER_HEALTH_GRACE_SECS = 10.0
+INBAND_EXIT_TIMEOUT_SECS = 45.0
 RESTORE_VERIFY_TIMEOUT_SECS = 30.0
 RESTART_COMMAND_TIMEOUT_SECS = 120.0
+CONTROL_SOCKET_TIMEOUT_SECS = 2.0
+CONTROL_SOCKET_MAX_RESPONSE_BYTES = 512 * 1024
+USER_MANAGER_PROBE_TTL_SECS = 30.0
+
+UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9_.@:-]+\.service$")
+USER_MANAGER_UNIT_RE = re.compile(r"^user@\d+\.service$")
+SYSTEMD_SHOW_PROPERTIES: tuple[str, ...] = (
+    "Id",
+    "LoadState",
+    "ActiveState",
+    "SubState",
+    "Result",
+    "MainPID",
+    "Restart",
+    "RestartPreventExitStatus",
+    "RestartForceExitStatus",
+    "SuccessExitStatus",
+    "NRestarts",
+    "StartLimitBurst",
+    "FragmentPath",
+)
 
 ACTIVE_STATUSES = frozenset({"downloading", "queued", "waiting_for_idle", "restarting", "verifying", "restoring"})
+CANCELLABLE_STATUSES = frozenset({"queued", "waiting_for_idle"})
 PLUGIN_DIR = Path(__file__).resolve().parent
 
 _START_THREAD_LOCK = threading.Lock()
+_USER_MANAGER_PROBE_LOCK = threading.Lock()
+_USER_MANAGER_PROBE_CACHE: tuple[float, bool, Optional[str]] = (0.0, False, None)
 
 
 def _load_bridge_info() -> Any:
@@ -675,19 +705,297 @@ def is_plugin_disabled_in_home(home_dir: Path, plugin_name: str = PLUGIN_NAME) -
     return is_plugin_disabled_in_config_text(text, plugin_name)
 
 
-def resolve_hermes_home_from_plugin_dir(plugin_dir: Path) -> Path:
-    """Resolve the root Hermes home from either the root plugin dir or a profile plugin dir."""
+def is_profile_standalone_in_config_text(config_text: str) -> bool:
+    """Return True iff ``gateway.standalone`` is explicitly truthy in ``config.yaml``."""
+    in_gateway = False
+    gateway_child_indent: Optional[int] = None
+    for raw_line in config_text.splitlines():
+        trimmed = raw_line.strip()
+        if not trimmed or trimmed.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if indent == 0:
+            gateway_child_indent = None
+            clean = _strip_yaml_comment(trimmed)
+            in_gateway = clean == "gateway:" or clean.startswith("gateway: ")
+            continue
+        if not in_gateway:
+            continue
+        if gateway_child_indent is None:
+            gateway_child_indent = indent
+        if indent != gateway_child_indent:
+            continue
+        if trimmed.startswith("standalone:"):
+            val = _unquote_yaml_scalar(_strip_yaml_comment(trimmed[len("standalone:") :])).lower()
+            return val in ("true", "yes", "on", "1")
+    return False
+
+
+def is_profile_standalone_in_home(home_dir: Path) -> bool:
+    config_path = home_dir / "config.yaml"
+    try:
+        if config_path.is_symlink() or not config_path.is_file():
+            return False
+        text = config_path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return is_profile_standalone_in_config_text(text)
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    try:
+        return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve()))
+    except OSError:
+        return os.path.normcase(str(a)) == os.path.normcase(str(b))
+
+
+def _resolve_control_socket_path(home: Path) -> Optional[Path]:
+    """Locate Hermes's Unix control socket for ``home`` without following pointer symlinks."""
+    if os.name == "nt":
+        return None
+    direct = home / "gateway.sock"
+    try:
+        if direct.exists() and stat.S_ISSOCK(direct.lstat().st_mode):
+            return direct
+    except OSError:
+        pass
+    pointer = home / "gateway.sock.path"
+    try:
+        if not pointer.is_symlink() and pointer.is_file():
+            target_str = pointer.read_text(encoding="utf-8-sig").strip()
+            if target_str:
+                target = Path(target_str)
+                if target.is_absolute() and target.exists() and stat.S_ISSOCK(target.lstat().st_mode):
+                    return target
+    except OSError:
+        pass
+    return None
+
+
+def query_control_socket(
+    home: Path,
+    verb: str,
+    *,
+    params: Optional[dict[str, Any]] = None,
+    timeout: float = CONTROL_SOCKET_TIMEOUT_SECS,
+) -> Optional[dict[str, Any]]:
+    """Query Hermes's local Unix control socket using stdlib only. Returns result dict or None."""
+    sock_path = _resolve_control_socket_path(home)
+    if sock_path is None:
+        return None
+    af_unix = getattr(socket, "AF_UNIX", None)
+    if af_unix is None:
+        return None
+    payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": 1}
+    if params is not None:
+        payload["params"] = params
+    request = json.dumps(payload).encode("utf-8") + b"\n"
+    try:
+        with socket.socket(af_unix, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(str(sock_path))
+            sock.sendall(request)
+            chunks: list[bytes] = []
+            total = 0
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if b"\n" in chunk or total > CONTROL_SOCKET_MAX_RESPONSE_BYTES:
+                    break
+            raw = b"".join(chunks).partition(b"\n")[0]
+            if not raw:
+                return None
+            resp = json.loads(raw.decode("utf-8"))
+            if isinstance(resp, dict) and resp.get("ok") is True and isinstance(resp.get("result"), dict):
+                return resp["result"]
+    except Exception:
+        return None
+    return None
+
+
+def _read_gateway_pid_file(home_dir: Path) -> Optional[int]:
+    """Read a live PID from ``gateway.pid`` (plain integer or JSON) if present."""
+    pid_path = home_dir / "gateway.pid"
+    try:
+        if pid_path.is_symlink() or not pid_path.is_file():
+            return None
+        text = pid_path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    if not text:
+        return None
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+            if isinstance(data, dict) and isinstance(data.get("pid"), int) and data["pid"] > 0:
+                return data["pid"]
+        except Exception:
+            return None
+        return None
+    try:
+        pid = int(text.splitlines()[0].strip())
+        return pid if pid > 0 else None
+    except ValueError:
+        return None
+
+
+def _read_gateway_state_json(home_dir: Path) -> Optional[dict[str, Any]]:
+    path = home_dir / "gateway_state.json"
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _profile_has_separate_live_gateway(profile_dir: Path, own_pid: int) -> bool:
+    """Return True if ``profile_dir`` appears to have its own running gateway process."""
+    ident = query_control_socket(profile_dir, "identify")
+    if isinstance(ident, dict):
+        pid = ident.get("pid")
+        if isinstance(pid, int) and pid > 0 and pid != own_pid and _pid_alive(pid):
+            return True
+    pid = _read_gateway_pid_file(profile_dir)
+    if pid is not None and pid != own_pid and _pid_alive(pid):
+        return True
+    st = _read_gateway_state_json(profile_dir)
+    if isinstance(st, dict):
+        st_pid = st.get("pid")
+        if isinstance(st_pid, int) and st_pid > 0 and st_pid != own_pid and _pid_alive(st_pid):
+            return True
+    return False
+
+
+def _detect_process_hermes_home_for_plugin(plugin_dir: Path) -> Optional[Path]:
+    """Return this gateway process's launch ``HERMES_HOME`` when it encompasses ``plugin_dir``."""
+    plugin_owner_home = plugin_dir.parent.parent
+    candidates: list[Path] = []
+    try:
+        hc = sys.modules.get("hermes_constants")
+        if hc is not None:
+            getter = getattr(hc, "get_process_hermes_home", None)
+            if callable(getter):
+                val = getter()
+                if val:
+                    candidates.append(Path(val))
+    except Exception:
+        pass
+    env_home = os.environ.get("HERMES_HOME", "").strip()
+    if env_home:
+        candidates.append(Path(os.path.expanduser(env_home)))
+
+    for cand in candidates:
+        if _same_path(plugin_owner_home, cand):
+            return cand
+        if plugin_owner_home.parent.name == "profiles" and _same_path(plugin_owner_home.parent.parent, cand):
+            return cand
+    return None
+
+
+def resolve_own_hermes_home(plugin_dir: Path, *, process_home: Optional[Path] = None) -> Path:
+    """Resolve THIS gateway's own Hermes home without ever silently walking up to a parent root.
+
+    - If ``process_home`` (or the process's ``HERMES_HOME``) matches ``plugin_dir``'s home (even
+      when that home is ``<root>/profiles/<name>``), returns that exact home.
+    - If ``process_home`` is the parent root and ``plugin_dir`` is under ``<process_home>/profiles/<name>``,
+      returns ``process_home`` (caller verifies the profile is actually served by this gateway).
+    - Never walks up from ``profiles/<name>`` to a parent root when process ownership is unknown;
+      refuses as ambiguous instead so a profile gateway can never overwrite another gateway's files.
+    """
     if plugin_dir.name != PLUGIN_NAME or plugin_dir.parent.name != "plugins":
         raise UpdateError(
             "invalid_plugin_layout",
             "Bridge plugin is not installed in a standard plugins/iris-gateway-bridge folder.",
             409,
         )
-    owner_home = plugin_dir.parent.parent
-    # If invoked from <HERMES_HOME>/profiles/<name>/plugins/iris-gateway-bridge, walk up to root.
-    if owner_home.parent.name == "profiles" and (owner_home.parent.parent / "plugins" / PLUGIN_NAME).is_dir():
-        return owner_home.parent.parent
-    return owner_home
+    plugin_owner_home = plugin_dir.parent.parent
+    detected = Path(process_home) if process_home is not None else _detect_process_hermes_home_for_plugin(plugin_dir)
+
+    if detected is not None:
+        if _same_path(plugin_owner_home, detected):
+            return detected
+        if plugin_owner_home.parent.name == "profiles" and _same_path(plugin_owner_home.parent.parent, detected):
+            return detected
+        raise UpdateError(
+            "ambiguous_targets",
+            "This bridge plugin directory does not match this gateway's own Hermes home. Update the plugin manually on this host.",
+            409,
+        )
+
+    if plugin_owner_home.parent.name == "profiles" and (plugin_owner_home.parent.parent / "plugins" / PLUGIN_NAME).is_dir():
+        raise UpdateError(
+            "ambiguous_targets",
+            "This bridge plugin sits inside a profile folder alongside a root plugin copy, and this gateway cannot confirm which home it owns. Update the plugin manually on this host.",
+            409,
+        )
+    return plugin_owner_home
+
+
+def resolve_hermes_home_from_plugin_dir(plugin_dir: Path, *, process_home: Optional[Path] = None) -> Path:
+    """Backwards-compatible alias for :func:`resolve_own_hermes_home`."""
+    return resolve_own_hermes_home(plugin_dir, process_home=process_home)
+
+
+def detect_served_profiles(
+    own_home: Path,
+    *,
+    gateway_pid: Optional[int] = None,
+    runner: Any = None,
+    control_querier: Optional[Callable[[Path, str], Optional[dict[str, Any]]]] = None,
+) -> Optional[set[str]]:
+    """Return the authoritative set of secondary profile names served by THIS gateway, or None if unknown.
+
+    Returns ``set()`` when this gateway is proven standalone (serves only its own home),
+    a set of profile names when multiplexing, or ``None`` when no authoritative source reports
+    which profiles this gateway serves.
+    """
+    pid = os.getpid() if gateway_pid is None else gateway_pid
+
+    # 1. Live in-process Hermes runner (`gateway.run_api._ACTIVE_RUNNER`).
+    active_runner = runner
+    if active_runner is None:
+        try:
+            run_api = sys.modules.get("gateway.run_api")
+            if run_api is not None:
+                active_runner = getattr(run_api, "_ACTIVE_RUNNER", None)
+        except Exception:
+            active_runner = None
+    if active_runner is not None:
+        cfg = getattr(active_runner, "config", None)
+        multiplex_fn = getattr(active_runner, "_multiplex_on", None)
+        if callable(multiplex_fn):
+            try:
+                is_multiplex = bool(multiplex_fn())
+            except Exception:
+                is_multiplex = bool(getattr(cfg, "multiplex_profiles", False))
+        else:
+            is_multiplex = bool(getattr(cfg, "multiplex_profiles", False))
+        if not is_multiplex:
+            return set()
+        served_map = getattr(active_runner, "_served_profile_homes", None)
+        if isinstance(served_map, dict):
+            return {str(k).strip() for k in served_map.keys() if isinstance(k, str) and k.strip() and k.strip() != "default"}
+
+    # 2. Control socket `identify` for THIS gateway PID.
+    querier = control_querier or (lambda h, v: query_control_socket(h, v))
+    ident = querier(own_home, "identify")
+    if isinstance(ident, dict) and ident.get("pid") == pid:
+        served = ident.get("served_profiles")
+        if isinstance(served, list):
+            return {str(p).strip() for p in served if isinstance(p, str) and p.strip() and p.strip() != "default"}
+
+    # 3. Runtime state file (`<own_home>/gateway_state.json`) stamped by THIS gateway PID.
+    st = _read_gateway_state_json(own_home)
+    if isinstance(st, dict) and st.get("pid") == pid and "served_profiles" in st and isinstance(st["served_profiles"], list):
+        return {str(p).strip() for p in st["served_profiles"] if isinstance(p, str) and p.strip() and p.strip() != "default"}
+
+    return None
 
 
 def _is_safe_real_plugin_dir(plugin_dir: Path) -> bool:
@@ -700,34 +1008,97 @@ def _is_safe_real_plugin_dir(plugin_dir: Path) -> bool:
     return plugin_dir.name == PLUGIN_NAME and plugins_dir.name == "plugins"
 
 
-def discover_target_plugin_dirs(plugin_dir: Path) -> list[Path]:
-    """Return every plugin directory eligible for self-update under the Hermes home.
+def discover_target_plugin_dirs(
+    plugin_dir: Path,
+    *,
+    own_home: Optional[Path] = None,
+    served_profiles: Optional[Any] = None,
+    gateway_pid: Optional[int] = None,
+    runner: Any = None,
+    control_querier: Optional[Callable[[Path, str], Optional[dict[str, Any]]]] = None,
+) -> list[Path]:
+    """Return ONLY the plugin directories this gateway loads itself.
 
-    Includes ONLY:
-    - the root ``<HERMES_HOME>/plugins/iris-gateway-bridge`` when it exists and is not disabled;
-    - each ``<HERMES_HOME>/profiles/<name>/plugins/iris-gateway-bridge`` that ALREADY exists
-      and has not disabled the plugin.
+    Includes:
+    - this gateway's own ``<own_home>/plugins/iris-gateway-bridge`` when it exists and is not disabled;
+    - each ``<own_home>/profiles/<name>/plugins/iris-gateway-bridge`` that ALREADY exists, is not
+      disabled, AND is authoritatively confirmed to be served by this gateway (and not owned by a
+      separate gateway process).
 
-    Never creates plugin folders in profiles that don't have one, never follows symlinks,
-    and never modifies ``config.yaml``.
+    Never walks up from a profile gateway to the parent root, never writes to another gateway's
+    profile, never creates plugin folders, never follows symlinks, and never modifies ``config.yaml``.
+    Raises ``UpdateError("ambiguous_targets", ...)`` when profile plugin folders exist and this
+    gateway cannot confirm which copies are its own.
     """
-    hermes_home = resolve_hermes_home_from_plugin_dir(plugin_dir)
+    resolved_home = resolve_own_hermes_home(plugin_dir, process_home=own_home)
+    pid = os.getpid() if gateway_pid is None else gateway_pid
     targets: list[Path] = []
 
-    root_target = hermes_home / "plugins" / PLUGIN_NAME
-    if _is_safe_real_plugin_dir(root_target) and not is_plugin_disabled_in_home(hermes_home):
-        targets.append(root_target)
+    own_target = resolved_home / "plugins" / PLUGIN_NAME
+    if _is_safe_real_plugin_dir(own_target) and not is_plugin_disabled_in_home(resolved_home):
+        targets.append(own_target)
 
-    profiles_dir = hermes_home / "profiles"
+    # A gateway whose own home is a named profile (`.../profiles/<name>`) owns ONLY its own copy.
+    if resolved_home.parent.name == "profiles":
+        return targets
+
+    # Collect existing, non-disabled profile plugin folders under `<own_home>/profiles/`.
+    candidate_profiles: list[tuple[str, Path, Path]] = []
+    profiles_dir = resolved_home / "profiles"
     if profiles_dir.is_dir() and not profiles_dir.is_symlink():
         for entry in sorted(profiles_dir.iterdir(), key=lambda p: p.name):
             if entry.name.startswith(".") or entry.is_symlink() or not entry.is_dir():
                 continue
             profile_target = entry / "plugins" / PLUGIN_NAME
             if _is_safe_real_plugin_dir(profile_target) and not is_plugin_disabled_in_home(entry):
-                targets.append(profile_target)
+                candidate_profiles.append((entry.name, entry, profile_target))
 
-    # If invoked from an isolated profile without a root copy, include it if safe & not disabled.
+    plugin_owner_home = plugin_dir.parent.parent
+    invoked_from_profile = (
+        plugin_owner_home.parent.name == "profiles"
+        and _same_path(plugin_owner_home.parent.parent, resolved_home)
+    )
+
+    if candidate_profiles or invoked_from_profile:
+        if served_profiles is not None:
+            served: Optional[set[str]] = {
+                str(p).strip()
+                for p in served_profiles
+                if isinstance(p, str) and p.strip() and p.strip() != "default"
+            }
+        else:
+            served = detect_served_profiles(
+                resolved_home,
+                gateway_pid=pid,
+                runner=runner,
+                control_querier=control_querier,
+            )
+
+        if served is None:
+            raise UpdateError(
+                "ambiguous_targets",
+                "This Hermes home contains profile plugin folders and this gateway cannot confirm which profiles it serves. Update the plugin manually on this host.",
+                409,
+            )
+
+        if invoked_from_profile and plugin_owner_home.name not in served:
+            raise UpdateError(
+                "ambiguous_targets",
+                f"Profile '{plugin_owner_home.name}' is not listed among the profiles served by this gateway. Update the plugin manually on this host.",
+                409,
+            )
+
+        for prof_name, prof_dir, profile_target in candidate_profiles:
+            if prof_name not in served:
+                continue
+            if is_profile_standalone_in_home(prof_dir) or _profile_has_separate_live_gateway(prof_dir, pid):
+                raise UpdateError(
+                    "ambiguous_targets",
+                    f"Profile '{prof_name}' appears to run its own separate gateway, so this gateway refuses to modify its plugin files. Update the plugin manually on this host.",
+                    409,
+                )
+            targets.append(profile_target)
+
     if not targets and _is_safe_real_plugin_dir(plugin_dir) and not is_plugin_disabled_in_home(plugin_dir.parent.parent):
         targets.append(plugin_dir)
 
@@ -780,14 +1151,124 @@ def check_version_progression(
     return all_match, oldest
 
 
-def busy_work_phrase(live_sessions: int, background_tasks: int) -> str:
-    """Plain-English phrase describing running chats and/or background tasks."""
-    parts: list[str] = []
-    if live_sessions > 0:
-        parts.append(live_session_phrase(live_sessions))
-    if background_tasks > 0:
-        parts.append("1 background task" if background_tasks == 1 else f"{background_tasks} background tasks")
-    return " and ".join(parts) if parts else "running work"
+@dataclass(frozen=True)
+class ActiveWorkCounts:
+    chats: int = 0
+    background_tasks: int = 0
+    cron_jobs: int = 0
+    delegations: int = 0
+
+    @property
+    def is_busy(self) -> bool:
+        return (self.chats + self.background_tasks + self.cron_jobs + self.delegations) > 0
+
+    @property
+    def live_sessions_total(self) -> int:
+        return self.chats + self.cron_jobs
+
+    @property
+    def background_tasks_total(self) -> int:
+        return self.background_tasks + self.delegations
+
+    def phrase(self) -> str:
+        parts: list[str] = []
+        if self.chats > 0:
+            parts.append(live_session_phrase(self.chats))
+        if self.cron_jobs > 0:
+            parts.append("1 scheduled job" if self.cron_jobs == 1 else f"{self.cron_jobs} scheduled jobs")
+        if self.delegations > 0:
+            parts.append(
+                "1 background delegation" if self.delegations == 1 else f"{self.delegations} background delegations"
+            )
+        if self.background_tasks > 0:
+            parts.append(
+                "1 background task" if self.background_tasks == 1 else f"{self.background_tasks} background tasks"
+            )
+        if not parts:
+            return "running work"
+        if len(parts) == 1:
+            return parts[0]
+        return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def busy_work_phrase(
+    live_sessions: int,
+    background_tasks: int,
+    *,
+    cron_jobs: int = 0,
+    delegations: int = 0,
+) -> str:
+    """Plain-English phrase describing running chats, scheduled jobs, delegations, and background tasks."""
+    return ActiveWorkCounts(
+        chats=max(0, int(live_sessions)),
+        background_tasks=max(0, int(background_tasks)),
+        cron_jobs=max(0, int(cron_jobs)),
+        delegations=max(0, int(delegations)),
+    ).phrase()
+
+
+def classify_active_work_units(
+    units: Any,
+    *,
+    active_agents_total: int = 0,
+) -> ActiveWorkCounts:
+    """Classify Hermes ``active-work`` / ``_describe_active_work()`` entries into work counts."""
+    chats = 0
+    bg = 0
+    crons = 0
+    delegations = 0
+    if isinstance(units, (list, tuple)):
+        for unit in units:
+            if not isinstance(unit, dict):
+                chats += 1
+                continue
+            kind = str(unit.get("kind") or "").strip().lower()
+            if kind == "cron":
+                crons += 1
+            elif kind in ("delegation", "notice"):
+                delegations += 1
+            elif kind == "process":
+                bg += 1
+            else:
+                chats += 1
+    classified = chats + bg + crons + delegations
+    if active_agents_total > classified:
+        chats += active_agents_total - classified
+    return ActiveWorkCounts(chats=chats, background_tasks=bg, cron_jobs=crons, delegations=delegations)
+
+
+def _count_runner_active_work() -> ActiveWorkCounts:
+    """Inspect Hermes's live ``_ACTIVE_RUNNER`` for turns, cron jobs, delegations, and processes."""
+    try:
+        run_api = sys.modules.get("gateway.run_api")
+        runner = getattr(run_api, "_ACTIVE_RUNNER", None) if run_api is not None else None
+        if runner is None:
+            return ActiveWorkCounts()
+        desc_fn = getattr(runner, "_describe_active_work", None)
+        units = list(desc_fn()) if callable(desc_fn) else []
+        count_fn = getattr(runner, "_active_work_count", None)
+        total = int(count_fn()) if callable(count_fn) else len(units)
+        return classify_active_work_units(units, active_agents_total=total)
+    except Exception:
+        return ActiveWorkCounts()
+
+
+def _query_control_socket_active_work(
+    own_home: Path,
+    *,
+    expected_pid: Optional[int] = None,
+    control_querier: Optional[Callable[[Path, str], Optional[dict[str, Any]]]] = None,
+) -> Optional[ActiveWorkCounts]:
+    """Query Hermes's ``active-work`` control verb directly from the detached worker."""
+    querier = control_querier or (lambda h, v: query_control_socket(h, v))
+    res = querier(own_home, "active-work")
+    if not isinstance(res, dict):
+        return None
+    if expected_pid is not None and isinstance(res.get("pid"), int) and res["pid"] != expected_pid:
+        return None
+    units = res.get("active_work")
+    total = int(res.get("active_agents") or 0) if isinstance(res.get("active_agents"), int) else 0
+    return classify_active_work_units(units, active_agents_total=total)
 
 
 _SIBLING_MODULES = frozenset({"background_processes", "running_sessions", "session_metrics"})
@@ -945,20 +1426,43 @@ def _lock_file(plugin_dir: Path) -> Path:
     return _state_dir(plugin_dir) / LOCK_FILE_NAME
 
 
+def _cancel_flag(plugin_dir: Path) -> Path:
+    return _state_dir(plugin_dir) / CANCEL_FLAG_NAME
+
+
 def write_busy_snapshot(
     root_plugin_dir: Path,
     *,
     running_sessions: Optional[int] = None,
     background_tasks: Optional[int] = None,
+    cron_jobs: Optional[int] = None,
+    delegations: Optional[int] = None,
 ) -> dict[str, Any]:
     """Write current in-gateway active work counts so the detached worker can wait without swapping."""
-    rs_count = count_running_api_sessions() if running_sessions is None else max(0, int(running_sessions))
-    bg_count = count_active_background_tasks() if background_tasks is None else max(0, int(background_tasks))
+    runner_work = (
+        _count_runner_active_work()
+        if (running_sessions is None and background_tasks is None and cron_jobs is None and delegations is None)
+        else ActiveWorkCounts()
+    )
+    rs_count = (
+        max(count_running_api_sessions(), runner_work.chats)
+        if running_sessions is None
+        else max(0, int(running_sessions))
+    )
+    bg_count = (
+        max(count_active_background_tasks(), runner_work.background_tasks)
+        if background_tasks is None
+        else max(0, int(background_tasks))
+    )
+    cron_count = runner_work.cron_jobs if cron_jobs is None else max(0, int(cron_jobs))
+    deleg_count = runner_work.delegations if delegations is None else max(0, int(delegations))
     payload = {
         "pid": os.getpid(),
         "updated_at": time.time(),
         "running_sessions": rs_count,
         "background_tasks": bg_count,
+        "cron_jobs": cron_count,
+        "delegations": deleg_count,
     }
     try:
         _write_json_atomic(_busy_file(root_plugin_dir), payload)
@@ -967,26 +1471,59 @@ def write_busy_snapshot(
     return payload
 
 
-def _read_busy_snapshot(root_plugin_dir: Path) -> tuple[int, int]:
-    """Read fresh in-gateway busy counts ``(running_sessions, background_tasks)`` if available."""
+def _read_busy_snapshot_detailed(root_plugin_dir: Path) -> ActiveWorkCounts:
+    """Read fresh in-gateway active work counts from ``busy.json`` if available."""
     path = _busy_file(root_plugin_dir)
     if not path.is_file():
-        return 0, 0
+        return ActiveWorkCounts()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return 0, 0
+        return ActiveWorkCounts()
     if not isinstance(data, dict):
-        return 0, 0
+        return ActiveWorkCounts()
     updated_at = float(data.get("updated_at") or 0)
     if time.time() - updated_at > BUSY_SNAPSHOT_MAX_AGE_SECS:
-        return 0, 0
+        return ActiveWorkCounts()
     pid = data.get("pid")
     if isinstance(pid, int) and pid > 0 and not _pid_alive(pid):
-        return 0, 0
-    rs_count = max(0, int(data.get("running_sessions") or 0))
-    bg_count = max(0, int(data.get("background_tasks") or 0))
-    return rs_count, bg_count
+        return ActiveWorkCounts()
+    return ActiveWorkCounts(
+        chats=max(0, int(data.get("running_sessions") or 0)),
+        background_tasks=max(0, int(data.get("background_tasks") or 0)),
+        cron_jobs=max(0, int(data.get("cron_jobs") or 0)),
+        delegations=max(0, int(data.get("delegations") or 0)),
+    )
+
+
+def _read_busy_snapshot(root_plugin_dir: Path) -> tuple[int, int]:
+    """Read fresh in-gateway busy counts ``(running_sessions, background_tasks)`` if available."""
+    counts = _read_busy_snapshot_detailed(root_plugin_dir)
+    return counts.live_sessions_total, counts.background_tasks_total
+
+
+def _probe_combined_busy(
+    own_home: Path,
+    own_plugin_dir: Path,
+    *,
+    expected_pid: Optional[int] = None,
+    control_querier: Optional[Callable[[Path, str], Optional[dict[str, Any]]]] = None,
+) -> ActiveWorkCounts:
+    """Combine Hermes control-socket ``active-work`` (turns, crons, delegations, processes) with ``busy.json``."""
+    from_file = _read_busy_snapshot_detailed(own_plugin_dir)
+    from_sock = _query_control_socket_active_work(
+        own_home,
+        expected_pid=expected_pid,
+        control_querier=control_querier,
+    )
+    if from_sock is None:
+        return from_file
+    return ActiveWorkCounts(
+        chats=max(from_file.chats, from_sock.chats),
+        background_tasks=max(from_file.background_tasks, from_sock.background_tasks),
+        cron_jobs=max(from_file.cron_jobs, from_sock.cron_jobs),
+        delegations=max(from_file.delegations, from_sock.delegations),
+    )
 
 
 def _start_busy_monitor(
@@ -1021,22 +1558,15 @@ def record_plugin_loaded(
     fingerprint: Optional[str] = None,
     loaded_at: Optional[float] = None,
 ) -> Optional[Path]:
-    """Write ``.iris-update/loaded.json`` once ``register()`` completes successfully.
+    """Write ``<plugin_dir>/.iris-update/loaded.json`` once ``register()`` completes successfully.
 
-    The detached worker checks this marker after restarting the gateway so a plugin that
-    raises on import (while ``/health`` stays 200) is detected and rolled back automatically.
+    Writes strictly inside ``plugin_dir`` (never walking up to a parent root) so separate gateways
+    sharing one Hermes folder never overwrite each other's load markers.
     """
-    try:
-        hermes_home = resolve_hermes_home_from_plugin_dir(plugin_dir)
-        root_dir = hermes_home / "plugins" / PLUGIN_NAME
-        if not root_dir.is_dir():
-            root_dir = plugin_dir
-    except UpdateError:
-        root_dir = plugin_dir
-
+    target_dir = plugin_dir
     use_loaded_globals = False
     try:
-        use_loaded_globals = root_dir.resolve() == PLUGIN_DIR.resolve()
+        use_loaded_globals = target_dir.resolve() == PLUGIN_DIR.resolve()
     except OSError:
         pass
     ver = version
@@ -1046,11 +1576,11 @@ def record_plugin_loaded(
     if fp is None and use_loaded_globals and _BRIDGE_INFO:
         fp = getattr(_BRIDGE_INFO, "_LOADED_FINGERPRINT", None)
     if not ver and _BRIDGE_INFO:
-        ver = _BRIDGE_INFO.read_plugin_version(root_dir)
+        ver = _BRIDGE_INFO.read_plugin_version(target_dir)
     if not fp and _BRIDGE_INFO:
-        fp = _BRIDGE_INFO.compute_code_fingerprint(root_dir)
+        fp = _BRIDGE_INFO.compute_code_fingerprint(target_dir)
 
-    marker_path = _loaded_marker_file(root_dir)
+    marker_path = _loaded_marker_file(target_dir)
     payload = {
         "version": ver,
         "fingerprint": fp,
@@ -1080,8 +1610,46 @@ def _read_loaded_marker(root_plugin_dir: Path) -> Optional[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-def _linux_systemd_service_scope(cgroup_text: Optional[str] = None) -> Optional[str]:
-    """Return ``"user"`` or ``"system"`` if running inside a Linux systemd ``.service`` cgroup."""
+@dataclass(frozen=True)
+class SystemdUnitInfo:
+    unit_name: str
+    scope: str  # "system" | "user"
+    main_pid: Optional[int]
+    active_state: str
+    sub_state: str
+    load_state: str
+    restart_policy: str
+    restart_prevent_exit_status: str
+    restart_force_exit_status: str
+    success_exit_status: str
+    n_restarts: int = 0
+    start_limit_burst: Optional[int] = None
+    fragment_path: str = ""
+    result: str = ""
+
+
+@dataclass(frozen=True)
+class RestartPlan:
+    can_restart: bool
+    strategy: Optional[str] = None  # "systemd_inband" | "hermes_cli"
+    reason: Optional[str] = None
+    hermes_bin: Optional[str] = None
+    unit_name: Optional[str] = None
+    unit_scope: Optional[str] = None  # "system" | "user"
+    detach_mode: str = "direct"  # "systemd_user_service" | "systemd_system_service" | "direct"
+    main_pid: Optional[int] = None
+    n_restarts: int = 0
+
+
+def parse_systemd_cgroup_unit(cgroup_text: Optional[str] = None) -> Optional[tuple[str, str]]:
+    """Parse ``/proc/self/cgroup`` and return ``(scope, unit_name)`` if inside a systemd ``.service``.
+
+    - User services (e.g. ``.../user@1000.service/app.slice/my-gateway.service``) return
+      ``("user", "my-gateway.service")``.
+    - System services (e.g. ``/system.slice/my-gateway.service``) return
+      ``("system", "my-gateway.service")``.
+    - Non-service scopes (e.g. ``.../user@1000.service/session-2.scope``) return ``None``.
+    """
     if cgroup_text is None:
         if not sys.platform.startswith("linux"):
             return None
@@ -1089,15 +1657,382 @@ def _linux_systemd_service_scope(cgroup_text: Optional[str] = None) -> Optional[
             cgroup_text = Path("/proc/self/cgroup").read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None
+
+    # Prefer unified cgroup v2 (`0::...`), then `name=systemd:...`, then any `.service` line.
+    ordered_paths: list[str] = []
+    fallback_paths: list[str] = []
     for line in cgroup_text.splitlines():
-        parts = line.split(":", 2)
-        path = parts[2].strip() if len(parts) == 3 else line.strip()
-        if ".service" not in path:
+        stripped = line.strip()
+        if not stripped:
             continue
-        if "/user.slice" in path or "/user@" in path:
-            return "user"
-        return "system"
+        parts = stripped.split(":", 2)
+        if len(parts) == 3:
+            hier, ctrl, path = parts[0], parts[1], parts[2].strip()
+            if hier == "0" and ctrl == "":
+                ordered_paths.insert(0, path)
+            elif "systemd" in ctrl:
+                ordered_paths.append(path)
+            else:
+                fallback_paths.append(path)
+        else:
+            fallback_paths.append(stripped)
+
+    for path in ordered_paths + fallback_paths:
+        segments = [seg for seg in path.split("/") if seg]
+        user_mgr_idx: Optional[int] = None
+        for idx, seg in enumerate(segments):
+            if USER_MANAGER_UNIT_RE.match(seg):
+                user_mgr_idx = idx
+                break
+        if user_mgr_idx is not None:
+            after = [seg for seg in segments[user_mgr_idx + 1 :] if seg.endswith(".service")]
+            if not after:
+                continue
+            unit_name = after[-1]
+            if UNIT_NAME_RE.match(unit_name):
+                return ("user", unit_name)
+            continue
+        service_segs = [seg for seg in segments if seg.endswith(".service")]
+        if service_segs:
+            unit_name = service_segs[-1]
+            if UNIT_NAME_RE.match(unit_name):
+                return ("system", unit_name)
     return None
+
+
+def _linux_systemd_service_scope(cgroup_text: Optional[str] = None) -> Optional[str]:
+    """Return ``"user"`` or ``"system"`` if running inside a Linux systemd ``.service`` cgroup."""
+    parsed = parse_systemd_cgroup_unit(cgroup_text)
+    return parsed[0] if parsed is not None else None
+
+
+def _secure_user_runtime_dir(path: Path, uid: int) -> bool:
+    """True only when ``path`` is a real absolute directory owned by ``uid`` and not group/world-writable."""
+    try:
+        st = path.lstat()
+        return (
+            path.is_absolute()
+            and stat.S_ISDIR(st.st_mode)
+            and st.st_uid == uid
+            and (st.st_mode & 0o022) == 0
+        )
+    except OSError:
+        return False
+
+
+def systemd_user_bus_env(
+    base_env: Optional[dict[str, str]] = None,
+    *,
+    uid: Optional[int] = None,
+    runtime_dir_override: Optional[Path] = None,
+) -> Optional[dict[str, str]]:
+    """Build an environment pointing at this user's running ``user@<uid>.service`` D-Bus socket.
+
+    System services with ``User=<someone>`` do not inherit ``XDG_RUNTIME_DIR`` or
+    ``DBUS_SESSION_BUS_ADDRESS``. When lingering is enabled and ``/run/user/<uid>/bus`` is present
+    and owned by this user, deriving both variables lets ``systemd-run --user --collect`` spawn a
+    transient service under ``user@<uid>.service`` without root. Returns ``None`` when the user
+    runtime directory or bus socket is absent or untrusted.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    if runtime_dir_override is None:
+        if not sys.platform.startswith("linux") or not hasattr(os, "getuid"):
+            return None
+        eff_uid = os.getuid() if uid is None else uid
+        configured = env.get("XDG_RUNTIME_DIR", "").strip()
+        if configured and _secure_user_runtime_dir(Path(configured), eff_uid):
+            runtime_dir = Path(configured)
+        else:
+            runtime_dir = Path(f"/run/user/{eff_uid}")
+            if not _secure_user_runtime_dir(runtime_dir, eff_uid):
+                return None
+    else:
+        eff_uid = (os.getuid() if hasattr(os, "getuid") else 0) if uid is None else uid
+        runtime_dir = Path(runtime_dir_override)
+        if not runtime_dir.is_dir() or runtime_dir.is_symlink():
+            return None
+
+    bus_path = runtime_dir / "bus"
+    try:
+        bus_st = bus_path.lstat()
+    except OSError:
+        return None
+    if runtime_dir_override is None:
+        if not stat.S_ISSOCK(bus_st.st_mode) or bus_st.st_uid != eff_uid:
+            return None
+    env["XDG_RUNTIME_DIR"] = str(runtime_dir)
+    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus_path}"
+    return env
+
+
+def systemd_user_manager_available(
+    *,
+    env_provider: Callable[[], Optional[dict[str, str]]] = systemd_user_bus_env,
+    systemctl_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemctl"),
+    runner: Optional[Callable[..., Any]] = None,
+    use_cache: bool = True,
+) -> tuple[bool, Optional[str]]:
+    """Verify the user's systemd service manager (``user@<uid>.service``) is running and reachable."""
+    global _USER_MANAGER_PROBE_CACHE
+    use_default = (
+        use_cache
+        and env_provider is systemd_user_bus_env
+        and runner is None
+    )
+    if use_default:
+        with _USER_MANAGER_PROBE_LOCK:
+            cached_at, cached_ok, cached_reason = _USER_MANAGER_PROBE_CACHE
+            if cached_at > 0.0 and (time.monotonic() - cached_at) < USER_MANAGER_PROBE_TTL_SECS:
+                return cached_ok, cached_reason
+
+    user_env = env_provider()
+    if user_env is None:
+        reason = (
+            "This gateway runs under systemd, but no running user systemd manager was found "
+            "(the user runtime bus under /run/user/<uid>/bus is absent). Enable lingering for "
+            "this user (for example: sudo loginctl enable-linger <user>) or update the plugin manually on this host."
+        )
+        if use_default:
+            with _USER_MANAGER_PROBE_LOCK:
+                _USER_MANAGER_PROBE_CACHE = (time.monotonic(), False, reason)
+        return False, reason
+
+    systemctl_bin = systemctl_finder()
+    if systemctl_bin:
+        run_fn = runner or subprocess.run
+        try:
+            proc = run_fn(
+                [systemctl_bin, "--user", "show", "--property=Version"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=5.0,
+                env=user_env,
+                check=False,
+            )
+            if getattr(proc, "returncode", 1) != 0:
+                err = (getattr(proc, "stderr", "") or "").strip()
+                detail = f" ({err[:140]})" if err else ""
+                reason = (
+                    f"The user systemd manager is not reachable{detail}. "
+                    "Enable lingering for this user or update the plugin manually on this host."
+                )
+                if use_default:
+                    with _USER_MANAGER_PROBE_LOCK:
+                        _USER_MANAGER_PROBE_CACHE = (time.monotonic(), False, reason)
+                return False, reason
+        except Exception as exc:
+            reason = f"Could not reach the user systemd manager ({exc}). Update the plugin manually on this host."
+            if use_default:
+                with _USER_MANAGER_PROBE_LOCK:
+                    _USER_MANAGER_PROBE_CACHE = (time.monotonic(), False, reason)
+            return False, reason
+
+    if use_default:
+        with _USER_MANAGER_PROBE_LOCK:
+            _USER_MANAGER_PROBE_CACHE = (time.monotonic(), True, None)
+    return True, None
+
+
+def parse_systemctl_show_output(text: str, *, unit_name: str, scope: str) -> SystemdUnitInfo:
+    """Parse ``systemctl show`` ``Key=Value`` output into :class:`SystemdUnitInfo`."""
+    props: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        if "=" not in raw_line:
+            continue
+        key, val = raw_line.split("=", 1)
+        props[key.strip()] = val.strip()
+
+    def _opt_int(key: str) -> Optional[int]:
+        raw = props.get(key, "").strip()
+        if not raw or not raw.isdigit():
+            return None
+        val = int(raw)
+        return val if val > 0 else None
+
+    raw_nrestarts = props.get("NRestarts", "0").strip()
+    n_restarts = int(raw_nrestarts) if raw_nrestarts.isdigit() else 0
+
+    return SystemdUnitInfo(
+        unit_name=props.get("Id") or unit_name,
+        scope=scope,
+        main_pid=_opt_int("MainPID"),
+        active_state=props.get("ActiveState", ""),
+        sub_state=props.get("SubState", ""),
+        load_state=props.get("LoadState", ""),
+        restart_policy=props.get("Restart", ""),
+        restart_prevent_exit_status=props.get("RestartPreventExitStatus", ""),
+        restart_force_exit_status=props.get("RestartForceExitStatus", ""),
+        success_exit_status=props.get("SuccessExitStatus", ""),
+        n_restarts=n_restarts,
+        start_limit_burst=_opt_int("StartLimitBurst"),
+        fragment_path=props.get("FragmentPath", ""),
+        result=props.get("Result", ""),
+    )
+
+
+def inspect_systemd_unit(
+    unit_name: str,
+    scope: str,
+    *,
+    systemctl_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemctl"),
+    user_env_provider: Callable[[], Optional[dict[str, str]]] = systemd_user_bus_env,
+    runner: Optional[Callable[..., Any]] = None,
+) -> Optional[SystemdUnitInfo]:
+    """Read-only ``systemctl show`` for ``unit_name`` in ``scope`` (never uses ``sudo``)."""
+    if not UNIT_NAME_RE.match(unit_name) or scope not in ("system", "user"):
+        return None
+    systemctl_bin = systemctl_finder()
+    if not systemctl_bin:
+        return None
+    cmd = [systemctl_bin]
+    env: Optional[dict[str, str]] = None
+    if scope == "user":
+        env = user_env_provider()
+        if env is None:
+            return None
+        cmd.append("--user")
+    cmd.extend(["show", unit_name, "--no-pager", f"--property={','.join(SYSTEMD_SHOW_PROPERTIES)}"])
+    run_fn = runner or subprocess.run
+    try:
+        proc = run_fn(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5.0,
+            env=env,
+            check=False,
+        )
+    except Exception:
+        return None
+    if getattr(proc, "returncode", 1) != 0:
+        return None
+    return parse_systemctl_show_output(getattr(proc, "stdout", "") or "", unit_name=unit_name, scope=scope)
+
+
+def _parse_exit_status_tokens(raw: str) -> set[str]:
+    tokens: set[str] = set()
+    for part in (raw or "").split():
+        tok = part.strip().upper()
+        if tok:
+            tokens.add(tok)
+    return tokens
+
+
+def unit_restarts_on_exit_75(info: SystemdUnitInfo) -> bool:
+    """Return True iff systemd will restart ``info`` when its main process exits with code 75 (EX_TEMPFAIL)."""
+    prevent = _parse_exit_status_tokens(info.restart_prevent_exit_status)
+    if "75" in prevent or "TEMPFAIL" in prevent or "EX_TEMPFAIL" in prevent:
+        return False
+    force = _parse_exit_status_tokens(info.restart_force_exit_status)
+    if "75" in force or "TEMPFAIL" in force or "EX_TEMPFAIL" in force:
+        return True
+    restart = (info.restart_policy or "").strip().lower()
+    success = _parse_exit_status_tokens(info.success_exit_status)
+    is_success_75 = "75" in success or "TEMPFAIL" in success or "EX_TEMPFAIL" in success
+    if restart == "always":
+        return True
+    if restart == "on-failure":
+        return not is_success_75
+    if restart == "on-success":
+        return is_success_75
+    return False
+
+
+def read_process_start_time(pid: int, *, proc_stat_reader: Optional[Callable[[int], Optional[str]]] = None) -> Optional[int]:
+    """Read kernel ``starttime`` (field 22 of ``/proc/<pid>/stat``) to detect PID reuse on Linux."""
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    if proc_stat_reader is not None:
+        raw = proc_stat_reader(pid)
+    else:
+        if not sys.platform.startswith("linux"):
+            return None
+        try:
+            raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    if not raw:
+        return None
+    rparen = raw.rfind(")")
+    if rparen < 0:
+        return None
+    fields = raw[rparen + 1 :].split()
+    # Field 3 is fields[0] (state); field 22 is fields[19] (starttime in clock ticks since boot).
+    if len(fields) <= 19:
+        return None
+    try:
+        return int(fields[19])
+    except ValueError:
+        return None
+
+
+def verify_gateway_process_identity(
+    expected_pid: int,
+    expected_start_time: Optional[int],
+    *,
+    unit_name: Optional[str] = None,
+    unit_scope: Optional[str] = None,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
+    start_time_reader: Callable[[int], Optional[int]] = read_process_start_time,
+    pid_alive_fn: Optional[Callable[[Any], bool]] = None,
+) -> tuple[bool, Optional[str]]:
+    """Verify ``expected_pid`` is STILL the exact gateway process before sending any signal."""
+    alive_fn = pid_alive_fn or _pid_alive
+    if not isinstance(expected_pid, int) or expected_pid <= 1:
+        return False, "No valid gateway process id was recorded."
+    if not alive_fn(expected_pid):
+        return False, f"Gateway process {expected_pid} is no longer running."
+    if expected_start_time is not None:
+        actual_start = start_time_reader(expected_pid)
+        if actual_start is None or actual_start != expected_start_time:
+            return (
+                False,
+                f"Process id {expected_pid} no longer belongs to the original gateway (start time changed).",
+            )
+    if unit_name and unit_scope:
+        info = unit_inspector(unit_name, unit_scope)
+        if info is None:
+            return False, f"Could not inspect systemd unit '{unit_name}' before signalling."
+        if info.main_pid != expected_pid:
+            return (
+                False,
+                f"Systemd unit '{unit_name}' MainPID changed (expected {expected_pid}, found {info.main_pid}).",
+            )
+    return True, None
+
+
+def _is_hermes_recognized_systemd_unit(unit_name: str, scope: str, own_home: Optional[Path] = None) -> bool:
+    """Return True only when Hermes itself recognises ``unit_name`` at ``scope`` as its installed service."""
+    _ = own_home
+    if scope == "system" and hasattr(os, "geteuid") and os.geteuid() != 0:
+        return False
+    try:
+        import hermes_cli.gateway as hg
+
+        svc_name = hg.get_service_name()
+        if f"{svc_name}.service" != unit_name:
+            return False
+        unit_path = hg.get_systemd_unit_path(system=(scope == "system"))
+        if not unit_path.is_file():
+            return False
+        installed_fn = getattr(hg, "_systemd_unit_installed", None)
+        if callable(installed_fn) and not installed_fn():
+            return False
+        return True
+    except Exception:
+        pass
+    # Conservative fallback when hermes_cli is not importable: only the default canonical unit file.
+    if unit_name != "hermes-gateway.service":
+        return False
+    if scope == "system":
+        return Path("/etc/systemd/system/hermes-gateway.service").is_file()
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg) if xdg else (Path.home() / ".config")
+    return (base / "systemd" / "user" / "hermes-gateway.service").is_file()
 
 
 def _windows_job_blocks_breakaway() -> bool:
@@ -1189,7 +2124,9 @@ def _detach_capability(
     *,
     systemd_scope_fn: Callable[[], Optional[str]] = _linux_systemd_service_scope,
     systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    user_manager_checker: Callable[[], tuple[bool, Optional[str]]] = systemd_user_manager_available,
     windows_blocked_fn: Callable[[], bool] = _windows_job_blocks_breakaway,
+    euid_fn: Optional[Callable[[], int]] = None,
 ) -> tuple[bool, Optional[str]]:
     """Verify the worker can outlive the gateway under the active service manager."""
     scope = systemd_scope_fn()
@@ -1199,11 +2136,11 @@ def _detach_capability(
                 False,
                 "This gateway runs inside a systemd service and systemd-run was not found to launch an independent update worker. Update the plugin manually on this host.",
             )
-        if scope == "system" and hasattr(os, "geteuid") and os.geteuid() != 0:
-            return (
-                False,
-                "This gateway runs as a non-root systemd system service and cannot launch a separate systemd scope. Update the plugin manually on this host.",
-            )
+        euid = euid_fn() if euid_fn is not None else (os.geteuid() if hasattr(os, "geteuid") else 0)
+        if scope == "user" or (scope == "system" and euid != 0):
+            mgr_ok, mgr_reason = user_manager_checker()
+            if not mgr_ok:
+                return False, mgr_reason
     if windows_blocked_fn():
         return (
             False,
@@ -1232,21 +2169,159 @@ def find_hermes_cli() -> Optional[str]:
     return None
 
 
+def resolve_restart_plan(
+    *,
+    own_home: Optional[Path] = None,
+    gateway_pid: Optional[int] = None,
+    hermes_finder: Callable[[], Optional[str]] = find_hermes_cli,
+    cgroup_unit_fn: Callable[[], Optional[tuple[str, str]]] = parse_systemd_cgroup_unit,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
+    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    user_manager_checker: Callable[[], tuple[bool, Optional[str]]] = systemd_user_manager_available,
+    hermes_unit_recognizer: Callable[[str, str, Optional[Path]], bool] = _is_hermes_recognized_systemd_unit,
+    windows_blocked_fn: Callable[[], bool] = _windows_job_blocks_breakaway,
+    detach_checker: Optional[Callable[[], tuple[bool, Optional[str]]]] = None,
+    euid_fn: Optional[Callable[[], int]] = None,
+) -> RestartPlan:
+    """Determine how this gateway can safely detach its update worker and restart under its supervisor."""
+    pid = os.getpid() if gateway_pid is None else gateway_pid
+    euid = euid_fn() if euid_fn is not None else (os.geteuid() if hasattr(os, "geteuid") else 0)
+    cgroup_unit = cgroup_unit_fn()
+
+    if cgroup_unit is not None:
+        scope, unit_name = cgroup_unit
+        if detach_checker is not None:
+            can_detach, detach_reason = detach_checker()
+            if not can_detach:
+                return RestartPlan(can_restart=False, reason=detach_reason, unit_name=unit_name, unit_scope=scope)
+            detach_mode = "systemd_system_service" if (scope == "system" and euid == 0) else "systemd_user_service"
+        else:
+            if systemd_run_finder() is None:
+                return RestartPlan(
+                    can_restart=False,
+                    reason=(
+                        "This gateway runs inside a systemd service and systemd-run was not found to launch "
+                        "an independent update worker. Update the plugin manually on this host."
+                    ),
+                    unit_name=unit_name,
+                    unit_scope=scope,
+                )
+            if scope == "user" or (scope == "system" and euid != 0):
+                mgr_ok, mgr_reason = user_manager_checker()
+                if not mgr_ok:
+                    return RestartPlan(can_restart=False, reason=mgr_reason, unit_name=unit_name, unit_scope=scope)
+                detach_mode = "systemd_user_service"
+            else:
+                detach_mode = "systemd_system_service"
+
+        info = unit_inspector(unit_name, scope)
+        if info is None or (info.load_state and info.load_state != "loaded"):
+            return RestartPlan(
+                can_restart=False,
+                reason=(
+                    f"Could not inspect systemd unit '{unit_name}' to verify how this gateway is supervised. "
+                    "Update the plugin manually on this host."
+                ),
+                unit_name=unit_name,
+                unit_scope=scope,
+            )
+        if info.main_pid != pid:
+            return RestartPlan(
+                can_restart=False,
+                reason=(
+                    f"This gateway (PID {pid}) is not the MainPID of systemd unit '{unit_name}' "
+                    f"(MainPID={info.main_pid or 'none'}), so it cannot safely restart itself. "
+                    "Update the plugin manually on this host."
+                ),
+                unit_name=unit_name,
+                unit_scope=scope,
+            )
+
+        hermes_bin = hermes_finder()
+        # Keep `hermes gateway restart` ONLY when Hermes itself recognises this exact unit and can operate it.
+        if (
+            hermes_bin is not None
+            and not (scope == "system" and euid != 0)
+            and hermes_unit_recognizer(unit_name, scope, own_home)
+        ):
+            return RestartPlan(
+                can_restart=True,
+                strategy="hermes_cli",
+                hermes_bin=hermes_bin,
+                unit_name=unit_name,
+                unit_scope=scope,
+                detach_mode=detach_mode,
+                main_pid=info.main_pid,
+                n_restarts=info.n_restarts,
+            )
+
+        # Custom systemd unit (Case 1 non-root system service, Case 2 custom user unit, etc.):
+        # never use `hermes gateway restart`; use Hermes's in-band restart (control socket / SIGUSR1 -> exit 75).
+        if not unit_restarts_on_exit_75(info):
+            return RestartPlan(
+                can_restart=False,
+                reason=(
+                    f"Systemd unit '{unit_name}' is not configured to restart automatically after exit code 75 "
+                    f"(Restart={info.restart_policy or 'no'}). Update the plugin manually on this host."
+                ),
+                unit_name=unit_name,
+                unit_scope=scope,
+            )
+        return RestartPlan(
+            can_restart=True,
+            strategy="systemd_inband",
+            hermes_bin=hermes_bin,
+            unit_name=unit_name,
+            unit_scope=scope,
+            detach_mode=detach_mode,
+            main_pid=info.main_pid,
+            n_restarts=info.n_restarts,
+        )
+
+    # Non-systemd environments (Windows, macOS launchd, manual Linux): keep `hermes gateway restart`.
+    hermes_bin = hermes_finder()
+    if hermes_bin is None:
+        return RestartPlan(
+            can_restart=False,
+            reason="Cannot restart this gateway automatically (the hermes command was not found on this host).",
+        )
+    if detach_checker is not None:
+        can_detach, detach_reason = detach_checker()
+        if not can_detach:
+            return RestartPlan(can_restart=False, reason=detach_reason)
+    elif windows_blocked_fn():
+        return RestartPlan(
+            can_restart=False,
+            reason="This gateway runs inside a Windows service job that blocks detached update workers. Update the plugin manually on this host.",
+        )
+    return RestartPlan(can_restart=True, strategy="hermes_cli", hermes_bin=hermes_bin, detach_mode="direct")
+
+
 def restart_capability(
     hermes_finder: Callable[[], Optional[str]] = find_hermes_cli,
     *,
-    detach_checker: Callable[[], tuple[bool, Optional[str]]] = _detach_capability,
+    detach_checker: Optional[Callable[[], tuple[bool, Optional[str]]]] = None,
+    cgroup_unit_fn: Callable[[], Optional[tuple[str, str]]] = parse_systemd_cgroup_unit,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
+    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    user_manager_checker: Callable[[], tuple[bool, Optional[str]]] = systemd_user_manager_available,
+    hermes_unit_recognizer: Callable[[str, str, Optional[Path]], bool] = _is_hermes_recognized_systemd_unit,
+    windows_blocked_fn: Callable[[], bool] = _windows_job_blocks_breakaway,
+    euid_fn: Optional[Callable[[], int]] = None,
 ) -> tuple[bool, Optional[str]]:
     """Return ``(can_restart, reason_if_not)``."""
-    if hermes_finder() is None:
-        return (
-            False,
-            "Cannot restart this gateway automatically (the hermes command was not found on this host).",
-        )
-    can_detach, detach_reason = detach_checker()
-    if not can_detach:
-        return False, detach_reason
-    return True, None
+    plan = resolve_restart_plan(
+        hermes_finder=hermes_finder,
+        detach_checker=detach_checker,
+        cgroup_unit_fn=cgroup_unit_fn,
+        unit_inspector=unit_inspector,
+        systemd_run_finder=systemd_run_finder,
+        user_manager_checker=user_manager_checker,
+        hermes_unit_recognizer=hermes_unit_recognizer,
+        windows_blocked_fn=windows_blocked_fn,
+        euid_fn=euid_fn,
+    )
+    return plan.can_restart, plan.reason
 
 
 # ---------------------------------------------------------------------------
@@ -1317,6 +2392,7 @@ def _pid_alive(pid: Any) -> bool:
 def _sanitize_public_state(raw: dict[str, Any]) -> dict[str, Any]:
     """Build the client-safe update status payload (no host paths, no commands)."""
     status = str(raw.get("status") or "idle")
+    swapped = bool(raw.get("swapped"))
     out: dict[str, Any] = {
         "status": status,
         "job_id": raw.get("job_id"),
@@ -1327,6 +2403,7 @@ def _sanitize_public_state(raw: dict[str, Any]) -> dict[str, Any]:
         "live_sessions": raw.get("live_sessions"),
         "background_tasks": raw.get("background_tasks"),
         "can_interrupt": status == "waiting_for_idle",
+        "can_cancel": status in CANCELLABLE_STATUSES and not swapped,
         "updated_at": raw.get("updated_at"),
     }
     return out
@@ -1343,22 +2420,42 @@ def _read_raw_state_file(root_dir: Path) -> Optional[dict[str, Any]]:
         return None
 
 
+def _is_worker_alive(
+    data: dict[str, Any],
+    *,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
+) -> bool:
+    worker_pid = data.get("worker_pid")
+    if isinstance(worker_pid, int) and worker_pid > 0 and _pid_alive(worker_pid):
+        return True
+    worker_unit = data.get("worker_unit")
+    worker_unit_scope = data.get("worker_unit_scope")
+    if isinstance(worker_unit, str) and worker_unit and worker_unit_scope in ("user", "system"):
+        info = unit_inspector(worker_unit, worker_unit_scope)
+        if info is not None and info.active_state in ("active", "activating"):
+            return True
+    return False
+
+
 def reconcile_interrupted_update(
     plugin_dir: Path = PLUGIN_DIR,
     *,
     loaded_version: Optional[str] = None,
     loaded_fingerprint: Optional[str] = None,
     force_dead_worker: bool = False,
+    own_home: Optional[Path] = None,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
 ) -> Optional[dict[str, Any]]:
     """Reconcile an active update whose detached worker died unexpectedly.
 
     - If the running gateway already loaded ``to_fingerprint``, mark ``updated`` and clean up.
+    - If cancelled before swapping, mark ``cancelled`` and clean up.
     - If backups exist for swapped targets, actually restore every target from backup and mark
       ``failed_restored`` (never claim ``failed_restored`` unless restoration actually happened).
     - If no backup exists to restore, mark ``failed`` honestly.
     """
     try:
-        hermes_home = resolve_hermes_home_from_plugin_dir(plugin_dir)
+        hermes_home = resolve_own_hermes_home(plugin_dir, process_home=own_home)
         root_dir = hermes_home / "plugins" / PLUGIN_NAME
         if not root_dir.is_dir():
             root_dir = plugin_dir
@@ -1372,11 +2469,12 @@ def reconcile_interrupted_update(
 
     status = data.get("status")
     worker_pid = data.get("worker_pid")
+    worker_unit = data.get("worker_unit")
     started_at = float(data.get("started_at") or 0)
     if status not in ACTIVE_STATUSES:
         return data
     if not force_dead_worker:
-        if not worker_pid or _pid_alive(worker_pid):
+        if (not worker_pid and not worker_unit) or _is_worker_alive(data, unit_inspector=unit_inspector):
             return data
         # Allow a brief startup grace window only before the worker transitions past queued/downloading.
         if status in ("downloading", "queued") and (time.time() - started_at <= 3.0):
@@ -1408,14 +2506,19 @@ def reconcile_interrupted_update(
             pass
         return data
 
-    # Case 2: Files were never swapped yet (e.g., died during download/wait before swap).
+    # Case 2: Files were never swapped yet (cancelled or died during download/wait before swap).
     if not data.get("swapped"):
+        was_cancelled = _cancel_flag(root_dir).is_file()
         _cleanup_work_artifacts(root_dir, targets)
-        data["status"] = "failed_restored"
-        data["message"] = (
-            "The bridge plugin update worker stopped before changing any installed files. "
-            "The previous bridge plugin is still in place."
-        )
+        if was_cancelled:
+            data["status"] = "cancelled"
+            data["message"] = "Bridge plugin update cancelled. The previous bridge plugin was kept."
+        else:
+            data["status"] = "failed_restored"
+            data["message"] = (
+                "The bridge plugin update worker stopped before changing any installed files. "
+                "The previous bridge plugin is still in place."
+            )
         data["updated_at"] = int(time.time())
         try:
             _write_json_atomic(path, data)
@@ -1454,21 +2557,99 @@ def reconcile_interrupted_update(
     return data
 
 
-def read_update_state(plugin_dir: Path = PLUGIN_DIR) -> Optional[dict[str, Any]]:
-    """Read durable update state from ``<root_plugin_dir>/.iris-update/state.json``."""
-    return reconcile_interrupted_update(plugin_dir)
+def read_update_state(
+    plugin_dir: Path = PLUGIN_DIR,
+    *,
+    own_home: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    """Read durable update state from ``<own_plugin_dir>/.iris-update/state.json``."""
+    return reconcile_interrupted_update(plugin_dir, own_home=own_home)
+
+
+def evaluate_self_update_capability(
+    plugin_dir: Path = PLUGIN_DIR,
+    *,
+    own_home: Optional[Path] = None,
+    served_profiles: Optional[Any] = None,
+    gateway_pid: Optional[int] = None,
+    runner: Any = None,
+    control_querier: Optional[Callable[[Path, str], Optional[dict[str, Any]]]] = None,
+    hermes_finder: Callable[[], Optional[str]] = find_hermes_cli,
+    detach_checker: Optional[Callable[[], tuple[bool, Optional[str]]]] = None,
+    cgroup_unit_fn: Callable[[], Optional[tuple[str, str]]] = parse_systemd_cgroup_unit,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
+    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    user_manager_checker: Callable[[], tuple[bool, Optional[str]]] = systemd_user_manager_available,
+    hermes_unit_recognizer: Callable[[str, str, Optional[Path]], bool] = _is_hermes_recognized_systemd_unit,
+    windows_blocked_fn: Callable[[], bool] = _windows_job_blocks_breakaway,
+    euid_fn: Optional[Callable[[], int]] = None,
+) -> tuple[bool, Optional[str], Optional[RestartPlan], list[Path]]:
+    """Verify BOTH unambiguous plugin ownership AND safe supervisor restart + worker detachment."""
+    try:
+        resolved_home = resolve_own_hermes_home(plugin_dir, process_home=own_home)
+        targets = discover_target_plugin_dirs(
+            plugin_dir,
+            own_home=resolved_home,
+            served_profiles=served_profiles,
+            gateway_pid=gateway_pid,
+            runner=runner,
+            control_querier=control_querier,
+        )
+    except UpdateError as exc:
+        return False, exc.message, None, []
+    if not targets:
+        return False, "No enabled iris-gateway-bridge plugin folder was found to update.", None, []
+
+    plan = resolve_restart_plan(
+        own_home=resolved_home,
+        gateway_pid=gateway_pid,
+        hermes_finder=hermes_finder,
+        detach_checker=detach_checker,
+        cgroup_unit_fn=cgroup_unit_fn,
+        unit_inspector=unit_inspector,
+        systemd_run_finder=systemd_run_finder,
+        user_manager_checker=user_manager_checker,
+        hermes_unit_recognizer=hermes_unit_recognizer,
+        windows_blocked_fn=windows_blocked_fn,
+        euid_fn=euid_fn,
+    )
+    if not plan.can_restart:
+        return False, plan.reason, plan, targets
+    return True, None, plan, targets
 
 
 def public_capability_and_state(
     plugin_dir: Path = PLUGIN_DIR,
     hermes_finder: Callable[[], Optional[str]] = find_hermes_cli,
+    *,
+    own_home: Optional[Path] = None,
+    served_profiles: Optional[Any] = None,
+    gateway_pid: Optional[int] = None,
+    cgroup_unit_fn: Callable[[], Optional[tuple[str, str]]] = parse_systemd_cgroup_unit,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
+    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    user_manager_checker: Callable[[], tuple[bool, Optional[str]]] = systemd_user_manager_available,
+    hermes_unit_recognizer: Callable[[str, str, Optional[Path]], bool] = _is_hermes_recognized_systemd_unit,
+    euid_fn: Optional[Callable[[], int]] = None,
 ) -> dict[str, Any]:
     """Summary embedded in ``bridge_info.bridge_meta()`` for approvals and status calls."""
-    can_restart, reason = restart_capability(hermes_finder)
+    can_restart, reason, _plan, _targets = evaluate_self_update_capability(
+        plugin_dir,
+        own_home=own_home,
+        served_profiles=served_profiles,
+        gateway_pid=gateway_pid,
+        hermes_finder=hermes_finder,
+        cgroup_unit_fn=cgroup_unit_fn,
+        unit_inspector=unit_inspector,
+        systemd_run_finder=systemd_run_finder,
+        user_manager_checker=user_manager_checker,
+        hermes_unit_recognizer=hermes_unit_recognizer,
+        euid_fn=euid_fn,
+    )
     info: dict[str, Any] = {"self_update": can_restart}
     if not can_restart and reason:
         info["self_update_reason"] = reason
-    state = read_update_state(plugin_dir)
+    state = read_update_state(plugin_dir, own_home=own_home)
     if state is not None:
         info["update_state"] = _sanitize_public_state(state)
     return info
@@ -1579,7 +2760,11 @@ def _cleanup_work_artifacts(root_plugin_dir: Path, targets: list[Path]) -> None:
     for target in targets:
         shutil.rmtree(_state_dir(target) / BACKUP_DIR_NAME, ignore_errors=True)
     shutil.rmtree(_state_dir(root_plugin_dir) / STAGING_DIR_NAME, ignore_errors=True)
-    for extra in (_interrupt_flag(root_plugin_dir), _busy_file(root_plugin_dir)):
+    for extra in (
+        _interrupt_flag(root_plugin_dir),
+        _cancel_flag(root_plugin_dir),
+        _busy_file(root_plugin_dir),
+    ):
         try:
             extra.unlink()
         except FileNotFoundError:
@@ -1591,15 +2776,20 @@ def _cleanup_work_artifacts(root_plugin_dir: Path, targets: list[Path]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _default_run_restart(hermes_bin: str, interrupt: bool) -> tuple[int, str]:
+def _default_run_restart(hermes_bin: str, interrupt: bool, *, hermes_home: Optional[str] = None) -> tuple[int, str]:
     cmd = [hermes_bin, "gateway", "restart"]
     if interrupt:
         cmd.append("--yes")
+    env = dict(os.environ)
+    env.pop("_HERMES_GATEWAY", None)
+    if hermes_home:
+        env["HERMES_HOME"] = hermes_home
     kwargs: dict[str, Any] = {
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
         "text": True,
         "timeout": RESTART_COMMAND_TIMEOUT_SECS,
+        "env": env,
     }
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -1610,6 +2800,82 @@ def _default_run_restart(hermes_bin: str, interrupt: bool) -> tuple[int, str]:
         return 1, "Gateway restart command timed out."
     except Exception as exc:
         return 1, f"Could not run gateway restart command: {exc}"
+
+
+def _default_send_signal(pid: int, sig: int) -> None:
+    os.kill(pid, sig)
+
+
+def _trigger_inband_restart(
+    *,
+    target_pid: int,
+    target_start_time: Optional[int],
+    own_home: Path,
+    unit_name: str,
+    unit_scope: str,
+    interrupt: bool,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
+    start_time_reader: Callable[[int], Optional[int]] = read_process_start_time,
+    pid_alive_fn: Optional[Callable[[Any], bool]] = None,
+    control_querier: Optional[Callable[..., Optional[dict[str, Any]]]] = None,
+    signal_sender: Callable[[int, int], None] = _default_send_signal,
+) -> tuple[bool, Optional[str]]:
+    """Trigger Hermes's own in-band service restart (control socket or SIGUSR1 -> exit 75).
+
+    Always verifies that ``target_pid`` still matches ``target_start_time`` and the systemd unit's
+    ``MainPID`` immediately before issuing a control request or sending a signal.
+    """
+    ok, err = verify_gateway_process_identity(
+        target_pid,
+        target_start_time,
+        unit_name=unit_name,
+        unit_scope=unit_scope,
+        unit_inspector=unit_inspector,
+        start_time_reader=start_time_reader,
+        pid_alive_fn=pid_alive_fn,
+    )
+    if not ok:
+        return False, err
+
+    # 1. Prefer Hermes's own control socket (`pause-for-update`) when reachable for this exact PID.
+    #    With `force=True` on explicit interrupt/rollback, Hermes interrupts active turns and exits 75;
+    #    without `force`, Hermes waits for any last-millisecond work and exits 75 cleanly.
+    if control_querier is not None:
+        ident = control_querier(own_home, "identify", None)
+    else:
+        ident = query_control_socket(own_home, "identify")
+    if isinstance(ident, dict) and ident.get("pid") == target_pid:
+        params = {"force": True} if interrupt else {}
+        if control_querier is not None:
+            ack = control_querier(own_home, "pause-for-update", params)
+        else:
+            ack = query_control_socket(own_home, "pause-for-update", params=params, timeout=7.0)
+        if isinstance(ack, dict) and ack.get("pid") == target_pid and (ack.get("pausing") or ack.get("already_stopping")):
+            return True, None
+
+    # 2. Fall back to SIGUSR1 (Hermes's in-band restart handler exits 75 so systemd restarts the unit).
+    #    Re-verify process identity right before signalling.
+    sig_usr1 = getattr(signal, "SIGUSR1", None)
+    if sig_usr1 is None:
+        return False, "SIGUSR1 is not available on this platform to restart the systemd unit."
+    ok2, err2 = verify_gateway_process_identity(
+        target_pid,
+        target_start_time,
+        unit_name=unit_name,
+        unit_scope=unit_scope,
+        unit_inspector=unit_inspector,
+        start_time_reader=start_time_reader,
+        pid_alive_fn=pid_alive_fn,
+    )
+    if not ok2:
+        return False, err2
+    try:
+        signal_sender(target_pid, int(sig_usr1))
+    except ProcessLookupError:
+        return True, None
+    except OSError as exc:
+        return False, f"Could not send SIGUSR1 to gateway PID {target_pid}: {exc}"
+    return True, None
 
 
 def _is_loopback_http_url(url: Optional[str]) -> bool:
@@ -1623,13 +2889,19 @@ def _is_loopback_http_url(url: Optional[str]) -> bool:
 
 
 def _default_check_health(
-    hermes_bin: str,
+    hermes_bin: Optional[str],
     health_url: Optional[str],
     expected_version: Optional[str],
     expected_fingerprint: Optional[str],
     root_plugin_dir: Path,
     *,
     min_loaded_at: float = 0.0,
+    expected_pid: Optional[int] = None,
+    targets: Optional[list[Path]] = None,
+    own_home: Optional[Path] = None,
+    unit_name: Optional[str] = None,
+    unit_scope: Optional[str] = None,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
 ) -> tuple[bool, Optional[str]]:
     """Verify the restarted gateway is healthy AND the new bridge plugin actually loaded."""
     # 1. If a loopback health URL is known, probe `/health` directly (never through an HTTP proxy).
@@ -1647,13 +2919,26 @@ def _default_check_health(
                     return False, f"Gateway reported unhealthy status '{status}'."
         except Exception as exc:
             return False, f"Gateway health endpoint is not answering yet: {exc}"
-    else:
-        # 2. Fall back to `hermes gateway status` when no loopback HTTP health URL was captured.
+    elif unit_name and unit_scope:
+        # 2a. For supervised systemd units without a loopback HTTP health URL, check unit state + control socket.
+        info = unit_inspector(unit_name, unit_scope)
+        if info is None or info.active_state != "active" or info.sub_state != "running" or not info.main_pid:
+            state_desc = f"{info.active_state}/{info.sub_state}" if info is not None else "unavailable"
+            return False, f"Systemd unit '{unit_name}' is not active/running yet ({state_desc})."
+        if expected_pid is not None and info.main_pid != expected_pid:
+            return False, f"Systemd unit '{unit_name}' MainPID ({info.main_pid}) does not match expected PID {expected_pid}."
+    elif hermes_bin:
+        # 2b. Fall back to `hermes gateway status` when no loopback HTTP health URL or systemd unit was captured.
+        env = dict(os.environ)
+        env.pop("_HERMES_GATEWAY", None)
+        if own_home is not None:
+            env["HERMES_HOME"] = str(own_home)
         kwargs: dict[str, Any] = {
             "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,
             "text": True,
             "timeout": 10.0,
+            "env": env,
         }
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -1673,6 +2958,8 @@ def _default_check_health(
     marker_time = float(marker.get("loaded_at") or 0.0)
     if min_loaded_at > 0.0 and marker_time < min_loaded_at - 1.0:
         return False, "The bridge plugin has not reloaded since the gateway restart began."
+    if expected_pid is not None and isinstance(marker.get("pid"), int) and marker["pid"] != expected_pid:
+        return False, "The bridge plugin load marker belongs to a different process."
     marker_ver = marker.get("version")
     marker_fp = marker.get("fingerprint")
     if expected_version and marker_ver != expected_version:
@@ -1683,13 +2970,23 @@ def _default_check_health(
     if expected_fingerprint and marker_fp != expected_fingerprint:
         return False, "Loaded bridge plugin code does not match the verified update."
 
-    # 4. Also confirm files on disk still match.
+    # 4. Also confirm files on disk match across every updated target.
+    check_dirs = targets if targets else [root_plugin_dir]
     if expected_version and _BRIDGE_INFO:
-        actual_ver = _BRIDGE_INFO.read_plugin_version(root_plugin_dir)
-        actual_fp = _BRIDGE_INFO.compute_code_fingerprint(root_plugin_dir)
-        if actual_ver != expected_version or (expected_fingerprint and actual_fp != expected_fingerprint):
-            return False, "Installed plugin files do not match the expected version."
+        for target in check_dirs:
+            actual_ver = _BRIDGE_INFO.read_plugin_version(target)
+            actual_fp = _BRIDGE_INFO.compute_code_fingerprint(target)
+            if actual_ver != expected_version or (expected_fingerprint and actual_fp != expected_fingerprint):
+                return False, "Installed plugin files do not match the expected version."
     return True, None
+
+
+def _normalize_busy_probe_result(raw: Any) -> ActiveWorkCounts:
+    if isinstance(raw, ActiveWorkCounts):
+        return raw
+    if isinstance(raw, tuple) and len(raw) == 2:
+        return ActiveWorkCounts(chats=max(0, int(raw[0] or 0)), background_tasks=max(0, int(raw[1] or 0)))
+    return ActiveWorkCounts()
 
 
 def run_worker(
@@ -1697,33 +2994,74 @@ def run_worker(
     *,
     run_restart: Optional[Callable[[str, bool], tuple[int, str]]] = None,
     check_health: Optional[Callable[..., tuple[bool, Optional[str]]]] = None,
-    busy_probe: Optional[Callable[[], tuple[int, int]]] = None,
+    busy_probe: Optional[Callable[[], Any]] = None,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
+    start_time_reader: Callable[[int], Optional[int]] = read_process_start_time,
+    pid_alive_fn: Optional[Callable[[Any], bool]] = None,
+    control_querier: Optional[Callable[..., Optional[dict[str, Any]]]] = None,
+    signal_sender: Callable[[int, int], None] = _default_send_signal,
     sleep_fn: Callable[[float], None] = time.sleep,
     clock_fn: Callable[[], float] = time.monotonic,
     idle_retry_secs: float = IDLE_RETRY_SECS,
     idle_wait_max_secs: float = IDLE_WAIT_MAX_SECS,
     health_timeout_secs: float = HEALTH_VERIFY_TIMEOUT_SECS,
     health_poll_secs: float = HEALTH_POLL_INTERVAL_SECS,
+    inband_exit_timeout_secs: float = INBAND_EXIT_TIMEOUT_SECS,
+    plugin_load_grace_secs: float = PLUGIN_LOAD_AFTER_HEALTH_GRACE_SECS,
 ) -> dict[str, Any]:
     """Execute the staged update: backup, wait-for-idle without swapping, swap, restart, verify load, rollback on failure."""
     raw = json.loads(state_file_path.read_text(encoding="utf-8"))
     root_plugin_dir = Path(raw["root_plugin_dir"])
+    own_home = Path(raw["gateway_hermes_home"]) if raw.get("gateway_hermes_home") else root_plugin_dir.parent.parent
     targets = [Path(p) for p in raw["targets"]]
     staging_dir = _state_dir(root_plugin_dir) / STAGING_DIR_NAME
-    hermes_bin = str(raw["hermes_bin"])
+    hermes_bin = raw.get("hermes_bin")
     health_url = raw.get("health_url")
     from_version = raw.get("from_version")
     to_version = raw["to_version"]
     to_fingerprint = raw.get("to_fingerprint")
     interrupt = bool(raw.get("interrupt", False))
+    restart_strategy = str(raw.get("restart_strategy") or "hermes_cli")
+    gateway_pid = raw.get("gateway_pid") if isinstance(raw.get("gateway_pid"), int) else None
+    gateway_start_time = raw.get("gateway_start_time") if isinstance(raw.get("gateway_start_time"), int) else None
+    gateway_unit = raw.get("gateway_unit") if isinstance(raw.get("gateway_unit"), str) else None
+    gateway_unit_scope = raw.get("gateway_unit_scope") if isinstance(raw.get("gateway_unit_scope"), str) else None
+    initial_n_restarts = int(raw.get("initial_n_restarts") or 0)
 
-    restart_fn = run_restart or _default_run_restart
-    busy_fn = busy_probe or (lambda: _read_busy_snapshot(root_plugin_dir))
+    # Immediately stamp our real worker PID so startup reconciliation knows the transient unit is alive.
+    raw["worker_pid"] = os.getpid()
+    raw["updated_at"] = int(time.time())
+    try:
+        _write_json_atomic(state_file_path, raw)
+    except OSError:
+        pass
+
+    def default_cli_restart(bin_path: str, do_interrupt: bool) -> tuple[int, str]:
+        return _default_run_restart(bin_path, do_interrupt, hermes_home=str(own_home))
+
+    restart_fn = run_restart or default_cli_restart
+
+    def probe_busy() -> ActiveWorkCounts:
+        if busy_probe is not None:
+            return _normalize_busy_probe_result(busy_probe())
+        sock_querier = (
+            (lambda h, v: control_querier(h, v, None))
+            if control_querier is not None
+            else None
+        )
+        return _probe_combined_busy(
+            own_home,
+            root_plugin_dir,
+            expected_pid=gateway_pid,
+            control_querier=sock_querier,
+        )
 
     def call_health(
         exp_ver: Optional[str],
         exp_fp: Optional[str],
         min_loaded_at: float,
+        *,
+        expected_pid: Optional[int] = None,
     ) -> tuple[bool, Optional[str]]:
         if check_health is None:
             return _default_check_health(
@@ -1733,8 +3071,14 @@ def run_worker(
                 exp_fp,
                 root_plugin_dir,
                 min_loaded_at=min_loaded_at,
+                expected_pid=expected_pid,
+                targets=targets,
+                own_home=own_home,
+                unit_name=gateway_unit if restart_strategy == "systemd_inband" else None,
+                unit_scope=gateway_unit_scope if restart_strategy == "systemd_inband" else None,
+                unit_inspector=unit_inspector,
             )
-        return check_health(hermes_bin, health_url, exp_ver, exp_fp, root_plugin_dir)
+        return check_health(hermes_bin or "", health_url, exp_ver, exp_fp, root_plugin_dir)
 
     def save(
         status: str,
@@ -1762,16 +3106,28 @@ def run_worker(
             except Exception:
                 logger.exception("iris-gateway-bridge: failed restoring %s", target)
 
-    def sleep_or_interrupt() -> None:
+    def sleep_or_control() -> str:
+        """Sleep up to ``idle_retry_secs``, returning ``"cancel"``, ``"interrupt"``, or ``"timeout"``."""
         nonlocal interrupt
         waited = 0.0
         step = min(0.25, idle_retry_secs)
         while waited < idle_retry_secs:
+            if _cancel_flag(root_plugin_dir).is_file():
+                return "cancel"
             if _interrupt_flag(root_plugin_dir).is_file():
                 interrupt = True
-                return
+                return "interrupt"
             sleep_fn(step)
             waited += step
+        return "timeout"
+
+    def finish_cancelled() -> dict[str, Any]:
+        _cleanup_work_artifacts(root_plugin_dir, targets)
+        return save(
+            "cancelled",
+            "Bridge plugin update cancelled. The previous bridge plugin was kept.",
+            swapped_flag=False,
+        )
 
     # Back up every target once before touching any file (read-only copy from live dirs).
     try:
@@ -1785,44 +3141,69 @@ def run_worker(
         )
 
     waiting_since: Optional[float] = None
+    last_wait_save: float = -1e9
+    last_wait_counts: Optional[ActiveWorkCounts] = None
     waiting_after_refusal = False
     swapped = False
     restart_started_at = 0.0
+    baseline_n_restarts = initial_n_restarts
 
     while True:
+        if not swapped and _cancel_flag(root_plugin_dir).is_file():
+            return finish_cancelled()
         if _interrupt_flag(root_plugin_dir).is_file():
             interrupt = True
 
-        # Wait for running chats AND background tasks BEFORE swapping any file into live dirs.
+        # Wait for running chats, cron jobs, delegations, and background tasks BEFORE swapping live files.
         if not interrupt:
-            live_count, bg_count = busy_fn()
-            if live_count > 0 or bg_count > 0:
+            counts = probe_busy()
+            if counts.is_busy:
                 now = clock_fn()
                 if waiting_since is None:
                     waiting_since = now
                 if now - waiting_since >= idle_wait_max_secs:
                     _cleanup_work_artifacts(root_plugin_dir, targets)
-                    phrase = busy_work_phrase(live_count, bg_count)
                     return save(
                         "failed_restored",
-                        f"The gateway stayed busy with {phrase} and did not restart in time. Nothing was stopped and the previous bridge plugin was kept.",
+                        f"The gateway stayed busy with {counts.phrase()} for over 24 hours and did not restart. Nothing was stopped and the previous bridge plugin was kept.",
                         swapped_flag=False,
                     )
-                phrase = busy_work_phrase(live_count, bg_count)
-                save(
-                    "waiting_for_idle",
-                    f"Waiting for {phrase} to finish before restarting the gateway…",
-                    live_sessions=live_count or None,
-                    background_tasks=bg_count or None,
-                    swapped_flag=False,
-                )
-                sleep_or_interrupt()
+                if restart_strategy == "systemd_inband" and gateway_pid and gateway_unit and gateway_unit_scope:
+                    id_ok, id_err = verify_gateway_process_identity(
+                        gateway_pid,
+                        gateway_start_time,
+                        unit_name=gateway_unit,
+                        unit_scope=gateway_unit_scope,
+                        unit_inspector=unit_inspector,
+                        start_time_reader=start_time_reader,
+                        pid_alive_fn=pid_alive_fn,
+                    )
+                    if not id_ok:
+                        _cleanup_work_artifacts(root_plugin_dir, targets)
+                        return save(
+                            "failed_restored",
+                            f"The gateway process changed while waiting to update ({id_err}). No signal was sent and the previous bridge plugin was kept.",
+                            swapped_flag=False,
+                        )
+                if counts != last_wait_counts or (now - last_wait_save) >= 30.0:
+                    save(
+                        "waiting_for_idle",
+                        f"Waiting for {counts.phrase()} to finish before restarting the gateway…",
+                        live_sessions=counts.live_sessions_total or None,
+                        background_tasks=counts.background_tasks_total or None,
+                        swapped_flag=False,
+                    )
+                    last_wait_counts = counts
+                    last_wait_save = now
+                sig = sleep_or_control()
+                if sig == "cancel":
+                    return finish_cancelled()
                 continue
 
-        # After a Hermes live-session refusal (e.g. cron job or delegation not tracked in busy.json),
+        # After a Hermes CLI live-session refusal (e.g. cron job or delegation not tracked in busy.json),
         # keep probing for idle WITHOUT re-swapping new files into the running gateway on every tick.
-        if waiting_after_refusal and not interrupt:
-            code, output = restart_fn(hermes_bin, False)
+        if restart_strategy == "hermes_cli" and waiting_after_refusal and not interrupt:
+            code, output = restart_fn(str(hermes_bin or ""), False)
             if code != 0:
                 live = parse_live_session_refusal(output)
                 if live is not None:
@@ -1833,7 +3214,7 @@ def run_worker(
                         _cleanup_work_artifacts(root_plugin_dir, targets)
                         return save(
                             "failed_restored",
-                            f"The gateway stayed busy with {live_session_phrase(live)} and did not restart in time. Nothing was stopped and the previous bridge plugin was kept.",
+                            f"The gateway stayed busy with {live_session_phrase(live)} for over 24 hours and did not restart. Nothing was stopped and the previous bridge plugin was kept.",
                             swapped_flag=False,
                         )
                     save(
@@ -1842,7 +3223,8 @@ def run_worker(
                         live_sessions=live,
                         swapped_flag=False,
                     )
-                    sleep_or_interrupt()
+                    if sleep_or_control() == "cancel":
+                        return finish_cancelled()
                     continue
                 _cleanup_work_artifacts(root_plugin_dir, targets)
                 first_line = (output.splitlines()[0].strip() if output.splitlines() else "").strip()
@@ -1853,11 +3235,42 @@ def run_worker(
                     f"Could not restart this gateway automatically{detail}. The {prev_label} bridge plugin was kept.",
                     swapped_flag=False,
                 )
-            # Probe succeeded: blocking sessions finished. Re-check busy_fn once, then swap and load new plugin.
+            # Probe succeeded: blocking sessions finished. Re-check busy probe once, then swap and load new plugin.
             waiting_after_refusal = False
-            live_after, bg_after = busy_fn()
-            if live_after > 0 or bg_after > 0:
+            if probe_busy().is_busy:
                 continue
+
+        # One final cancel check + process-identity check before mutating installed plugin files.
+        if not swapped and _cancel_flag(root_plugin_dir).is_file():
+            return finish_cancelled()
+
+        if restart_strategy == "systemd_inband":
+            if not gateway_pid or not gateway_unit or not gateway_unit_scope:
+                _cleanup_work_artifacts(root_plugin_dir, targets)
+                return save(
+                    "failed_restored",
+                    "Missing systemd unit or gateway process metadata for in-band restart. The previous bridge plugin was kept.",
+                    swapped_flag=False,
+                )
+            id_ok, id_err = verify_gateway_process_identity(
+                gateway_pid,
+                gateway_start_time,
+                unit_name=gateway_unit,
+                unit_scope=gateway_unit_scope,
+                unit_inspector=unit_inspector,
+                start_time_reader=start_time_reader,
+                pid_alive_fn=pid_alive_fn,
+            )
+            if not id_ok:
+                _cleanup_work_artifacts(root_plugin_dir, targets)
+                return save(
+                    "failed_restored",
+                    f"Refusing to signal a changed gateway process ({id_err}). The previous bridge plugin was kept.",
+                    swapped_flag=False,
+                )
+            unit_before = unit_inspector(gateway_unit, gateway_unit_scope)
+            if unit_before is not None:
+                baseline_n_restarts = unit_before.n_restarts
 
         # Gateway is idle (or user explicitly chose interrupt): swap staged files once right before restart.
         if not swapped:
@@ -1886,7 +3299,34 @@ def run_worker(
             f"Restarting gateway to apply bridge plugin v{to_version}…",
             swapped_flag=True,
         )
-        code, output = restart_fn(hermes_bin, interrupt)
+
+        if restart_strategy == "systemd_inband":
+            assert gateway_pid is not None and gateway_unit is not None and gateway_unit_scope is not None
+            trig_ok, trig_err = _trigger_inband_restart(
+                target_pid=gateway_pid,
+                target_start_time=gateway_start_time,
+                own_home=own_home,
+                unit_name=gateway_unit,
+                unit_scope=gateway_unit_scope,
+                interrupt=interrupt,
+                unit_inspector=unit_inspector,
+                start_time_reader=start_time_reader,
+                pid_alive_fn=pid_alive_fn,
+                control_querier=control_querier,
+                signal_sender=signal_sender,
+            )
+            if trig_ok:
+                break
+            restore_all()
+            _cleanup_work_artifacts(root_plugin_dir, targets)
+            prev_label = f"v{from_version}" if from_version else "previous version"
+            return save(
+                "failed_restored",
+                f"Could not trigger gateway restart ({trig_err}). The {prev_label} bridge plugin was restored.",
+                swapped_flag=False,
+            )
+
+        code, output = restart_fn(str(hermes_bin or ""), interrupt)
         if code == 0:
             break
 
@@ -1905,7 +3345,7 @@ def run_worker(
                 _cleanup_work_artifacts(root_plugin_dir, targets)
                 return save(
                     "failed_restored",
-                    f"The gateway stayed busy with {live_session_phrase(live)} and did not restart in time. Nothing was stopped and the previous bridge plugin was kept.",
+                    f"The gateway stayed busy with {live_session_phrase(live)} for over 24 hours and did not restart. Nothing was stopped and the previous bridge plugin was kept.",
                     swapped_flag=False,
                 )
             save(
@@ -1914,7 +3354,8 @@ def run_worker(
                 live_sessions=live,
                 swapped_flag=False,
             )
-            sleep_or_interrupt()
+            if sleep_or_control() == "cancel":
+                return finish_cancelled()
             continue
 
         # Any other restart failure: restore old files immediately and leave gateway alone.
@@ -1929,31 +3370,105 @@ def run_worker(
             swapped_flag=False,
         )
 
-    # Restart command succeeded — verify the gateway comes back healthy AND the new plugin loaded.
+    # Restart triggered — verify the gateway comes back healthy AND the new plugin loaded.
     save(
         "verifying",
         f"Waiting for gateway health check and bridge plugin v{to_version} to load…",
         swapped_flag=True,
     )
-    deadline = clock_fn() + health_timeout_secs
+
     last_reason: Optional[str] = None
     healthy = False
-    while True:
-        ok, reason = call_health(to_version, to_fingerprint, restart_started_at)
-        if ok:
-            healthy = True
-            break
-        last_reason = reason
-        if clock_fn() >= deadline:
-            break
-        sleep_fn(health_poll_secs)
+
+    if restart_strategy == "systemd_inband":
+        assert gateway_pid is not None and gateway_unit is not None and gateway_unit_scope is not None
+        exit_deadline = clock_fn() + inband_exit_timeout_secs
+        verify_deadline = clock_fn() + health_timeout_secs
+        seen_new_pid: Optional[int] = None
+        first_plugin_missing_at: Optional[float] = None
+
+        while True:
+            now = clock_fn()
+            u = unit_inspector(gateway_unit, gateway_unit_scope)
+            if u is None:
+                last_reason = f"Could not inspect systemd unit '{gateway_unit}'."
+                if now >= verify_deadline:
+                    break
+                sleep_fn(health_poll_secs)
+                continue
+
+            # Detect unit failure / start-limit immediately so we never burn StartLimitBurst.
+            if u.active_state == "failed" or "start-limit" in (u.result or "").lower():
+                last_reason = f"Systemd unit '{gateway_unit}' failed ({u.result or u.sub_state})."
+                break
+
+            # Wait for old gateway PID to exit and a replacement MainPID to start under the unit.
+            if seen_new_pid is None:
+                if u.main_pid and u.main_pid != gateway_pid and u.active_state == "active":
+                    seen_new_pid = u.main_pid
+                    # Extend verify deadline from when the replacement actually appeared.
+                    verify_deadline = max(verify_deadline, now + min(health_timeout_secs, 30.0))
+                else:
+                    if u.main_pid == gateway_pid and now >= exit_deadline:
+                        last_reason = f"Gateway PID {gateway_pid} did not exit after restart signal."
+                        break
+                    if now >= verify_deadline:
+                        last_reason = f"Systemd unit '{gateway_unit}' did not start a replacement gateway process in time."
+                        break
+                    sleep_fn(health_poll_secs)
+                    continue
+
+            # Crash / second-restart detection: restore immediately so systemd's next start uses the old plugin!
+            if (
+                u.sub_state == "auto-restart"
+                or u.n_restarts > baseline_n_restarts + 1
+                or (u.main_pid is not None and u.main_pid != seen_new_pid)
+            ):
+                last_reason = "The updated gateway exited unexpectedly after restart."
+                break
+
+            if u.active_state == "active" and u.sub_state == "running" and u.main_pid == seen_new_pid:
+                ok, reason = call_health(
+                    to_version,
+                    to_fingerprint,
+                    restart_started_at,
+                    expected_pid=seen_new_pid,
+                )
+                if ok:
+                    healthy = True
+                    break
+                last_reason = reason
+                # If /health is already answering 200 on the new PID but the plugin did not write
+                # loaded.json, give it a short grace window rather than waiting the full 90s.
+                if reason and ("did not report loading" in reason or "has not reloaded" in reason or "does not match" in reason):
+                    if first_plugin_missing_at is None:
+                        first_plugin_missing_at = now
+                    elif now - first_plugin_missing_at >= plugin_load_grace_secs:
+                        break
+            else:
+                last_reason = f"Systemd unit '{gateway_unit}' is in state {u.active_state}/{u.sub_state}."
+
+            if now >= verify_deadline:
+                break
+            sleep_fn(health_poll_secs)
+    else:
+        deadline = clock_fn() + health_timeout_secs
+        while True:
+            ok, reason = call_health(to_version, to_fingerprint, restart_started_at)
+            if ok:
+                healthy = True
+                break
+            last_reason = reason
+            if clock_fn() >= deadline:
+                break
+            sleep_fn(health_poll_secs)
 
     if healthy:
         _cleanup_work_artifacts(root_plugin_dir, targets)
         prev_label = f" from v{from_version}" if from_version else ""
         return save("updated", f"Updated bridge plugin{prev_label} to v{to_version}.", swapped_flag=False)
 
-    # Health or plugin-load check failed — restore previous plugin copy and restart gateway back onto it.
+    # Health or plugin-load check failed — restore previous plugin copy BEFORE triggering at most ONE rollback restart.
     prev_label = f"v{from_version}" if from_version else "previous version"
     save("restoring", f"Gateway did not come back healthy; restoring {prev_label}…", swapped_flag=True)
     restore_all()
@@ -1962,17 +3477,80 @@ def run_worker(
         _loaded_marker_file(root_plugin_dir).unlink()
     except FileNotFoundError:
         pass
-    restart_fn(hermes_bin, True)
-    restore_deadline = clock_fn() + RESTORE_VERIFY_TIMEOUT_SECS
-    restored_healthy = False
-    while True:
-        ok, _ = call_health(from_version, None, restore_started_at)
-        if ok:
-            restored_healthy = True
-            break
-        if clock_fn() >= restore_deadline:
-            break
-        sleep_fn(health_poll_secs)
+
+    rollback_expected_pid: Optional[int] = None
+    if restart_strategy == "systemd_inband":
+        assert gateway_unit is not None and gateway_unit_scope is not None
+        u_now = unit_inspector(gateway_unit, gateway_unit_scope)
+        rollback_old_pid = u_now.main_pid if u_now is not None else None
+        restored_healthy = False
+        already_restarted_cleanly = False
+        if (
+            u_now is not None
+            and u_now.active_state == "active"
+            and u_now.sub_state == "running"
+            and u_now.main_pid
+            and u_now.main_pid != gateway_pid
+            and (seen_new_pid is None or u_now.main_pid != seen_new_pid)
+        ):
+            # Systemd's auto-restart already brought up a fresh PID after restore_all() — check if it loaded from_version.
+            ok_now, _ = call_health(from_version, None, 0.0, expected_pid=u_now.main_pid)
+            if ok_now:
+                restored_healthy = True
+                already_restarted_cleanly = True
+
+        if not already_restarted_cleanly:
+            if u_now is not None and u_now.active_state == "activating" and u_now.sub_state == "auto-restart":
+                # Systemd is ALREADY restarting the unit; because files are restored first, its pending
+                # restart loads the old plugin without consuming an extra start from StartLimitBurst.
+                pass
+            elif u_now is not None and u_now.active_state == "active" and u_now.main_pid:
+                cur_start = start_time_reader(u_now.main_pid)
+                _trigger_inband_restart(
+                    target_pid=u_now.main_pid,
+                    target_start_time=cur_start,
+                    own_home=own_home,
+                    unit_name=gateway_unit,
+                    unit_scope=gateway_unit_scope,
+                    interrupt=True,
+                    unit_inspector=unit_inspector,
+                    start_time_reader=start_time_reader,
+                    pid_alive_fn=pid_alive_fn,
+                    control_querier=control_querier,
+                    signal_sender=signal_sender,
+                )
+            restore_deadline = clock_fn() + RESTORE_VERIFY_TIMEOUT_SECS
+            while True:
+                u_check = unit_inspector(gateway_unit, gateway_unit_scope)
+                if (
+                    u_check is not None
+                    and u_check.active_state == "active"
+                    and u_check.sub_state == "running"
+                    and u_check.main_pid
+                    and (rollback_old_pid is None or u_check.main_pid != rollback_old_pid)
+                ):
+                    rollback_expected_pid = u_check.main_pid
+                    ok, _ = call_health(from_version, None, restore_started_at, expected_pid=rollback_expected_pid)
+                    if ok:
+                        restored_healthy = True
+                        break
+                elif u_check is not None and u_check.active_state == "failed":
+                    break
+                if clock_fn() >= restore_deadline:
+                    break
+                sleep_fn(health_poll_secs)
+    else:
+        restart_fn(str(hermes_bin or ""), True)
+        restore_deadline = clock_fn() + RESTORE_VERIFY_TIMEOUT_SECS
+        restored_healthy = False
+        while True:
+            ok, _ = call_health(from_version, None, restore_started_at)
+            if ok:
+                restored_healthy = True
+                break
+            if clock_fn() >= restore_deadline:
+                break
+            sleep_fn(health_poll_secs)
 
     _cleanup_work_artifacts(root_plugin_dir, targets)
     reason_tail = f" ({last_reason})" if last_reason else ""
@@ -1995,8 +3573,18 @@ def _build_detached_worker_command(
     *,
     systemd_scope_fn: Callable[[], Optional[str]] = _linux_systemd_service_scope,
     systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    euid_fn: Optional[Callable[[], int]] = None,
+    unit_name: Optional[str] = None,
+    hermes_home: Optional[Path] = None,
+    path_env: Optional[str] = None,
 ) -> list[str]:
-    """Build the command that launches the worker outside any systemd service cgroup."""
+    """Build the command that launches the worker outside any systemd service cgroup.
+
+    On Linux systemd services, uses a transient **service** (``systemd-run --user --collect --unit=<name>``
+    for user services and non-root system services, or ``systemd-run --collect --unit=<name>`` for root
+    system services) rather than ``--scope``, so the worker runs under ``user@<uid>.service`` (or
+    ``system.slice``) and outlives the gateway service exiting.
+    """
     base_cmd = [sys.executable, str(script_path), "--worker", str(state_file_path)]
     scope = systemd_scope_fn()
     if scope is None:
@@ -2008,16 +3596,17 @@ def _build_detached_worker_command(
             "This gateway runs inside a systemd service and systemd-run was not found to launch an independent update worker. Update the plugin manually on this host.",
             501,
         )
-    unit_name = f"iris-bridge-update-{uuid.uuid4().hex[:12]}"
-    if scope == "user":
-        return [sd_run, "--user", "--scope", "--collect", f"--unit={unit_name}", "--", *base_cmd]
-    if hasattr(os, "geteuid") and os.geteuid() != 0:
-        raise UpdateError(
-            "cannot_detach",
-            "This gateway runs as a non-root systemd system service and cannot launch a separate systemd scope. Update the plugin manually on this host.",
-            501,
-        )
-    return [sd_run, "--scope", "--collect", f"--unit={unit_name}", "--", *base_cmd]
+    resolved_unit = unit_name or f"iris-bridge-update-{uuid.uuid4().hex[:12]}"
+    euid = euid_fn() if euid_fn is not None else (os.geteuid() if hasattr(os, "geteuid") else 0)
+    setenv_args: list[str] = []
+    if hermes_home is not None:
+        setenv_args.append(f"--setenv=HERMES_HOME={hermes_home}")
+    eff_path = path_env if path_env is not None else os.environ.get("PATH", "")
+    if eff_path:
+        setenv_args.append(f"--setenv=PATH={eff_path}")
+    if scope == "user" or (scope == "system" and euid != 0):
+        return [sd_run, "--user", "--collect", f"--unit={resolved_unit}", *setenv_args, "--", *base_cmd]
+    return [sd_run, "--collect", f"--unit={resolved_unit}", *setenv_args, "--", *base_cmd]
 
 
 def spawn_detached_worker(
@@ -2026,7 +3615,12 @@ def spawn_detached_worker(
     *,
     systemd_scope_fn: Callable[[], Optional[str]] = _linux_systemd_service_scope,
     systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    user_env_provider: Callable[[], Optional[dict[str, str]]] = systemd_user_bus_env,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
     windows_blocked_fn: Callable[[], bool] = _windows_job_blocks_breakaway,
+    euid_fn: Optional[Callable[[], int]] = None,
+    hermes_home: Optional[Path] = None,
+    subprocess_runner: Optional[Callable[..., Any]] = None,
 ) -> int:
     """Spawn ``bridge_update.py --worker <state_file>`` outside the gateway's service cgroup/job."""
     if windows_blocked_fn():
@@ -2036,12 +3630,88 @@ def spawn_detached_worker(
             501,
         )
 
+    scope = systemd_scope_fn()
+    euid = euid_fn() if euid_fn is not None else (os.geteuid() if hasattr(os, "geteuid") else 0)
+    unit_base = f"iris-bridge-update-{uuid.uuid4().hex[:12]}"
     cmd = _build_detached_worker_command(
         state_file_path,
         script_path,
-        systemd_scope_fn=systemd_scope_fn,
+        systemd_scope_fn=lambda: scope,
         systemd_run_finder=systemd_run_finder,
+        euid_fn=lambda: euid,
+        unit_name=unit_base,
+        hermes_home=hermes_home,
     )
+
+    # Linux systemd transient service: run `systemd-run` synchronously to verify unit launch,
+    # record the transient unit name in state.json, and query its MainPID.
+    if scope is not None:
+        transient_scope = "user" if (scope == "user" or euid != 0) else "system"
+        if transient_scope == "user":
+            spawn_env = user_env_provider()
+            if spawn_env is None:
+                raise UpdateError(
+                    "cannot_detach",
+                    "Cannot reach the user systemd manager (/run/user/<uid>/bus is unavailable) to launch a detached update worker. Enable lingering for this user or update the plugin manually on this host.",
+                    501,
+                )
+            spawn_env = dict(spawn_env)
+        else:
+            spawn_env = dict(os.environ)
+        spawn_env.pop("_HERMES_GATEWAY", None)
+
+        run_fn = subprocess_runner or subprocess.run
+        try:
+            proc = run_fn(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=15.0,
+                env=spawn_env,
+                check=False,
+            )
+        except Exception as exc:
+            raise UpdateError(
+                "cannot_detach",
+                f"Could not launch transient systemd worker service: {exc}",
+                501,
+            ) from exc
+        if getattr(proc, "returncode", 1) != 0:
+            err = (getattr(proc, "stderr", "") or getattr(proc, "stdout", "") or "").strip()
+            raise UpdateError(
+                "cannot_detach",
+                f"Could not launch transient systemd worker service: {err[:200] or 'systemd-run failed'}",
+                501,
+            )
+
+        worker_unit = f"{unit_base}.service"
+        # Record transient unit name so reconciliation knows it's running even before MainPID settles.
+        try:
+            st = json.loads(state_file_path.read_text(encoding="utf-8"))
+            if isinstance(st, dict):
+                st["worker_unit"] = worker_unit
+                st["worker_unit_scope"] = transient_scope
+                _write_json_atomic(state_file_path, st)
+        except Exception:
+            pass
+
+        worker_pid = 0
+        for _ in range(10):
+            info = unit_inspector(worker_unit, transient_scope)
+            if info is not None and info.main_pid:
+                worker_pid = info.main_pid
+                break
+            time.sleep(0.05)
+        return worker_pid
+
+    # Non-systemd path (Windows, macOS, manual Linux).
+    spawn_env = dict(os.environ)
+    spawn_env.pop("_HERMES_GATEWAY", None)
+    if hermes_home is not None:
+        spawn_env["HERMES_HOME"] = str(hermes_home)
+
     log_path = state_file_path.parent / "worker.log"
     log_fh = open(log_path, "ab")
     try:
@@ -2059,6 +3729,7 @@ def spawn_detached_worker(
                     stderr=log_fh,
                     close_fds=True,
                     creationflags=flags,
+                    env=spawn_env,
                 )
             except OSError as exc:
                 # Only drop CREATE_BREAKAWAY_FROM_JOB when NOT inside a kill-on-close job.
@@ -2075,6 +3746,7 @@ def spawn_detached_worker(
                     stderr=log_fh,
                     close_fds=True,
                     creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                    env=spawn_env,
                 )
         else:
             proc = subprocess.Popen(
@@ -2084,6 +3756,7 @@ def spawn_detached_worker(
                 stderr=log_fh,
                 close_fds=True,
                 start_new_session=True,
+                env=spawn_env,
             )
         return proc.pid
     finally:
@@ -2107,10 +3780,29 @@ def _detect_adapter_health_url(adapter: Any) -> Optional[str]:
 def get_update_status(
     *,
     plugin_dir: Path = PLUGIN_DIR,
+    own_home: Optional[Path] = None,
+    served_profiles: Optional[Any] = None,
     hermes_finder: Callable[[], Optional[str]] = find_hermes_cli,
+    cgroup_unit_fn: Callable[[], Optional[tuple[str, str]]] = parse_systemd_cgroup_unit,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
+    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    user_manager_checker: Callable[[], tuple[bool, Optional[str]]] = systemd_user_manager_available,
+    hermes_unit_recognizer: Callable[[str, str, Optional[Path]], bool] = _is_hermes_recognized_systemd_unit,
+    euid_fn: Optional[Callable[[], int]] = None,
 ) -> dict[str, Any]:
-    can_restart, reason = restart_capability(hermes_finder)
-    state = read_update_state(plugin_dir)
+    can_restart, reason, _plan, _targets = evaluate_self_update_capability(
+        plugin_dir,
+        own_home=own_home,
+        served_profiles=served_profiles,
+        hermes_finder=hermes_finder,
+        cgroup_unit_fn=cgroup_unit_fn,
+        unit_inspector=unit_inspector,
+        systemd_run_finder=systemd_run_finder,
+        user_manager_checker=user_manager_checker,
+        hermes_unit_recognizer=hermes_unit_recognizer,
+        euid_fn=euid_fn,
+    )
+    state = read_update_state(plugin_dir, own_home=own_home)
     return {
         "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
         "supported": True,
@@ -2170,12 +3862,22 @@ def start_bridge_update(
     payload: Any,
     *,
     plugin_dir: Path = PLUGIN_DIR,
+    own_home: Optional[Path] = None,
+    served_profiles: Optional[Any] = None,
     health_url: Optional[str] = None,
     fetcher: Callable[[str, int], bytes] = fetch_official_bytes,
     hermes_finder: Callable[[], Optional[str]] = find_hermes_cli,
-    detach_checker: Callable[[], tuple[bool, Optional[str]]] = _detach_capability,
-    worker_spawner: Callable[[Path], int] = spawn_detached_worker,
-    busy_counter: Optional[Callable[[], tuple[int, int]]] = None,
+    detach_checker: Optional[Callable[[], tuple[bool, Optional[str]]]] = None,
+    cgroup_unit_fn: Callable[[], Optional[tuple[str, str]]] = parse_systemd_cgroup_unit,
+    unit_inspector: Callable[[str, str], Optional[SystemdUnitInfo]] = inspect_systemd_unit,
+    systemd_run_finder: Callable[[], Optional[str]] = lambda: shutil.which("systemd-run"),
+    user_manager_checker: Callable[[], tuple[bool, Optional[str]]] = systemd_user_manager_available,
+    hermes_unit_recognizer: Callable[[str, str, Optional[Path]], bool] = _is_hermes_recognized_systemd_unit,
+    start_time_reader: Callable[[int], Optional[int]] = read_process_start_time,
+    gateway_pid: Optional[int] = None,
+    euid_fn: Optional[Callable[[], int]] = None,
+    worker_spawner: Optional[Callable[[Path], int]] = None,
+    busy_counter: Optional[Callable[[], Any]] = None,
 ) -> tuple[int, dict[str, Any]]:
     """Validate, verify, stage, and start a detached bridge plugin update.
 
@@ -2186,14 +3888,17 @@ def start_bridge_update(
     """
     channel, interrupt = parse_start_request(payload)
 
-    hermes_home = resolve_hermes_home_from_plugin_dir(plugin_dir)
-    root_plugin_dir = hermes_home / "plugins" / PLUGIN_NAME
+    resolved_home = resolve_own_hermes_home(plugin_dir, process_home=own_home)
+    root_plugin_dir = resolved_home / "plugins" / PLUGIN_NAME
     if not root_plugin_dir.is_dir():
         root_plugin_dir = plugin_dir
 
     # Acquire exclusive lock (in-process + OS file lock) before checking or downloading.
     if not _START_THREAD_LOCK.acquire(blocking=False):
-        existing = read_update_state(root_plugin_dir) or {"status": "downloading", "channel": channel}
+        existing = read_update_state(root_plugin_dir, own_home=resolved_home) or {
+            "status": "downloading",
+            "channel": channel,
+        }
         return 200, {
             "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
             "already_in_progress": True,
@@ -2207,7 +3912,10 @@ def start_bridge_update(
     try:
         lock_fh = _try_acquire_file_lock(_lock_file(root_plugin_dir))
         if lock_fh is None:
-            existing = read_update_state(root_plugin_dir) or {"status": "downloading", "channel": channel}
+            existing = read_update_state(root_plugin_dir, own_home=resolved_home) or {
+                "status": "downloading",
+                "channel": channel,
+            }
             return 200, {
                 "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
                 "already_in_progress": True,
@@ -2215,7 +3923,7 @@ def start_bridge_update(
             }
 
         # Idempotency: a second request while one is active/waiting changes nothing.
-        existing = read_update_state(root_plugin_dir)
+        existing = read_update_state(root_plugin_dir, own_home=resolved_home)
         if existing is not None and existing.get("status") in ACTIVE_STATUSES:
             return 200, {
                 "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
@@ -2223,22 +3931,37 @@ def start_bridge_update(
                 "update": _sanitize_public_state(existing),
             }
 
-        can_restart, reason = restart_capability(hermes_finder, detach_checker=detach_checker)
-        if not can_restart:
-            raise UpdateError(
-                "cannot_restart",
-                reason or "Cannot restart this gateway automatically. Update the plugin manually on this host.",
-                501,
-            )
-        hermes_bin = hermes_finder()
-        assert hermes_bin is not None
-
-        targets = discover_target_plugin_dirs(plugin_dir)
+        eff_pid = os.getpid() if gateway_pid is None else gateway_pid
+        targets = discover_target_plugin_dirs(
+            plugin_dir,
+            own_home=resolved_home,
+            served_profiles=served_profiles,
+            gateway_pid=eff_pid,
+        )
         if not targets:
             raise UpdateError(
                 "no_targets",
                 "No enabled iris-gateway-bridge plugin folder was found to update.",
                 409,
+            )
+
+        plan = resolve_restart_plan(
+            own_home=resolved_home,
+            gateway_pid=eff_pid,
+            hermes_finder=hermes_finder,
+            detach_checker=detach_checker,
+            cgroup_unit_fn=cgroup_unit_fn,
+            unit_inspector=unit_inspector,
+            systemd_run_finder=systemd_run_finder,
+            user_manager_checker=user_manager_checker,
+            hermes_unit_recognizer=hermes_unit_recognizer,
+            euid_fn=euid_fn,
+        )
+        if not plan.can_restart:
+            raise UpdateError(
+                "cannot_restart",
+                plan.reason or "Cannot restart this gateway automatically. Update the plugin manually on this host.",
+                501,
             )
 
         if state_path.is_file():
@@ -2249,6 +3972,7 @@ def start_bridge_update(
 
         job_id = uuid.uuid4().hex
         now = int(time.time())
+        gw_start_time = start_time_reader(eff_pid)
         downloading_record: dict[str, Any] = {
             "job_id": job_id,
             "status": "downloading",
@@ -2259,8 +3983,15 @@ def start_bridge_update(
             "to_fingerprint": None,
             "source_ref": None,
             "root_plugin_dir": str(root_plugin_dir),
+            "gateway_hermes_home": str(resolved_home),
             "targets": [str(t) for t in targets],
-            "hermes_bin": hermes_bin,
+            "hermes_bin": plan.hermes_bin,
+            "restart_strategy": plan.strategy,
+            "gateway_pid": eff_pid,
+            "gateway_start_time": gw_start_time,
+            "gateway_unit": plan.unit_name,
+            "gateway_unit_scope": plan.unit_scope,
+            "initial_n_restarts": plan.n_restarts,
             "health_url": health_url if _is_loopback_http_url(health_url) else None,
             "live_sessions": None,
             "background_tasks": None,
@@ -2290,6 +4021,7 @@ def start_bridge_update(
                 "live_sessions": None,
                 "background_tasks": None,
                 "can_interrupt": False,
+                "can_cancel": False,
                 "updated_at": int(time.time()),
             }
             _write_json_atomic(state_path, updated_record)
@@ -2301,21 +4033,34 @@ def start_bridge_update(
             }
 
         stage_verified_package(root_plugin_dir, pkg)
-        try:
-            _interrupt_flag(root_plugin_dir).unlink()
-        except FileNotFoundError:
-            pass
+        for stale_flag in (_interrupt_flag(root_plugin_dir), _cancel_flag(root_plugin_dir)):
+            try:
+                stale_flag.unlink()
+            except FileNotFoundError:
+                pass
 
-        # Snapshot current live work (running chats + background tasks) before spawning the worker.
+        # Snapshot current live work (chats, cron jobs, delegations, background tasks) before spawning worker.
         if busy_counter is not None:
-            rs_now, bg_now = busy_counter()
+            counts_now = _normalize_busy_probe_result(busy_counter())
         else:
-            rs_now, bg_now = count_running_api_sessions(), count_active_background_tasks()
-        write_busy_snapshot(root_plugin_dir, running_sessions=rs_now, background_tasks=bg_now)
+            runner_work = _count_runner_active_work()
+            counts_now = ActiveWorkCounts(
+                chats=max(count_running_api_sessions(), runner_work.chats),
+                background_tasks=max(count_active_background_tasks(), runner_work.background_tasks),
+                cron_jobs=runner_work.cron_jobs,
+                delegations=runner_work.delegations,
+            )
+        write_busy_snapshot(
+            root_plugin_dir,
+            running_sessions=counts_now.chats,
+            background_tasks=counts_now.background_tasks,
+            cron_jobs=counts_now.cron_jobs,
+            delegations=counts_now.delegations,
+        )
 
-        initial_status = "restarting" if interrupt else ("waiting_for_idle" if (rs_now > 0 or bg_now > 0) else "queued")
+        initial_status = "restarting" if interrupt else ("waiting_for_idle" if counts_now.is_busy else "queued")
         initial_message = (
-            f"Waiting for {busy_work_phrase(rs_now, bg_now)} to finish before restarting the gateway…"
+            f"Waiting for {counts_now.phrase()} to finish before restarting the gateway…"
             if initial_status == "waiting_for_idle"
             else f"Starting bridge plugin update to v{pkg.version}…"
         )
@@ -2329,11 +4074,18 @@ def start_bridge_update(
             "to_fingerprint": pkg.fingerprint,
             "source_ref": pkg.source_ref,
             "root_plugin_dir": str(root_plugin_dir),
+            "gateway_hermes_home": str(resolved_home),
             "targets": [str(t) for t in targets],
-            "hermes_bin": hermes_bin,
+            "hermes_bin": plan.hermes_bin,
+            "restart_strategy": plan.strategy,
+            "gateway_pid": eff_pid,
+            "gateway_start_time": gw_start_time,
+            "gateway_unit": plan.unit_name,
+            "gateway_unit_scope": plan.unit_scope,
+            "initial_n_restarts": plan.n_restarts,
             "health_url": health_url if _is_loopback_http_url(health_url) else None,
-            "live_sessions": rs_now or None,
-            "background_tasks": bg_now or None,
+            "live_sessions": counts_now.live_sessions_total or None,
+            "background_tasks": counts_now.background_tasks_total or None,
             "swapped": False,
             "message": initial_message,
             "started_at": now,
@@ -2341,11 +4093,28 @@ def start_bridge_update(
             "worker_pid": None,
         }
         _write_json_atomic(state_path, state_record)
-        pid = worker_spawner(state_path)
+
+        if worker_spawner is not None:
+            pid = worker_spawner(state_path)
+        else:
+            pid = spawn_detached_worker(
+                state_path,
+                systemd_scope_fn=lambda: plan.unit_scope,
+                systemd_run_finder=systemd_run_finder,
+                unit_inspector=unit_inspector,
+                euid_fn=euid_fn,
+                hermes_home=resolved_home,
+            )
+
         latest = _read_raw_state_file(root_plugin_dir)
-        if not isinstance(latest, dict) or latest.get("job_id") != job_id or latest.get("worker_pid") is None:
-            state_record["worker_pid"] = pid
+        if not isinstance(latest, dict) or latest.get("job_id") != job_id:
+            state_record["worker_pid"] = pid or None
             _write_json_atomic(state_path, state_record)
+        else:
+            if latest.get("worker_pid") is None and pid:
+                latest["worker_pid"] = pid
+                _write_json_atomic(state_path, latest)
+            state_record = latest
         wrote_downloading = False
 
         if not interrupt and busy_counter is None:
@@ -2377,21 +4146,68 @@ def interrupt_bridge_update(
     payload: Any = None,
     *,
     plugin_dir: Path = PLUGIN_DIR,
+    own_home: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Signal a waiting update worker to interrupt live sessions and restart now."""
     if payload is not None and payload != {}:
         if not isinstance(payload, dict) or payload:
             raise UpdateError("invalid_params", "Interrupt accepts no parameters.", 400)
-    hermes_home = resolve_hermes_home_from_plugin_dir(plugin_dir)
+    hermes_home = resolve_own_hermes_home(plugin_dir, process_home=own_home)
     root_plugin_dir = hermes_home / "plugins" / PLUGIN_NAME
     if not root_plugin_dir.is_dir():
         root_plugin_dir = plugin_dir
-    existing = read_update_state(root_plugin_dir)
+    existing = read_update_state(root_plugin_dir, own_home=hermes_home)
     if existing is None or existing.get("status") != "waiting_for_idle":
         raise UpdateError("not_waiting", "No bridge plugin update is currently waiting for running chats.", 409)
     flag = _interrupt_flag(root_plugin_dir)
     flag.parent.mkdir(parents=True, exist_ok=True)
     flag.write_text("interrupt\n", encoding="utf-8")
+    return {
+        "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
+        "update": _sanitize_public_state(existing),
+    }
+
+
+def cancel_bridge_update(
+    payload: Any = None,
+    *,
+    plugin_dir: Path = PLUGIN_DIR,
+    own_home: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Cancel a queued or waiting bridge plugin update before files are swapped."""
+    if payload is not None and payload != {}:
+        if not isinstance(payload, dict) or payload:
+            raise UpdateError("invalid_params", "Cancel accepts no parameters.", 400)
+    hermes_home = resolve_own_hermes_home(plugin_dir, process_home=own_home)
+    root_plugin_dir = hermes_home / "plugins" / PLUGIN_NAME
+    if not root_plugin_dir.is_dir():
+        root_plugin_dir = plugin_dir
+    existing = read_update_state(root_plugin_dir, own_home=hermes_home)
+    if (
+        existing is None
+        or existing.get("status") not in CANCELLABLE_STATUSES
+        or bool(existing.get("swapped"))
+    ):
+        raise UpdateError(
+            "not_cancellable",
+            "No waiting bridge plugin update can be cancelled right now.",
+            409,
+        )
+    flag = _cancel_flag(root_plugin_dir)
+    flag.parent.mkdir(parents=True, exist_ok=True)
+    flag.write_text("cancel\n", encoding="utf-8")
+
+    # If the worker is no longer alive, finalize cancellation immediately.
+    if not _is_worker_alive(existing):
+        targets = [Path(p) for p in existing.get("targets") or [] if isinstance(p, str)] or [root_plugin_dir]
+        _cleanup_work_artifacts(root_plugin_dir, targets)
+        existing["status"] = "cancelled"
+        existing["message"] = "Bridge plugin update cancelled. The previous bridge plugin was kept."
+        existing["updated_at"] = int(time.time())
+        try:
+            _write_json_atomic(_state_file(root_plugin_dir), existing)
+        except OSError:
+            pass
     return {
         "bridge": _BRIDGE_INFO.bridge_meta(1) if _BRIDGE_INFO else {"version": 1},
         "update": _sanitize_public_state(existing),
@@ -2462,10 +4278,28 @@ async def handle_update_interrupt(adapter: Any, request: Any) -> Any:
     return _json(data, status=200)
 
 
+async def handle_update_cancel(adapter: Any, request: Any) -> Any:
+    if (denied := _denied(adapter, request)) is not None:
+        return denied
+    body: Any = {}
+    json_fn = getattr(request, "json", None)
+    if callable(json_fn):
+        try:
+            body = await json_fn()
+        except Exception:
+            body = {}
+    try:
+        data = await asyncio.to_thread(cancel_bridge_update, body)
+    except UpdateError as exc:
+        return _error(exc.message, exc.status, exc.code)
+    return _json(data, status=200)
+
+
 ROUTES: tuple[tuple[str, str, Callable[..., Any]], ...] = (
     ("GET", ROUTE_PREFIX, handle_update_status),
     ("POST", ROUTE_PREFIX, handle_update_start),
     ("POST", f"{ROUTE_PREFIX}/interrupt", handle_update_interrupt),
+    ("POST", f"{ROUTE_PREFIX}/cancel", handle_update_cancel),
 )
 
 
@@ -2500,11 +4334,24 @@ def install_routes(adapter_cls: Any) -> bool:
     return True
 
 
+def _configure_worker_logging(state_path: Path) -> None:
+    try:
+        log_path = state_path.parent / "worker.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(log_path, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+    except OSError:
+        pass
+
+
 def _main(argv: list[str]) -> int:
     if len(argv) == 2 and argv[0] == "--worker":
         state_path = Path(argv[1])
+        _configure_worker_logging(state_path)
         result = run_worker(state_path)
-        return 0 if result.get("status") == "updated" else 1
+        return 0 if result.get("status") in ("updated", "cancelled") else 1
     sys.stderr.write("Usage: bridge_update.py --worker <state.json>\n")
     return 2
 

@@ -3,6 +3,7 @@
   import BridgeUpdateDialog from '../../components/BridgeUpdateDialog.svelte';
   import FolderChooser from '../../components/FolderChooser.svelte';
   import {
+    cancelHostBridgeUpdate,
     getHostHealth,
     getHostsHealth,
     getSessionLinks,
@@ -126,6 +127,7 @@
   let hostUpdateErrors = $state<Record<string, string>>({});
   let confirmingInterruptHostId = $state<string | null>(null);
   let interruptingHostId = $state<string | null>(null);
+  let cancellingHostId = $state<string | null>(null);
   let activeUpdateTimer: ReturnType<typeof setInterval> | null = null;
 
   let alive = true;
@@ -319,6 +321,35 @@
       hostUpdateErrors = { ...hostUpdateErrors, [host.id]: parseCommandError(err).message };
     } finally {
       if (alive) interruptingHostId = null;
+    }
+  }
+
+  async function cancelBridgeUpdate(host: HostView) {
+    if (cancellingHostId) return;
+    cancellingHostId = host.id;
+    const { [host.id]: _dropErr, ...restErrors } = hostUpdateErrors;
+    hostUpdateErrors = restErrors;
+    try {
+      const res = await cancelHostBridgeUpdate(host.id);
+      if (!alive) return;
+      hostUpdateOverrides = {
+        ...hostUpdateOverrides,
+        [host.id]: res.update ?? {
+          status: 'cancelled',
+          message: 'Bridge plugin update cancelled. The previous bridge plugin was kept.',
+          canInterrupt: false,
+          canCancel: false,
+          updatedAt: Math.floor(Date.now() / 1000),
+        },
+      };
+      if (confirmingInterruptHostId === host.id) confirmingInterruptHostId = null;
+      syncActiveUpdatePolling();
+      void probeHost(host.id, true);
+    } catch (err) {
+      if (!alive) return;
+      hostUpdateErrors = { ...hostUpdateErrors, [host.id]: parseCommandError(err).message };
+    } finally {
+      if (alive) cancellingHostId = null;
     }
   }
 
@@ -996,16 +1027,31 @@
               >
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <span class="font-medium">{updateView.title}</span>
-                  {#if updateView.canInterrupt && confirmingInterruptHostId !== host.id}
-                    <button
-                      type="button"
-                      class="iris-control px-2 py-0.5 text-[11px] disabled:opacity-50"
-                      data-bridge-interrupt-btn={host.id}
-                      disabled={interruptingHostId === host.id}
-                      onclick={() => (confirmingInterruptHostId = host.id)}
-                    >
-                      Restart now
-                    </button>
+                  {#if confirmingInterruptHostId !== host.id && (updateView.canCancel || updateView.canInterrupt)}
+                    <span class="flex flex-wrap items-center gap-1.5">
+                      {#if updateView.canCancel}
+                        <button
+                          type="button"
+                          class="iris-control px-2 py-0.5 text-[11px] disabled:opacity-50"
+                          data-bridge-cancel-btn={host.id}
+                          disabled={cancellingHostId === host.id || interruptingHostId === host.id}
+                          onclick={() => void cancelBridgeUpdate(host)}
+                        >
+                          {cancellingHostId === host.id ? 'Cancelling…' : 'Cancel update'}
+                        </button>
+                      {/if}
+                      {#if updateView.canInterrupt}
+                        <button
+                          type="button"
+                          class="iris-control px-2 py-0.5 text-[11px] disabled:opacity-50"
+                          data-bridge-interrupt-btn={host.id}
+                          disabled={interruptingHostId === host.id || cancellingHostId === host.id}
+                          onclick={() => (confirmingInterruptHostId = host.id)}
+                        >
+                          Restart now
+                        </button>
+                      {/if}
+                    </span>
                   {/if}
                 </div>
                 {#if updateView.detail && updateView.detail !== updateView.title}

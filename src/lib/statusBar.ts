@@ -718,6 +718,14 @@ export function evaluateBridgeUpdateBatch(
           summary: job.message?.trim() || 'update failed — manual check needed',
         };
       }
+      if (job.status === 'cancelled') {
+        return {
+          hostId: entry.hostId,
+          hostName: entry.hostName,
+          kind: 'handoff_failed',
+          summary: job.message?.trim() || 'update cancelled',
+        };
+      }
       if (job.status === 'waiting_for_idle') {
         const live = typeof job.liveSessions === 'number' && job.liveSessions > 0 ? job.liveSessions : 0;
         const bg = typeof job.backgroundTasks === 'number' && job.backgroundTasks > 0 ? job.backgroundTasks : 0;
@@ -821,11 +829,32 @@ export function evaluateBridgeUpdateBatch(
   });
 }
 
-/** True when any connected host has a bridge plugin behind this Iris build or an active batch outcome. */
+/** Connected hosts whose bridge plugin currently has an active update job (waiting, restarting, etc.). */
+export function activeBridgeUpdateHosts(
+  hostStates: readonly HostHealthStatus[] | null | undefined,
+): HostHealthStatus[] {
+  if (!hostStates || hostStates.length === 0) return [];
+  return hostStates.filter((h) => {
+    if (
+      !h.online ||
+      h.status === 'connecting' ||
+      h.status === 'auth_error' ||
+      h.status === 'offline' ||
+      h.status === 'error'
+    ) {
+      return false;
+    }
+    const status = h.bridgePlugin?.updateState?.status;
+    return Boolean(status && ACTIVE_BRIDGE_JOB_STATUSES.has(status));
+  });
+}
+
+/** True when any connected host has a bridge plugin behind this Iris build, an active update, or a batch outcome. */
 export function hasBehindBridgePlugin(
   hostStates: readonly HostHealthStatus[] | null | undefined,
   batch?: CompanionGatewayUpdateBatch | null,
 ): boolean {
+  if (activeBridgeUpdateHosts(hostStates).length > 0) return true;
   if (behindBridgeHosts(hostStates).length > 0) return true;
   return Boolean(batch && batch.entries.length > 0);
 }
@@ -901,6 +930,51 @@ export function describeBridgeUpdate(
       tone,
       action: 'open-hosts',
       label: 'Gateway bridge plugin updates',
+      tooltip: lines.join('\n'),
+    };
+  }
+
+  const active = activeBridgeUpdateHosts(hostStates);
+  if (active.length > 0) {
+    const anyWaiting = active.some(
+      (h) =>
+        h.bridgePlugin?.updateState?.status === 'waiting_for_idle' ||
+        h.bridgePlugin?.updateState?.status === 'restoring',
+    );
+    const prefix = anyWaiting ? 'Plugin waiting' : 'Plugin updating';
+    const text =
+      active.length === 1
+        ? `${prefix} · ${active[0].name}`
+        : `${prefix} · ${active[0].name} +${active.length - 1}`;
+    const lines = ['Gateway bridge plugin update in progress'];
+    const activeIds = new Set<string>();
+    for (const host of active) {
+      activeIds.add(host.hostId);
+      const job = host.bridgePlugin!.updateState!;
+      const detail =
+        job.message?.trim() ||
+        (job.status === 'waiting_for_idle'
+          ? 'waiting for running work to finish'
+          : job.status === 'restarting'
+            ? 'restarting gateway…'
+            : 'updating…');
+      lines.push(`${host.name}: ${detail}`);
+    }
+    for (const host of behind) {
+      if (!activeIds.has(host.hostId)) {
+        lines.push(`${host.name}: behind`);
+      }
+    }
+    lines.push('Click to open Settings → Hosts & gateways.');
+    return {
+      id: 'bridge-update',
+      side: 'right',
+      icon: 'update',
+      text,
+      compactText: '',
+      tone: anyWaiting ? 'warn' : 'dim',
+      action: 'open-hosts',
+      label: 'Gateway bridge plugin update',
       tooltip: lines.join('\n'),
     };
   }

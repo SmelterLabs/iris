@@ -332,12 +332,17 @@ def test_targets_only_existing_non_disabled_plugin_folders_and_never_touches_con
     prof_c.mkdir(parents=True)
     (prof_c / "config.yaml").write_text("model: default\n", encoding="utf-8")
 
-    targets = mod.discover_target_plugin_dirs(root_plugin)
+    targets = mod.discover_target_plugin_dirs(root_plugin, served_profiles=["default", "alpha"])
     assert targets == [root_plugin, prof_a_plugin]
     assert prof_b_plugin not in targets
     assert not (prof_c / "plugins" / "iris-gateway-bridge").exists()
     assert (home / "config.yaml").read_bytes() == root_cfg_before
     assert (prof_a / "config.yaml").read_bytes() == prof_a_cfg_before
+
+    # Without authoritative served_profiles when enabled profile plugin folders exist -> refuses cleanly!
+    with pytest.raises(mod.UpdateError) as exc:
+        mod.discover_target_plugin_dirs(root_plugin)
+    assert exc.value.code == "ambiguous_targets"
 
 
 # ---------------------------------------------------------------------------
@@ -462,6 +467,7 @@ def test_failed_health_check_restores_previous_plugin_across_all_profiles(tmp_pa
     mod.start_bridge_update(
         {"channel": "stable", "interrupt": True},
         plugin_dir=root_plugin,
+        served_profiles=["default", "research"],
         fetcher=fetcher,
         hermes_finder=lambda: "/usr/bin/hermes",
         detach_checker=lambda: (True, None),
@@ -913,14 +919,15 @@ def test_systemd_and_windows_job_detach_guards(tmp_path):
     assert mod._linux_systemd_service_scope("0::/system.slice/hermes-gateway.service\n") == "system"
     assert mod._linux_systemd_service_scope("0::/user.slice/user-1000.slice/session-1.scope\n") is None
 
-    # User systemd service -> wraps worker command in `systemd-run --user --scope --collect`.
+    # User systemd service -> wraps worker command in a transient SERVICE (`systemd-run --user --collect`, NOT `--scope`).
     cmd = mod._build_detached_worker_command(
         state_path,
         script_path,
         systemd_scope_fn=lambda: "user",
         systemd_run_finder=lambda: "/usr/bin/systemd-run",
     )
-    assert cmd[:4] == ["/usr/bin/systemd-run", "--user", "--scope", "--collect"]
+    assert cmd[:3] == ["/usr/bin/systemd-run", "--user", "--collect"]
+    assert "--scope" not in cmd
     assert "--worker" in cmd
 
     # Missing `systemd-run` inside a systemd service -> refuses cleanly before touching files.
@@ -1232,3 +1239,850 @@ def test_busy_monitor_survives_restarting_status_and_refusal_waits_without_reswa
     assert restart_attempt[0] == 4
     assert swap_count[0] == 2  # initial attempt + single final swap after idle; ZERO swaps during refusal wait!
     assert "MARKER = 'v15'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Case 1 & Case 2: custom systemd system/user services, strict ownership,
+# PID identity checks, >30 min waits, cancellation, and start-limit rollback
+# ---------------------------------------------------------------------------
+
+
+RECORDED_CASE1_CGROUP = "0::/system.slice/demo-hermes-gateway.service\n"
+RECORDED_CASE1_SYSTEMCTL_SHOW = (
+    "Id=demo-hermes-gateway.service\n"
+    "LoadState=loaded\n"
+    "ActiveState=active\n"
+    "SubState=running\n"
+    "Result=success\n"
+    "MainPID=41234\n"
+    "Restart=always\n"
+    "RestartPreventExitStatus=78\n"
+    "RestartForceExitStatus=\n"
+    "SuccessExitStatus=\n"
+    "NRestarts=0\n"
+    "StartLimitBurst=5\n"
+    "FragmentPath=/etc/systemd/system/demo-hermes-gateway.service\n"
+)
+
+RECORDED_CASE2_ROOT_CGROUP = (
+    "0::/user.slice/user-1000.slice/user@1000.service/app.slice/custom-root-gw.service\n"
+)
+RECORDED_CASE2_PROFILE_CGROUP = (
+    "0::/user.slice/user-1000.slice/user@1000.service/app.slice/custom-profile-gw.service\n"
+)
+RECORDED_CASE2_PROFILE_SYSTEMCTL_SHOW = (
+    "Id=custom-profile-gw.service\n"
+    "LoadState=loaded\n"
+    "ActiveState=active\n"
+    "SubState=running\n"
+    "Result=success\n"
+    "MainPID=52345\n"
+    "Restart=on-failure\n"
+    "RestartPreventExitStatus=78\n"
+    "RestartForceExitStatus=\n"
+    "SuccessExitStatus=\n"
+    "NRestarts=0\n"
+    "StartLimitBurst=5\n"
+    "FragmentPath=/home/demo/.config/systemd/user/custom-profile-gw.service\n"
+)
+
+
+def _fake_proc_stat(pid: int, start_time: int, comm: str = "python3") -> str:
+    # /proc/<pid>/stat: pid (comm) state ppid pgrp session tty_nr tpgid flags minflt cminflt
+    # majflt cmajflt utime stime cutime cstime priority nice num_threads itrealvalue starttime
+    fields = ["S"] + ["0"] * 18 + [str(start_time)] + ["0"] * 5
+    return f"{pid} ({comm}) " + " ".join(fields) + "\n"
+
+
+def test_case1_nonroot_system_service_cgroup_and_systemctl_show_updates_cleanly(tmp_path):
+    """Case 1: non-root systemd system unit with custom name, Restart=always, KillMode=mixed,
+    ExecReload: offers self-update when user manager is running, detaches as a transient user
+    service (never `--scope`), never calls `hermes gateway restart`, restarts in-band after
+    verifying PID identity, and confirms the new process loaded the updated plugin."""
+    mod = _load_mod()
+    home, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14")
+
+    # 1. Recorded cgroup + systemctl show parsing.
+    assert mod.parse_systemd_cgroup_unit(RECORDED_CASE1_CGROUP) == ("system", "demo-hermes-gateway.service")
+    info_before = mod.parse_systemctl_show_output(
+        RECORDED_CASE1_SYSTEMCTL_SHOW,
+        unit_name="demo-hermes-gateway.service",
+        scope="system",
+    )
+    assert info_before.main_pid == 41234
+    assert mod.unit_restarts_on_exit_75(info_before) is True
+
+    # 2. Capability & restart plan: non-root system service with user manager -> systemd_inband, NOT hermes_cli!
+    plan = mod.resolve_restart_plan(
+        own_home=home,
+        gateway_pid=41234,
+        hermes_finder=lambda: "/usr/local/bin/hermes",
+        cgroup_unit_fn=lambda: mod.parse_systemd_cgroup_unit(RECORDED_CASE1_CGROUP),
+        unit_inspector=lambda u, s: info_before if (u == "demo-hermes-gateway.service" and s == "system") else None,
+        systemd_run_finder=lambda: "/usr/bin/systemd-run",
+        user_manager_checker=lambda: (True, None),
+        hermes_unit_recognizer=lambda _u, _s, _h: False,
+        euid_fn=lambda: 1000,
+    )
+    assert plan.can_restart is True
+    assert plan.strategy == "systemd_inband"
+    assert plan.detach_mode == "systemd_user_service"
+    assert plan.unit_name == "demo-hermes-gateway.service"
+    assert plan.unit_scope == "system"
+
+    # 3. Detached worker command uses transient user SERVICE (`systemd-run --user --collect`), NOT `--scope`.
+    state_path = mod._state_file(root_plugin)
+    cmd = mod._build_detached_worker_command(
+        state_path,
+        Path(__file__).resolve().parents[1] / "bridge_update.py",
+        systemd_scope_fn=lambda: "system",
+        systemd_run_finder=lambda: "/usr/bin/systemd-run",
+        euid_fn=lambda: 1000,
+        hermes_home=home,
+        path_env="/usr/local/bin:/usr/bin",
+    )
+    assert cmd[:3] == ["/usr/bin/systemd-run", "--user", "--collect"]
+    assert "--scope" not in cmd
+    assert f"--setenv=HERMES_HOME={home}" in cmd
+
+    # 4. End-to-end start + worker with in-band SIGUSR1 restart (hermes_cli is NEVER invoked).
+    v15_files = _valid_plugin_files("0.15.0", "v15-case1")
+    fetcher = _stable_fetcher(mod, v15_files)
+    spawned: list[Path] = []
+    status, resp = mod.start_bridge_update(
+        {"channel": "stable", "interrupt": False},
+        plugin_dir=root_plugin,
+        own_home=home,
+        fetcher=fetcher,
+        hermes_finder=lambda: None,  # Even without hermes CLI on PATH, Case 1 works in-band!
+        cgroup_unit_fn=lambda: ("system", "demo-hermes-gateway.service"),
+        unit_inspector=lambda _u, _s: info_before,
+        systemd_run_finder=lambda: "/usr/bin/systemd-run",
+        user_manager_checker=lambda: (True, None),
+        hermes_unit_recognizer=lambda _u, _s, _h: False,
+        start_time_reader=lambda pid: 987654 if pid == 41234 else None,
+        gateway_pid=41234,
+        euid_fn=lambda: 1000,
+        worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+        busy_counter=lambda: (1, 0),
+    )
+    assert status == 202
+    assert resp["update"]["status"] == "waiting_for_idle"
+    assert resp["update"]["can_cancel"] is True
+
+    # Simulate: busy for 1 tick, then idle -> worker swaps, sends SIGUSR1 to PID 41234,
+    # systemd starts replacement PID 49999 which loads v0.15.0 and writes loaded.json.
+    unit_state = [info_before]
+    signals_sent: list[tuple[int, int]] = []
+    busy_ticks = [1, 0]
+    tick = [0]
+    now = [0.0]
+
+    def fake_busy():
+        val = busy_ticks[min(tick[0], len(busy_ticks) - 1)]
+        return (val, 0)
+
+    def fake_sleep(secs: float):
+        now[0] += secs
+        if now[0] >= 1.0:
+            tick[0] = 1
+
+    def fake_signal(pid: int, sig: int):
+        signals_sent.append((pid, sig))
+        # Replacement process starts under the same unit and registers the new plugin.
+        unit_state[0] = mod.SystemdUnitInfo(
+            unit_name="demo-hermes-gateway.service",
+            scope="system",
+            main_pid=49999,
+            active_state="active",
+            sub_state="running",
+            load_state="loaded",
+            restart_policy="always",
+            restart_prevent_exit_status="78",
+            restart_force_exit_status="",
+            success_exit_status="",
+            n_restarts=1,
+        )
+        # Write fresh loaded.json stamped by the replacement PID 49999.
+        marker = mod._loaded_marker_file(root_plugin)
+        mod._write_json_atomic(
+            marker,
+            {
+                "version": "0.15.0",
+                "fingerprint": mod._BRIDGE_INFO.compute_code_fingerprint(root_plugin),
+                "pid": 49999,
+                "loaded_at": time.time(),
+            },
+        )
+
+    def forbidden_hermes_cli(*_args, **_kwargs):
+        raise AssertionError("hermes gateway restart must NEVER be called for a custom systemd unit")
+
+    # Pass a fake SIGUSR1 on Windows where signal.SIGUSR1 may not exist.
+    had_usr1 = hasattr(mod.signal, "SIGUSR1")
+    if not had_usr1:
+        mod.signal.SIGUSR1 = 10  # type: ignore[attr-defined]
+    try:
+        result = mod.run_worker(
+            spawned[0],
+            run_restart=forbidden_hermes_cli,
+            check_health=None,  # Exercises real _default_check_health + unit_inspector + loaded.json!
+            busy_probe=fake_busy,
+            unit_inspector=lambda _u, _s: unit_state[0],
+            start_time_reader=lambda pid: 987654 if pid == 41234 else (999000 if pid == 49999 else None),
+            pid_alive_fn=lambda pid: pid in (41234, 49999),
+            control_querier=lambda _h, _v, _p: None,
+            signal_sender=fake_signal,
+            sleep_fn=fake_sleep,
+            clock_fn=lambda: now[0],
+            idle_retry_secs=1.0,
+            health_poll_secs=0.5,
+        )
+    finally:
+        if not had_usr1:
+            delattr(mod.signal, "SIGUSR1")
+
+    assert result["status"] == "updated"
+    assert len(signals_sent) == 1
+    assert signals_sent[0][0] == 41234
+    assert "MARKER = 'v15-case1'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+
+
+def test_case1_missing_user_service_manager_refuses_cleanly(tmp_path):
+    """When lingering is off / `/run/user/<uid>/bus` is absent, Case 1 refuses cleanly with a clear reason."""
+    mod = _load_mod()
+    home, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14")
+    empty_runtime = tmp_path / "no-bus-runtime"
+    empty_runtime.mkdir()
+
+    # No bus socket -> systemd_user_bus_env returns None -> user manager unavailable.
+    assert mod.systemd_user_bus_env(runtime_dir_override=empty_runtime) is None
+    mgr_ok, mgr_reason = mod.systemd_user_manager_available(
+        env_provider=lambda: mod.systemd_user_bus_env(runtime_dir_override=empty_runtime),
+        use_cache=False,
+    )
+    assert not mgr_ok
+    assert mgr_reason and ("linger" in mgr_reason.lower() or "bus" in mgr_reason.lower())
+
+    info = mod.parse_systemctl_show_output(
+        RECORDED_CASE1_SYSTEMCTL_SHOW,
+        unit_name="demo-hermes-gateway.service",
+        scope="system",
+    )
+    cap = mod.public_capability_and_state(
+        root_plugin,
+        own_home=home,
+        gateway_pid=41234,
+        cgroup_unit_fn=lambda: ("system", "demo-hermes-gateway.service"),
+        unit_inspector=lambda _u, _s: info,
+        systemd_run_finder=lambda: "/usr/bin/systemd-run",
+        user_manager_checker=lambda: (mgr_ok, mgr_reason),
+        hermes_unit_recognizer=lambda _u, _s, _h: False,
+        euid_fn=lambda: 1000,
+    )
+    assert cap["self_update"] is False
+    assert cap["self_update_reason"] == mgr_reason
+
+
+def test_case2_separate_gateways_under_one_hermes_folder_isolated_and_ambiguous_refused(tmp_path):
+    """Case 2: two separate systemd user units under one `.hermes` folder:
+    - Gateway A: HERMES_HOME=<home>/.hermes (serves `default` and `served-prof`, NOT `own-gw-prof`)
+    - Gateway B: HERMES_HOME=<home>/.hermes/profiles/own-gw-prof (custom user unit, no ExecReload)
+
+    Verifies:
+    1. Gateway B NEVER walks up to `<home>/.hermes`, writes ONLY to its own profile folder, and
+       keeps its `.iris-update/` state & `loaded.json` inside its own folder.
+    2. Gateway A updates ONLY root + `served-prof` and NEVER touches `own-gw-prof`.
+    3. When Gateway A cannot confirm which profiles it serves (ambiguous), it refuses and reports manual steps.
+    4. When a profile has a separate live gateway PID, Gateway A refuses to touch it even if listed.
+    """
+    mod = _load_mod()
+    root_home, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14-root")
+
+    # Profile 1: served by Gateway A.
+    served_prof = root_home / "profiles" / "served-prof"
+    served_plugin = served_prof / "plugins" / "iris-gateway-bridge"
+    served_plugin.mkdir(parents=True)
+    for name, data in _valid_plugin_files("0.14.0", "v14-served").items():
+        (served_plugin / name).write_bytes(data)
+
+    # Profile 2: has its OWN separate gateway (Gateway B, custom user unit without ExecReload).
+    own_gw_prof = root_home / "profiles" / "own-gw-prof"
+    own_gw_plugin = own_gw_prof / "plugins" / "iris-gateway-bridge"
+    own_gw_plugin.mkdir(parents=True)
+    for name, data in _valid_plugin_files("0.14.0", "v14-profile-gw").items():
+        (own_gw_plugin / name).write_bytes(data)
+    (own_gw_prof / "config.yaml").write_text("gateway:\n  standalone: true\n", encoding="utf-8")
+
+    # 1. Gateway B (HERMES_HOME = own_gw_prof): resolves ONLY its own home & target, never root!
+    assert mod.resolve_own_hermes_home(own_gw_plugin, process_home=own_gw_prof) == own_gw_prof
+    gw_b_targets = mod.discover_target_plugin_dirs(own_gw_plugin, own_home=own_gw_prof, gateway_pid=52345)
+    assert gw_b_targets == [own_gw_plugin]
+    assert root_plugin not in gw_b_targets
+    assert served_plugin not in gw_b_targets
+
+    # Gateway B's load marker stays strictly inside Gateway B's folder (never clobbers root).
+    marker_b = mod.record_plugin_loaded(own_gw_plugin, version="0.14.0", fingerprint="b" * 64)
+    assert marker_b is not None and marker_b.parent.parent == own_gw_plugin
+    assert not mod._loaded_marker_file(root_plugin).exists()
+
+    # Gateway B's custom user unit (no ExecReload, Restart=on-failure) is self-updatable via systemd_inband.
+    assert mod.parse_systemd_cgroup_unit(RECORDED_CASE2_PROFILE_CGROUP) == ("user", "custom-profile-gw.service")
+    prof_unit_info = mod.parse_systemctl_show_output(
+        RECORDED_CASE2_PROFILE_SYSTEMCTL_SHOW,
+        unit_name="custom-profile-gw.service",
+        scope="user",
+    )
+    gw_b_plan = mod.resolve_restart_plan(
+        own_home=own_gw_prof,
+        gateway_pid=52345,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        cgroup_unit_fn=lambda: mod.parse_systemd_cgroup_unit(RECORDED_CASE2_PROFILE_CGROUP),
+        unit_inspector=lambda _u, _s: prof_unit_info,
+        systemd_run_finder=lambda: "/usr/bin/systemd-run",
+        user_manager_checker=lambda: (True, None),
+        hermes_unit_recognizer=lambda _u, _s, _h: False,
+        euid_fn=lambda: 1000,
+    )
+    assert gw_b_plan.can_restart is True
+    assert gw_b_plan.strategy == "systemd_inband"
+    assert gw_b_plan.unit_name == "custom-profile-gw.service"
+
+    # 2. Gateway A (HERMES_HOME = root_home, serves `served-prof` only via gateway_state.json):
+    #    updates root + served-prof, leaves own-gw-prof untouched!
+    (root_home / "gateway_state.json").write_text(
+        json.dumps({"pid": 11111, "served_profiles": ["default", "served-prof"]}),
+        encoding="utf-8",
+    )
+    gw_a_targets = mod.discover_target_plugin_dirs(root_plugin, own_home=root_home, gateway_pid=11111)
+    assert gw_a_targets == [root_plugin, served_plugin]
+    assert own_gw_plugin not in gw_a_targets
+
+    # Standalone Gateway A (served_profiles=[]): updates ONLY root, neither profile!
+    (root_home / "gateway_state.json").write_text(
+        json.dumps({"pid": 11111, "served_profiles": []}),
+        encoding="utf-8",
+    )
+    gw_a_standalone = mod.discover_target_plugin_dirs(root_plugin, own_home=root_home, gateway_pid=11111)
+    assert gw_a_standalone == [root_plugin]
+
+    # 3. Ambiguous Gateway A (no gateway_state.json / runner / identify for PID 22222): refuses!
+    cap_ambig = mod.public_capability_and_state(
+        root_plugin,
+        own_home=root_home,
+        gateway_pid=22222,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        cgroup_unit_fn=lambda: None,
+    )
+    assert cap_ambig["self_update"] is False
+    assert "cannot confirm which profiles it serves" in (cap_ambig.get("self_update_reason") or "").lower()
+
+    # 4. Contradictory ownership (profile marked standalone or running another PID is listed in served_profiles): refuses!
+    with pytest.raises(mod.UpdateError) as exc:
+        mod.discover_target_plugin_dirs(
+            root_plugin,
+            own_home=root_home,
+            served_profiles=["default", "own-gw-prof"],
+            gateway_pid=11111,
+        )
+    assert exc.value.code == "ambiguous_targets"
+
+    # 5. Profile plugin dir with NO process_home while root plugin dir exists -> refuses rather than walking up!
+    with pytest.raises(mod.UpdateError) as exc_walk:
+        mod.resolve_own_hermes_home(own_gw_plugin, process_home=None)
+    assert exc_walk.value.code == "ambiguous_targets"
+
+
+def test_changed_process_id_refuses_to_signal(tmp_path):
+    """Before sending any signal, the worker verifies kernel starttime and systemd MainPID.
+    If either changed (PID reuse or external restart), NO signal is sent and files stay untouched."""
+    mod = _load_mod()
+    home, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14")
+
+    # Verify /proc/<pid>/stat starttime parser handles spaces and parentheses in comm.
+    assert mod.read_process_start_time(41234, proc_stat_reader=lambda _p: _fake_proc_stat(41234, 777888, "py (gw)")) == 777888
+
+    info_orig = mod.parse_systemctl_show_output(
+        RECORDED_CASE1_SYSTEMCTL_SHOW,
+        unit_name="demo-hermes-gateway.service",
+        scope="system",
+    )
+    fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.0", "v15"))
+    spawned: list[Path] = []
+    mod.start_bridge_update(
+        {"channel": "stable", "interrupt": True},
+        plugin_dir=root_plugin,
+        own_home=home,
+        fetcher=fetcher,
+        cgroup_unit_fn=lambda: ("system", "demo-hermes-gateway.service"),
+        unit_inspector=lambda _u, _s: info_orig,
+        systemd_run_finder=lambda: "/usr/bin/systemd-run",
+        user_manager_checker=lambda: (True, None),
+        hermes_unit_recognizer=lambda _u, _s, _h: False,
+        start_time_reader=lambda _p: 111222,
+        gateway_pid=41234,
+        euid_fn=lambda: 1000,
+        worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
+    )
+
+    signals_sent: list[tuple[int, int]] = []
+
+    # Case A: Same PID 41234, but kernel starttime changed (PID was reused by another process!).
+    res_reuse = mod.run_worker(
+        spawned[0],
+        unit_inspector=lambda _u, _s: info_orig,
+        start_time_reader=lambda _p: 999999,  # Different from recorded 111222!
+        pid_alive_fn=lambda _p: True,
+        control_querier=lambda _h, _v, _p: None,
+        signal_sender=lambda pid, sig: signals_sent.append((pid, sig)),
+    )
+    assert signals_sent == []
+    assert res_reuse["status"] == "failed_restored"
+    assert "start time changed" in res_reuse["message"].lower()
+    assert "MARKER = 'v14'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+
+    # Case B: Unit MainPID changed externally to a new PID (e.g., admin restarted unit).
+    mod._state_file(root_plugin).unlink()
+    spawned.clear()
+    mod.start_bridge_update(
+        {"channel": "stable", "interrupt": True},
+        plugin_dir=root_plugin,
+        own_home=home,
+        fetcher=fetcher,
+        cgroup_unit_fn=lambda: ("system", "demo-hermes-gateway.service"),
+        unit_inspector=lambda _u, _s: info_orig,
+        systemd_run_finder=lambda: "/usr/bin/systemd-run",
+        user_manager_checker=lambda: (True, None),
+        hermes_unit_recognizer=lambda _u, _s, _h: False,
+        start_time_reader=lambda _p: 111222,
+        gateway_pid=41234,
+        euid_fn=lambda: 1000,
+        worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+        busy_counter=lambda: (0, 0),
+    )
+    info_moved = mod.SystemdUnitInfo(
+        unit_name="demo-hermes-gateway.service",
+        scope="system",
+        main_pid=55555,
+        active_state="active",
+        sub_state="running",
+        load_state="loaded",
+        restart_policy="always",
+        restart_prevent_exit_status="78",
+        restart_force_exit_status="",
+        success_exit_status="",
+        n_restarts=1,
+    )
+    res_moved = mod.run_worker(
+        spawned[0],
+        unit_inspector=lambda _u, _s: info_moved,
+        start_time_reader=lambda _p: 111222,
+        pid_alive_fn=lambda _p: True,
+        control_querier=lambda _h, _v, _p: None,
+        signal_sender=lambda pid, sig: signals_sent.append((pid, sig)),
+    )
+    assert signals_sent == []
+    assert res_moved["status"] == "failed_restored"
+    assert "mainpid changed" in res_moved["message"].lower()
+    assert "MARKER = 'v14'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+
+
+def test_unit_restart_policy_and_main_pid_guards():
+    """Verify systemd Restart= / exit-75 policy, MainPID matching, and canonical Hermes recognition."""
+    mod = _load_mod()
+
+    def _info(**kw):
+        defaults = dict(
+            unit_name="custom-gw.service",
+            scope="user",
+            main_pid=1000,
+            active_state="active",
+            sub_state="running",
+            load_state="loaded",
+            restart_policy="always",
+            restart_prevent_exit_status="78",
+            restart_force_exit_status="",
+            success_exit_status="",
+        )
+        defaults.update(kw)
+        return mod.SystemdUnitInfo(**defaults)
+
+    assert mod.unit_restarts_on_exit_75(_info(restart_policy="always")) is True
+    assert mod.unit_restarts_on_exit_75(_info(restart_policy="on-failure")) is True
+    assert mod.unit_restarts_on_exit_75(_info(restart_policy="no")) is False
+    assert mod.unit_restarts_on_exit_75(_info(restart_policy="on-abnormal")) is False
+    assert mod.unit_restarts_on_exit_75(_info(restart_policy="always", restart_prevent_exit_status="75 78")) is False
+    assert mod.unit_restarts_on_exit_75(_info(restart_policy="on-failure", success_exit_status="75")) is False
+    assert mod.unit_restarts_on_exit_75(_info(restart_policy="no", restart_force_exit_status="75")) is True
+
+    # MainPID mismatch -> refused cleanly.
+    plan_wrong_pid = mod.resolve_restart_plan(
+        gateway_pid=1000,
+        cgroup_unit_fn=lambda: ("user", "custom-gw.service"),
+        unit_inspector=lambda _u, _s: _info(main_pid=9999),
+        systemd_run_finder=lambda: "/usr/bin/systemd-run",
+        user_manager_checker=lambda: (True, None),
+        hermes_unit_recognizer=lambda _u, _s, _h: False,
+    )
+    assert plan_wrong_pid.can_restart is False
+    assert "MainPID" in (plan_wrong_pid.reason or "")
+
+    # Restart=no -> refused cleanly.
+    plan_no_restart = mod.resolve_restart_plan(
+        gateway_pid=1000,
+        cgroup_unit_fn=lambda: ("user", "custom-gw.service"),
+        unit_inspector=lambda _u, _s: _info(restart_policy="no"),
+        systemd_run_finder=lambda: "/usr/bin/systemd-run",
+        user_manager_checker=lambda: (True, None),
+        hermes_unit_recognizer=lambda _u, _s, _h: False,
+    )
+    assert plan_no_restart.can_restart is False
+    assert "exit code 75" in (plan_no_restart.reason or "")
+
+    # Canonical Hermes user unit keeps `hermes_cli`.
+    plan_canonical = mod.resolve_restart_plan(
+        gateway_pid=1000,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        cgroup_unit_fn=lambda: ("user", "hermes-gateway.service"),
+        unit_inspector=lambda _u, _s: _info(unit_name="hermes-gateway.service"),
+        systemd_run_finder=lambda: "/usr/bin/systemd-run",
+        user_manager_checker=lambda: (True, None),
+        hermes_unit_recognizer=lambda _u, _s, _h: True,
+        euid_fn=lambda: 1000,
+    )
+    assert plan_canonical.can_restart is True
+    assert plan_canonical.strategy == "hermes_cli"
+
+    # cgroup ending at user@1000.service/session-2.scope is NOT a gateway service unit.
+    assert mod.parse_systemd_cgroup_unit("0::/user.slice/user-1000.slice/user@1000.service/session-2.scope\n") is None
+
+
+def test_wait_longer_than_30_minutes_still_updates_and_cancels_cleanly(tmp_path):
+    """A gateway that stays busy for hours (well past the old 30-minute cap, up to >= 24h)
+    keeps waiting visibly and still updates when idle; cancelling before swap cleans up cleanly."""
+    mod = _load_mod()
+    assert mod.IDLE_WAIT_MAX_SECS >= 24 * 60 * 60.0
+
+    # Part 1: Busy for 4 hours (14,400s — 8x the old 30-minute cap), then goes idle -> still updates!
+    home, root_plugin = _seed_hermes_home(tmp_path, version="0.14.0", marker="v14")
+    fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.0", "v15-after-4h"))
+    spawned: list[Path] = []
+    mod.start_bridge_update(
+        {"channel": "stable", "interrupt": False},
+        plugin_dir=root_plugin,
+        own_home=home,
+        fetcher=fetcher,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
+        worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+        busy_counter=lambda: (1, 0),
+    )
+
+    now = [0.0]
+    restarts: list[bool] = []
+
+    def busy_for_4h():
+        # Busy for 4 hours (14,400s), idle after that.
+        return (1, 0) if now[0] < 4 * 3600.0 else (0, 0)
+
+    def fast_forward_sleep(_secs: float):
+        # Advance 10 minutes per waiting tick so 4 hours finishes in milliseconds in tests.
+        now[0] += 600.0
+        if now[0] < 4 * 3600.0:
+            st = mod.read_update_state(root_plugin, own_home=home)
+            assert st is not None and st["status"] == "waiting_for_idle"
+            assert "MARKER = 'v14'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+
+    result = mod.run_worker(
+        spawned[0],
+        run_restart=lambda _b, intr: (restarts.append(intr), (0, "ok"))[1],
+        check_health=lambda *_a: (True, None),
+        busy_probe=busy_for_4h,
+        sleep_fn=fast_forward_sleep,
+        clock_fn=lambda: now[0],
+        idle_retry_secs=0.25,
+    )
+    assert result["status"] == "updated"
+    assert restarts == [False]
+    assert now[0] >= 4 * 3600.0
+    assert "MARKER = 'v15-after-4h'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
+
+    # Part 2: Cancelling a waiting update stops cleanly, leaves previous copy intact, and enforces HTTP auth.
+    home2, plugin2 = _seed_hermes_home(tmp_path / "cancel-case", version="0.14.0", marker="v14-kept")
+    spawned2: list[Path] = []
+    status2, resp2 = mod.start_bridge_update(
+        {"channel": "stable", "interrupt": False},
+        plugin_dir=plugin2,
+        own_home=home2,
+        fetcher=fetcher,
+        hermes_finder=lambda: "/usr/bin/hermes",
+        detach_checker=lambda: (True, None),
+        cgroup_unit_fn=lambda: None,
+        worker_spawner=lambda p: (spawned2.append(p), os.getpid())[1],
+        busy_counter=lambda: (2, 0),
+    )
+    assert status2 == 202
+    assert resp2["update"]["can_cancel"] is True
+
+    # HTTP cancel route enforces gateway auth & fails closed.
+    class _Req:
+        async def json(self):
+            return {}
+
+    denied = {"status": 401}
+    assert asyncio.run(mod.handle_update_cancel(SimpleNamespace(_check_auth=lambda _r: denied), _Req())) == denied
+    res_no_auth = asyncio.run(mod.handle_update_cancel(SimpleNamespace(_check_auth=None), _Req()))
+    assert (res_no_auth["status"] if isinstance(res_no_auth, dict) else res_no_auth.status) == 503
+
+    cancel_clock = [0.0]
+    cancel_triggered = [False]
+
+    def sleep_then_cancel(secs: float):
+        cancel_clock[0] += secs
+        if not cancel_triggered[0]:
+            cancel_triggered[0] = True
+            cancel_res = mod.cancel_bridge_update({}, plugin_dir=plugin2, own_home=home2)
+            assert cancel_res["update"]["status"] == "waiting_for_idle"
+
+    def must_not_restart(*_a, **_kw):
+        raise AssertionError("Cancelled update must never restart the gateway")
+
+    res_cancelled = mod.run_worker(
+        spawned2[0],
+        run_restart=must_not_restart,
+        check_health=lambda *_a: (True, None),
+        busy_probe=lambda: (2, 0),
+        sleep_fn=sleep_then_cancel,
+        clock_fn=lambda: cancel_clock[0],
+        idle_retry_secs=0.5,
+    )
+    assert res_cancelled["status"] == "cancelled"
+    assert "MARKER = 'v14-kept'" in (plugin2 / "__init__.py").read_text(encoding="utf-8")
+    assert not (mod._state_dir(plugin2) / mod.STAGING_DIR_NAME).exists()
+    assert not (mod._state_dir(plugin2) / mod.BACKUP_DIR_NAME).exists()
+
+
+def test_inband_rollback_respects_start_limit_budget(tmp_path):
+    """A failing plugin must never burn systemd's StartLimitBurst:
+    - Scenario A (plugin fails to import; gateway stays up without loaded.json): 1 update restart + 1 rollback restart.
+    - Scenario B (plugin crashes gateway on boot; unit enters auto-restart): 1 update restart, files restored
+      immediately while systemd is in auto-restart, 0 extra signals sent!"""
+    mod = _load_mod()
+    info_orig = mod.parse_systemctl_show_output(
+        RECORDED_CASE1_SYSTEMCTL_SHOW,
+        unit_name="demo-hermes-gateway.service",
+        scope="system",
+    )
+    fetcher = _stable_fetcher(mod, _valid_plugin_files("0.15.0", "v15-broken"))
+
+    had_usr1 = hasattr(mod.signal, "SIGUSR1")
+    if not had_usr1:
+        mod.signal.SIGUSR1 = 10  # type: ignore[attr-defined]
+    try:
+        # Scenario A: new gateway comes up on PID 60001 without writing loaded.json -> 1 rollback restart -> PID 60002 loads v14.
+        home_a, plugin_a = _seed_hermes_home(tmp_path / "rb-import", version="0.14.0", marker="v14-good")
+        spawned_a: list[Path] = []
+        mod.start_bridge_update(
+            {"channel": "stable", "interrupt": True},
+            plugin_dir=plugin_a,
+            own_home=home_a,
+            fetcher=fetcher,
+            cgroup_unit_fn=lambda: ("system", "demo-hermes-gateway.service"),
+            unit_inspector=lambda _u, _s: info_orig,
+            systemd_run_finder=lambda: "/usr/bin/systemd-run",
+            user_manager_checker=lambda: (True, None),
+            hermes_unit_recognizer=lambda _u, _s, _h: False,
+            start_time_reader=lambda pid: 1001 if pid == 41234 else None,
+            gateway_pid=41234,
+            euid_fn=lambda: 1000,
+            worker_spawner=lambda p: (spawned_a.append(p), os.getpid())[1],
+            busy_counter=lambda: (0, 0),
+        )
+
+        unit_a = [info_orig]
+        signals_a: list[int] = []
+        now_a = [0.0]
+
+        def signal_a(pid: int, _sig: int):
+            signals_a.append(pid)
+            if pid == 41234:
+                # Restart #1 (update): PID 60001 starts up, but broken plugin writes NO loaded.json!
+                unit_a[0] = mod.SystemdUnitInfo(
+                    unit_name="demo-hermes-gateway.service",
+                    scope="system",
+                    main_pid=60001,
+                    active_state="active",
+                    sub_state="running",
+                    load_state="loaded",
+                    restart_policy="always",
+                    restart_prevent_exit_status="78",
+                    restart_force_exit_status="",
+                    success_exit_status="",
+                    n_restarts=1,
+                )
+            elif pid == 60001:
+                # Restart #2 (rollback): old files already restored on disk; PID 60002 loads v0.14.0 cleanly!
+                assert "MARKER = 'v14-good'" in (plugin_a / "__init__.py").read_text(encoding="utf-8")
+                unit_a[0] = mod.SystemdUnitInfo(
+                    unit_name="demo-hermes-gateway.service",
+                    scope="system",
+                    main_pid=60002,
+                    active_state="active",
+                    sub_state="running",
+                    load_state="loaded",
+                    restart_policy="always",
+                    restart_prevent_exit_status="78",
+                    restart_force_exit_status="",
+                    success_exit_status="",
+                    n_restarts=2,
+                )
+                mod._write_json_atomic(
+                    mod._loaded_marker_file(plugin_a),
+                    {"version": "0.14.0", "fingerprint": "old", "pid": 60002, "loaded_at": time.time()},
+                )
+
+        res_a = mod.run_worker(
+            spawned_a[0],
+            check_health=None,
+            unit_inspector=lambda _u, _s: unit_a[0],
+            start_time_reader=lambda pid: {41234: 1001, 60001: 2002, 60002: 3003}.get(pid),
+            pid_alive_fn=lambda pid: pid in (41234, 60001, 60002),
+            control_querier=lambda _h, _v, _p: None,
+            signal_sender=signal_a,
+            sleep_fn=lambda s: now_a.__setitem__(0, now_a[0] + s),
+            clock_fn=lambda: now_a[0],
+            health_timeout_secs=30.0,
+            plugin_load_grace_secs=2.0,
+            health_poll_secs=1.0,
+        )
+        assert signals_a == [41234, 60001]  # Exactly 1 update restart + 1 rollback restart!
+        assert res_a["status"] == "failed_restored"
+        assert "running again" in res_a["message"].lower()
+        assert "MARKER = 'v14-good'" in (plugin_a / "__init__.py").read_text(encoding="utf-8")
+
+        # Scenario B: new gateway crashes immediately -> systemd enters activating/auto-restart.
+        # Worker restores files immediately and sends ZERO extra signals so systemd's auto-restart loads v14!
+        home_b, plugin_b = _seed_hermes_home(tmp_path / "rb-crash", version="0.14.0", marker="v14-crash-safe")
+        spawned_b: list[Path] = []
+        mod.start_bridge_update(
+            {"channel": "stable", "interrupt": True},
+            plugin_dir=plugin_b,
+            own_home=home_b,
+            fetcher=fetcher,
+            cgroup_unit_fn=lambda: ("system", "demo-hermes-gateway.service"),
+            unit_inspector=lambda _u, _s: info_orig,
+            systemd_run_finder=lambda: "/usr/bin/systemd-run",
+            user_manager_checker=lambda: (True, None),
+            hermes_unit_recognizer=lambda _u, _s, _h: False,
+            start_time_reader=lambda pid: 1001 if pid == 41234 else None,
+            gateway_pid=41234,
+            euid_fn=lambda: 1000,
+            worker_spawner=lambda p: (spawned_b.append(p), os.getpid())[1],
+            busy_counter=lambda: (0, 0),
+        )
+
+        signals_b: list[int] = []
+        now_b = [0.0]
+        polls_b = [0]
+
+        def inspector_b(_u: str, _s: str):
+            polls_b[0] += 1
+            if not signals_b:
+                return info_orig
+            # Poll 1 after signal: PID 70001 briefly appeared.
+            if polls_b[0] <= 5:
+                return mod.SystemdUnitInfo(
+                    unit_name="demo-hermes-gateway.service",
+                    scope="system",
+                    main_pid=70001,
+                    active_state="active",
+                    sub_state="running",
+                    load_state="loaded",
+                    restart_policy="always",
+                    restart_prevent_exit_status="78",
+                    restart_force_exit_status="",
+                    success_exit_status="",
+                    n_restarts=1,
+                )
+            # Next poll: crashed -> systemd entered activating/auto-restart (before rollback finishes).
+            if "MARKER = 'v14-crash-safe'" not in (plugin_b / "__init__.py").read_text(encoding="utf-8"):
+                return mod.SystemdUnitInfo(
+                    unit_name="demo-hermes-gateway.service",
+                    scope="system",
+                    main_pid=None,
+                    active_state="activating",
+                    sub_state="auto-restart",
+                    load_state="loaded",
+                    restart_policy="always",
+                    restart_prevent_exit_status="78",
+                    restart_force_exit_status="",
+                    success_exit_status="",
+                    n_restarts=2,
+                )
+            # Once files are restored, systemd's auto-restart finishes on PID 70002 with v14!
+            mod._write_json_atomic(
+                mod._loaded_marker_file(plugin_b),
+                {"version": "0.14.0", "fingerprint": "old", "pid": 70002, "loaded_at": time.time()},
+            )
+            return mod.SystemdUnitInfo(
+                unit_name="demo-hermes-gateway.service",
+                scope="system",
+                main_pid=70002,
+                active_state="active",
+                sub_state="running",
+                load_state="loaded",
+                restart_policy="always",
+                restart_prevent_exit_status="78",
+                restart_force_exit_status="",
+                success_exit_status="",
+                n_restarts=2,
+            )
+
+        res_b = mod.run_worker(
+            spawned_b[0],
+            check_health=None,
+            unit_inspector=inspector_b,
+            start_time_reader=lambda pid: {41234: 1001, 70001: 2002, 70002: 3003}.get(pid),
+            pid_alive_fn=lambda pid: pid in (41234, 70001, 70002),
+            control_querier=lambda _h, _v, _p: None,
+            signal_sender=lambda pid, _sig: signals_b.append(pid),
+            sleep_fn=lambda s: now_b.__setitem__(0, now_b[0] + s),
+            clock_fn=lambda: now_b[0],
+            health_timeout_secs=30.0,
+            plugin_load_grace_secs=20.0,
+            health_poll_secs=0.5,
+        )
+        assert signals_b == [41234]  # ONLY 1 signal sent — 0 extra signals during auto-restart rollback!
+        assert res_b["status"] == "failed_restored"
+        assert "running again" in res_b["message"].lower()
+        assert "MARKER = 'v14-crash-safe'" in (plugin_b / "__init__.py").read_text(encoding="utf-8")
+    finally:
+        if not had_usr1:
+            delattr(mod.signal, "SIGUSR1")
+
+
+def test_active_work_counts_turns_crons_delegations_and_processes():
+    """Verify Hermes control-socket active-work classification handles chats, crons, delegations, and processes."""
+    mod = _load_mod()
+    counts = mod.classify_active_work_units(
+        [
+            {"kind": "chat", "session": "s1"},
+            {"kind": "cron", "job_id": "j1"},
+            {"kind": "delegation", "delegation_id": "d1"},
+            {"kind": "notice", "id": "d2"},
+            {"kind": "process", "process_id": "p1"},
+        ],
+        active_agents_total=5,
+    )
+    assert counts.chats == 1
+    assert counts.cron_jobs == 1
+    assert counts.delegations == 2
+    assert counts.background_tasks == 1
+    assert counts.is_busy is True
+    phrase = counts.phrase()
+    assert "1 running chat" in phrase
+    assert "1 scheduled job" in phrase
+    assert "2 background delegations" in phrase
+    assert "1 background task" in phrase

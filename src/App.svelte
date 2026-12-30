@@ -301,6 +301,7 @@
   } from './lib/sessionList';
   import {
     DEFAULT_STATUS_BAR_ACCOUNT_USAGE,
+    activeBridgeUpdateHosts,
     evaluateBridgeUpdateBatch,
     hasBehindBridgePlugin,
     mergeSessionMetrics,
@@ -4314,11 +4315,16 @@
 
   const isMobileViewport = $derived(viewport.compact);
   const bridgeUpdateAvailable = $derived(hasBehindBridgePlugin(hostHealth, bridgeUpdateBatch));
-  const waitingBatchHostIds = $derived(
-    evaluateBridgeUpdateBatch(bridgeUpdateBatch, hostHealth)
-      .filter((o) => o.kind === 'waiting')
-      .map((o) => o.hostId),
-  );
+  const waitingBatchHostIds = $derived.by(() => {
+    const ids = new Set<string>();
+    for (const o of evaluateBridgeUpdateBatch(bridgeUpdateBatch, hostHealth)) {
+      if (o.kind === 'waiting') ids.add(o.hostId);
+    }
+    for (const h of activeBridgeUpdateHosts(hostHealth)) {
+      ids.add(h.hostId);
+    }
+    return [...ids];
+  });
 
   // While any companion gateway from a combined Iris update is still waiting for idle or
   // restarting, refresh only those hosts gently while visible so the status bar transitions
