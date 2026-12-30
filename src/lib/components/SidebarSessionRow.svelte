@@ -1,13 +1,21 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { agentColorStyle } from '../agentColor';
   import { menuTarget, type MenuEntry } from '../contextMenu.svelte';
   import { matchesShortcut } from '../shortcuts';
   import { modelDisplayName } from '../modelDisplay';
   import { resolveSessionIndicator } from '../sessionStatus';
   import { UNASSIGNED_GROUP_KEY, formatRelativeTime, getProjectBadgeInfo } from '../sessions';
+  import {
+    formatBackgroundTasksLabel,
+    formatSubagentsLabel,
+    formatSubagentsPlainSummary,
+    type SidebarSubagentSummary,
+  } from '../sidebarActivity';
   import type { SessionDensity, SessionSummary } from '../types';
   import ModelLabel from './ModelLabel.svelte';
   import SessionStatusSymbol from './SessionStatusSymbol.svelte';
+  import SidebarActivityTooltip from './SidebarActivityTooltip.svelte';
   import SidebarIcon from './SidebarIcon.svelte';
 
   interface Props {
@@ -26,6 +34,8 @@
     olderApiChat?: boolean;
     /** Background tasks of the session still going (running or paused). */
     backgroundTasks?: number;
+    /** Active (`queued` or `running`) sub-agents of the session, or null when idle. */
+    subagentSummary?: SidebarSubagentSummary | null;
     renaming: boolean;
     /** Disambiguator for the model label, when another model in the list reads the same. */
     modelTag?: string | null;
@@ -52,6 +62,7 @@
     externalApproval = false,
     olderApiChat = false,
     backgroundTasks = 0,
+    subagentSummary = null,
     renaming,
     modelTag = null,
     onSelect,
@@ -113,11 +124,46 @@
     externalApproval ? { ...session, status: 'needs_approval' } : session,
   ));
 
-  const tasksLabel = $derived(
-    backgroundTasks > 0
-      ? `${backgroundTasks} background task${backgroundTasks === 1 ? '' : 's'} running`
-      : null,
+  const tasksLabel = $derived(formatBackgroundTasksLabel(backgroundTasks));
+  const subagentLabel = $derived(formatSubagentsLabel(subagentSummary));
+  const subagentPlainSummary = $derived(formatSubagentsPlainSummary(subagentSummary));
+  const hasTrailingActivity = $derived(Boolean(tasksLabel || subagentLabel));
+
+  const TOOLTIP_DELAY_MS = 150;
+  const rowUid = $props.id();
+  const tooltipId = `${rowUid}-activity-tip`;
+  const activityDescriptionId = `${rowUid}-activity-desc`;
+  const activityDescription = $derived(
+    [tasksLabel, subagentPlainSummary].filter(Boolean).join('. ') || null,
   );
+  let activeTip = $state<'tasks' | 'subagents' | null>(null);
+  let tipAnchor = $state<HTMLElement | null>(null);
+  let tipTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearTip() {
+    if (tipTimer !== null) {
+      clearTimeout(tipTimer);
+      tipTimer = null;
+    }
+    activeTip = null;
+    tipAnchor = null;
+  }
+
+  function scheduleTip(kind: 'tasks' | 'subagents', anchor: HTMLElement) {
+    if (tipTimer !== null) clearTimeout(tipTimer);
+    tipTimer = setTimeout(() => {
+      tipTimer = null;
+      activeTip = kind;
+      tipAnchor = anchor;
+    }, TOOLTIP_DELAY_MS);
+  }
+
+  $effect(() => {
+    if (activeTip === 'tasks' && !tasksLabel) clearTip();
+    if (activeTip === 'subagents' && !subagentLabel) clearTip();
+  });
+
+  onDestroy(clearTip);
 
   // Title, then the status in words, then the details.
   const tooltip = $derived(
@@ -125,6 +171,7 @@
       session.titlePending ? 'Naming this session…' : session.title,
       indicator.label,
       tasksLabel,
+      subagentPlainSummary,
       [
         session.agentName,
         projectBadge.label,
@@ -283,6 +330,7 @@
       class="iris-focus-ring flex min-w-0 cursor-pointer items-center gap-1.5 rounded-[inherit] py-0.5 pl-2 pr-1.5 text-left"
       title={tooltip}
       aria-current={selected ? 'true' : undefined}
+      aria-describedby={activityDescription ? activityDescriptionId : undefined}
       onclick={handleClick}
     >
       {@render lead()}
@@ -315,26 +363,78 @@
         {@render details()}
       </span>
     </button>
+    {#if activityDescription}
+      <span id={activityDescriptionId} class="sr-only">{activityDescription}</span>
+    {/if}
   {/if}
 
   <!-- The age and the actions button share one slot: hover or keyboard focus swaps them,
        so the row's width never changes. -->
-  <div class="relative flex min-w-5 shrink-0 items-center justify-end gap-1">
+  <div class="relative flex min-w-5 shrink-0 items-center justify-end gap-[5px]">
     {#if tasksLabel}
       <!-- Stays visible when hover swaps the age for the actions button. -->
       <span
-        class="iris-row-tasks inline-flex items-center"
+        class="iris-row-indicator iris-row-tasks inline-flex items-center"
         role="img"
         aria-label={tasksLabel}
-        title={tasksLabel}
+        aria-describedby={activeTip === 'tasks' ? tooltipId : undefined}
         data-session-tasks={backgroundTasks}
         data-step-motion
+        onpointerenter={(e) => scheduleTip('tasks', e.currentTarget)}
+        onpointerleave={clearTip}
       >
         <SidebarIcon name="terminal" size={11} />
       </span>
     {/if}
+    {#if subagentSummary && subagentLabel}
+      <!-- Stays visible alongside >_ when hover swaps the age for the actions button. -->
+      <span
+        class="iris-row-indicator iris-row-subagents inline-flex items-center gap-0.5 tabular-nums"
+        role="img"
+        aria-label={subagentLabel}
+        aria-describedby={activeTip === 'subagents' ? tooltipId : undefined}
+        data-session-subagents={subagentSummary.total}
+        data-step-motion
+        onpointerenter={(e) => scheduleTip('subagents', e.currentTarget)}
+        onpointerleave={clearTip}
+      >
+        <svg
+          viewBox="0 0 16 16"
+          width="11"
+          height="11"
+          class="shrink-0"
+          style="width: calc(11px * var(--iris-text-scale, 1)); height: calc(11px * var(--iris-text-scale, 1));"
+          aria-hidden="true"
+        >
+          <circle cx="8" cy="8" r="1.8" fill="currentColor" />
+          <g class="iris-subagent-orbit">
+            <path
+              d="M8 2.5 A5.5 5.5 0 0 1 13.5 8"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.2"
+              stroke-linecap="round"
+              stroke-opacity="0.72"
+            />
+            <path
+              d="M8 13.5 A5.5 5.5 0 0 1 2.5 8"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.2"
+              stroke-linecap="round"
+              stroke-opacity="0.72"
+            />
+            <circle cx="13.2" cy="8" r="1.45" fill="currentColor" />
+            <circle cx="2.8" cy="8" r="1.45" fill="currentColor" />
+          </g>
+        </svg>
+        <span class="iris-row-subagents-count text-scaled-[10px] font-medium leading-none" aria-hidden="true">
+          {subagentSummary.total}
+        </span>
+      </span>
+    {/if}
     <span
-      class="{tasksLabel ? 'inline-block min-w-5 text-right' : ''} whitespace-nowrap text-scaled-[10px] leading-none iris-dim transition-opacity group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0 pointer-coarse:!opacity-100"
+      class="{hasTrailingActivity ? 'inline-block min-w-5 text-right' : ''} whitespace-nowrap text-scaled-[10px] leading-none iris-dim transition-opacity group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0 pointer-coarse:!opacity-100"
     >
       {formatRelativeTime(session.updatedAt)}
     </span>
@@ -350,6 +450,17 @@
     </button>
   </div>
 </div>
+
+{#if activeTip && tipAnchor}
+  <SidebarActivityTooltip
+    id={tooltipId}
+    anchor={tipAnchor}
+    kind={activeTip}
+    taskCount={backgroundTasks}
+    {subagentSummary}
+    onClose={clearTip}
+  />
+{/if}
 
 <style>
   /* A working session's title: a soft light band sweeps back and forth across the text.
@@ -398,10 +509,35 @@
     }
   }
 
+  /* Slight vertical hit-area padding so hovering >_ or the sub-agent mark feels forgiving
+     without changing the row's horizontal layout. */
+  .iris-row-indicator {
+    padding: 4px 1px;
+    margin: -4px -1px;
+    border-radius: 4px;
+    cursor: default;
+  }
+
   /* A session with a background task going: a small command prompt that breathes softly. */
   .iris-row-tasks {
     color: var(--info);
     animation: row-tasks 2.4s ease-in-out infinite alternate;
+  }
+
+  /* A session with active sub-agents: mini orbiting satellite ring echoing ModelLogo + count. */
+  .iris-row-subagents {
+    color: var(--info);
+    opacity: 0.88;
+    user-select: none;
+  }
+
+  .iris-row-subagents-count {
+    letter-spacing: -0.02em;
+  }
+
+  .iris-subagent-orbit {
+    transform-origin: 8px 8px;
+    animation: iris-subagent-orbit 5.2s linear infinite;
   }
 
   @keyframes row-tasks {
@@ -413,10 +549,19 @@
     }
   }
 
+  @keyframes iris-subagent-orbit {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .iris-row-tasks {
       animation: none;
       opacity: 0.8;
+    }
+    .iris-subagent-orbit {
+      animation: none;
     }
     .title-sweep {
       background-image: none;

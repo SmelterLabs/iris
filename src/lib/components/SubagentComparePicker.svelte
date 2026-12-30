@@ -7,6 +7,8 @@
     id: string;
     /** The short one-line label. */
     label: string;
+    /** The heading it is listed under; options of one group stand together. */
+    group?: string;
     /** Longer text for the tooltip, e.g. the whole task. */
     title?: string;
     /** The worker's model, for its logo; a worker without one shows the neutral icon. */
@@ -179,6 +181,15 @@
       onkeydown={handleListKeydown}
     >
       {#each options as option, i (option.id)}
+        {#if option.group && option.group !== options[i - 1]?.group}
+          <div
+            class="px-2 pt-1.5 pb-0.5 text-scaled-[10.5px] font-semibold iris-dim"
+            role="presentation"
+            data-compare-picker-group
+          >
+            {option.group}
+          </div>
+        {/if}
         <div
           id="{uid}-option-{i}"
           class="cursor-default truncate rounded px-2 py-1 text-xs {i === activeIndex

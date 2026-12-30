@@ -5,15 +5,18 @@
   export const COMPARE_TRANSCRIPT_PAGE = 200;
   /** Transcript rows longer than this render a bounded preview until expanded. */
   export const COMPARE_ROW_PREVIEW_LIMIT = 2_000;
+  /** The least time between two reads of a running worker's transcript. */
+  export const COMPARE_REFRESH_GAP_MS = 5_000;
 </script>
 
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { getSubagentTranscript } from '../ipc';
   import { modelTooltip } from '../modelDisplay';
   import { modelTint, modelTintStyle } from '../modelTint';
+  import { holdSecondTick, secondTick } from '../secondTick.svelte';
   import { isSubagentActive, type SubagentApi, type SubagentState } from '../subagents';
-  import { mergeTranscriptPages } from '../subagentStream';
+  import { isNearStreamEnd, mergeTranscriptPages, transcriptRowsLeftBehind } from '../subagentStream';
   import {
     formatCompactTokens,
     formatSubagentDuration,
@@ -22,8 +25,11 @@
   } from '../subagentView';
   import {
     COMPARE_MIN_COLUMNS,
+    compareCountLabel,
     compareStatus,
     compareWorkerLabel,
+    fillCompareColumns,
+    groupCompareWorkers,
     nextCompareWorker,
     pickCompareColumns,
   } from '../subagentCompare';
@@ -31,12 +37,15 @@
   import type { PreviewSubject } from './AttachmentPreviewDialog.svelte';
   import ModelLogo from './ModelLogo.svelte';
   import ReplyMarkdown from './ReplyMarkdown.svelte';
+  import SubagentCompareLive from './SubagentCompareLive.svelte';
   import SubagentComparePicker from './SubagentComparePicker.svelte';
   import SubagentStatusDot from './SubagentStatusDot.svelte';
 
   /**
    * The compare view: the final answers, or the transcripts, of two or more workers side
-   * by side in a modal dialog.
+   * by side in a modal dialog. It opens with a column for every worker of one run, up to
+   * four of them in view, and shows what a worker is doing until it has an answer. Only the
+   * columns in view, and the ones just beside them, read and refresh their transcripts.
    *
    * The dialog is a floating glass surface (`iris-float`) on a dimmed and blurred backdrop.
    * Every column's header is tinted in the colour of its worker's model, with the model's
@@ -51,10 +60,10 @@
     agentId: string;
     sessionId: string;
     workers: SubagentState[];
-    /** The worker the first column opens on. */
-    initialLeftId?: string | null;
-    /** The worker the second column opens on. */
-    initialRightId?: string | null;
+    /** The workers of the run being compared; one that joins while the view is open gets a column. */
+    runIds: string[];
+    /** The worker of the run the first column opens on. */
+    firstId?: string | null;
     nativeSupported: boolean;
     onClose: () => void;
     /** Opens an image of a final answer at full size, when the host has a viewer for it. */
@@ -67,8 +76,8 @@
     agentId,
     sessionId,
     workers,
-    initialLeftId = null,
-    initialRightId = null,
+    runIds,
+    firstId = null,
     nativeSupported,
     onClose,
     onPreview = () => {},
@@ -98,12 +107,20 @@
   let announcement = $state('');
   let panelEl = $state<HTMLDivElement | null>(null);
 
-  /**
-   * The reads already asked for, one per worker and per phase (working, finished). Not
-   * reactive on purpose: a read that finds no transcript is not asked for again, and a
-   * worker that finishes while the dialog is open is read once more for its final answer.
-   */
-  const requested = new Set<string>();
+  /** The workers whose column is in view or just beside it. */
+  let near = $state<Record<string, boolean>>({});
+
+  /** How far each worker's transcript has been read. Not reactive on purpose. */
+  interface ReadState {
+    /** The worker's `progressOf` at the last read. */
+    progress: string;
+    at: number;
+    busy: boolean;
+    timer?: ReturnType<typeof setTimeout>;
+  }
+  const reads = new Map<string, ReadState>();
+  /** Workers of the run that have been given a column, so one that was removed stays away. */
+  const offered = new Set<string>();
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let lastRunScope = '';
 
@@ -115,17 +132,19 @@
     lastRunScope = scope;
   });
 
-  // Columns open on the requested workers first, then the rest of the roster. A worker
-  // that leaves the roster loses its column, and the view never drops below two columns
-  // while two workers exist.
+  const groups = $derived(groupCompareWorkers(workers, runIds));
+
+  // Columns open on the whole run and keep their places; a worker that joins the run later
+  // is added at the end. A worker that leaves the roster loses its column, and the view
+  // never drops below two columns while two workers exist.
   $effect(() => {
     const kept = columnIds.filter((id) => workers.some((w) => w.subagentId === id));
+    const joined = groups.run.map((w) => w.subagentId).filter((id) => !offered.has(id));
+    for (const id of joined) offered.add(id);
     const next =
       columnIds.length === 0
-        ? pickCompareColumns(workers, [initialLeftId, initialRightId])
-        : kept.length < COMPARE_MIN_COLUMNS
-          ? pickCompareColumns(workers, kept, COMPARE_MIN_COLUMNS)
-          : kept;
+        ? pickCompareColumns(groups, firstId)
+        : fillCompareColumns(groups, [...kept, ...joined.filter((id) => !kept.includes(id))]);
     if (next.length !== columnIds.length || next.some((id, i) => id !== columnIds[i])) {
       columnIds = next;
     }
@@ -137,16 +156,24 @@
       .filter((w): w is SubagentState => w !== undefined),
   );
   const pickerOptions = $derived(
-    workers.map((w) => ({
+    [...groups.run, ...groups.others].map((w, index) => ({
       id: w.subagentId,
-      label: compareWorkerLabel(w),
+      group:
+        groups.others.length === 0
+          ? undefined
+          : index < groups.run.length
+            ? 'This run'
+            : groups.hasLater
+              ? 'Other runs in this chat'
+              : 'Earlier in this chat',
+      label: compareWorkerLabel(w, secondTick.now),
       title: subagentTitle(w),
       model: w.model,
       provider: w.provider,
       status: compareStatus(w),
     })),
   );
-  const addableId = $derived(nextCompareWorker(workers, columnIds));
+  const addableId = $derived(nextCompareWorker(groups, columnIds));
   const canRemove = $derived(columnIds.length > COMPARE_MIN_COLUMNS);
 
   /** Show `id` in column `index`; a worker another column shows trades places with it. */
@@ -171,21 +198,38 @@
     return read(agentId, sessionId, subagentId, COMPARE_TRANSCRIPT_PAGE, cursor);
   }
 
+  const scrollerOf = (subagentId: string) =>
+    panelEl?.querySelector<HTMLElement>(
+      `[data-compare-worker="${CSS.escape(subagentId)}"] [data-compare-scroll]`,
+    ) ?? null;
+
+  function scrollToEnd(subagentId: string) {
+    const scroller = scrollerOf(subagentId);
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }
+
   /** Read the newest page of a worker's transcript, keeping any earlier rows already held. */
   async function loadTranscript(subagentId: string) {
     loadingIds = { ...loadingIds, [subagentId]: true };
     try {
       const res = await readTranscript(subagentId);
       if (res.available) {
-        const held = transcripts[subagentId];
-        transcripts = {
-          ...transcripts,
-          [subagentId]: held?.length ? mergeTranscriptPages(held, res.messages) : res.messages,
-        };
-        // Rows held already reach further back than this page: their cursor stands. An
-        // empty first read (a worker that had stored nothing yet) holds no rows, so the
-        // cursor of this page is the one to keep.
-        if (!held?.length) cursors = { ...cursors, [subagentId]: res.nextCursor ?? null };
+        const held = transcripts[subagentId] ?? [];
+        const scroller = scrollerOf(subagentId);
+        const running = columns.some((w) => w.subagentId === subagentId && isSubagentActive(w.status));
+        // A transcript that is being written is followed until the reader scrolls up.
+        const follow =
+          viewMode === 'transcript' &&
+          (held.length > 0 ? !!scroller && isNearStreamEnd(scroller) : running);
+        // The rows this page has slid past are kept. A page that does not join up with them
+        // replaces them, cursor included, so there is never a gap in between.
+        const leftBehind = transcriptRowsLeftBehind(held, res.messages);
+        transcripts = { ...transcripts, [subagentId]: [...(leftBehind ?? []), ...res.messages] };
+        if (!leftBehind) cursors = { ...cursors, [subagentId]: res.nextCursor ?? null };
+        if (follow) {
+          await tick();
+          scrollToEnd(subagentId);
+        }
       }
     } catch {
       // The column falls back to the worker's summary.
@@ -194,14 +238,71 @@
     }
   }
 
+  /** Changes when a worker has something new to read. A finished one is read once more. */
+  function progressOf(worker: SubagentState): string {
+    return isSubagentActive(worker.status)
+      ? `working ${worker.toolCount} ${worker.updatedAt}`
+      : 'finished';
+  }
+
+  /** Read a worker that has moved on since its last read, a running one not too often. */
+  async function catchUp(subagentId: string) {
+    const worker = columns.find((w) => w.subagentId === subagentId);
+    if (!worker || !near[subagentId]) return;
+    let read = reads.get(subagentId);
+    if (!read) {
+      read = { progress: '', at: 0, busy: false };
+      reads.set(subagentId, read);
+    }
+    clearTimeout(read.timer);
+    const progress = progressOf(worker);
+    if (read.busy || read.progress === progress) return;
+    const wait = isSubagentActive(worker.status) ? read.at + COMPARE_REFRESH_GAP_MS - Date.now() : 0;
+    if (wait > 0) {
+      read.timer = setTimeout(() => void catchUp(subagentId), wait);
+      return;
+    }
+    read.progress = progress;
+    read.at = Date.now();
+    read.busy = true;
+    await loadTranscript(subagentId);
+    read.busy = false;
+    // The worker may have moved on, or finished, during the read.
+    void catchUp(subagentId);
+  }
+
   $effect(() => {
     if (!nativeSupported) return;
     for (const worker of columns) {
-      const key = `${worker.subagentId}:${isSubagentActive(worker.status) ? 'working' : 'finished'}`;
-      if (requested.has(key)) continue;
-      requested.add(key);
-      void loadTranscript(worker.subagentId);
+      if (!near[worker.subagentId]) continue;
+      progressOf(worker);
+      untrack(() => void catchUp(worker.subagentId));
     }
+  });
+
+  /** Tells whether a column is in view, or within a quarter of the view beside it. */
+  function trackNear(node: HTMLElement, subagentId: string) {
+    if (typeof IntersectionObserver === 'undefined') {
+      near[subagentId] = true;
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => (near[subagentId] = entries[entries.length - 1].isIntersecting),
+      { root: node.parentElement, rootMargin: '0px 25%' },
+    );
+    observer.observe(node);
+    return {
+      destroy() {
+        observer.disconnect();
+        near[subagentId] = false;
+      },
+    };
+  }
+
+  // The clock runs only while a running worker's timer is shown.
+  const anyActive = $derived(columns.some((w) => isSubagentActive(w.status)));
+  $effect(() => {
+    if (anyActive) return holdSecondTick();
   });
 
   /**
@@ -216,6 +317,8 @@
     try {
       const res = await readTranscript(subagentId, cursor);
       if (!res.available) throw new Error('The transcript is not available');
+      // A newer read has replaced the rows this page belongs before.
+      if (cursors[subagentId] !== cursor) return;
       const fromEnd = scroller ? scroller.scrollHeight - scroller.scrollTop : 0;
       transcripts = {
         ...transcripts,
@@ -331,6 +434,12 @@
       expandedRows = {};
     }
     viewMode = mode;
+    // A running worker's transcript opens on its newest row.
+    if (mode === 'transcript') {
+      void tick().then(() => {
+        for (const worker of columns) if (isSubagentActive(worker.status)) scrollToEnd(worker.subagentId);
+      });
+    }
     if (focus) panelEl?.querySelector<HTMLElement>(`[data-compare-tab="${mode}"]`)?.focus();
   }
 
@@ -406,6 +515,8 @@
     return () => {
       window.removeEventListener('keydown', handleKeydown);
       clearTimeout(copyTimer);
+      near = {};
+      for (const read of reads.values()) clearTimeout(read.timer);
       if (opener && opener !== document.body && opener.isConnected) opener.focus();
     };
   });
@@ -455,7 +566,7 @@
       <div class="flex items-center gap-2">
         {#if workers.length > COMPARE_MIN_COLUMNS}
           <span class="text-scaled-[11px] iris-dim" data-compare-count>
-            {columns.length} of {workers.length} workers
+            {compareCountLabel(groups)}
           </span>
           <button
             type="button"
@@ -496,10 +607,12 @@
         {@const status = compareStatus(worker)}
         {@const tint = modelTint(worker.model, { provider: worker.provider })}
         {@const answer = answerOf(worker)}
+        {@const active = isSubagentActive(worker.status)}
         {@const name = columnName(worker, index)}
         {@const copied = copyResult?.id === id ? copyResult.ok : null}
         <div
-          class="iris-compare-column flex min-h-0 min-w-[min(18rem,85vw)] flex-1 basis-0 snap-start flex-col"
+          class="iris-compare-column flex min-h-0 min-w-0 snap-start flex-col"
+          use:trackNear={id}
           data-compare-pane={index}
           data-compare-worker={id}
         >
@@ -576,7 +689,7 @@
             <div class="flex flex-wrap items-center gap-1.5 text-scaled-[10.5px]" data-compare-metrics>
               <span class="iris-compare-chip" title="Time taken">
                 <span class="sr-only">Time taken:</span>
-                {formatSubagentDuration(worker)}
+                {formatSubagentDuration(worker, secondTick.now)}
               </span>
               {#if worker.toolCount > 0}
                 <span class="iris-compare-chip" title="Tool calls">
@@ -605,13 +718,21 @@
             aria-label="{viewMode === 'answer' ? 'Answer' : 'Transcript'} of {name}"
             data-compare-scroll
           >
-            {#if loadingIds[id] && !answer}
+            {#if loadingIds[id] && !answer && !active}
               <p class="iris-dim">Loading response…</p>
             {:else if viewMode === 'answer'}
               <div class="min-w-0 break-words" data-compare-answer={index}>
+                {#if active}
+                  {#if near[id]}
+                    <SubagentCompareLive {worker} messages={msgs} complete={!cursors[id]} />
+                  {/if}
+                  {#if answer}
+                    <p class="mt-4 mb-1 text-scaled-[11px] iris-dim">Latest message</p>
+                  {/if}
+                {/if}
                 {#if answer}
                   <ReplyMarkdown text={answer} {agentId} {onPreview} />
-                {:else}
+                {:else if !active}
                   <p class="iris-dim" data-compare-empty>{placeholderOf(worker)}</p>
                 {/if}
               </div>
@@ -691,6 +812,11 @@
     box-shadow: inset 0 1px 0 var(--glass-sheen);
   }
 
+  /* Up to four columns share the row. With more, each keeps a quarter of it and the row
+     scrolls; where a quarter is too narrow to read, fewer are in view. */
+  .iris-compare-column {
+    flex: 1 0 max(min(18rem, 85vw), 25%);
+  }
   .iris-compare-column + .iris-compare-column {
     border-left: 1px solid var(--glass-hairline);
   }

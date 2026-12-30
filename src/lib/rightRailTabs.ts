@@ -86,8 +86,8 @@ export interface RightRailContext {
   subagents?: SessionSubagentRoster | null;
   /** Trigger a fresh roster reconciliation for the active session. */
   onRefreshSubagents?: () => void;
-  /** Open the 2-up compare view for two sub-agents in the active session. */
-  onCompareSubagents?: (leftId?: string, rightId?: string) => void;
+  /** Open the compare view on a sub-agent's run, that one first; without one, on the current run. */
+  onCompareSubagents?: (subagentId?: string) => void;
   /** Open another chat session in the chat view. Missing where sessions cannot be opened. */
   openSession?: (agentId: string, sessionId: string) => void;
   /** The title of a session Iris has listed, for a link to it; null when it is not known. */
