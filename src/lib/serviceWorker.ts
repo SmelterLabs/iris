@@ -3,6 +3,9 @@
  * when a newer worker replaces an already-active controller. On a first visit there is no
  * prior controller, so claiming the freshly loaded page does not trigger a second load.
  */
+import { publicAssetUrl } from './publicAsset';
+import { isForcedPreviewBuild } from './transport';
+
 export interface ServiceWorkerContainerLike {
   readonly controller: unknown;
   addEventListener(type: 'controllerchange', listener: () => void): void;
@@ -13,13 +16,15 @@ export interface RegisterServiceWorkerOptions {
   container?: ServiceWorkerContainerLike | null;
   reload?: () => void;
   isDesktop?: boolean;
+  isForcedPreview?: boolean;
   scriptUrl?: string;
 }
 
 export function registerServiceWorker(options: RegisterServiceWorkerOptions = {}): void {
   const isDesktop =
     options.isDesktop ?? (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window);
-  if (isDesktop) return;
+  const isForcedPreview = options.isForcedPreview ?? isForcedPreviewBuild();
+  if (isDesktop || isForcedPreview) return;
 
   const container =
     options.container !== undefined
@@ -30,7 +35,7 @@ export function registerServiceWorker(options: RegisterServiceWorkerOptions = {}
   if (!container) return;
 
   const reload = options.reload ?? (() => window.location.reload());
-  const scriptUrl = options.scriptUrl ?? '/sw.js';
+  const scriptUrl = options.scriptUrl ?? publicAssetUrl('sw.js');
 
   let hadController = Boolean(container.controller);
   let reloading = false;

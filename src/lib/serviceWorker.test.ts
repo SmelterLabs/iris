@@ -69,6 +69,21 @@ describe('service worker registration and update reloads', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it('skips registration in forced static Preview builds so subpath demos never install a worker', () => {
+    const { container, register, fireControllerChange } = makeContainer(null);
+    const reload = vi.fn();
+
+    vi.stubEnv('VITE_IRIS_FORCE_PREVIEW', '1');
+    try {
+      registerServiceWorker({ container, reload, isDesktop: false });
+      expect(register).not.toHaveBeenCalled();
+      fireControllerChange();
+      expect(reload).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('claims windows in public/sw.js without forcing client.navigate reloads on first install', () => {
     expect(swSource).toContain('self.clients.claim()');
     expect(swSource).not.toContain('client.navigate');

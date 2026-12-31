@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
+import { normalizeBasePath } from './src/lib/publicAsset.ts';
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -8,10 +9,12 @@ export default defineConfig(({ mode }) => {
   // Optional: send /api (commands and the /api/events stream) of the dev server to a running
   // iris-web, e.g. VITE_IRIS_API_TARGET=http://127.0.0.1:8765. Unset, the browser page finds
   // no API at this origin and runs in standalone Preview mode on sample data.
-  const env = { ...loadEnv(mode, process.cwd(), ['VITE_IRIS_', 'IRIS_API_']), ...process.env };
+  const env = { ...loadEnv(mode, process.cwd(), ['VITE_BASE_PATH', 'VITE_IRIS_', 'IRIS_API_']), ...process.env };
   const apiTarget = (env.VITE_IRIS_API_TARGET || env.IRIS_API_TARGET || '').trim();
+  const base = normalizeBasePath(env.VITE_BASE_PATH);
 
   return {
+    base,
     plugins: [tailwindcss(), svelte()],
     // Component tests mount Svelte in jsdom, which needs Svelte's browser build.
     resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,

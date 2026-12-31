@@ -23,10 +23,13 @@
   import RightRailFrame from './lib/components/RightRailFrame.svelte';
   import SubagentCompareModal from './lib/components/SubagentCompareModal.svelte';
   import type { RailAttachment, SessionHistoryFiles } from './lib/rightRailTabs';
-  import { scratchpadProject } from './lib/changes';
+  import { diffArtifactId, diffTitle, scratchpadProject } from './lib/changes';
+  import { changesApi } from './lib/changesIpc';
   import { extractSessionFilesFromMessages } from './lib/sessionChanges';
   import { resolveDeepLinkTarget } from './lib/deepLink';
-  import { artifactSessionKey, registerArtifactRail, setArtifactSession } from './lib/artifacts';
+  import { artifactSessionKey, openInArtifacts, registerArtifactRail, setArtifactSession } from './lib/artifacts';
+  import { publicAssetUrl } from './lib/publicAsset';
+  import PreviewModeMenu, { type PreviewDemoAction } from './lib/components/PreviewModeMenu.svelte';
   import { moveComments } from './lib/fileCommentStore.svelte';
   import {
     askReason,
@@ -6284,6 +6287,79 @@
     waitingListOpen = false;
     if (next) goToChat(chats.find(({ key }) => key === next)!.chat);
   }
+
+  /** Run one of the guided interactive demos offered from the top-bar Preview mode pill. */
+  async function handlePreviewDemo(action: PreviewDemoAction) {
+    if (!previewMode) return;
+    const target =
+      sessions.find((s) => s.agentId === 'agent-alpha' && s.id === 'session-dark-mode') ??
+      sessions.find((s) => !s.archived && Boolean(s.cwd)) ??
+      sessions.find((s) => !s.archived) ??
+      null;
+    setSettingsOpen(false);
+    activeView = 'sessions';
+
+    if (action === 'waiting-list') {
+      if (target) {
+        const key = sessionKey(target);
+        selectedSessionKey = key;
+        if (!hasLiveRun(key)) {
+          void handleSendTurn(target, 'Run a build cleanup that needs approval', []).catch(() => {});
+        }
+      }
+      openNeedsAttention(waitingCountEl);
+      return;
+    }
+
+    if (!target) return;
+    const key = sessionKey(target);
+    selectedSessionKey = key;
+    waitingListOpen = false;
+    await tick();
+
+    if (action === 'diff-artifact') {
+      const cwd = target.cwd?.trim() || '/workspace/demo-app';
+      const changes = await changesApi.loadChanges(target.agentId, cwd);
+      const root = changes.root ?? cwd;
+      const file =
+        changes.files.find((f) => f.path === 'src/theme.ts') ??
+        changes.files[0] ??
+        null;
+      if (file) {
+        const answer = await changesApi.loadDiff(target.agentId, root, file);
+        if (answer.status === 'ok' && answer.diff) {
+          openInArtifacts({
+            title: diffTitle(file),
+            text: answer.diff,
+            formatHint: 'diff',
+            id: diffArtifactId(root, file),
+            sessionKey: artifactSessionKey(target),
+            change: {
+              path: file.path,
+              reread: async () => {
+                const now = await changesApi.loadDiff(target.agentId, root, file);
+                return now.status === 'ok' ? now.diff : now.status === 'empty' ? '' : null;
+              },
+            },
+          });
+          return;
+        }
+      }
+      setRightRailOpen(true, 'changes');
+      return;
+    }
+
+    if (hasLiveRun(key)) {
+      await handleStopTurn(target).catch(() => {});
+    }
+    const prompt =
+      action === 'trigger-approval'
+        ? 'Run a build cleanup that needs approval'
+        : action === 'trigger-fallback'
+          ? 'Show me a model fallback reply'
+          : 'Compact this conversation context before answering';
+    void handleSendTurn(target, prompt, []).catch(() => {});
+  }
 </script>
 
 <svelte:window
@@ -6366,19 +6442,13 @@
           </svg>
         </button>
         <img
-          src="/iris-icon.png"
+          src={publicAssetUrl('iris-icon.png')}
           alt="Iris"
           class="h-5 w-5 rounded-[5px] object-cover compact:hidden"
         />
         <span class="hidden text-sm font-semibold tracking-tight iris-ink sm:inline">Iris</span>
         {#if previewMode}
-          <span
-            class="iris-tint-info inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10.5px] font-medium"
-            data-testid="preview-mode-badge"
-            title="Preview mode: Iris is showing sample data. Nothing here reaches a gateway, and changes are lost when the page reloads."
-          >
-            Preview<span class="hidden sm:inline">&nbsp;mode</span>
-          </span>
+          <PreviewModeMenu onDemo={(action) => void handlePreviewDemo(action)} />
         {/if}
       </div>
 

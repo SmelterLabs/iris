@@ -261,7 +261,67 @@ function freshSubagents(now: number): Map<string, PreviewSubagent[]> {
     ],
     timers: [],
   };
-  return new Map([[`${worker.agentId}::${worker.sessionId}`, [worker]]]);
+  const paintWorker: PreviewSubagent = {
+    subagentId: 'sub-preview-paint',
+    agentId: 'agent-alpha',
+    sessionId: 'session-dark-mode',
+    childSessionId: 'child-preview-paint',
+    delegationId: 'del-preview-1',
+    goal: 'Check the inline theme script for first-paint flash',
+    model: 'gpt-6.2-sol',
+    provider: 'openai',
+    status: 'completed',
+    live: false,
+    acceptingSteer: false,
+    toolCount: 2,
+    lastTool: 'read_file',
+    summary: 'Confirmed inline script sets data-theme before stylesheets paint.',
+    durationSeconds: 11,
+    startedAt: startedAt + 2,
+    endedAt: startedAt + 13,
+    messages: [
+      {
+        id: 1,
+        role: 'user',
+        content: 'Check the inline theme script for first-paint flash',
+        timestamp: startedAt + 2,
+      },
+      {
+        id: 2,
+        role: 'assistant',
+        content: '',
+        timestamp: startedAt + 4,
+        tool_calls: [
+          {
+            id: 'call-preview-paint-1',
+            function: { name: 'read_file', arguments: '{"path":"/workspace/demo-app/index.html"}' },
+          },
+        ],
+      },
+      {
+        id: 3,
+        role: 'tool',
+        tool_call_id: 'call-preview-paint-1',
+        content: '{"output":"Read 38 lines"}',
+        timestamp: startedAt + 6,
+      },
+      {
+        id: 4,
+        role: 'assistant',
+        content:
+          'The inline `<script>` runs synchronously in `<head>` before any CSS paints, so stored dark choices render without a white flash.',
+        timestamp: startedAt + 13,
+      },
+    ],
+    nextMessageId: 5,
+    tailLines: [
+      '$ read_file /workspace/demo-app/index.html',
+      'Verified inline script executes before first paint.',
+      'Completed with zero flash regressions.',
+    ],
+    timers: [],
+  };
+  return new Map([[`${worker.agentId}::${worker.sessionId}`, [worker, paintWorker]]]);
 }
 
 function agentHasSubagentFixture(agentId: string): boolean {
@@ -1653,6 +1713,11 @@ const handlers: Record<string, Handler> = {
   }),
   reload_or_restart_app: () => ({ action: 'noop', message: 'Preview mode has no app to restart.' }),
   restart_local_gateway: () => ({ action: 'noop', message: 'Preview mode has no gateway to restart.' }),
+  interrupt_gateway_restart: () => ({ action: 'noop', message: 'Preview mode has no gateway restart in progress.' }),
+  browser_leftovers: () => null,
+  browser_leftovers_delete: () => null,
+  list_announced_turns: () => [],
+  answer_run_question: () => ({ ok: true }),
   get_connection_readiness: ({ hostId, agentId }) => {
     const pickedAgent =
       (agentId ? state.config.agents.find((a) => a.id === str(agentId)) : null) ??

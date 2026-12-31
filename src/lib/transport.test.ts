@@ -14,6 +14,7 @@ import {
   onEventsMissed,
   hasBackendRuntime,
   invokeCommand,
+  isForcedPreviewBuild,
   isPreviewRuntime,
   isTauriRuntime,
   isWebBackendRuntime,
@@ -306,6 +307,48 @@ describe('transport in a browser with no Iris backend (standalone Preview mode)'
     await expect(invokeCommand('terminal_spawn')).rejects.toThrow(/Preview mode/);
     expect(commandCalls(fetchMock)).toHaveLength(0);
     info.mockRestore();
+  });
+
+  it('enters Preview mode immediately with zero /api/health fetches when VITE_IRIS_FORCE_PREVIEW=1', async () => {
+    vi.stubEnv('VITE_IRIS_FORCE_PREVIEW', '1');
+    const fetchMock = vi.fn(async () => new Response('', { status: 404 }));
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    try {
+      expect(isForcedPreviewBuild()).toBe(true);
+      expect(isPreviewRuntime()).toBe(true);
+      expect(isWebBackendRuntime()).toBe(false);
+      expect(hasBackendRuntime()).toBe(true);
+
+      const unlisten = await listenRunEvents(() => {});
+      const boot = await getAppBootstrap();
+      const { sessions, errors } = await listAllSessions({ limit: 200 });
+
+      expect(boot.appVersion).toContain('preview');
+      expect(errors).toEqual([]);
+      expect(sessions.length).toBeGreaterThan(3);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(FakeEventSource.instances).toHaveLength(0);
+      unlisten();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('never forces Preview mode inside the native desktop app even if VITE_IRIS_FORCE_PREVIEW=1', async () => {
+    vi.stubEnv('VITE_IRIS_FORCE_PREVIEW', '1');
+    const nativeInvoke = vi.fn(async () => ({ appVersion: '1.2.3', config: { agents: [] } }));
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: nativeInvoke };
+
+    try {
+      expect(isTauriRuntime()).toBe(true);
+      expect(isPreviewRuntime()).toBe(false);
+      expect((await getAppBootstrap()).appVersion).toBe('1.2.3');
+      expect(nativeInvoke.mock.calls.map(([cmd]) => cmd)).toEqual(['get_app_bootstrap']);
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      vi.unstubAllEnvs();
+    }
   });
 });
 

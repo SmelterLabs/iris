@@ -828,4 +828,95 @@ describe('the Preview mode backend', () => {
     const sessions = await listSessions();
     expect(sessions.some((s) => isOlderApiChat(s, connectionAgents))).toBe(false);
   });
+
+  it('loads all major demo screens without missing-command warnings or unhandled rejections', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    try {
+      const boot = await call<AppBootstrap>('get_app_bootstrap');
+      const sessions = await listSessions();
+      const dark = sessions.find((s) => s.id === 'session-dark-mode')!;
+
+      // Switching sessions across all hosts and agents
+      for (const session of sessions) {
+        await call('get_session_messages', { agentId: session.agentId, sessionId: session.id, limit: 200 });
+        await call('get_session_metrics', { agentId: session.agentId, sessionId: session.id });
+        await call('get_session_model_events', { agentId: session.agentId, sessionId: session.id });
+        await call('list_session_subagents', { agentId: session.agentId, sessionId: session.id });
+        await call('list_background_tasks', { agentId: session.agentId, sessionId: session.id, includeExited: true });
+      }
+
+      // Waiting List & multi-host Approvals
+      const approvals = await call<{ approvals: Array<{ hostId: string }> }>('list_pending_approvals');
+      expect(new Set(approvals.approvals.map((a) => a.hostId)).size).toBeGreaterThanOrEqual(2);
+
+      // Schedules & run history
+      const jobs = await call<AllJobsResponse>('list_all_jobs');
+      expect(jobs.jobs.length).toBeGreaterThan(0);
+      await call<JobRuns>('list_job_runs', { agentId: jobs.jobs[0].agentId, jobId: jobs.jobs[0].id });
+
+      // Files, Changes, Diff & Artifacts preview
+      await call('list_workspace_dir', { agentId: dark.agentId, path: '/workspace/demo-app' });
+      await call('workspace_git_status', { agentId: dark.agentId, path: '/workspace/demo-app' });
+      const changes = await call<{ status: string; files: Array<{ path: string }> }>('get_session_changes', {
+        agentId: dark.agentId,
+        cwd: '/workspace/demo-app',
+      });
+      expect(changes.status).toBe('ok');
+      const diff = await call<{ status: string; diff: string | null }>('get_session_change_diff', {
+        agentId: dark.agentId,
+        root: '/workspace/demo-app',
+        path: 'src/theme.ts',
+      });
+      expect(diff.status).toBe('ok');
+      expect(diff.diff).toContain('ThemeChoice');
+      await call('preview_workspace_file', {
+        agentId: dark.agentId,
+        path: 'src/theme.ts',
+        base: '/workspace/demo-app',
+      });
+      await call('get_project_note', { projectId: 'demo-app' });
+
+      // Agents & Compare (>= 2 sub-agents on session-dark-mode)
+      const subagents = await call<{ subagents: Array<{ subagentId: string }> }>('list_session_subagents', {
+        agentId: dark.agentId,
+        sessionId: dark.id,
+      });
+      expect(subagents.subagents.length).toBeGreaterThanOrEqual(2);
+      for (const worker of subagents.subagents) {
+        await call('get_subagent_transcript', {
+          agentId: dark.agentId,
+          sessionId: dark.id,
+          subagentId: worker.subagentId,
+        });
+        await call('get_subagent_tail', {
+          agentId: dark.agentId,
+          sessionId: dark.id,
+          subagentId: worker.subagentId,
+        });
+      }
+
+      // Settings (all browser sections including Updates & about)
+      await call('settings_get_workspace');
+      await call('get_provider_auth', { agentId: dark.agentId });
+      await call('get_agent_models_bundle', { agentIds: boot.config.agents.map((a) => a.id) });
+      await call('custom_endpoints', { agentId: dark.agentId, request: { action: 'list' } });
+      await call('local_model_runtime', { agentId: dark.agentId, request: { action: 'list' } });
+      await call('voice_live', { agentId: dark.agentId, action: 'status' });
+      await call('sandboxes_list');
+      await call('check_app_updates', { channel: 'stable' });
+      await call('get_deploy_status');
+      await call('browser_leftovers');
+
+      // Search (Ctrl+K)
+      for (const agent of boot.config.agents) {
+        await call('search_messages', { agentId: agent.id, query: 'dark mode' });
+      }
+      await call('search_project_files', { agentId: dark.agentId, root: '/workspace/demo-app', query: 'theme' });
+
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      info.mockRestore();
+    }
+  });
 });
