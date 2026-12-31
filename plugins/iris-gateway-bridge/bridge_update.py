@@ -927,6 +927,19 @@ def _resolve_state_plugin_dir(plugin_dir: Path, resolved_home: Path) -> Path:
     return plugin_dir
 
 
+def _running_plugin_code(plugin_dir: Path) -> tuple[Optional[str], Optional[str]]:
+    """Version and fingerprint of the bridge code this gateway is running.
+
+    Files can be newer than the running code: someone copied them there, or a restart never
+    happened. Reading the files would then call an update finished that has not taken effect.
+    """
+    if _BRIDGE_INFO is None:
+        return None, None
+    if _same_path(plugin_dir, PLUGIN_DIR):
+        return _BRIDGE_INFO._LOADED_VERSION, _BRIDGE_INFO._LOADED_FINGERPRINT
+    return _BRIDGE_INFO.read_plugin_version(plugin_dir), _BRIDGE_INFO.compute_code_fingerprint(plugin_dir)
+
+
 def _marker_candidate_dirs(root_plugin_dir: Path, targets: Optional[list[Path]] = None) -> list[Path]:
     """Return the deduplicated plugin directories whose ``loaded.json`` markers should be checked."""
     raw = list(targets) if targets else [root_plugin_dir]
@@ -4733,6 +4746,7 @@ def start_bridge_update(
         )
 
         active_source_dir = plugin_dir if any(_same_path(plugin_dir, t) for t in targets) else targets[0]
+        running_ver, running_fp = _running_plugin_code(active_source_dir)
         job_id = uuid.uuid4().hex
         now = int(time.time())
         gw_start_time = start_time_reader(eff_pid)
@@ -4741,7 +4755,7 @@ def start_bridge_update(
             "status": "downloading",
             "channel": channel,
             "interrupt": interrupt,
-            "from_version": _BRIDGE_INFO.read_plugin_version(active_source_dir) if _BRIDGE_INFO else None,
+            "from_version": running_ver,
             "to_version": None,
             "to_fingerprint": None,
             "source_ref": None,
@@ -4769,10 +4783,8 @@ def start_bridge_update(
         wrote_downloading = True
 
         pkg = download_verified_package(channel, fetcher=fetcher)
-        loaded_ver = _BRIDGE_INFO.read_plugin_version(active_source_dir) if _BRIDGE_INFO else None
-        loaded_fp = _BRIDGE_INFO.compute_code_fingerprint(active_source_dir) if _BRIDGE_INFO else None
         already_current, oldest_ver = check_version_progression(
-            pkg, targets, loaded_version=loaded_ver, loaded_fingerprint=loaded_fp
+            pkg, targets, loaded_version=running_ver, loaded_fingerprint=running_fp
         )
         if already_current:
             updated_record = {

@@ -455,6 +455,8 @@ export function isBridgeUpdateActive(state: BridgeUpdateJobState | null | undefi
 export function describeHostBridgeUpdateState(
   state: BridgeUpdateJobState | null | undefined,
   nowSecs: number = Date.now() / 1000,
+  /** The plugin version the gateway reports it is running, if known. */
+  runningVersion: string | null = null,
 ): HostBridgeUpdateView | null {
   if (!state || !state.status || state.status === 'idle') return null;
   // The gateway keeps its last result; one that needs nothing from the user is shown for a while.
@@ -546,6 +548,19 @@ export function describeHostBridgeUpdateState(
         canCancel: false,
       };
     case 'updated':
+      // Bridge plugins up to 0.16.0 call an update done when the files are in place, even if
+      // the gateway still runs the code from before.
+      if (toVer && runningVersion && formatVersionTag(runningVersion) !== toVer) {
+        return {
+          status: state.status,
+          tone: 'warn',
+          title: `Restart this gateway to finish updating to ${toVer}`,
+          detail: `The new plugin files are in place, but the gateway is still running ${formatVersionTag(runningVersion)}.`,
+          active: false,
+          canInterrupt: false,
+          canCancel: false,
+        };
+      }
       return {
         status: state.status,
         tone: 'ok',
