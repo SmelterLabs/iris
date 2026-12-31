@@ -262,9 +262,28 @@ function freshSubagents(now: number): Map<string, PreviewSubagent[]> {
   return new Map([[`${worker.agentId}::${worker.sessionId}`, [worker]]]);
 }
 
+function agentHasSubagentFixture(agentId: string): boolean {
+  const prefix = `${agentId}::`;
+  for (const key of state.subagents.keys()) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+function agentUsesNativeSession(agentId: string): boolean {
+  if (!agentHasSubagentFixture(agentId)) return false;
+  const agent = state.config.agents.find((a) => a.id === agentId);
+  const host = agent ? state.config.hosts.find((h) => h.id === agent.hostId) : null;
+  return host?.sessionConnection !== 'api';
+}
+
 function freshState(): PreviewState {
   const now = nowSecs();
   const config = previewConfig();
+  const subagents = freshSubagents(now);
+  const nativeAgents = new Set(
+    [...subagents.keys()].map((key) => key.slice(0, key.indexOf('::'))).filter(Boolean),
+  );
   const seen: Record<string, unknown> = {};
   const sessions = SAMPLE_SESSIONS.map((sample): StoredSession => {
     const updatedAt = now - sample.minutesAgo * 60;
@@ -290,7 +309,7 @@ function freshState(): PreviewState {
       archived: sample.archived === true,
       createdAt: updatedAt - messages.length * 40 - 120,
       updatedAt,
-      source: sample.source ?? 'api_server',
+      source: sample.source ?? (nativeAgents.has(sample.agentId) ? 'local' : 'api_server'),
       messages,
       nextMessageId: messages.length + 1,
     };
@@ -401,7 +420,7 @@ function freshState(): PreviewState {
     sessions,
     jobs,
     tasks: freshTasks(now),
-    subagents: freshSubagents(now),
+    subagents,
     approvals: SAMPLE_APPROVALS.map((approval) => ({ ...approval })),
     runs: new Map(),
     localSessionState: null,
@@ -557,7 +576,7 @@ function copySession(source: StoredSession, messages: PersistedMessage[]): Store
     titleSource: source.title ? 'derived' : null,
     pinned: false,
     archived: false,
-    source: 'api_server',
+    source: agentUsesNativeSession(source.agentId) ? 'local' : 'api_server',
     createdAt: now,
     updatedAt: now,
     messages: messages.map((m) => ({ ...m, session_id: id })),
@@ -1542,28 +1561,20 @@ const handlers: Record<string, Handler> = {
   },
   get_session_links: () =>
     state.config.agents.map((agent) => {
-      const host = state.config.hosts.find((h) => h.id === agent.hostId);
-      const nativeLocal =
-        Boolean(host && /\/\/(127\.0\.0\.1|localhost)[:/]/.test(`${host.baseUrl}/`)) &&
-        host?.sessionConnection !== 'api';
+      const native = agentUsesNativeSession(agent.id);
       return {
         agentId: agent.id,
         hostId: agent.hostId,
-        mode: nativeLocal ? 'session' : 'api',
-        state: nativeLocal ? 'connected' : 'off',
+        mode: native ? 'session' : 'api',
+        state: native ? 'connected' : 'off',
         detail: null,
       };
     }),
   watch_session: ({ agentId, sessionId }) => {
-    if (sessionId && state.subagents.has(`${String(agentId ?? '')}::${String(sessionId)}`)) {
-      return true;
-    }
-    const agent = state.config.agents.find((a) => a.id === agentId);
-    const host = agent ? state.config.hosts.find((h) => h.id === agent.hostId) : null;
-    return (
-      Boolean(host && /\/\/(127\.0\.0\.1|localhost)[:/]/.test(`${host.baseUrl}/`)) &&
-      host?.sessionConnection !== 'api'
-    );
+    const id = String(agentId ?? '');
+    if (!agentUsesNativeSession(id)) return false;
+    if (sessionId == null || sessionId === '') return true;
+    return state.subagents.has(`${id}::${String(sessionId)}`);
   },
   list_running_sessions: () =>
     [...state.runs.values()]
@@ -1729,7 +1740,7 @@ const handlers: Record<string, Handler> = {
       archived: false,
       createdAt: now,
       updatedAt: now,
-      source: str(req.source) ?? 'api_server',
+      source: str(req.source) ?? (agentUsesNativeSession(agent.id) ? 'local' : 'api_server'),
       messages: [],
       nextMessageId: 1,
     };

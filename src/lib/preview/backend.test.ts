@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runOfLastResult } from '../chatJobs';
 import type { GpuDevice } from '../gpuStatus';
 import type { LocalModelList, LocalModelPlan } from '../localModels';
+import { isOlderApiChat, sessionConnectionAgents } from '../sessions';
 import type {
   AllJobsResponse,
   JobRecord,
@@ -14,6 +15,7 @@ import type {
   BackgroundTaskList,
   BackgroundTaskOutput,
   RunStreamPayload,
+  SessionLinkStatus,
   SessionSummary,
 } from '../types';
 import {
@@ -809,5 +811,21 @@ describe('the Preview mode backend', () => {
     expect(transcript.running).toBe(false);
     expect(transcript.messages.some((m) => m.role === 'user' && m.content.includes('high-contrast'))).toBe(true);
     expect(transcript.messages[transcript.messages.length - 1].role).toBe('assistant');
+  });
+
+  it('scopes native session links and watch_session to the sub-agent fixture without marking sample chats as older API chats', async () => {
+    const links = await call<SessionLinkStatus[]>('get_session_links');
+    expect(links.find((l) => l.agentId === 'agent-alpha')).toMatchObject({ mode: 'session', state: 'connected' });
+    expect(links.find((l) => l.agentId === 'agent-beta')).toMatchObject({ mode: 'api', state: 'off' });
+    expect(links.find((l) => l.agentId === 'agent-gamma')).toMatchObject({ mode: 'api', state: 'off' });
+
+    expect(await call<boolean>('watch_session', { agentId: 'agent-alpha', sessionId: 'session-dark-mode' })).toBe(true);
+    expect(await call<boolean>('watch_session', { agentId: 'agent-alpha', sessionId: 'session-flaky-checkout' })).toBe(false);
+    expect(await call<boolean>('watch_session', { agentId: 'agent-beta', sessionId: 'session-migration-guide' })).toBe(false);
+    expect(await call<boolean>('watch_session', { agentId: 'agent-gamma', sessionId: 'session-ingest-triage' })).toBe(false);
+
+    const connectionAgents = sessionConnectionAgents(links);
+    const sessions = await listSessions();
+    expect(sessions.some((s) => isOlderApiChat(s, connectionAgents))).toBe(false);
   });
 });

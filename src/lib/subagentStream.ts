@@ -211,14 +211,17 @@ export function buildSubagentStream(
         if (block.kind === 'user') {
           const text = block.text.trim();
           if (!text) continue;
-          if (!task && !block.steer) task = text;
-          if (!current && !block.steer) {
+          if (complete && !task && !block.steer) task = text;
+          if (complete && !current && !block.steer) {
             current = newDraft(text, false, true);
             draftTurns.push(current);
-          } else if (current && !current.hasContent && !block.steer && current.initial) {
+          } else if (complete && current && !current.hasContent && !block.steer && current.initial) {
             current.prompt = text;
             current.hasContent = true;
           } else {
+            if (draftTurns.length === 0) {
+              draftTurns.push(newDraft(worker.goal.trim(), false, true));
+            }
             current = newDraft(text, Boolean(block.steer), false);
             draftTurns.push(current);
           }

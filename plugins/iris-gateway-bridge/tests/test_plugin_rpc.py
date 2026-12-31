@@ -1039,3 +1039,63 @@ def test_subagent_continue_handles_refusals_ownership_and_missing_authority(tmp_
         assert res["subagent_id"] == sub_id
         assert res["text"] == "Go on"
         assert expected_substr in res["reason"].lower()
+
+
+def test_subagent_continue_fails_closed_when_session_routing_cannot_bind(tmp_path, monkeypatch):
+    import json
+    import sys
+    import types
+
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    dispatched = []
+
+    def fake_continue(sub_id, message, parent_agent, **kwargs):
+        dispatched.append((sub_id, message))
+        return json.dumps({"status": "dispatched", "delegation_id": "del-should-not-run"})
+
+    _install_fake_continuation(monkeypatch, fake_continue)
+
+    gw_pkg = types.ModuleType("gateway")
+    ctx_mod = types.ModuleType("gateway.session_context")
+    ctx_mod.reset_session_vars = lambda: None
+
+    def failing_set_session_vars(**kwargs):
+        raise TypeError("set_session_vars() got an unexpected keyword argument 'async_delivery'")
+
+    ctx_mod.set_session_vars = failing_set_session_vars
+    monkeypatch.setitem(sys.modules, "gateway", gw_pkg)
+    monkeypatch.setitem(sys.modules, "gateway.session_context", ctx_mod)
+
+    class FakeLive:
+        route = "agent:main:local:sess-live"
+        source = None
+
+    class FakeAuthority:
+        profile_id = str(tmp_path)
+        sessions = {"sess-live": FakeLive(), "sess-evicted": FakeLive()}
+        runner = object()
+
+        def agent(self, ref):
+            return object() if getattr(ref, "session_id", ref) == "sess-live" else None
+
+    monkeypatch.setattr(plugin_rpc, "_active_authority", lambda: FakeAuthority())
+
+    # Live parent path fails closed without calling continue_subagent.
+    r_live = plugin_rpc.rpc_subagent_continue(
+        {"session_id": "sess-live", "subagent_id": "sub-1", "text": "Continue"}
+    )
+    assert r_live["status"] == "rejected"
+    assert r_live["subagent_id"] == "sub-1"
+    assert r_live["text"] == "Continue"
+    assert "routing" in r_live["reason"].lower()
+    assert "async_delivery" in r_live["reason"]
+    assert dispatched == []
+
+    # Stand-in parent path also fails closed without calling continue_subagent.
+    r_standin = plugin_rpc.rpc_subagent_continue(
+        {"session_id": "sess-evicted", "subagent_id": "sub-2", "text": "Continue"}
+    )
+    assert r_standin["status"] == "rejected"
+    assert r_standin["subagent_id"] == "sub-2"
+    assert "routing" in r_standin["reason"].lower()
+    assert dispatched == []

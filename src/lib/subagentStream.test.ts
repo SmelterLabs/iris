@@ -232,6 +232,43 @@ describe('buildSubagentStream', () => {
       ['terminal', 'running'],
     ]);
   });
+
+  it('keeps worker.goal as the assigned task when a partial page starts on a follow-up message', () => {
+    const partialPage: PersistedMessage[] = [
+      { id: 201, role: 'user', content: 'Yes, inspect retry timers as well.', timestamp: 200 },
+      {
+        id: 202,
+        role: 'assistant',
+        content: '',
+        timestamp: 201,
+        tool_calls: [{ id: 'c3', function: { name: 'read_file', arguments: '{"path":"src/timers.ts"}' } }],
+      },
+      { id: 203, role: 'tool', tool_call_id: 'c3', content: 'clean', timestamp: 203 },
+      { id: 204, role: 'assistant', content: 'Retry timers clean up cleanly on unmount.', timestamp: 205 },
+    ];
+    const view = buildSubagentStream(
+      worker({ status: 'completed', live: false, toolCount: 24 }),
+      partialPage,
+      { complete: false },
+    );
+    expect(view.task).toBe('Audit the reconnect logic');
+    expect(view.output).toBe('Retry timers clean up cleanly on unmount.');
+    expect(view.turns).toHaveLength(2);
+    expect(view.turns[0]).toMatchObject({
+      initial: true,
+      steer: false,
+      prompt: 'Audit the reconnect logic',
+      steps: [],
+      output: '',
+    });
+    expect(view.turns[1]).toMatchObject({
+      initial: false,
+      steer: false,
+      prompt: 'Yes, inspect retry timers as well.',
+      output: 'Retry timers clean up cleanly on unmount.',
+    });
+    expect(view.turns[1].steps.map((s) => s.name)).toEqual(['read_file']);
+  });
 });
 
 describe('buildSubagentStream: what spins', () => {

@@ -282,9 +282,10 @@ export function applySubagentEvent(
       break;
     }
     case 'subagent.tool': {
-      if (next.status === 'queued' || wasFinished) next.status = 'running';
-      next.live = true;
-      resetForActiveRun();
+      if (!wasFinished) {
+        if (next.status === 'queued') next.status = 'running';
+        next.live = true;
+      }
       const toolName = asStr(event.tool_name);
       const preview = asStr(event.tool_preview) ?? asStr(event.text) ?? '';
       if (toolName) {
@@ -303,17 +304,19 @@ export function applySubagentEvent(
       break;
     }
     case 'subagent.thinking': {
-      if (next.status === 'queued' || wasFinished) next.status = 'running';
-      next.live = true;
-      resetForActiveRun();
+      if (!wasFinished) {
+        if (next.status === 'queued') next.status = 'running';
+        next.live = true;
+      }
       const thought = asStr(event.text);
       if (thought) next.lastThinking = thought;
       break;
     }
     case 'subagent.progress': {
-      if (next.status === 'queued' || wasFinished) next.status = 'running';
-      next.live = true;
-      resetForActiveRun();
+      if (!wasFinished) {
+        if (next.status === 'queued') next.status = 'running';
+        next.live = true;
+      }
       break;
     }
     case 'subagent.complete': {

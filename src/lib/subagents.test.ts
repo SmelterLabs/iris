@@ -225,7 +225,7 @@ describe('subagents store reducer', () => {
     expect(roster.items[0].summary).toBe('Auth checks passed.');
   });
 
-  it('resets a finished worker back to running on late tool, thinking, progress, or roster reconciliation', () => {
+  it('does not revive a finished worker on trailing tool, thinking, or progress events, but revives on start or live roster reconciliation', () => {
     for (const [terminalStatus, event] of [
       ['completed', { event: 'subagent.tool', subagent_id: 'sub-x', tool_name: 'read_file', tool_preview: 'a.ts' }],
       ['failed', { event: 'subagent.thinking', subagent_id: 'sub-x', text: 'Re-checking logs' }],
@@ -237,13 +237,29 @@ describe('subagents store reducer', () => {
         5_000,
       );
       roster = applySubagentEvent(roster, event, 50_000);
-      expect(roster.items[0].status).toBe('running');
-      expect(roster.items[0].live).toBe(true);
-      expect(roster.items[0].endedAt).toBeUndefined();
-      expect(roster.items[0].durationSeconds).toBeUndefined();
-      expect(roster.items[0].summary).toBeUndefined();
-      expect(roster.items[0].resumedAt).toBe(50_000);
+      expect(roster.items[0].status).toBe(terminalStatus);
+      expect(roster.items[0].live).toBe(false);
+      expect(roster.items[0].acceptingSteer).toBe(false);
+      expect(roster.items[0].endedAt).toBe(5_000);
+      expect(roster.items[0].durationSeconds).toBe(9);
+      expect(roster.items[0].summary).toBe('old');
+      expect(roster.items[0].resumedAt).toBeUndefined();
     }
+
+    // A direct subagent.start on a finished worker revives it cleanly.
+    let started = applySubagentEvent(
+      undefined,
+      { event: 'subagent.complete', subagent_id: 'sub-s', status: 'interrupted', duration_seconds: 7, summary: 'stopped' },
+      5_000,
+    );
+    started = applySubagentEvent(started, { event: 'subagent.start', subagent_id: 'sub-s' }, 60_000);
+    expect(started.items[0].status).toBe('running');
+    expect(started.items[0].live).toBe(true);
+    expect(started.items[0].acceptingSteer).toBe(true);
+    expect(started.items[0].endedAt).toBeUndefined();
+    expect(started.items[0].durationSeconds).toBeUndefined();
+    expect(started.items[0].summary).toBeUndefined();
+    expect(started.items[0].resumedAt).toBe(60_000);
 
     // Reconciling a previously failed/interrupted/completed worker that came back live resets terminal fields.
     let roster = applySubagentEvent(

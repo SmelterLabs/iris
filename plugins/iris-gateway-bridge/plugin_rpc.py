@@ -832,6 +832,29 @@ def _normalize_continue_result(raw: Any, sub_id: str, text: str) -> dict[str, An
     }
 
 
+class _SessionRoutingError(RuntimeError):
+    """Raised when parent session routing cannot be bound before continuing a sub-agent."""
+
+
+def _bind_continue_session_vars(route_vars: dict[str, Any]) -> None:
+    """Reset and bind Hermes session context vars for continuation routing.
+
+    Tolerates an absent ``gateway.session_context`` module via ``ImportError``,
+    but fails closed on any runtime/signature error so a continuation is never
+    dispatched with blank routing.
+    """
+    try:
+        from gateway.session_context import reset_session_vars, set_session_vars
+    except ImportError:
+        return
+
+    try:
+        reset_session_vars()
+        set_session_vars(**route_vars)
+    except Exception as exc:
+        raise _SessionRoutingError(f"Could not bind parent session routing: {exc}") from exc
+
+
 def _invoke_continue_in_context(
     continue_fn: Callable[..., Any],
     sub_id: str,
@@ -840,13 +863,7 @@ def _invoke_continue_in_context(
     route_vars: dict[str, Any],
 ) -> Any:
     """Bind session routing in the current (freshly copied) context and dispatch ``continue_subagent``."""
-    try:
-        from gateway.session_context import reset_session_vars, set_session_vars
-
-        reset_session_vars()
-        set_session_vars(**route_vars)
-    except Exception:
-        pass
+    _bind_continue_session_vars(route_vars)
 
     approval_token = None
     reset_key = None
@@ -944,9 +961,18 @@ def rpc_subagent_continue(
 
     if parent_agent is not None:
         route_vars = _build_continue_route_vars(sid, physical_sid, live, stored, parent_agent)
-        raw = contextvars.copy_context().run(
-            _invoke_continue_in_context, continue_subagent, sub_id, text, parent_agent, route_vars
-        )
+        try:
+            raw = contextvars.copy_context().run(
+                _invoke_continue_in_context, continue_subagent, sub_id, text, parent_agent, route_vars
+            )
+        except _SessionRoutingError as exc:
+            logger.warning("iris-gateway-bridge: subagent_continue routing failed for %s: %s", sub_id, exc)
+            return {
+                "status": "rejected",
+                "subagent_id": sub_id,
+                "text": text,
+                "reason": str(exc),
+            }
         return _normalize_continue_result(raw, sub_id, text)
 
     # Parent session is stored in this profile but has no resident agent in memory:
@@ -963,13 +989,7 @@ def rpc_subagent_continue(
     route_vars = _build_continue_route_vars(sid, physical_sid, live, stored)
 
     def _run_with_stand_in() -> Any:
-        try:
-            from gateway.session_context import reset_session_vars, set_session_vars
-
-            reset_session_vars()
-            set_session_vars(**route_vars)
-        except Exception:
-            pass
+        _bind_continue_session_vars(route_vars)
 
         route_key = str(route_vars.get("session_key") or "")
         if route_key:
@@ -1032,6 +1052,14 @@ def rpc_subagent_continue(
 
     try:
         raw = contextvars.copy_context().run(_run_with_stand_in)
+    except _SessionRoutingError as exc:
+        logger.warning("iris-gateway-bridge: subagent_continue routing failed for %s: %s", sub_id, exc)
+        return {
+            "status": "rejected",
+            "subagent_id": sub_id,
+            "text": text,
+            "reason": str(exc),
+        }
     except Exception as exc:
         logger.warning("iris-gateway-bridge: subagent_continue stand-in failed for %s: %s", sub_id, exc)
         return {
