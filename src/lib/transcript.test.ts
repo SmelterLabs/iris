@@ -1532,3 +1532,36 @@ describe('large tool payload fast paths with exact parity', () => {
     }
   });
 });
+
+describe('a tool call id used twice in one turn', () => {
+  const items = (messages: PersistedMessage[]) => activityBlocks(buildHistoryTurns(messages)[0]).flatMap((b) => b.items);
+  const results = (list: ActivityItem[]) => list.map((item) => (item.kind === 'tool' ? [item.name, item.result] : null));
+
+  it('gives every call a line of its own, with its own result', () => {
+    const list = items([
+      { id: 1, role: 'user', content: 'Go' },
+      { id: 2, role: 'assistant', content: '', tool_calls: [toolCall('call_1', 'read_file', { path: 'a' })] },
+      { id: 3, role: 'tool', tool_call_id: 'call_1', content: 'one' },
+      { id: 4, role: 'assistant', content: '', tool_calls: [toolCall('call_1', 'patch', { path: 'b' })] },
+      { id: 5, role: 'tool', tool_call_id: 'call_1', content: 'two' },
+    ]);
+    expect(results(list)).toEqual([['read_file', 'one'], ['patch', 'two']]);
+    expect(new Set(list.map((item) => item.id)).size).toBe(2);
+  });
+
+  it('answers calls of one message in order', () => {
+    const list = items([
+      { id: 1, role: 'user', content: 'Go' },
+      {
+        id: 2,
+        role: 'assistant',
+        content: '',
+        tool_calls: [toolCall('call_1', 'read_file', { path: 'a' }), toolCall('call_1', 'read_file', { path: 'b' })],
+      },
+      { id: 3, role: 'tool', tool_call_id: 'call_1', content: 'one' },
+      { id: 4, role: 'tool', tool_call_id: 'call_1', content: 'two' },
+    ]);
+    expect(results(list)).toEqual([['read_file', 'one'], ['read_file', 'two']]);
+    expect(new Set(list.map((item) => item.id)).size).toBe(2);
+  });
+});

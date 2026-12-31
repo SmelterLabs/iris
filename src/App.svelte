@@ -7,6 +7,7 @@
   import HostFilterStrip from './lib/components/HostFilterStrip.svelte';
   import ChatArea from './lib/components/ChatArea.svelte';
   import ChatWorkspace from './lib/components/ChatWorkspace.svelte';
+  import TranscriptError from './lib/components/TranscriptError.svelte';
   import { historyFromMessages, VoiceCall } from './lib/voice/call.svelte';
   import { engineChoices, type CallEngine } from './lib/voice/engines';
   import { fetchVoiceLiveStatus, type VoiceLiveStatus } from './lib/voice/types';
@@ -6239,6 +6240,11 @@
         <!-- ChatArea is the box the chat width is measured in. A side panel belongs next
              to it, as a sibling; nothing inside the chat needs to know about it. -->
         <ChatArea {chatWidth} textSize={chatTextSize}>
+        <!-- A chat that cannot be drawn must not stop the others: opening one tries again. -->
+        <svelte:boundary onerror={(error) => console.error('The chat could not be drawn', error)}>
+        {#snippet failed(_error, reset)}
+          <TranscriptError watch={selKey} onRetry={reset} />
+        {/snippet}
         <ChatWorkspace
           session={selectedSession}
           hostName={hostNameFor(selectedSession.hostId)}
@@ -6377,6 +6383,7 @@
           onHideIdeas={() => void handleSettingsChange({ showNewChatIdeas: false })}
           underNewChat={openingKey === selKey ? openingList : null}
         />
+        </svelte:boundary>
         </ChatArea>
       {:else}
         <!-- No chat header here: the rail toggle keeps its corner of the main pane. -->

@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Chats that stopped opening:** One chat could freeze the conversation area: the title changed when you picked another chat, but the old messages or gray placeholders stayed until Iris was restarted, and sometimes after it. It happened when a model used the same tool call ID twice in a turn while its activity was shown open. Such turns now show normally, as does a message with the same picture attached twice. If a chat ever cannot be shown, it says so and offers **Try again**, and every other chat keeps working.
 - **GPT-Live voice previews on a ChatGPT sign-in:** **Preview** connected but the voice often stayed silent until it failed with "The voice did not answer in time." It now says its sample line, and a slow connection no longer uses up the time the voice has to answer.
 
 ## [0.7.0] - 2026-12-30
