@@ -45,14 +45,11 @@ export interface EngineChoice {
 }
 
 /**
- * The engines of `status` a call can run on, and the one the next call uses: the user's `pick`,
- * else the engine the gateway resolved, else the first one, taking the first of those that is
- * available. `chosen` is null only when the gateway reports none of them.
+ * The engines of `status` a call can run on, and the one the next call uses: the engine the gateway
+ * resolved from the agent's voice settings, else the first one that is available. `chosen` is null
+ * only when the gateway reports none of them.
  */
-export function engineChoices(
-  status: VoiceLiveStatus,
-  pick: CallEngine | null
-): { choices: EngineChoice[]; chosen: EngineChoice | null } {
+export function engineChoices(status: VoiceLiveStatus): { choices: EngineChoice[]; chosen: EngineChoice | null } {
   const choices = (Object.keys(CALL_ENGINES) as CallEngine[]).flatMap((engine): EngineChoice[] => {
     const row = status.engines[engine]
     // What the page can do, never which system it runs on: a webview that gains WebRTC gets GPT-Live.
@@ -74,8 +71,7 @@ export function engineChoices(
         ]
       : []
   })
-  const preferred = [pick, status.mode].flatMap(engine => choices.filter(choice => choice.engine === engine))
-  const ordered = [...preferred, ...choices]
+  const ordered = [...choices.filter(choice => choice.engine === status.mode), ...choices]
 
   return { choices, chosen: ordered.find(choice => choice.available) ?? ordered[0] ?? null }
 }

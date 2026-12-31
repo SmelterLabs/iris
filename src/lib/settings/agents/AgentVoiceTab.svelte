@@ -192,7 +192,7 @@
     }),
   );
 
-  const choices = $derived(status ? engineChoices(status, null).choices : []);
+  const choices = $derived(status ? engineChoices(status).choices : []);
 
   const defaultEngine = $derived<LiveEngineMode | null>(
     !status
@@ -218,10 +218,10 @@
 
   const nextCall = $derived.by(() => {
     if (!status) return '';
-    const { choices: list, chosen } = engineChoices(status, null);
+    const { choices: list, chosen } = engineChoices(status);
     const inIris = chosen?.available
       ? `The next call in Iris runs on ${chosen.name}, on ${chosen.source ?? 'its credential'}.`
-      : 'No engine Iris can call is ready, so the microphone button cannot start a call.';
+      : 'No engine Iris can call is ready, so the voice button cannot start a call.';
     if (chosen?.available && chosen.engine === status.mode) return inIris;
     const stored = list.find((choice) => choice.engine === status?.mode);
     const resolved =
