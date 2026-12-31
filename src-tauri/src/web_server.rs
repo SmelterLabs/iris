@@ -1651,13 +1651,24 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         "run_restart_resume" => map_cmd(restart_resume::run_restart_resume(state).await),
 
         // Desktop-only commands return a clear message when invoked from a browser. The
-        // clipboard, the list of open windows and the screen are those of the computer Iris
-        // runs on, so a browser gets none of them.
+        // clipboard, native dialogs, local PTY shells, open windows, and the screen belong
+        // to the computer Iris runs on, so a browser gets none of them.
         "open_config_folder"
         | "open_local_media"
         | "open_workspace_folder"
         | "open_page_in_browser"
         | "open_external_url"
+        | "open_web_link"
+        | "reveal_download"
+        | "save_text_file"
+        | "sandboxes_open_window"
+        | "sandboxes_open_external"
+        | "browser_leftovers"
+        | "browser_leftovers_delete"
+        | "terminal_spawn"
+        | "terminal_write"
+        | "terminal_resize"
+        | "terminal_kill"
         | "attachments_read_clipboard"
         | "attachments_capture_targets"
         | "attachments_capture"

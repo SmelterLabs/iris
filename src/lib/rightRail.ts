@@ -176,14 +176,32 @@ export function rightRailTab(id: RightRailTabId): RightRailTab {
   return RIGHT_RAIL_TABS.find((tab) => tab.id === id) ?? RIGHT_RAIL_TABS[0];
 }
 
-/** The tab `offset` places after `current` in the strip, wrapping at both ends. */
-export function adjacentRightRailTab(current: RightRailTabId, offset: number): RightRailTabId {
-  const count = RIGHT_RAIL_TABS.length;
-  const index = Math.max(
-    0,
-    RIGHT_RAIL_TABS.findIndex((tab) => tab.id === current),
-  );
-  return RIGHT_RAIL_TABS[(((index + offset) % count) + count) % count].id;
+/**
+ * The tabs visible in the rail tab strip for the current runtime.
+ *
+ * In a browser (`iris-web` / preview), the local PTY Terminal tab is omitted so browser and
+ * phone users do not lose tab-strip width to a permanently disabled desktop-only slot.
+ */
+export function visibleRightRailTabs(
+  options: { terminalAvailable?: boolean } = {},
+): readonly RightRailTab[] {
+  if (options.terminalAvailable === false) {
+    return RIGHT_RAIL_TABS.filter((tab) => tab.id !== 'terminal');
+  }
+  return RIGHT_RAIL_TABS;
+}
+
+/** The tab `offset` places after `current` in `tabs` (defaulting to all tabs), wrapping at both ends. */
+export function adjacentRightRailTab(
+  current: RightRailTabId,
+  offset: number,
+  tabs: readonly RightRailTab[] = RIGHT_RAIL_TABS,
+): RightRailTabId {
+  const list = tabs.length > 0 ? tabs : RIGHT_RAIL_TABS;
+  const count = list.length;
+  const found = list.findIndex((tab) => tab.id === current);
+  if (found < 0) return offset >= 0 ? list[0].id : list[count - 1].id;
+  return list[(((found + offset) % count) + count) % count].id;
 }
 
 /**

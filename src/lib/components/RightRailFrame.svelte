@@ -12,6 +12,7 @@
     rightRailMaxWidthFor,
     rightRailPresetWidth,
     rightRailShowsLabels,
+    visibleRightRailTabs,
     type RightRailTabId,
   } from '../rightRail';
   import {
@@ -45,6 +46,8 @@
     secondaryTab?: RightRailTabId;
     /** Whether the rail is expanded over the center chat column. */
     maximized?: boolean;
+    /** Whether the desktop-only Terminal tab is shown in the tab strip (false in browsers). */
+    showTerminalTab?: boolean;
     /** Width of the other fixed panes beside the chat (the sidebar), kept free of the rail. */
     reservedWidth?: number;
     context?: RightRailContext;
@@ -77,6 +80,7 @@
     split = false,
     secondaryTab = defaultSecondaryRightRailTab(tab),
     maximized = false,
+    showTerminalTab = true,
     reservedWidth = 0,
     context = { session: null },
     bodies = RIGHT_RAIL_TAB_BODIES,
@@ -116,6 +120,7 @@
   // Over the whole phone the strip scrolls, so every tab can carry its name.
   const showLabels = $derived(overlay || rightRailShowsLabels(paneWidth));
   const nextPreset = $derived(nextRightRailPreset(shownWidth, viewportWidth, reservedWidth));
+  const stripTabs = $derived(visibleRightRailTabs({ terminalAvailable: showTerminalTab }));
   const splitShortcut = shortcutLabel('app.splitRightRail');
 
   // --- Tab bodies ---------------------------------------------------------------------
@@ -170,6 +175,7 @@
   );
 
   function loadBody(id: RightRailTabId) {
+    if (id === 'terminal' && !showTerminalTab) return;
     const loader = bodies[id];
     if (!loader || loaded[id] || loading.has(id)) return;
     loading.add(id);
@@ -437,16 +443,16 @@
     let next: RightRailTabId;
     switch (e.key) {
       case 'ArrowRight':
-        next = adjacentRightRailTab(activeTab, 1);
+        next = adjacentRightRailTab(activeTab, 1, stripTabs);
         break;
       case 'ArrowLeft':
-        next = adjacentRightRailTab(activeTab, -1);
+        next = adjacentRightRailTab(activeTab, -1, stripTabs);
         break;
       case 'Home':
-        next = RIGHT_RAIL_TABS[0].id;
+        next = stripTabs[0].id;
         break;
       case 'End':
-        next = RIGHT_RAIL_TABS[RIGHT_RAIL_TABS.length - 1].id;
+        next = stripTabs[stripTabs.length - 1].id;
         break;
       default:
         return;
@@ -555,8 +561,9 @@
         aria-orientation="horizontal"
         use:watchTabName={{ paneKey, activeTab }}
       >
-        {#each RIGHT_RAIL_TABS as item (item.id)}
+        {#each stripTabs as item (item.id)}
           {@const selected = item.id === activeTab}
+          {@const hasSelectedInStrip = stripTabs.some((t) => t.id === activeTab)}
           {@const named = showLabels || (selected && nameFits[paneKey])}
           <button
             type="button"
@@ -567,7 +574,7 @@
             aria-controls="{idPrefix}-panel-{item.id}"
             aria-label={item.label}
             title={named ? undefined : item.label}
-            tabindex={selected ? 0 : -1}
+            tabindex={selected || (!hasSelectedInStrip && item.id === stripTabs[0]?.id) ? 0 : -1}
             bind:this={tabButtons[`${paneKey}:${item.id}`]}
             use:menuTarget={{
               label: `${item.label} tab`,
@@ -622,7 +629,28 @@
           aria-labelledby="{idPrefix}-tab-{item.id}"
           class="min-h-0 min-w-0 flex-1 flex-col {selected ? 'flex' : 'hidden'}"
         >
-          {#if Body}
+          {#if item.id === 'terminal' && !showTerminalTab}
+            <div
+              class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+              data-terminal-desktop-only
+            >
+              <span class="iris-dim"><RightRailIcon name="terminal" class="h-6 w-6" /></span>
+              <h2 class="text-sm font-medium iris-ink">Terminal</h2>
+              <p class="max-w-[18rem] text-xs leading-relaxed iris-muted">
+                The built-in terminal runs local shells and is only available in the native Iris desktop app.
+              </p>
+              <button
+                type="button"
+                class="iris-pill px-2.5 py-0.5 text-[11px]"
+                onclick={() => {
+                  if (pane === 'primary') onTabChange('files');
+                  else onSecondaryTabChange?.('files');
+                }}
+              >
+                Open Files
+              </button>
+            </div>
+          {:else if Body}
             <Body
               active={selected}
               {context}

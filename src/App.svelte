@@ -664,13 +664,22 @@
     if ('sidebarWidth' in ui) sidebarWidth = parseSidebarWidth(ui.sidebarWidth);
     if ('sidebarCollapsed' in ui) sidebarCollapsed = ui.sidebarCollapsed === true;
     if ('collapsedGroups' in ui) collapsedGroups = parseCollapsedGroups(ui.collapsedGroups);
+    const allowTerminal = terminalAvailable();
     if ('rightRailOpen' in ui) {
-      railState = initialRailState(parseRightRailOpen(ui.rightRailOpen), parseRightRailTab(ui.rightRailTab));
+      const parsedTab = parseRightRailTab(ui.rightRailTab);
+      railState = initialRailState(
+        parseRightRailOpen(ui.rightRailOpen),
+        !allowTerminal && parsedTab === 'terminal' ? RIGHT_RAIL_DEFAULT_TAB : parsedTab,
+      );
     }
     if ('rightRailWidth' in ui) rightRailWidth = parseRightRailWidth(ui.rightRailWidth);
     if ('rightRailSplit' in ui) rightRailSplit = parseRightRailSplit(ui.rightRailSplit);
     if ('rightRailSecondaryTab' in ui) {
-      rightRailSecondaryTab = parseRightRailSecondaryTab(ui.rightRailSecondaryTab, railState.tab);
+      const parsedSecondary = parseRightRailSecondaryTab(ui.rightRailSecondaryTab, railState.tab);
+      rightRailSecondaryTab =
+        !allowTerminal && parsedSecondary === 'terminal'
+          ? defaultSecondaryRightRailTab(railState.tab)
+          : parsedSecondary;
     }
     if ('environmentHiddenSections' in ui) {
       environmentHiddenSections = parseHiddenEnvironmentSections(ui.environmentHiddenSections);
@@ -6867,6 +6876,7 @@
       split={rightRailSplit}
       secondaryTab={rightRailSecondaryTab}
       maximized={rightRailMaximized}
+      showTerminalTab={terminalAvailable()}
       unloadedTabs={railUnloadedTabs}
       reservedWidth={sidebarCollapsed || sidebarIsDrawer ? 0 : shownSidebarWidth}
       context={{
