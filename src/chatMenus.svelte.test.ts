@@ -83,6 +83,7 @@ async function start(revision?: string) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.useFakeTimers();
   _resetContextMenuForTest({ desktop: true });
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
@@ -98,6 +99,7 @@ afterEach(async () => {
   _resetContextMenuForTest();
   window.getSelection()?.removeAllRanges();
   document.body.innerHTML = '';
+  localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetAllMocks();

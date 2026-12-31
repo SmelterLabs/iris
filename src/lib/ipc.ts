@@ -42,6 +42,7 @@ import type {
   JobRecord,
   JobRuns,
   LocalSessionState,
+  LocalStatePatch,
   MessageSearchResult,
   ModelOptionsResponse,
   NewSessionDefaults,
@@ -219,6 +220,12 @@ export async function loadLocalSessionState(): Promise<unknown> {
 export async function saveLocalSessionState(state: LocalSessionState): Promise<void> {
   if (!isTauriRuntime()) return;
   return invokeCommand<void>('save_local_session_state', { state });
+}
+
+/** Apply a key-level patch to `session-state.json` atomically so concurrent devices do not clobber each other. */
+export async function patchLocalSessionState(patch: LocalStatePatch): Promise<number | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCommand<number>('patch_local_session_state', { patch });
 }
 
 /** Seen markers of the unread state, stored beside the config file on this installation. */

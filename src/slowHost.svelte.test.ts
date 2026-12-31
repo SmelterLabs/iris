@@ -3,6 +3,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
+import { applyLocalStatePatch } from './lib/drafts';
 import * as ipc from './lib/ipc';
 import type { GatewayPushEvent } from './lib/ipc';
 import { listenConfigChanged } from './lib/settings/workspaceIpc';
@@ -172,14 +173,25 @@ it('asks a host again that came back while an earlier question to it was still o
 
 it('forgets what it knew of vanished chats only for the host that answered', async () => {
   const marker = { updatedAt: 5, messageCount: 2 };
-  const name = { phase: 'settled', title: 'Release notes' };
+  const name = { phase: 'settled' as const, title: 'Release notes' };
+  let persistedLocalState: LocalSessionState = {
+    version: 1,
+    pendingSessions: [],
+    orphanedSessions: [],
+    leftoverCleanupAgents: [],
+    titleRecords: { 'far:gone': name, 'near:gone': name },
+  };
   vi.mocked(ipc.getSessionSeen).mockResolvedValue({ 'far:gone': marker, 'near:gone': marker, 'near:one': marker });
-  vi.mocked(ipc.loadLocalSessionState).mockResolvedValue({ titleRecords: { 'far:gone': name, 'near:gone': name } });
+  vi.mocked(ipc.loadLocalSessionState).mockImplementation(async () => structuredClone(persistedLocalState));
+  vi.mocked(ipc.patchLocalSessionState).mockImplementation(async (patch) => {
+    persistedLocalState = applyLocalStatePatch(persistedLocalState, patch);
+    return persistedLocalState.revision ?? 1;
+  });
   await start();
   await reply('host-near', answer('near', [chat('near', 'one')]));
   await settle(5000);
   const seen = () => Object.keys(vi.mocked(ipc.saveSessionSeen).mock.lastCall![0] as SeenMarkers).sort();
-  const names = () => Object.keys((vi.mocked(ipc.saveLocalSessionState).mock.lastCall![0] as LocalSessionState).titleRecords!);
+  const names = () => Object.keys(persistedLocalState.titleRecords ?? {});
   expect(seen()).toEqual(['far:gone', 'near:one']);
   expect(names()).toEqual(['far:gone']);
 

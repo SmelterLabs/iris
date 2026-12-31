@@ -95,11 +95,11 @@
     loadLocalSessionState,
     missedRunEvents,
     normalizePendingApprovalsResponse,
+    patchLocalSessionState,
     patchSession,
     respondPendingApproval,
     runRestartResume,
     saveAgentSettings,
-    saveLocalSessionState,
     saveNewSessionDefaults,
     saveSessionSeen,
     setActiveSessionHint,
@@ -272,6 +272,17 @@
   import { connectUi } from './lib/uiPreferences';
   import { keepUnchanged, listedRun, overlayRunOnSession, type ListedRun } from './lib/sessionStatus';
   import { inlineMediaCache } from './lib/inlineMedia';
+  import {
+    clearSessionDraft,
+    createExistingDraftStore,
+    createLocalStatePatchQueue,
+    diffLocalSessionState,
+    isExistingSessionKey,
+    isLocalStatePatchEmpty,
+    loadExistingSessionDrafts,
+    mergeRestoredExistingDrafts,
+    setSessionDraft,
+  } from './lib/drafts';
   import { isPreviewRuntime, onEventsMissed } from './lib/transport';
   import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
   import {
@@ -1171,9 +1182,45 @@
     titleRecords: persistedTitleRecords,
     ...(usualEffort ? { usualReasoningEffort: usualEffort } : {}),
   });
-  let savedLocalSessionState = '';
+  let lastSyncedLocalState: LocalSessionState | null = null;
   let lastFlushedLocalSessionState: LocalSessionState | null = null;
   let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let localStateSaveError = $state<string | null>(null);
+  let draftStorageError = $state<string | null>(null);
+  const persistenceSaveError = $derived(localStateSaveError ?? draftStorageError);
+
+  const localStatePatchQueue = createLocalStatePatchQueue({
+    send: (patch) => patchLocalSessionState(patch),
+    onError: (msg) => {
+      localStateSaveError = msg;
+    },
+  });
+
+  const existingDraftStore = createExistingDraftStore({
+    onError: (msg) => {
+      draftStorageError = msg;
+    },
+  });
+
+  function updateDraft(key: string, text: string) {
+    draftsBySession = setSessionDraft(draftsBySession, key, text);
+    if (isExistingSessionKey(key)) {
+      existingDraftStore.set(key, text);
+    }
+  }
+
+  function clearDraft(key: string) {
+    draftsBySession = clearSessionDraft(draftsBySession, key);
+    if (isExistingSessionKey(key)) {
+      existingDraftStore.clear(key);
+    }
+  }
+
+  function retryLocalPersistence() {
+    existingDraftStore.flush();
+    flushLocalSessionState();
+    void localStatePatchQueue.retry();
+  }
 
   $effect(() => {
     void localSessionState;
@@ -1183,24 +1230,31 @@
   });
 
   function flushLocalSessionState() {
+    existingDraftStore.flush();
     if (localStateSaveTimer) clearTimeout(localStateSaveTimer);
     localStateSaveTimer = null;
     if (!localStateLoaded) return;
     const current = localSessionState;
-    if (current === lastFlushedLocalSessionState) return;
+    if (current === lastFlushedLocalSessionState) {
+      if (localStatePatchQueue.hasPending()) void localStatePatchQueue.retry();
+      return;
+    }
     const snapshot = $state.snapshot(current) as LocalSessionState;
-    const serialized = JSON.stringify(snapshot);
     lastFlushedLocalSessionState = current;
-    if (serialized === savedLocalSessionState) return;
-    const previous = savedLocalSessionState;
-    savedLocalSessionState = serialized;
-    saveLocalSessionState(snapshot).catch(() => {
-      // Quiet by design. Forget that it was saved so the next change tries again.
-      if (savedLocalSessionState === serialized) {
-        savedLocalSessionState = previous;
-        lastFlushedLocalSessionState = null;
-      }
-    });
+    const baseline = lastSyncedLocalState ?? parseLocalSessionState(null);
+    const patch = diffLocalSessionState(baseline, snapshot, Date.now());
+    lastSyncedLocalState = snapshot;
+    if (isLocalStatePatchEmpty(patch)) {
+      if (localStatePatchQueue.hasPending()) void localStatePatchQueue.retry();
+      return;
+    }
+    void localStatePatchQueue.enqueue(patch);
+  }
+
+  function handleVisibilityFlush() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      flushLocalSessionState();
+    }
   }
 
   /** Read the state file and bring back new sessions that still hold a draft or a pin. */
@@ -1211,12 +1265,15 @@
     } catch {
       // Start from an empty state.
     }
-    savedLocalSessionState = JSON.stringify(stored);
     lastFlushedLocalSessionState = null;
     const agentIds = new Set(config.agents.map((a) => a.id));
     const restored = restorePendingSessions(stored.pendingSessions, config.agents);
     pendingSessions = restored.pending;
-    draftsBySession = { ...draftsBySession, ...restored.drafts };
+    const localExistingDrafts = loadExistingSessionDrafts(agentIds);
+    draftsBySession = mergeRestoredExistingDrafts(
+      { ...draftsBySession, ...restored.drafts },
+      localExistingDrafts,
+    );
     attachmentsBySession = { ...attachmentsBySession, ...(await restoreDraftAttachments(restored.attachments)) };
     const heldMessages = loadHeldMessages(agentIds);
     const heldChips = await restoreDraftAttachments(
@@ -1234,6 +1291,9 @@
       ),
     );
     usualEffort = parseReasoningEffort(stored.usualReasoningEffort) ?? null;
+    // Snapshot the restored client view as our patch baseline so startup never rewrites or
+    // clobbers unrelated entries saved by another device.
+    lastSyncedLocalState = $state.snapshot(localSessionState) as LocalSessionState;
     localStateLoaded = true;
     // Staged files no draft refers to any more (a crash, a discarded draft) are cleared.
     void pruneAttachments([
@@ -3581,7 +3641,7 @@
   function handleEditHeld(key: string) {
     const held = heldBySession[key];
     if (!held || held.state === 'sending') return;
-    draftsBySession = { ...draftsBySession, [key]: joinTexts(held.text, draftsBySession[key] ?? '') };
+    updateDraft(key, joinTexts(held.text, draftsBySession[key] ?? ''));
     patchAttachments(key, (chips) => [
       ...held.attachments,
       ...chips.filter((chip) => !held.attachments.some((h) => h.id === chip.id)),
@@ -4084,6 +4144,8 @@
         await restoreLocalSessionState(data.config, localStateReq);
         if (appUnmounted) return;
         window.addEventListener('beforeunload', flushLocalSessionState);
+        window.addEventListener('pagehide', flushLocalSessionState);
+        document.addEventListener('visibilitychange', handleVisibilityFlush);
         const rawSeen = await seenReq;
         if (appUnmounted) return;
         if (rawSeen !== null) {
@@ -4194,7 +4256,10 @@
     window.removeEventListener('iris-endpoints-changed', refreshEndpointModels);
     window.removeEventListener('iris-voice-settings-changed', applyVoiceSettings);
     window.removeEventListener('beforeunload', flushLocalSessionState);
+    window.removeEventListener('pagehide', flushLocalSessionState);
+    document.removeEventListener('visibilitychange', handleVisibilityFlush);
     flushLocalSessionState();
+    existingDraftStore.dispose();
     unlistenRunEvents?.();
     streamCoalescer.destroy();
     unlistenSessionTurns?.();
@@ -4609,10 +4674,7 @@
   function insertIntoComposer(text: string) {
     if (!railSession) return;
     const key = sessionKey(railSession);
-    draftsBySession = {
-      ...draftsBySession,
-      [key]: appendBlockToDraft(draftsBySession[key] ?? '', text),
-    };
+    updateDraft(key, appendBlockToDraft(draftsBySession[key] ?? '', text));
     composerFocusKey = key;
   }
 
@@ -5191,6 +5253,7 @@
       renamedAt.delete(key);
       settleTitle(key);
       dropHeld(key);
+      clearDraft(key);
       streamCoalescer.dropKey(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
       railState = forgetSandboxUse(railState, key);
@@ -5661,7 +5724,7 @@
     // So does the Sandbox tab, when the draft had it open.
     railState = moveSandboxUse(railState, oldKey, newKey);
     forgetPending(oldKey);
-    if (draft) draftsBySession = { ...draftsBySession, [newKey]: draft };
+    if (draft) updateDraft(newKey, draft);
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
     createdHereAtMs.set(newKey, Date.now());
     sessions = [real, ...sessions];
@@ -5710,10 +5773,18 @@
       };
       // Replace the ended/branched parent row in-place so no duplicate ghost session appears
       sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
+      const forkKey = sessionKey(mergedFork);
+      const carriedDraft = draftsBySession[oldKey] ?? '';
+      existingDraftStore.rekey(oldKey, forkKey, carriedDraft);
+      if (carriedDraft) {
+        draftsBySession = setSessionDraft(clearSessionDraft(draftsBySession, oldKey), forkKey, carriedDraft);
+      } else {
+        draftsBySession = clearSessionDraft(draftsBySession, oldKey);
+      }
       // A voice call that asked for this message stays with the chat it became.
-      if (voiceSessionKey === oldKey) voiceSessionKey = sessionKey(mergedFork);
-      voiceCall.chatRenamed(oldKey, sessionKey(mergedFork));
-      selectedSessionKey = sessionKey(mergedFork);
+      if (voiceSessionKey === oldKey) voiceSessionKey = forkKey;
+      voiceCall.chatRenamed(oldKey, forkKey);
+      selectedSessionKey = forkKey;
       target = mergedFork;
     } else {
       replaceSession({ ...rawOf(target), updatedAt: nowSec });
@@ -5727,6 +5798,10 @@
     } catch (err) {
       // The session connection may have gone; the next message is then sent the other way.
       void refreshSessionLinks();
+      const targetKey = sessionKey(target);
+      if (!voice && selectedSessionKey !== targetKey && !draftsBySession[targetKey]) {
+        updateDraft(targetKey, text);
+      }
       throw err;
     }
     const targetKey = sessionKey(target);
@@ -5774,6 +5849,9 @@
         ...(spoken ? { spoken: true } : {}),
       },
     );
+    if (!spoken && (draftsBySession[key] ?? '').trim() === text.trim()) {
+      clearDraft(key);
+    }
     // Events of the turn may have arrived while the steer was on its way.
     streamCoalescer.flushKey(key);
     const latest = activeRuns[key];
@@ -5810,7 +5888,7 @@
       },
       send: async () => {
         await handleSteerTurn(s, text, attachments);
-        if (draftsBySession[key] === typed) draftsBySession = { ...draftsBySession, [key]: '' };
+        if (draftsBySession[key] === typed) clearDraft(key);
         patchAttachments(key, (later) => later.filter((chip) => !attachments.some((sent) => sent.id === chip.id)));
       },
       deny: () => handleApproveTurn(s, approval, 'deny'),
@@ -6403,6 +6481,43 @@
     }}
   />
 
+  {#if persistenceSaveError}
+    <div
+      role="status"
+      aria-live="polite"
+      data-local-state-save-error
+      data-phone-ui
+      class="iris-tint-warn flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b px-3 py-1.5 text-xs"
+    >
+      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span class="inline-block h-2 w-2 shrink-0 rounded-full bg-amber-400" aria-hidden="true"></span>
+        <span class="font-medium tracking-tight">Couldn't save drafts locally</span>
+        <span class="min-w-0 text-[11px] opacity-85 [overflow-wrap:anywhere]">{persistenceSaveError}</span>
+      </div>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          class="iris-control px-2 py-0.5 text-[11px] font-medium"
+          onclick={retryLocalPersistence}
+        >
+          Retry
+        </button>
+        <button
+          type="button"
+          class="rounded px-1.5 py-0.5 text-[11px] opacity-75 transition-opacity hover:opacity-100"
+          aria-label="Dismiss save warning"
+          title="Dismiss"
+          onclick={() => {
+            localStateSaveError = null;
+            draftStorageError = null;
+          }}
+        >
+          ×
+        </button>
+      </div>
+    </div>
+  {/if}
+
   {#if actionError}
     <div class="iris-tint-err flex items-center justify-between px-3 py-1.5 text-xs" data-phone-ui>
       <span class="min-w-0 [overflow-wrap:anywhere]">{actionError}</span>
@@ -6602,7 +6717,7 @@
           onSelectAgent={(agentId) => handleSelectAgent(selectedSession, agentId)}
           onSelectFolder={(path) => handleSelectFolder(selectedSession, path)}
           onDraftChange={(text) => {
-            draftsBySession = { ...draftsBySession, [selKey]: text };
+            updateDraft(selKey, text);
           }}
           onAttachmentsPatch={patchAttachments}
           dropActive={folderDropZone === 'chat'}
@@ -6665,7 +6780,7 @@
             });
             // The new session is the one in view now; its message starts with the quote.
             if (selectedSessionKey && selectedSessionKey !== from) {
-              draftsBySession = { ...draftsBySession, [selectedSessionKey]: text };
+              updateDraft(selectedSessionKey, text);
             }
           }}
           onForkSession={() => handleFork(selectedSession)}

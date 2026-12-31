@@ -670,6 +670,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         "save_local_session_state" => {
             map_cmd(super::save_local_session_state(state, req_arg(&args, "state")?))
         }
+        "patch_local_session_state" => {
+            map_cmd(super::patch_local_session_state(state, req_arg(&args, "patch")?))
+        }
         "get_session_seen" => ok_json(session_seen::get_session_seen(state)),
         "save_session_seen" => {
             map_cmd(session_seen::save_session_seen(state, req_arg(&args, "markers")?))

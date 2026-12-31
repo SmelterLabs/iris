@@ -644,6 +644,20 @@ fn save_local_session_state(app_state: State<'_, AppState>, state: Value) -> Res
     .map_err(|e| format!("Could not save session state: {e}"))
 }
 
+/// Apply a key-level patch to `session-state.json` atomically so concurrent desktop and web
+/// clients never clobber each other's unrelated drafts or metadata. Returns the new revision.
+#[cfg_attr(feature = "desktop", tauri::command)]
+fn patch_local_session_state(
+    app_state: State<'_, AppState>,
+    patch: local_state::LocalStatePatch,
+) -> Result<u64, String> {
+    local_state::patch_local_state(
+        &local_state::local_state_path(&app_state.config_path),
+        &patch,
+    )
+    .map_err(|e| format!("Could not save session state: {e}"))
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 fn remove_project(
     state: State<'_, AppState>,
@@ -2211,6 +2225,7 @@ pub fn run() {
             save_agent_settings,
             load_local_session_state,
             save_local_session_state,
+            patch_local_session_state,
             remove_project,
             set_host_secret,
             delete_host_secret,

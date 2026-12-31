@@ -10,6 +10,8 @@
  * work here says so instead of looking broken.
  */
 import type { FilePreview } from '../artifacts';
+import { applyLocalStatePatch } from '../drafts';
+import { parseLocalSessionState } from '../pendingSessions';
 import type { SessionCompactionEvent } from '../compaction.svelte';
 import type { SubagentEventEnvelope, SubagentRosterRow } from '../subagents';
 import type {
@@ -1512,6 +1514,21 @@ const handlers: Record<string, Handler> = {
   save_local_session_state: (args) => {
     state.localSessionState = clone(args.state ?? null);
     return null;
+  },
+  patch_local_session_state: (args) => {
+    const current = parseLocalSessionState(state.localSessionState);
+    const prevRev =
+      state.localSessionState &&
+      typeof state.localSessionState === 'object' &&
+      typeof (state.localSessionState as { revision?: unknown }).revision === 'number'
+        ? ((state.localSessionState as { revision: number }).revision)
+        : 0;
+    const next = applyLocalStatePatch(
+      { ...current, revision: prevRev },
+      clone(record(args.patch)) as unknown as Parameters<typeof applyLocalStatePatch>[1],
+    );
+    state.localSessionState = next;
+    return next.revision ?? 1;
   },
   get_session_seen: () => clone(state.seen),
   save_session_seen: ({ markers }) => {
