@@ -77,6 +77,32 @@ fn format_reqwest_error(err: &reqwest::Error) -> String {
     err.to_string()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalCoverageStatus {
+    Current,
+    Unsupported,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentApprovalCoverage {
+    pub agent_id: String,
+    pub host_id: String,
+    pub status: ApprovalCoverageStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingApprovalsResponse {
+    pub approvals: Vec<GatewayPendingApproval>,
+    #[serde(default)]
+    pub coverage: Vec<AgentApprovalCoverage>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayPendingApproval {
@@ -243,6 +269,8 @@ pub struct AllSessionsResponse {
     pub health: Option<HostHealthStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approvals: Option<Vec<GatewayPendingApproval>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_coverage: Option<Vec<AgentApprovalCoverage>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1305,7 +1333,13 @@ impl GatewayClient {
                 Err(err) => errors.push(err),
             }
         }
-        AllSessionsResponse { sessions, errors, health: None, approvals: None }
+        AllSessionsResponse {
+            sessions,
+            errors,
+            health: None,
+            approvals: None,
+            approval_coverage: None,
+        }
     }
 
     pub async fn create_session(

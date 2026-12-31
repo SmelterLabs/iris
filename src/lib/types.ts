@@ -855,6 +855,7 @@ export interface AllSessionsResponse {
   /** Of the one host that was asked for; absent when every host was. */
   health?: HostHealthStatus;
   approvals?: GatewayPendingApproval[];
+  approvalCoverage?: AgentApprovalCoverage[];
 }
 
 export interface CreateSessionRequest {
@@ -1348,6 +1349,20 @@ export interface RunQuestion {
   timeoutSec: number | null;
   /** Local time in milliseconds the question arrived. */
   askedAt: number;
+}
+
+export type ApprovalCoverageStatus = 'current' | 'stale' | 'unsupported' | 'unavailable';
+
+export interface AgentApprovalCoverage {
+  agentId: string;
+  hostId: string;
+  status: ApprovalCoverageStatus;
+  detail?: string | null;
+}
+
+export interface PendingApprovalsResponse {
+  approvals: GatewayPendingApproval[];
+  coverage: AgentApprovalCoverage[];
 }
 
 export interface GatewayPendingApproval {

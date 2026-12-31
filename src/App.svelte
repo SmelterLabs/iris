@@ -94,6 +94,7 @@
     listSessionSubagents,
     loadLocalSessionState,
     missedRunEvents,
+    normalizePendingApprovalsResponse,
     patchSession,
     respondPendingApproval,
     runRestartResume,
@@ -250,10 +251,13 @@
   import {
     failedItems,
     isAwaitingAnswer,
+    mergeApprovalSnapshot,
+    summarizeApprovalCoverage,
     unseenNotes,
     waitingItems,
     type ChatLabel,
     type ChatTarget,
+    type ExternalApprovalRecord,
     type FailedItem,
   } from './lib/waitingList';
   import { pickDroppedFolder } from './lib/projectFolder';
@@ -407,6 +411,7 @@
     AgentFetchError,
     JobRecord,
     AgentSettings,
+    AgentApprovalCoverage,
     AppBootstrap,
     ChatAttachment,
     CompanionGatewayUpdateBatch,
@@ -422,6 +427,7 @@
     IrisConfig,
     LocalSessionState,
     HiddenProject,
+    PendingApprovalsResponse,
     ProjectConfig,
     ModelNotice,
     ModelOptionsResponse,
@@ -853,7 +859,9 @@
   let activeRuns = $state<Record<string, ActiveRunState>>({});
   /** Completed turns that the gateway did not persist to session storage (e.g. slash command replies), by sessionKey. */
   let ephemeralTurnsBySession = $state<Record<string, EphemeralTurn[]>>({});
-  let gatewayApprovals = $state<GatewayPendingApproval[]>([]);
+  let gatewayApprovalRecords = $state<ExternalApprovalRecord[]>([]);
+  /** Per-agent approval verification status from the latest refresh. */
+  let approvalCoverage = $state<Record<string, AgentApprovalCoverage>>({});
   /** The last whole-fleet or per-host listing of approvals failed: the one before it is still shown. */
   let allApprovalsUnread = $state(false);
   let unreadApprovalHosts = $state.raw<ReadonlySet<string>>(new Set());
@@ -2020,12 +2028,12 @@
     return `${item.agentId}:${item.sessionId}:${item.requestId}`;
   }
 
-  /** Stores a fresh gateway listing, noting when each approval in it was first seen. */
-  function setGatewayApprovals(items: GatewayPendingApproval[]) {
+  /** Stores a fresh gateway listing (with per-row stale state), noting when each approval was first seen. */
+  function setGatewayApprovalRecords(records: ExternalApprovalRecord[]) {
     const now = Date.now();
     const listed = new Set<string>();
-    for (const item of items) {
-      const key = externalApprovalKey(item);
+    for (const rec of records) {
+      const key = externalApprovalKey(rec.approval);
       listed.add(key);
       if (!externalApprovalFirstSeen.has(key)) externalApprovalFirstSeen.set(key, now);
     }
@@ -2041,7 +2049,27 @@
       for (const key of stale) delete kept[key];
       closedExternalApprovals = kept;
     }
-    gatewayApprovals = items;
+    gatewayApprovalRecords = records;
+  }
+
+  function applyApprovalMerge(
+    scopeAgentIds: readonly string[],
+    response: PendingApprovalsResponse | null,
+    errorDetail?: string | null,
+  ) {
+    const agents = bootstrap?.config.agents ?? [];
+    const merged = mergeApprovalSnapshot({
+      previousRecords: gatewayApprovalRecords,
+      previousCoverage: approvalCoverage,
+      scopeAgentIds,
+      agents,
+      incomingApprovals: response ? response.approvals : null,
+      incomingCoverage: response ? response.coverage : null,
+      errorDetail: errorDetail ?? null,
+      isClosed: (item) => Boolean(closedExternalApprovals[externalApprovalKey(item)]),
+    });
+    setGatewayApprovalRecords(merged.records);
+    approvalCoverage = merged.coverage;
   }
 
   /**
@@ -2069,15 +2097,24 @@
     };
   }
 
-  const externalApprovalsBySession = $derived.by(() => {
-    const out: Record<string, GatewayPendingApproval> = {};
+  const externalApprovalRecordsBySession = $derived.by(() => {
+    const out: Record<string, ExternalApprovalRecord> = {};
     const seenAt = (item: GatewayPendingApproval) => externalApprovalFirstSeen.get(externalApprovalKey(item)) ?? 0;
-    for (const item of gatewayApprovals) {
+    for (const rec of gatewayApprovalRecords) {
+      const item = rec.approval;
       const key = `${item.agentId}:${item.sessionId}`;
       if (listedRuns[key]?.approvalOpen) continue;
       if (closedExternalApprovals[externalApprovalKey(item)]) continue;
       // The one seen first stays on the card, whatever order a later listing has.
-      if (!out[key] || seenAt(item) < seenAt(out[key])) out[key] = item;
+      if (!out[key] || seenAt(item) < seenAt(out[key].approval)) out[key] = rec;
+    }
+    return out;
+  });
+
+  const externalApprovalsBySession = $derived.by(() => {
+    const out: Record<string, GatewayPendingApproval> = {};
+    for (const [key, rec] of Object.entries(externalApprovalRecordsBySession)) {
+      out[key] = rec.approval;
     }
     return out;
   });
@@ -2085,7 +2122,8 @@
   /** How many listed approvals of each session are open, the one on its card included. */
   const externalApprovalCounts = $derived.by(() => {
     const out: Record<string, number> = {};
-    for (const item of gatewayApprovals) {
+    for (const rec of gatewayApprovalRecords) {
+      const item = rec.approval;
       if (closedExternalApprovals[externalApprovalKey(item)]) continue;
       const key = `${item.agentId}:${item.sessionId}`;
       out[key] = (out[key] ?? 0) + 1;
@@ -2118,19 +2156,29 @@
   /** How the waiting list names a chat, also one that is older than the session list reaches. */
   function chatLabelOf(chat: ChatTarget): ChatLabel {
     const known = sessionsWithLiveStatus.find((s) => s.agentId === chat.agentId && s.id === chat.id);
-    if (known) return known;
+    if (known) return { ...known, hostName: hostNameFor(known.hostId) };
     const agent = bootstrap?.config.agents.find((a) => a.id === chat.agentId);
-    return { title: 'Older chat', agentName: agent?.name ?? chat.agentId, projectName: '', hostId: agent?.hostId ?? '', archived: false };
+    const hostId = agent?.hostId ?? '';
+    return {
+      title: 'Older chat',
+      agentName: agent?.name ?? chat.agentId,
+      projectName: '',
+      hostId,
+      hostName: hostId ? hostNameFor(hostId) : '',
+      archived: false,
+    };
   }
 
   /** Approvals and questions on every host, the soonest deadline first. */
   const waiting = $derived(
     waitingItems(
       Object.values(activeRuns),
-      Object.entries(externalApprovalsBySession).map(([key, item]) => ({
-        chat: { agentId: item.agentId, id: item.sessionId },
-        approval: externalRunApproval(item),
+      Object.entries(externalApprovalRecordsBySession).map(([key, rec]) => ({
+        chat: { agentId: rec.approval.agentId, id: rec.approval.sessionId },
+        approval: externalRunApproval(rec.approval),
         more: externalApprovalCounts[key] - 1,
+        stale: rec.stale,
+        staleDetail: rec.staleDetail ?? null,
       })),
       chatLabelOf,
     ),
@@ -2172,10 +2220,12 @@
 
   // --- The waiting list ------------------------------------------------------------------------
 
-  /** The list over the current chat, at the amber count. */
+  /** The list over the current chat, at the amber count or Needs attention entry. */
   let waitingListOpen = $state(false);
+  /** True when opened explicitly via Needs attention (stays open even at 0/1 items). */
+  let waitingListPinnedOpen = $state(false);
   let waitingCountEl = $state<HTMLButtonElement | null>(null);
-  /** The amber count the list was opened from; it is gone once nothing waits. */
+  /** The button the list was opened from; null when opened from Ctrl+K. */
   let waitingAnchor = $state.raw<HTMLElement | null>(null);
 
   /** The new chat Iris opened by itself, by session key: the waiting list stands under its box. */
@@ -2263,7 +2313,16 @@
   });
 
   const failedWork = $derived(
-    waitingListShown ? failedItems(Object.values(activeRuns), listedJobs, chatLabelOf) : [],
+    waitingListShown ? failedItems(Object.values(activeRuns), listedJobs, chatLabelOf, hostNameFor) : [],
+  );
+  const approvalSummary = $derived(
+    summarizeApprovalCoverage({
+      hosts: bootstrap?.config.hosts ?? [],
+      agents: bootstrap?.config.agents ?? [],
+      health: hostHealth,
+      coverage: approvalCoverage,
+      unread: approvalsUnread,
+    }),
   );
   const waitingNotes = $derived(
     unseenNotes({
@@ -2271,17 +2330,49 @@
       health: hostHealth,
       errors: [...fetchErrors, ...jobErrors],
       loading: !firstLoadDone || !jobsRead,
-      unread: approvalsUnread || jobsUnread,
+      unread: jobsUnread || (approvalsUnread && !approvalSummary.partialWarning),
+      unsupportedNotes: approvalSummary.unsupportedNotes,
     }),
   );
   const offlineHosts = $derived(new Set(hostHealth.filter((h) => !h.online).map((h) => h.hostId)));
+  const failedRunsCount = $derived(
+    Object.values(activeRuns).filter(
+      (r) =>
+        (r.status === 'failed' || r.status === 'interrupted') &&
+        !chatLabelOf({ agentId: r.agentId, id: r.sessionId }).archived,
+    ).length,
+  );
+  const needsAttentionCount = $derived(
+    waitingForUserCount + (waitingListShown ? failedWork.length : failedRunsCount),
+  );
+  const needsAttentionWarning = $derived(
+    Boolean(approvalSummary.partialWarning) || hostHealth.some((h) => !h.online),
+  );
 
   function openWaitingList() {
     if (waiting.length === 1) return jumpToNextApproval();
+    waitingListPinnedOpen = false;
     waitingAnchor = waitingCountEl;
     waitingListOpen = true;
     // What another device answered since the last look goes from the list.
     void refreshAllApprovals();
+  }
+
+  function openNeedsAttention(anchor: HTMLElement | null = null) {
+    if (waitingListOpen && waitingListPinnedOpen && anchor && waitingAnchor === anchor) {
+      waitingListOpen = false;
+      return;
+    }
+    waitingListPinnedOpen = true;
+    waitingAnchor = anchor;
+    waitingListOpen = true;
+    void refreshAllApprovals();
+    if (firstLoadDone) void readJobs();
+  }
+
+  function refreshWaitingList() {
+    void refreshAllApprovals();
+    if (firstLoadDone) void readJobs();
   }
 
   function openFromWaitingList(target: FailedItem['target']) {
@@ -2751,8 +2842,10 @@
   }
 
   /** The approvals the gateways list; null when they could not be read. */
-  const listApprovals = (agentIds?: readonly string[]) =>
-    listPendingApprovals(agentIds).catch(() => null);
+  const listApprovals = (agentIds?: readonly string[]): Promise<PendingApprovalsResponse | null> =>
+    listPendingApprovals(agentIds)
+      .then((res) => normalizePendingApprovalsResponse(res))
+      .catch(() => null);
 
   /** Read gateway-wide approvals and apply them unless superseded by a newer listing. */
   async function refreshAllApprovals() {
@@ -2760,44 +2853,42 @@
     const seq = ++approvalFetchSeq;
     const hostSeq = ++approvalsSeq;
     latestFullApprovalSeq = seq;
-    const items = await listApprovals();
+    const response = await listApprovals();
     if (gen !== hostAsksGen || hostSeq !== approvalsSeq) return;
-    takeApprovals(items, seq);
+    takeApprovals(response, seq);
   }
 
-  /** Take over a whole-fleet listing. When it could not be read, the last one stays. */
-  function takeApprovals(items: GatewayPendingApproval[] | null, seq = ++approvalFetchSeq) {
+  /** Take over a whole-fleet listing. When a profile fails, its previously known rows stay marked stale. */
+  function takeApprovals(response: PendingApprovalsResponse | null, seq = ++approvalFetchSeq) {
     if (seq < latestFullApprovalSeq) return;
     latestFullApprovalSeq = seq;
-    allApprovalsUnread = items === null;
-    if (!items) return;
+    allApprovalsUnread = response === null;
+    const agents = bootstrap?.config.agents ?? [];
+    if (!response) {
+      applyApprovalMerge(
+        agents.map((a) => a.id),
+        null,
+      );
+      return;
+    }
     unreadApprovalHosts = new Set();
     const newerAgents = new Set<string>();
     for (const [agentId, agentSeq] of latestTargetedApprovalSeq) {
       if (agentSeq > seq) newerAgents.add(agentId);
     }
-    if (newerAgents.size === 0) {
-      setGatewayApprovals(items);
-      return;
-    }
-    const kept = gatewayApprovals.filter((item) => newerAgents.has(item.agentId));
-    const fresh = items.filter((item) => !newerAgents.has(item.agentId));
-    setGatewayApprovals([...kept, ...fresh]);
+    const scopeAgentIds = agents.map((a) => a.id).filter((id) => !newerAgents.has(id));
+    applyApprovalMerge(scopeAgentIds, response);
   }
 
-  /** Replace listed approvals for `agentIds` only, keeping other agents' approvals intact. */
+  /** Merge listed approvals and coverage for `agentIds` only, keeping other agents intact. */
   function mergeAgentApprovals(
     agentIds: readonly string[],
-    items: GatewayPendingApproval[] | null,
+    response: PendingApprovalsResponse | null,
   ) {
-    if (!items) {
+    if (!response) {
       allApprovalsUnread = true;
-      return;
     }
-    const scope = new Set(agentIds);
-    const kept = gatewayApprovals.filter((item) => !scope.has(item.agentId));
-    const scoped = items.filter((item) => scope.has(item.agentId));
-    setGatewayApprovals([...kept, ...scoped]);
+    applyApprovalMerge(agentIds, response);
   }
 
   function clearPendingSessionChanges(resetSeq = false) {
@@ -2822,8 +2913,10 @@
     renamedAt.delete(key);
     settleTitle(key);
     setSeenMarkers(forgetSeenMarker(seenMarkers, key));
-    if (gatewayApprovals.some((item) => `${item.agentId}:${item.sessionId}` === key)) {
-      setGatewayApprovals(gatewayApprovals.filter((item) => `${item.agentId}:${item.sessionId}` !== key));
+    if (gatewayApprovalRecords.some((rec) => `${rec.approval.agentId}:${rec.approval.sessionId}` === key)) {
+      setGatewayApprovalRecords(
+        gatewayApprovalRecords.filter((rec) => `${rec.approval.agentId}:${rec.approval.sessionId}` !== key),
+      );
     }
     if (selectedSessionKey === key) selectedSessionKey = null;
   }
@@ -3084,9 +3177,16 @@
     const answered: Promise<void> = askHost(hostId, isCurrent)
       .catch((err) => {
         if (!isCurrent()) return;
-        actionError = err instanceof Error ? err.message : String(err);
+        const message = err instanceof Error ? err.message : String(err);
+        actionError = message;
         if (!unreadApprovalHosts.has(hostId)) {
           unreadApprovalHosts = new Set([...unreadApprovalHosts, hostId]);
+        }
+        const hostAgentIds = (bootstrap?.config.agents ?? [])
+          .filter((a) => a.hostId === hostId)
+          .map((a) => a.id);
+        if (hostAgentIds.length > 0) {
+          applyApprovalMerge(hostAgentIds, null, message);
         }
       })
       .then(() => {
@@ -3124,7 +3224,10 @@
     if (answer.approvals !== undefined) {
       approvalsSeq += 1;
       allApprovalsUnread = false;
-      setGatewayApprovals(withPart(gatewayApprovals, ofHost, answer.approvals));
+      applyApprovalMerge([...ofHost], {
+        approvals: answer.approvals,
+        coverage: answer.approvalCoverage ?? [],
+      });
     }
     // The list was read a moment ago: a session created since, a message counted for a
     // running turn and a name given since are kept (see sessionList.ts). So are the sessions
@@ -3874,9 +3977,12 @@
     setHostFilter(parseHostFilter(hostFilter, config.hosts));
     if (selectedSession && !agentIds.has(selectedSession.agentId)) selectedSessionKey = null;
     sessions = sessions.filter((s) => agentIds.has(s.agentId));
-    if (gatewayApprovals.some((a) => !agentIds.has(a.agentId))) {
-      setGatewayApprovals(gatewayApprovals.filter((a) => agentIds.has(a.agentId)));
+    if (gatewayApprovalRecords.some((rec) => !agentIds.has(rec.approval.agentId))) {
+      setGatewayApprovalRecords(gatewayApprovalRecords.filter((rec) => agentIds.has(rec.approval.agentId)));
     }
+    approvalCoverage = Object.fromEntries(
+      Object.entries(approvalCoverage).filter(([id]) => agentIds.has(id)),
+    );
     for (const id of [...latestTargetedApprovalSeq.keys()]) {
       if (!agentIds.has(id)) latestTargetedApprovalSeq.delete(id);
     }
@@ -3894,7 +4000,7 @@
       if (!agentIds.has(p.agentId)) forgetPending(sessionKey(p));
     }
     fetchErrors = fetchErrors.filter((e) => agentIds.has(e.agentId));
-    setGatewayApprovals(gatewayApprovals.filter((a) => agentIds.has(a.agentId)));
+    setGatewayApprovalRecords(gatewayApprovalRecords.filter((rec) => agentIds.has(rec.approval.agentId)));
     hostHealth = config.hosts.flatMap((host) => {
       const prev = hostHealth.find((h) => h.hostId === host.id);
       return prev ? { ...prev, name: host.name, baseUrl: host.baseUrl } : [];
@@ -4833,6 +4939,12 @@
     { id: 'app.showSessions', run: () => showView('sessions') },
     { id: 'app.showCrons', run: () => showView('crons') },
     { id: 'app.nextApproval', run: jumpToNextApproval },
+    {
+      id: 'app.needsAttention',
+      label: 'Needs attention',
+      keywords: 'waiting approvals failed jobs coverage alerts',
+      run: () => openNeedsAttention(null),
+    },
     { id: 'app.toggleSidebar', run: toggleSidebar },
     { id: 'app.toggleRightRail', run: toggleRightRail },
     {
@@ -5762,8 +5874,12 @@
       return !refused || answeredBefore;
     }
 
-    const ext = externalApprovalsBySession[key];
-    if (!ext) return false;
+    const extRec = externalApprovalRecordsBySession[key];
+    if (!extRec) return false;
+    if (extRec.stale) {
+      throw new Error("This approval couldn't be verified on its host. Refresh to check whether it is still waiting.");
+    }
+    const ext = extRec.approval;
     if (ext.requestId !== approval.requestId) throw new ApprovalReplacedError(replaced);
     if (ext.executionGeneration === null) {
       throw new Error('Pending approval is missing execution_generation; refresh and try again.');
@@ -6040,13 +6156,16 @@
     {waiting}
     failed={failedWork}
     notes={waitingNotes}
+    coverageWarning={approvalSummary.partialWarning}
     {offlineHosts}
     onAnswer={handleApproveTurn}
     onExpire={handleApprovalExpired}
     onOpen={openFromWaitingList}
+    onRefresh={refreshWaitingList}
+    showHeader={waitingListPinnedOpen && !empty}
     {surface}
     {empty}
-    onEmpty={empty ? undefined : () => (waitingListOpen = false)}
+    onEmpty={empty || waitingListPinnedOpen ? undefined : () => (waitingListOpen = false)}
   />
 {/snippet}
 
@@ -6352,6 +6471,10 @@
         onRemoveProject={removeProjectFromSidebar}
         {hiddenProjects}
         onHideProjects={hideProjectsFromSidebar}
+        onOpenNeedsAttention={openNeedsAttention}
+        {needsAttentionCount}
+        {needsAttentionWarning}
+        needsAttentionOpen={waitingListOpen && waitingListPinnedOpen}
       />
     {:else}
       <aside class="iris-sidebar flex w-full min-w-0 items-center justify-center p-4 text-xs iris-dim">
@@ -6401,6 +6524,9 @@
           externalApproval={externalApprovalsBySession[selKey]
             ? externalRunApproval(externalApprovalsBySession[selKey])
             : null}
+          externalApprovalStale={Boolean(externalApprovalRecordsBySession[selKey]?.stale)}
+          externalApprovalStaleDetail={externalApprovalRecordsBySession[selKey]?.staleDetail ?? null}
+          onRefreshApprovals={refreshWaitingList}
           expiredExternalApproval={expiredExternalBySession[selKey] ?? null}
           onApprovalExpired={(approval) => handleApprovalExpired(selectedSession, approval)}
           onDismissApproval={(approval) => handleDismissApproval(selectedSession, approval)}
@@ -6817,7 +6943,7 @@
 
 <DownloadToast />
 
-{#if waitingListOpen && waitingAnchor}
+{#if waitingListOpen}
   <WaitingPopover anchor={waitingAnchor} onClose={() => (waitingListOpen = false)}>
     {@render waitingList('')}
   </WaitingPopover>

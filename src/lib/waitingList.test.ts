@@ -1,7 +1,26 @@
 import { expect, it } from 'vitest';
 import { createInitialRunState } from './runs';
-import type { ActiveRunState, HostConfig, HostHealthStatus, JobRecord, RunApprovalRequest } from './types';
-import { failedItems, goneNote, nextRows, unseenNotes, waitingItems, type ChatTarget } from './waitingList';
+import type {
+  ActiveRunState,
+  AgentConfig,
+  GatewayPendingApproval,
+  HostConfig,
+  HostHealthStatus,
+  JobRecord,
+  RunApprovalRequest,
+} from './types';
+import {
+  failedItems,
+  formatHostAgent,
+  goneNote,
+  mergeApprovalSnapshot,
+  nextRows,
+  summarizeApprovalCoverage,
+  unseenNotes,
+  waitingItems,
+  type ChatTarget,
+  type ExternalApprovalRecord,
+} from './waitingList';
 
 const labelOf = (chat: ChatTarget) => ({
   title: `Chat ${chat.id}`, agentName: 'Alpha', projectName: 'Demo App', hostId: 'host-local', archived: chat.id === 'archived',
@@ -94,4 +113,146 @@ it('keeps a request that is gone in its place', () => {
   expect(goneNote({ ...b, deadline: null, approval: approval('b', null) }, true, 0)).toContain('answered in another app');
   // A host that went away answered nothing.
   expect(goneNote(b, false, 0)).toContain('cannot say');
+});
+
+it('formats host › agent unambiguously for multi-host waiting and failed items', () => {
+  expect(formatHostAgent('Workstation', 'Primary')).toBe('Workstation › Primary');
+  expect(formatHostAgent('', 'Primary')).toBe('Primary');
+
+  const multiLabel = (chat: ChatTarget) => ({
+    title: `Chat ${chat.id}`,
+    agentName: 'Primary',
+    hostName: chat.agentId === 'a-local' ? 'Workstation' : 'Lab Server',
+    projectName: 'Demo',
+    hostId: chat.agentId === 'a-local' ? 'h-local' : 'h-lab',
+    archived: false,
+  });
+  const items = waitingItems(
+    [],
+    [
+      { chat: { agentId: 'a-local', id: 's1' }, approval: approval('r1', 1000), more: 0 },
+      { chat: { agentId: 'a-lab', id: 's2' }, approval: approval('r2', 2000), more: 0 },
+    ],
+    multiLabel,
+  );
+  expect(items.map((i) => i.where)).toEqual([
+    'Workstation › Primary · Demo',
+    'Lab Server › Primary · Demo',
+  ]);
+
+  const job = {
+    id: 'j1', hostId: 'h-lab', agentId: 'a-lab', agentName: 'Primary', name: 'Nightly', enabled: true,
+    state: 'scheduled', lastRunAt: '2026-01-02T03:50:00Z', lastStatus: 'error', lastError: 'Boom',
+  } as JobRecord;
+  const failed = failedItems([], [job], multiLabel, (hostId) => (hostId === 'h-lab' ? 'Lab Server' : 'Workstation'));
+  expect(failed[0].where).toBe('Lab Server › Primary · scheduled job');
+});
+
+it('preserves stale rows when a profile fails on refresh and recovers once verified again', () => {
+  const agents = [
+    { id: 'a-alpha', hostId: 'h-local' },
+    { id: 'a-beta', hostId: 'h-local' },
+  ];
+  const ext = (agentId: string, requestId: string): GatewayPendingApproval => ({
+    agentId, hostId: 'h-local', sessionId: `sess-${requestId}`, runId: null, requestId,
+    executionGeneration: 1, tool: 'terminal', command: 'ls', description: null, reason: null, choices: ['once', 'deny'],
+  });
+
+  // Initial verified snapshot: both profiles have an approval.
+  const initial = mergeApprovalSnapshot({
+    previousRecords: [],
+    previousCoverage: {},
+    scopeAgentIds: ['a-alpha', 'a-beta'],
+    agents,
+    incomingApprovals: [ext('a-alpha', 'r1'), ext('a-beta', 'r2')],
+    incomingCoverage: [
+      { agentId: 'a-alpha', hostId: 'h-local', status: 'current' },
+      { agentId: 'a-beta', hostId: 'h-local', status: 'current' },
+    ],
+  });
+  expect(initial.records.map((r) => [r.approval.requestId, r.stale])).toEqual([['r1', false], ['r2', false]]);
+
+  // Partial failure: a-alpha fails (unavailable), a-beta succeeds with a new approval r3.
+  const partial = mergeApprovalSnapshot({
+    previousRecords: initial.records,
+    previousCoverage: initial.coverage,
+    scopeAgentIds: ['a-alpha', 'a-beta'],
+    agents,
+    incomingApprovals: [ext('a-beta', 'r3')],
+    incomingCoverage: [
+      { agentId: 'a-alpha', hostId: 'h-local', status: 'unavailable', detail: 'rpc timeout' },
+      { agentId: 'a-beta', hostId: 'h-local', status: 'current' },
+    ],
+  });
+  expect(partial.records.map((r) => [r.approval.requestId, r.stale, r.staleDetail])).toEqual([
+    ['r1', true, 'rpc timeout'],
+    ['r3', false, null],
+  ]);
+  expect(partial.coverage['a-alpha'].status).toBe('stale');
+  expect(partial.coverage['a-beta'].status).toBe('current');
+
+  // Recovery: a-alpha succeeds and is verified empty -> stale row is now cleanly retired.
+  const recovered = mergeApprovalSnapshot({
+    previousRecords: partial.records,
+    previousCoverage: partial.coverage,
+    scopeAgentIds: ['a-alpha', 'a-beta'],
+    agents,
+    incomingApprovals: [ext('a-beta', 'r3')],
+    incomingCoverage: [
+      { agentId: 'a-alpha', hostId: 'h-local', status: 'current' },
+      { agentId: 'a-beta', hostId: 'h-local', status: 'current' },
+    ],
+  });
+  expect(recovered.records.map((r) => [r.approval.requestId, r.stale])).toEqual([['r3', false]]);
+  expect(recovered.coverage['a-alpha'].status).toBe('current');
+});
+
+it('distinguishes unsupported HTTP hosts from current empty and partial-coverage failures', () => {
+  const hosts = [
+    { id: 'h-local', name: 'Workstation', baseUrl: 'http://127.0.0.1:8642', secretRef: '' },
+    { id: 'h-http', name: 'Legacy Box', baseUrl: 'http://10.0.0.2:8642', secretRef: '' },
+  ] as HostConfig[];
+  const agents = [
+    { id: 'a-alpha', hostId: 'h-local', name: 'Primary', color: '#fff', profile: null, defaultProject: null },
+    { id: 'a-beta', hostId: 'h-local', name: 'Research', color: '#fff', profile: 'research', defaultProject: null },
+    { id: 'a-http', hostId: 'h-http', name: 'Primary', color: '#fff', profile: null, defaultProject: null },
+  ] as AgentConfig[];
+  const health = hosts.map((h) => ({ hostId: h.id, name: h.name, online: true, status: 'ok' })) as HostHealthStatus[];
+
+  // Verified empty on Workstation, unsupported on Legacy Box.
+  const clean = summarizeApprovalCoverage({
+    hosts,
+    agents,
+    health,
+    coverage: {
+      'a-alpha': { agentId: 'a-alpha', hostId: 'h-local', status: 'current' },
+      'a-beta': { agentId: 'a-beta', hostId: 'h-local', status: 'current' },
+      'a-http': { agentId: 'a-http', hostId: 'h-http', status: 'unsupported' },
+    },
+    unread: false,
+  });
+  expect(clean.partialWarning).toBeNull();
+  expect(clean.unsupportedNotes).toEqual([
+    'Legacy Box has no Iris bridge plugin — only in-chat approvals are shown.',
+  ]);
+
+  // Partial failure with stale rows on Workstation › Research.
+  const stale = summarizeApprovalCoverage({
+    hosts,
+    agents,
+    health,
+    coverage: {
+      'a-alpha': { agentId: 'a-alpha', hostId: 'h-local', status: 'current' },
+      'a-beta': { agentId: 'a-beta', hostId: 'h-local', status: 'stale', detail: 'timeout' },
+      'a-http': { agentId: 'a-http', hostId: 'h-http', status: 'unsupported' },
+    },
+    unread: false,
+  });
+  expect(stale.hasStaleApprovals).toBe(true);
+  expect(stale.partialWarning).toContain('Workstation › Research');
+  expect(stale.partialWarning).toContain('stale');
+
+  // Verify ExternalApprovalRecord type import stays exercised
+  const sample: ExternalApprovalRecord[] = [];
+  expect(sample).toHaveLength(0);
 });

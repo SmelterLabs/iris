@@ -313,6 +313,17 @@ describe('the title', () => {
     expect(q('[data-header-running]')).toBeNull();
     expect(q('[data-chat-header-row]')!.textContent).toContain('Streaming');
   });
+
+  it('shows host › agent in the compact header when multiple hosts are configured', async () => {
+    await renderChat(null, [], {
+      hostName: 'Lab Server',
+      hosts: [
+        { id: 'h1', name: 'Workstation', baseUrl: 'http://127.0.0.1:8642', secretRef: '' },
+        { id: 'h2', name: 'Lab Server', baseUrl: 'http://10.0.0.5:8642', secretRef: '' },
+      ],
+    });
+    expect(q('[data-header-compact-origin]')!.textContent!.trim()).toBe(`Lab Server › ${SESSION.agentName}`);
+  });
 });
 
 describe('the actions of a message', () => {

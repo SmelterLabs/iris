@@ -105,7 +105,7 @@ beforeEach(() => {
   });
   vi.mocked(ipc.listAllSessions).mockResolvedValue({ sessions: [], errors: [] });
   vi.mocked(ipc.getHostsHealth).mockResolvedValue([]);
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({ approvals: [], coverage: [] });
   vi.mocked(ipc.listRunningSessions).mockResolvedValue([]);
   vi.mocked(sandboxesIpc.listSandboxes).mockResolvedValue([]);
   vi.mocked(ipc.getSessionSeen).mockResolvedValue({});

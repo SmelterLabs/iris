@@ -46,6 +46,7 @@ import type {
   ModelOptionsResponse,
   NewSessionDefaults,
   PatchSessionRequest,
+  PendingApprovalsResponse,
   ProjectConfig,
   ProviderAccountPool,
   ProviderAuthSnapshot,
@@ -484,14 +485,27 @@ export async function approveRun(
   return invokeCommand<unknown>('approve_run', { agentId, runId, body });
 }
 
+export function normalizePendingApprovalsResponse(
+  raw: PendingApprovalsResponse | GatewayPendingApproval[],
+): PendingApprovalsResponse {
+  if (Array.isArray(raw)) {
+    return { approvals: raw, coverage: [] };
+  }
+  return {
+    approvals: Array.isArray(raw?.approvals) ? raw.approvals : [],
+    coverage: Array.isArray(raw?.coverage) ? raw.coverage : [],
+  };
+}
+
 export async function listPendingApprovals(
   agentIds?: readonly string[],
-): Promise<GatewayPendingApproval[]> {
-  if (!isTauriRuntime()) return [];
-  return invokeCommand<GatewayPendingApproval[]>(
+): Promise<PendingApprovalsResponse> {
+  if (!isTauriRuntime()) return { approvals: [], coverage: [] };
+  const raw = await invokeCommand<PendingApprovalsResponse | GatewayPendingApproval[]>(
     'list_pending_approvals',
     agentIds ? { agentIds: [...agentIds] } : undefined,
   );
+  return normalizePendingApprovalsResponse(raw);
 }
 
 export async function respondPendingApproval(

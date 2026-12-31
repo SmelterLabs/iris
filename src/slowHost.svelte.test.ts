@@ -418,16 +418,16 @@ it('keeps unread-approval state for a rejected host when another host answers cl
   expect(waiting()).toContain('2 Approvals Pending');
   expect(document.body.textContent).toContain('gateway down');
 
-  // Open the waiting list popover while keeping listPendingApprovals pending so the unread note is visible.
+  // Open the waiting list popover while keeping listPendingApprovals pending so the partial-coverage warning is visible.
   vi.mocked(ipc.listPendingApprovals).mockImplementation(() => new Promise(() => {}));
   [...document.querySelectorAll<HTMLButtonElement>('header button')].find((b) => /Pending/.test(b.textContent!))!.click();
   await settle();
-  expect(document.body.textContent).toContain('Not everything could be read');
+  expect(document.body.textContent).toContain("Couldn't verify approvals on Far");
 
-  // Recovering host-far clears both the error and the unread-approval notice cleanly.
+  // Recovering host-far clears both the error and the partial-coverage warning cleanly.
   await changed();
   await reply('host-far', answer('far', [chat('far', 'away')], [listed('far', 'away')]));
   await reply('host-near', answer('near', [chat('near', 'one')], [listed('near', 'one')]));
   expect(document.body.textContent).not.toContain('gateway down');
-  expect(document.body.textContent).not.toContain('Not everything could be read');
+  expect(document.body.textContent).not.toContain("Couldn't verify approvals on Far");
 });

@@ -1585,7 +1585,17 @@ const handlers: Record<string, Handler> = {
     const ids = Array.isArray(args.agentIds)
       ? new Set(args.agentIds.filter((v): v is string => typeof v === 'string'))
       : null;
-    return clone(ids ? state.approvals.filter((a) => ids.has(a.agentId)) : state.approvals);
+    const scopedAgents = ids
+      ? state.config.agents.filter((a) => ids.has(a.id))
+      : state.config.agents;
+    return {
+      approvals: clone(ids ? state.approvals.filter((a) => ids.has(a.agentId)) : state.approvals),
+      coverage: scopedAgents.map((a) => ({
+        agentId: a.id,
+        hostId: a.hostId,
+        status: 'current' as const,
+      })),
+    };
   },
   respond_pending_approval: ({ agentId, body }) => {
     const { sessionId, requestId, choice } = record(body);
@@ -1765,6 +1775,9 @@ const handlers: Record<string, Handler> = {
       errors: [],
       health: hostsHealth().find((h) => h.hostId === hostId),
       approvals: clone(state.approvals.filter((a) => a.hostId === hostId)),
+      approvalCoverage: state.config.agents
+        .filter((a) => a.hostId === hostId)
+        .map((a) => ({ agentId: a.id, hostId: a.hostId, status: 'current' as const })),
     };
   },
   create_session: ({ agentId, request }) => {
