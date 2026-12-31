@@ -1258,11 +1258,15 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
                 req_arg(&args, "baseUrl")?,
                 opt_arg(&args, "token")?,
                 opt_arg(&args, "hostId")?,
+                opt_arg(&args, "sessionConnection")?,
+                // Browsers cannot pass arbitrary local filesystem paths; use saved host or default.
+                None,
             )
             .await,
         ),
         "settings_list_host_profiles" => map_settings(
-            workspace_settings::settings_list_host_profiles(state, req_arg(&args, "hostId")?),
+            workspace_settings::settings_list_host_profiles(state, req_arg(&args, "hostId")?)
+                .await,
         ),
         "settings_create_agent" => map_settings(workspace_settings::settings_create_agent(
             state,

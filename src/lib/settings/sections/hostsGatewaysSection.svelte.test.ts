@@ -30,8 +30,12 @@ vi.mock('../../gatewayRestartGuard.svelte', () => restartGuard);
 vi.mock('../../components/FolderChooser.svelte', () => ({ default: () => {} }));
 const commands = vi.hoisted(() => ({
   clearHostToken: vi.fn(),
+  createAgent: vi.fn(),
   createHost: vi.fn(),
   getWorkspace: vi.fn(),
+  listHostProfiles: vi.fn<(hostId: string) => Promise<{ profiles: string[]; source: string }>>(
+    async () => ({ profiles: [], source: 'none' }),
+  ),
   listenConfigChanged: vi.fn(),
   removeHost: vi.fn(),
   setHostToken: vi.fn(),
@@ -40,6 +44,7 @@ const commands = vi.hoisted(() => ({
 }));
 vi.mock('../workspaceIpc', () => commands);
 
+import { settingsFocus } from '../settingsFocus.svelte';
 import HostsGatewaysSection from './HostsGatewaysSection.svelte';
 
 const HOST: HostView = {
@@ -92,12 +97,14 @@ async function openEdit(host: Partial<HostView> = {}) {
 
 beforeEach(() => {
   for (const command of Object.values(commands)) command.mockReset();
+  commands.listHostProfiles.mockResolvedValue({ profiles: [], source: 'none' });
   commands.listenConfigChanged.mockImplementation(async (handler: () => void) => {
     onConfigChanged = handler;
     return () => {};
   });
   commands.updateHost.mockResolvedValue(snapshot({ baseUrl: NEW_ADDRESS, tokenSet: false }));
   commands.setHostToken.mockResolvedValue(snapshot({ baseUrl: NEW_ADDRESS }));
+  settingsFocus.takeAddAgentHostId();
 });
 
 afterEach(() => {
@@ -972,5 +979,160 @@ describe('progressive per-host health polling', () => {
     await settle();
     const callsAfter = ipc.getHostHealth.mock.calls.filter(([id]) => id === hRemote.id).length;
     expect(callsAfter).toBe(callsBefore + 1);
+  });
+
+  it('hides misleading Key not set on Native local gateways and passes mode into Test connection', async () => {
+    const hNative: HostView = {
+      ...hostView('h-native', 'Local Native', 'http://127.0.0.1:8642'),
+      isLocal: true,
+      sessionConnection: 'auto',
+      tokenSet: false,
+    };
+    const hHttp: HostView = {
+      ...hostView('h-http', 'Local HTTP', 'http://127.0.0.1:8643'),
+      isLocal: true,
+      sessionConnection: 'api',
+      tokenSet: false,
+    };
+    commands.getWorkspace.mockResolvedValue({ hosts: [hNative, hHttp], agents: [], projects: [] });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockImplementation(async (id: string) =>
+      healthStatus(id === hNative.id ? hNative : hHttp),
+    );
+    commands.testHostConnection.mockResolvedValue({
+      outcome: 'native_ready',
+      message: 'Native gateway connection is ready. No gateway key is required for local native connections.',
+      latencyMs: 5,
+      version: '0.9.5',
+      status: 'ok',
+      tokenChecked: false,
+      transportMode: 'native',
+    });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    // Native local host without key does NOT display "Key not set".
+    expect(cardFor('Local Native').querySelector('[data-host-token-status="h-native"]')).toBeNull();
+    expect(cardFor('Local Native').textContent).not.toContain('Key not set');
+    // HTTP API local host without key DOES display "Key not set".
+    expect(cardFor('Local HTTP').querySelector('[data-host-token-status="h-http"]')?.textContent).toContain(
+      'Key not set',
+    );
+
+    // Clicking Test connection on Local Native passes sessionConnection: 'auto' and shows Native badge.
+    const editBtn = [...cardFor('Local Native').querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Edit',
+    )!;
+    editBtn.click();
+    await settle();
+    button('Test connection')!.click();
+    await settle();
+    expect(commands.testHostConnection).toHaveBeenCalledWith(
+      'http://127.0.0.1:8642',
+      null,
+      'h-native',
+      { sessionConnection: 'auto', hermesHome: null },
+    );
+    expect(document.querySelector('[data-connection-test-result="native_ready"]')?.textContent).toContain(
+      'Native connection ready',
+    );
+    expect(document.querySelector('[data-connection-test-mode="native"]')?.textContent).toContain(
+      'Native gateway',
+    );
+  });
+
+  it('offers one-click default profile attachment and Add named profile with preselected host after adding a gateway', async () => {
+    const existing = hostView('h-existing', 'Existing', 'http://127.0.0.1:8642');
+    const created: HostView = {
+      ...hostView('h-new', 'Lab Server', 'https://lab.example.test:8642'),
+      isLocal: false,
+      tokenSet: true,
+    };
+    const existingAgent = {
+      id: 'a-existing',
+      hostId: 'h-existing',
+      profile: null,
+      name: 'Primary',
+      color: '#6366f1',
+      defaultProject: null,
+    };
+    commands.getWorkspace.mockResolvedValue({
+      hosts: [existing],
+      agents: [existingAgent],
+      projects: [],
+    });
+    commands.createHost.mockResolvedValue({
+      hosts: [existing, created],
+      agents: [existingAgent],
+      projects: [],
+    });
+    commands.listHostProfiles.mockImplementation(async (hostId: string) =>
+      hostId === 'h-new'
+        ? { profiles: ['research', 'writing'], source: 'gateway' }
+        : { profiles: [], source: 'none' },
+    );
+    commands.createAgent.mockResolvedValue({
+      hosts: [existing, created],
+      agents: [
+        existingAgent,
+        {
+          id: 'a-lab',
+          hostId: 'h-new',
+          profile: null,
+          name: 'Lab Server',
+          color: '#9080f8',
+          defaultProject: null,
+        },
+      ],
+      projects: [],
+    });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockImplementation(async (id: string) =>
+      healthStatus(id === 'h-new' ? created : existing),
+    );
+    const onOpenSection = vi.fn();
+
+    mounted = mount(HostsGatewaysSection, {
+      target: document.body,
+      props: { onOpenSection } as never,
+    });
+    await settle();
+
+    // Open Add gateway and save a new host.
+    button('Add gateway')!.click();
+    await settle();
+    await type('host-new-name', 'Lab Server');
+    await type('host-new-url', 'https://lab.example.test:8642');
+    document.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click();
+    await settle();
+
+    const prompt = document.querySelector('[data-host-attach-prompt="h-new"]');
+    expect(prompt).not.toBeNull();
+    expect(prompt?.textContent).toContain('Gateway added');
+    expect(document.querySelector('[data-host-discovered-profiles="h-new"]')?.textContent).toContain(
+      'research, writing',
+    );
+
+    // Clicking Add named profile preselects the new host and opens Settings -> Agents.
+    document.querySelector<HTMLButtonElement>('[data-host-attach-named="h-new"]')!.click();
+    await settle();
+    expect(onOpenSection).toHaveBeenCalledWith('agents');
+    expect(settingsFocus.takeAddAgentHostId()).toBe('h-new');
+
+    // Clicking Use default profile creates a root-profile agent on that gateway in one click.
+    document.querySelector<HTMLButtonElement>('[data-host-attach-default="h-new"]')!.click();
+    await settle();
+    expect(commands.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Lab Server',
+        hostId: 'h-new',
+        profile: null,
+      }),
+    );
+    expect(document.querySelector('[data-host-attach-prompt="h-new"]')).toBeNull();
+    expect(document.querySelector('[data-host-attach-notice="h-new"]')?.textContent).toContain(
+      'Lab Server',
+    );
   });
 });

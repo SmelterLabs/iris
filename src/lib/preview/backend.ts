@@ -2722,14 +2722,30 @@ const handlers: Record<string, Handler> = {
     state.tokensCleared.add(String(hostId));
     return workspaceSnapshot();
   },
-  settings_test_host_connection: () => ({
-    outcome: 'healthy',
-    message: 'Preview mode: no connection was made. A real gateway is tested from the Iris app.',
-    latencyMs: null,
-    version: null,
-    status: null,
-    tokenChecked: false,
-  }),
+  settings_test_host_connection: ({ baseUrl, sessionConnection }) => {
+    const url = str(baseUrl) ?? '';
+    const isLocal = /\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(`${url}/`);
+    const isNative = isLocal && sessionConnection !== 'api';
+    return isNative
+      ? {
+          outcome: 'native_ready',
+          message: 'Preview mode: native gateway connection simulated. No gateway key is required.',
+          latencyMs: 5,
+          version: PREVIEW_VERSION,
+          status: 'ok',
+          tokenChecked: false,
+          transportMode: 'native',
+        }
+      : {
+          outcome: 'healthy',
+          message: 'Preview mode: HTTP API check simulated. A real gateway is tested from the Iris app.',
+          latencyMs: 14,
+          version: PREVIEW_VERSION,
+          status: 'ok',
+          tokenChecked: false,
+          transportMode: 'http',
+        };
+  },
   settings_list_host_profiles: () => ({ profiles: ['research', 'writing'], source: 'local' }),
   settings_create_agent: ({ input }) => {
     const id = slugId(str(record(input).name) ?? 'agent', state.config.agents.map((a) => a.id));

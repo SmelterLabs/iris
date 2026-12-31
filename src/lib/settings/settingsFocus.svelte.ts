@@ -13,10 +13,12 @@ const pending = $state<{
   projectId: string | null;
   agentId: string | null;
   agentTab: AgentPageTab;
+  addAgentHostId: string | null;
 }>({
   projectId: null,
   agentId: null,
   agentTab: 'models',
+  addAgentHostId: null,
 });
 
 export const settingsFocus = {
@@ -43,6 +45,7 @@ export const settingsFocus = {
   openAgent(agentId: string, tab: AgentPageTab = 'models'): void {
     pending.agentId = agentId || null;
     pending.agentTab = tab;
+    pending.addAgentHostId = null;
   },
 
   takeAgent(): { agentId: string; tab: AgentPageTab } | null {
@@ -50,5 +53,21 @@ export const settingsFocus = {
     const result = { agentId: pending.agentId, tab: pending.agentTab };
     pending.agentId = null;
     return result;
+  },
+
+  /** Host id to preselect when opening the Add Agent form under Settings → Agents. */
+  get addAgentHostId(): string | null {
+    return pending.addAgentHostId;
+  },
+
+  openAddAgent(hostId: string): void {
+    pending.addAgentHostId = hostId || null;
+    pending.agentId = null;
+  },
+
+  takeAddAgentHostId(): string | null {
+    const id = pending.addAgentHostId;
+    pending.addAgentHostId = null;
+    return id;
   },
 };

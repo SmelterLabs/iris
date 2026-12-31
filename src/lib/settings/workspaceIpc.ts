@@ -11,7 +11,7 @@ import {
   readCommandError,
   type TransportUnlistenFn as UnlistenFn,
 } from '../transport';
-import type { HiddenProject, IrisConfig } from '../types';
+import type { HiddenProject, IrisConfig, SessionConnectionMode } from '../types';
 import type {
   AgentInput,
   ConnectionTestResult,
@@ -65,15 +65,26 @@ export function clearHostToken(hostId: string): Promise<WorkspaceSnapshot> {
 }
 
 /**
- * Check an address before saving. With no token entered, Rust uses the token stored for
- * `hostId`, but only at the address that host is saved with.
+ * Check a gateway connection before saving, honoring the selected transport mode (`auto` ->
+ * Native on loopback addresses, `api` or remote -> HTTP API). With no token entered in HTTP
+ * mode, Rust uses the token stored for `hostId`, but only at the address that host is saved with.
  */
 export function testHostConnection(
   baseUrl: string,
   token: string | null,
   hostId: string | null,
+  options?: {
+    sessionConnection?: SessionConnectionMode | null;
+    hermesHome?: string | null;
+  },
 ): Promise<ConnectionTestResult> {
-  return call('settings_test_host_connection', { baseUrl, token, hostId });
+  return call('settings_test_host_connection', {
+    baseUrl,
+    token,
+    hostId,
+    sessionConnection: options?.sessionConnection ?? null,
+    hermesHome: options?.hermesHome ?? null,
+  });
 }
 
 export function listHostProfiles(hostId: string): Promise<ProfileSuggestions> {
