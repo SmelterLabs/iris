@@ -364,6 +364,7 @@ struct MockRemoteGateway {
     remote_hostname_url: String,
     tls: TestTlsIdentity,
     state: Arc<Mutex<MockRemoteState>>,
+    ws_active_connections: Arc<AtomicUsize>,
     hangup_tx: tokio::sync::broadcast::Sender<()>,
     ws_push_tx: tokio::sync::broadcast::Sender<String>,
     task: tokio::task::JoinHandle<()>,
@@ -401,8 +402,10 @@ impl MockRemoteGateway {
         }));
         let (hangup_tx, _) = tokio::sync::broadcast::channel::<()>(16);
         let (ws_push_tx, _) = tokio::sync::broadcast::channel::<String>(64);
+        let ws_active_connections = Arc::new(AtomicUsize::new(0));
         let acceptor = tls.acceptor.clone();
         let shared = Arc::clone(&state);
+        let active_ws = Arc::clone(&ws_active_connections);
         let hup = hangup_tx.clone();
         let push_tx = ws_push_tx.clone();
 
@@ -413,6 +416,7 @@ impl MockRemoteGateway {
                 };
                 let acceptor = acceptor.clone();
                 let shared = Arc::clone(&shared);
+                let active_ws = Arc::clone(&active_ws);
                 let mut hup_rx = hup.subscribe();
                 let mut push_rx = push_tx.subscribe();
                 tokio::spawn(async move {
@@ -507,6 +511,14 @@ impl MockRemoteGateway {
                         let Ok(mut ws) = accept.await else {
                             return;
                         };
+                        struct ActiveWsGuard(Arc<AtomicUsize>);
+                        impl Drop for ActiveWsGuard {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::SeqCst);
+                            }
+                        }
+                        active_ws.fetch_add(1, Ordering::SeqCst);
+                        let _ws_guard = ActiveWsGuard(Arc::clone(&active_ws));
                         loop {
                             tokio::select! {
                                 incoming = ws.next() => {
@@ -668,6 +680,23 @@ impl MockRemoteGateway {
                                             "result": {
                                                 "status": "accepted",
                                                 "prompt_id": params.get("prompt_id").and_then(Value::as_str).unwrap_or(""),
+                                            }
+                                        }),
+                                        "prompt.submit" => json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "status": "accepted",
+                                                "admission_id": "live-adm-1",
+                                                "execution_generation": 7,
+                                            }
+                                        }),
+                                        "session.interrupt" | "prompt.cancel" => json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "status": "interrupted",
+                                                "cancelled": true,
                                             }
                                         }),
                                         _ => json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true } }),
@@ -876,6 +905,7 @@ impl MockRemoteGateway {
             remote_hostname_url,
             tls,
             state,
+            ws_active_connections,
             hangup_tx,
             ws_push_tx,
             task,
@@ -1638,6 +1668,7 @@ async fn remote_native_data_plane_full_parity_sessions_search_subagents_clarify_
     let dir = tempfile::tempdir().expect("tempdir");
     let mut state = crate::media_stream::tests::fixture(&dir, &canary_url);
     let cfg = remote_native_fixture_config(&gw.remote_hostname_url, None);
+    crate::config::save_config(&state.config_path, &cfg).expect("save fixture config");
     *state.config.write().unwrap() = cfg.clone();
 
     let secrets: Arc<dyn SecretStore> =
@@ -1903,6 +1934,7 @@ async fn remote_native_workspace_files_secret_rules_capabilities_and_honest_voic
     let dir = tempfile::tempdir().expect("tempdir");
     let mut state = crate::media_stream::tests::fixture(&dir, &gw.remote_hostname_url);
     let cfg = remote_native_fixture_config(&gw.remote_hostname_url, None);
+    crate::config::save_config(&state.config_path, &cfg).expect("save fixture config");
     *state.config.write().unwrap() = cfg.clone();
 
     let secrets: Arc<dyn SecretStore> =
@@ -2244,4 +2276,210 @@ async fn remote_native_strictly_rejects_local_only_os_operations() {
     )
     .unwrap_err();
     assert!(open_err.contains("this computer"), "{open_err}");
+}
+
+#[tokio::test]
+async fn remote_native_host_rename_and_token_update_keep_live_run_controllable() {
+    let token = "live-run-token-1";
+    let gw = MockRemoteGateway::start(token).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut state = crate::media_stream::tests::fixture(&dir, &gw.remote_hostname_url);
+    let cfg = remote_native_fixture_config(&gw.remote_hostname_url, None);
+    crate::config::save_config(&state.config_path, &cfg).expect("save fixture config");
+    *state.config.write().unwrap() = cfg.clone();
+
+    let secrets: Arc<dyn SecretStore> =
+        Arc::new(MemorySecretStore::new().with_secret("iris:host:remote-native", token));
+    state.gateway = Arc::new(crate::gateway::GatewayClient::with_test_http(
+        Arc::clone(&secrets),
+        gw.remote_https_client(),
+    ));
+    let dialer = gw.trusted_dialer("iris:host:remote-native", Arc::clone(&secrets));
+    state.links = Arc::new(SessionLinks::with_spec_dialer_factory(
+        EventEmitter::for_channel(state.web_events.clone()),
+        Arc::new(move |_| Arc::clone(&dialer) as Arc<dyn HostDialer>),
+    ));
+
+    // 1. Start a live turn on the RemoteNative host.
+    let link = state
+        .links
+        .link(&cfg, "agent-remote-work")
+        .expect("RemoteNative link");
+    let (run_id, status) = link
+        .send_turn("remote-s1", "hello", Vec::new(), None, "sub-rename-1")
+        .await
+        .expect("send_turn");
+    assert_eq!(run_id, "adm_live-adm-1");
+    assert!(
+        matches!(status.as_str(), "queued" | "running"),
+        "unexpected initial run status: {status}"
+    );
+    assert_eq!(gw.state.lock().unwrap().ws_connections, 1);
+
+    // 2. Rename the host (same URL, mode, secret_ref, hermes_home): must keep live link + run!
+    let renamed = crate::workspace_settings::update_host_checked(
+        &state,
+        "host-remote-native",
+        &HostInput {
+            name: "Remote Native Renamed".into(),
+            base_url: gw.remote_hostname_url.clone(),
+            session_connection: Some("native".into()),
+            ..Default::default()
+        },
+        |_| Ok::<(), ()>(()),
+    )
+    .expect("check allowed")
+    .expect("rename saved");
+    assert!(renamed
+        .hosts
+        .iter()
+        .any(|h| h.id == "host-remote-native" && h.name == "Remote Native Renamed"));
+
+    // 3. Updating or clearing a token also keeps the live link + active run intact.
+    crate::workspace_settings::set_host_token_inner(
+        &state,
+        "host-remote-native",
+        token,
+        Some(&gw.remote_hostname_url),
+    )
+    .expect("set_host_token_inner");
+
+    // 4. Stopping the active run via a fresh lookup against the updated config still works!
+    let updated_cfg = state.snapshot_config().expect("snapshot updated config");
+    let link_after = state
+        .links
+        .link_of_run(&updated_cfg, "agent-remote-work", &run_id)
+        .expect("run link after rename");
+    link_after
+        .stop(&run_id)
+        .await
+        .expect("stop_run must succeed after non-transport host rename & token save");
+    assert_eq!(
+        gw.state.lock().unwrap().ws_connections,
+        1,
+        "rename & token save must not tear down or re-dial the live socket"
+    );
+    assert!(gw
+        .state
+        .lock()
+        .unwrap()
+        .rpc_calls
+        .iter()
+        .any(|(m, _)| m == "session.interrupt" || m == "prompt.cancel"));
+
+    // 5. Switching the host to LegacyHttpApi DOES tear down and close the old HostLink.
+    crate::workspace_settings::update_host_checked(
+        &state,
+        "host-remote-native",
+        &HostInput {
+            name: "Remote Native Renamed".into(),
+            base_url: gw.remote_hostname_url.clone(),
+            session_connection: Some("api".into()),
+            ..Default::default()
+        },
+        |_| Ok::<(), ()>(()),
+    )
+    .expect("check allowed")
+    .expect("switch to api saved");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while gw.ws_active_connections.load(Ordering::SeqCst) > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "switching to api mode did not close old HostLink socket"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn remote_native_shutdown_during_inflight_dial_closes_socket_and_never_stores_it() {
+    struct GatedDialer {
+        inner: Arc<RemoteNativeDialer>,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    impl HostDialer for GatedDialer {
+        fn dial_ws(&self) -> crate::session_link::ticket_client::DialWsFuture {
+            let inner = Arc::clone(&self.inner);
+            let entered = Arc::clone(&self.entered);
+            let release = Arc::clone(&self.release);
+            Box::pin(async move {
+                entered.notify_one();
+                release.notified().await;
+                inner.dial_ws().await
+            })
+        }
+
+        fn mint_http(
+            &self,
+            profile: Option<String>,
+        ) -> crate::session_link::ticket_client::MintHttpFuture {
+            let inner = Arc::clone(&self.inner);
+            Box::pin(async move { inner.mint_http(profile).await })
+        }
+
+        fn invalidate_channel(&self) {
+            self.inner.invalidate_channel();
+        }
+
+        fn probe_succeeded(&self) -> bool {
+            self.inner.probe_succeeded()
+        }
+
+        fn transport_kind(&self) -> crate::session_link::ticket_client::NativeTransportKind {
+            self.inner.transport_kind()
+        }
+
+        fn tls_connector(&self) -> Option<tokio_tungstenite::Connector> {
+            self.inner.tls_connector()
+        }
+    }
+
+    let token = "shutdown-race-token";
+    let gw = MockRemoteGateway::start(token).await;
+    let secrets = Arc::new(MemorySecretStore::new().with_secret("iris:host:remote", token));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gated = Arc::new(GatedDialer {
+        inner: gw.trusted_dialer("iris:host:remote", secrets),
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    });
+
+    let (tx, _rx) = broadcast::channel(16);
+    let host_link = Arc::new(HostLink::new(
+        "host-remote-race",
+        None,
+        EventEmitter::for_channel(tx),
+        gated,
+    ));
+
+    // Start dial in background; wait until connection() holds self.conn and is inside dial_ws().
+    let dial_task = tokio::spawn({
+        let link = Arc::clone(&host_link);
+        async move { link.ensure_connected().await }
+    });
+    entered.notified().await;
+
+    // Trigger shutdown() while dial is in flight (try_lock on self.conn misses), then let dial finish.
+    host_link.shutdown();
+    release.notify_one();
+
+    let res = dial_task.await.expect("dial task joined");
+    assert!(
+        matches!(res, Err(LinkError::Closed)),
+        "stopped link must reject completed dial with LinkError::Closed, got {res:?}"
+    );
+    assert!(!host_link.is_connected());
+
+    // The newly opened server-side WebSocket MUST be closed promptly (never left alive on a stopped link).
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while gw.ws_active_connections.load(Ordering::SeqCst) > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "stopped link left a live WebSocket open on the mock server"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

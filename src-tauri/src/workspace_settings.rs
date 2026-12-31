@@ -3005,8 +3005,12 @@ pub fn update_host_checked<E>(
     Ok(saved.map(|(before, snapshot)| {
         if let Ok(cfg) = current_config(state) {
             forget_host_token(state.gateway.secret_store().as_ref(), &cfg, &before);
+            if let Some(after) = cfg.hosts.iter().find(|h| h.id == host_id) {
+                state.links.reconcile_host(after);
+            } else {
+                state.links.invalidate_host(host_id);
+            }
         }
-        state.links.invalidate_host(host_id);
         snapshot
     }))
 }
@@ -3045,11 +3049,20 @@ pub fn settings_set_host_token(
     token: String,
     base_url: Option<String>,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
-    let cfg = current_config(&state)?;
-    let host = find_host(&cfg, &host_id)?;
-    require_address(&host, base_url.as_deref())?;
-    store_host_token(state.gateway.secret_store().as_ref(), &host, &token)?;
-    state.links.invalidate_host(&host_id);
+    set_host_token_inner(&state, &host_id, &token, base_url.as_deref())
+}
+
+pub(crate) fn set_host_token_inner(
+    state: &AppState,
+    host_id: &str,
+    token: &str,
+    base_url: Option<&str>,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let cfg = current_config(state)?;
+    let host = find_host(&cfg, host_id)?;
+    require_address(&host, base_url)?;
+    store_host_token(state.gateway.secret_store().as_ref(), &host, token)?;
+    state.links.clear_host_auth_backoff(host_id);
     state.emit_event(CONFIG_CHANGED_EVENT, &cfg);
     Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
 }
@@ -3059,8 +3072,15 @@ pub fn settings_clear_host_token(
     state: State<'_, AppState>,
     host_id: String,
 ) -> Result<WorkspaceSnapshot, SettingsError> {
-    let cfg = current_config(&state)?;
-    let host = find_host(&cfg, &host_id)?;
+    clear_host_token_inner(&state, &host_id)
+}
+
+pub(crate) fn clear_host_token_inner(
+    state: &AppState,
+    host_id: &str,
+) -> Result<WorkspaceSnapshot, SettingsError> {
+    let cfg = current_config(state)?;
+    let host = find_host(&cfg, host_id)?;
     if let Some(var) = env_var_of(&host.secret_ref) {
         return Err(SettingsError::general(format!(
             "This host reads its token from the environment variable {var}. Change it there."
@@ -3071,7 +3091,7 @@ pub fn settings_clear_host_token(
         .secret_store()
         .delete_secret(&host.secret_ref)
         .map_err(|e| SettingsError::general(e.to_string()))?;
-    state.links.invalidate_host(&host_id);
+    state.links.clear_host_auth_backoff(host_id);
     state.emit_event(CONFIG_CHANGED_EVENT, &cfg);
     Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
 }

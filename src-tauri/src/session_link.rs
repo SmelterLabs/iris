@@ -1107,6 +1107,7 @@ impl Conn {
 
     fn fail_all(&self) {
         self.alive.store(false, Ordering::SeqCst);
+        let _ = self.tx.send(String::new());
         let waiting: Vec<_> = self
             .pending
             .lock()
@@ -1532,8 +1533,17 @@ impl HostLink {
         self.dial_spec.as_ref() == Some(spec)
     }
 
-    /// Permanently tears down this host link (e.g. when the host URL, token, or transport mode
-    /// changes) and prevents background reconnect attempts from respawning.
+    /// Clears cached refusal/unavailability backoff (for example after the user saves or replaces
+    /// a host's session token in Settings) without tearing down a live connection or active runs.
+    pub fn clear_auth_backoff(&self) {
+        let mut state = self.lock();
+        state.unavailable = None;
+        state.refusal = None;
+    }
+
+    /// Permanently tears down this host link (e.g. when the host is removed or its address,
+    /// transport mode, credential reference, or Hermes home changes) and prevents background
+    /// reconnect attempts from respawning.
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         self.dialer.invalidate_channel();
@@ -1967,6 +1977,15 @@ impl HostLink {
         // do not inline the rustls handshake state machine into their stack frames.
         match Box::pin(self.dial()).await {
             Ok(conn) => {
+                if self.stopped.load(Ordering::SeqCst) {
+                    conn.fail_all();
+                    let _ = conn.tx.send(String::new());
+                    let mut state = self.lock();
+                    state.connecting = false;
+                    state.connected = false;
+                    state.connected_at = None;
+                    return Err(LinkError::Closed);
+                }
                 *slot = Some(Arc::clone(&conn));
                 let mut state = self.lock();
                 state.connecting = false;
@@ -1983,6 +2002,13 @@ impl HostLink {
             }
             Err(err) => {
                 *slot = None;
+                if self.stopped.load(Ordering::SeqCst) {
+                    let mut state = self.lock();
+                    state.connecting = false;
+                    state.connected = false;
+                    state.connected_at = None;
+                    return Err(LinkError::Closed);
+                }
                 let probe_ok = self.dialer.probe_succeeded() || self.lock().probe_succeeded;
                 let mut state = self.lock();
                 state.connecting = false;
@@ -2228,7 +2254,7 @@ impl HostLink {
 
         tokio::spawn(async move {
             while let Some(text) = rx.recv().await {
-                if sink.send(Message::text(text)).await.is_err() {
+                if text.is_empty() || sink.send(Message::text(text)).await.is_err() {
                     break;
                 }
             }
@@ -2239,6 +2265,9 @@ impl HostLink {
         let reader_host = Arc::clone(self);
         tokio::spawn(async move {
             while let Some(message) = source.next().await {
+                if reader_host.stopped.load(Ordering::SeqCst) {
+                    break;
+                }
                 let text = match message {
                     Ok(Message::Text(text)) => text.as_str().to_string(),
                     Ok(Message::Close(_)) | Err(_) => break,
@@ -5104,8 +5133,8 @@ impl SessionLinks {
         Self::with_dialer_factory(emitter, factory)
     }
 
-    /// Tears down and removes any cached `HostLink` for `host_id` (for example after editing a
-    /// host's URL, transport mode, or session token in Settings).
+    /// Tears down and removes any cached `HostLink` for `host_id` (for example when the host is
+    /// removed from Iris).
     pub fn invalidate_host(&self, host_id: &str) {
         let removed = self
             .hosts
@@ -5114,6 +5143,44 @@ impl SessionLinks {
             .and_then(|mut hosts| hosts.remove(host_id));
         if let Some(link) = removed {
             link.shutdown();
+        }
+    }
+
+    /// Reconciles a host's cached `HostLink` after a settings edit. Drops and shuts down the
+    /// link only if the host switched to legacy HTTP API or its `HostDialSpec` (transport mode,
+    /// address, credential reference, or Hermes home) changed. Non-transport edits such as
+    /// renaming a host keep the live connection and its active runs intact.
+    pub fn reconcile_host(&self, host: &HostConfig) {
+        if host.uses_legacy_http_api() {
+            self.invalidate_host(&host.id);
+            return;
+        }
+        let spec = HostDialSpec::from_host(host);
+        let stale = self.hosts.lock().ok().and_then(|mut hosts| {
+            if hosts
+                .get(&host.id)
+                .is_some_and(|link| !link.matches_spec(&spec))
+            {
+                hosts.remove(&host.id)
+            } else {
+                None
+            }
+        });
+        if let Some(link) = stale {
+            link.shutdown();
+        }
+    }
+
+    /// Clears cached auth refusal/unavailability backoff for `host_id` without disconnecting a
+    /// live socket or dropping tracked runs (used when saving or clearing a host token).
+    pub fn clear_host_auth_backoff(&self, host_id: &str) {
+        let existing = self
+            .hosts
+            .lock()
+            .ok()
+            .and_then(|hosts| hosts.get(host_id).cloned());
+        if let Some(link) = existing {
+            link.clear_auth_backoff();
         }
     }
 
