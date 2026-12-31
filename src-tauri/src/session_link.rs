@@ -1745,9 +1745,10 @@ impl HostLink {
                         data: json!({ "status": status, "permanent": true }),
                     });
                 }
-                let is_status_route =
-                    path_and_query == "/api/status" || path_and_query.starts_with("/api/status?");
-                if status == 405 || (status == 404 && is_status_route) {
+                let is_core_webapp_route = path_and_query == "/api/status"
+                    || path_and_query.starts_with("/api/status?")
+                    || path_and_query.starts_with("/api/webapp/");
+                if is_core_webapp_route && matches!(status, 404 | 405) {
                     return Err(LinkError::Refused {
                         reason: format!(
                             "Remote gateway does not have the native webapp listener enabled (HTTP {status}) ({path_and_query}). Enable `webapp.enabled: true` on the remote Hermes gateway or switch this host to HTTP API (older mode) in Settings → Hosts & gateways."

@@ -278,9 +278,20 @@ pub async fn attachments_capabilities(
     state: State<'_, AppState>,
     agent_id: String,
 ) -> Result<HostCapabilities, String> {
+    attachments_capabilities_inner(&state, &agent_id).await
+}
+
+pub(crate) async fn attachments_capabilities_inner(
+    state: &AppState,
+    agent_id: &str,
+) -> Result<HostCapabilities, String> {
     let cfg = state.snapshot_config()?;
-    if state.links.host_link_for_agent(&cfg, &agent_id).is_some() {
-        return Ok(HostCapabilities {
+    let transport_mode = cfg
+        .host_for_agent(agent_id)
+        .map(|(_, host)| host.transport_mode())
+        .ok_or_else(|| "This agent no longer exists.".to_string())?;
+    match transport_mode {
+        crate::config::HostTransportMode::LocalNative => Ok(HostCapabilities {
             local: true,
             reachable: true,
             bridge: true,
@@ -289,9 +300,21 @@ pub async fn attachments_capabilities(
             project_files: true,
             vision_lookup: true,
             steer_attachments: true,
-        });
+        }),
+        crate::config::HostTransportMode::RemoteNative => {
+            let mut caps =
+                attachment_host::host_capabilities(&state.gateway, &cfg, agent_id).await?;
+            // Native `/api/ws` supports vision lookup (`models.list`) and steering with pictures
+            // (`image.attach_bytes`) directly on the host even when the HTTP bridge plugin is
+            // absent, while file uploads and remote project file search still depend on the bridge.
+            caps.vision_lookup = true;
+            caps.steer_attachments = true;
+            Ok(caps)
+        }
+        crate::config::HostTransportMode::LegacyHttpApi => {
+            attachment_host::host_capabilities(&state.gateway, &cfg, agent_id).await
+        }
     }
-    attachment_host::host_capabilities(&state.gateway, &cfg, &agent_id).await
 }
 
 /// Whether the model accepts pictures: `true`, `false`, or `null` when the host cannot tell.
