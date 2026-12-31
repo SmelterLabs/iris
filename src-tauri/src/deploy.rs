@@ -352,7 +352,8 @@ impl DeployManager {
     }
 
     /// Resolve the directory carrying `iris-gateway-bridge` runtime files (git checkout in dev
-    /// builds, or bundled Tauri resources in packaged installer builds).
+    /// builds, or bundled Tauri resources in packaged installer builds). Used for explicit
+    /// one-click local bridge installation and availability checks.
     pub fn bundled_plugin_dir(&self) -> Option<PathBuf> {
         let repo_dir = self.effective_repo_dir();
         let resource_dir = self.resource_dir.read().ok().and_then(|g| g.clone());
@@ -361,6 +362,17 @@ impl DeployManager {
             resource_dir.as_deref(),
             self.running_exe.as_deref(),
         )
+    }
+
+    /// Resolve `plugins/iris-gateway-bridge` from a live git checkout only.
+    /// Returns `None` in packaged installer builds so routine gateway restarts and `pluginStale`
+    /// checks never overwrite or downgrade a self-updated bridge plugin on disk.
+    pub(crate) fn checkout_plugin_dir(&self) -> Option<PathBuf> {
+        let candidate = self
+            .effective_repo_dir()?
+            .join("plugins")
+            .join("iris-gateway-bridge");
+        crate::bridge_plugin::is_valid_plugin_source_dir(&candidate).then_some(candidate)
     }
 
     pub fn dismiss_error(&self) {
@@ -628,23 +640,19 @@ impl DeployManager {
             .and_then(|h| resolve_hermes_home(h.hermes_home.as_deref()));
 
         let repo_dir_clone = repo_dir.clone();
-        let bundled_plugin_clone = bundled_plugin_dir.clone();
         let not_installable = PluginInstall::Absent { installable: false };
         let build_sha = stamps.build_sha.clone();
         let cached_behind = self.behind_cache.lock().ok().and_then(|c| c.clone());
         let (repo_shas, binary_newer_on_disk, plugin_install, behind, repo_head_version) =
             tokio::task::spawn_blocking(move || {
-                let plugin_install = match bundled_plugin_clone.as_deref() {
-                    Some(src) => inspect_installed_plugin_from_src(
-                        src,
-                        hermes_home.as_deref(),
-                        hermes_home_explicit,
-                    ),
-                    None => not_installable,
-                };
                 let Some(ref dir) = repo_dir_clone else {
-                    return (RepoShas::default(), false, plugin_install, None, None);
+                    return (RepoShas::default(), false, not_installable, None, None);
                 };
+                let plugin_install = inspect_installed_plugin_from_src(
+                    &dir.join("plugins").join("iris-gateway-bridge"),
+                    hermes_home.as_deref(),
+                    hermes_home_explicit,
+                );
                 let shas = read_repo_shas(dir);
                 let newer_bin = is_release_binary_newer(dir, binary_baseline);
                 // Counting commits is one more git call, so it runs only when the head moved.
@@ -798,20 +806,47 @@ impl DeployManager {
         })
     }
 
-    /// Sync the optional `iris-gateway-bridge` plugin (when present) and restart the local
-    /// Hermes gateway. Returns at once; a background task launches the restart command and
-    /// then watches `/health`. Success is decided by health, never by how long the command
-    /// takes, and the command is never killed.
+    fn resolve_local_host_for_action(
+        cfg: &IrisConfig,
+        host_id: Option<&str>,
+        non_local_err: &str,
+    ) -> Result<HostConfig, String> {
+        match host_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => {
+                let host = cfg
+                    .hosts
+                    .iter()
+                    .find(|h| h.id == id)
+                    .cloned()
+                    .ok_or_else(|| format!("Unknown gateway host '{id}'."))?;
+                if !is_local_base_url(&host.base_url) {
+                    return Err(non_local_err.to_string());
+                }
+                Ok(host)
+            }
+            None => find_local_host(cfg)
+                .cloned()
+                .ok_or_else(|| "No local Hermes gateway host is configured.".to_string()),
+        }
+    }
+
+    /// Sync the optional `iris-gateway-bridge` plugin (when running from a git checkout) and
+    /// restart the local Hermes gateway. Returns at once; a background task launches the restart
+    /// command and then watches `/health`. Success is decided by health, never by how long the
+    /// command takes, and the command is never killed.
     pub async fn restart_local_gateway(
         self: &Arc<Self>,
         cfg: &IrisConfig,
+        host_id: Option<&str>,
         gateway: &Arc<GatewayClient>,
         links: &Arc<SessionLinks>,
         resume_ctx: Option<RestartResumeContext>,
     ) -> Result<DeployActionResult, String> {
-        let local_host = find_local_host(cfg)
-            .cloned()
-            .ok_or_else(|| "No local Hermes gateway host is configured.".to_string())?;
+        let local_host = Self::resolve_local_host_for_action(
+            cfg,
+            host_id,
+            "Restarting a gateway directly is only available for gateways on this computer.",
+        )?;
         self.start_local_gateway_restart_inner(
             cfg,
             local_host,
@@ -835,26 +870,11 @@ impl DeployManager {
         links: &Arc<SessionLinks>,
         resume_ctx: Option<RestartResumeContext>,
     ) -> Result<DeployActionResult, String> {
-        let local_host = match host_id.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(id) => {
-                let host = cfg
-                    .hosts
-                    .iter()
-                    .find(|h| h.id == id)
-                    .cloned()
-                    .ok_or_else(|| format!("Unknown gateway host '{id}'."))?;
-                if !is_local_base_url(&host.base_url) {
-                    return Err(
-                        "One-click bridge installation is only available for gateways on this computer."
-                            .to_string(),
-                    );
-                }
-                host
-            }
-            None => find_local_host(cfg)
-                .cloned()
-                .ok_or_else(|| "No local Hermes gateway host is configured.".to_string())?,
-        };
+        let local_host = Self::resolve_local_host_for_action(
+            cfg,
+            host_id,
+            "One-click bridge installation is only available for gateways on this computer.",
+        )?;
 
         // Refuse to mutate plugin files while a gateway restart is already running.
         {
@@ -986,8 +1006,8 @@ impl DeployManager {
             rt.last_error = None;
         }
 
-        let bundled_plugin_dir = match sync_mode {
-            LocalGatewaySyncMode::SyncBeforeRestart => self.bundled_plugin_dir(),
+        let checkout_plugin_dir = match sync_mode {
+            LocalGatewaySyncMode::SyncBeforeRestart => self.checkout_plugin_dir(),
             LocalGatewaySyncMode::SkipSync => None,
         };
         let mgr = Arc::clone(self);
@@ -999,7 +1019,7 @@ impl DeployManager {
         tokio::spawn(async move {
             let host_for_cmd = local_host.clone();
             let synced = tokio::task::spawn_blocking(move || -> Result<(), String> {
-                if let Some(plugin_src) = bundled_plugin_dir {
+                if let Some(plugin_src) = checkout_plugin_dir {
                     let explicit_home =
                         configured_hermes_home(host_for_cmd.hermes_home.as_deref()).is_some();
                     if let Some(hermes_home) =
@@ -4685,5 +4705,99 @@ mod tests {
         fs::create_dir_all(&real_home).unwrap();
         let err = install_plugin_to_hermes_home(&incomplete, &real_home).unwrap_err();
         assert!(err.contains("incomplete or missing"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn packaged_build_keeps_restart_sync_and_plugin_stale_checkout_only() {
+        let tmp = tempdir().unwrap();
+        let resource_root = tmp.path().join("resources");
+        let bundled = resource_root.join(crate::bridge_plugin::BUNDLED_BRIDGE_PLUGIN_RESOURCE_DIR);
+        write_sample_bundled_plugin(&bundled);
+
+        // Simulate a newer/different bridge plugin already installed in Hermes home.
+        let hermes_home = tmp.path().join("hermes-home");
+        let installed = installed_plugin_dir(&hermes_home);
+        fs::create_dir_all(&installed).unwrap();
+        fs::write(installed.join("plugin.yaml"), "name: iris-gateway-bridge\nversion: 0.99.0\n")
+            .unwrap();
+        fs::write(installed.join("__init__.py"), "# newer self-updated version\n").unwrap();
+        fs::write(installed.join("bridge_info.py"), "PLUGIN_VERSION = '0.99.0'\n").unwrap();
+
+        let mgr = DeployManager::new(sample_stamps()).with_resource_dir(Some(resource_root));
+        assert_eq!(mgr.effective_repo_dir(), None);
+        assert_eq!(mgr.checkout_plugin_dir(), None);
+        assert_eq!(mgr.bundled_plugin_dir().as_deref(), Some(bundled.as_path()));
+
+        let mut cfg = IrisConfig::default();
+        cfg.hosts = vec![crate::config::HostConfig {
+            id: "host-local".to_string(),
+            name: "Local Gateway".to_string(),
+            base_url: "http://127.0.0.1:8642".to_string(),
+            secret_ref: "iris:host:host-local".to_string(),
+            hermes_home: Some(hermes_home.to_string_lossy().to_string()),
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+            session_connection: crate::config::SessionConnection::Auto,
+        }];
+        let status = mgr
+            .get_status_with_health(&cfg, Some(health(true, "ok", Some("running"))), 0)
+            .await;
+        assert!(status.bundled_plugin_available);
+        assert!(
+            !status.plugin_stale,
+            "packaged builds must not flag pluginStale or overwrite/downgrade on Restart Gateway"
+        );
+        assert!(!status.gateway_needs_restart);
+    }
+
+    #[test]
+    fn resolve_local_host_for_action_targets_requested_local_host_and_rejects_remote() {
+        let mut cfg = IrisConfig::default();
+        cfg.hosts = vec![
+            crate::config::HostConfig {
+                id: "host-local-1".to_string(),
+                name: "Local One".to_string(),
+                base_url: "http://127.0.0.1:8642".to_string(),
+                secret_ref: "iris:host:host-local-1".to_string(),
+                hermes_home: None,
+                gateway_restart_command: None,
+                gateway_restart_timeout_secs: None,
+                session_connection: crate::config::SessionConnection::Auto,
+            },
+            crate::config::HostConfig {
+                id: "host-local-2".to_string(),
+                name: "Local Two".to_string(),
+                base_url: "http://localhost:8643".to_string(),
+                secret_ref: "iris:host:host-local-2".to_string(),
+                hermes_home: None,
+                gateway_restart_command: None,
+                gateway_restart_timeout_secs: None,
+                session_connection: crate::config::SessionConnection::Auto,
+            },
+            crate::config::HostConfig {
+                id: "host-remote".to_string(),
+                name: "Remote".to_string(),
+                base_url: "https://remote.example.test:8642".to_string(),
+                secret_ref: "iris:host:host-remote".to_string(),
+                hermes_home: None,
+                gateway_restart_command: None,
+                gateway_restart_timeout_secs: None,
+                session_connection: crate::config::SessionConnection::Auto,
+            },
+        ];
+
+        let second =
+            DeployManager::resolve_local_host_for_action(&cfg, Some("host-local-2"), "local only")
+                .expect("should pick explicit second local host");
+        assert_eq!(second.id, "host-local-2");
+
+        let default = DeployManager::resolve_local_host_for_action(&cfg, None, "local only")
+            .expect("should default to first local host");
+        assert_eq!(default.id, "host-local-1");
+
+        let err =
+            DeployManager::resolve_local_host_for_action(&cfg, Some("host-remote"), "local only")
+                .unwrap_err();
+        assert_eq!(err, "local only");
     }
 }

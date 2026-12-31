@@ -899,11 +899,15 @@ export async function getConnectionReadiness(
   });
 }
 
-export async function restartLocalGateway(): Promise<DeployActionResult> {
+export async function restartLocalGateway(
+  hostId?: string | null,
+): Promise<DeployActionResult> {
   if (!isTauriRuntime()) {
     return { action: 'noop', message: 'Gateway restart requires the native Iris desktop app.' };
   }
-  return invokeCommand<DeployActionResult>('restart_local_gateway');
+  return invokeCommand<DeployActionResult>('restart_local_gateway', {
+    hostId: hostId ?? null,
+  });
 }
 
 /**

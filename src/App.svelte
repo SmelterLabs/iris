@@ -4697,17 +4697,32 @@
   });
 
   async function handleChecklistStartGateway() {
+    const targetHostId = connectionReadiness?.hostId ?? selectedSession?.hostId ?? null;
+    const host = targetHostId
+      ? bootstrap?.config.hosts.find((h) => h.id === targetHostId) ?? null
+      : null;
+    const hostId = host?.id ?? targetHostId;
+    if (!hostId) {
+      openSettingsSection('gateways');
+      return;
+    }
+    const proceed = await confirmGatewayRestart({
+      hostId,
+      hostName: host?.name ?? connectionReadiness?.hostName ?? 'Local Gateway',
+      actionLabel: 'Start gateway',
+    });
+    if (!proceed) return;
     readinessBusyAction = 'start';
     readinessActionError = null;
     try {
-      const result = await restartLocalGateway();
+      const result = await restartLocalGateway(hostId);
       if (result.action === 'noop') {
         readinessActionError = result.message;
         return;
       }
       deployRevealRequest += 1;
       await refreshAll();
-      await refreshConnectionReadiness();
+      await refreshConnectionReadiness(hostId, connectionReadiness?.agentId ?? null);
     } catch (err) {
       readinessActionError = err instanceof Error ? err.message : String(err);
     } finally {

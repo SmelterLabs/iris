@@ -1597,7 +1597,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             crate::bridge_update::cancel_host_bridge_update(state, req_arg(&args, "hostId")?)
                 .await,
         ),
-        "restart_local_gateway" => map_cmd(super::restart_local_gateway(state).await),
+        "restart_local_gateway" => map_cmd(
+            super::restart_local_gateway(state, opt_arg(&args, "hostId")?).await,
+        ),
         "install_local_bridge_plugin" => map_cmd(
             super::install_local_bridge_plugin(state, opt_arg(&args, "hostId")?).await,
         ),

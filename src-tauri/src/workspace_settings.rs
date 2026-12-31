@@ -23,10 +23,10 @@ use reqwest::header::AUTHORIZATION;
 use reqwest::{Client, Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::RwLock;
+use std::sync::{mpsc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::IrisState as State;
 
@@ -1413,13 +1413,19 @@ pub(crate) trait NativeConnectionProber: Send + Sync {
     ) -> Result<NativeTicketHandshake, String>;
 }
 
+pub(crate) const NATIVE_PROBE_CLI_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const NATIVE_ATTACH_CLI_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const NATIVE_HANDSHAKE_CLI_TIMEOUT: Duration = Duration::from_secs(15);
+const NATIVE_TIMEOUT_MESSAGE: &str = "Hermes did not answer in time. Check that the local Hermes CLI and gateway are not stuck, try again, or switch Connection mode under Advanced to HTTP API — older mode (:8642).";
+
 pub(crate) struct CliNativeConnectionProber;
 
 impl CliNativeConnectionProber {
-    fn run_cli(
+    fn run_cli_with_timeout(
         bin: &Path,
         args: &[&str],
         hermes_home: Option<&str>,
+        timeout: Duration,
     ) -> Result<(String, Option<i32>), std::io::Error> {
         let mut cmd = Command::new(bin);
         cmd.args(args);
@@ -1427,64 +1433,50 @@ impl CliNativeConnectionProber {
             cmd.env("HERMES_HOME", home);
         }
         cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let output = cmd.output()?;
+        let mut child = cmd.spawn()?;
+        let stdout_pipe = child.stdout.take();
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = stdout_pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break Some(status);
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    NATIVE_TIMEOUT_MESSAGE,
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        let bytes = reader.join().unwrap_or_default();
         Ok((
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-            output.status.code(),
+            String::from_utf8_lossy(&bytes).into_owned(),
+            status.and_then(|s| s.code()),
         ))
     }
-}
 
-impl NativeConnectionProber for CliNativeConnectionProber {
-    fn probe_tickets(
-        &self,
-        hermes_home: Option<&str>,
-    ) -> Result<Option<(PathBuf, String, Option<i32>)>, String> {
-        let mut last_err: Option<String> = None;
-        for candidate in hermes_candidates(hermes_home) {
-            if candidate.components().count() > 1 && !candidate.is_file() {
-                continue;
-            }
-            match Self::run_cli(
-                &candidate,
-                &["gateway", "tickets", "--probe", "--json"],
-                hermes_home,
-            ) {
-                Ok((stdout, code)) => return Ok(Some((candidate, stdout, code))),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(err) => {
-                    last_err = Some(err.to_string());
-                    break;
-                }
-            }
-        }
-        if let Some(err) = last_err {
-            Err(err)
-        } else {
-            Ok(None)
-        }
-    }
-
-    fn attach_readonly(&self, bin: &Path, hermes_home: Option<&str>) -> Result<String, String> {
-        let (stdout, _) = Self::run_cli(
-            bin,
-            &["--profile", "default", "gateway", "attach", "--json"],
-            hermes_home,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(stdout)
-    }
-
-    fn verify_ticket_handshake(
-        &self,
+    fn verify_ticket_handshake_with_timeout(
         bin: &Path,
         hermes_home: Option<&str>,
         expected_instance_id: &str,
+        timeout: Duration,
     ) -> Result<NativeTicketHandshake, String> {
         let mut cmd = Command::new(bin);
         cmd.args(["--profile", "default", "gateway", "tickets", "--serve", "--json"]);
@@ -1502,74 +1494,149 @@ impl NativeConnectionProber for CliNativeConnectionProber {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("could not start Hermes ticket process ({e})"))?;
-        let mut stdin = child.stdin.take();
+        let stdin = child.stdin.take();
         let stdout_pipe = child
             .stdout
             .take()
             .ok_or_else(|| "Hermes ticket process had no stdout".to_string())?;
-        let mut stdout = BufReader::new(stdout_pipe);
-        let mut hello_line = String::new();
-        let result = (|| -> Result<NativeTicketHandshake, String> {
-            let read = stdout
-                .read_line(&mut hello_line)
-                .map_err(|e| format!("could not read tickets --serve hello ({e})"))?;
-            if read == 0 {
-                return Err("Hermes ticket process closed before saying hello".to_string());
-            }
-            let endpoint = match parse_serve_hello(&hello_line)? {
-                HelloVerdict::Ready(ep) => ep,
-                HelloVerdict::Error { code, message, .. } => {
-                    return if code == "absent" {
-                        Ok(NativeTicketHandshake::Absent(message))
-                    } else {
-                        Ok(NativeTicketHandshake::Refused(message))
-                    };
+        let expected = expected_instance_id.to_string();
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut stdin = stdin;
+            let mut stdout = BufReader::new(stdout_pipe);
+            let mut hello_line = String::new();
+            let res = (|| -> Result<NativeTicketHandshake, String> {
+                let read = stdout
+                    .read_line(&mut hello_line)
+                    .map_err(|e| format!("could not read tickets --serve hello ({e})"))?;
+                if read == 0 {
+                    return Err("Hermes ticket process closed before saying hello".to_string());
                 }
-            };
-            if !expected_instance_id.is_empty() && endpoint.instance_id != expected_instance_id {
-                return Ok(NativeTicketHandshake::Refused(
-                    "The local Hermes gateway restarted during the connection test. Try again."
-                        .to_string(),
-                ));
-            }
-            let req = "{\"id\":1,\"purpose\":\"native-http\"}\n";
-            if let Some(pipe) = stdin.as_mut() {
-                pipe.write_all(req.as_bytes())
-                    .and_then(|()| pipe.flush())
-                    .map_err(|e| format!("could not request native-http ticket ({e})"))?;
-            }
-            let mut reply_line = String::new();
-            let reply_len = stdout
-                .read_line(&mut reply_line)
-                .map_err(|e| format!("could not read native-http ticket reply ({e})"))?;
-            if reply_len == 0 {
-                return Err("Hermes ticket process closed before issuing a ticket".to_string());
-            }
-            match parse_ticket_reply(&reply_line, 1)? {
-                TicketReply::Ok { ticket, .. } => Ok(NativeTicketHandshake::Ready {
-                    api_origin: endpoint.api_origin,
-                    ticket,
-                }),
-                TicketReply::Error { code, message } => {
-                    if code == "absent" {
-                        Ok(NativeTicketHandshake::Absent(message))
-                    } else {
-                        Ok(NativeTicketHandshake::Refused(message))
+                let endpoint = match parse_serve_hello(&hello_line)? {
+                    HelloVerdict::Ready(ep) => ep,
+                    HelloVerdict::Error { code, message, .. } => {
+                        return if code == "absent" {
+                            Ok(NativeTicketHandshake::Absent(message))
+                        } else {
+                            Ok(NativeTicketHandshake::Refused(message))
+                        };
+                    }
+                };
+                if !expected.is_empty() && endpoint.instance_id != expected {
+                    return Ok(NativeTicketHandshake::Refused(
+                        "The local Hermes gateway restarted during the connection test. Try again."
+                            .to_string(),
+                    ));
+                }
+                let req = "{\"id\":1,\"purpose\":\"native-http\"}\n";
+                if let Some(pipe) = stdin.as_mut() {
+                    pipe.write_all(req.as_bytes())
+                        .and_then(|()| pipe.flush())
+                        .map_err(|e| format!("could not request native-http ticket ({e})"))?;
+                }
+                let mut reply_line = String::new();
+                let reply_len = stdout
+                    .read_line(&mut reply_line)
+                    .map_err(|e| format!("could not read native-http ticket reply ({e})"))?;
+                if reply_len == 0 {
+                    return Err("Hermes ticket process closed before issuing a ticket".to_string());
+                }
+                match parse_ticket_reply(&reply_line, 1)? {
+                    TicketReply::Ok { ticket, .. } => Ok(NativeTicketHandshake::Ready {
+                        api_origin: endpoint.api_origin,
+                        ticket,
+                    }),
+                    TicketReply::Error { code, message } => {
+                        if code == "absent" {
+                            Ok(NativeTicketHandshake::Absent(message))
+                        } else {
+                            Ok(NativeTicketHandshake::Refused(message))
+                        }
                     }
                 }
+            })();
+            drop(stdin);
+            let _ = tx.send(res);
+        });
+
+        let result = match rx.recv_timeout(timeout) {
+            Ok(res) => {
+                let deadline = Instant::now() + Duration::from_millis(600);
+                while Instant::now() < deadline {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                res
             }
-        })();
-        drop(stdin);
-        let deadline = Instant::now() + Duration::from_millis(600);
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = child.try_wait() {
-                break;
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(NATIVE_TIMEOUT_MESSAGE.to_string())
             }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
+        };
+        let _ = worker.join();
         result
+    }
+}
+
+impl NativeConnectionProber for CliNativeConnectionProber {
+    fn probe_tickets(
+        &self,
+        hermes_home: Option<&str>,
+    ) -> Result<Option<(PathBuf, String, Option<i32>)>, String> {
+        let mut last_err: Option<String> = None;
+        for candidate in hermes_candidates(hermes_home) {
+            if candidate.components().count() > 1 && !candidate.is_file() {
+                continue;
+            }
+            match Self::run_cli_with_timeout(
+                &candidate,
+                &["gateway", "tickets", "--probe", "--json"],
+                hermes_home,
+                NATIVE_PROBE_CLI_TIMEOUT,
+            ) {
+                Ok((stdout, code)) => return Ok(Some((candidate, stdout, code))),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    last_err = Some(err.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(err) = last_err {
+            Err(err)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn attach_readonly(&self, bin: &Path, hermes_home: Option<&str>) -> Result<String, String> {
+        let (stdout, _) = Self::run_cli_with_timeout(
+            bin,
+            &["--profile", "default", "gateway", "attach", "--json"],
+            hermes_home,
+            NATIVE_ATTACH_CLI_TIMEOUT,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(stdout)
+    }
+
+    fn verify_ticket_handshake(
+        &self,
+        bin: &Path,
+        hermes_home: Option<&str>,
+        expected_instance_id: &str,
+    ) -> Result<NativeTicketHandshake, String> {
+        Self::verify_ticket_handshake_with_timeout(
+            bin,
+            hermes_home,
+            expected_instance_id,
+            NATIVE_HANDSHAKE_CLI_TIMEOUT,
+        )
     }
 }
 
@@ -1579,6 +1646,25 @@ pub(crate) async fn probe_native_connection_with(
     client: &Client,
     hermes_home: Option<&str>,
     prober: std::sync::Arc<dyn NativeConnectionProber>,
+) -> ConnectionTestResult {
+    probe_native_connection_with_timeouts(
+        client,
+        hermes_home,
+        prober,
+        NATIVE_PROBE_CLI_TIMEOUT + Duration::from_secs(2),
+        NATIVE_ATTACH_CLI_TIMEOUT + Duration::from_secs(2),
+        NATIVE_HANDSHAKE_CLI_TIMEOUT + Duration::from_secs(2),
+    )
+    .await
+}
+
+pub(crate) async fn probe_native_connection_with_timeouts(
+    client: &Client,
+    hermes_home: Option<&str>,
+    prober: std::sync::Arc<dyn NativeConnectionProber>,
+    probe_timeout: Duration,
+    attach_timeout: Duration,
+    handshake_timeout: Duration,
 ) -> ConnectionTestResult {
     let clean_home = clean_optional(hermes_home);
     if let Some(ref explicit) = clean_home {
@@ -1596,13 +1682,16 @@ pub(crate) async fn probe_native_connection_with(
     let started = Instant::now();
     let home_for_probe = clean_home.clone();
     let prober_for_probe = std::sync::Arc::clone(&prober);
-    let probe_res = tokio::task::spawn_blocking(move || {
-        prober_for_probe.probe_tickets(home_for_probe.as_deref())
-    })
+    let probe_res = tokio::time::timeout(
+        probe_timeout,
+        tokio::task::spawn_blocking(move || {
+            prober_for_probe.probe_tickets(home_for_probe.as_deref())
+        }),
+    )
     .await;
 
     let (bin, probe) = match probe_res {
-        Ok(Ok(Some((bin, stdout, code)))) => match parse_probe(&stdout, code) {
+        Ok(Ok(Ok(Some((bin, stdout, code))))) => match parse_probe(&stdout, code) {
             ProbeOutcome::Supported(probe) => (bin, probe),
             ProbeOutcome::Unsupported(reason) => {
                 return ConnectionTestResult::with_mode(
@@ -1623,24 +1712,32 @@ pub(crate) async fn probe_native_connection_with(
                 );
             }
         },
-        Ok(Ok(None)) => {
+        Ok(Ok(Ok(None))) => {
             return ConnectionTestResult::with_mode(
                 ConnectionOutcome::HermesNotFound,
                 "Hermes CLI was not found on this computer. Install Hermes (or check PATH / Hermes home under Advanced), or switch Connection mode to HTTP API — older mode (:8642).",
                 "native",
             );
         }
-        Ok(Err(err)) => {
-            return ConnectionTestResult::with_mode(
-                ConnectionOutcome::Refused,
-                format!("Could not run Hermes to verify native connection ({err})."),
-                "native",
-            );
+        Ok(Ok(Err(err))) => {
+            let msg = if err.contains("did not answer in time") {
+                NATIVE_TIMEOUT_MESSAGE.to_string()
+            } else {
+                format!("Could not run Hermes to verify native connection ({err}).")
+            };
+            return ConnectionTestResult::with_mode(ConnectionOutcome::Refused, msg, "native");
         }
-        Err(join_err) => {
+        Ok(Err(join_err)) => {
             return ConnectionTestResult::with_mode(
                 ConnectionOutcome::Refused,
                 format!("Native connection probe failed ({join_err})."),
+                "native",
+            );
+        }
+        Err(_) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::Refused,
+                NATIVE_TIMEOUT_MESSAGE,
                 "native",
             );
         }
@@ -1649,13 +1746,16 @@ pub(crate) async fn probe_native_connection_with(
     let bin_for_attach = bin.clone();
     let home_for_attach = clean_home.clone();
     let prober_for_attach = std::sync::Arc::clone(&prober);
-    let attach_res = tokio::task::spawn_blocking(move || {
-        prober_for_attach.attach_readonly(&bin_for_attach, home_for_attach.as_deref())
-    })
+    let attach_res = tokio::time::timeout(
+        attach_timeout,
+        tokio::task::spawn_blocking(move || {
+            prober_for_attach.attach_readonly(&bin_for_attach, home_for_attach.as_deref())
+        }),
+    )
     .await;
 
     let (endpoint, restart_wait) = match attach_res {
-        Ok(Ok(stdout)) => match parse_attach_verdict(&stdout) {
+        Ok(Ok(Ok(stdout))) => match parse_attach_verdict(&stdout) {
             Ok(AttachVerdict::Ready {
                 endpoint,
                 restart_wait,
@@ -1689,17 +1789,25 @@ pub(crate) async fn probe_native_connection_with(
                 );
             }
         },
-        Ok(Err(err)) => {
-            return ConnectionTestResult::with_mode(
-                ConnectionOutcome::Refused,
-                format!("Could not check the local Hermes gateway ({err})."),
-                "native",
-            );
+        Ok(Ok(Err(err))) => {
+            let msg = if err.contains("did not answer in time") {
+                NATIVE_TIMEOUT_MESSAGE.to_string()
+            } else {
+                format!("Could not check the local Hermes gateway ({err}).")
+            };
+            return ConnectionTestResult::with_mode(ConnectionOutcome::Refused, msg, "native");
         }
-        Err(join_err) => {
+        Ok(Err(join_err)) => {
             return ConnectionTestResult::with_mode(
                 ConnectionOutcome::Refused,
                 format!("Native attach check failed ({join_err})."),
+                "native",
+            );
+        }
+        Err(_) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::Refused,
+                NATIVE_TIMEOUT_MESSAGE,
                 "native",
             );
         }
@@ -1708,34 +1816,45 @@ pub(crate) async fn probe_native_connection_with(
     let instance_id = endpoint.instance_id.clone();
     let bin_for_ticket = bin.clone();
     let home_for_ticket = clean_home.clone();
-    let ticket_res = tokio::task::spawn_blocking(move || {
-        prober.verify_ticket_handshake(&bin_for_ticket, home_for_ticket.as_deref(), &instance_id)
-    })
+    let ticket_res = tokio::time::timeout(
+        handshake_timeout,
+        tokio::task::spawn_blocking(move || {
+            prober.verify_ticket_handshake(&bin_for_ticket, home_for_ticket.as_deref(), &instance_id)
+        }),
+    )
     .await;
 
     let (api_origin, ticket) = match ticket_res {
-        Ok(Ok(NativeTicketHandshake::Ready { api_origin, ticket })) => (api_origin, ticket),
-        Ok(Ok(NativeTicketHandshake::Absent(message))) => {
+        Ok(Ok(Ok(NativeTicketHandshake::Ready { api_origin, ticket }))) => (api_origin, ticket),
+        Ok(Ok(Ok(NativeTicketHandshake::Absent(message)))) => {
             return ConnectionTestResult::with_mode(
                 ConnectionOutcome::GatewayNotRunning,
                 message,
                 "native",
             );
         }
-        Ok(Ok(NativeTicketHandshake::Refused(message))) => {
+        Ok(Ok(Ok(NativeTicketHandshake::Refused(message)))) => {
             return ConnectionTestResult::with_mode(ConnectionOutcome::Refused, message, "native");
         }
-        Ok(Err(err)) => {
-            return ConnectionTestResult::with_mode(
-                ConnectionOutcome::Refused,
-                format!("Native gateway ticket handshake failed ({err})."),
-                "native",
-            );
+        Ok(Ok(Err(err))) => {
+            let msg = if err.contains("did not answer in time") {
+                NATIVE_TIMEOUT_MESSAGE.to_string()
+            } else {
+                format!("Native gateway ticket handshake failed ({err}).")
+            };
+            return ConnectionTestResult::with_mode(ConnectionOutcome::Refused, msg, "native");
         }
-        Err(join_err) => {
+        Ok(Err(join_err)) => {
             return ConnectionTestResult::with_mode(
                 ConnectionOutcome::Refused,
                 format!("Native gateway ticket handshake failed ({join_err})."),
+                "native",
+            );
+        }
+        Err(_) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::Refused,
+                NATIVE_TIMEOUT_MESSAGE,
                 "native",
             );
         }
@@ -3929,5 +4048,81 @@ mod tests {
             extract_gateway_profiles(&payload),
             vec!["builder", "ops", "research", "Writing"]
         );
+    }
+
+    #[tokio::test]
+    async fn native_connection_probe_times_out_cleanly_on_hung_cli() {
+        struct HangingProber {
+            hang_step: &'static str,
+        }
+        impl NativeConnectionProber for HangingProber {
+            fn probe_tickets(
+                &self,
+                _hermes_home: Option<&str>,
+            ) -> Result<Option<(PathBuf, String, Option<i32>)>, String> {
+                if self.hang_step == "probe" {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                Ok(Some((
+                    PathBuf::from("hermes"),
+                    r#"{"supported":true,"protocol":1,"purposes":["native-http","interactive"],"windows_service_session":false}"#
+                        .to_string(),
+                    Some(0),
+                )))
+            }
+            fn attach_readonly(&self, _bin: &Path, _hermes_home: Option<&str>) -> Result<String, String> {
+                if self.hang_step == "attach" {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                Ok(serde_json::json!({
+                    "state": "ready",
+                    "endpoint": {
+                        "api_origin": "http://127.0.0.1:9999",
+                        "profile_id": "default",
+                        "instance_id": "inst-1",
+                        "runtime_protocol": 1,
+                        "capabilities": ["session-authority-v1"]
+                    }
+                })
+                .to_string())
+            }
+            fn verify_ticket_handshake(
+                &self,
+                _bin: &Path,
+                _hermes_home: Option<&str>,
+                _expected_instance_id: &str,
+            ) -> Result<NativeTicketHandshake, String> {
+                if self.hang_step == "handshake" {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                Ok(NativeTicketHandshake::Refused("unreachable".into()))
+            }
+        }
+
+        let client = probe_client();
+        let short = Duration::from_millis(40);
+        for step in ["probe", "attach", "handshake"] {
+            let started = Instant::now();
+            let res = probe_native_connection_with_timeouts(
+                &client,
+                None,
+                std::sync::Arc::new(HangingProber { hang_step: step }),
+                short,
+                short,
+                short,
+            )
+            .await;
+            assert!(
+                started.elapsed() < Duration::from_millis(350),
+                "step {step} should time out promptly"
+            );
+            assert_eq!(res.outcome, ConnectionOutcome::Refused, "step {step}");
+            assert_eq!(res.transport_mode, "native", "step {step}");
+            assert!(
+                res.message.contains("Hermes did not answer in time"),
+                "step {step} message: {}",
+                res.message
+            );
+        }
     }
 }

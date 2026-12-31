@@ -424,14 +424,18 @@ pub async fn get_connection_readiness(
         ) {
         let hermes_home = host.hermes_home.clone();
         let prober_clone = Arc::clone(&prober);
-        tokio::task::spawn_blocking(move || {
-            prober_clone
-                .probe_tickets(hermes_home.as_deref())
-                .map(|found| found.is_some())
-                .unwrap_or(true)
-        })
+        tokio::time::timeout(
+            crate::workspace_settings::NATIVE_PROBE_CLI_TIMEOUT + std::time::Duration::from_secs(2),
+            tokio::task::spawn_blocking(move || {
+                prober_clone
+                    .probe_tickets(hermes_home.as_deref())
+                    .map(|found| found.is_some())
+                    .unwrap_or(true)
+            }),
+        )
         .await
         .ok()
+        .and_then(Result::ok)
     } else {
         None
     };

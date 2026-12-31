@@ -1766,12 +1766,19 @@ async fn reload_or_restart_app(
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn restart_local_gateway(
     state: State<'_, AppState>,
+    host_id: Option<String>,
 ) -> Result<DeployActionResult, String> {
     let cfg = state.snapshot_config()?;
     let resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
     state
         .deploy
-        .restart_local_gateway(&cfg, &state.gateway, &state.links, Some(resume_ctx))
+        .restart_local_gateway(
+            &cfg,
+            host_id.as_deref(),
+            &state.gateway,
+            &state.links,
+            Some(resume_ctx),
+        )
         .await
 }
 
