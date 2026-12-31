@@ -225,6 +225,7 @@
   import SlashPalette from './SlashPalette.svelte';
   import QuestionCard from './QuestionCard.svelte';
   import SubagentStage from './SubagentStage.svelte';
+  import TranscriptError from './TranscriptError.svelte';
   import type { TaskPaneHandle } from './BackgroundTasksWorkingPane.svelte';
   import { effortText } from '../reasoningEffort';
   import SubagentActivityGroup from './SubagentActivityGroup.svelte';
@@ -4269,6 +4270,11 @@
     {:else if !newChat}
       <!-- A turn is: the user's bubble, an unboxed activity stream, the reply bubble. Stored
            turns and the turn in progress are the same structure and render the same way. -->
+      <!-- One turn that cannot be drawn must not take the message box, or other chats, with it. -->
+      <svelte:boundary onerror={(error) => console.error('The transcript could not be drawn', error)}>
+      {#snippet failed(_error, reset)}
+        <TranscriptError watch={historyTurns} onRetry={reset} />
+      {/snippet}
       <div class="iris-chat-column space-y-4" data-zoom-anchors>
         {#if hiddenTurnCount === 0 && (hasMoreHistory || loadingOlderHistory || olderHistoryError)}
           <div class="flex items-center justify-center py-1" data-older-history-bar>
@@ -4353,7 +4359,7 @@
                           </button>
                         {/if}
                       {/each}
-                      {#each block.pictures as picture (picture.key)}
+                      {#each block.pictures as picture, pictureIndex (pictureIndex)}
                         {@const src = pictureSource(picture)}
                         {@const held = src && heldAddress(src)}
                         {#if held}
@@ -4585,6 +4591,7 @@
           />
         {/if}
       </div>
+      </svelte:boundary>
     {/if}
 
     <!-- State changes of the turn in progress, for screen readers. Lines and the timer

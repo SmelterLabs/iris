@@ -1265,7 +1265,10 @@ export interface SessionMetrics {
 }
 
 export interface RunToolCall {
+  /** Unique within the run. The gateway's call id, unless an earlier call of the run has it. */
   id: string;
+  /** The gateway's call id, when `id` could not be it. */
+  callId?: string;
   tool: string;
   preview: string;
   resultPreview?: string;

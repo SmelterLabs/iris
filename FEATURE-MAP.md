@@ -268,6 +268,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Live and stored parity** — merge streamed turns with stored history to avoid duplicate replies.
 - **Gateway command replies** — show immediate gateway command usage, results and errors once in the originating chat without stuck running state or duplicates on reload.
 - **Reload transcript** — the open session's history can be reloaded in place, keeping the reading position, with Retry after a failure.
+- **Chat that cannot be shown** — a note with Try again takes the place of the messages, and other chats keep working ([test](src/chatDrawing.svelte.test.ts)).
 - **Jump to latest** — the chat follows its end until scrolled up, then offers a jump back.
 - **Screen reader announcements** — turn state changes are announced once.
 
