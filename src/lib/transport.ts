@@ -235,6 +235,7 @@ const URGENT_COMMANDS = new Set([
   'steer_run',
   'stop_subagent',
   'steer_subagent',
+  'continue_subagent',
   'control_background_task',
   'interrupt_gateway_restart',
 ]);

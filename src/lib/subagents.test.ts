@@ -140,4 +140,146 @@ describe('subagents store reducer', () => {
     expect(roster.items[1].startedAt).toBe(1700000000000);
     expect(subagentSessionKey('agent-a', 'sess-1')).toBe('agent-a::sess-1');
   });
+
+  it('resets terminal fields cleanly when a finished worker is continued under the same subagentId', () => {
+    let roster = applySubagentEvent(
+      undefined,
+      {
+        event: 'subagent.start',
+        subagent_id: 'sub-1',
+        child_session_id: 'child-1',
+        delegation_id: 'del-1',
+        goal: 'Audit API',
+      },
+      10_000,
+    );
+    roster = applySubagentEvent(
+      roster,
+      {
+        event: 'subagent.complete',
+        subagent_id: 'sub-1',
+        status: 'completed',
+        summary: 'First pass done. Want me to check auth too?',
+        duration_seconds: 12,
+      },
+      22_000,
+    );
+    expect(roster.items[0].status).toBe('completed');
+    expect(roster.items[0].live).toBe(false);
+    expect(roster.items[0].acceptingSteer).toBe(false);
+    expect(roster.items[0].endedAt).toBe(22_000);
+    expect(roster.items[0].durationSeconds).toBe(12);
+
+    // Continued run starts with spawn_requested under the same subagent_id 10 minutes later.
+    roster = applySubagentEvent(
+      roster,
+      {
+        event: 'subagent.spawn_requested',
+        subagent_id: 'sub-1',
+        delegation_id: 'del-2',
+      },
+      622_000,
+    );
+    expect(roster.items).toHaveLength(1);
+    expect(roster.items[0].status).toBe('queued');
+    expect(roster.items[0].live).toBe(true);
+    expect(roster.items[0].acceptingSteer).toBe(false);
+    expect(roster.items[0].endedAt).toBeUndefined();
+    expect(roster.items[0].durationSeconds).toBeUndefined();
+    expect(roster.items[0].summary).toBeUndefined();
+    expect(roster.items[0].startedAt).toBe(10_000);
+    expect(roster.items[0].resumedAt).toBe(622_000);
+    expect(roster.items[0].delegationId).toBe('del-2');
+
+    roster = applySubagentEvent(
+      roster,
+      {
+        event: 'subagent.start',
+        subagent_id: 'sub-1',
+        child_session_id: 'child-1',
+      },
+      623_000,
+    );
+    expect(roster.items[0].status).toBe('running');
+    expect(roster.items[0].live).toBe(true);
+    expect(roster.items[0].acceptingSteer).toBe(true);
+    expect(roster.items[0].endedAt).toBeUndefined();
+    expect(roster.items[0].durationSeconds).toBeUndefined();
+
+    roster = applySubagentEvent(
+      roster,
+      {
+        event: 'subagent.complete',
+        subagent_id: 'sub-1',
+        status: 'completed',
+        summary: 'Auth checks passed.',
+        duration_seconds: 5,
+      },
+      628_000,
+    );
+    expect(roster.items[0].status).toBe('completed');
+    expect(roster.items[0].live).toBe(false);
+    expect(roster.items[0].acceptingSteer).toBe(false);
+    expect(roster.items[0].endedAt).toBe(628_000);
+    expect(roster.items[0].durationSeconds).toBe(5);
+    expect(roster.items[0].summary).toBe('Auth checks passed.');
+  });
+
+  it('resets a finished worker back to running on late tool, thinking, progress, or roster reconciliation', () => {
+    for (const [terminalStatus, event] of [
+      ['completed', { event: 'subagent.tool', subagent_id: 'sub-x', tool_name: 'read_file', tool_preview: 'a.ts' }],
+      ['failed', { event: 'subagent.thinking', subagent_id: 'sub-x', text: 'Re-checking logs' }],
+      ['interrupted', { event: 'subagent.progress', subagent_id: 'sub-x' }],
+    ] as const) {
+      let roster = applySubagentEvent(
+        undefined,
+        { event: 'subagent.complete', subagent_id: 'sub-x', status: terminalStatus, duration_seconds: 9, summary: 'old' },
+        5_000,
+      );
+      roster = applySubagentEvent(roster, event, 50_000);
+      expect(roster.items[0].status).toBe('running');
+      expect(roster.items[0].live).toBe(true);
+      expect(roster.items[0].endedAt).toBeUndefined();
+      expect(roster.items[0].durationSeconds).toBeUndefined();
+      expect(roster.items[0].summary).toBeUndefined();
+      expect(roster.items[0].resumedAt).toBe(50_000);
+    }
+
+    // Reconciling a previously failed/interrupted/completed worker that came back live resets terminal fields.
+    let roster = applySubagentEvent(
+      undefined,
+      {
+        event: 'subagent.complete',
+        subagent_id: 'sub-r',
+        status: 'failed',
+        summary: 'BLOCKED: no approval channel',
+        duration_seconds: 14,
+      },
+      10_000,
+    );
+    roster = reconcileSubagentRoster(
+      roster,
+      {
+        supported: true,
+        sessionId: 'sess-1',
+        subagents: [
+          {
+            subagentId: 'sub-r',
+            status: 'running',
+            live: true,
+            acceptingSteer: true,
+            startedAt: 1_700_000_200,
+          },
+        ],
+      },
+      1_700_000_205_000,
+    );
+    expect(roster.items[0].status).toBe('running');
+    expect(roster.items[0].live).toBe(true);
+    expect(roster.items[0].acceptingSteer).toBe(true);
+    expect(roster.items[0].endedAt).toBeUndefined();
+    expect(roster.items[0].durationSeconds).toBeUndefined();
+    expect(roster.items[0].summary).toBeUndefined();
+    expect(roster.items[0].resumedAt).toBe(1_700_000_200_000);
+  });
 });

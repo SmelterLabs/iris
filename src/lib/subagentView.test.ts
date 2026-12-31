@@ -91,6 +91,30 @@ describe('subagentView', () => {
     expect(
       formatSubagentDuration(makeWorker({ durationSeconds: 125, status: 'completed', live: false })),
     ).toBe('2m 5s');
+    expect(
+      formatSubagentDuration(
+        makeWorker({
+          startedAt: 1_000,
+          resumedAt: 600_000,
+          durationSeconds: 125,
+          status: 'running',
+          live: true,
+        }),
+        608_400,
+      ),
+    ).toBe('8s');
+    expect(
+      formatSubagentDuration(
+        makeWorker({
+          startedAt: 1_000,
+          resumedAt: 600_000,
+          endedAt: 605_000,
+          durationSeconds: undefined,
+          status: 'completed',
+          live: false,
+        }),
+      ),
+    ).toBe('5s');
 
     expect(formatCompactTokens(850)).toBe('850');
     expect(formatCompactTokens(14_200)).toBe('14.2k');

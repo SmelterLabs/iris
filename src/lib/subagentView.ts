@@ -165,11 +165,17 @@ export function shortModelLabel(model: string | undefined | null): string | null
 
 export function formatSubagentDuration(item: SubagentState, nowMs = Date.now()): string {
   let seconds: number;
-  if (item.durationSeconds !== undefined && Number.isFinite(item.durationSeconds) && item.durationSeconds >= 0) {
+  if (
+    !isSubagentActive(item.status) &&
+    item.durationSeconds !== undefined &&
+    Number.isFinite(item.durationSeconds) &&
+    item.durationSeconds >= 0
+  ) {
     seconds = item.durationSeconds;
   } else {
+    const start = item.resumedAt ?? item.startedAt;
     const end = isSubagentActive(item.status) ? nowMs : (item.endedAt ?? item.updatedAt ?? nowMs);
-    seconds = Math.max(0, (end - item.startedAt) / 1000);
+    seconds = Math.max(0, (end - start) / 1000);
   }
   if (seconds < 1) return '<1s';
   if (seconds < 60) return `${Math.round(seconds)}s`;

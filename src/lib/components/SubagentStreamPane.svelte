@@ -1,7 +1,13 @@
 <script lang="ts">
   import { viewport } from '../compactViewport.svelte';
   import { tick, untrack } from 'svelte';
-  import { getSubagentTail, getSubagentTranscript, steerSubagent, stopSubagent } from '../ipc';
+  import {
+  continueSubagent,
+  getSubagentTail,
+  getSubagentTranscript,
+  steerSubagent,
+  stopSubagent,
+} from '../ipc';
   import { modelTint, modelTintStyle } from '../modelTint';
   import { holdSecondTick, secondTick } from '../secondTick.svelte';
   import { subagentInspection } from '../subagentInspection.svelte';
@@ -70,6 +76,7 @@
     getTail: (...args) => getSubagentTail(...args),
     getTranscript: (...args) => getSubagentTranscript(...args),
     steer: (...args) => steerSubagent(...args),
+    continue: (...args) => continueSubagent(...args),
     stop: (...args) => stopSubagent(...args),
   };
 

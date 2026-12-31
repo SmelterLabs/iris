@@ -42,6 +42,7 @@ export interface SubagentState {
   summary?: string;
   durationSeconds?: number;
   startedAt: number;
+  resumedAt?: number;
   endedAt?: number;
   updatedAt: number;
 }
@@ -111,6 +112,14 @@ export interface SubagentSteerResponse {
   text: string;
 }
 
+export interface SubagentContinueResponse {
+  status: 'dispatched' | 'rejected' | 'unsupported' | string;
+  subagentId: string;
+  delegationId?: string;
+  text: string;
+  reason?: string;
+}
+
 export interface SubagentStopResponse {
   found: boolean;
   subagentId: string;
@@ -132,6 +141,12 @@ export interface SubagentApi {
     subagentId: string,
     text: string,
   ) => Promise<SubagentSteerResponse>;
+  continue: (
+    agentId: string,
+    sessionId: string,
+    subagentId: string,
+    text: string,
+  ) => Promise<SubagentContinueResponse>;
   stop: (agentId: string, sessionId: string, subagentId: string) => Promise<SubagentStopResponse>;
 }
 
@@ -239,21 +254,37 @@ export function applySubagentEvent(
     updatedAt: nowMs,
   };
 
+  const wasFinished = idx >= 0 && !isSubagentActive(existing.status);
+  const resetForActiveRun = (): void => {
+    next.endedAt = undefined;
+    next.durationSeconds = undefined;
+    if (wasFinished) {
+      next.resumedAt = nowMs;
+      next.summary = undefined;
+    }
+  };
+
   switch (kind) {
     case 'subagent.spawn_requested': {
       next.status = existing.status === 'running' ? 'running' : 'queued';
       next.live = true;
+      if (wasFinished) {
+        next.acceptingSteer = false;
+      }
+      resetForActiveRun();
       break;
     }
     case 'subagent.start': {
       next.status = 'running';
       next.live = true;
       next.acceptingSteer = true;
+      resetForActiveRun();
       break;
     }
     case 'subagent.tool': {
-      if (next.status === 'queued') next.status = 'running';
+      if (next.status === 'queued' || wasFinished) next.status = 'running';
       next.live = true;
+      resetForActiveRun();
       const toolName = asStr(event.tool_name);
       const preview = asStr(event.tool_preview) ?? asStr(event.text) ?? '';
       if (toolName) {
@@ -272,15 +303,17 @@ export function applySubagentEvent(
       break;
     }
     case 'subagent.thinking': {
-      if (next.status === 'queued') next.status = 'running';
+      if (next.status === 'queued' || wasFinished) next.status = 'running';
       next.live = true;
+      resetForActiveRun();
       const thought = asStr(event.text);
       if (thought) next.lastThinking = thought;
       break;
     }
     case 'subagent.progress': {
-      if (next.status === 'queued') next.status = 'running';
+      if (next.status === 'queued' || wasFinished) next.status = 'running';
       next.live = true;
+      resetForActiveRun();
       break;
     }
     case 'subagent.complete': {
@@ -317,8 +350,13 @@ export function reconcileSubagentRoster(
   for (const row of response.subagents) {
     if (!row.subagentId) continue;
     const existing = mergedById.get(row.subagentId);
-    const rowStatus = normalizeStatus(row.status, existing?.status ?? 'running');
+    const wasFinished = existing !== undefined && !isSubagentActive(existing.status);
+    const fallbackStatus: SubagentStatus =
+      row.live === true && wasFinished ? 'running' : (existing?.status ?? 'running');
+    const rowStatus = normalizeStatus(row.status, fallbackStatus);
     const isLive = row.live ?? isSubagentActive(rowStatus);
+    const isActive = isLive || isSubagentActive(rowStatus);
+    const resumed = wasFinished && isActive;
     const merged: SubagentState = {
       subagentId: row.subagentId,
       parentId: row.parentId ?? existing?.parentId,
@@ -328,9 +366,11 @@ export function reconcileSubagentRoster(
       goal: row.goal?.trim() || existing?.goal || 'Subagent task',
       model: row.model ?? existing?.model,
       provider: row.provider ?? existing?.provider,
-      status: rowStatus,
+      status: isLive && !isSubagentActive(rowStatus) ? 'running' : rowStatus,
       live: isLive,
-      acceptingSteer: row.acceptingSteer ?? (isLive ? (existing?.acceptingSteer ?? false) : false),
+      acceptingSteer: isActive
+        ? (row.acceptingSteer ?? (resumed ? rowStatus === 'running' : (existing?.acceptingSteer ?? false)))
+        : false,
       toolCount: Math.max(row.toolCount ?? 0, existing?.toolCount ?? 0),
       lastTool: row.lastTool ?? existing?.lastTool,
       lastToolPreview: existing?.lastToolPreview,
@@ -342,10 +382,15 @@ export function reconcileSubagentRoster(
       outputTokens: row.outputTokens ?? existing?.outputTokens,
       reasoningTokens: row.reasoningTokens ?? existing?.reasoningTokens,
       apiCalls: row.apiCalls ?? existing?.apiCalls,
-      summary: row.summary ?? existing?.summary,
-      durationSeconds: row.durationSeconds ?? existing?.durationSeconds,
+      summary: resumed ? row.summary : (row.summary ?? existing?.summary),
+      durationSeconds: isActive ? undefined : (row.durationSeconds ?? existing?.durationSeconds),
       startedAt: existing?.startedAt ?? toMs(row.startedAt, nowMs),
-      endedAt: row.endedAt !== undefined ? toMs(row.endedAt, nowMs) : existing?.endedAt,
+      resumedAt: resumed
+        ? (row.startedAt !== undefined ? toMs(row.startedAt, nowMs) : nowMs)
+        : existing?.resumedAt,
+      endedAt: isActive
+        ? undefined
+        : (row.endedAt !== undefined ? toMs(row.endedAt, nowMs) : existing?.endedAt),
       updatedAt: nowMs,
     };
     if (!mergedById.has(row.subagentId)) {

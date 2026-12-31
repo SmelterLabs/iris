@@ -86,6 +86,12 @@ function makeApi(overrides: Partial<SubagentApi> = {}): SubagentApi {
       ],
     })),
     steer: vi.fn(async (_a, _s, subagentId, text) => ({ status: 'queued', subagentId, text })),
+    continue: vi.fn(async (_a, _s, subagentId, text) => ({
+      status: 'dispatched',
+      subagentId,
+      delegationId: 'del-continued',
+      text,
+    })),
     stop: vi.fn(async (_a, _s, subagentId) => ({ found: true, subagentId })),
     ...overrides,
   };

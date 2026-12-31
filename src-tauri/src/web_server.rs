@@ -874,6 +874,16 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             )
             .await,
         ),
+        "continue_subagent" => map_cmd(
+            super::continue_subagent(
+                state,
+                req_arg(&args, "agentId")?,
+                req_arg(&args, "sessionId")?,
+                req_arg(&args, "subagentId")?,
+                req_arg(&args, "text")?,
+            )
+            .await,
+        ),
         "stop_subagent" => map_cmd(
             super::stop_subagent(
                 state,

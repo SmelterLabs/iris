@@ -188,6 +188,10 @@
       lastEvent = `steer ${subagentId}: ${text}`;
       return { status: 'queued', subagentId, text };
     },
+    continue: async (_agentId, _sessionId, subagentId, text) => {
+      lastEvent = `continue ${subagentId}: ${text}`;
+      return { status: 'dispatched', subagentId, delegationId: 'del-check', text };
+    },
     stop: async (_agentId, _sessionId, subagentId) => {
       lastEvent = `stop ${subagentId}`;
       return { found: true, subagentId };
