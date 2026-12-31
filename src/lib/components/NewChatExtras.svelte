@@ -7,8 +7,8 @@
   import { confirmDialog, quoteSubject } from '../confirmDialog.svelte';
   import { menuTarget, openContextMenu, type MenuEntry } from '../contextMenu.svelte';
   import {
-    IDEAS,
     SAVED_REQUEST_NAME_MAX,
+    ideasForChat,
     moveRequest,
     removeRequest,
     renameRequest,
@@ -21,12 +21,16 @@
     /** The saved requests of this chat's project and of every project, in order. */
     requests: SavedRequest[];
     showIdeas: boolean;
+    /** Whether this new chat has a project or folder selected. */
+    hasFolder?: boolean;
     onFill: (text: string) => void;
     onChange: (update: (all: readonly SavedRequest[]) => SavedRequest[]) => void | Promise<void>;
     onHideIdeas: () => void;
   }
 
-  let { requests, showIdeas, onFill, onChange, onHideIdeas }: Props = $props();
+  let { requests, showIdeas, hasFolder = true, onFill, onChange, onHideIdeas }: Props = $props();
+
+  const ideas = $derived(ideasForChat(hasFolder));
 
   let rootEl = $state<HTMLDivElement | null>(null);
   let renaming = $state<string | null>(null);
@@ -169,7 +173,7 @@
         >Hide</button>
       </p>
       <div class="flex flex-wrap justify-center gap-2">
-        {#each IDEAS as idea (idea.label)}
+        {#each ideas as idea (idea.label)}
           <button
             type="button"
             class="iris-pill {CHIP} px-3"

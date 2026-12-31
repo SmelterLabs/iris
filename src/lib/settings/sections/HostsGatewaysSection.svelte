@@ -8,9 +8,11 @@
     getHostsHealth,
     getSessionLinks,
     inspectHostBridgeUpdate,
+    installLocalBridgePlugin,
     interruptHostBridgeUpdate,
     startHostBridgeUpdate,
   } from '../../ipc';
+  import { confirmGatewayRestart } from '../../gatewayRestartGuard.svelte';
   import { evaluateBridgeUpdateBatch } from '../../statusBar';
   import { onEventsMissed } from '../../transport';
   import type {
@@ -22,10 +24,13 @@
   import AdvancedBlock from '../AdvancedBlock.svelte';
   import SettingGroup from '../SettingGroup.svelte';
   import WorkspaceField from '../WorkspaceField.svelte';
+  import { settingsFocus } from '../settingsFocus.svelte';
   import type { SettingsSectionProps } from '../types';
   import {
+    BRIDGE_PLUGIN_INSTALL_SUMMARY,
     DEFAULT_RESTART_TIMEOUT_SECS,
     MANUAL_BRIDGE_UPDATE_STEPS,
+    REMOTE_BRIDGE_INSTALL_COMMAND,
     agentsOnHost,
     baseUrlWarning,
     countLabel,
@@ -37,10 +42,13 @@
     emptyHostForm,
     hostFormFrom,
     isBridgeUpdateActive,
+    isLocalBaseUrl,
     isSameAddress,
     parseCommandError,
     reassignConflict,
     showsLocalHostFields,
+    suggestAgentColor,
+    suggestDefaultAgentName,
     toHostInput,
     validateHostForm,
     type ConnectionTestResult,
@@ -52,8 +60,10 @@
   } from '../workspace';
   import {
     clearHostToken,
+    createAgent,
     createHost,
     getWorkspace,
+    listHostProfiles,
     listenConfigChanged,
     removeHost,
     setHostToken,
@@ -132,6 +142,24 @@
   let cancellingHostId = $state<string | null>(null);
   let activeUpdateTimer: ReturnType<typeof setInterval> | null = null;
 
+  // One-click local bridge install & remote install instructions state.
+  let installingBridgeHostId = $state<string | null>(null);
+  let hostInstallNotices = $state<Record<string, string>>({});
+  let hostInstallErrors = $state<Record<string, string>>({});
+  let recheckingBridgeHostId = $state<string | null>(null);
+  let copiedInstallHostId = $state<string | null>(null);
+  let copyInstallErrors = $state<Record<string, string>>({});
+  let copiedInstallTimer: ReturnType<typeof setTimeout> | null = null;
+  let localInstallPollTimer: ReturnType<typeof setInterval> | null = null;
+
+  // Post-add agent attachment & profile discovery for gateways with zero agents.
+  let justAddedHostId = $state<string | null>(null);
+  let attachingHostId = $state<string | null>(null);
+  let attachNotices = $state<Record<string, string>>({});
+  let attachErrors = $state<Record<string, string>>({});
+  let discoveredProfiles = $state<Record<string, string[]>>({});
+  const probedProfileHosts = new Set<string>();
+
   let alive = true;
   let nextProbeGen = 0;
   const inFlightHosts = new Set<string>();
@@ -145,6 +173,7 @@
   const agents = $derived(workspace?.agents ?? []);
   const urlWarning = $derived(baseUrlWarning(form.baseUrl));
   const localFields = $derived(showsLocalHostFields(form));
+  const formUsesNative = $derived(isLocalBaseUrl(form.baseUrl) && form.sessionConnection !== 'api');
   const batchOutcomes = $derived(
     evaluateBridgeUpdateBatch(props.bridgeUpdateBatch, Object.values(health)),
   );
@@ -198,6 +227,16 @@
   }
 
   function reconcileUpdateOverride(status: HostHealthStatus) {
+    if (status.bridgePlugin?.state === 'current') {
+      if (status.hostId in hostInstallNotices) {
+        const { [status.hostId]: _dropNotice, ...rest } = hostInstallNotices;
+        hostInstallNotices = rest;
+      }
+      if (status.hostId in hostInstallErrors) {
+        const { [status.hostId]: _dropErr, ...rest } = hostInstallErrors;
+        hostInstallErrors = rest;
+      }
+    }
     const override = hostUpdateOverrides[status.hostId];
     if (!override) return;
     const reported = status.bridgePlugin?.updateState;
@@ -232,6 +271,14 @@
       if (activeUpdateTimer !== null) {
         clearInterval(activeUpdateTimer);
         activeUpdateTimer = null;
+      }
+      if (localInstallPollTimer !== null) {
+        clearInterval(localInstallPollTimer);
+        localInstallPollTimer = null;
+      }
+      if (copiedInstallTimer !== null) {
+        clearTimeout(copiedInstallTimer);
+        copiedInstallTimer = null;
       }
       return;
     }
@@ -367,6 +414,93 @@
     }
   }
 
+  function startPostInstallPolling(hostId: string) {
+    if (localInstallPollTimer !== null) {
+      clearInterval(localInstallPollTimer);
+      localInstallPollTimer = null;
+    }
+    let ticks = 0;
+    localInstallPollTimer = setInterval(() => {
+      ticks += 1;
+      if (!alive || ticks > 24 || health[hostId]?.bridgePlugin?.state === 'current') {
+        if (localInstallPollTimer !== null) {
+          clearInterval(localInstallPollTimer);
+          localInstallPollTimer = null;
+        }
+        return;
+      }
+      if (isOnScreen()) void probeHost(hostId, true);
+    }, 2_500);
+  }
+
+  async function installLocalBridge(host: HostView) {
+    if (installingBridgeHostId) return;
+    const { [host.id]: _dropErr, ...restErrors } = hostInstallErrors;
+    hostInstallErrors = restErrors;
+    const { [host.id]: _dropNotice, ...restNotices } = hostInstallNotices;
+    hostInstallNotices = restNotices;
+
+    const proceed = await confirmGatewayRestart({
+      hostId: host.id,
+      hostName: host.name,
+      actionLabel: 'Install bridge & restart',
+    });
+    if (!proceed || !alive) return;
+
+    installingBridgeHostId = host.id;
+    try {
+      const res = await installLocalBridgePlugin(host.id);
+      if (!alive) return;
+      hostInstallNotices = { ...hostInstallNotices, [host.id]: res.message };
+      void probeHost(host.id, true);
+      if (res.action === 'restarting_gateway' || res.action === 'already_in_progress') {
+        startPostInstallPolling(host.id);
+      }
+    } catch (err) {
+      if (!alive) return;
+      hostInstallErrors = {
+        ...hostInstallErrors,
+        [host.id]: parseCommandError(err).message,
+      };
+    } finally {
+      if (alive && installingBridgeHostId === host.id) installingBridgeHostId = null;
+    }
+  }
+
+  async function recheckBridge(host: HostView) {
+    if (recheckingBridgeHostId === host.id) return;
+    recheckingBridgeHostId = host.id;
+    try {
+      await probeHost(host.id, true);
+    } finally {
+      if (alive && recheckingBridgeHostId === host.id) recheckingBridgeHostId = null;
+    }
+  }
+
+  async function copyRemoteInstallCommand(host: HostView) {
+    const { [host.id]: _dropErr, ...rest } = copyInstallErrors;
+    copyInstallErrors = rest;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard access is unavailable in this browser.');
+      }
+      await navigator.clipboard.writeText(REMOTE_BRIDGE_INSTALL_COMMAND);
+      if (!alive) return;
+      copiedInstallHostId = host.id;
+      if (copiedInstallTimer !== null) clearTimeout(copiedInstallTimer);
+      copiedInstallTimer = setTimeout(() => {
+        if (copiedInstallHostId === host.id) copiedInstallHostId = null;
+        copiedInstallTimer = null;
+      }, 2_000);
+    } catch (err) {
+      if (!alive) return;
+      copyInstallErrors = {
+        ...copyInstallErrors,
+        [host.id]: parseCommandError(err).message,
+      };
+    }
+  }
+
   async function refreshSessionLinks() {
     if (!alive || linksInFlight) return;
     linksInFlight = true;
@@ -498,6 +632,14 @@
         clearInterval(activeUpdateTimer);
         activeUpdateTimer = null;
       }
+      if (localInstallPollTimer !== null) {
+        clearInterval(localInstallPollTimer);
+        localInstallPollTimer = null;
+      }
+      if (copiedInstallTimer !== null) {
+        clearTimeout(copiedInstallTimer);
+        copiedInstallTimer = null;
+      }
       inFlightHosts.clear();
       hostGenerations.clear();
       bulkHealthGen += 1;
@@ -553,6 +695,65 @@
     }
   }
 
+  async function discoverProfilesForHost(hostId: string, force = false) {
+    if (!alive || !hostId) return;
+    if (!force && probedProfileHosts.has(hostId)) return;
+    probedProfileHosts.add(hostId);
+    try {
+      const found = await listHostProfiles(hostId);
+      if (!alive) return;
+      discoveredProfiles = { ...discoveredProfiles, [hostId]: found.profiles };
+    } catch {
+      // Best-effort discovery; manual profile entry remains available.
+    }
+  }
+
+  $effect(() => {
+    for (const host of hosts) {
+      if (agentsOnHost(agents, host.id).length === 0) {
+        void discoverProfilesForHost(host.id);
+      }
+    }
+  });
+
+  async function attachDefaultProfile(host: HostView) {
+    if (attachingHostId) return;
+    attachingHostId = host.id;
+    const { [host.id]: _dropErr, ...restErr } = attachErrors;
+    attachErrors = restErr;
+    const { [host.id]: _dropNotice, ...restNotice } = attachNotices;
+    attachNotices = restNotice;
+    try {
+      const name = suggestDefaultAgentName(host, agents);
+      const color = suggestAgentColor(agents);
+      workspace = await createAgent({
+        name,
+        color,
+        hostId: host.id,
+        profile: null,
+        defaultProject: null,
+      });
+      if (!alive) return;
+      if (justAddedHostId === host.id) justAddedHostId = null;
+      attachNotices = {
+        ...attachNotices,
+        [host.id]: `Attached agent "${name}" on the default profile.`,
+      };
+      refreshHealth({ forceHostIds: [host.id] });
+    } catch (err) {
+      if (!alive) return;
+      attachErrors = { ...attachErrors, [host.id]: parseCommandError(err).message };
+    } finally {
+      if (alive && attachingHostId === host.id) attachingHostId = null;
+    }
+  }
+
+  function openAddNamedProfile(host: HostView) {
+    if (justAddedHostId === host.id) justAddedHostId = null;
+    settingsFocus.openAddAgent(host.id);
+    props.onOpenSection?.('agents');
+  }
+
   async function saveHost() {
     if (!workspace || saving) return;
     const editingId = mode.kind === 'edit' ? mode.id : null;
@@ -560,6 +761,7 @@
     formError = null;
     if (Object.keys(errors).length > 0) return;
 
+    const beforeIds = new Set(hosts.map((h) => h.id));
     const saved = hosts.find((h) => h.id === editingId);
     const moved = saved !== undefined && !isSameAddress(form.baseUrl, saved.baseUrl);
     // Take the token out of the form before the call, so it does not stay in the webview.
@@ -580,8 +782,14 @@
           return;
         }
       }
+      const created = editingId ? null : workspace.hosts.find((h) => !beforeIds.has(h.id)) ?? null;
+      if (created) {
+        justAddedHostId = created.id;
+        void discoverProfilesForHost(created.id, true);
+      }
       closeMode();
-      refreshHealth(editingId ? { forceHostIds: [editingId] } : undefined);
+      const targetId = editingId ?? created?.id;
+      refreshHealth(targetId ? { forceHostIds: [targetId] } : undefined);
     } catch (err) {
       const failure = parseCommandError(err);
       errors = failure.fields;
@@ -609,6 +817,10 @@
         form.baseUrl,
         tokenInput.trim() ? tokenInput : null,
         mode.kind === 'edit' ? mode.id : null,
+        {
+          sessionConnection: form.sessionConnection,
+          hermesHome: form.hermesHome.trim() ? form.hermesHome.trim() : null,
+        },
       );
     } catch (err) {
       testError = parseCommandError(err).message;
@@ -687,15 +899,18 @@
     }
   }
 
-  function tokenLabel(host: HostView): { tone: Tone; text: string } {
+  function tokenLabel(host: HostView): { tone: Tone; text: string } | null {
+    const usesNative = host.isLocal && host.sessionConnection !== 'api';
     if (host.tokenError) return { tone: 'err', text: 'Key unreadable' };
     if (host.tokenEnvVar) {
       return {
-        tone: host.tokenSet ? 'ok' : 'warn',
+        tone: host.tokenSet ? 'ok' : usesNative ? 'dim' : 'warn',
         text: host.tokenSet ? 'Key set (environment)' : 'Key not set (environment)',
       };
     }
-    return host.tokenSet ? { tone: 'ok', text: 'Key set' } : { tone: 'warn', text: 'Key not set' };
+    if (host.tokenSet) return { tone: 'ok', text: 'Key set' };
+    if (usesNative) return null;
+    return { tone: 'warn', text: 'Key not set' };
   }
 </script>
 
@@ -709,12 +924,29 @@
     >
       {testing ? 'Testing…' : 'Test connection'}
     </button>
-    <span class="text-xs iris-dim">Checks the address and gateway key above without saving.</span>
+    <span class="text-xs iris-dim">
+      {formUsesNative
+        ? 'Tests the local native Hermes connection without saving.'
+        : 'Checks the HTTP API address and gateway key above without saving.'}
+    </span>
   </div>
   {#if testResult}
     {@const view = describeConnectionTest(testResult)}
-    <div class="{TINT[view.tone]} rounded-lg px-3 py-2 text-xs" role="status">
-      <div class="font-medium">{view.title}</div>
+    {@const modeLabel =
+      testResult.transportMode === 'native'
+        ? 'Native gateway'
+        : testResult.transportMode === 'http'
+          ? 'HTTP API'
+          : null}
+    <div class="{TINT[view.tone]} rounded-lg px-3 py-2 text-xs" role="status" data-connection-test-result={testResult.outcome}>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="font-medium">{view.title}</span>
+        {#if modeLabel}
+          <span class="iris-pill px-1.5 py-0.5 text-[10px] opacity-90" data-connection-test-mode={testResult.transportMode}>
+            {modeLabel}
+          </span>
+        {/if}
+      </div>
       <div class="mt-0.5 leading-relaxed">{testResult.message}</div>
       {#if testResult.latencyMs !== null || testResult.version}
         <div class="mt-0.5 font-mono text-[11px] opacity-80">
@@ -832,6 +1064,10 @@
             id="{idPrefix}-session-connection"
             class="iris-input w-full px-2.5 py-1.5 text-xs"
             bind:value={form.sessionConnection}
+            onchange={() => {
+              testResult = null;
+              testError = null;
+            }}
           >
             <option value="auto">Native gateway connection (recommended)</option>
             <option value="api">HTTP API — older mode (:8642)</option>
@@ -986,10 +1222,12 @@
             {#if status.detail && status.tone !== 'err'}
               <span class="font-mono iris-dim">{status.detail}</span>
             {/if}
-            <span class="inline-flex items-center gap-1.5 iris-muted">
-              <span class="h-1.5 w-1.5 rounded-full {DOT[token.tone]}" aria-hidden="true"></span>
-              {token.text}
-            </span>
+            {#if token}
+              <span class="inline-flex items-center gap-1.5 iris-muted" data-host-token-status={host.id}>
+                <span class="h-1.5 w-1.5 rounded-full {DOT[token.tone]}" aria-hidden="true"></span>
+                {token.text}
+              </span>
+            {/if}
             <span class="iris-dim">{countLabel(dependents.length, 'agent')}</span>
           </div>
           {#if status.tone === 'err' && status.detail}
@@ -1018,6 +1256,11 @@
             {@const updateView = describeHostBridgeUpdateState(rawUpdateState, undefined, health[host.id]?.bridgePlugin?.version ?? null)}
             {@const updateActive = Boolean(updateView?.active)}
             {@const hostErr = hostUpdateErrors[host.id]}
+            {@const installNotice = hostInstallNotices[host.id]}
+            {@const installErr = hostInstallErrors[host.id]}
+            {@const copyErr = copyInstallErrors[host.id]}
+            {@const canOneClickInstall =
+              bridge.state === 'not_installed' && host.isLocal && bridge.bundledAvailable}
             <div
               class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] iris-muted"
               data-bridge-plugin
@@ -1027,7 +1270,27 @@
                 <span class="h-1.5 w-1.5 shrink-0 rounded-full {DOT[bridge.tone]}" aria-hidden="true"></span>
                 <span>{bridge.text}</span>
               </span>
-              {#if bridge.state === 'behind' && bridge.selfUpdateSupported && !updateActive}
+              {#if canOneClickInstall}
+                <button
+                  type="button"
+                  class="iris-btn-primary px-2.5 py-0.5 text-[11px] font-medium disabled:opacity-50"
+                  data-bridge-install-btn={host.id}
+                  disabled={installingBridgeHostId !== null}
+                  onclick={() => void installLocalBridge(host)}
+                >
+                  {installingBridgeHostId === host.id ? 'Installing…' : 'Install bridge'}
+                </button>
+              {:else if bridge.state === 'not_installed'}
+                <button
+                  type="button"
+                  class="iris-control px-2 py-0.5 text-[11px] disabled:opacity-50"
+                  data-bridge-recheck-btn={host.id}
+                  disabled={recheckingBridgeHostId === host.id}
+                  onclick={() => void recheckBridge(host)}
+                >
+                  {recheckingBridgeHostId === host.id ? 'Checking…' : 'Re-check'}
+                </button>
+              {:else if bridge.state === 'behind' && bridge.selfUpdateSupported && !updateActive}
                 <button
                   type="button"
                   class="iris-control px-2 py-0.5 text-[11px] font-medium"
@@ -1038,6 +1301,78 @@
                 </button>
               {/if}
             </div>
+            {#if bridge.state === 'not_installed'}
+              <div
+                class="mt-1 break-words text-[11px] leading-relaxed iris-dim"
+                data-bridge-install-info={host.id}
+              >
+                {BRIDGE_PLUGIN_INSTALL_SUMMARY}
+              </div>
+              {#if installNotice}
+                <div
+                  class="iris-tint-ok mt-1.5 rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed"
+                  role="status"
+                  data-bridge-install-notice={host.id}
+                >
+                  {installNotice}
+                </div>
+              {/if}
+              {#if installErr}
+                <div
+                  class="iris-tint-err mt-1.5 rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed"
+                  role="alert"
+                  data-bridge-install-error={host.id}
+                >
+                  {installErr}
+                </div>
+              {/if}
+              {#if !canOneClickInstall}
+                <details
+                  class="iris-card-subtle mt-1.5 rounded-lg text-xs"
+                  data-bridge-install-instructions={host.id}
+                >
+                  <summary class="cursor-pointer select-none px-2.5 py-1.5 text-[11px] font-medium iris-text">
+                    Install instructions
+                  </summary>
+                  <div class="iris-hairline-t space-y-2 px-2.5 py-2">
+                    <p class="text-[11px] leading-relaxed iris-muted">
+                      Run on this gateway host to download the official release archive, verify its
+                      SHA-256 checksum, enable the plugin, and restart Hermes:
+                    </p>
+                    <pre class="iris-input overflow-x-auto whitespace-pre-wrap break-all rounded-md px-2.5 py-2 font-mono text-[10.5px] leading-relaxed iris-text select-text"><code data-bridge-install-cmd={host.id}>{REMOTE_BRIDGE_INSTALL_COMMAND}</code></pre>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        class="iris-control px-2.5 py-1 text-[11px] font-medium"
+                        data-bridge-copy-cmd={host.id}
+                        onclick={() => void copyRemoteInstallCommand(host)}
+                      >
+                        {copiedInstallHostId === host.id ? 'Copied' : 'Copy command'}
+                      </button>
+                      <button
+                        type="button"
+                        class="iris-control px-2.5 py-1 text-[11px] disabled:opacity-50"
+                        data-bridge-recheck-inline-btn={host.id}
+                        disabled={recheckingBridgeHostId === host.id}
+                        onclick={() => void recheckBridge(host)}
+                      >
+                        {recheckingBridgeHostId === host.id ? 'Checking…' : 'Re-check'}
+                      </button>
+                    </div>
+                    {#if copyErr}
+                      <div class="iris-tint-err rounded-md px-2 py-1 text-[11px]" role="alert">
+                        {copyErr}
+                      </div>
+                    {/if}
+                    <p class="text-[11px] leading-relaxed iris-dim">
+                      For named profiles, also run
+                      <span class="font-mono iris-muted">hermes -p &lt;profile&gt; plugins enable iris-gateway-bridge</span>
+                      before restarting.
+                    </p>
+                  </div>
+                </details>
+              {/if}
+            {/if}
             {#if bridge.detail}
               <div class="mt-0.5 break-words text-[11px] leading-relaxed iris-dim" data-bridge-detail>
                 {bridge.detail}
@@ -1130,6 +1465,62 @@
               </div>
             {/if}
           {/if}
+          {#if attachNotices[host.id]}
+            <div
+              class="iris-tint-ok mt-2 rounded-lg px-2.5 py-1.5 text-[11px]"
+              role="status"
+              data-host-attach-notice={host.id}
+            >
+              {attachNotices[host.id]}
+            </div>
+          {/if}
+          {#if dependents.length === 0 && !editing && !removingThis}
+            {@const foundProfiles = discoveredProfiles[host.id] ?? []}
+            {@const isFresh = justAddedHostId === host.id}
+            <div
+              class="{isFresh ? 'iris-tint-ok' : 'iris-card-subtle'} mt-2 rounded-lg px-3 py-2.5 text-xs"
+              data-host-attach-prompt={host.id}
+            >
+              <div class="font-medium iris-ink">
+                {isFresh
+                  ? 'Gateway added — attach an agent to start chatting'
+                  : 'No agents attached to this gateway yet'}
+              </div>
+              <p class="mt-0.5 text-[11px] leading-relaxed iris-muted">
+                Attach the gateway's default profile with one click, or pick a named Hermes profile.
+                {#if foundProfiles.length > 0}
+                  <span class="block mt-0.5 iris-dim" data-host-discovered-profiles={host.id}>
+                    Discovered profiles: <span class="font-mono iris-muted">{foundProfiles.join(', ')}</span>
+                  </span>
+                {/if}
+              </p>
+              <div class="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  class="iris-btn-primary px-2.5 py-1 text-[11px] font-medium disabled:opacity-50"
+                  data-host-attach-default={host.id}
+                  disabled={attachingHostId !== null}
+                  onclick={() => void attachDefaultProfile(host)}
+                >
+                  {attachingHostId === host.id ? 'Attaching…' : 'Use default profile'}
+                </button>
+                <button
+                  type="button"
+                  class="iris-control px-2.5 py-1 text-[11px]"
+                  data-host-attach-named={host.id}
+                  disabled={attachingHostId !== null}
+                  onclick={() => openAddNamedProfile(host)}
+                >
+                  Add named profile
+                </button>
+              </div>
+              {#if attachErrors[host.id]}
+                <div class="iris-tint-err mt-2 rounded-md px-2 py-1 text-[11px]" role="alert">
+                  {attachErrors[host.id]}
+                </div>
+              {/if}
+            </div>
+          {/if}
         </div>
         <div class="flex shrink-0 items-center gap-1.5">
           <button
@@ -1166,9 +1557,13 @@
               <label for="host-{host.id}-token" class="text-xs font-medium iris-muted">
                 Gateway key
               </label>
-              {#if !moved}
+              {#if !moved && token}
                 <span class="{TINT[token.tone]} rounded-full px-2 py-0.5 text-[11px]">
                   {host.tokenSet ? 'Set' : 'Not set'}
+                </span>
+              {:else if !moved && host.isLocal && host.sessionConnection !== 'api'}
+                <span class="iris-card-subtle rounded-full px-2 py-0.5 text-[11px] iris-dim">
+                  Not needed in Native mode
                 </span>
               {/if}
             </div>

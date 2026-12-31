@@ -13,10 +13,14 @@ const pending = $state<{
   projectId: string | null;
   agentId: string | null;
   agentTab: AgentPageTab;
+  addAgentHostId: string | null;
+  providersTarget: { hostId: string; agentId: string | null } | null;
 }>({
   projectId: null,
   agentId: null,
   agentTab: 'models',
+  addAgentHostId: null,
+  providersTarget: null,
 });
 
 export const settingsFocus = {
@@ -43,6 +47,7 @@ export const settingsFocus = {
   openAgent(agentId: string, tab: AgentPageTab = 'models'): void {
     pending.agentId = agentId || null;
     pending.agentTab = tab;
+    pending.addAgentHostId = null;
   },
 
   takeAgent(): { agentId: string; tab: AgentPageTab } | null {
@@ -50,5 +55,36 @@ export const settingsFocus = {
     const result = { agentId: pending.agentId, tab: pending.agentTab };
     pending.agentId = null;
     return result;
+  },
+
+  /** Host id to preselect when opening the Add Agent form under Settings → Agents. */
+  get addAgentHostId(): string | null {
+    return pending.addAgentHostId;
+  },
+
+  openAddAgent(hostId: string): void {
+    pending.addAgentHostId = hostId || null;
+    pending.agentId = null;
+  },
+
+  takeAddAgentHostId(): string | null {
+    const id = pending.addAgentHostId;
+    pending.addAgentHostId = null;
+    return id;
+  },
+
+  /** Gateway/agent to preselect when opening Settings → Providers & accounts. */
+  get providersTarget(): { hostId: string; agentId: string | null } | null {
+    return pending.providersTarget;
+  },
+
+  openProviders(hostId: string, agentId?: string | null): void {
+    pending.providersTarget = hostId ? { hostId, agentId: agentId || null } : null;
+  },
+
+  takeProviders(): { hostId: string; agentId: string | null } | null {
+    const target = pending.providersTarget;
+    pending.providersTarget = null;
+    return target;
   },
 };

@@ -24,6 +24,7 @@ import {
   reassignConflict,
   showsLocalHostFields,
   suggestAgentColor,
+  suggestDefaultAgentName,
   toAgentInput,
   toHostInput,
   toProjectInput,
@@ -343,6 +344,18 @@ describe('host status wording', () => {
     expect(result('degraded').tone).toBe('warn');
     expect(result('not_a_gateway').tone).toBe('err');
     expect(result('invalid_url').tone).toBe('err');
+    expect(result('native_ready')).toEqual({ tone: 'ok', title: 'Native connection ready' });
+    expect(result('hermes_not_found')).toEqual({ tone: 'err', title: 'Hermes not found' });
+    expect(result('gateway_not_running')).toEqual({ tone: 'warn', title: 'Local gateway not running' });
+    expect(result('native_unsupported_use_http')).toEqual({ tone: 'warn', title: 'Native mode unsupported' });
+    expect(result('refused')).toEqual({ tone: 'err', title: 'Native connection refused' });
+  });
+
+  it('suggests clean default agent names for one-click attachment', () => {
+    expect(suggestDefaultAgentName(hostLocal, [])).toBe('Primary');
+    expect(suggestDefaultAgentName(hostLocal, [agent({ name: 'Primary' })])).toBe('Host Local');
+    expect(suggestDefaultAgentName(hostRemote, [])).toBe('Host Remote');
+    expect(suggestDefaultAgentName(hostRemote, [agent({ name: 'Host Remote' })])).toBe('Host Remote 2');
   });
 });
 

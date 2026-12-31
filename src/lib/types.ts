@@ -375,6 +375,29 @@ export interface AppBootstrap {
 
 export type BridgePluginState = 'current' | 'behind' | 'not_installed' | 'unknown';
 
+/** Fast read-only readiness snapshot for the active/default gateway and agent. */
+export interface ConnectionReadiness {
+  hostId: string | null;
+  hostName: string | null;
+  agentId: string | null;
+  isLocal: boolean;
+  transportMode: 'native' | 'http' | 'none';
+  /** Whether local `hermes` CLI / Hermes home was found; null when not applicable (remote-only). */
+  hermesInstalled: boolean | null;
+  gatewayRunning: boolean;
+  connected: boolean;
+  nativeUnsupported: boolean;
+  authFailed: boolean;
+  modelReady: boolean;
+  bridgeStatus: BridgePluginState;
+  bundledBridgeAvailable: boolean;
+  canStartLocalGateway: boolean;
+  canSwitchToHttp: boolean;
+  hermesDetail?: string | null;
+  gatewayDetail?: string | null;
+  modelDetail?: string | null;
+}
+
 export type BridgeUpdateJobStatus =
   | 'idle'
   | 'queued'
@@ -427,6 +450,8 @@ export interface HostBridgePluginStatus {
   selfUpdateReason?: string | null;
   /** Durable state of the most recent bridge self-update job on this host, if any. */
   updateState?: BridgeUpdateJobState | null;
+  /** True when this Iris build carries bundled bridge files for one-click local install. */
+  bundledAvailable?: boolean;
 }
 
 export interface CompanionGatewayUpdateEntry {
@@ -1501,6 +1526,8 @@ export interface DeployStatus {
   runningExeModifiedSecs: number | null;
   isDevMode: boolean;
   repoAvailable: boolean;
+  /** True when bundled `iris-gateway-bridge` files are available (checkout or packaged resources). */
+  bundledPluginAvailable?: boolean;
   appStale: boolean;
   uiOnlyStale: boolean;
   rustStale: boolean;

@@ -104,7 +104,7 @@
     onHeaderActionChange?.(null);
   });
 
-  // Deep link from sidebar ("Set default model…" or "Agent settings…").
+  // Deep link from sidebar ("Set default model…" or "Agent settings…") or Gateways ("Add named profile").
   $effect(() => {
     if (!settingsFocus.agentId) return;
     untrack(() => {
@@ -115,6 +115,20 @@
         selectedAgentId = req.agentId;
         activeTab = req.tab;
       }
+    });
+  });
+
+  $effect(() => {
+    const requestedHostId = settingsFocus.addAgentHostId;
+    if (!requestedHostId) return;
+    // Wait until the requested host is present in the loaded workspace/config roster.
+    if (!hosts.some((h) => h.id === requestedHostId)) {
+      if (!workspace) return;
+    }
+    untrack(() => {
+      const hostId = settingsFocus.takeAddAgentHostId();
+      if (!hostId) return;
+      openAddAgent(hostId);
     });
   });
 
@@ -153,7 +167,7 @@
         label: 'Add agent',
         disabled: hosts.length === 0 || addingAgent,
         title: hosts.length === 0 ? 'Add a gateway first, under Gateways' : undefined,
-        onClick: openAddAgent,
+        onClick: () => openAddAgent(),
       });
     }
   });
@@ -171,8 +185,9 @@
   );
   const addHostKnowsProfiles = $derived((suggestedProfiles[addForm.hostId] ?? []).length > 0);
 
-  async function loadProfiles(hostId: string) {
-    if (!hostId || hostId in suggestedProfiles) return;
+  async function loadProfiles(hostId: string, force = false) {
+    if (!hostId) return;
+    if (!force && hostId in suggestedProfiles && suggestedProfiles[hostId].length > 0) return;
     try {
       const found = await listHostProfiles(hostId);
       suggestedProfiles = { ...suggestedProfiles, [hostId]: found.profiles };
@@ -181,23 +196,27 @@
     }
   }
 
-  function openAddAgent() {
+  function openAddAgent(preselectHostId?: string) {
     selectedAgentId = null;
     addErrors = {};
     addFormError = null;
     addFolderVerdict = null;
     addProjectChoice = '';
+    const hostId =
+      preselectHostId && hosts.some((h) => h.id === preselectHostId)
+        ? preselectHostId
+        : (hosts[0]?.id ?? '');
     const initial: AgentForm = {
       name: '',
       color: suggestAgentColor(agents),
-      hostId: hosts[0]?.id ?? '',
+      hostId,
       profile: '',
       defaultProject: '',
     };
     addForm = initial;
     addCustomColor = !isPaletteColor(initial.color);
     addingAgent = true;
-    void loadProfiles(initial.hostId);
+    void loadProfiles(initial.hostId, true);
   }
 
   function closeAddAgent() {
@@ -336,7 +355,7 @@
           type="button"
           class="iris-btn-primary px-3 py-1.5 text-xs disabled:opacity-50"
           disabled={hosts.length === 0 || addingAgent}
-          onclick={openAddAgent}
+          onclick={() => openAddAgent()}
         >
           Add agent
         </button>
@@ -463,6 +482,22 @@
                   <option value={name}></option>
                 {/each}
               </datalist>
+              {#if addProfileOptions.length > 0}
+                <div class="mt-1.5 flex flex-wrap items-center gap-1" data-agent-profile-suggestions>
+                  {#each addProfileOptions as name (name)}
+                    <button
+                      type="button"
+                      class="{addForm.profile.trim() === name ? 'iris-control-active' : 'iris-control'} px-2 py-0.5 font-mono text-[11px]"
+                      onclick={() => {
+                        addForm.profile = name;
+                        clearAddError('profile');
+                      }}
+                    >
+                      {name}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
             </WorkspaceField>
 
             <WorkspaceField

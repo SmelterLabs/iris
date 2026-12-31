@@ -85,6 +85,8 @@
     focusOnClose?: (() => HTMLElement | null) | null;
     onClose?: (() => void) | null;
     onRefresh?: (() => void) | null;
+    /** Opens Settings → Providers & accounts when no models are configured yet. */
+    onOpenProviders?: (() => void) | null;
     localModelContext?: { agentId: string; sessionKey: string } | null;
     onToggleFavorite: (fav: FavoriteModel) => void;
     /** `null` means the no-selection row was chosen. May reject to keep the picker open. */
@@ -125,6 +127,7 @@
     focusOnClose = null,
     onClose = null,
     onRefresh = null,
+    onOpenProviders = null,
     localModelContext = null,
     onToggleFavorite,
     onSelect,
@@ -268,6 +271,7 @@
   {error}
   onClose={close}
   {onRefresh}
+  {onOpenProviders}
   {localModelContext}
   {onToggleFavorite}
   {onSelect}

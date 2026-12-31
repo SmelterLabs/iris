@@ -22,6 +22,7 @@ import type {
   BridgeUpdatePlan,
   BridgeUpdateResponse,
   CompanionGatewayUpdateBatch,
+  ConnectionReadiness,
   ComputerUseRouteConfig,
   CreateSessionRequest,
   CustomEndpointRequest,
@@ -856,6 +857,7 @@ export async function getDeployStatus(): Promise<DeployStatus> {
       runningExeModifiedSecs: null,
       isDevMode: true,
       repoAvailable: false,
+      bundledPluginAvailable: false,
       appStale: false,
       uiOnlyStale: false,
       rustStale: false,
@@ -884,11 +886,46 @@ export async function reloadOrRestartApp(): Promise<DeployActionResult> {
   return invokeCommand<DeployActionResult>('reload_or_restart_app');
 }
 
-export async function restartLocalGateway(): Promise<DeployActionResult> {
+/**
+ * Fast read-only readiness probe for the active or default gateway and agent.
+ */
+export async function getConnectionReadiness(
+  hostId?: string | null,
+  agentId?: string | null,
+): Promise<ConnectionReadiness> {
+  return invokeCommand<ConnectionReadiness>('get_connection_readiness', {
+    hostId: hostId ?? null,
+    agentId: agentId ?? null,
+  });
+}
+
+export async function restartLocalGateway(
+  hostId?: string | null,
+): Promise<DeployActionResult> {
   if (!isTauriRuntime()) {
     return { action: 'noop', message: 'Gateway restart requires the native Iris desktop app.' };
   }
-  return invokeCommand<DeployActionResult>('restart_local_gateway');
+  return invokeCommand<DeployActionResult>('restart_local_gateway', {
+    hostId: hostId ?? null,
+  });
+}
+
+/**
+ * Install the bundled `iris-gateway-bridge` plugin into a local gateway's Hermes home,
+ * enable it in `config.yaml`, and trigger a safe local gateway restart.
+ */
+export async function installLocalBridgePlugin(
+  hostId?: string | null,
+): Promise<DeployActionResult> {
+  if (!isTauriRuntime()) {
+    return {
+      action: 'noop',
+      message: 'Installing the local bridge plugin requires the Iris app or web server.',
+    };
+  }
+  return invokeCommand<DeployActionResult>('install_local_bridge_plugin', {
+    hostId: hostId ?? null,
+  });
 }
 
 /** While a gateway restart waits for live chats, restart at once and interrupt them. */

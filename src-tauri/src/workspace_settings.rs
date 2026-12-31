@@ -5,23 +5,33 @@
 //! Access tokens are written to the OS credential store here and are never returned to the webview.
 
 use crate::config::{
-    read_config, save_config, AgentConfig, ConfigError, HiddenProject, HostConfig, IrisConfig, ProjectConfig,
-    SessionConnection,
+    read_config, save_config, AgentConfig, ConfigError, HiddenProject, HostConfig,
+    HostTransportMode, IrisConfig, ProjectConfig, SessionConnection,
 };
 use crate::deploy::{is_local_base_url, resolve_hermes_home};
 use crate::gateway::{find_matching_project, NormalizedSession};
 use crate::gateway_answers::{read_json_body, MAX_HEALTH_BYTES};
 use crate::private_files::lock_for_change;
 use crate::secrets::SecretStore;
+use crate::session_link::hermes_candidates;
+use crate::session_link::ticket_client::{
+    parse_attach_verdict, parse_probe, parse_serve_hello, parse_ticket_reply, AttachVerdict,
+    HelloVerdict, ProbeOutcome, TicketReply, SERVICE_SESSION_NOT_RUNNING,
+};
 use crate::AppState;
 use reqwest::header::AUTHORIZATION;
-use reqwest::{Client, StatusCode, Url};
+use reqwest::{Client, Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
-use std::sync::RwLock;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{mpsc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::IrisState as State;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Emitted with the complete new configuration after every successful settings change.
 pub const CONFIG_CHANGED_EVENT: &str = "iris://config-changed";
@@ -1104,6 +1114,16 @@ pub enum ConnectionOutcome {
     /// The gateway answered and accepted the token, but reports a problem.
     Degraded,
     Healthy,
+    /// Native local gateway connection succeeded via Hermes ticket handshake.
+    NativeReady,
+    /// Hermes CLI or configured Hermes home was not found on this computer.
+    HermesNotFound,
+    /// Hermes supports native tickets, but the local gateway is not running.
+    GatewayNotRunning,
+    /// Installed Hermes does not support native gateway tickets; switch to HTTP API mode.
+    NativeUnsupportedUseHttp,
+    /// The local Hermes gateway refused the native connection.
+    Refused,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -1116,10 +1136,20 @@ pub struct ConnectionTestResult {
     pub status: Option<String>,
     /// True when the gateway confirmed the access token (not merely answered without one).
     pub token_checked: bool,
+    /// Transport mode actually tested: `"native"` or `"http"`.
+    pub transport_mode: String,
 }
 
 impl ConnectionTestResult {
     fn new(outcome: ConnectionOutcome, message: impl Into<String>) -> Self {
+        Self::with_mode(outcome, message, "http")
+    }
+
+    pub(crate) fn with_mode(
+        outcome: ConnectionOutcome,
+        message: impl Into<String>,
+        transport_mode: &str,
+    ) -> Self {
         Self {
             outcome,
             message: message.into(),
@@ -1127,6 +1157,7 @@ impl ConnectionTestResult {
             version: None,
             status: None,
             token_checked: false,
+            transport_mode: transport_mode.to_string(),
         }
     }
 }
@@ -1224,6 +1255,7 @@ pub async fn probe_connection(
         version,
         status,
         token_checked,
+        transport_mode: "http".to_string(),
     };
 
     let mut detailed_req = client.get(format!("{base}/health/detailed"));
@@ -1343,9 +1375,9 @@ pub async fn probe_connection(
         );
     }
     let message = if token_checked {
-        "The gateway is healthy and accepted the access token."
+        "The HTTP API gateway is healthy and accepted the access token."
     } else {
-        "The gateway is healthy. It answered without an access token."
+        "The HTTP API gateway is healthy. It answered without an access token."
     };
     finish(
         ConnectionOutcome::Healthy,
@@ -1354,6 +1386,622 @@ pub async fn probe_connection(
         version,
         status,
     )
+}
+
+/// Result of minting a `native-http` ticket from `hermes gateway tickets --serve --json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NativeTicketHandshake {
+    Ready { api_origin: String, ticket: String },
+    Absent(String),
+    Refused(String),
+}
+
+/// Injectable local Hermes CLI prober for Native mode connection tests.
+pub(crate) trait NativeConnectionProber: Send + Sync {
+    fn probe_tickets(
+        &self,
+        hermes_home: Option<&str>,
+    ) -> Result<Option<(PathBuf, String, Option<i32>)>, String>;
+
+    fn attach_readonly(&self, bin: &Path, hermes_home: Option<&str>) -> Result<String, String>;
+
+    fn verify_ticket_handshake(
+        &self,
+        bin: &Path,
+        hermes_home: Option<&str>,
+        expected_instance_id: &str,
+    ) -> Result<NativeTicketHandshake, String>;
+}
+
+pub(crate) const NATIVE_PROBE_CLI_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const NATIVE_ATTACH_CLI_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const NATIVE_HANDSHAKE_CLI_TIMEOUT: Duration = Duration::from_secs(15);
+const NATIVE_TIMEOUT_MESSAGE: &str = "Hermes did not answer in time. Check that the local Hermes CLI and gateway are not stuck, try again, or switch Connection mode under Advanced to HTTP API — older mode (:8642).";
+
+pub(crate) struct CliNativeConnectionProber;
+
+impl CliNativeConnectionProber {
+    fn run_cli_with_timeout(
+        bin: &Path,
+        args: &[&str],
+        hermes_home: Option<&str>,
+        timeout: Duration,
+    ) -> Result<(String, Option<i32>), std::io::Error> {
+        let mut cmd = Command::new(bin);
+        cmd.args(args);
+        if let Some(home) = clean_optional(hermes_home) {
+            cmd.env("HERMES_HOME", home);
+        }
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd.spawn()?;
+        let stdout_pipe = child.stdout.take();
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = stdout_pipe {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break Some(status);
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    NATIVE_TIMEOUT_MESSAGE,
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        let bytes = reader.join().unwrap_or_default();
+        Ok((
+            String::from_utf8_lossy(&bytes).into_owned(),
+            status.and_then(|s| s.code()),
+        ))
+    }
+
+    fn verify_ticket_handshake_with_timeout(
+        bin: &Path,
+        hermes_home: Option<&str>,
+        expected_instance_id: &str,
+        timeout: Duration,
+    ) -> Result<NativeTicketHandshake, String> {
+        let mut cmd = Command::new(bin);
+        cmd.args(["--profile", "default", "gateway", "tickets", "--serve", "--json"]);
+        if let Some(home) = clean_optional(hermes_home) {
+            cmd.env("HERMES_HOME", home);
+        }
+        cmd.stdin(Stdio::piped());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("could not start Hermes ticket process ({e})"))?;
+        let stdin = child.stdin.take();
+        let stdout_pipe = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Hermes ticket process had no stdout".to_string())?;
+        let expected = expected_instance_id.to_string();
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut stdin = stdin;
+            let mut stdout = BufReader::new(stdout_pipe);
+            let mut hello_line = String::new();
+            let res = (|| -> Result<NativeTicketHandshake, String> {
+                let read = stdout
+                    .read_line(&mut hello_line)
+                    .map_err(|e| format!("could not read tickets --serve hello ({e})"))?;
+                if read == 0 {
+                    return Err("Hermes ticket process closed before saying hello".to_string());
+                }
+                let endpoint = match parse_serve_hello(&hello_line)? {
+                    HelloVerdict::Ready(ep) => ep,
+                    HelloVerdict::Error { code, message, .. } => {
+                        return if code == "absent" {
+                            Ok(NativeTicketHandshake::Absent(message))
+                        } else {
+                            Ok(NativeTicketHandshake::Refused(message))
+                        };
+                    }
+                };
+                if !expected.is_empty() && endpoint.instance_id != expected {
+                    return Ok(NativeTicketHandshake::Refused(
+                        "The local Hermes gateway restarted during the connection test. Try again."
+                            .to_string(),
+                    ));
+                }
+                let req = "{\"id\":1,\"purpose\":\"native-http\"}\n";
+                if let Some(pipe) = stdin.as_mut() {
+                    pipe.write_all(req.as_bytes())
+                        .and_then(|()| pipe.flush())
+                        .map_err(|e| format!("could not request native-http ticket ({e})"))?;
+                }
+                let mut reply_line = String::new();
+                let reply_len = stdout
+                    .read_line(&mut reply_line)
+                    .map_err(|e| format!("could not read native-http ticket reply ({e})"))?;
+                if reply_len == 0 {
+                    return Err("Hermes ticket process closed before issuing a ticket".to_string());
+                }
+                match parse_ticket_reply(&reply_line, 1)? {
+                    TicketReply::Ok { ticket, .. } => Ok(NativeTicketHandshake::Ready {
+                        api_origin: endpoint.api_origin,
+                        ticket,
+                    }),
+                    TicketReply::Error { code, message } => {
+                        if code == "absent" {
+                            Ok(NativeTicketHandshake::Absent(message))
+                        } else {
+                            Ok(NativeTicketHandshake::Refused(message))
+                        }
+                    }
+                }
+            })();
+            drop(stdin);
+            let _ = tx.send(res);
+        });
+
+        let result = match rx.recv_timeout(timeout) {
+            Ok(res) => {
+                let deadline = Instant::now() + Duration::from_millis(600);
+                while Instant::now() < deadline {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                res
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(NATIVE_TIMEOUT_MESSAGE.to_string())
+            }
+        };
+        let _ = worker.join();
+        result
+    }
+}
+
+impl NativeConnectionProber for CliNativeConnectionProber {
+    fn probe_tickets(
+        &self,
+        hermes_home: Option<&str>,
+    ) -> Result<Option<(PathBuf, String, Option<i32>)>, String> {
+        let mut last_err: Option<String> = None;
+        for candidate in hermes_candidates(hermes_home) {
+            if candidate.components().count() > 1 && !candidate.is_file() {
+                continue;
+            }
+            match Self::run_cli_with_timeout(
+                &candidate,
+                &["gateway", "tickets", "--probe", "--json"],
+                hermes_home,
+                NATIVE_PROBE_CLI_TIMEOUT,
+            ) {
+                Ok((stdout, code)) => return Ok(Some((candidate, stdout, code))),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    last_err = Some(err.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(err) = last_err {
+            Err(err)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn attach_readonly(&self, bin: &Path, hermes_home: Option<&str>) -> Result<String, String> {
+        let (stdout, _) = Self::run_cli_with_timeout(
+            bin,
+            &["--profile", "default", "gateway", "attach", "--json"],
+            hermes_home,
+            NATIVE_ATTACH_CLI_TIMEOUT,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(stdout)
+    }
+
+    fn verify_ticket_handshake(
+        &self,
+        bin: &Path,
+        hermes_home: Option<&str>,
+        expected_instance_id: &str,
+    ) -> Result<NativeTicketHandshake, String> {
+        Self::verify_ticket_handshake_with_timeout(
+            bin,
+            hermes_home,
+            expected_instance_id,
+            NATIVE_HANDSHAKE_CLI_TIMEOUT,
+        )
+    }
+}
+
+/// Test a local Hermes gateway in **Native** mode without ever probing HTTP `:8642` and
+/// without starting a stopped gateway.
+pub(crate) async fn probe_native_connection_with(
+    client: &Client,
+    hermes_home: Option<&str>,
+    prober: std::sync::Arc<dyn NativeConnectionProber>,
+) -> ConnectionTestResult {
+    probe_native_connection_with_timeouts(
+        client,
+        hermes_home,
+        prober,
+        NATIVE_PROBE_CLI_TIMEOUT + Duration::from_secs(2),
+        NATIVE_ATTACH_CLI_TIMEOUT + Duration::from_secs(2),
+        NATIVE_HANDSHAKE_CLI_TIMEOUT + Duration::from_secs(2),
+    )
+    .await
+}
+
+pub(crate) async fn probe_native_connection_with_timeouts(
+    client: &Client,
+    hermes_home: Option<&str>,
+    prober: std::sync::Arc<dyn NativeConnectionProber>,
+    probe_timeout: Duration,
+    attach_timeout: Duration,
+    handshake_timeout: Duration,
+) -> ConnectionTestResult {
+    let clean_home = clean_optional(hermes_home);
+    if let Some(ref explicit) = clean_home {
+        if !Path::new(explicit).is_dir() {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::HermesNotFound,
+                format!(
+                    "The configured Hermes home folder does not exist: {explicit}. Update Hermes home under Advanced, or leave it empty to use ~/.hermes."
+                ),
+                "native",
+            );
+        }
+    }
+
+    let started = Instant::now();
+    let home_for_probe = clean_home.clone();
+    let prober_for_probe = std::sync::Arc::clone(&prober);
+    let probe_res = tokio::time::timeout(
+        probe_timeout,
+        tokio::task::spawn_blocking(move || {
+            prober_for_probe.probe_tickets(home_for_probe.as_deref())
+        }),
+    )
+    .await;
+
+    let (bin, probe) = match probe_res {
+        Ok(Ok(Ok(Some((bin, stdout, code))))) => match parse_probe(&stdout, code) {
+            ProbeOutcome::Supported(probe) => (bin, probe),
+            ProbeOutcome::Unsupported(reason) => {
+                return ConnectionTestResult::with_mode(
+                    ConnectionOutcome::NativeUnsupportedUseHttp,
+                    format!(
+                        "This Hermes installation does not support native gateway connections ({reason}). Switch Connection mode under Advanced to HTTP API — older mode (:8642), or update Hermes."
+                    ),
+                    "native",
+                );
+            }
+            ProbeOutcome::Indeterminate(reason) => {
+                return ConnectionTestResult::with_mode(
+                    ConnectionOutcome::Refused,
+                    format!(
+                        "Could not verify Hermes native ticket support ({reason}). Try again, or switch Connection mode under Advanced to HTTP API — older mode (:8642)."
+                    ),
+                    "native",
+                );
+            }
+        },
+        Ok(Ok(Ok(None))) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::HermesNotFound,
+                "Hermes CLI was not found on this computer. Install Hermes (or check PATH / Hermes home under Advanced), or switch Connection mode to HTTP API — older mode (:8642).",
+                "native",
+            );
+        }
+        Ok(Ok(Err(err))) => {
+            let msg = if err.contains("did not answer in time") {
+                NATIVE_TIMEOUT_MESSAGE.to_string()
+            } else {
+                format!("Could not run Hermes to verify native connection ({err}).")
+            };
+            return ConnectionTestResult::with_mode(ConnectionOutcome::Refused, msg, "native");
+        }
+        Ok(Err(join_err)) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::Refused,
+                format!("Native connection probe failed ({join_err})."),
+                "native",
+            );
+        }
+        Err(_) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::Refused,
+                NATIVE_TIMEOUT_MESSAGE,
+                "native",
+            );
+        }
+    };
+
+    let bin_for_attach = bin.clone();
+    let home_for_attach = clean_home.clone();
+    let prober_for_attach = std::sync::Arc::clone(&prober);
+    let attach_res = tokio::time::timeout(
+        attach_timeout,
+        tokio::task::spawn_blocking(move || {
+            prober_for_attach.attach_readonly(&bin_for_attach, home_for_attach.as_deref())
+        }),
+    )
+    .await;
+
+    let (endpoint, restart_wait) = match attach_res {
+        Ok(Ok(Ok(stdout))) => match parse_attach_verdict(&stdout) {
+            Ok(AttachVerdict::Ready {
+                endpoint,
+                restart_wait,
+            }) => (endpoint, restart_wait),
+            Ok(AttachVerdict::Absent { .. }) => {
+                let message = if probe.windows_service_session {
+                    SERVICE_SESSION_NOT_RUNNING.to_string()
+                } else {
+                    "Hermes is installed and supports native connections, but the local gateway is not running. Start it with `hermes gateway start` and test again.".to_string()
+                };
+                return ConnectionTestResult::with_mode(
+                    ConnectionOutcome::GatewayNotRunning,
+                    message,
+                    "native",
+                );
+            }
+            Ok(AttachVerdict::Refused { message, .. }) => {
+                return ConnectionTestResult::with_mode(
+                    ConnectionOutcome::Refused,
+                    format!(
+                        "{message}. Native connections never fall back to HTTP :8642; check the gateway or switch Connection mode under Advanced if needed."
+                    ),
+                    "native",
+                );
+            }
+            Err(reason) => {
+                return ConnectionTestResult::with_mode(
+                    ConnectionOutcome::Refused,
+                    format!("The local Hermes gateway returned an unreadable attach answer ({reason})."),
+                    "native",
+                );
+            }
+        },
+        Ok(Ok(Err(err))) => {
+            let msg = if err.contains("did not answer in time") {
+                NATIVE_TIMEOUT_MESSAGE.to_string()
+            } else {
+                format!("Could not check the local Hermes gateway ({err}).")
+            };
+            return ConnectionTestResult::with_mode(ConnectionOutcome::Refused, msg, "native");
+        }
+        Ok(Err(join_err)) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::Refused,
+                format!("Native attach check failed ({join_err})."),
+                "native",
+            );
+        }
+        Err(_) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::Refused,
+                NATIVE_TIMEOUT_MESSAGE,
+                "native",
+            );
+        }
+    };
+
+    let instance_id = endpoint.instance_id.clone();
+    let bin_for_ticket = bin.clone();
+    let home_for_ticket = clean_home.clone();
+    let ticket_res = tokio::time::timeout(
+        handshake_timeout,
+        tokio::task::spawn_blocking(move || {
+            prober.verify_ticket_handshake(&bin_for_ticket, home_for_ticket.as_deref(), &instance_id)
+        }),
+    )
+    .await;
+
+    let (api_origin, ticket) = match ticket_res {
+        Ok(Ok(Ok(NativeTicketHandshake::Ready { api_origin, ticket }))) => (api_origin, ticket),
+        Ok(Ok(Ok(NativeTicketHandshake::Absent(message)))) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::GatewayNotRunning,
+                message,
+                "native",
+            );
+        }
+        Ok(Ok(Ok(NativeTicketHandshake::Refused(message)))) => {
+            return ConnectionTestResult::with_mode(ConnectionOutcome::Refused, message, "native");
+        }
+        Ok(Ok(Err(err))) => {
+            let msg = if err.contains("did not answer in time") {
+                NATIVE_TIMEOUT_MESSAGE.to_string()
+            } else {
+                format!("Native gateway ticket handshake failed ({err}).")
+            };
+            return ConnectionTestResult::with_mode(ConnectionOutcome::Refused, msg, "native");
+        }
+        Ok(Err(join_err)) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::Refused,
+                format!("Native gateway ticket handshake failed ({join_err})."),
+                "native",
+            );
+        }
+        Err(_) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::Refused,
+                NATIVE_TIMEOUT_MESSAGE,
+                "native",
+            );
+        }
+    };
+
+    let status_url = format!("{}/api/status", api_origin.trim_end_matches('/'));
+    let resp = match crate::loopback::send(
+        client
+            .get(&status_url)
+            .header(AUTHORIZATION, format!("Bearer {ticket}")),
+    )
+    .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            return ConnectionTestResult::with_mode(
+                ConnectionOutcome::GatewayNotRunning,
+                format!(
+                    "Hermes issued a native ticket, but the local gateway's native endpoint did not answer. {}",
+                    describe_request_error(&err)
+                ),
+                "native",
+            );
+        }
+    };
+    let latency_ms = started.elapsed().as_millis() as u64;
+    if is_auth_failure(resp.status()) {
+        return ConnectionTestResult {
+            outcome: ConnectionOutcome::Refused,
+            message: "The local Hermes gateway rejected the native session ticket.".to_string(),
+            latency_ms: Some(latency_ms),
+            version: None,
+            status: None,
+            token_checked: false,
+            transport_mode: "native".to_string(),
+        };
+    }
+    if !resp.status().is_success() {
+        return ConnectionTestResult {
+            outcome: ConnectionOutcome::Refused,
+            message: format!(
+                "The local Hermes gateway native status check returned HTTP {}.",
+                resp.status().as_u16()
+            ),
+            latency_ms: Some(latency_ms),
+            version: None,
+            status: None,
+            token_checked: false,
+            transport_mode: "native".to_string(),
+        };
+    }
+
+    let body = read_json_body::<Value>(resp, MAX_HEALTH_BYTES).await.ok();
+    let running = body
+        .as_ref()
+        .and_then(|v| v.get("gateway_running"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if !running {
+        return ConnectionTestResult {
+            outcome: ConnectionOutcome::GatewayNotRunning,
+            message: "The local Hermes gateway reports that it is not running. Start it with `hermes gateway start` and test again.".to_string(),
+            latency_ms: Some(latency_ms),
+            version: None,
+            status: Some("offline".to_string()),
+            token_checked: false,
+            transport_mode: "native".to_string(),
+        };
+    }
+    let version = body
+        .as_ref()
+        .and_then(|v| {
+            v.get("version")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
+                .or_else(|| {
+                    v.get("release_date")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
+        })
+        .map(ToString::to_string);
+    let status = body
+        .as_ref()
+        .and_then(|v| {
+            v.get("overall")
+                .or_else(|| v.get("gateway_state"))
+                .and_then(Value::as_str)
+        })
+        .map(ToString::to_string)
+        .or_else(|| Some(if restart_wait { "draining" } else { "ok" }.to_string()));
+    let message = if restart_wait {
+        "Native gateway connection is ready (gateway is currently restarting). No gateway key is required.".to_string()
+    } else {
+        "Native gateway connection is ready. No gateway key is required for local native connections.".to_string()
+    };
+
+    ConnectionTestResult {
+        outcome: ConnectionOutcome::NativeReady,
+        message,
+        latency_ms: Some(latency_ms),
+        version,
+        status,
+        token_checked: false,
+        transport_mode: "native".to_string(),
+    }
+}
+
+/// Mode-aware connection test entry point: uses Native probing for local `auto` hosts and
+/// HTTP `/health` + auth probing for remote hosts or local hosts in `api` mode.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn test_host_connection_with(
+    client: &Client,
+    secrets: &dyn SecretStore,
+    cfg: &IrisConfig,
+    base_url: &str,
+    entered_token: Option<&str>,
+    host_id: Option<&str>,
+    session_connection: Option<&str>,
+    hermes_home: Option<&str>,
+    prober: std::sync::Arc<dyn NativeConnectionProber>,
+) -> ConnectionTestResult {
+    let base = match validate_base_url(base_url) {
+        Ok(base) => base,
+        Err(message) => return ConnectionTestResult::new(ConnectionOutcome::InvalidUrl, message),
+    };
+    let saved_host = host_id.and_then(|id| cfg.hosts.iter().find(|h| h.id == id));
+    let effective_conn = match session_connection.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) if v.eq_ignore_ascii_case("api") => SessionConnection::Api,
+        Some(_) => SessionConnection::Auto,
+        None => saved_host
+            .map(|h| h.session_connection)
+            .unwrap_or(SessionConnection::Auto),
+    };
+    let env_forces_api = std::env::var("IRIS_SESSION_CONNECTION")
+        .is_ok_and(|v| v.trim().eq_ignore_ascii_case("api"));
+    let is_native = effective_conn != SessionConnection::Api
+        && is_local_base_url(&base)
+        && !env_forces_api;
+
+    if is_native {
+        let effective_home = clean_optional(hermes_home)
+            .or_else(|| saved_host.and_then(|h| clean_optional(h.hermes_home.as_deref())));
+        return probe_native_connection_with(client, effective_home.as_deref(), prober).await;
+    }
+
+    test_connection(client, secrets, cfg, &base, entered_token, host_id).await
 }
 
 /// Tests an address for the host `host_id`, or for a new one. With no token entered, the host's
@@ -1389,7 +2037,7 @@ async fn test_connection(
 
 /// Follows no redirects, like the clients of `GatewayClient`, so an address that Iris could not
 /// use afterwards is not reported as healthy.
-fn probe_client() -> Client {
+pub(crate) fn probe_client() -> Client {
     crate::loopback::configure_client(Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(4))
@@ -1404,8 +2052,77 @@ fn probe_client() -> Client {
 #[serde(rename_all = "camelCase")]
 pub struct ProfileSuggestions {
     pub profiles: Vec<String>,
-    /// `local` when read from the Hermes home on this computer, `none` when nothing is known.
+    /// `local` when read from the Hermes home on this computer, `gateway` when reported by a
+    /// connected gateway, or `none` when nothing is known.
     pub source: String,
+}
+
+fn is_valid_suggested_profile_name(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with('.')
+        && !trimmed.eq_ignore_ascii_case("default")
+        && !trimmed.eq_ignore_ascii_case("root")
+        && !matches!(trimmed, "." | "..")
+        && trimmed.chars().count() <= MAX_PROFILE_CHARS
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn merge_profile_names(mut names: Vec<String>) -> Vec<String> {
+    names.retain(|n| is_valid_suggested_profile_name(n));
+    names.sort_by_key(|name| name.to_lowercase());
+    let mut deduped: Vec<String> = Vec::with_capacity(names.len());
+    for name in names {
+        if !deduped.iter().any(|existing| existing.eq_ignore_ascii_case(&name)) {
+            deduped.push(name);
+        }
+    }
+    deduped
+}
+
+/// Extract served named profile names from a gateway status, health, or bridge JSON payload.
+pub fn extract_gateway_profiles(body: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut collect_from = |val: &Value| match val {
+        Value::Array(items) => {
+            for item in items {
+                match item {
+                    Value::String(s) => found.push(s.trim().to_string()),
+                    Value::Object(map) => {
+                        for key in ["name", "profile", "id", "profile_id"] {
+                            if let Some(s) = map.get(key).and_then(Value::as_str) {
+                                found.push(s.trim().to_string());
+                                break;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Value::Object(map) => {
+            for key in map.keys() {
+                found.push(key.trim().to_string());
+            }
+        }
+        _ => {}
+    };
+
+    for key in ["profiles", "served_profiles", "gateway_profiles"] {
+        if let Some(v) = body.get(key) {
+            collect_from(v);
+        }
+    }
+    if let Some(bridge) = body.get("bridge") {
+        for key in ["profiles", "served_profiles"] {
+            if let Some(v) = bridge.get(key) {
+                collect_from(v);
+            }
+        }
+    }
+    merge_profile_names(found)
 }
 
 /// Profile names found under `<hermes home>/profiles`. The directory is only listed, never
@@ -1414,19 +2131,15 @@ pub fn local_profile_names(hermes_home: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(hermes_home.join("profiles")) else {
         return Vec::new();
     };
-    let mut names: Vec<String> = entries
+    let names: Vec<String> = entries
         .flatten()
         .filter(|entry| entry.path().is_dir())
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.'))
         .collect();
-    names.sort_by_key(|name| name.to_lowercase());
-    names
+    merge_profile_names(names)
 }
 
-/// The gateway API has no endpoint that lists profiles, so suggestions exist only for a gateway
-/// on this computer, where the Hermes home can be read. Remote hosts get an empty list and the
-/// UI falls back to free text.
+/// Discover profile suggestions from local Hermes home when available.
 pub fn profile_suggestions(host: &HostConfig) -> ProfileSuggestions {
     let none = || ProfileSuggestions {
         profiles: Vec::new(),
@@ -1446,6 +2159,80 @@ pub fn profile_suggestions(host: &HostConfig) -> ProfileSuggestions {
     ProfileSuggestions {
         profiles,
         source: "local".to_string(),
+    }
+}
+
+/// Discover profiles from local Hermes home (for local hosts) and from the connected gateway
+/// (native `/api/status` or HTTP `/health/detailed` when available).
+async fn discover_host_profiles(
+    state: &AppState,
+    cfg: &IrisConfig,
+    host: &HostConfig,
+) -> ProfileSuggestions {
+    let local = profile_suggestions(host);
+    let mut combined = local.profiles.clone();
+
+    let mut gateway_profiles: Vec<String> = Vec::new();
+    match host.transport_mode() {
+        HostTransportMode::Native => {
+            if let Some(host_link) = state.links.host_link(cfg, &host.id) {
+                if let Ok(resp) = host_link
+                    .native_http(
+                        state.gateway.http_client(),
+                        Method::GET,
+                        "/api/status",
+                        None,
+                        None,
+                        None,
+                        Duration::from_millis(2500),
+                    )
+                    .await
+                {
+                    if let Ok(val) = serde_json::from_str::<Value>(&resp.body) {
+                        gateway_profiles = extract_gateway_profiles(&val);
+                    }
+                }
+            }
+        }
+        HostTransportMode::LegacyHttpApi => {
+            if let Ok(base) = validate_base_url(&host.base_url) {
+                let client = crate::loopback::configure_client(Client::builder())
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(Duration::from_millis(2000))
+                    .timeout(Duration::from_millis(2500))
+                    .build();
+                if let Ok(client) = client {
+                    let mut req = client.get(format!("{base}/health/detailed"));
+                    if let Ok(Some(tok)) = state.gateway.secret_store().get_secret(&host.secret_ref) {
+                        let trimmed = tok.trim();
+                        if !trimmed.is_empty() {
+                            req = req.header(AUTHORIZATION, format!("Bearer {trimmed}"));
+                        }
+                    }
+                    if let Ok(resp) = crate::loopback::send(req).await {
+                        if resp.status().is_success() {
+                            if let Ok(val) = read_json_body::<Value>(resp, MAX_HEALTH_BYTES).await {
+                                gateway_profiles = extract_gateway_profiles(&val);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    combined.extend(gateway_profiles.iter().cloned());
+    let merged = merge_profile_names(combined);
+    let source = if !local.profiles.is_empty() {
+        "local"
+    } else if !merged.is_empty() {
+        "gateway"
+    } else {
+        "none"
+    };
+    ProfileSuggestions {
+        profiles: merged,
+        source: source.to_string(),
     }
 }
 
@@ -1702,36 +2489,42 @@ pub fn settings_clear_host_token(
     Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
 }
 
-/// Test an address and token before saving. With no token entered, a saved host is tested with
-/// its saved token as long as the address is the saved one.
+/// Test a gateway connection before saving, honoring the selected transport mode (`auto` ->
+/// Native for loopback addresses, `api` or remote -> HTTP API). With no token entered in HTTP
+/// mode, a saved host uses its saved token only at its saved address.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn settings_test_host_connection(
     state: State<'_, AppState>,
     base_url: String,
     token: Option<String>,
     host_id: Option<String>,
+    session_connection: Option<String>,
+    hermes_home: Option<String>,
 ) -> Result<ConnectionTestResult, SettingsError> {
     let cfg = current_config(&state)?;
     let secrets = state.gateway.secret_store().clone();
-    Ok(test_connection(
+    Ok(test_host_connection_with(
         &probe_client(),
         secrets.as_ref(),
         &cfg,
         &base_url,
         token.as_deref(),
         host_id.as_deref(),
+        session_connection.as_deref(),
+        hermes_home.as_deref(),
+        std::sync::Arc::new(CliNativeConnectionProber),
     )
     .await)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub fn settings_list_host_profiles(
+pub async fn settings_list_host_profiles(
     state: State<'_, AppState>,
     host_id: String,
 ) -> Result<ProfileSuggestions, SettingsError> {
     let cfg = current_config(&state)?;
     let host = find_host(&cfg, &host_id)?;
-    Ok(profile_suggestions(&host))
+    Ok(discover_host_profiles(&state, &cfg, &host).await)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -2975,5 +3768,361 @@ mod tests {
         let result = probe_connection(&probe_client(), &base, Some("good-token")).await;
         assert_eq!(result.outcome, ConnectionOutcome::NotAGateway);
         assert!(result.message.contains("HTTP 302"), "{}", result.message);
+    }
+
+    struct FakeNativeProber {
+        probe: Result<Option<(PathBuf, String, Option<i32>)>, String>,
+        attach: Result<String, String>,
+        handshake: Result<NativeTicketHandshake, String>,
+    }
+
+    impl NativeConnectionProber for FakeNativeProber {
+        fn probe_tickets(
+            &self,
+            _hermes_home: Option<&str>,
+        ) -> Result<Option<(PathBuf, String, Option<i32>)>, String> {
+            self.probe.clone()
+        }
+
+        fn attach_readonly(
+            &self,
+            _bin: &Path,
+            _hermes_home: Option<&str>,
+        ) -> Result<String, String> {
+            self.attach.clone()
+        }
+
+        fn verify_ticket_handshake(
+            &self,
+            _bin: &Path,
+            _hermes_home: Option<&str>,
+            _expected_instance_id: &str,
+        ) -> Result<NativeTicketHandshake, String> {
+            self.handshake.clone()
+        }
+    }
+
+    async fn spawn_native_status_server(expected_ticket: &'static str, body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind native");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let authed = req
+                    .to_lowercase()
+                    .contains(&format!("authorization: bearer {expected_ticket}"));
+                let (code, payload) = if authed && req.starts_with("GET /api/status ") {
+                    ("200 OK", body)
+                } else {
+                    ("401 Unauthorized", r#"{"error":"bad ticket"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {code}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn native_connection_test_never_hits_http_8642_and_handles_all_outcomes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        // Canary listener playing the role of HTTP :8642. Native mode must NEVER touch it.
+        let canary_hits = Arc::new(AtomicUsize::new(0));
+        let canary_hits_srv = Arc::clone(&canary_hits);
+        let canary = TcpListener::bind("127.0.0.1:0").await.expect("bind canary");
+        let canary_url = format!("http://{}", canary.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = canary.accept().await {
+                canary_hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = vec![0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let body = r#"{"status":"ok","version":"0.8.0"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let client = probe_client();
+        let secrets = MemorySecretStore::new();
+        let cfg = IrisConfig::default();
+        let supported_probe =
+            r#"{"protocol":1,"purposes":["native-http","interactive"],"windows_service_session":false}"#
+                .to_string();
+
+        // 1. Missing Hermes CLI -> hermes_not_found
+        let missing = test_host_connection_with(
+            &client,
+            &secrets,
+            &cfg,
+            &canary_url,
+            None,
+            None,
+            Some("auto"),
+            None,
+            Arc::new(FakeNativeProber {
+                probe: Ok(None),
+                attach: Ok(String::new()),
+                handshake: Err("unused".into()),
+            }),
+        )
+        .await;
+        assert_eq!(missing.outcome, ConnectionOutcome::HermesNotFound);
+        assert_eq!(missing.transport_mode, "native");
+        assert_eq!(canary_hits.load(Ordering::SeqCst), 0);
+
+        // 2. Non-existent explicit Hermes home -> hermes_not_found
+        let dir = tempdir().unwrap();
+        let absent_home = dir.path().join("no-such-hermes");
+        let bad_home = test_host_connection_with(
+            &client,
+            &secrets,
+            &cfg,
+            &canary_url,
+            None,
+            None,
+            Some("auto"),
+            Some(absent_home.to_str().unwrap()),
+            Arc::new(FakeNativeProber {
+                probe: Ok(Some((PathBuf::from("hermes"), supported_probe.clone(), Some(0)))),
+                attach: Ok(String::new()),
+                handshake: Err("unused".into()),
+            }),
+        )
+        .await;
+        assert_eq!(bad_home.outcome, ConnectionOutcome::HermesNotFound);
+        assert_eq!(bad_home.transport_mode, "native");
+        assert_eq!(canary_hits.load(Ordering::SeqCst), 0);
+
+        // 3. Older Hermes without native tickets -> native_unsupported_use_http
+        let unsupported = test_host_connection_with(
+            &client,
+            &secrets,
+            &cfg,
+            &canary_url,
+            None,
+            None,
+            Some("auto"),
+            None,
+            Arc::new(FakeNativeProber {
+                probe: Ok(Some((PathBuf::from("hermes"), String::new(), Some(2)))),
+                attach: Ok(String::new()),
+                handshake: Err("unused".into()),
+            }),
+        )
+        .await;
+        assert_eq!(unsupported.outcome, ConnectionOutcome::NativeUnsupportedUseHttp);
+        assert!(unsupported.message.contains("HTTP API"), "{}", unsupported.message);
+        assert_eq!(canary_hits.load(Ordering::SeqCst), 0);
+
+        // 4. Stopped local gateway -> gateway_not_running
+        let stopped = test_host_connection_with(
+            &client,
+            &secrets,
+            &cfg,
+            &canary_url,
+            None,
+            None,
+            Some("auto"),
+            None,
+            Arc::new(FakeNativeProber {
+                probe: Ok(Some((PathBuf::from("hermes"), supported_probe.clone(), Some(0)))),
+                attach: Ok(r#"{"state":"absent","reason_code":"not_running"}"#.to_string()),
+                handshake: Err("unused".into()),
+            }),
+        )
+        .await;
+        assert_eq!(stopped.outcome, ConnectionOutcome::GatewayNotRunning);
+        assert_eq!(stopped.transport_mode, "native");
+        assert_eq!(canary_hits.load(Ordering::SeqCst), 0);
+
+        // 5. Gateway refused -> refused
+        let refused = test_host_connection_with(
+            &client,
+            &secrets,
+            &cfg,
+            &canary_url,
+            None,
+            None,
+            Some("auto"),
+            None,
+            Arc::new(FakeNativeProber {
+                probe: Ok(Some((PathBuf::from("hermes"), supported_probe.clone(), Some(0)))),
+                attach: Ok(r#"{"state":"draining","reason_code":"update_paused","detail":"Paused"}"#.to_string()),
+                handshake: Err("unused".into()),
+            }),
+        )
+        .await;
+        assert_eq!(refused.outcome, ConnectionOutcome::Refused);
+        assert_eq!(canary_hits.load(Ordering::SeqCst), 0);
+
+        // 6. Healthy Native gateway -> native_ready via native api_origin, 0 hits on canary :8642
+        let native_origin = spawn_native_status_server(
+            "demo-ticket-123",
+            r#"{"gateway_running":true,"overall":"ok","version":"0.9.5"}"#,
+        )
+        .await;
+        let attach_ready = serde_json::json!({
+            "state": "ready",
+            "endpoint": {
+                "api_origin": native_origin,
+                "profile_id": "default",
+                "instance_id": "inst-1",
+                "runtime_protocol": 1,
+                "capabilities": ["session-authority-v1"]
+            }
+        })
+        .to_string();
+        let ready = test_host_connection_with(
+            &client,
+            &secrets,
+            &cfg,
+            &canary_url,
+            None,
+            None,
+            Some("auto"),
+            None,
+            Arc::new(FakeNativeProber {
+                probe: Ok(Some((PathBuf::from("hermes"), supported_probe, Some(0)))),
+                attach: Ok(attach_ready),
+                handshake: Ok(NativeTicketHandshake::Ready {
+                    api_origin: native_origin,
+                    ticket: "demo-ticket-123".to_string(),
+                }),
+            }),
+        )
+        .await;
+        assert_eq!(ready.outcome, ConnectionOutcome::NativeReady);
+        assert_eq!(ready.transport_mode, "native");
+        assert_eq!(ready.version.as_deref(), Some("0.9.5"));
+        assert!(!ready.token_checked);
+        assert_eq!(canary_hits.load(Ordering::SeqCst), 0);
+
+        // 7. Explicit HTTP API mode on the same loopback URL DOES test HTTP :8642.
+        let http_res = test_host_connection_with(
+            &client,
+            &secrets,
+            &cfg,
+            &canary_url,
+            None,
+            None,
+            Some("api"),
+            None,
+            Arc::new(FakeNativeProber {
+                probe: Err("should not run native probe in api mode".into()),
+                attach: Err("unused".into()),
+                handshake: Err("unused".into()),
+            }),
+        )
+        .await;
+        assert_eq!(http_res.outcome, ConnectionOutcome::Healthy);
+        assert_eq!(http_res.transport_mode, "http");
+        assert!(canary_hits.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn extract_gateway_profiles_parses_shapes_and_filters_default_and_hidden() {
+        let payload = serde_json::json!({
+            "profiles": ["research", "default", ".hidden", "Writing", "bad/name"],
+            "served_profiles": [
+                {"name": "ops"},
+                {"profile": "research"},
+                {"id": "root"}
+            ],
+            "bridge": {
+                "profiles": {"builder": {}, ".deleted": {}}
+            }
+        });
+        assert_eq!(
+            extract_gateway_profiles(&payload),
+            vec!["builder", "ops", "research", "Writing"]
+        );
+    }
+
+    #[tokio::test]
+    async fn native_connection_probe_times_out_cleanly_on_hung_cli() {
+        struct HangingProber {
+            hang_step: &'static str,
+        }
+        impl NativeConnectionProber for HangingProber {
+            fn probe_tickets(
+                &self,
+                _hermes_home: Option<&str>,
+            ) -> Result<Option<(PathBuf, String, Option<i32>)>, String> {
+                if self.hang_step == "probe" {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                Ok(Some((
+                    PathBuf::from("hermes"),
+                    r#"{"supported":true,"protocol":1,"purposes":["native-http","interactive"],"windows_service_session":false}"#
+                        .to_string(),
+                    Some(0),
+                )))
+            }
+            fn attach_readonly(&self, _bin: &Path, _hermes_home: Option<&str>) -> Result<String, String> {
+                if self.hang_step == "attach" {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                Ok(serde_json::json!({
+                    "state": "ready",
+                    "endpoint": {
+                        "api_origin": "http://127.0.0.1:9999",
+                        "profile_id": "default",
+                        "instance_id": "inst-1",
+                        "runtime_protocol": 1,
+                        "capabilities": ["session-authority-v1"]
+                    }
+                })
+                .to_string())
+            }
+            fn verify_ticket_handshake(
+                &self,
+                _bin: &Path,
+                _hermes_home: Option<&str>,
+                _expected_instance_id: &str,
+            ) -> Result<NativeTicketHandshake, String> {
+                if self.hang_step == "handshake" {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                Ok(NativeTicketHandshake::Refused("unreachable".into()))
+            }
+        }
+
+        let client = probe_client();
+        let short = Duration::from_millis(40);
+        for step in ["probe", "attach", "handshake"] {
+            let started = Instant::now();
+            let res = probe_native_connection_with_timeouts(
+                &client,
+                None,
+                std::sync::Arc::new(HangingProber { hang_step: step }),
+                short,
+                short,
+                short,
+            )
+            .await;
+            assert!(
+                started.elapsed() < Duration::from_millis(350),
+                "step {step} should time out promptly"
+            );
+            assert_eq!(res.outcome, ConnectionOutcome::Refused, "step {step}");
+            assert_eq!(res.transport_mode, "native", "step {step}");
+            assert!(
+                res.message.contains("Hermes did not answer in time"),
+                "step {step} message: {}",
+                res.message
+            );
+        }
     }
 }

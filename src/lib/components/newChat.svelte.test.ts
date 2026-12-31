@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CHECK_SESSION } from '../../dev/chatWidthFixtures';
 import { confirmDialogState, settleConfirmDialog } from '../confirmDialog.svelte';
 import { _resetContextMenuForTest } from '../contextMenu.svelte';
-import { IDEAS } from '../savedRequests';
+import { FOLDERLESS_IDEA, IDEAS } from '../savedRequests';
 import type { ChatAttachment, SavedRequest, SessionSummary } from '../types';
 import ChatWorkspace from './ChatWorkspace.svelte';
 
@@ -175,4 +175,18 @@ it('follows the folder, has no Saved row without a request, and hides the ideas'
   button('Hide').click();
   await settle();
   expect(document.querySelector('[data-ideas]')).toBeNull();
+});
+
+it('replaces the folder-oriented starter idea when no folder is selected', async () => {
+  expect(button(IDEAS[0].label)).toBeTruthy();
+
+  props.session = { ...session, cwd: null, projectName: '', gitRepoRoot: null };
+  await settle();
+  expect(button(IDEAS[0].label)).toBeUndefined();
+  const folderless = button(FOLDERLESS_IDEA.label);
+  expect(folderless).toBeTruthy();
+  folderless.click();
+  await settle();
+  expect(props.draft).toBe(FOLDERLESS_IDEA.text);
+  expect(sent).toEqual([]);
 });

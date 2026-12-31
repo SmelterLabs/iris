@@ -7,15 +7,15 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](TECHNICAL-GUIDE.md#configuration-and-storage) · [Settings validation and tests](src-tauri/src/workspace_settings.rs)
 
 - **Gateway roster** — add, edit and remove local or remote hosts without provisioning a server.
-- **Connection test** — separate reachability, authorization and degraded service before saving.
-- **Token management** — set, replace or clear stored access; environment references are read-only.
+- **Connection test** — tests the selected transport mode before saving: Native local gateways probe Hermes CLI, `gateway tickets --probe`, read-only `attach`, and live ticket status handshake without hitting `:8642`, while remote and HTTP API gateways check HTTP `/health` and token authentication.
+- **Token management** — set, replace or clear stored access; environment references are read-only; healthy Native local gateways do not display a misleading `Key not set` warning.
 - **Local gateway settings** — point to a Hermes home and configure the restart command and time budget.
 - **Native gateway connection for local hosts** — one shared native gateway connection per local host (opened via Hermes's ticket channel at startup) carries turns, session lists, history, models, skills, crons, metrics, approvals, health checks, and live push updates for every agent on that host without port `:8642`. A host can be switched explicitly to **HTTP API — older mode (:8642)** in Settings; native hosts never fall back silently, and their card shows the shared connection status, any refusal or unavailability, and any gateway contract drift warning. [Details](docs/transport.md#session-connection-gateways-on-this-computer)
-- **Agent roster** — assign a host, root or named profile, label, color and optional default folder.
-- **Profile suggestions** — discover local profiles or enter an existing remote profile manually.
+- **Agent roster & post-add attachment** — assign a host, root or named profile, label, color and optional default folder; newly added or zero-agent gateways show an inline prompt to **Use default profile** in one click or **Add named profile** with that gateway preselected.
+- **Profile suggestions** — discover local profiles from Hermes home and served profiles from connected gateways (native status or HTTP detailed health) with clickable suggestions, while always allowing free-text entry.
 - **Dependent agents** — move or remove a host’s agents with profile conflict checks, not data migration.
 - **Host health** — inspect status and version per host, retry and refresh after partial outages.
-- **Bridge plugin status** — every connected gateway in **Settings → Gateways** reports its installed `iris-gateway-bridge` version and whether it is current, behind (naming behind agents on multi-profile gateways), or not installed, while offline or unreachable gateways show as unknown. [Details](docs/transport.md#bridge-plugin-core)
+- **Bridge plugin status & install** — every connected gateway in **Settings → Gateways** reports its installed `iris-gateway-bridge` version and whether it is current, behind (naming behind agents on multi-profile gateways), or not installed, while offline or unreachable gateways show as unknown. Packaged desktop builds bundle the runtime plugin files under Tauri resources (`bridge-plugin/`) and offer one-click **Install bridge** for local gateways (copying runtime files, enabling the plugin in `config.yaml` without touching `delegation.backend`, and restarting safely through the restart guard), while remote gateways without the plugin offer a collapsible verified **Install instructions** copyable release command and **Re-check**. [Details](docs/transport.md#bridge-plugin-core)
 - **Update a gateway's bridge plugin** — behind gateways with bridge `0.14.0+` (`0.15.0+` for non-root systemd system services and custom systemd user units) offer **Update** in **Settings → Gateways** with a confirmation naming the gateway, version delta, gateway restart, and running chats and background tasks; waits up to 24 hours for idle work (chats, scheduled jobs, delegations, and background tasks) while staying visible in the status bar and cancellable (**Cancel update**), verifies downloaded archives from the official repository, updates only the plugin copies owned and served by that gateway, restarts under its own supervisor, survives Iris closing, rolls back automatically within one restart if unhealthy, requires a paired browser on the web, and shows short manual steps with the reason when self-update is unavailable. [Details](docs/transport.md#bridge-plugin-core)
 
 ## Browse and organize sessions
@@ -131,10 +131,11 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/sessions.md#starting-a-new-session)
 
 - **Instant new session** — + New, Ctrl+N, group +, or /new opens a blank chat with the cursor in the message box.
-- **Opening screen** — Iris opens on a new chat, with the waiting list under the message box when something waits or failed.
+- **Opening screen** — Iris opens on a new chat, with a conditional **Before you chat** readiness checklist when Hermes is missing, the gateway is unreachable, or no model provider is signed in (hidden completely when healthy), and the waiting list under the message box when something waits or failed.
 - **New chat layout** — a larger message box in the middle, which moves to the bottom with the first message.
 - **Saved requests** — keep a sent message for one project or every project; a click fills the box, never sends.
-- **Ideas** — three ready-made requests under the box, which can be hidden.
+- **Ideas** — three ready-made requests under the box (switching the folder-oriented starter to a general planning prompt when no folder is selected), which can be hidden.
+- **Empty model picker shortcut** — when zero providers or zero signed-in providers are returned, the model picker offers **Set up a provider** directly to **Settings → Providers & accounts** for that gateway and agent.
 - **New session defaults** — **Start with agent** (joining gateway and agent) and **Start in project** in **Settings → Chat**, with automatic choices if a saved entry is missing.
 - **Project and agent choice** — the project acted on or in view, and that project's agent, by fixed rules.
 - **Reuse untouched session** — asking again in an empty new session for the same project returns to it.

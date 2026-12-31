@@ -1258,11 +1258,23 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
                 req_arg(&args, "baseUrl")?,
                 opt_arg(&args, "token")?,
                 opt_arg(&args, "hostId")?,
+                opt_arg(&args, "sessionConnection")?,
+                // Browsers cannot pass arbitrary local filesystem paths; use saved host or default.
+                None,
             )
             .await,
         ),
         "settings_list_host_profiles" => map_settings(
-            workspace_settings::settings_list_host_profiles(state, req_arg(&args, "hostId")?),
+            workspace_settings::settings_list_host_profiles(state, req_arg(&args, "hostId")?)
+                .await,
+        ),
+        "get_connection_readiness" => map_cmd(
+            crate::diagnostics::get_connection_readiness(
+                state,
+                opt_arg(&args, "hostId")?,
+                opt_arg(&args, "agentId")?,
+            )
+            .await,
         ),
         "settings_create_agent" => map_settings(workspace_settings::settings_create_agent(
             state,
@@ -1532,6 +1544,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         // These restart a gateway or update Iris / a gateway's bridge plugin, so they take a paired
         // device even on a server that lets everyone in.
         "restart_local_gateway"
+        | "install_local_bridge_plugin"
         | "interrupt_gateway_restart"
         | "apply_app_update"
         | "start_host_bridge_update"
@@ -1584,7 +1597,12 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             crate::bridge_update::cancel_host_bridge_update(state, req_arg(&args, "hostId")?)
                 .await,
         ),
-        "restart_local_gateway" => map_cmd(super::restart_local_gateway(state).await),
+        "restart_local_gateway" => map_cmd(
+            super::restart_local_gateway(state, opt_arg(&args, "hostId")?).await,
+        ),
+        "install_local_bridge_plugin" => map_cmd(
+            super::install_local_bridge_plugin(state, opt_arg(&args, "hostId")?).await,
+        ),
         "interrupt_gateway_restart" => map_cmd(super::interrupt_gateway_restart(state)),
         "dismiss_deploy_error" => map_cmd(super::dismiss_deploy_error(state)),
         "check_app_updates" => {

@@ -59,8 +59,12 @@
     generateSessionTitle,
     getAppBootstrap,
     getBridgeUpdateBatch,
+    getConnectionReadiness,
     getHostHealth,
     getHostsHealth,
+    installLocalBridgePlugin,
+    openExternalUrl,
+    restartLocalGateway,
     answerRunQuestion,
     getModelOptions,
     getRun,
@@ -254,7 +258,8 @@
   } from './lib/waitingList';
   import { pickDroppedFolder } from './lib/projectFolder';
   import { listenFolderDrops, type FolderDropEvent } from './lib/projectFolderIpc';
-  import { hideProjects, listenConfigChanged, removeProject, updateProject } from './lib/settings/workspaceIpc';
+  import { confirmGatewayRestart } from './lib/gatewayRestartGuard.svelte';
+  import { hideProjects, listenConfigChanged, removeProject, updateHost, updateProject } from './lib/settings/workspaceIpc';
   import { parseProjectPins, pinsForProject } from './lib/projectPins';
   import { parseSavedRequests, requestProject } from './lib/savedRequests';
   import { connectUi } from './lib/uiPreferences';
@@ -405,6 +410,7 @@
     AppBootstrap,
     ChatAttachment,
     CompanionGatewayUpdateBatch,
+    ConnectionReadiness,
     SentImage,
     ChatWidthMode,
     DeepLinkTarget,
@@ -4640,6 +4646,145 @@
     openSettingsSection('agents');
   }
 
+  /** Open Settings → Providers & accounts focused on a specific gateway and agent. */
+  function openProvidersSettings(hostId?: string | null, agentId?: string | null) {
+    if (hostId) settingsFocus.openProviders(hostId, agentId ?? null);
+    openSettingsSection('providers');
+  }
+
+  // Conditional first-run connection readiness checklist (shown only on empty new chats when a
+  // required check fails; healthy installs render nothing).
+  let connectionReadiness = $state<ConnectionReadiness | null>(null);
+  let checkingReadiness = $state(false);
+  let readinessBusyAction = $state<'start' | 'http' | 'bridge' | null>(null);
+  let readinessActionError = $state<string | null>(null);
+  let readinessDismissed = $state(false);
+  let readinessSeq = 0;
+
+  const emptyNewChatReadinessKey = $derived.by(() => {
+    if (!bootstrap || settingsOpen || activeView !== 'sessions') return null;
+    const s = selectedSession;
+    if (!s || !s.localOnly) return null;
+    return `${s.hostId}:${s.agentId}`;
+  });
+
+  async function refreshConnectionReadiness(
+    hostId: string | null = selectedSession?.hostId ?? null,
+    agentId: string | null = selectedSession?.agentId ?? null,
+  ) {
+    const seq = ++readinessSeq;
+    checkingReadiness = true;
+    try {
+      const next = await getConnectionReadiness(hostId, agentId);
+      if (seq !== readinessSeq) return;
+      connectionReadiness = next;
+      readinessActionError = null;
+    } catch {
+      // Never block an empty chat if the optional diagnostic probe itself fails.
+    } finally {
+      if (seq === readinessSeq) checkingReadiness = false;
+    }
+  }
+
+  $effect(() => {
+    const key = emptyNewChatReadinessKey;
+    if (!key) return;
+    const sep = key.indexOf(':');
+    const hostId = sep >= 0 ? key.slice(0, sep) : null;
+    const agentId = sep >= 0 ? key.slice(sep + 1) : null;
+    untrack(() => {
+      void refreshConnectionReadiness(hostId || null, agentId || null);
+    });
+  });
+
+  async function handleChecklistStartGateway() {
+    const targetHostId = connectionReadiness?.hostId ?? selectedSession?.hostId ?? null;
+    const host = targetHostId
+      ? bootstrap?.config.hosts.find((h) => h.id === targetHostId) ?? null
+      : null;
+    const hostId = host?.id ?? targetHostId;
+    if (!hostId) {
+      openSettingsSection('gateways');
+      return;
+    }
+    const proceed = await confirmGatewayRestart({
+      hostId,
+      hostName: host?.name ?? connectionReadiness?.hostName ?? 'Local Gateway',
+      actionLabel: 'Start gateway',
+    });
+    if (!proceed) return;
+    readinessBusyAction = 'start';
+    readinessActionError = null;
+    try {
+      const result = await restartLocalGateway(hostId);
+      if (result.action === 'noop') {
+        readinessActionError = result.message;
+        return;
+      }
+      deployRevealRequest += 1;
+      await refreshAll();
+      await refreshConnectionReadiness(hostId, connectionReadiness?.agentId ?? null);
+    } catch (err) {
+      readinessActionError = err instanceof Error ? err.message : String(err);
+    } finally {
+      readinessBusyAction = null;
+    }
+  }
+
+  async function handleChecklistSwitchToHttp() {
+    const targetHostId = connectionReadiness?.hostId ?? selectedSession?.hostId ?? null;
+    const host = targetHostId
+      ? bootstrap?.config.hosts.find((h) => h.id === targetHostId) ?? null
+      : null;
+    if (!host) {
+      openSettingsSection('gateways');
+      return;
+    }
+    readinessBusyAction = 'http';
+    readinessActionError = null;
+    try {
+      await updateHost(host.id, {
+        name: host.name,
+        baseUrl: host.baseUrl,
+        hermesHome: host.hermesHome ?? null,
+        gatewayRestartCommand: host.gatewayRestartCommand ?? null,
+        gatewayRestartTimeoutSecs: host.gatewayRestartTimeoutSecs ?? null,
+        sessionConnection: 'api',
+      });
+      await refreshAll();
+      await refreshConnectionReadiness(host.id, connectionReadiness?.agentId ?? null);
+    } catch (err) {
+      readinessActionError = err instanceof Error ? err.message : String(err);
+    } finally {
+      readinessBusyAction = null;
+    }
+  }
+
+  async function handleChecklistInstallBridge(hostId: string) {
+    const host = bootstrap?.config.hosts.find((h) => h.id === hostId) ?? null;
+    const proceed = await confirmGatewayRestart({
+      hostId,
+      hostName: host?.name ?? connectionReadiness?.hostName ?? 'Local Gateway',
+      actionLabel: 'Install bridge & restart',
+    });
+    if (!proceed) return;
+    readinessBusyAction = 'bridge';
+    readinessActionError = null;
+    try {
+      const result = await installLocalBridgePlugin(hostId);
+      if (result.action === 'noop') {
+        readinessActionError = result.message;
+        return;
+      }
+      deployRevealRequest += 1;
+      await refreshConnectionReadiness(hostId, connectionReadiness?.agentId ?? null);
+    } catch (err) {
+      readinessActionError = err instanceof Error ? err.message : String(err);
+    } finally {
+      readinessBusyAction = null;
+    }
+  }
+
   // The rest of the app follows a project change through `iris://config-changed`.
   async function renameProject(project: ProjectConfig, name: string) {
     await updateProject(project.id, {
@@ -6076,7 +6221,10 @@
 
   <DeployBanner
     activeRunsCount={inFlightRunsCount}
-    onGatewayRestarted={refreshAll}
+    onGatewayRestarted={() => {
+      void refreshAll();
+      if (emptyNewChatReadinessKey) void refreshConnectionReadiness();
+    }}
     revealRequest={deployRevealRequest}
     onStatus={(status, checkedAtMs) => {
       deployStatus = status;
@@ -6381,6 +6529,19 @@
           onSavedRequestsChange={handleSavedRequestsChange}
           showIdeas={showNewChatIdeas}
           onHideIdeas={() => void handleSettingsChange({ showNewChatIdeas: false })}
+          onOpenProviders={openProvidersSettings}
+          {connectionReadiness}
+          {checkingReadiness}
+          {readinessBusyAction}
+          {readinessActionError}
+          {readinessDismissed}
+          onRetryReadiness={() => void refreshConnectionReadiness()}
+          onStartLocalGateway={handleChecklistStartGateway}
+          onSwitchHostToHttp={handleChecklistSwitchToHttp}
+          onOpenGateways={() => openSettingsSection('gateways')}
+          onInstallLocalBridge={handleChecklistInstallBridge}
+          onOpenHermesDocs={(url) => void openExternalUrl(url)}
+          onDismissReadiness={() => (readinessDismissed = true)}
           underNewChat={openingKey === selKey ? openingList : null}
         />
         </svelte:boundary>

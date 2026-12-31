@@ -525,6 +525,7 @@ pub async fn enrich_host_health_with_bridge(
     health: &mut HostHealthStatus,
 ) {
     let bundled = BundledBridgePlugin::compiled();
+    let bundled_available = state.deploy.bundled_plugin_dir().is_some();
     enrich_host_health_with_bridge_using(
         &state.links,
         &state.gateway,
@@ -534,6 +535,9 @@ pub async fn enrich_host_health_with_bridge(
         &bundled,
     )
     .await;
+    if let Some(ref mut status) = health.bridge_plugin {
+        status.bundled_available = bundled_available;
+    }
 }
 
 pub async fn enrich_hosts_health_with_bridge(
@@ -542,15 +546,26 @@ pub async fn enrich_hosts_health_with_bridge(
     hosts: &mut [HostHealthStatus],
 ) {
     let bundled = BundledBridgePlugin::compiled();
+    let bundled_available = state.deploy.bundled_plugin_dir().is_some();
     let futs = hosts.iter_mut().map(|h| {
-        enrich_host_health_with_bridge_using(
-            &state.links,
-            &state.gateway,
-            Some(&state.session_cache),
-            cfg,
-            h,
-            &bundled,
-        )
+        let links = &state.links;
+        let gateway = &state.gateway;
+        let session_cache = Some(state.session_cache.as_ref());
+        let bundled = &bundled;
+        async move {
+            enrich_host_health_with_bridge_using(
+                links,
+                gateway,
+                session_cache,
+                cfg,
+                h,
+                bundled,
+            )
+            .await;
+            if let Some(ref mut status) = h.bridge_plugin {
+                status.bundled_available = bundled_available;
+            }
+        }
     });
     join_all(futs).await;
 }

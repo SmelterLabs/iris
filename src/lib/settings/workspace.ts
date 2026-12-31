@@ -72,7 +72,12 @@ export type ConnectionOutcome =
   | 'token_rejected'
   | 'token_required'
   | 'degraded'
-  | 'healthy';
+  | 'healthy'
+  | 'native_ready'
+  | 'hermes_not_found'
+  | 'gateway_not_running'
+  | 'native_unsupported_use_http'
+  | 'refused';
 
 export interface ConnectionTestResult {
   outcome: ConnectionOutcome;
@@ -81,11 +86,13 @@ export interface ConnectionTestResult {
   version: string | null;
   status: string | null;
   tokenChecked: boolean;
+  /** Transport mode that was actually tested (`native` or `http`). */
+  transportMode?: 'native' | 'http';
 }
 
 export interface ProfileSuggestions {
   profiles: string[];
-  source: 'local' | 'none';
+  source: 'local' | 'gateway' | 'none';
 }
 
 /** Messages keyed by form field name. An empty object means the form is valid. */
@@ -420,6 +427,7 @@ export interface HostBridgePluginView {
   selfUpdateSupported: boolean;
   selfUpdateReason: string | null;
   updateState: BridgeUpdateJobState | null;
+  bundledAvailable: boolean;
 }
 
 export interface HostBridgeUpdateView {
@@ -447,6 +455,25 @@ export const MANUAL_BRIDGE_UPDATE_STEPS: readonly string[] = [
   'Replace the files in ~/.hermes/plugins/iris-gateway-bridge/ (and each named profile that uses the plugin).',
   'Restart the gateway on that host (for example: hermes gateway restart).',
 ];
+
+/** Plain-English summary of what installing `iris-gateway-bridge` unlocks. */
+export const BRIDGE_PLUGIN_INSTALL_SUMMARY =
+  'Optional for chat; recommended for full operations. Unlocks local and remote folder metadata, account pools, gateway-wide approvals, and sub-agent continuation.';
+
+export const OFFICIAL_BRIDGE_RELEASE_URL_BASE =
+  'https://github.com/SmelterLabs/iris/releases/latest/download';
+
+/** Verified shell command to install `iris-gateway-bridge` on a remote gateway host. */
+export const REMOTE_BRIDGE_INSTALL_COMMAND = [
+  'tmp=$(mktemp -d) && \\',
+  `curl -fsSL ${OFFICIAL_BRIDGE_RELEASE_URL_BASE}/iris-gateway-bridge.tar.gz -o "$tmp/iris-gateway-bridge.tar.gz" && \\`,
+  `curl -fsSL ${OFFICIAL_BRIDGE_RELEASE_URL_BASE}/iris-gateway-bridge.tar.gz.sha256 -o "$tmp/iris-gateway-bridge.tar.gz.sha256" && \\`,
+  '(cd "$tmp" && (sha256sum -c iris-gateway-bridge.tar.gz.sha256 || shasum -a 256 -c iris-gateway-bridge.tar.gz.sha256)) && \\',
+  'mkdir -p ~/.hermes/plugins && \\',
+  'tar -xzf "$tmp/iris-gateway-bridge.tar.gz" -C ~/.hermes/plugins && \\',
+  'rm -rf "$tmp" && \\',
+  'hermes plugins enable iris-gateway-bridge && hermes gateway restart',
+].join('\n');
 
 export function isBridgeUpdateActive(state: BridgeUpdateJobState | null | undefined): boolean {
   return Boolean(state && ACTIVE_BRIDGE_UPDATE_STATUSES.has(state.status));
@@ -643,9 +670,11 @@ export function describeHostBridgePlugin(
       selfUpdateSupported: false,
       selfUpdateReason: null,
       updateState: null,
+      bundledAvailable: false,
     };
   }
   const bridge = health.bridgePlugin;
+  const bundledAvailable = Boolean(bridge?.bundledAvailable);
   if (!bridge || bridge.state === 'unknown') {
     return {
       state: 'unknown',
@@ -655,6 +684,7 @@ export function describeHostBridgePlugin(
       selfUpdateSupported: false,
       selfUpdateReason: null,
       updateState: null,
+      bundledAvailable,
     };
   }
   const selfUpdateSupported = Boolean(bridge.selfUpdateSupported);
@@ -670,6 +700,7 @@ export function describeHostBridgePlugin(
       selfUpdateSupported: false,
       selfUpdateReason: null,
       updateState: null,
+      bundledAvailable,
     };
   }
   const ver = formatVersionTag(bridge.version);
@@ -685,6 +716,7 @@ export function describeHostBridgePlugin(
       selfUpdateSupported,
       selfUpdateReason,
       updateState,
+      bundledAvailable,
     };
   }
   // Behind
@@ -716,12 +748,23 @@ export function describeHostBridgePlugin(
     selfUpdateSupported,
     selfUpdateReason,
     updateState,
+    bundledAvailable,
   };
 }
 
 /** Heading and tone for a connection test result; the result's own message gives the detail. */
 export function describeConnectionTest(result: ConnectionTestResult): { tone: Tone; title: string } {
   switch (result.outcome) {
+    case 'native_ready':
+      return { tone: 'ok', title: 'Native connection ready' };
+    case 'hermes_not_found':
+      return { tone: 'err', title: 'Hermes not found' };
+    case 'gateway_not_running':
+      return { tone: 'warn', title: 'Local gateway not running' };
+    case 'native_unsupported_use_http':
+      return { tone: 'warn', title: 'Native mode unsupported' };
+    case 'refused':
+      return { tone: 'err', title: 'Native connection refused' };
     case 'healthy':
       return { tone: 'ok', title: result.tokenChecked ? 'Healthy' : 'Reachable' };
     case 'degraded':
@@ -738,6 +781,22 @@ export function describeConnectionTest(result: ConnectionTestResult): { tone: To
     default:
       return { tone: 'err', title: 'Unreachable' };
   }
+}
+
+/** Pick a clean default display name when one-click attaching a root-profile agent to a host. */
+export function suggestDefaultAgentName(
+  host: Pick<HostView, 'name' | 'isLocal'>,
+  agents: readonly Pick<AgentConfig, 'name'>[],
+): string {
+  const taken = new Set(agents.map((a) => a.name.trim().toLowerCase()));
+  const base =
+    host.isLocal && !taken.has('primary') ? 'Primary' : host.name.trim() || 'Primary';
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let n = 2; n < 1000; n += 1) {
+    const candidate = `${base} ${n}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return base;
 }
 
 // --- Agents -------------------------------------------------------------------------------
