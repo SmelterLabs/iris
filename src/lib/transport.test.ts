@@ -337,7 +337,7 @@ describe('transport in a browser with no Iris backend (standalone Preview mode)'
 
   it('never forces Preview mode inside the native desktop app even if VITE_IRIS_FORCE_PREVIEW=1', async () => {
     vi.stubEnv('VITE_IRIS_FORCE_PREVIEW', '1');
-    const nativeInvoke = vi.fn(async () => ({ appVersion: '1.2.3', config: { agents: [] } }));
+    const nativeInvoke = vi.fn(async (_cmd: string) => ({ appVersion: '1.2.3', config: { agents: [] } }));
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = { invoke: nativeInvoke };
 
     try {
