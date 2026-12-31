@@ -3,7 +3,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
-import { applyLocalStatePatch } from './lib/drafts';
+import { applyLocalStatePatch, writeExistingSessionDraft } from './lib/drafts';
 import * as ipc from './lib/ipc';
 import type { GatewayPushEvent } from './lib/ipc';
 import { listenConfigChanged } from './lib/settings/workspaceIpc';
@@ -74,6 +74,7 @@ const retry = () => document.querySelector<HTMLButtonElement>('button[data-retry
 const waiting = () => [...document.querySelectorAll('header button')].find((b) => /Pending|Waiting/.test(b.textContent!))?.textContent;
 
 beforeEach(async () => {
+  localStorage.clear();
   vi.useFakeTimers();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
   const sample = (await vi.importActual<typeof ipc>('./lib/ipc').then((m) => m.getAppBootstrap())) as AppBootstrap;
@@ -182,6 +183,9 @@ it('forgets what it knew of vanished chats only for the host that answered', asy
     titleRecords: { 'far:gone': name, 'near:gone': name },
   };
   vi.mocked(ipc.getSessionSeen).mockResolvedValue({ 'far:gone': marker, 'near:gone': marker, 'near:one': marker });
+  writeExistingSessionDraft('far:gone', 'far draft', 10);
+  writeExistingSessionDraft('near:gone', 'near draft', 10);
+  writeExistingSessionDraft('near:one', 'active draft', 10);
   vi.mocked(ipc.loadLocalSessionState).mockImplementation(async () => structuredClone(persistedLocalState));
   vi.mocked(ipc.patchLocalSessionState).mockImplementation(async (patch) => {
     persistedLocalState = applyLocalStatePatch(persistedLocalState, patch);
@@ -194,17 +198,22 @@ it('forgets what it knew of vanished chats only for the host that answered', asy
   const names = () => Object.keys(persistedLocalState.titleRecords ?? {});
   expect(seen()).toEqual(['far:gone', 'near:one']);
   expect(names()).toEqual(['far:gone']);
+  expect(localStorage.getItem('iris.sessionDraft:near:gone')).toBeNull();
+  expect(localStorage.getItem('iris.sessionDraft:near:one')).not.toBeNull();
+  expect(localStorage.getItem('iris.sessionDraft:far:gone')).not.toBeNull();
 
   const saves = vi.mocked(ipc.saveSessionSeen).mock.calls.length;
   await reply('host-far', offline('far'));
   await settle(5000);
   expect(vi.mocked(ipc.saveSessionSeen).mock.calls.length).toBe(saves);
+  expect(localStorage.getItem('iris.sessionDraft:far:gone')).not.toBeNull();
 
   await changed();
   await reply('host-far', answer('far', []));
   await settle(5000);
   expect(seen()).toEqual(['near:one']);
   expect(names()).toEqual([]);
+  expect(localStorage.getItem('iris.sessionDraft:far:gone')).toBeNull();
 });
 
 it('keeps the approvals of a silent host while another one answers', async () => {

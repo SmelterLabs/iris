@@ -137,6 +137,56 @@ export function clearExistingSessionDraft(
   return writeExistingSessionDraft(key, '', 0, storage);
 }
 
+export interface PruneExistingDraftsScope {
+  /** Currently configured agent ids; drafts for unknown agents are removed. */
+  agentIds: ReadonlySet<string>;
+  /** Agents whose complete (un-truncated) session list was just fetched. */
+  completeAgentIds?: ReadonlySet<string>;
+  /** Live session keys returned across the latest session list. */
+  liveKeys?: ReadonlySet<string>;
+  /** Session keys to keep regardless (e.g. currently open chat). */
+  excludeKeys?: ReadonlySet<string>;
+}
+
+/**
+ * Prune `iris.sessionDraft:*` keys for removed agents or sessions confirmed gone by a complete
+ * listing from their agent. Agents that did not answer (offline) or returned a truncated page
+ * are never pruned. Returns the list of pruned session keys.
+ */
+export function pruneExistingSessionDrafts(
+  scope: PruneExistingDraftsScope,
+  storage: Storage | null = defaultStorage(),
+): string[] {
+  if (!storage) return [];
+  const toRemove: string[] = [];
+  try {
+    for (let i = 0; i < storage.length; i += 1) {
+      const name = storage.key(i);
+      if (!name?.startsWith(EXISTING_DRAFT_STORAGE_PREFIX)) continue;
+      const key = name.slice(EXISTING_DRAFT_STORAGE_PREFIX.length);
+      if (!isExistingSessionKey(key)) {
+        toRemove.push(name);
+        continue;
+      }
+      if (scope.excludeKeys?.has(key)) continue;
+      const agentId = agentIdFromSessionKey(key);
+      if (!scope.agentIds.has(agentId)) {
+        toRemove.push(name);
+        continue;
+      }
+      if (scope.completeAgentIds?.has(agentId) && !scope.liveKeys?.has(key)) {
+        toRemove.push(name);
+      }
+    }
+    for (const storageKey of toRemove) {
+      storage.removeItem(storageKey);
+    }
+  } catch {
+    // Storage pruning is best-effort.
+  }
+  return toRemove.map((name) => name.slice(EXISTING_DRAFT_STORAGE_PREFIX.length));
+}
+
 /**
  * Update a draft entry in an immutable session-key map. Empty strings remove the key so
  * cleared chats leave no stale entries behind. Returns the same object when unchanged.
@@ -439,6 +489,34 @@ export function diffLocalSessionState(
   if (prevEffort !== nextEffort) {
     patch.usualReasoningEffort = nextEffort;
   }
+
+  return patch;
+}
+
+/**
+ * Build a removal-only `LocalStatePatch` for stored entries that were discarded during startup
+ * restore (for example pending sessions, orphaned refs, or title records belonging to agents
+ * that are no longer configured). Never emits upserts or modifies unrelated keys.
+ */
+export function buildStartupPrunePatch(
+  stored: LocalSessionState,
+  restored: LocalSessionState,
+): LocalStatePatch {
+  const patch: LocalStatePatch = {};
+
+  const keptPending = new Set(restored.pendingSessions.map(sessionKeyOf));
+  const removePending = stored.pendingSessions
+    .map(sessionKeyOf)
+    .filter((key) => !keptPending.has(key));
+  if (removePending.length > 0) patch.removePendingSessions = removePending;
+
+  const keptOrphans = new Set(restored.orphanedSessions.map(orphanKey));
+  const removeOrphans = stored.orphanedSessions.filter((ref) => !keptOrphans.has(orphanKey(ref)));
+  if (removeOrphans.length > 0) patch.removeOrphanedSessions = removeOrphans;
+
+  const keptTitles = new Set(Object.keys(restored.titleRecords ?? {}));
+  const removeTitles = Object.keys(stored.titleRecords ?? {}).filter((key) => !keptTitles.has(key));
+  if (removeTitles.length > 0) patch.removeTitleRecords = removeTitles;
 
   return patch;
 }

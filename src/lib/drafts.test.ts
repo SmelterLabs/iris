@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   EXISTING_DRAFT_STORAGE_PREFIX,
+  buildStartupPrunePatch,
   clearExistingSessionDraft,
   clearSessionDraft,
   createExistingDraftStore,
@@ -12,6 +13,7 @@ import {
   loadExistingSessionDrafts,
   mergeLocalStatePatches,
   mergeRestoredExistingDrafts,
+  pruneExistingSessionDrafts,
   setSessionDraft,
   writeExistingSessionDraft,
 } from './drafts';
@@ -268,5 +270,59 @@ describe('key-level LocalStatePatch diffing and serialized queue', () => {
     expect(queue.hasPending()).toBe(false);
     expect(sent).toHaveLength(1);
     expect(sent[0].upsertPendingSessions?.map((p) => p.id)).toEqual(['pending-a', 'pending-b']);
+  });
+
+  it('builds a removal-only startup prune patch for entries filtered out on restore', () => {
+    const stored = makeState({
+      pendingSessions: [
+        makePending('keep', 'agent-alpha', 'still configured'),
+        makePending('gone', 'agent-removed', 'orphaned pending'),
+      ],
+      orphanedSessions: [
+        { agentId: 'agent-alpha', sessionId: 's1' },
+        { agentId: 'agent-removed', sessionId: 's2' },
+      ],
+      titleRecords: {
+        'agent-alpha:s1': { phase: 'settled', title: 'Kept' },
+        'agent-removed:s2': { phase: 'settled', title: 'Removed' },
+      },
+      usualReasoningEffort: 'high',
+    });
+    const restored = makeState({
+      pendingSessions: [makePending('keep', 'agent-alpha', 'still configured')],
+      orphanedSessions: [{ agentId: 'agent-alpha', sessionId: 's1' }],
+      titleRecords: {
+        'agent-alpha:s1': { phase: 'settled', title: 'Kept' },
+      },
+      usualReasoningEffort: 'high',
+    });
+
+    const prune = buildStartupPrunePatch(stored, restored);
+    expect(prune).toEqual({
+      removePendingSessions: ['agent-removed:pending-gone'],
+      removeOrphanedSessions: [{ agentId: 'agent-removed', sessionId: 's2' }],
+      removeTitleRecords: ['agent-removed:s2'],
+    });
+    expect(isLocalStatePatchEmpty(buildStartupPrunePatch(restored, restored))).toBe(true);
+  });
+
+  it('prunes localStorage drafts for removed agents and confirmed-vanished sessions without touching offline hosts', () => {
+    writeExistingSessionDraft('agent-alpha:live', 'keep live', 100);
+    writeExistingSessionDraft('agent-alpha:gone', 'deleted elsewhere', 100);
+    writeExistingSessionDraft('agent-alpha:open', 'currently open', 100);
+    writeExistingSessionDraft('agent-offline:maybe', 'host silent', 100);
+    writeExistingSessionDraft('agent-removed:old', 'agent deleted', 100);
+
+    const pruned = pruneExistingSessionDrafts({
+      agentIds: new Set(['agent-alpha', 'agent-offline']),
+      completeAgentIds: new Set(['agent-alpha']),
+      liveKeys: new Set(['agent-alpha:live']),
+      excludeKeys: new Set(['agent-alpha:open']),
+    });
+
+    expect(pruned.sort()).toEqual(['agent-alpha:gone', 'agent-removed:old']);
+    expect(
+      Object.keys(loadExistingSessionDrafts(new Set(['agent-alpha', 'agent-offline']))).sort(),
+    ).toEqual(['agent-alpha:live', 'agent-alpha:open', 'agent-offline:maybe']);
   });
 });

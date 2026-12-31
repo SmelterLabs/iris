@@ -273,6 +273,7 @@
   import { keepUnchanged, listedRun, overlayRunOnSession, type ListedRun } from './lib/sessionStatus';
   import { inlineMediaCache } from './lib/inlineMedia';
   import {
+    buildStartupPrunePatch,
     clearSessionDraft,
     createExistingDraftStore,
     createLocalStatePatchQueue,
@@ -281,6 +282,7 @@
     isLocalStatePatchEmpty,
     loadExistingSessionDrafts,
     mergeRestoredExistingDrafts,
+    pruneExistingSessionDrafts,
     setSessionDraft,
   } from './lib/drafts';
   import { isPreviewRuntime, onEventsMissed } from './lib/transport';
@@ -1279,6 +1281,7 @@
     const restored = restorePendingSessions(stored.pendingSessions, config.agents);
     pendingSessions = restored.pending;
     const localExistingDrafts = loadExistingSessionDrafts(agentIds);
+    pruneExistingSessionDrafts({ agentIds });
     draftsBySession = mergeRestoredExistingDrafts(
       { ...draftsBySession, ...restored.drafts },
       localExistingDrafts,
@@ -1304,6 +1307,12 @@
     // clobbers unrelated entries saved by another device.
     lastSyncedLocalState = $state.snapshot(localSessionState) as LocalSessionState;
     localStateLoaded = true;
+    // Remove stored entries we explicitly filtered out at startup (e.g. removed agents) using
+    // a removal-only patch so stale entries do not accumulate in `session-state.json`.
+    const startupPrune = buildStartupPrunePatch(stored, lastSyncedLocalState);
+    if (!isLocalStatePatchEmpty(startupPrune)) {
+      void localStatePatchQueue.enqueue(startupPrune);
+    }
     // Staged files no draft refers to any more (a crash, a discarded draft) are cleared.
     void pruneAttachments([
       ...stagedIdsInUse(attachmentsBySession),
@@ -1970,11 +1979,24 @@
     const counts = new Map<string, number>();
     for (const s of list) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
     const agentIds = new Set(bootstrap.config.agents.map((a) => a.id));
+    const completeAgentIds = new Set(
+      [...answered].filter((id) => (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT),
+    );
+    const liveKeys = new Set(list.map(sessionKey));
     titleRecords = pruneTitleRecords(titleRecords, {
       agentIds,
-      completeAgentIds: new Set([...answered].filter((id) => (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT)),
-      liveKeys: new Set(list.map(sessionKey)),
+      completeAgentIds,
+      liveKeys,
     });
+    const prunedDraftKeys = pruneExistingSessionDrafts({
+      agentIds,
+      completeAgentIds,
+      liveKeys,
+      excludeKeys: selectedSessionKey ? new Set([selectedSessionKey]) : undefined,
+    });
+    for (const key of prunedDraftKeys) {
+      draftsBySession = clearSessionDraft(draftsBySession, key);
+    }
     for (const key of [...titleBackfillRetry]) {
       const agentId = key.slice(0, key.indexOf(':'));
       if (!answered.has(agentId)) continue;
@@ -5765,6 +5787,7 @@
     text: string,
     attachments: ChatAttachment[],
     voice?: { context: string; correction: boolean },
+    options?: { restoreDraftOnFailure?: boolean },
   ) {
     if (s.localOnly) return sendFirstTurn(s, text, attachments, voice);
     const nowSec = Math.floor(Date.now() / 1000);
@@ -5808,7 +5831,15 @@
       // The session connection may have gone; the next message is then sent the other way.
       void refreshSessionLinks();
       const targetKey = sessionKey(target);
-      if (!voice && selectedSessionKey !== targetKey && !draftsBySession[targetKey]) {
+      // Restore the draft only for composer-originated sends (never for a queued "Send when
+      // done" release or voice turn, which manages its own failure state separately).
+      if (
+        options?.restoreDraftOnFailure &&
+        !voice &&
+        heldBySession[targetKey]?.state !== 'sending' &&
+        selectedSessionKey !== targetKey &&
+        !draftsBySession[targetKey]
+      ) {
         updateDraft(targetKey, text);
       }
       throw err;
@@ -6732,7 +6763,8 @@
           dropActive={folderDropZone === 'chat'}
           droppedFiles={chatDrop}
           {railAttachments}
-          onSend={(text, atts) => handleSendTurn(selectedSession, text, atts)}
+          onSend={(text, atts) =>
+            handleSendTurn(selectedSession, text, atts, undefined, { restoreDraftOnFailure: true })}
           onSteer={(text, atts) => handleSteerTurn(selectedSession, text, atts)}
           onDenyAndSend={(approval, text, atts) => handleDenyAndSend(selectedSession, approval, text, atts)}
           onStop={() => handleStopTurn(selectedSession)}

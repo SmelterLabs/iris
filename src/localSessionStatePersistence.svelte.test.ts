@@ -2,7 +2,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
-import { applyLocalStatePatch } from './lib/drafts';
+import { applyLocalStatePatch, writeExistingSessionDraft } from './lib/drafts';
 import * as ipc from './lib/ipc';
 import { onEventsMissed } from './lib/transport';
 import type { LocalSessionState, SessionSummary, TitleRecords } from './lib/types';
@@ -346,4 +346,38 @@ it('surfaces a warning banner and retries saving after a transient patchLocalSes
   expect(ipc.patchLocalSessionState).toHaveBeenCalledTimes(2);
   expect(saved?.pendingSessions[0]?.draft).toBe('first-try');
   expect(document.querySelector('[data-local-state-save-error]')).toBeNull();
+});
+
+it('prunes removed-agent entries from session-state.json and localStorage on startup via a removal-only patch', async () => {
+  saved = {
+    version: 1,
+    pendingSessions: [
+      {
+        id: 'pending-stale',
+        agentId: 'removed-agent',
+        request: {},
+        createdAt: 10,
+        draft: 'orphaned draft',
+        pinned: false,
+      },
+    ],
+    orphanedSessions: [{ agentId: 'removed-agent', sessionId: 'old-orphan' }],
+    leftoverCleanupAgents: ['local-root'],
+    titleRecords: {
+      'local-root:sess-0': { phase: 'settled', title: 'Settled session title 0' },
+      'removed-agent:old-chat': { phase: 'settled', title: 'Old removed chat' },
+    },
+  };
+  writeExistingSessionDraft('removed-agent:old-chat', 'stale local draft', 10);
+  writeExistingSessionDraft('local-root:sess-0', 'active local draft', 10);
+
+  await mountAndOpenExisting();
+
+  expect(saved?.pendingSessions).toEqual([]);
+  expect(saved?.orphanedSessions).toEqual([]);
+  expect(saved?.titleRecords).toEqual({
+    'local-root:sess-0': { phase: 'settled', title: 'Settled session title 0' },
+  });
+  expect(localStorage.getItem('iris.sessionDraft:removed-agent:old-chat')).toBeNull();
+  expect(localStorage.getItem('iris.sessionDraft:local-root:sess-0')).not.toBeNull();
 });
