@@ -96,6 +96,7 @@ interface Initial {
   session: SessionSummary | null;
   sessionIsLocal: boolean;
   files: ArtifactFileActions;
+  createHtmlUrl?: ((html: string) => Promise<string | null>) | null;
 }
 
 function render(load: ArtifactLoader, initial: Partial<Initial> = {}) {
@@ -109,6 +110,7 @@ function render(load: ArtifactLoader, initial: Partial<Initial> = {}) {
     load,
     files: initial.files ?? fileActions(true).files,
     drawDiagrams,
+    createHtmlUrl: initial.createHtmlUrl ?? null,
   });
   mounted = mount(ArtifactViewerTab, { target: document.body, props });
   flushSync();
@@ -313,6 +315,39 @@ describe('formats', () => {
     button('Preview')?.click();
     await settle();
     expect(document.querySelector('iframe[data-artifact-view="html"]')).not.toBeNull();
+  });
+
+  it('loads HTML artifacts via isolated local preview URL on desktop and refreshes it on Source to Preview', async () => {
+    const page = '<!doctype html><title>Report</title><script>window.__ran = 1;</script>';
+    const { load } = loader({ 'report.html': ok('/workspace/demo-app/report.html', page) });
+    let seq = 0;
+    const createHtmlUrl = vi.fn(async (html: string) => {
+      expect(html).toBe(page);
+      seq += 1;
+      return `http://127.0.0.1:43210/html-preview/tok${seq}`;
+    });
+    render(load, { createHtmlUrl });
+    open('report.html');
+    await settle();
+
+    expect(createHtmlUrl).toHaveBeenCalledTimes(1);
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[data-artifact-view="html"]');
+    expect(frame).not.toBeNull();
+    expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frame?.getAttribute('referrerpolicy')).toBe('no-referrer');
+    expect(frame?.getAttribute('src')).toBe('http://127.0.0.1:43210/html-preview/tok1');
+    expect(frame?.hasAttribute('srcdoc')).toBe(false);
+
+    // Switching Source -> Preview registers a fresh URL so an expired/evicted token never 404s.
+    button('Source')?.click();
+    await settle();
+    expect(document.querySelector('iframe[data-artifact-view="html"]')).toBeNull();
+
+    button('Preview')?.click();
+    await settle();
+    expect(createHtmlUrl).toHaveBeenCalledTimes(2);
+    const refreshed = document.querySelector<HTMLIFrameElement>('iframe[data-artifact-view="html"]');
+    expect(refreshed?.getAttribute('src')).toBe('http://127.0.0.1:43210/html-preview/tok2');
   });
 
   it('previews a 25 MB page whole and shortens only its source', async () => {

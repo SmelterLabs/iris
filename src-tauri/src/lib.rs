@@ -20,6 +20,7 @@ pub mod browser_leftovers;
 pub mod config;
 pub mod deep_link;
 pub mod deploy;
+pub mod diagnostics;
 #[cfg(feature = "desktop")]
 pub mod downloads;
 pub mod folders;
@@ -366,11 +367,11 @@ pub struct AppState {
 
 impl AppState {
     #[cfg(feature = "desktop")]
-    fn load() -> Result<Self, String> {
-        let config_path = default_config_path().map_err(|e| e.to_string())?;
+    fn load() -> Result<Self, config::ConfigError> {
+        let config_path = default_config_path()?;
         private_files::restrict_existing(&config_path, config::platform_config_dir().as_deref());
         secret_files::protect_config_folder(&config_path);
-        let cfg = load_or_init_config(&config_path).map_err(|e| e.to_string())?;
+        let cfg = load_or_init_config(&config_path)?;
         let session_cwds_path = config_path.parent().map(|dir| dir.join("session-folders.json"));
         let session_models_path = config_path.parent().map(|dir| dir.join("session-models.json"));
         let session_cache = Arc::new(native_gateway::SessionCacheStore::beside_config(&config_path));
@@ -580,6 +581,19 @@ fn reveal_in_file_manager_command(config_path: &Path) -> (&'static str, Vec<OsSt
         "xdg-open"
     };
     (program, vec![folder.as_os_str().to_os_string()])
+}
+
+/// Build a plain-text, secret-free diagnostics summary for bug reports.
+#[cfg_attr(feature = "desktop", tauri::command)]
+fn get_diagnostics_summary(state: State<'_, AppState>) -> Result<String, String> {
+    let cfg = state.snapshot_config()?;
+    Ok(diagnostics::build_diagnostics_summary(
+        env!("CARGO_PKG_VERSION"),
+        state.deploy.running_build_sha(),
+        option_env!("IRIS_BUILD_DATE").unwrap_or("unknown"),
+        &cfg,
+        &state.config_path,
+    ))
 }
 
 /// Open the folder that holds the Iris config file in the platform file manager.
@@ -1138,6 +1152,17 @@ async fn preview_workspace_file(
 ) -> Result<workspace_files::FilePreview, String> {
     let cfg = state.snapshot_config()?;
     workspace_files::preview_file(&state.gateway, &cfg, &agent_id, &path, base.as_deref()).await
+}
+
+/// Register an HTML artifact on the local loopback preview server so its own scripts run
+/// inside a sandboxed iframe without inheriting the desktop webview's CSP.
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn create_html_preview_url(
+    state: State<'_, AppState>,
+    html: String,
+) -> Result<String, String> {
+    state.media.register_html_preview(html).await
 }
 
 /// Open a web page the Artifacts tab shows in the default browser of this computer.
@@ -2018,7 +2043,23 @@ pub fn run() {
     // releasing its single-instance lock before initializing Tauri plugins.
     deploy::wait_for_relaunch_parent_if_requested();
 
-    let state = AppState::load().expect("failed to initialize Iris state");
+    let state = match AppState::load() {
+        Ok(s) => s,
+        Err(err) => {
+            let cfg_path = default_config_path().ok();
+            if let Some(ref p) = cfg_path {
+                diagnostics::append_log(p, "ERROR", &diagnostics::format_startup_log_entry(&err));
+            }
+            let message = diagnostics::format_startup_config_error(cfg_path.as_deref(), &err);
+            diagnostics::show_startup_error_dialog("Iris could not start", &message);
+            std::process::exit(1);
+        }
+    };
+    diagnostics::append_log(
+        &state.config_path,
+        "INFO",
+        &format!("Iris v{} started", env!("CARGO_PKG_VERSION")),
+    );
     let pending_deep_link = deep_link::PendingDeepLink::default();
     if let Some(target) = deep_link::extract_from_args(std::env::args().skip(1)) {
         pending_deep_link.set(target);
@@ -2168,6 +2209,7 @@ pub fn run() {
             get_app_bootstrap,
             save_ui_preferences,
             open_config_folder,
+            get_diagnostics_summary,
             save_new_session_defaults,
             save_agent_settings,
             load_local_session_state,
@@ -2330,6 +2372,7 @@ pub fn run() {
             attachment_commands::sent_image_preview,
             resolve_inline_media,
             preview_workspace_file,
+            create_html_preview_url,
             open_page_in_browser,
             download_workspace_file,
             list_workspace_dir,

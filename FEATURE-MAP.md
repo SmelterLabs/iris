@@ -578,10 +578,10 @@ Each entry describes one capability in the current source. Start with the workfl
 
 [Technical details](TECHNICAL-GUIDE.md#updates-and-recovery) · [Updater tests](src/lib/updater.test.ts)
 
-- **Installation details** — see the Iris version, build date, commit and distance from the matching release tag separately from gateway versions. Locate the configuration file.
+- **Installation details** — see the Iris version, build date, commit and distance from the matching release tag separately from gateway versions. Locate the configuration file and copy a secret-free diagnostics summary (`Copy diagnostics`) for bug reports.
 - **Channel selection** — follow Stable tags or Main commits, with scheduled and on-demand checks.
 - **Update preview** — inspect version delta, action, active runs and plugin impact from the status bar.
-- **Installer or external link** — download a matching Windows installer or open the release or source page when offered.
+- **Verified installer or external link** — download a matching Windows installer over HTTPS from GitHub, verify its SHA-256 digest before launching, or open the release or source page when offered.
 - **Source updates** — switch to the selected tag or fast-forward Main, rebuild and relaunch where supported.
 - **Local build detection** — distinguish a development reload, a ready executable and a required rebuild.
 - **Bridge synchronization** — detect installed file changes and sync the optional plugin on the local host.
@@ -630,4 +630,4 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Token handling** — Rust adds stored credentials to gateway requests without returning them to the UI.
 - **Credential stores** — The desktop app uses the OS credential manager, `iris-web` uses `secrets.json`, and both accept `env:` references.
-- **Main-window command gate** — Only the main Iris webview can call a backend command. Other pages shown inside Iris can't.
+- **Main-window command gate & desktop CSP** — Only the main Iris webview can call a backend command; other pages shown inside Iris cannot. The desktop webview also enforces a Content Security Policy (`tauri.conf.json`), while HTML artifacts render from an isolated local loopback preview origin inside a sandboxed iframe so their own scripts still run safely.

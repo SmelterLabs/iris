@@ -5118,10 +5118,10 @@ pub(crate) fn parse_native_http_json(
 pub(crate) fn format_native_unavailable_error(reason: &str) -> String {
     let detail = reason.trim();
     if detail.is_empty() {
-        "Native gateway connection unavailable. To use an older gateway without native ticket support, switch this host to HTTP API (older mode) in Settings → Hosts & gateways.".to_string()
+        "Native gateway connection unavailable. To use an older gateway without native ticket support, switch this host to HTTP API (older mode) in Settings → Gateways.".to_string()
     } else {
         format!(
-            "Native gateway connection unavailable ({detail}). To use an older gateway without native ticket support, switch this host to HTTP API (older mode) in Settings → Hosts & gateways."
+            "Native gateway connection unavailable ({detail}). To use an older gateway without native ticket support, switch this host to HTTP API (older mode) in Settings → Gateways."
         )
     }
 }

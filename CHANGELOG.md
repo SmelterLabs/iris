@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Copy diagnostics & startup recovery dialog:** **Settings → Updates & about** now includes a **Copy diagnostics** button that copies a secret-free summary (Iris version, platform, connection mode counts, and recent lines from the rotating `iris.log` beside `config.json` — omitting gateway URLs, keys, host names, and local file paths) for bug reports. If `config.json` cannot be parsed on desktop startup, Iris now logs the error and shows a native error dialog naming the file and recovery steps instead of exiting silently.
+- **1-page Quickstart, security policy & issue templates:** Added a concise [Quickstart](docs/quickstart.md) for local and remote Hermes setups, [SECURITY.md](SECURITY.md) for private vulnerability reporting, and structured GitHub bug/feature issue templates.
 - **Reply to finished sub-agents:** After a sub-agent returns, fails, or is stopped, its detail pane in the **Agents** tab keeps a **Reply** box so you can answer a follow-up question or ask it to keep working on the same conversation instead of starting a new worker from scratch. Right-clicking a finished sub-agent pill or row also offers **Reply…** to open its stream and focus the box, any draft you were typing when a live sub-agent finishes stays in place as **Steer** switches to **Reply**, and the stream pane renders the full multi-turn back-and-forth (assigned task, steers, follow-ups, reasoning, tool calls, and replies). Requires the Iris gateway bridge plugin `0.16.0` on the host (and a Hermes version with sub-agent continuation support); older gateways show a clear update notice instead of failing.
 
 ### Changed
@@ -17,6 +19,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Verified in-app Windows installer updates & desktop CSP:** In-app Windows installer downloads now require HTTPS from official GitHub hosts and verify the downloaded binary's SHA-256 digest against the GitHub Release metadata before launching (refusing to run unverified or tampered downloads). The desktop webview now enforces a Content Security Policy (`tauri.conf.json`) as defense in depth, while HTML artifacts render from an isolated local loopback preview origin inside a sandboxed iframe so their own scripts keep working safely.
+- **Split multi-byte UTF-8 across HTTP/SSE chunks:** Incremental UTF-8 buffering in `SseParser::push_bytes` prevents emoji, em-dashes, and non-ASCII characters split across network chunk boundaries from turning into replacement characters (`�`).
+- **Idle account-pool polling:** The top-bar account switcher no longer polls the gateway every 60 seconds when no provider has multiple pooled accounts or while the window is hidden.
+- **Stale Settings wording & bridge install hints:** Updated remaining `Hosts & gateways` references in error notices to **Settings → Gateways**, updated the in-app bridge install copy hint to point at the official release archive with `hermes plugins enable iris-gateway-bridge`, clarified local vs. remote setup in Chapter 1 of `USER-GUIDE.md`, and aligned `plugins/iris-gateway-bridge/README.md` with fail-closed approval authentication.
 - **GPT-Live voice previews on a ChatGPT sign-in:** **Preview** connected but the voice often stayed silent until it failed with "The voice did not answer in time." It now says its sample line, and a slow connection no longer uses up the time the voice has to answer.
 
 ## [0.7.0] - 2026-12-30

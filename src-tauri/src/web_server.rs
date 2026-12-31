@@ -1628,11 +1628,13 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         )),
         "get_restart_resume_state" => map_cmd(restart_resume::get_restart_resume_state(state)),
         "run_restart_resume" => map_cmd(restart_resume::run_restart_resume(state).await),
+        "get_diagnostics_summary" => map_cmd(crate::get_diagnostics_summary(state)),
 
         // Desktop-only commands return a clear message when invoked from a browser. The
         // clipboard, the list of open windows and the screen are those of the computer Iris
         // runs on, so a browser gets none of them.
         "open_config_folder"
+        | "create_html_preview_url"
         | "open_local_media"
         | "open_workspace_folder"
         | "open_page_in_browser"

@@ -2195,8 +2195,7 @@ impl GatewayClient {
         while let Some(chunk) = stream.next().await {
             let bytes = chunk.map_err(|e| GatewayError::Stream(e.to_string()))?;
             delivered += bytes.len();
-            let text = String::from_utf8_lossy(&bytes);
-            for frame in parser.push(&text) {
+            for frame in parser.push_bytes(&bytes) {
                 delivered += STREAM_EVENT_BYTES;
                 if !on_event(frame) {
                     return Ok(());
@@ -2275,6 +2274,9 @@ pub(crate) fn strip_unused_message_columns(page: &mut Value) {
 pub struct SseParser {
     /// The start of a line whose end has not arrived yet; never holds a newline.
     buffer: String,
+    /// Incomplete trailing UTF-8 byte sequence carried between network chunks (at most 3 bytes).
+    utf8_tail: [u8; 4],
+    utf8_tail_len: usize,
     event: Option<String>,
     id: Option<String>,
     data: Option<String>,
@@ -2284,6 +2286,54 @@ pub struct SseParser {
 }
 
 impl SseParser {
+    /// Feed raw network bytes into the SSE parser, preserving multi-byte UTF-8 characters
+    /// that are split across TCP/TLS chunk boundaries.
+    pub fn push_bytes(&mut self, bytes: &[u8]) -> Vec<SseFrame> {
+        if self.too_large || bytes.is_empty() {
+            return Vec::new();
+        }
+        let mut combined: Vec<u8> = Vec::with_capacity(self.utf8_tail_len + bytes.len());
+        if self.utf8_tail_len > 0 {
+            combined.extend_from_slice(&self.utf8_tail[..self.utf8_tail_len]);
+            self.utf8_tail_len = 0;
+        }
+        combined.extend_from_slice(bytes);
+
+        let mut frames = Vec::new();
+        let mut slice = combined.as_slice();
+        while !slice.is_empty() && !self.too_large {
+            match std::str::from_utf8(slice) {
+                Ok(valid) => {
+                    frames.extend(self.push(valid));
+                    break;
+                }
+                Err(err) => {
+                    let valid_up_to = err.valid_up_to();
+                    if valid_up_to > 0 {
+                        if let Ok(valid) = std::str::from_utf8(&slice[..valid_up_to]) {
+                            frames.extend(self.push(valid));
+                        }
+                    }
+                    let remainder = &slice[valid_up_to..];
+                    match err.error_len() {
+                        Some(bad_len) => {
+                            frames.extend(self.push("\u{FFFD}"));
+                            slice = &remainder[bad_len..];
+                        }
+                        None => {
+                            // Incomplete UTF-8 sequence at end of chunk (1..=3 bytes); buffer it.
+                            let keep = remainder.len().min(self.utf8_tail.len());
+                            self.utf8_tail[..keep].copy_from_slice(&remainder[..keep]);
+                            self.utf8_tail_len = keep;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        frames
+    }
+
     pub fn push(&mut self, chunk: &str) -> Vec<SseFrame> {
         let mut frames = Vec::new();
         let mut rest = chunk;
@@ -2345,6 +2395,10 @@ impl SseParser {
     }
 
     pub fn finish(&mut self) -> Option<SseFrame> {
+        if self.utf8_tail_len > 0 {
+            self.utf8_tail_len = 0;
+            let _ = self.push("\u{FFFD}");
+        }
         if !self.buffer.is_empty() {
             return self.push("\n\n").pop();
         }
@@ -5293,5 +5347,38 @@ mod local_state_db_tests {
         assert_eq!(s.git_repo_root.as_deref(), Some("/workspace/root-repo-0003"));
         assert_eq!(s.provider.as_deref(), Some(""));
         assert_eq!(s.updated_at, 1_750_000_000);
+    }
+
+    #[test]
+    fn sse_parser_preserves_multibyte_utf8_split_across_chunks() {
+        let payload = "data: Rocket 🚀 — 中文 done\n\n".as_bytes();
+        // Feed one byte at a time so every 2-, 3-, and 4-byte UTF-8 character is split.
+        let mut parser = SseParser::default();
+        let mut frames = Vec::new();
+        for byte in payload {
+            frames.extend(parser.push_bytes(std::slice::from_ref(byte)));
+        }
+        if let Some(last) = parser.finish() {
+            frames.push(last);
+        }
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].data, "Rocket 🚀 — 中文 done");
+    }
+
+    #[test]
+    fn sse_parser_replaces_invalid_utf8_and_flushes_truncated_tail() {
+        let mut parser = SseParser::default();
+        let mut frames = parser.push_bytes(b"data: ok\xFFend\n\n");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].data, "ok\u{FFFD}end");
+
+        // Truncated 4-byte emoji at EOF becomes a single replacement char on finish().
+        let mut parser2 = SseParser::default();
+        frames = parser2.push_bytes(b"data: tail ");
+        assert!(frames.is_empty());
+        frames = parser2.push_bytes(&[0xF0, 0x9F]);
+        assert!(frames.is_empty());
+        let last = parser2.finish().expect("flushed frame");
+        assert_eq!(last.data, "tail \u{FFFD}");
     }
 }

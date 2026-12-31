@@ -18,11 +18,23 @@ use tokio::sync::OnceCell;
 
 const LIFETIME: Duration = Duration::from_secs(3600);
 const MAX_GRANTS: usize = 256;
+const MAX_HTML_PREVIEWS: usize = 16;
+const MAX_HTML_PREVIEW_BYTES: usize = 26 * 1024 * 1024;
+const MAX_HTML_PREVIEW_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+const HTML_PREVIEW_CSP: &str = "sandbox allow-scripts; frame-ancestors http://tauri.localhost https://tauri.localhost tauri://localhost http://localhost:* http://127.0.0.1:*";
 
 type Entries = Arc<Mutex<HashMap<String, Arc<Grant>>>>;
+type HtmlPreviews = Arc<Mutex<HashMap<String, Arc<HtmlPreview>>>>;
+
+struct HtmlPreview {
+    bytes: Vec<u8>,
+    expires: Instant,
+}
+
 #[derive(Default)]
 pub(crate) struct Registry {
     entries: Entries,
+    html_previews: HtmlPreviews,
     port: OnceCell<u16>,
 }
 
@@ -54,14 +66,80 @@ impl Registry {
             .with_state(self.entries.clone())
     }
 
+    pub fn html_preview_router<S: Clone + Send + Sync + 'static>(&self, route: &str) -> Router<S> {
+        Router::new()
+            .route(route, get(serve_html_preview))
+            .with_state(self.html_previews.clone())
+    }
+
     async fn listen(&self) -> std::io::Result<u16> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
-        let router = self.router("/media/{token}");
+        let router = self
+            .router("/media/{token}")
+            .merge(self.html_preview_router("/html-preview/{token}"));
         tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
         });
         Ok(port)
+    }
+
+    /// Store an HTML artifact in memory behind a random loopback URL so the desktop webview's
+    /// CSP does not block the artifact's own scripts, while the response itself enforces
+    /// `sandbox allow-scripts` and restricts framing to Iris.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub async fn register_html_preview(&self, html: String) -> Result<String, String> {
+        let bytes = html.into_bytes();
+        if bytes.len() > MAX_HTML_PREVIEW_BYTES {
+            return Err("HTML preview is too large to render.".to_string());
+        }
+        let port = self
+            .port
+            .get_or_try_init(|| self.listen())
+            .await
+            .map_err(|_| "Cannot start local preview server")?;
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let mut entries = self.html_previews.lock().unwrap();
+        let now = Instant::now();
+        if entries.is_empty() {
+            let weak = Arc::downgrade(&self.html_previews);
+            tokio::spawn(async move {
+                let mut delay = LIFETIME;
+                loop {
+                    tokio::time::sleep(delay).await;
+                    let Some(entries) = weak.upgrade() else { break };
+                    let mut entries = entries.lock().unwrap();
+                    let now = Instant::now();
+                    entries.retain(|_, p| p.expires > now);
+                    let Some(next) = entries.values().map(|p| p.expires).min() else {
+                        break;
+                    };
+                    delay = next.saturating_duration_since(now);
+                }
+            });
+        }
+        entries.retain(|_, p| p.expires > now);
+        while entries.len() >= MAX_HTML_PREVIEWS
+            || (entries.values().map(|p| p.bytes.len()).sum::<usize>() + bytes.len()
+                > MAX_HTML_PREVIEW_TOTAL_BYTES
+                && !entries.is_empty())
+        {
+            let oldest = entries
+                .iter()
+                .min_by_key(|(_, p)| p.expires)
+                .unwrap()
+                .0
+                .clone();
+            entries.remove(&oldest);
+        }
+        entries.insert(
+            token.clone(),
+            Arc::new(HtmlPreview {
+                bytes,
+                expires: now + LIFETIME,
+            }),
+        );
+        Ok(format!("http://127.0.0.1:{port}/html-preview/{token}"))
     }
 
     pub async fn register(
@@ -304,6 +382,31 @@ async fn serve(
         .unwrap())
 }
 
+async fn serve_html_preview(
+    State(entries): State<HtmlPreviews>,
+    Path(token): Path<String>,
+) -> Result<Response, StatusCode> {
+    let preview = entries
+        .lock()
+        .unwrap()
+        .get(&token)
+        .cloned()
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if preview.expires <= Instant::now() {
+        entries.lock().unwrap().remove(&token);
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "private, no-store")
+        .header("Referrer-Policy", "no-referrer")
+        .header("Content-Security-Policy", HTML_PREVIEW_CSP)
+        .body(Body::from(preview.bytes.clone()))
+        .unwrap())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -475,5 +578,38 @@ pub(crate) mod tests {
             assert!(result.stream_url.is_none());
         }
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn html_preview_serves_isolated_headers_and_respects_expiry_and_size_cap() {
+        let registry = Registry::default();
+        let page = "<!doctype html><h1>Hi</h1><script>window.__ok = true;</script>";
+        let url = registry.register_html_preview(page.to_string()).await.unwrap();
+        assert!(url.starts_with("http://127.0.0.1:"));
+        assert!(url.contains("/html-preview/"));
+
+        let client = reqwest::Client::new();
+        let resp = client.get(&url).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-type"], "text/html; charset=utf-8");
+        assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(resp.headers()["cache-control"], "private, no-store");
+        assert_eq!(resp.headers()["referrer-policy"], "no-referrer");
+        let csp = resp.headers()["content-security-policy"].to_str().unwrap();
+        assert!(csp.contains("sandbox allow-scripts"));
+        assert!(csp.contains("frame-ancestors"));
+        assert!(!csp.contains("script-src"));
+        assert_eq!(resp.text().await.unwrap(), page);
+
+        // Expire entry and confirm 404.
+        let token = url.rsplit('/').next().unwrap();
+        Arc::get_mut(registry.html_previews.lock().unwrap().get_mut(token).unwrap())
+            .unwrap()
+            .expires = Instant::now();
+        assert_eq!(client.get(&url).send().await.unwrap().status(), 404);
+
+        // Reject oversized payloads.
+        let huge = "a".repeat(MAX_HTML_PREVIEW_BYTES + 1);
+        assert!(registry.register_html_preview(huge).await.is_err());
     }
 }

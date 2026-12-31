@@ -1625,6 +1625,8 @@ const handlers: Record<string, Handler> = {
   reload_or_restart_app: () => ({ action: 'noop', message: 'Preview mode has no app to restart.' }),
   restart_local_gateway: () => ({ action: 'noop', message: 'Preview mode has no gateway to restart.' }),
   dismiss_deploy_error: () => null,
+  get_diagnostics_summary: () =>
+    'Iris: v0.7.0 (preview)\nPlatform: web / preview\nUpdate channel: stable\nHosts: 2 total (1 local native, 0 local HTTP, 1 remote)\nRecent log entries: none\n',
   check_app_updates: ({ channel }) => NO_UPDATE(channel),
   inspect_host_bridge_update: ({ hostId }) => {
     const id = str(hostId) ?? '';

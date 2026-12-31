@@ -7,6 +7,7 @@ import type { SettingsAppInfo, SettingsConfigInfo, SettingsUiState } from '../ty
 const ipc = vi.hoisted(() => ({
   checkAppUpdates: vi.fn(),
   getDeployStatus: vi.fn(),
+  getDiagnosticsSummary: vi.fn(),
   openConfigFolder: vi.fn(),
   applyAppUpdate: vi.fn(),
   getBrowserLeftovers: vi.fn(),
@@ -95,6 +96,7 @@ async function settle() {
 beforeEach(() => {
   ipc.checkAppUpdates.mockReset().mockResolvedValue(UPDATE_AVAILABLE);
   ipc.getDeployStatus.mockReset().mockResolvedValue({ buildingApp: false, lastError: null });
+  ipc.getDiagnosticsSummary.mockReset().mockResolvedValue('Iris: v0.3.0 (abc1234)\nHosts: 1 total\n');
   ipc.openConfigFolder.mockReset().mockResolvedValue(undefined);
   ipc.applyAppUpdate.mockReset();
   ipc.getBrowserLeftovers.mockReset().mockResolvedValue(null);
@@ -210,5 +212,45 @@ describe('AboutSection', () => {
       expect(target.querySelector('[role="alert"]')?.textContent).toContain('in use');
       expect(button(target)).toBeDefined();
     });
+  });
+
+  it('copies the secret-free diagnostics summary to the clipboard', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const { target } = await mountAbout(APP);
+    const copyBtn = Array.from(target.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Copy diagnostics',
+    );
+    expect(copyBtn).toBeDefined();
+    copyBtn!.click();
+    await settle();
+    expect(ipc.getDiagnosticsSummary).toHaveBeenCalledOnce();
+    expect(writeText).toHaveBeenCalledWith('Iris: v0.3.0 (abc1234)\nHosts: 1 total\n');
+    expect(copyBtn!.textContent?.trim()).toBe('Copied!');
+  });
+
+  it('shows a clear message instead of a raw TypeError when clipboard is unavailable over plain HTTP', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: undefined,
+      configurable: true,
+    });
+    const origExecCommand = document.execCommand;
+    (document as unknown as { execCommand?: unknown }).execCommand = undefined;
+    try {
+      const { target } = await mountAbout(APP);
+      const copyBtn = Array.from(target.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Copy diagnostics',
+      );
+      copyBtn!.click();
+      await settle();
+      const alert = target.querySelector('[role="alert"]')?.textContent ?? '';
+      expect(alert).toContain('Could not access the clipboard in this browser');
+      expect(alert).not.toContain('TypeError');
+    } finally {
+      document.execCommand = origExecCommand;
+    }
   });
 });

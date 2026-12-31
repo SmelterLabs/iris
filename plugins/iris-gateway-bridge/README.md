@@ -34,7 +34,7 @@ Iris works without this plugin installed: it falls back to each agent's configur
 - **Additive.** A route whose method and path the gateway already serves is not added, so a future Hermes route of the same name wins.
 - **Idempotent.** Every wrapper marks itself; loading the plugin twice changes nothing.
 - **Degrades per module.** Each group of routes is installed on its own. If a Hermes version renames an internal the plugin relies on, that group logs `iris-gateway-bridge: ... unavailable` and is skipped while the rest keeps working; Iris sees a 404 for the missing routes and falls back.
-- **Authentication.** Every route calls the gateway's own API-key check, so it accepts exactly the key the rest of `:8642` accepts. All routes except the approval routes refuse with 503 when the gateway offers no such check.
+- **Authentication.** Every route calls the gateway's own API-key check, so it accepts exactly the key the rest of `:8642` accepts, and refuses with 503 when the gateway offers no such check.
 - **Answers.** Most routes include `"bridge": { "version": 1 }` and report errors as `{ "error": { "message", "type": "iris_bridge_error", "code" } }`. The `type` is how Iris tells a real "not found" from a gateway without the route. Starting in `0.14.0`, `GET /api/iris/approvals` and WS `plugin.iris-gateway-bridge.approvals` include `"bridge": { "version": 1, "plugin_version": "<version>", "fingerprint": "<sha256>" }` (`bridge_info.py`), capturing the `plugin.yaml` version and a line-ending-insensitive SHA-256 digest of the plugin's top-level `.py` files when the plugin loads so Iris can detect outdated copies on any host or named profile. The account pool routes report `bridge_api_version: 1` instead, and the account pool and approval routes send errors without `type`.
 
 ## Route Index
@@ -125,7 +125,7 @@ Lets Iris act as one approval center for every turn that waits for a tool approv
 
 - The list comes from the profile's live session authority. A gateway without one lists nothing, and answering returns `503` (`authority_unavailable`).
 - An answer is checked against what is still pending first: one that was already answered returns `409` (`approval_not_pending`). Other failures return `400` (`invalid_json`, `invalid_params`) or `409` (`attach_failed`, `approval_respond_failed`).
-- Both routes use the gateway's API-key check when the gateway provides one. Unlike the other routes they do not refuse when it is missing.
+- Both routes require the gateway's API-key check and refuse with `503` (`auth_unavailable`) when the gateway offers no such check.
 
 ## Running Sessions Route
 
