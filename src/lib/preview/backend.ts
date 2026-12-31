@@ -11,6 +11,7 @@
  */
 import type { FilePreview } from '../artifacts';
 import type { SessionCompactionEvent } from '../compaction.svelte';
+import type { SubagentEventEnvelope, SubagentRosterRow } from '../subagents';
 import type {
   AgentConfig,
   AgentSettings,
@@ -130,11 +131,36 @@ interface PreviewTask {
   tickIndex: number;
 }
 
+interface PreviewSubagent {
+  subagentId: string;
+  agentId: string;
+  sessionId: string;
+  childSessionId: string;
+  delegationId: string;
+  goal: string;
+  model: string;
+  provider: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
+  live: boolean;
+  acceptingSteer: boolean;
+  toolCount: number;
+  lastTool?: string;
+  summary?: string;
+  durationSeconds?: number;
+  startedAt: number;
+  endedAt?: number;
+  messages: PersistedMessage[];
+  nextMessageId: number;
+  tailLines: string[];
+  timers: Array<ReturnType<typeof setTimeout>>;
+}
+
 interface PreviewState {
   config: IrisConfig;
   sessions: StoredSession[];
   jobs: JobRecord[];
   tasks: PreviewTask[];
+  subagents: Map<string, PreviewSubagent[]>;
   /** Approvals of turns another client started. */
   approvals: GatewayPendingApproval[];
   runs: Map<string, PreviewRun>;
@@ -170,9 +196,94 @@ function parsedSchedule(text: string): Record<string, unknown> {
   return { kind: 'cron', expr: text };
 }
 
+function freshSubagents(now: number): Map<string, PreviewSubagent[]> {
+  const startedAt = now - 360;
+  const endedAt = now - 342;
+  const worker: PreviewSubagent = {
+    subagentId: 'sub-preview-theme',
+    agentId: 'agent-alpha',
+    sessionId: 'session-dark-mode',
+    childSessionId: 'child-preview-theme',
+    delegationId: 'del-preview-1',
+    goal: 'Audit the theme tokens for contrast regressions',
+    model: 'claude-fable-5-2',
+    provider: 'anthropic',
+    status: 'completed',
+    live: false,
+    acceptingSteer: false,
+    toolCount: 2,
+    lastTool: 'read_file',
+    summary: 'Checked dark tokens; asked whether to include high-contrast surfaces.',
+    durationSeconds: 18,
+    startedAt,
+    endedAt,
+    messages: [
+      {
+        id: 1,
+        role: 'user',
+        content: 'Audit the theme tokens for contrast regressions',
+        timestamp: startedAt,
+      },
+      {
+        id: 2,
+        role: 'assistant',
+        content: '',
+        timestamp: startedAt + 3,
+        tool_calls: [
+          {
+            id: 'call-preview-1',
+            function: { name: 'read_file', arguments: '{"path":"/workspace/demo-app/src/theme.css"}' },
+          },
+        ],
+      },
+      {
+        id: 3,
+        role: 'tool',
+        tool_call_id: 'call-preview-1',
+        content: '{"output":"Read 84 lines"}',
+        timestamp: startedAt + 5,
+      },
+      {
+        id: 4,
+        role: 'assistant',
+        content:
+          'All primary text pairs pass AA contrast in dusk mode. Should I also audit the high-contrast theme overrides?',
+        timestamp: endedAt,
+      },
+    ],
+    nextMessageId: 5,
+    tailLines: [
+      '$ read_file /workspace/demo-app/src/theme.css',
+      'Checked 14 foreground/background token pairs.',
+      'Returned with follow-up question.',
+    ],
+    timers: [],
+  };
+  return new Map([[`${worker.agentId}::${worker.sessionId}`, [worker]]]);
+}
+
+function agentHasSubagentFixture(agentId: string): boolean {
+  const prefix = `${agentId}::`;
+  for (const key of state.subagents.keys()) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+function agentUsesNativeSession(agentId: string): boolean {
+  if (!agentHasSubagentFixture(agentId)) return false;
+  const agent = state.config.agents.find((a) => a.id === agentId);
+  const host = agent ? state.config.hosts.find((h) => h.id === agent.hostId) : null;
+  return host?.sessionConnection !== 'api';
+}
+
 function freshState(): PreviewState {
   const now = nowSecs();
   const config = previewConfig();
+  const subagents = freshSubagents(now);
+  const nativeAgents = new Set(
+    [...subagents.keys()].map((key) => key.slice(0, key.indexOf('::'))).filter(Boolean),
+  );
   const seen: Record<string, unknown> = {};
   const sessions = SAMPLE_SESSIONS.map((sample): StoredSession => {
     const updatedAt = now - sample.minutesAgo * 60;
@@ -198,7 +309,7 @@ function freshState(): PreviewState {
       archived: sample.archived === true,
       createdAt: updatedAt - messages.length * 40 - 120,
       updatedAt,
-      source: sample.source ?? 'api_server',
+      source: sample.source ?? (nativeAgents.has(sample.agentId) ? 'local' : 'api_server'),
       messages,
       nextMessageId: messages.length + 1,
     };
@@ -309,6 +420,7 @@ function freshState(): PreviewState {
     sessions,
     jobs,
     tasks: freshTasks(now),
+    subagents,
     approvals: SAMPLE_APPROVALS.map((approval) => ({ ...approval })),
     runs: new Map(),
     localSessionState: null,
@@ -344,6 +456,9 @@ let state: PreviewState = freshState();
 /** Test-only: forget every change and stop scripted replies that are still streaming. */
 export function _resetPreviewBackendForTest(): void {
   for (const run of state.runs.values()) run.timers.forEach(clearTimeout);
+  for (const list of state.subagents.values()) {
+    for (const worker of list) worker.timers.forEach(clearTimeout);
+  }
   state = freshState();
   emit = () => {};
 }
@@ -461,7 +576,7 @@ function copySession(source: StoredSession, messages: PersistedMessage[]): Store
     titleSource: source.title ? 'derived' : null,
     pinned: false,
     archived: false,
-    source: 'api_server',
+    source: agentUsesNativeSession(source.agentId) ? 'local' : 'api_server',
     createdAt: now,
     updatedAt: now,
     messages: messages.map((m) => ({ ...m, session_id: id })),
@@ -1445,14 +1560,22 @@ const handlers: Record<string, Handler> = {
     };
   },
   get_session_links: () =>
-    state.config.agents.map((agent) => ({
-      agentId: agent.id,
-      hostId: agent.hostId,
-      mode: 'api',
-      state: 'off',
-      detail: null,
-    })),
-  watch_session: () => false,
+    state.config.agents.map((agent) => {
+      const native = agentUsesNativeSession(agent.id);
+      return {
+        agentId: agent.id,
+        hostId: agent.hostId,
+        mode: native ? 'session' : 'api',
+        state: native ? 'connected' : 'off',
+        detail: null,
+      };
+    }),
+  watch_session: ({ agentId, sessionId }) => {
+    const id = String(agentId ?? '');
+    if (!agentUsesNativeSession(id)) return false;
+    if (sessionId == null || sessionId === '') return true;
+    return state.subagents.has(`${id}::${String(sessionId)}`);
+  },
   list_running_sessions: () =>
     [...state.runs.values()]
       .filter((run) => run.status === 'running')
@@ -1617,7 +1740,7 @@ const handlers: Record<string, Handler> = {
       archived: false,
       createdAt: now,
       updatedAt: now,
-      source: str(req.source) ?? 'api_server',
+      source: str(req.source) ?? (agentUsesNativeSession(agent.id) ? 'local' : 'api_server'),
       messages: [],
       nextMessageId: 1,
     };
@@ -1797,17 +1920,261 @@ const handlers: Record<string, Handler> = {
       outputTokens: null,
     };
   },
-  list_session_subagents: ({ sessionId }) => ({ supported: false, sessionId, subagents: [] }),
-  get_subagent_tail: ({ subagentId }) => ({ subagentId, available: false, text: '', truncated: false }),
-  get_subagent_transcript: ({ sessionId, subagentId }) => ({
-    sessionId,
-    subagentId,
-    childSessionId: null,
-    available: false,
-    running: false,
-    nextCursor: null,
-    messages: [],
-  }),
+  list_session_subagents: ({ agentId, sessionId }) => {
+    const key = `${String(agentId ?? '')}::${String(sessionId ?? '')}`;
+    const list = state.subagents.get(key) ?? [];
+    const subagents: SubagentRosterRow[] = list.map((w) => ({
+      subagentId: w.subagentId,
+      childSessionId: w.childSessionId,
+      delegationId: w.delegationId,
+      depth: 0,
+      goal: w.goal,
+      model: w.model,
+      provider: w.provider,
+      status: w.status,
+      live: w.live,
+      acceptingSteer: w.acceptingSteer,
+      toolCount: w.toolCount,
+      lastTool: w.lastTool,
+      summary: w.summary,
+      durationSeconds: w.durationSeconds,
+      startedAt: w.startedAt,
+      endedAt: w.endedAt,
+    }));
+    return { supported: true, sessionId: String(sessionId ?? ''), subagents };
+  },
+  get_subagent_tail: ({ agentId, sessionId, subagentId }) => {
+    const key = `${String(agentId ?? '')}::${String(sessionId ?? '')}`;
+    const worker = (state.subagents.get(key) ?? []).find((w) => w.subagentId === subagentId);
+    if (!worker) {
+      return { subagentId: String(subagentId ?? ''), available: false, text: '', truncated: false };
+    }
+    return {
+      subagentId: worker.subagentId,
+      available: true,
+      text: worker.tailLines.join('\n'),
+      truncated: false,
+    };
+  },
+  get_subagent_transcript: ({ agentId, sessionId, subagentId }) => {
+    const key = `${String(agentId ?? '')}::${String(sessionId ?? '')}`;
+    const worker = (state.subagents.get(key) ?? []).find((w) => w.subagentId === subagentId);
+    if (!worker) {
+      return {
+        sessionId: String(sessionId ?? ''),
+        subagentId: String(subagentId ?? ''),
+        childSessionId: null,
+        available: false,
+        running: false,
+        nextCursor: null,
+        messages: [],
+      };
+    }
+    return {
+      sessionId: worker.sessionId,
+      subagentId: worker.subagentId,
+      childSessionId: worker.childSessionId,
+      available: true,
+      running: worker.live,
+      nextCursor: null,
+      messages: clone(worker.messages),
+    };
+  },
+  steer_subagent: ({ agentId, sessionId, subagentId, text }) => {
+    const key = `${String(agentId ?? '')}::${String(sessionId ?? '')}`;
+    const worker = (state.subagents.get(key) ?? []).find((w) => w.subagentId === subagentId);
+    const body = String(text ?? '').trim();
+    if (!worker || !worker.live || !worker.acceptingSteer || !body) {
+      return { status: 'rejected', subagentId: String(subagentId ?? ''), text: body };
+    }
+    worker.tailLines.push(`[steer] ${body}`);
+    return { status: 'queued', subagentId: worker.subagentId, text: body };
+  },
+  stop_subagent: ({ agentId, sessionId, subagentId }) => {
+    const key = `${String(agentId ?? '')}::${String(sessionId ?? '')}`;
+    const worker = (state.subagents.get(key) ?? []).find((w) => w.subagentId === subagentId);
+    if (!worker || !worker.live) {
+      return { found: false, subagentId: String(subagentId ?? '') };
+    }
+    worker.timers.forEach(clearTimeout);
+    worker.timers = [];
+    worker.status = 'interrupted';
+    worker.live = false;
+    worker.acceptingSteer = false;
+    worker.endedAt = nowSecs();
+    worker.summary = 'Stopped by user.';
+    const env: SubagentEventEnvelope = {
+      agentId: worker.agentId,
+      sessionId: worker.sessionId,
+      event: {
+        event: 'subagent.complete',
+        subagent_id: worker.subagentId,
+        delegation_id: worker.delegationId,
+        status: 'interrupted',
+        summary: worker.summary,
+      },
+    };
+    emit('iris://subagent-event', env);
+    return { found: true, subagentId: worker.subagentId };
+  },
+  continue_subagent: ({ agentId, sessionId, subagentId, text }) => {
+    const key = `${String(agentId ?? '')}::${String(sessionId ?? '')}`;
+    const sid = String(subagentId ?? '');
+    const body = String(text ?? '').trim();
+    if (!body) {
+      return {
+        status: 'rejected',
+        subagentId: sid,
+        text: body,
+        reason: 'Reply text cannot be empty.',
+      };
+    }
+    const worker = (state.subagents.get(key) ?? []).find((w) => w.subagentId === sid);
+    if (!worker) {
+      return {
+        status: 'rejected',
+        subagentId: sid,
+        text: body,
+        reason: `No finished subagent '${sid}' can be continued in this session.`,
+      };
+    }
+    if (worker.live) {
+      return {
+        status: 'rejected',
+        subagentId: worker.subagentId,
+        text: body,
+        reason: `Subagent '${worker.subagentId}' is still running: steer it instead.`,
+      };
+    }
+    worker.timers.forEach(clearTimeout);
+    worker.timers = [];
+    const delegationId = nextId('del-preview');
+    const started = nowSecs();
+    worker.delegationId = delegationId;
+    worker.status = 'queued';
+    worker.live = true;
+    worker.acceptingSteer = false;
+    worker.endedAt = undefined;
+    worker.durationSeconds = undefined;
+    worker.summary = undefined;
+    worker.messages.push({
+      id: worker.nextMessageId++,
+      role: 'user',
+      content: body,
+      timestamp: started,
+    });
+    worker.tailLines.push(`> Follow-up: ${body}`);
+
+    const push = (event: Record<string, unknown>) => {
+      const env: SubagentEventEnvelope = {
+        agentId: worker.agentId,
+        sessionId: worker.sessionId,
+        event,
+      };
+      emit('iris://subagent-event', env);
+    };
+
+    push({
+      event: 'subagent.spawn_requested',
+      subagent_id: worker.subagentId,
+      delegation_id: delegationId,
+      goal: worker.goal,
+      model: worker.model,
+      provider: worker.provider,
+    });
+
+    const at = (ms: number, fn: () => void) => {
+      worker.timers.push(
+        setTimeout(() => {
+          if (worker.live) fn();
+        }, ms),
+      );
+    };
+
+    at(120, () => {
+      worker.status = 'running';
+      worker.acceptingSteer = true;
+      push({
+        event: 'subagent.start',
+        subagent_id: worker.subagentId,
+        child_session_id: worker.childSessionId,
+        delegation_id: delegationId,
+        model: worker.model,
+        provider: worker.provider,
+      });
+    });
+    at(360, () => {
+      const toolAt = nowSecs();
+      const callId = `${delegationId}-call-1`;
+      worker.toolCount += 1;
+      worker.lastTool = 'read_file';
+      worker.messages.push(
+        {
+          id: worker.nextMessageId++,
+          role: 'assistant',
+          content: '',
+          timestamp: toolAt,
+          tool_calls: [
+            {
+              id: callId,
+              function: {
+                name: 'read_file',
+                arguments: '{"path":"/workspace/demo-app/src/theme-high-contrast.css"}',
+              },
+            },
+          ],
+        },
+        {
+          id: worker.nextMessageId++,
+          role: 'tool',
+          tool_call_id: callId,
+          content: '{"output":"Read 48 lines — all contrast pairs >= 7:1"}',
+          timestamp: toolAt + 1,
+        },
+      );
+      worker.tailLines.push('$ read_file /workspace/demo-app/src/theme-high-contrast.css');
+      push({
+        event: 'subagent.tool',
+        subagent_id: worker.subagentId,
+        delegation_id: delegationId,
+        tool_name: 'read_file',
+        tool_preview: '/workspace/demo-app/src/theme-high-contrast.css',
+        tool_count: worker.toolCount,
+      });
+    });
+    at(720, () => {
+      const reply = `Followed up on "${body}": verified the remaining overrides and confirmed no contrast regressions.`;
+      const ended = nowSecs();
+      worker.status = 'completed';
+      worker.live = false;
+      worker.acceptingSteer = false;
+      worker.endedAt = ended;
+      worker.durationSeconds = Math.max(1, ended - started);
+      worker.summary = reply;
+      worker.messages.push({
+        id: worker.nextMessageId++,
+        role: 'assistant',
+        content: reply,
+        timestamp: ended,
+      });
+      worker.tailLines.push('Continued run completed.');
+      push({
+        event: 'subagent.complete',
+        subagent_id: worker.subagentId,
+        delegation_id: delegationId,
+        status: 'completed',
+        summary: reply,
+        duration_seconds: worker.durationSeconds,
+      });
+    });
+
+    return {
+      status: 'dispatched',
+      subagentId: worker.subagentId,
+      delegationId,
+      text: body,
+    };
+  },
 
   // Background tasks
   list_background_tasks: ({ agentId, sessionId, includeExited }) =>

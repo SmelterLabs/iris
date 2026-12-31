@@ -385,12 +385,12 @@ describe('right-click on a sub-agent pill', () => {
     expect(menuItemById('copy-output')!.getAttribute('aria-disabled')).toBe('true');
   });
 
-  it('hides Steer and Stop on a worker that has finished, and copies what it returned', async () => {
+  it('offers Reply, hides Steer and Stop on a worker that has finished, and copies what it returned', async () => {
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
     render([running(), returned()], { onCompare: vi.fn() });
     rightClick(pill('sub-b'));
-    expect(menuLabels()).toEqual(['Open stream', 'Compare…', 'Copy output']);
+    expect(menuLabels()).toEqual(['Open stream', 'Reply…', 'Compare…', 'Copy output']);
     chooseMenuItem('copy-output');
     await Promise.resolve();
     expect(writeText).toHaveBeenCalledExactlyOnceWith('Coverage looks solid across 14 suites.');

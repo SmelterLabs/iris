@@ -170,7 +170,7 @@ describe('right-click on a sub-agent row', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();
     rightClick(row('sub-b'));
-    expect(menuLabels()).toEqual(['Open stream', 'Compare…', 'Copy output']);
+    expect(menuLabels()).toEqual(['Open stream', 'Reply…', 'Compare…', 'Copy output']);
   });
 
   it('opens the stream of the sub-agent', () => {

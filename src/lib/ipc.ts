@@ -600,6 +600,7 @@ export async function getSessionLinks(): Promise<SessionLinkStatus[]> {
 import type { SessionCompactionEvent } from './compaction.svelte';
 import type {
   SubagentEventEnvelope,
+  SubagentContinueResponse,
   SubagentListResponse,
   SubagentSteerResponse,
   SubagentStopResponse,
@@ -746,6 +747,20 @@ export async function steerSubagent(
   text: string,
 ): Promise<SubagentSteerResponse> {
   return invokeCommand<SubagentSteerResponse>('steer_subagent', {
+    agentId,
+    sessionId,
+    subagentId,
+    text,
+  });
+}
+
+export async function continueSubagent(
+  agentId: string,
+  sessionId: string,
+  subagentId: string,
+  text: string,
+): Promise<SubagentContinueResponse> {
+  return invokeCommand<SubagentContinueResponse>('continue_subagent', {
     agentId,
     sessionId,
     subagentId,

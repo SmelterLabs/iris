@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runOfLastResult } from '../chatJobs';
 import type { GpuDevice } from '../gpuStatus';
 import type { LocalModelList, LocalModelPlan } from '../localModels';
+import { isOlderApiChat, sessionConnectionAgents } from '../sessions';
 import type {
   AllJobsResponse,
   JobRecord,
@@ -14,6 +15,7 @@ import type {
   BackgroundTaskList,
   BackgroundTaskOutput,
   RunStreamPayload,
+  SessionLinkStatus,
   SessionSummary,
 } from '../types';
 import {
@@ -748,5 +750,82 @@ describe('the Preview mode backend', () => {
       .find((json) => json?.event === 'run.completed')!;
     expect(completed.runtime?.model).toBe(fallback.to.model);
     expect(completed.runtime?.requested?.model).toBe(fallback.from.model);
+  });
+
+  it('continues a finished sample sub-agent on the same subagentId and streams lifecycle events', async () => {
+    const subEvents: Array<{ agentId: string; sessionId: string; event: Record<string, unknown> }> = [];
+    connectPreviewEvents((name, payload) => {
+      if (name === 'iris://subagent-event') {
+        subEvents.push(payload as { agentId: string; sessionId: string; event: Record<string, unknown> });
+      }
+    });
+
+    const initial = await call<{ supported: boolean; subagents: Array<{ subagentId: string; status: string; live: boolean }> }>(
+      'list_session_subagents',
+      { agentId: 'agent-alpha', sessionId: 'session-dark-mode' },
+    );
+    expect(initial.supported).toBe(true);
+    expect(initial.subagents.length).toBeGreaterThanOrEqual(1);
+    const workerId = initial.subagents[0].subagentId;
+    expect(initial.subagents[0].status).toBe('completed');
+    expect(initial.subagents[0].live).toBe(false);
+
+    const dispatched = await call<{ status: string; subagentId: string; delegationId?: string; text: string }>(
+      'continue_subagent',
+      {
+        agentId: 'agent-alpha',
+        sessionId: 'session-dark-mode',
+        subagentId: workerId,
+        text: 'Yes, check high-contrast tokens too',
+      },
+    );
+    expect(dispatched.status).toBe('dispatched');
+    expect(dispatched.subagentId).toBe(workerId);
+    expect(dispatched.delegationId).toBeTruthy();
+
+    // Continuing a worker that is already running is rejected.
+    const whileLive = await call<{ status: string; reason?: string }>('continue_subagent', {
+      agentId: 'agent-alpha',
+      sessionId: 'session-dark-mode',
+      subagentId: workerId,
+      text: 'Second prompt',
+    });
+    expect(whileLive.status).toBe('rejected');
+    expect(whileLive.reason).toContain('still running');
+
+    await vi.runAllTimersAsync();
+
+    expect(subEvents.map((e) => e.event.event)).toEqual([
+      'subagent.spawn_requested',
+      'subagent.start',
+      'subagent.tool',
+      'subagent.complete',
+    ]);
+    expect(subEvents.every((e) => e.event.subagent_id === workerId)).toBe(true);
+
+    const transcript = await call<{ available: boolean; running: boolean; messages: Array<{ role: string; content: string }> }>(
+      'get_subagent_transcript',
+      { agentId: 'agent-alpha', sessionId: 'session-dark-mode', subagentId: workerId },
+    );
+    expect(transcript.available).toBe(true);
+    expect(transcript.running).toBe(false);
+    expect(transcript.messages.some((m) => m.role === 'user' && m.content.includes('high-contrast'))).toBe(true);
+    expect(transcript.messages[transcript.messages.length - 1].role).toBe('assistant');
+  });
+
+  it('scopes native session links and watch_session to the sub-agent fixture without marking sample chats as older API chats', async () => {
+    const links = await call<SessionLinkStatus[]>('get_session_links');
+    expect(links.find((l) => l.agentId === 'agent-alpha')).toMatchObject({ mode: 'session', state: 'connected' });
+    expect(links.find((l) => l.agentId === 'agent-beta')).toMatchObject({ mode: 'api', state: 'off' });
+    expect(links.find((l) => l.agentId === 'agent-gamma')).toMatchObject({ mode: 'api', state: 'off' });
+
+    expect(await call<boolean>('watch_session', { agentId: 'agent-alpha', sessionId: 'session-dark-mode' })).toBe(true);
+    expect(await call<boolean>('watch_session', { agentId: 'agent-alpha', sessionId: 'session-flaky-checkout' })).toBe(false);
+    expect(await call<boolean>('watch_session', { agentId: 'agent-beta', sessionId: 'session-migration-guide' })).toBe(false);
+    expect(await call<boolean>('watch_session', { agentId: 'agent-gamma', sessionId: 'session-ingest-triage' })).toBe(false);
+
+    const connectionAgents = sessionConnectionAgents(links);
+    const sessions = await listSessions();
+    expect(sessions.some((s) => isOlderApiChat(s, connectionAgents))).toBe(false);
   });
 });

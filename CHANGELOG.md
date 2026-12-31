@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Reply to finished sub-agents:** After a sub-agent returns, fails, or is stopped, its detail pane in the **Agents** tab keeps a **Reply** box so you can answer a follow-up question or ask it to keep working on the same conversation instead of starting a new worker from scratch. Right-clicking a finished sub-agent pill or row also offers **Reply…** to open its stream and focus the box, any draft you were typing when a live sub-agent finishes stays in place as **Steer** switches to **Reply**, and the stream pane renders the full multi-turn back-and-forth (assigned task, steers, follow-ups, reasoning, tool calls, and replies). Requires the Iris gateway bridge plugin `0.16.0` on the host (and a Hermes version with sub-agent continuation support); older gateways show a clear update notice instead of failing.
+
 ## [0.7.0] - 2026-12-30
 
 ### Added

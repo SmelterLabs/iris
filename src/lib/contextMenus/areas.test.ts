@@ -258,7 +258,14 @@ describe('the status bar', () => {
 });
 
 describe('a sub-agent', () => {
-  const actions = () => ({ open: vi.fn(), steer: vi.fn(), stop: vi.fn(), compare: vi.fn(), copyOutput: vi.fn() });
+  const actions = () => ({
+    open: vi.fn(),
+    steer: vi.fn(),
+    reply: vi.fn(),
+    stop: vi.fn(),
+    compare: vi.fn(),
+    copyOutput: vi.fn(),
+  });
   const live = { subagentId: 'sub-a', live: true, acceptingSteer: true, summary: undefined };
   const done = { subagentId: 'sub-b', live: false, acceptingSteer: false, summary: 'Coverage looks solid.' };
 
@@ -271,10 +278,17 @@ describe('a sub-agent', () => {
     expect(find(items, 'copy-output')).toMatchObject({ disabled: true });
   });
 
-  it('hides Steer and Stop for a worker that has finished', () => {
+  it('offers Reply and hides Steer and Stop for a worker that has finished', () => {
     const items = subagentMenuItems({ worker: done, supported: true, workerCount: 2 }, actions());
-    expect(labels(items)).toEqual(['Open stream', 'Compare…', 'Copy output']);
+    expect(labels(items)).toEqual(['Open stream', 'Reply…', 'Compare…', 'Copy output']);
+    expect(find(items, 'reply')?.disabled).toBe(false);
     expect(find(items, 'copy-output')?.disabled).toBe(false);
+
+    const legacyDone = subagentMenuItems({ worker: done, supported: false, workerCount: 1 }, actions());
+    expect(find(legacyDone, 'reply')).toMatchObject({
+      disabled: true,
+      title: SUBAGENT_NEEDS_SESSION_CONNECTION,
+    });
   });
 
   it('shows Steer and Stop off, with the reason, on a host without the session connection', () => {

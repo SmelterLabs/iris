@@ -138,6 +138,136 @@ describe('buildSubagentStream', () => {
     );
     expect(view.output).toBe('Verification is the constraint.');
     expect(view.steps).toEqual([]);
+    expect(view.turns).toHaveLength(1);
+    expect(view.turns[0].output).toBe('Verification is the constraint.');
+  });
+
+  it('preserves multi-turn follow-ups, steers, and earlier replies in chronological turn order', () => {
+    const multi: PersistedMessage[] = [
+      { id: 1, role: 'user', content: 'Audit the reconnect logic', timestamp: 100 },
+      {
+        id: 2,
+        role: 'assistant',
+        content: '',
+        reasoning: 'Check transport backoff first.',
+        timestamp: 101,
+        tool_calls: [{ id: 'c1', function: { name: 'read_file', arguments: '{"path":"src/transport.ts"}' } }],
+      },
+      { id: 3, role: 'tool', tool_call_id: 'c1', content: 'ok', timestamp: 102 },
+      { id: 4, role: 'user', display_kind: 'steer', content: 'Also check jitter', timestamp: 103 },
+      {
+        id: 5,
+        role: 'assistant',
+        content: '',
+        timestamp: 104,
+        tool_calls: [{ id: 'c2', function: { name: 'search_files', arguments: '{"pattern":"jitter"}' } }],
+      },
+      { id: 6, role: 'tool', tool_call_id: 'c2', content: '1 match', timestamp: 105 },
+      { id: 7, role: 'assistant', content: 'Backoff is capped. Should I inspect retry timers too?', timestamp: 106 },
+      { id: 8, role: 'user', content: 'Yes, inspect retry timers as well.', timestamp: 200 },
+      {
+        id: 9,
+        role: 'assistant',
+        content: '',
+        reasoning: 'Inspecting timer cleanup paths.',
+        timestamp: 201,
+        tool_calls: [{ id: 'c3', function: { name: 'read_file', arguments: '{"path":"src/timers.ts"}' } }],
+      },
+      { id: 10, role: 'tool', tool_call_id: 'c3', content: 'clean', timestamp: 203 },
+      { id: 11, role: 'assistant', content: 'Retry timers clean up cleanly on unmount.', timestamp: 205 },
+    ];
+
+    const finished = buildSubagentStream(
+      worker({ status: 'completed', live: false, toolCount: 3 }),
+      multi,
+    );
+    expect(finished.task).toBe('Audit the reconnect logic');
+    expect(finished.output).toBe('Retry timers clean up cleanly on unmount.');
+    expect(finished.steps.map((s) => s.name)).toEqual(['read_file', 'search_files', 'read_file']);
+    expect(finished.turns).toHaveLength(3);
+    expect(finished.turns[0]).toMatchObject({
+      initial: true,
+      steer: false,
+      prompt: 'Audit the reconnect logic',
+      reasoning: 'Check transport backoff first.',
+      output: '',
+    });
+    expect(finished.turns[0].steps.map((s) => s.name)).toEqual(['read_file']);
+    expect(finished.turns[1]).toMatchObject({
+      initial: false,
+      steer: true,
+      prompt: 'Also check jitter',
+      output: 'Backoff is capped. Should I inspect retry timers too?',
+    });
+    expect(finished.turns[1].steps.map((s) => s.name)).toEqual(['search_files']);
+    expect(finished.turns[2]).toMatchObject({
+      initial: false,
+      steer: false,
+      prompt: 'Yes, inspect retry timers as well.',
+      reasoning: 'Inspecting timer cleanup paths.',
+      output: 'Retry timers clean up cleanly on unmount.',
+    });
+    expect(finished.turns[2].steps.map((s) => s.name)).toEqual(['read_file']);
+
+    // While the continued turn is actively running, earlier replies stay readable and live steps land on the latest turn.
+    const activeContinued = buildSubagentStream(
+      worker({
+        status: 'running',
+        live: true,
+        toolCount: 4,
+        lastThinking: 'Checking edge cases',
+        recentTools: [
+          { tool: 'read_file', preview: 'src/timers.ts', at: NOW - 2000 },
+          { tool: 'terminal', preview: 'pnpm test', at: NOW - 500 },
+        ],
+      }),
+      multi.slice(0, 10),
+    );
+    expect(activeContinued.output).toBe('');
+    expect(activeContinued.turns[1].output).toBe('Backoff is capped. Should I inspect retry timers too?');
+    expect(activeContinued.turns[2].output).toBe('');
+    expect(activeContinued.turns[2].reasoning).toBe('Checking edge cases');
+    expect(activeContinued.turns[2].steps.map((s) => [s.name, s.state])).toEqual([
+      ['read_file', 'done'],
+      ['terminal', 'running'],
+    ]);
+  });
+
+  it('keeps worker.goal as the assigned task when a partial page starts on a follow-up message', () => {
+    const partialPage: PersistedMessage[] = [
+      { id: 201, role: 'user', content: 'Yes, inspect retry timers as well.', timestamp: 200 },
+      {
+        id: 202,
+        role: 'assistant',
+        content: '',
+        timestamp: 201,
+        tool_calls: [{ id: 'c3', function: { name: 'read_file', arguments: '{"path":"src/timers.ts"}' } }],
+      },
+      { id: 203, role: 'tool', tool_call_id: 'c3', content: 'clean', timestamp: 203 },
+      { id: 204, role: 'assistant', content: 'Retry timers clean up cleanly on unmount.', timestamp: 205 },
+    ];
+    const view = buildSubagentStream(
+      worker({ status: 'completed', live: false, toolCount: 24 }),
+      partialPage,
+      { complete: false },
+    );
+    expect(view.task).toBe('Audit the reconnect logic');
+    expect(view.output).toBe('Retry timers clean up cleanly on unmount.');
+    expect(view.turns).toHaveLength(2);
+    expect(view.turns[0]).toMatchObject({
+      initial: true,
+      steer: false,
+      prompt: 'Audit the reconnect logic',
+      steps: [],
+      output: '',
+    });
+    expect(view.turns[1]).toMatchObject({
+      initial: false,
+      steer: false,
+      prompt: 'Yes, inspect retry timers as well.',
+      output: 'Retry timers clean up cleanly on unmount.',
+    });
+    expect(view.turns[1].steps.map((s) => s.name)).toEqual(['read_file']);
   });
 });
 

@@ -13,6 +13,8 @@ the gateway event loop, so these helpers reuse the exact profile-scoped logic of
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -555,6 +557,520 @@ def rpc_subagents_list(
     }
 
 
+def _nonempty_str(value: Any) -> Optional[str]:
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned:
+            return cleaned
+    return None
+
+
+def _profile_state_db(authority: Any) -> Path:
+    profile_id = getattr(authority, "profile_id", None)
+    if isinstance(profile_id, (str, Path)) and str(profile_id).strip():
+        candidate = Path(profile_id)
+        if candidate.is_dir():
+            return candidate / "state.db"
+    hermes_home = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+    return hermes_home / "state.db"
+
+
+def _stored_session_info(authority: Any, sid: str) -> Optional[dict[str, Any]]:
+    """Return minimal metadata if ``sid`` exists in this profile's session store, else None."""
+    persistence = getattr(authority, "persistence", None)
+    sessions_repo = getattr(persistence, "sessions", None)
+    get_session = getattr(sessions_repo, "get", None)
+    if callable(get_session):
+        try:
+            row = get_session(sid)
+            if row is not None:
+                if isinstance(row, dict):
+                    return {"id": sid, "source": row.get("source"), "session_key": row.get("session_key")}
+                return {
+                    "id": sid,
+                    "source": getattr(row, "source", None),
+                    "session_key": getattr(row, "session_key", None),
+                }
+        except Exception:
+            pass
+    db_path = _profile_state_db(authority)
+    if not db_path.is_file():
+        return None
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        try:
+            row = conn.execute("SELECT id, source FROM sessions WHERE id = ?", (sid,)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if row is None:
+            return None
+        return {"id": str(row["id"]), "source": row["source"], "session_key": None}
+    finally:
+        conn.close()
+
+
+def _make_session_ref(profile_id: Any, sid: str) -> Any:
+    try:
+        from gateway.session_contract import SessionRef
+
+        return SessionRef(profile_id, sid)
+    except Exception:
+        class _FallbackRef:
+            def __init__(self, pid: Any, session_id: str) -> None:
+                self.profile_id = pid
+                self.session_id = session_id
+
+        return _FallbackRef(profile_id, sid)
+
+
+def _resolve_physical_sid(authority: Any, ref: Any, sid: str, *, is_live: bool) -> str:
+    if not is_live:
+        return sid
+    try:
+        from gateway.session_ancillary import physical_target
+
+        target = physical_target(authority, ref)
+        if isinstance(target, str) and target.strip():
+            return target.strip()
+    except Exception:
+        pass
+    return sid
+
+
+def _build_continue_route_vars(
+    sid: str,
+    physical_sid: str,
+    live: Any,
+    stored: Optional[dict[str, Any]],
+    parent_agent: Any = None,
+) -> dict[str, Any]:
+    """Build ``set_session_vars`` kwargs matching Hermes's own completion routing."""
+    source = getattr(live, "source", None) if live is not None else None
+    route_key = str(
+        (getattr(live, "route", None) if live is not None else None)
+        or (stored.get("session_key") if isinstance(stored, dict) else None)
+        or getattr(parent_agent, "gateway_session_key", None)
+        or ""
+    ).strip()
+
+    parsed: dict[str, str] = {}
+    if route_key:
+        try:
+            from gateway.session import parse_session_key
+
+            parsed = parse_session_key(route_key) or {}
+        except Exception:
+            parsed = {}
+
+    raw_platform = getattr(source, "platform", None) if source is not None else None
+    if raw_platform is not None:
+        platform_val = str(getattr(raw_platform, "value", raw_platform) or "").strip()
+    else:
+        platform_val = str(
+            parsed.get("platform")
+            or (stored.get("source") if isinstance(stored, dict) else None)
+            or ""
+        ).strip()
+
+    is_api = platform_val == "api_server"
+    chat_id = str(
+        (getattr(source, "chat_id", None) if source is not None else None)
+        or parsed.get("chat_id")
+        or sid
+    ).strip()
+    route_vars: dict[str, Any] = {
+        "platform": platform_val,
+        "chat_id": chat_id,
+        "chat_type": str((getattr(source, "chat_type", None) if source is not None else None) or parsed.get("chat_type") or ""),
+        "thread_id": str((getattr(source, "thread_id", None) if source is not None else None) or parsed.get("thread_id") or ""),
+        "user_id": str((getattr(source, "user_id", None) if source is not None else None) or ""),
+        "user_name": str((getattr(source, "user_name", None) if source is not None else None) or ""),
+        "scope_id": str((getattr(source, "scope_id", None) if source is not None else None) or parsed.get("scope_id") or ""),
+        "session_key": route_key,
+        "session_id": physical_sid,
+        "ui_session_id": sid,
+        "async_delivery": not is_api,
+        "cron_session": "",
+    }
+    if is_api:
+        route_vars["session_history_delivery"] = "1"
+    return route_vars
+
+
+def _attach_live_subagent_relay(parent_agent: Any, live: Any, sid: str) -> None:
+    """Forward ``subagent.*`` progress from a stand-in parent to a live viewer's event stream."""
+    stream = getattr(live, "event_stream", None) if live is not None else None
+    publish = getattr(stream, "publish", None)
+    if not callable(publish):
+        return
+    show_reasoning = bool(getattr(live, "show_reasoning", False))
+
+    def _relay(name: Optional[str], preview: Any = None, **kwargs: Any) -> None:
+        event_type = kwargs.pop("event_type", None)
+        if not isinstance(event_type, str) or not event_type.startswith("subagent."):
+            return
+        if event_type == "subagent.text":
+            return
+        try:
+            from tui_gateway.tool_progress import _subagent_payload
+
+            payload = _subagent_payload(event_type, name, preview, kwargs, show_reasoning=show_reasoning)
+        except Exception:
+            payload = {k: v for k, v in kwargs.items() if v is not None}
+            if name:
+                payload["tool_name"] = name
+            if preview is not None:
+                payload["text"] = str(preview)
+        with contextlib.suppress(Exception):
+            publish(sid, payload, event_type=event_type, execution={})
+
+    parent_agent.tool_progress_callback = _relay
+
+
+def _lookup_subagent_resume_hints(db: Any, sub_id: str) -> dict[str, Any]:
+    """Read optional ``toolsets`` / ``sender_id`` hints for building a stand-in parent."""
+    coord = getattr(db, "coordination", None)
+    getter = getattr(coord, "get_subagent", None)
+    if callable(getter):
+        try:
+            got = getter(subagent_id=sub_id)
+            doc = getattr(got, "document", None) if got is not None else None
+            if isinstance(doc, dict):
+                return dict(doc)
+        except Exception:
+            pass
+    try:
+        from agent.subagents import registry
+
+        with registry._active_subagents_lock:
+            rec = registry._recent_subagents.get(sub_id)
+            if isinstance(rec, dict):
+                resume = rec.get("resume")
+                if isinstance(resume, dict):
+                    return dict(resume)
+    except Exception:
+        pass
+    return {}
+
+
+def _resolve_stand_in_source(runner: Any, live: Any, sid: str, route_vars: dict[str, Any]) -> Any:
+    if live is not None and getattr(live, "source", None) is not None:
+        return live.source
+    route_key = route_vars.get("session_key") or ""
+    if route_key:
+        builder = getattr(runner, "_build_process_event_source", None)
+        if callable(builder):
+            try:
+                src = builder({"session_key": route_key})
+                if src is not None:
+                    return src
+            except Exception:
+                pass
+    try:
+        from gateway.config import Platform
+        from gateway.session import SessionSource
+
+        platform = Platform.API_SERVER if route_vars.get("platform") == "api_server" else Platform.LOCAL
+        return SessionSource(platform=platform, chat_id=route_vars.get("chat_id") or sid)
+    except Exception:
+        return None
+
+
+def _normalize_continue_result(raw: Any, sub_id: str, text: str) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        data = raw
+    elif isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, TypeError):
+            return {
+                "status": "rejected",
+                "subagent_id": sub_id,
+                "text": text,
+                "reason": raw.strip() or "Sub-agent could not be continued.",
+            }
+        if not isinstance(parsed, dict):
+            return {
+                "status": "rejected",
+                "subagent_id": sub_id,
+                "text": text,
+                "reason": "Unexpected response from Hermes continuation.",
+            }
+        data = parsed
+    else:
+        return {
+            "status": "rejected",
+            "subagent_id": sub_id,
+            "text": text,
+            "reason": "Unexpected response from Hermes continuation.",
+        }
+
+    status = str(data.get("status") or "").strip().lower()
+    if status == "dispatched":
+        out: dict[str, Any] = {
+            "status": "dispatched",
+            "subagent_id": sub_id,
+            "text": text,
+        }
+        delegation_id = _nonempty_str(data.get("delegation_id"))
+        if delegation_id:
+            out["delegation_id"] = delegation_id
+        return out
+
+    reason = (
+        _nonempty_str(data.get("error"))
+        or _nonempty_str(data.get("reason"))
+        or _nonempty_str(data.get("note"))
+        or "Sub-agent could not be continued."
+    )
+    return {
+        "status": "rejected",
+        "subagent_id": sub_id,
+        "text": text,
+        "reason": reason,
+    }
+
+
+class _SessionRoutingError(RuntimeError):
+    """Raised when parent session routing cannot be bound before continuing a sub-agent."""
+
+
+def _bind_continue_session_vars(route_vars: dict[str, Any]) -> None:
+    """Reset and bind Hermes session context vars for continuation routing.
+
+    Tolerates an absent ``gateway.session_context`` module via ``ImportError``,
+    but fails closed on any runtime/signature error so a continuation is never
+    dispatched with blank routing.
+    """
+    try:
+        from gateway.session_context import reset_session_vars, set_session_vars
+    except ImportError:
+        return
+
+    try:
+        reset_session_vars()
+        set_session_vars(**route_vars)
+    except Exception as exc:
+        raise _SessionRoutingError(f"Could not bind parent session routing: {exc}") from exc
+
+
+def _invoke_continue_in_context(
+    continue_fn: Callable[..., Any],
+    sub_id: str,
+    text: str,
+    parent_agent: Any,
+    route_vars: dict[str, Any],
+) -> Any:
+    """Bind session routing in the current (freshly copied) context and dispatch ``continue_subagent``."""
+    _bind_continue_session_vars(route_vars)
+
+    approval_token = None
+    reset_key = None
+    session_key = str(route_vars.get("session_key") or "")
+    if session_key:
+        try:
+            from approval.context import reset_current_session_key, set_current_session_key
+
+            approval_token = set_current_session_key(session_key)
+            reset_key = reset_current_session_key
+        except Exception:
+            approval_token = None
+            reset_key = None
+    try:
+        return continue_fn(sub_id, text, parent_agent, background=True)
+    finally:
+        if approval_token is not None and callable(reset_key):
+            with contextlib.suppress(Exception):
+                reset_key(approval_token)
+
+
+def rpc_subagent_continue(
+    params: dict[str, Any], *, session_id: Optional[str] = None
+) -> dict[str, Any]:
+    sid = _nonempty_str(params.get("session_id")) or _nonempty_str(session_id)
+    sub_id = _nonempty_str(params.get("subagent_id"))
+    text = _nonempty_str(params.get("text"))
+    if not sid or not sub_id or not text:
+        raise ValueError("Expected non-empty 'session_id', 'subagent_id', and 'text'.")
+
+    try:
+        from agent.subagents.continuation import continue_subagent
+    except (ImportError, ModuleNotFoundError):
+        return {
+            "status": "unsupported",
+            "subagent_id": sub_id,
+            "text": text,
+            "reason": "This Hermes version does not support continuing finished sub-agents.",
+        }
+    if not callable(continue_subagent):
+        return {
+            "status": "unsupported",
+            "subagent_id": sub_id,
+            "text": text,
+            "reason": "This Hermes version does not support continuing finished sub-agents.",
+        }
+
+    authority = _active_authority()
+    if authority is None:
+        return {
+            "status": "rejected",
+            "subagent_id": sub_id,
+            "text": text,
+            "reason": "Session authority is not active on this gateway.",
+        }
+
+    sessions = getattr(authority, "sessions", None)
+    live = sessions.get(sid) if isinstance(sessions, dict) else None
+    stored: Optional[dict[str, Any]] = None
+    if live is None:
+        stored = _stored_session_info(authority, sid)
+        if stored is None:
+            return {
+                "status": "rejected",
+                "subagent_id": sub_id,
+                "text": text,
+                "reason": f"Session '{sid}' was not found in this profile.",
+            }
+
+    ref = _make_session_ref(getattr(authority, "profile_id", ""), sid)
+    if live is not None:
+        try:
+            from gateway.session_managed_worker import managed_policy
+
+            if managed_policy(authority, ref) is not None:
+                return {
+                    "status": "rejected",
+                    "subagent_id": sub_id,
+                    "text": text,
+                    "reason": "Continuing sub-agents is unavailable in managed worker sessions.",
+                }
+        except (ImportError, ModuleNotFoundError):
+            pass
+
+    physical_sid = _resolve_physical_sid(authority, ref, sid, is_live=live is not None)
+
+    parent_agent = None
+    if live is not None:
+        agent_fn = getattr(authority, "agent", None)
+        if callable(agent_fn):
+            try:
+                parent_agent = agent_fn(ref)
+            except KeyError:
+                parent_agent = None
+
+    if parent_agent is not None:
+        route_vars = _build_continue_route_vars(sid, physical_sid, live, stored, parent_agent)
+        try:
+            raw = contextvars.copy_context().run(
+                _invoke_continue_in_context, continue_subagent, sub_id, text, parent_agent, route_vars
+            )
+        except _SessionRoutingError as exc:
+            logger.warning("iris-gateway-bridge: subagent_continue routing failed for %s: %s", sub_id, exc)
+            return {
+                "status": "rejected",
+                "subagent_id": sub_id,
+                "text": text,
+                "reason": str(exc),
+            }
+        return _normalize_continue_result(raw, sub_id, text)
+
+    # Parent session is stored in this profile but has no resident agent in memory:
+    # construct a stand-in parent using Hermes's own continuation/auto-resume helpers.
+    runner = getattr(authority, "runner", None)
+    if runner is None:
+        return {
+            "status": "rejected",
+            "subagent_id": sub_id,
+            "text": text,
+            "reason": "Parent session is not loaded and this gateway cannot construct a stand-in parent.",
+        }
+
+    route_vars = _build_continue_route_vars(sid, physical_sid, live, stored)
+
+    def _run_with_stand_in() -> Any:
+        _bind_continue_session_vars(route_vars)
+
+        route_key = str(route_vars.get("session_key") or "")
+        if route_key:
+            with contextlib.suppress(Exception):
+                from gateway.session_local_recovery import restore_completion_route
+
+                restore_completion_route(runner, route_key)
+
+        source = _resolve_stand_in_source(runner, live, sid, route_vars)
+        policy = None
+        policy_ctx: Any = contextlib.nullcontext()
+        try:
+            from gateway.session_policy import policy_for_source, policy_scope
+
+            if source is not None:
+                policy = policy_for_source(runner, source)
+                if policy is not None:
+                    policy_ctx = policy_scope(policy, authority=authority)
+        except Exception:
+            policy = None
+            policy_ctx = contextlib.nullcontext()
+
+        db_ctx: Any = contextlib.nullcontext(getattr(authority, "persistence", None))
+        try:
+            from persistence_assembly import open_persistence, profile_scope
+
+            db_ctx = open_persistence(profile_scope())
+        except Exception:
+            pass
+
+        from gateway.run_auto_resume import _stand_in_parent
+
+        with db_ctx as db, policy_ctx:
+            hints = _lookup_subagent_resume_hints(db, sub_id)
+            stand_in = _stand_in_parent(runner, db, hints, source, route_vars, policy)
+            _attach_live_subagent_relay(stand_in, live, sid)
+            try:
+                approval_token = None
+                reset_key = None
+                if route_key:
+                    try:
+                        from approval.context import reset_current_session_key, set_current_session_key
+
+                        approval_token = set_current_session_key(route_key)
+                        reset_key = reset_current_session_key
+                    except Exception:
+                        approval_token = None
+                        reset_key = None
+                try:
+                    return continue_subagent(sub_id, text, stand_in, background=True)
+                finally:
+                    if approval_token is not None and callable(reset_key):
+                        with contextlib.suppress(Exception):
+                            reset_key(approval_token)
+            finally:
+                release = getattr(stand_in, "release_clients", None)
+                if callable(release):
+                    with contextlib.suppress(Exception):
+                        release()
+
+    try:
+        raw = contextvars.copy_context().run(_run_with_stand_in)
+    except _SessionRoutingError as exc:
+        logger.warning("iris-gateway-bridge: subagent_continue routing failed for %s: %s", sub_id, exc)
+        return {
+            "status": "rejected",
+            "subagent_id": sub_id,
+            "text": text,
+            "reason": str(exc),
+        }
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: subagent_continue stand-in failed for %s: %s", sub_id, exc)
+        return {
+            "status": "rejected",
+            "subagent_id": sub_id,
+            "text": text,
+            "reason": f"Could not prepare parent session to continue sub-agent: {exc}",
+        }
+    return _normalize_continue_result(raw, sub_id, text)
+
+
 def _live_session_ids() -> list[str]:
     """Ids of the sessions live in the calling profile, for scoping background processes."""
     sessions = getattr(_active_authority(), "sessions", None)
@@ -701,6 +1217,7 @@ RPC_METHODS: tuple[tuple[str, Callable[..., Any]], ...] = (
     ("title_capabilities", rpc_title_capabilities),
     ("title_generate", rpc_title_generate),
     ("subagents_list", rpc_subagents_list),
+    ("subagent_continue", rpc_subagent_continue),
     ("background_processes_list", rpc_background_processes_list),
     ("background_process_log", rpc_background_process_log),
     ("background_process_control", rpc_background_process_control),

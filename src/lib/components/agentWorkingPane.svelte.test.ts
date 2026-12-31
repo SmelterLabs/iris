@@ -669,10 +669,10 @@ describe('right-click on a row of the agent pane', () => {
     expect(menuItemById('stop')!.classList.contains('iris-context-danger')).toBe(true);
   });
 
-  it('hides Steer and Stop on a worker that has finished', () => {
+  it('offers Reply and hides Steer and Stop on a worker that has finished', () => {
     render([running(), returned()]);
     rightClick(row('sub-b'));
-    expect(menuLabels()).toEqual(['Open stream', 'Copy output']);
+    expect(menuLabels()).toEqual(['Open stream', 'Reply…', 'Copy output']);
     expect(menuItemById('copy-output')!.getAttribute('aria-disabled')).toBeNull();
   });
 
@@ -812,7 +812,7 @@ describe('the runs of a chat in the agent pane', () => {
     expect(row('old-b').getAttribute('aria-pressed')).toBe('true');
 
     rightClick(row('old-b'));
-    expect(menuLabels()).toEqual(['Open stream', 'Compare…', 'Copy output']);
+    expect(menuLabels()).toEqual(['Open stream', 'Reply…', 'Compare…', 'Copy output']);
     chooseMenuItem('compare');
     expect(onCompare).toHaveBeenLastCalledWith('old-b');
   });

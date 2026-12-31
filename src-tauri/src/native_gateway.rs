@@ -3454,6 +3454,97 @@ pub async fn steer_subagent_native(
     }))
 }
 
+fn continue_subagent_unsupported(subagent_id: &str, text: &str) -> Value {
+    json!({
+        "status": "unsupported",
+        "subagentId": subagent_id,
+        "text": text,
+        "reason": "Update and sync the Iris gateway bridge plugin, then restart the gateway, to reply to finished sub-agents.",
+    })
+}
+
+fn normalize_continue_subagent_response(subagent_id: &str, text: &str, val: &Value) -> Value {
+    let status = val
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("rejected");
+    let resolved_id = val
+        .get("subagent_id")
+        .or_else(|| val.get("subagentId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(subagent_id);
+    let resolved_text = val
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or(text);
+    let mut out = Map::new();
+    out.insert("status".into(), json!(status));
+    out.insert("subagentId".into(), json!(resolved_id));
+    out.insert("text".into(), json!(resolved_text));
+    if let Some(delegation_id) = val
+        .get("delegation_id")
+        .or_else(|| val.get("delegationId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert("delegationId".into(), json!(delegation_id));
+    }
+    if let Some(reason) = val
+        .get("reason")
+        .or_else(|| val.get("error"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.insert("reason".into(), json!(reason));
+    }
+    Value::Object(out)
+}
+
+fn map_continue_subagent_rpc_result(
+    subagent_id: &str,
+    text: &str,
+    result: Result<Value, LinkError>,
+) -> Result<Value, String> {
+    match result {
+        Ok(val) => Ok(normalize_continue_subagent_response(subagent_id, text, &val)),
+        Err(err) if is_method_not_found(&err) => Ok(continue_subagent_unsupported(subagent_id, text)),
+        Err(err) => Err(map_native_err(err)),
+    }
+}
+
+pub async fn continue_subagent_native(
+    state: &AppState,
+    cfg: &IrisConfig,
+    agent_id: &str,
+    session_id: &str,
+    subagent_id: &str,
+    text: &str,
+) -> Result<Value, String> {
+    let Some((host_link, profile)) = state.links.host_link_for_agent(cfg, agent_id) else {
+        return Err("Replying to finished sub-agents requires a native gateway session connection.".into());
+    };
+    let params = json!({
+        "session_id": session_id,
+        "subagent_id": subagent_id,
+        "text": text,
+    });
+    let res = host_link
+        .rpc_call(
+            profile.as_deref(),
+            &bridge_method("subagent_continue"),
+            params,
+            RPC_TIMEOUT,
+        )
+        .await;
+    map_continue_subagent_rpc_result(subagent_id, text, res)
+}
+
 pub async fn stop_subagent_native(
     state: &AppState,
     cfg: &IrisConfig,
@@ -3607,6 +3698,68 @@ mod tests {
             bridge_method("account_pool_priority"),
             format!("plugin.{}.account_pool_priority", id.trim())
         );
+        assert_eq!(
+            bridge_method("subagent_continue"),
+            format!("plugin.{}.subagent_continue", id.trim())
+        );
+    }
+
+    #[test]
+    fn continue_subagent_normalizes_responses_and_method_not_found_fallback() {
+        let dispatched = map_continue_subagent_rpc_result(
+            "sub-1",
+            "Follow up",
+            Ok(json!({
+                "status": "dispatched",
+                "subagent_id": "sub-1",
+                "delegation_id": "del-42",
+                "text": "Follow up",
+            })),
+        )
+        .expect("dispatched ok");
+        assert_eq!(dispatched["status"], "dispatched");
+        assert_eq!(dispatched["subagentId"], "sub-1");
+        assert_eq!(dispatched["delegationId"], "del-42");
+        assert_eq!(dispatched["text"], "Follow up");
+        assert!(dispatched.get("reason").is_none());
+
+        let rejected = map_continue_subagent_rpc_result(
+            "sub-2",
+            "Try again",
+            Ok(json!({
+                "status": "rejected",
+                "reason": "Delegation spawning is paused.",
+            })),
+        )
+        .expect("rejected ok");
+        assert_eq!(rejected["status"], "rejected");
+        assert_eq!(rejected["subagentId"], "sub-2");
+        assert_eq!(rejected["text"], "Try again");
+        assert_eq!(rejected["reason"], "Delegation spawning is paused.");
+
+        let fallback = map_continue_subagent_rpc_result(
+            "sub-3",
+            "Ping",
+            Err(LinkError::Refused {
+                reason: "method_not_found".into(),
+                data: json!({ "code": -32601 }),
+            }),
+        )
+        .expect("method_not_found returns unsupported");
+        assert_eq!(fallback["status"], "unsupported");
+        assert_eq!(fallback["subagentId"], "sub-3");
+        assert_eq!(fallback["text"], "Ping");
+        assert_eq!(
+            fallback["reason"],
+            "Update and sync the Iris gateway bridge plugin, then restart the gateway, to reply to finished sub-agents."
+        );
+
+        let transport_err = map_continue_subagent_rpc_result(
+            "sub-4",
+            "Ping",
+            Err(LinkError::Timeout("rpc timeout".into())),
+        );
+        assert!(transport_err.is_err());
     }
 
     #[test]

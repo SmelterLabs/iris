@@ -1832,6 +1832,26 @@ async fn steer_subagent(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+async fn continue_subagent(
+    state: State<'_, AppState>,
+    agent_id: String,
+    session_id: String,
+    subagent_id: String,
+    text: String,
+) -> Result<Value, String> {
+    let cfg = state.snapshot_config()?;
+    native_gateway::continue_subagent_native(
+        &state,
+        &cfg,
+        &agent_id,
+        &session_id,
+        &subagent_id,
+        &text,
+    )
+    .await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn stop_subagent(
     state: State<'_, AppState>,
     agent_id: String,
@@ -2238,6 +2258,7 @@ pub fn run() {
             get_subagent_tail,
             get_subagent_transcript,
             steer_subagent,
+            continue_subagent,
             stop_subagent,
             list_background_tasks,
             list_all_background_tasks,

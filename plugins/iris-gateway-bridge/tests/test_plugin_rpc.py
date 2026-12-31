@@ -62,6 +62,7 @@ def test_install_rpc_registers_every_method_and_skips_when_absent():
     assert "tool_routes_get" in registered
     assert "tool_routes_set" in registered
     assert "title_generate" in registered
+    assert "subagent_continue" in registered
 
 
 def test_account_pool_rpc_validates_params_and_delegates(monkeypatch):
@@ -720,3 +721,381 @@ def test_rpc_approvals_reports_bridge_version_and_fingerprint(monkeypatch):
     assert bridge["version"] == 1
     assert isinstance(bridge["plugin_version"], str) and bridge["plugin_version"]
     assert isinstance(bridge["fingerprint"], str) and len(bridge["fingerprint"]) == 64
+
+
+def _install_fake_continuation(monkeypatch, continue_fn):
+    agent_pkg = types.ModuleType("agent")
+    subagents_pkg = types.ModuleType("agent.subagents")
+    continuation_mod = types.ModuleType("agent.subagents.continuation")
+    continuation_mod.continue_subagent = continue_fn
+    monkeypatch.setitem(sys.modules, "agent", agent_pkg)
+    monkeypatch.setitem(sys.modules, "agent.subagents", subagents_pkg)
+    monkeypatch.setitem(sys.modules, "agent.subagents.continuation", continuation_mod)
+
+
+def test_subagent_continue_validates_params_and_uses_session_id_kwarg(monkeypatch):
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    for bad in (
+        {},
+        {"session_id": "s1", "subagent_id": "sub-1"},
+        {"session_id": "s1", "subagent_id": "sub-1", "text": "   "},
+        {"session_id": "s1", "subagent_id": "", "text": "hello"},
+        {"session_id": 123, "subagent_id": "sub-1", "text": "hello"},
+        {"session_id": "s1", "subagent_id": "sub-1", "text": 42},
+    ):
+        with pytest.raises(ValueError):
+            plugin_rpc.rpc_subagent_continue(bad)
+
+    calls = []
+
+    def fake_continue(sub_id, message, parent_agent, *, background, auto=False):
+        calls.append((sub_id, message, parent_agent, background, auto))
+        return '{"status":"dispatched","delegation_id":"del-kwarg"}'
+
+    _install_fake_continuation(monkeypatch, fake_continue)
+
+    parent = object()
+
+    class FakeLive:
+        route = "agent:main:local:sess-kw"
+        source = None
+
+    class FakeAuthority:
+        profile_id = "default"
+        sessions = {"sess-kw": FakeLive()}
+
+        def agent(self, ref):
+            return parent if ref.session_id == "sess-kw" else None
+
+    monkeypatch.setattr(plugin_rpc, "_active_authority", lambda: FakeAuthority())
+
+    res = plugin_rpc.rpc_subagent_continue(
+        {"subagent_id": "sub-1", "text": "Follow up"}, session_id="sess-kw"
+    )
+    assert res == {
+        "status": "dispatched",
+        "subagent_id": "sub-1",
+        "delegation_id": "del-kwarg",
+        "text": "Follow up",
+    }
+    assert calls == [("sub-1", "Follow up", parent, True, False)]
+
+
+def test_subagent_continue_returns_unsupported_when_hermes_lacks_continuation(monkeypatch):
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    monkeypatch.setitem(sys.modules, "agent.subagents.continuation", None)
+
+    res = plugin_rpc.rpc_subagent_continue(
+        {"session_id": "sess-1", "subagent_id": "sub-1", "text": "Check step 2"}
+    )
+    assert res == {
+        "status": "unsupported",
+        "subagent_id": "sub-1",
+        "text": "Check step 2",
+        "reason": "This Hermes version does not support continuing finished sub-agents.",
+    }
+
+
+def test_subagent_continue_live_parent_isolates_context_and_routes_session_vars(monkeypatch):
+    import contextvars
+    import json
+
+    plugin_rpc, _, _ = _load_plugin_pkg()
+
+    bound_var = contextvars.ContextVar("test_session_id", default="caller-original")
+    recorded_vars = {}
+    calls = []
+
+    gw_pkg = types.ModuleType("gateway")
+    ctx_mod = types.ModuleType("gateway.session_context")
+
+    def fake_reset():
+        bound_var.set("reset")
+
+    def fake_set(**kwargs):
+        recorded_vars.update(kwargs)
+        bound_var.set(kwargs.get("session_id", ""))
+        return []
+
+    ctx_mod.reset_session_vars = fake_reset
+    ctx_mod.set_session_vars = fake_set
+    monkeypatch.setitem(sys.modules, "gateway", gw_pkg)
+    monkeypatch.setitem(sys.modules, "gateway.session_context", ctx_mod)
+
+    def fake_continue(sub_id, message, parent_agent, **kwargs):
+        calls.append((sub_id, message, parent_agent, kwargs, bound_var.get()))
+        return json.dumps({"status": "dispatched", "delegation_id": "del-live-1", "subagent_ids": [sub_id]})
+
+    _install_fake_continuation(monkeypatch, fake_continue)
+
+    class FakePlatform:
+        value = "local"
+
+    class FakeSource:
+        platform = FakePlatform()
+        chat_id = "sess-live"
+        chat_type = "dm"
+        thread_id = ""
+        user_id = "alex"
+        user_name = "Alex"
+        scope_id = ""
+
+    class FakeLive:
+        route = "agent:main:local:sess-live"
+        source = FakeSource()
+
+    parent = object()
+
+    class FakeAuthority:
+        profile_id = "default"
+        sessions = {"sess-live": FakeLive()}
+
+        def agent(self, ref):
+            return parent
+
+    monkeypatch.setattr(plugin_rpc, "_active_authority", lambda: FakeAuthority())
+
+    res = plugin_rpc.rpc_subagent_continue(
+        {"session_id": "sess-live", "subagent_id": "sub-alpha", "text": "Please check the diff"}
+    )
+    assert res == {
+        "status": "dispatched",
+        "subagent_id": "sub-alpha",
+        "delegation_id": "del-live-1",
+        "text": "Please check the diff",
+    }
+    assert len(calls) == 1
+    assert calls[0][0] == "sub-alpha"
+    assert calls[0][1] == "Please check the diff"
+    assert calls[0][2] is parent
+    assert calls[0][3] == {"background": True}
+    assert calls[0][4] == "sess-live"
+    assert recorded_vars["session_id"] == "sess-live"
+    assert recorded_vars["session_key"] == "agent:main:local:sess-live"
+    assert recorded_vars["async_delivery"] is True
+    # ContextVar changes inside the copied context must never leak to the caller.
+    assert bound_var.get() == "caller-original"
+
+
+def test_subagent_continue_stand_in_parent_for_evicted_and_stored_sessions(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+
+    plugin_rpc, _, _ = _load_plugin_pkg()
+
+    # Create a profile state.db holding a stored session that is not loaded in authority.sessions.
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT)")
+    conn.execute("INSERT INTO sessions VALUES ('sess-stored', 'api_server')")
+    conn.commit()
+    conn.close()
+
+    released = []
+    published = []
+
+    class FakeStandIn:
+        def __init__(self, route_vars):
+            self.route_vars = route_vars
+            self.tool_progress_callback = None
+
+        def release_clients(self):
+            released.append(self)
+
+    stand_in_calls = []
+
+    gw_pkg = types.ModuleType("gateway")
+    auto_mod = types.ModuleType("gateway.run_auto_resume")
+
+    def fake_stand_in_parent(runner, db, hints, source, route_vars, policy):
+        stand_in_calls.append((runner, hints, route_vars))
+        return FakeStandIn(route_vars)
+
+    auto_mod._stand_in_parent = fake_stand_in_parent
+    monkeypatch.setitem(sys.modules, "gateway", gw_pkg)
+    monkeypatch.setitem(sys.modules, "gateway.run_auto_resume", auto_mod)
+
+    def fake_continue(sub_id, message, parent_agent, **kwargs):
+        assert kwargs == {"background": True}
+        cb = getattr(parent_agent, "tool_progress_callback", None)
+        if callable(cb):
+            cb(None, "Starting", event_type="subagent.start", subagent_id=sub_id)
+            cb(None, "ignored token", event_type="subagent.text", subagent_id=sub_id)
+        return json.dumps({"status": "dispatched", "delegation_id": "del-standin"})
+
+    _install_fake_continuation(monkeypatch, fake_continue)
+
+    class FakeStream:
+        def publish(self, sid, payload, *, event_type, execution):
+            published.append((sid, event_type, payload, execution))
+
+    class FakeLive:
+        route = "agent:main:local:sess-evicted"
+        source = None
+        event_stream = FakeStream()
+        show_reasoning = False
+
+    runner = object()
+
+    class FakeAuthority:
+        profile_id = str(tmp_path)
+        sessions = {"sess-evicted": FakeLive()}
+
+        def __init__(self):
+            self.runner = runner
+
+        def agent(self, ref):
+            return None  # evicted from cache
+
+    monkeypatch.setattr(plugin_rpc, "_active_authority", lambda: FakeAuthority())
+
+    # 1. Live session whose cached agent was evicted -> builds stand-in, relays subagent.*, releases clients.
+    res_evicted = plugin_rpc.rpc_subagent_continue(
+        {"session_id": "sess-evicted", "subagent_id": "sub-e1", "text": "Continue work"}
+    )
+    assert res_evicted == {
+        "status": "dispatched",
+        "subagent_id": "sub-e1",
+        "delegation_id": "del-standin",
+        "text": "Continue work",
+    }
+    assert len(released) == 1
+    assert len(published) == 1
+    assert published[0][0] == "sess-evicted"
+    assert published[0][1] == "subagent.start"
+    assert published[0][3] == {}
+
+    # 2. Stored session not in authority.sessions -> verified in profile state.db, builds stand-in with api_server routing.
+    res_stored = plugin_rpc.rpc_subagent_continue(
+        {"session_id": "sess-stored", "subagent_id": "sub-s1", "text": "Check again"}
+    )
+    assert res_stored == {
+        "status": "dispatched",
+        "subagent_id": "sub-s1",
+        "delegation_id": "del-standin",
+        "text": "Check again",
+    }
+    assert len(released) == 2
+    assert stand_in_calls[-1][2]["platform"] == "api_server"
+    assert stand_in_calls[-1][2]["session_history_delivery"] == "1"
+    assert stand_in_calls[-1][2]["async_delivery"] is False
+
+
+def test_subagent_continue_handles_refusals_ownership_and_missing_authority(tmp_path, monkeypatch):
+    import json
+
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    responses = iter(
+        [
+            json.dumps({"error": "No finished subagent 'sub-x' in this conversation's spawn tree can be continued."}),
+            json.dumps({"error": "Subagent 'sub-live' is still running: use action='steer' to send it this message."}),
+            json.dumps({"error": "Delegation spawning is paused."}),
+            json.dumps({"status": "rejected", "note": "Background pool is at capacity."}),
+        ]
+    )
+
+    def fake_continue(sub_id, message, parent_agent, **kwargs):
+        return next(responses)
+
+    _install_fake_continuation(monkeypatch, fake_continue)
+
+    # 1. Inactive authority -> rejected cleanly.
+    monkeypatch.setattr(plugin_rpc, "_active_authority", lambda: None)
+    r0 = plugin_rpc.rpc_subagent_continue({"session_id": "sess-1", "subagent_id": "sub-x", "text": "Hi"})
+    assert r0["status"] == "rejected"
+    assert "authority" in r0["reason"].lower()
+
+    class FakeLive:
+        route = "agent:main:local:sess-owned"
+        source = None
+
+    class FakeAuthority:
+        profile_id = str(tmp_path)
+        sessions = {"sess-owned": FakeLive()}
+
+        def agent(self, ref):
+            return object()
+
+    monkeypatch.setattr(plugin_rpc, "_active_authority", lambda: FakeAuthority())
+
+    # 2. Session not in this profile -> rejected before calling continue_subagent.
+    r_missing = plugin_rpc.rpc_subagent_continue(
+        {"session_id": "sess-other-profile", "subagent_id": "sub-x", "text": "Hi"}
+    )
+    assert r_missing["status"] == "rejected"
+    assert "not found" in r_missing["reason"].lower()
+
+    # 3. Not owned / unknown id, still running, spawn paused, capacity note.
+    for sub_id, expected_substr in (
+        ("sub-x", "no finished subagent"),
+        ("sub-live", "still running"),
+        ("sub-paused", "paused"),
+        ("sub-cap", "capacity"),
+    ):
+        res = plugin_rpc.rpc_subagent_continue(
+            {"session_id": "sess-owned", "subagent_id": sub_id, "text": "Go on"}
+        )
+        assert res["status"] == "rejected"
+        assert res["subagent_id"] == sub_id
+        assert res["text"] == "Go on"
+        assert expected_substr in res["reason"].lower()
+
+
+def test_subagent_continue_fails_closed_when_session_routing_cannot_bind(tmp_path, monkeypatch):
+    import json
+    import sys
+    import types
+
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    dispatched = []
+
+    def fake_continue(sub_id, message, parent_agent, **kwargs):
+        dispatched.append((sub_id, message))
+        return json.dumps({"status": "dispatched", "delegation_id": "del-should-not-run"})
+
+    _install_fake_continuation(monkeypatch, fake_continue)
+
+    gw_pkg = types.ModuleType("gateway")
+    ctx_mod = types.ModuleType("gateway.session_context")
+    ctx_mod.reset_session_vars = lambda: None
+
+    def failing_set_session_vars(**kwargs):
+        raise TypeError("set_session_vars() got an unexpected keyword argument 'async_delivery'")
+
+    ctx_mod.set_session_vars = failing_set_session_vars
+    monkeypatch.setitem(sys.modules, "gateway", gw_pkg)
+    monkeypatch.setitem(sys.modules, "gateway.session_context", ctx_mod)
+
+    class FakeLive:
+        route = "agent:main:local:sess-live"
+        source = None
+
+    class FakeAuthority:
+        profile_id = str(tmp_path)
+        sessions = {"sess-live": FakeLive(), "sess-evicted": FakeLive()}
+        runner = object()
+
+        def agent(self, ref):
+            return object() if getattr(ref, "session_id", ref) == "sess-live" else None
+
+    monkeypatch.setattr(plugin_rpc, "_active_authority", lambda: FakeAuthority())
+
+    # Live parent path fails closed without calling continue_subagent.
+    r_live = plugin_rpc.rpc_subagent_continue(
+        {"session_id": "sess-live", "subagent_id": "sub-1", "text": "Continue"}
+    )
+    assert r_live["status"] == "rejected"
+    assert r_live["subagent_id"] == "sub-1"
+    assert r_live["text"] == "Continue"
+    assert "routing" in r_live["reason"].lower()
+    assert "async_delivery" in r_live["reason"]
+    assert dispatched == []
+
+    # Stand-in parent path also fails closed without calling continue_subagent.
+    r_standin = plugin_rpc.rpc_subagent_continue(
+        {"session_id": "sess-evicted", "subagent_id": "sub-2", "text": "Continue"}
+    )
+    assert r_standin["status"] == "rejected"
+    assert r_standin["subagent_id"] == "sub-2"
+    assert "routing" in r_standin["reason"].lower()
+    assert dispatched == []

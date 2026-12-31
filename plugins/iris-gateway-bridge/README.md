@@ -392,6 +392,7 @@ Starting in `0.9.0`, `plugin_rpc.py` also registers companion JSON-RPC methods o
 | `plugin.iris-gateway-bridge.title_capabilities` / `title_generate` | Query custom title generation capabilities or generate a session title. |
 
 | `plugin.iris-gateway-bridge.subagents_list` | The sub-agents a session delegated to, from the profile's stored sessions. |
+| `plugin.iris-gateway-bridge.subagent_continue` | Continue a finished sub-agent on its existing conversation (`session_id`, `subagent_id`, `text`) using Hermes's `agent.subagents.continuation.continue_subagent` with `background=True`, returning `{ "status": "dispatched" \| "rejected" \| "unsupported", "subagent_id", "text", "delegation_id"?, "reason"? }`. |
 | `plugin.iris-gateway-bridge.background_processes_list` / `background_process_log` / `background_process_control` | List, read and stop or pause the profile's background processes. See [Background processes](#background-processes). |
 
 ### Background processes
