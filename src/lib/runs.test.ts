@@ -836,3 +836,39 @@ describe('limit of a live run', () => {
     expect(state.toolCalls[39].resultPreview).toHaveLength(LIVE_DETAIL_LIMIT);
   });
 });
+
+describe('a tool call id used twice in one run', () => {
+  const play = (events: Record<string, unknown>[]) =>
+    events.reduce(
+      (state, event, seq) => applyRunStreamPayload(state, framePayload('run_1', seq, event), 1000 + seq),
+      createInitialRunState({ runId: 'run_1', agentId: 'agent-alpha', sessionId: 'sess_1', userText: 'Go', nowMs: 1000 }),
+    );
+  const start = { event: 'tool.started', tool: 'patch', tool_call_id: 'call_1' };
+  const end = { event: 'tool.completed', tool: 'patch', tool_call_id: 'call_1' };
+
+  it('keeps the calls apart and ends each one', () => {
+    const run = play([{ ...start, preview: 'a' }, { ...end, preview: 'one' }, { ...start, preview: 'b' }]);
+    expect(new Set(run.toolCalls.map((call) => call.id)).size).toBe(2);
+    expect(run.parts.map((part) => part.id)).toEqual(run.toolCalls.map((call) => call.id));
+    expect(run.toolCalls.map((call) => call.status)).toEqual(['completed', 'running']);
+
+    const done = applyRunStreamPayload(run, framePayload('run_1', 3, { ...end, preview: 'two' }), 1003);
+    expect(done.toolCalls.map((call) => [call.preview, call.resultPreview])).toEqual([['a', 'one'], ['b', 'two']]);
+  });
+
+  it('ties an approval to the call that is waiting', () => {
+    const run = play([start, end, start, { event: 'approval.request', request_id: 'req_1', tool_call_id: 'call_1' }]);
+    expect(run.pendingApproval?.gatedToolCallIds).toEqual([run.toolCalls[1].id]);
+  });
+
+  it('shows a sub-agent that goes on as the one line it has', () => {
+    const run = play([
+      { event: 'subagent.start', subagent_id: 'sub_1', goal: 'First pass' },
+      { event: 'subagent.complete', subagent_id: 'sub_1', summary: 'Done' },
+      { event: 'subagent.start', subagent_id: 'sub_1', goal: 'Second pass' },
+    ]);
+    expect(run.toolCalls).toHaveLength(1);
+    expect(run.toolCalls[0]).toMatchObject({ preview: 'Second pass', status: 'running' });
+    expect(run.parts).toHaveLength(1);
+  });
+});

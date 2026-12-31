@@ -264,10 +264,20 @@ function parseApproval(
     expiresAt: timeoutSeconds !== null ? nowMs + timeoutSeconds * 1000 : null,
     exactStart: true,
     gatedToolCallIds: gatedCall
-      ? [gatedCall]
+      ? [toolCalls[indexOfCall(toolCalls, gatedCall)]?.id ?? gatedCall]
       : toolCalls.filter((t) => t.status === 'running').map((t) => t.id),
     expired: null,
   };
+}
+
+/**
+ * Index of the call the gateway means by `callId`, or -1. Some models hand out the same call id
+ * more than once in a run; the oldest one still running is meant then.
+ */
+function indexOfCall(calls: readonly RunToolCall[], callId: string): number {
+  const isMeant = (call: RunToolCall) => (call.callId ?? call.id) === callId;
+  const running = calls.findIndex((call) => call.status === 'running' && isMeant(call));
+  return running !== -1 ? running : calls.findIndex(isMeant);
 }
 
 /** The end of a long text: what the agent wrote last stands closest to the call. */
@@ -1003,12 +1013,14 @@ function applyRunEventBody(
       if (next.status === 'queued') next.status = 'running';
       const tool = asString(data.tool) ?? asString(data.tool_name) ?? 'tool';
       const preview = typeof data.preview === 'string' ? capDetail(data.preview) : '';
-      const id =
-        asString(data.tool_call_id) ?? `${tool}-${prev.toolCalls.length + 1}-${nowMs}`;
+      const callId = asString(data.tool_call_id);
+      const reused = callId !== null && prev.toolCalls.some((call) => call.id === callId);
+      const id = callId === null || reused ? `${tool}-${prev.toolCalls.length + 1}-${nowMs}` : callId;
       next.toolCalls = [
         ...prev.toolCalls,
         {
           id,
+          ...(reused ? { callId } : {}),
           tool,
           preview,
           status: 'running',
@@ -1034,7 +1046,7 @@ function applyRunEventBody(
       const updated = [...prev.toolCalls];
       let idx = -1;
       if (callId) {
-        idx = updated.findIndex((t) => t.id === callId);
+        idx = indexOfCall(updated, callId);
       }
       if (idx === -1) {
         for (let i = updated.length - 1; i >= 0; i -= 1) {
@@ -1072,6 +1084,13 @@ function applyRunEventBody(
       if (next.status === 'queued') next.status = 'running';
       const subId = asString(data.subagent_id) ?? asString(data.delegation_id) ?? `sub-${nowMs}`;
       const goal = capDetail(asString(data.goal) ?? asString(data.preview) ?? 'Subagent task');
+      if (prev.toolCalls.some((call) => call.id === subId)) {
+        // The same worker goes on (a follow-up): its line is there already.
+        next.toolCalls = prev.toolCalls.map((call) =>
+          call.id === subId ? { ...call, preview: goal, status: 'running' } : call,
+        );
+        return;
+      }
       next.toolCalls = [
         ...prev.toolCalls,
         {
