@@ -7,7 +7,7 @@
  * handlers; nothing is steered or stopped from here directly.
  */
 import { reportMenuProblem, type MenuEntry } from '../contextMenu.svelte';
-import { subagentInspection } from '../subagentInspection.svelte';
+import { subagentInspection, type SubagentCommandKind } from '../subagentInspection.svelte';
 import type { SessionSubagentRoster, SubagentState } from '../subagents';
 import { copyText } from './clipboard';
 
@@ -31,6 +31,8 @@ export interface SubagentMenuActions {
   open: () => void;
   /** Show the detail view with the steer field ready to type in. */
   steer: () => void;
+  /** Show the detail view with the reply field ready to type in. */
+  reply?: () => void;
   /** Show the detail view and ask the worker to stop. */
   stop: () => void;
   /** Open the compare view on this worker's run, this worker first. Absent: no item. */
@@ -49,15 +51,25 @@ export function subagentMenuItems(input: SubagentMenuInput, actions: SubagentMen
       : SUBAGENT_NOT_TAKING_STEER;
   return [
     { id: 'open-stream', label: 'Open stream', icon: 'eye', run: actions.open },
-    // A finished worker has nothing left to steer or stop.
-    worker.live && {
-      id: 'steer',
-      label: 'Steer…',
-      icon: 'pencil',
-      disabled: steerOff !== null,
-      title: steerOff ?? 'Send a course correction to this worker',
-      run: actions.steer,
-    },
+    worker.live
+      ? {
+          id: 'steer',
+          label: 'Steer…',
+          icon: 'pencil',
+          disabled: steerOff !== null,
+          title: steerOff ?? 'Send a course correction to this worker',
+          run: actions.steer,
+        }
+      : actions.reply && {
+          id: 'reply',
+          label: 'Reply…',
+          icon: 'pencil',
+          disabled: !supported,
+          title: supported
+            ? 'Send a follow-up reply to continue this worker'
+            : SUBAGENT_NEEDS_SESSION_CONNECTION,
+          run: actions.reply,
+        },
     actions.compare &&
       input.workerCount >= 2 && {
         id: 'compare',
@@ -88,8 +100,8 @@ export function subagentMenuItems(input: SubagentMenuInput, actions: SubagentMen
 
 /**
  * The menu of a worker shown in a list (a pill, a row of the agent pane or of the Agents
- * tab). These surfaces have no steer field or stop button of their own: the items inspect
- * the worker, which opens the stream pane, and leave it the request
+ * tab). These surfaces have no steer/reply field or stop button of their own: the items
+ * inspect the worker, which opens the stream pane, and leave it the request
  * (`subagentInspection.request`). `onInspect` tells a host that wants to know.
  */
 export function chatSubagentMenu(
@@ -99,7 +111,7 @@ export function chatSubagentMenu(
   onCompare?: ((subagentId?: string) => void) | null,
 ): MenuEntry[] {
   const id = worker.subagentId;
-  const ask = (kind: 'steer' | 'stop') => () => {
+  const ask = (kind: SubagentCommandKind) => () => {
     subagentInspection.request(id, kind);
     onInspect?.(id);
   };
@@ -111,6 +123,7 @@ export function chatSubagentMenu(
         onInspect?.(id);
       },
       steer: ask('steer'),
+      reply: ask('reply'),
       stop: ask('stop'),
       compare: onCompare ? () => onCompare(id) : null,
       copyOutput: () =>

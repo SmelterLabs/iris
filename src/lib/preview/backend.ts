@@ -1541,14 +1541,30 @@ const handlers: Record<string, Handler> = {
     };
   },
   get_session_links: () =>
-    state.config.agents.map((agent) => ({
-      agentId: agent.id,
-      hostId: agent.hostId,
-      mode: 'api',
-      state: 'off',
-      detail: null,
-    })),
-  watch_session: () => false,
+    state.config.agents.map((agent) => {
+      const host = state.config.hosts.find((h) => h.id === agent.hostId);
+      const nativeLocal =
+        Boolean(host && /\/\/(127\.0\.0\.1|localhost)[:/]/.test(`${host.baseUrl}/`)) &&
+        host?.sessionConnection !== 'api';
+      return {
+        agentId: agent.id,
+        hostId: agent.hostId,
+        mode: nativeLocal ? 'session' : 'api',
+        state: nativeLocal ? 'connected' : 'off',
+        detail: null,
+      };
+    }),
+  watch_session: ({ agentId, sessionId }) => {
+    if (sessionId && state.subagents.has(`${String(agentId ?? '')}::${String(sessionId)}`)) {
+      return true;
+    }
+    const agent = state.config.agents.find((a) => a.id === agentId);
+    const host = agent ? state.config.hosts.find((h) => h.id === agent.hostId) : null;
+    return (
+      Boolean(host && /\/\/(127\.0\.0\.1|localhost)[:/]/.test(`${host.baseUrl}/`)) &&
+      host?.sessionConnection !== 'api'
+    );
+  },
   list_running_sessions: () =>
     [...state.runs.values()]
       .filter((run) => run.status === 'running')
@@ -2077,8 +2093,34 @@ const handlers: Record<string, Handler> = {
       });
     });
     at(360, () => {
+      const toolAt = nowSecs();
+      const callId = `${delegationId}-call-1`;
       worker.toolCount += 1;
       worker.lastTool = 'read_file';
+      worker.messages.push(
+        {
+          id: worker.nextMessageId++,
+          role: 'assistant',
+          content: '',
+          timestamp: toolAt,
+          tool_calls: [
+            {
+              id: callId,
+              function: {
+                name: 'read_file',
+                arguments: '{"path":"/workspace/demo-app/src/theme-high-contrast.css"}',
+              },
+            },
+          ],
+        },
+        {
+          id: worker.nextMessageId++,
+          role: 'tool',
+          tool_call_id: callId,
+          content: '{"output":"Read 48 lines — all contrast pairs >= 7:1"}',
+          timestamp: toolAt + 1,
+        },
+      );
       worker.tailLines.push('$ read_file /workspace/demo-app/src/theme-high-contrast.css');
       push({
         event: 'subagent.tool',

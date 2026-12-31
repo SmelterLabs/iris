@@ -35,4 +35,17 @@ describe('subagentInspection', () => {
     expect(subagentInspection.sessionKey).toBe('agent-alpha::session-2');
     expect(subagentInspection.inspectedId).toBeNull();
   });
+
+  it('queues and hands out steer, reply, and stop commands once for the target worker', () => {
+    subagentInspection.request('sub-b', 'reply');
+    expect(subagentInspection.inspectedId).toBe('sub-b');
+    expect(subagentInspection.command).toEqual({ subagentId: 'sub-b', kind: 'reply' });
+    expect(subagentInspection.takeCommand('sub-a')).toBeNull();
+    expect(subagentInspection.takeCommand('sub-b')).toBe('reply');
+    expect(subagentInspection.command).toBeNull();
+
+    subagentInspection.request('sub-a', 'reply');
+    subagentInspection.select('sub-b');
+    expect(subagentInspection.command).toBeNull();
+  });
 });

@@ -32,6 +32,23 @@ export interface SubagentStreamStep {
   result: string | null;
 }
 
+export interface SubagentStreamTurn {
+  /** Stable key for keyed blocks. */
+  id: string;
+  /** User prompt that opened or steered this turn, if any. */
+  prompt: string;
+  /** True when the prompt came from a mid-run steer (`block.steer`). */
+  steer: boolean;
+  /** True for the opening task turn. */
+  initial: boolean;
+  /** Latest reasoning within this turn. Empty for none. */
+  reasoning: string;
+  /** Tool calls made during this turn, in chronological order. */
+  steps: SubagentStreamStep[];
+  /** Assistant reply for this turn. Empty while the latest turn is still active. */
+  output: string;
+}
+
 export interface SubagentStreamView {
   /** The task as it was assigned: the delegation prompt. */
   task: string;
@@ -40,6 +57,8 @@ export interface SubagentStreamView {
   steps: SubagentStreamStep[];
   /** The returned output as markdown. Empty while the worker runs or when none is known. */
   output: string;
+  /** Chronological turns (initial task plus any steers or follow-up replies). */
+  turns: SubagentStreamTurn[];
 }
 
 export interface SubagentStreamOptions {
@@ -151,23 +170,80 @@ export function buildSubagentStream(
     return count === 0 ? id : `${id}#${count + 1}`;
   };
 
+  interface DraftTurn {
+    id: string;
+    prompt: string;
+    steer: boolean;
+    initial: boolean;
+    reasoning: string;
+    steps: SubagentStreamStep[];
+    lastReply: string;
+    closingReply: string;
+    hasContent: boolean;
+  }
+
+  let turnSeq = 0;
+  const newDraft = (prompt: string, steer: boolean, initial: boolean): DraftTurn => ({
+    id: `turn:${turnSeq++}`,
+    prompt,
+    steer,
+    initial,
+    reasoning: '',
+    steps: [],
+    lastReply: '',
+    closingReply: '',
+    hasContent: Boolean(prompt),
+  });
+
+  const draftTurns: DraftTurn[] = [];
+  let current: DraftTurn | null = null;
+  const ensureTurn = (): DraftTurn => {
+    if (!current) {
+      current = newDraft('', false, draftTurns.length === 0);
+      draftTurns.push(current);
+    }
+    return current;
+  };
+
   if (messages && messages.length > 0) {
     for (const turn of buildHistoryTurns([...messages], { openEnded: active })) {
       for (const block of turn.blocks) {
         if (block.kind === 'user') {
-          if (!task && !block.steer && block.text.trim()) task = block.text.trim();
+          const text = block.text.trim();
+          if (!text) continue;
+          if (!task && !block.steer) task = text;
+          if (!current && !block.steer) {
+            current = newDraft(text, false, true);
+            draftTurns.push(current);
+          } else if (current && !current.hasContent && !block.steer && current.initial) {
+            current.prompt = text;
+            current.hasContent = true;
+          } else {
+            current = newDraft(text, Boolean(block.steer), false);
+            draftTurns.push(current);
+          }
         } else if (block.kind === 'reply') {
-          if (block.text.trim()) lastReply = closingReply = block.text.trim();
+          const text = block.text.trim();
+          if (!text) continue;
+          lastReply = closingReply = text;
+          const target = ensureTurn();
+          target.lastReply = target.closingReply = text;
+          target.hasContent = true;
         } else {
           for (const item of block.items) {
             if (item.kind === 'reasoning') {
-              if (item.text.trim()) reasoning = item.text.trim();
+              const text = item.text.trim();
+              if (!text) continue;
+              reasoning = text;
+              const target = ensureTurn();
+              target.reasoning = text;
+              target.hasContent = true;
             } else if (item.kind === 'tool') {
               closingReply = '';
               // A page that starts between a call and its result has the result alone. Its
               // step is on the page before; here it would be a line with no name.
               if (!complete && steps.length === 0 && item.args === null && !item.summary) continue;
-              steps.push({
+              const step: SubagentStreamStep = {
                 id: uniqueId(`t:${item.id}`),
                 name: item.name,
                 summary: item.summary,
@@ -175,13 +251,27 @@ export function buildSubagentStream(
                 durationSec: item.durationSec,
                 args: item.args,
                 result: item.result,
-              });
+              };
+              steps.push(step);
+              const target = ensureTurn();
+              target.closingReply = '';
+              target.steps.push(step);
+              target.hasContent = true;
             }
           }
         }
       }
     }
   }
+
+  if (draftTurns.length === 0) {
+    current = newDraft(worker.goal.trim(), false, true);
+    draftTurns.push(current);
+  } else if (draftTurns[0].initial && !draftTurns[0].prompt) {
+    draftTurns[0].prompt = worker.goal.trim();
+  }
+
+  const latestTurn = draftTurns[draftTurns.length - 1];
 
   // Steps the live events reported that the transcript read does not hold yet. Which they
   // are is decided by lining the two lists up, never by counting alone: the transcript may
@@ -216,7 +306,7 @@ export function buildSubagentStream(
       // worker starts its next call only once the last one is back.
       for (const step of steps) if (step.state === 'running') step.state = 'done';
       for (let index = live.length - fresh; index < live.length; index += 1) {
-        steps.push({
+        const liveStep: SubagentStreamStep = {
           id: liveIds[index],
           name: live[index].tool,
           summary: oneLine(live[index].preview),
@@ -225,7 +315,9 @@ export function buildSubagentStream(
           durationSec: null,
           args: null,
           result: null,
-        });
+        };
+        steps.push(liveStep);
+        latestTurn.steps.push(liveStep);
       }
     }
   }
@@ -233,12 +325,33 @@ export function buildSubagentStream(
   // A thought reported live is newer than anything stored while the worker runs.
   const liveThought = worker.lastThinking?.trim() ?? '';
   if (liveThought && (active || !reasoning)) reasoning = liveThought;
+  if (liveThought && (active || !latestTurn.reasoning)) latestTurn.reasoning = liveThought;
+
+  const finalOutput = active ? '' : closingReply || worker.summary?.trim() || lastReply;
+  const turns: SubagentStreamTurn[] = draftTurns.map((draft, index) => {
+    const isLast = index === draftTurns.length - 1;
+    const output = isLast
+      ? active
+        ? ''
+        : draft.closingReply || worker.summary?.trim() || draft.lastReply
+      : draft.closingReply || draft.lastReply;
+    return {
+      id: draft.id,
+      prompt: draft.prompt,
+      steer: draft.steer,
+      initial: draft.initial,
+      reasoning: draft.reasoning,
+      steps: draft.steps,
+      output,
+    };
+  });
 
   return {
     task: task || worker.goal.trim(),
     reasoning,
     steps,
-    output: active ? '' : closingReply || worker.summary?.trim() || lastReply,
+    output: finalOutput,
+    turns,
   };
 }
 

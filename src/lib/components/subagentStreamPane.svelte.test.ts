@@ -232,7 +232,7 @@ describe('SubagentStreamPane', () => {
     expect(pill('sub-b').getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('shows a returned sub-agent with its output as markdown and no footer', async () => {
+  it('shows a returned sub-agent with its output as markdown and a Reply footer', async () => {
     render([worker(), returned()]);
     click(pill('sub-b'));
     await settle();
@@ -241,7 +241,11 @@ describe('SubagentStreamPane', () => {
     expect(stream().querySelector('header [data-working="true"]')).toBeNull();
     expect(q('[data-stream-output] strong')?.textContent).toBe('Verdict');
     expect(q('[data-stream-live]')).toBeNull();
-    expect(foot()).toBeNull();
+    expect(foot()).not.toBeNull();
+    expect(foot()?.dataset.streamFootMode).toBe('reply');
+    expect(q<HTMLInputElement>('[data-stream-reply]')?.placeholder).toBe('Reply to Gemini 4 Neon…');
+    expect(q<HTMLButtonElement>('[data-stream-reply-send]')?.textContent?.trim()).toBe('Reply');
+    expect(q('[data-stream-stop]')).toBeNull();
   });
 
   it('swaps straight to another sub-agent without closing', async () => {
@@ -364,10 +368,12 @@ describe('SubagentStreamPane', () => {
     expect(view.api.stop).toHaveBeenCalledWith('agent-alpha', 'sess-1', 'sub-a');
     expect(onRefresh).toHaveBeenCalledTimes(1);
 
-    // The footer goes when the worker stops running.
+    // The footer switches to Reply (without Stop) when the worker stops running.
     view.setItems([worker({ status: 'interrupted', live: false, acceptingSteer: false }), returned()]);
     await settle();
-    expect(foot()).toBeNull();
+    expect(foot()?.dataset.streamFootMode).toBe('reply');
+    expect(q('[data-stream-reply]')).not.toBeNull();
+    expect(q('[data-stream-stop]')).toBeNull();
   });
 
   it('shows the answer to Stop in place of an earlier Steer notice, and a Stop error as an error', async () => {
@@ -433,7 +439,7 @@ describe('SubagentStreamPane', () => {
     expect(q<HTMLButtonElement>('[data-stream-steer-send]')!.disabled).toBe(false);
   });
 
-  it('carries out a Steer or Stop asked for from a right-click menu', async () => {
+  it('carries out a Steer, Reply, or Stop asked for from a right-click menu', async () => {
     const view = render([worker(), returned()]);
     subagentInspection.request('sub-a', 'steer');
     flushSync();
@@ -448,6 +454,14 @@ describe('SubagentStreamPane', () => {
     await settle();
     expect(view.api.stop).toHaveBeenCalledExactlyOnceWith('agent-alpha', 'sess-1', 'sub-a');
     expect(subagentInspection.command).toBeNull();
+
+    subagentInspection.request('sub-b', 'reply');
+    flushSync();
+    await settle();
+    expect(shownWorker()).toBe('sub-b');
+    expect(document.activeElement).toBe(q('[data-stream-reply]'));
+    expect(subagentInspection.command).toBeNull();
+    expect(view.api.continue).not.toHaveBeenCalled();
   });
 
   it('disables steering for a sub-agent that is not taking it yet but still offers Stop', async () => {
@@ -1154,5 +1168,172 @@ describe('SubagentStreamPane: Steer, Stop and the live log at the edges', () => 
     const error = q('[data-stream-tail-error]')!;
     expect(error.textContent).toContain('log gone');
     expect(error.textContent).not.toContain('last lines');
+  });
+});
+
+describe('SubagentStreamPane: Reply to finished sub-agents and multi-turn stream', () => {
+  const typeReply = (text: string) => {
+    const input = q<HTMLInputElement>('[data-stream-reply]')!;
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+  };
+
+  it('sends a Reply to a finished worker and handles dispatched, rejected, unsupported, and error outcomes', async () => {
+    const onRefresh = vi.fn();
+    const responses = [
+      async () => ({ status: 'dispatched', subagentId: 'sub-b', delegationId: 'del-2', text: 'Check auth too' }),
+      async () => ({ status: 'rejected', subagentId: 'sub-b', text: 'Try again', reason: 'Delegation spawning is paused.' }),
+      async () => ({ status: 'unsupported', subagentId: 'sub-b', text: 'Old bridge', reason: 'Update and sync the Iris gateway bridge plugin.' }),
+      async () => { throw new Error('gateway disconnected'); },
+    ];
+    let idx = 0;
+    const api = makeApi({
+      continue: vi.fn(async () => responses[idx++]()),
+    });
+
+    render([worker(), returned({ status: 'failed' })], { api, onRefresh });
+    click(pill('sub-b'));
+    await settle();
+
+    // 1. Dispatched clears draft, shows ok notice, and refreshes roster.
+    typeReply('Check auth too');
+    click(q<HTMLButtonElement>('[data-stream-reply-send]')!);
+    await settle();
+    expect(api.continue).toHaveBeenCalledWith('agent-alpha', 'sess-1', 'sub-b', 'Check auth too');
+    expect(q<HTMLInputElement>('[data-stream-reply]')!.value).toBe('');
+    expect(q('[data-stream-notice]')?.textContent).toContain('Reply sent. Continuing sub-agent');
+    expect(q('[data-stream-notice]')?.className).toContain('iris-stream-foot-note-ok');
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    // 2. Rejected keeps draft text and displays reason.
+    typeReply('Try again');
+    click(q<HTMLButtonElement>('[data-stream-reply-send]')!);
+    await settle();
+    expect(q<HTMLInputElement>('[data-stream-reply]')!.value).toBe('Try again');
+    expect(q('[data-stream-notice]')?.textContent).toContain('Delegation spawning is paused.');
+    expect(q('[data-stream-notice]')?.className).toContain('iris-stream-foot-note-warn');
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    // 3. Unsupported keeps draft text and displays upgrade guidance.
+    typeReply('Old bridge');
+    click(q<HTMLButtonElement>('[data-stream-reply-send]')!);
+    await settle();
+    expect(q<HTMLInputElement>('[data-stream-reply]')!.value).toBe('Old bridge');
+    expect(q('[data-stream-notice]')?.textContent).toContain('Update and sync the Iris gateway bridge plugin.');
+
+    // 4. Error keeps draft text and displays error tone.
+    typeReply('After drop');
+    click(q<HTMLButtonElement>('[data-stream-reply-send]')!);
+    await settle();
+    expect(q<HTMLInputElement>('[data-stream-reply]')!.value).toBe('After drop');
+    expect(q('[data-stream-notice]')?.textContent).toContain('gateway disconnected');
+    expect(q('[data-stream-notice]')?.className).toContain('iris-stream-foot-note-err');
+  });
+
+  it('preserves draft text when a live worker finishes mid-typing or a racing Steer is rejected', async () => {
+    let answerSteer: (value: { status: string; subagentId: string; text: string }) => void = () => {};
+    const api = makeApi({
+      steer: vi.fn(() => new Promise<{ status: string; subagentId: string; text: string }>((r) => (answerSteer = r))),
+    });
+    const view = render([worker()], { api });
+    click(pill('sub-a'));
+    await settle();
+
+    const input = q<HTMLInputElement>('[data-stream-steer]')!;
+    input.value = 'Please verify the retry cap';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    // User clicks Steer right as the worker finishes.
+    click(q<HTMLButtonElement>('[data-stream-steer-send]')!);
+    view.setItems([worker({ status: 'completed', live: false, acceptingSteer: false, summary: 'Done.' })]);
+    await settle();
+
+    // Same input keeps its draft and is now in Reply mode.
+    expect(q<HTMLInputElement>('[data-stream-reply]')!.value).toBe('Please verify the retry cap');
+
+    answerSteer({ status: 'rejected', subagentId: 'sub-a', text: 'Please verify the retry cap' });
+    await settle();
+    expect(q<HTMLInputElement>('[data-stream-reply]')!.value).toBe('Please verify the retry cap');
+    expect(q('[data-stream-notice]')?.textContent).toContain('finished first');
+
+    // Sending now dispatches as Reply.
+    click(q<HTMLButtonElement>('[data-stream-reply-send]')!);
+    await settle();
+    expect(api.continue).toHaveBeenCalledWith('agent-alpha', 'sess-1', 'sub-a', 'Please verify the retry cap');
+    expect(q<HTMLInputElement>('[data-stream-reply]')!.value).toBe('');
+  });
+
+  it('drops an in-flight Reply when swapping workers or closing and reopening the pane', async () => {
+    let answerReply: (value: { status: string; subagentId: string; text: string }) => void = () => {};
+    const onRefresh = vi.fn();
+    const api = makeApi({
+      continue: vi.fn(() => new Promise<{ status: string; subagentId: string; text: string }>((r) => (answerReply = r))),
+    });
+    render([returned({ subagentId: 'sub-b' }), returned({ subagentId: 'sub-c', goal: 'Another finished task' })], {
+      api,
+      onRefresh,
+    });
+    click(pill('sub-b'));
+    await settle();
+
+    typeReply('Follow up for sub-b');
+    click(q<HTMLButtonElement>('[data-stream-reply-send]')!);
+    expect(q<HTMLButtonElement>('[data-stream-reply-send]')!.textContent?.trim()).toBe('Sending…');
+
+    // Swap to sub-c before sub-b's reply answers.
+    click(pill('sub-c'));
+    await settle();
+    expect(q<HTMLButtonElement>('[data-stream-reply-send]')!.textContent?.trim()).toBe('Reply');
+    typeReply('Draft for sub-c');
+
+    answerReply({ status: 'dispatched', subagentId: 'sub-b', text: 'Follow up for sub-b' });
+    await settle();
+    expect(q<HTMLInputElement>('[data-stream-reply]')!.value).toBe('Draft for sub-c');
+    expect(q('[data-stream-notice]')).toBeNull();
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('renders multi-turn sub-agent conversations in chronological order (initial task, reply, follow-up, second reply)', async () => {
+    const api = transcriptApi(() => ({
+      messages: [
+        { id: 1, role: 'user', content: 'Audit the theme tokens', timestamp: 100 },
+        {
+          id: 2,
+          role: 'assistant',
+          content: '',
+          reasoning: 'Read dusk theme first.',
+          timestamp: 101,
+          tool_calls: [{ id: 'c1', function: { name: 'read_file', arguments: '{"path":"src/theme.css"}' } }],
+        },
+        { id: 3, role: 'tool', tool_call_id: 'c1', content: 'ok', timestamp: 102 },
+        { id: 4, role: 'assistant', content: 'Dusk passes. Check high-contrast too?', timestamp: 105 },
+        { id: 5, role: 'user', content: 'Yes, check high-contrast as well.', timestamp: 200 },
+        {
+          id: 6,
+          role: 'assistant',
+          content: '',
+          reasoning: 'Checking high-contrast tokens.',
+          timestamp: 201,
+          tool_calls: [{ id: 'c2', function: { name: 'read_file', arguments: '{"path":"src/hc.css"}' } }],
+        },
+        { id: 7, role: 'tool', tool_call_id: 'c2', content: 'ok', timestamp: 203 },
+        { id: 8, role: 'assistant', content: 'High-contrast tokens also pass AA.', timestamp: 205 },
+      ],
+    }));
+
+    render([returned({ toolCount: 2 })], { api });
+    click(pill('sub-b'));
+    await settle();
+
+    expect(q('[data-stream-task]')?.textContent).toContain('Audit the theme tokens');
+    expect(q('[data-stream-turn-output]')?.textContent).toContain('Dusk passes. Check high-contrast too?');
+    const followUp = q('[data-stream-followup]')!;
+    expect(followUp.dataset.streamUserKind).toBe('followup');
+    expect(followUp.textContent).toContain('Follow-up');
+    expect(followUp.textContent).toContain('Yes, check high-contrast as well.');
+    expect(q('[data-stream-output]')?.textContent).toContain('High-contrast tokens also pass AA.');
+    expect(stepNames()).toEqual(['read_file src/theme.css', 'read_file src/hc.css']);
   });
 });

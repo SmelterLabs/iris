@@ -125,21 +125,23 @@
   let tailOpen = $state(false);
   let tailError = $state<string | null>(null);
   let expanded = $state<Record<string, boolean>>({});
-  /** The line of folded older steps is open. */
-  let foldOpen = $state(false);
+  /** Which turn's line of folded older steps is open, keyed by turn id. */
+  let foldOpen = $state<Record<string, boolean>>({});
   let taskOpen = $state(false);
+  /** Shared draft text for Steer (live) and Reply (finished), preserved across transitions. */
   let steerText = $state('');
   let steering = $state(false);
+  let replying = $state(false);
   let stopping = $state(false);
-  /** The gateway's answer to the last Steer or Stop; one at a time, the newest. */
+  /** The gateway's answer to the last Steer, Reply, or Stop; one at a time, the newest. */
   type FootNotice = { tone: 'ok' | 'warn' | 'err'; text: string };
   let footNotice = $state<FootNotice | null>(null);
   /**
-   * Tells a Steer or Stop still in flight that the pane has moved on: to another worker, or
-   * shut and open again on the same one.
+   * Tells a Steer, Reply, or Stop still in flight that the pane has moved on: to another
+   * worker, or shut and open again on the same one.
    */
   let actionEpoch = 0;
-  /** Counts the Steers and Stops asked for: only the answer to the newest becomes the notice. */
+  /** Counts the Steers, Replies, and Stops asked for: only the answer to the newest becomes the notice. */
   let noticeTurn = 0;
 
   // The end of the stream is followed until the reader scrolls away from it.
@@ -190,17 +192,18 @@
     tailOpen = false;
     tailError = null;
     expanded = {};
-    foldOpen = false;
+    foldOpen = {};
     taskOpen = false;
     steerText = '';
     footNotice = null;
     dropActions();
   });
 
-  /** Whatever Steer or Stop is in flight no longer has a say in what the pane shows. */
+  /** Whatever Steer, Reply, or Stop is in flight no longer has a say in what the pane shows. */
   function dropActions() {
     actionEpoch += 1;
     steering = false;
+    replying = false;
     stopping = false;
   }
 
@@ -376,7 +379,16 @@
   );
   /** A step the reader has opened is not folded away under them. */
   const pinnedSteps = $derived(new Set(Object.keys(expanded).filter((id) => expanded[id])));
-  const groups = $derived(groupSubagentSteps(view?.steps ?? [], pinnedSteps));
+  const turnEntries = $derived.by(() => {
+    const turns = view?.turns ?? [];
+    return turns.map((turn, index) => ({
+      turn,
+      index,
+      isFirst: index === 0,
+      isLast: index === turns.length - 1,
+      groups: groupSubagentSteps(turn.steps, pinnedSteps),
+    }));
+  });
   const liveLine = $derived(worker && liveWorker ? formatSubagentActivityLine(worker) : '');
   const blocked = $derived(worker ? isApprovalBlockedSummary(worker.summary) : false);
   const statusLine = $derived.by(() => {
@@ -401,7 +413,7 @@
   }
 
   // A request made from a right-click menu (a pill, a row) is carried out once its worker
-  // is the one shown: Stop is asked for, or the cursor is put in the steer field.
+  // is the one shown: Stop is asked for, or the cursor is put in the steer/reply field.
   let steerInput = $state<HTMLInputElement | null>(null);
   $effect(() => {
     const id = openId;
@@ -410,7 +422,7 @@
     untrack(() => {
       const kind = subagentInspection.takeCommand(id);
       if (kind === 'stop') void handleStop();
-      else if (kind === 'steer') void tick().then(() => steerInput?.focus());
+      else if (kind === 'steer' || kind === 'reply') void tick().then(() => steerInput?.focus());
     });
   });
 
@@ -437,8 +449,16 @@
     scrollToEnd();
   }
 
+  let prevLiveWorker = false;
   $effect(() => {
-    if (open && liveWorker) sawLive = true;
+    const isLive = open && liveWorker;
+    if (isLive) sawLive = true;
+    untrack(() => {
+      if (prevLiveWorker && !isLive && footNotice?.tone === 'ok') {
+        footNotice = null;
+      }
+      prevLiveWorker = isLive;
+    });
   });
 
   // Whatever arrives is scrolled into view while the end is followed. The answer is the one
@@ -456,7 +476,8 @@
       const arrived = answered && !hadOutput && sawLive;
       hadOutput = answered;
       if (!following) return;
-      const head = arrived ? scrollEl?.querySelector<HTMLElement>('[data-stream-output-head]') : null;
+      const heads = arrived ? scrollEl?.querySelectorAll<HTMLElement>('[data-stream-output-head]') : null;
+      const head = heads && heads.length > 0 ? heads[heads.length - 1] : null;
       if (scrollEl && head) {
         const top = head.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
         scrollEl.scrollTop += top - 8;
@@ -495,8 +516,8 @@
     afterReaderToggle();
   }
 
-  function toggleFold() {
-    foldOpen = !foldOpen;
+  function toggleFold(turnId: string) {
+    foldOpen = { ...foldOpen, [turnId]: !foldOpen[turnId] };
     afterReaderToggle();
   }
 
@@ -514,7 +535,7 @@
     const current = inspected;
     const text = steerText.trim();
     // A worker that is being stopped is not steered.
-    if (!current || !text || steering || stopping || !supported || !current.acceptingSteer) return;
+    if (!current || !text || steering || replying || stopping || !supported || !current.acceptingSteer) return;
     const epoch = actionEpoch;
     const turn = (noticeTurn += 1);
     steering = true;
@@ -524,11 +545,19 @@
     try {
       const res = await api.steer(agentId, sessionId, current.subagentId, text);
       sent = res.status === 'queued';
-      notice = sent
-        ? { tone: 'ok', text: 'Sent. The sub-agent reads it on its next step.' }
-        : res.status === 'rejected'
-          ? { tone: 'warn', text: 'Not sent: the sub-agent is no longer taking steering.' }
-          : { tone: 'warn', text: `The gateway answered: ${res.status}` };
+      if (sent) {
+        notice = { tone: 'ok', text: 'Sent. The sub-agent reads it on its next step.' };
+      } else if (res.status === 'rejected') {
+        const finishedNow = !inspected || !isSubagentActive(inspected.status);
+        notice = {
+          tone: 'warn',
+          text: finishedNow
+            ? 'Not sent: the sub-agent finished first. Press Reply to send it as a follow-up.'
+            : 'Not sent: the sub-agent is no longer taking steering.',
+        };
+      } else {
+        notice = { tone: 'warn', text: `The gateway answered: ${res.status}` };
+      }
     } catch (err) {
       notice = { tone: 'err', text: err instanceof Error ? err.message : String(err) };
     }
@@ -536,8 +565,55 @@
     if (epoch !== actionEpoch) return;
     steering = false;
     if (sent) steerText = '';
-    // A Stop asked for since has the notice: its answer is not replaced by this one.
+    // A Stop or Reply asked for since has the notice: its answer is not replaced by this one.
     if (turn === noticeTurn) footNotice = notice;
+  }
+
+  async function handleReply() {
+    const current = inspected;
+    const text = steerText.trim();
+    if (!current || !text || replying || steering || stopping || !supported || isSubagentActive(current.status)) {
+      return;
+    }
+    const epoch = actionEpoch;
+    const turn = (noticeTurn += 1);
+    replying = true;
+    footNotice = null;
+    let notice: FootNotice;
+    let dispatched = false;
+    try {
+      const res = await api.continue(agentId, sessionId, current.subagentId, text);
+      if (res.status === 'dispatched') {
+        dispatched = true;
+        notice = { tone: 'ok', text: 'Reply sent. Continuing sub-agent…' };
+      } else if (res.status === 'unsupported') {
+        notice = {
+          tone: 'warn',
+          text: res.reason?.trim() || 'This gateway does not support replying to finished sub-agents.',
+        };
+      } else if (res.status === 'rejected') {
+        notice = {
+          tone: 'warn',
+          text: res.reason?.trim() || 'Could not continue this sub-agent.',
+        };
+      } else {
+        notice = { tone: 'warn', text: res.reason?.trim() || `The gateway answered: ${res.status}` };
+      }
+    } catch (err) {
+      notice = { tone: 'err', text: err instanceof Error ? err.message : String(err) };
+    }
+    if (epoch !== actionEpoch) return;
+    replying = false;
+    if (dispatched) {
+      steerText = '';
+      following = true;
+      sawLive = true;
+    }
+    if (turn === noticeTurn) footNotice = notice;
+    if (dispatched) {
+      onRefresh?.();
+      requestLoad();
+    }
   }
 
   async function handleStop() {
@@ -678,168 +754,200 @@
       <div class="iris-stream-main">
       <div class="iris-stream-scroll" data-stream-body bind:this={scrollEl} onscroll={syncFollow}>
       <div class="iris-stream-flow" bind:this={flowEl}>
-        <div class="iris-stream-task text-scaled-[12px]" data-stream-task>
-          <div class="iris-stream-task-label text-scaled-[9.5px]">Assigned task</div>
-          <div class="iris-stream-task-text" class:iris-stream-task-cut={longTask && !taskOpen}>{view.task}</div>
-          {#if longTask}
-            <button
-              type="button"
-              class="iris-stream-more iris-focus-ring text-scaled-[10.5px]"
-              aria-expanded={taskOpen}
-              data-stream-task-toggle
-              onclick={toggleTask}
+        {#each turnEntries as entry (entry.turn.id)}
+          {@const turn = entry.turn}
+          {@const turnFoldOpen = Boolean(foldOpen[turn.id])}
+          {@const showEarlierHere = entry.isFirst && Boolean(olderCursor && messages)}
+          {@const showStepsBlock = turn.steps.length > 0 || (entry.isLast && liveWorker && supported) || showEarlierHere}
+          {#if entry.isFirst && turn.initial}
+            <div class="iris-stream-task text-scaled-[12px]" data-stream-task>
+              <div class="iris-stream-task-label text-scaled-[9.5px]">Assigned task</div>
+              <div class="iris-stream-task-text" class:iris-stream-task-cut={longTask && !taskOpen}>{turn.prompt || view.task}</div>
+              {#if longTask}
+                <button
+                  type="button"
+                  class="iris-stream-more iris-focus-ring text-scaled-[10.5px]"
+                  aria-expanded={taskOpen}
+                  data-stream-task-toggle
+                  onclick={toggleTask}
+                >
+                  {taskOpen ? 'Show less' : 'Show the whole task'}
+                </button>
+              {/if}
+            </div>
+          {:else if turn.prompt}
+            <div
+              class="iris-stream-task iris-stream-followup text-scaled-[12px]"
+              class:iris-stream-followup-steer={turn.steer}
+              data-stream-followup
+              data-stream-user-kind={turn.steer ? 'steer' : 'followup'}
             >
-              {taskOpen ? 'Show less' : 'Show the whole task'}
-            </button>
+              <div class="iris-stream-task-label text-scaled-[9.5px]">
+                {turn.steer ? 'Steer' : 'Follow-up'}
+              </div>
+              <div class="iris-stream-task-text">{turn.prompt}</div>
+            </div>
           {/if}
-        </div>
 
-        {#if !supported}
-          <div class="iris-stream-note text-scaled-[11px]" data-stream-legacy-note>
-            Read-only over the legacy HTTP API. Switch this host to the native session connection
-            for the transcript, steer and stop.
-          </div>
-        {:else if loadError}
-          <div class="iris-stream-note iris-stream-note-err text-scaled-[11px]" role="status" data-stream-error>
-            <span>Could not read this sub-agent's transcript; showing what is known. It is read again when the gateway answers.</span>
-            <button type="button" class="iris-stream-more iris-focus-ring" data-stream-retry onclick={retryLoad}>
-              Retry
-            </button>
-          </div>
-        {/if}
-
-        {#if blocked}
-          <div class="iris-stream-note iris-stream-note-err text-scaled-[11px]">
-            This sub-agent reached a command that needs approval, and a background sub-agent cannot
-            ask for one. Ask the parent chat to run that step itself.
-          </div>
-        {/if}
-
-        {#if view.reasoning}
-          <div class="iris-stream-section text-scaled-[10px]">
-            <span>Reasoning</span><span>{liveWorker ? 'latest' : 'final'}</span>
-          </div>
-          <div class="iris-stream-reasoning text-scaled-[12px]" data-stream-reasoning>
-            <ReplyMarkdown text={view.reasoning} {agentId} streaming={liveWorker} {onPreview} />
-          </div>
-        {/if}
-
-        {#if view.steps.length > 0 || (liveWorker && supported)}
-          <div class="iris-stream-section text-scaled-[10px]">
-            <span>Tool calls</span>
-            <span>{view.steps.length > 0 ? viewport.compact ? 'tap a step' : 'click a step' : 'none yet'}</span>
-          </div>
-          <div class="iris-stream-steps" data-stream-steps>
-            {#if olderCursor && messages}
-              <div class="iris-stream-earlier text-scaled-[11px]" data-stream-earlier>
-                <button
-                  type="button"
-                  class="iris-stream-more iris-focus-ring"
-                  disabled={loadingOlder}
-                  data-stream-load-older
-                  onclick={() => void loadOlder()}
-                >
-                  {loadingOlder ? 'Reading earlier steps…' : 'Show earlier steps'}
+          {#if entry.isFirst}
+            {#if !supported}
+              <div class="iris-stream-note text-scaled-[11px]" data-stream-legacy-note>
+                Read-only over the legacy HTTP API. Switch this host to the native session connection
+                for the transcript, steer, reply and stop.
+              </div>
+            {:else if loadError}
+              <div class="iris-stream-note iris-stream-note-err text-scaled-[11px]" role="status" data-stream-error>
+                <span>Could not read this sub-agent's transcript; showing what is known. It is read again when the gateway answers.</span>
+                <button type="button" class="iris-stream-more iris-focus-ring" data-stream-retry onclick={retryLoad}>
+                  Retry
                 </button>
-                {#if olderError}
-                  <span role="status" data-stream-older-error>Could not read them: {olderError}</span>
-                {/if}
               </div>
             {/if}
-            {#if groups.folded.length > 0}
-              <div class="iris-stream-fold" data-stream-fold>
-                <button
-                  type="button"
-                  class="iris-stream-fold-row iris-focus-ring text-scaled-[11px]"
-                  aria-expanded={foldOpen}
-                  aria-controls="stream-fold-{uid}"
-                  data-stream-fold-toggle
-                  onclick={toggleFold}
-                >
-                  <svg class="iris-stream-fold-chevron" viewBox="0 0 12 12" width="9" height="9" aria-hidden="true">
-                    <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  <span class="iris-stream-fold-text" title={groups.summary} data-stream-fold-summary>{groups.summary}</span>
-                  {#if groups.failed > 0}
-                    <span class="iris-stream-fold-failed" data-stream-fold-failed>{groups.failed} failed</span>
+
+            {#if blocked}
+              <div class="iris-stream-note iris-stream-note-err text-scaled-[11px]">
+                This sub-agent reached a command that needs approval, and a background sub-agent cannot
+                ask for one. Ask the parent chat to run that step itself.
+              </div>
+            {/if}
+          {/if}
+
+          {#if turn.reasoning}
+            <div class="iris-stream-section text-scaled-[10px]">
+              <span>Reasoning</span>
+              <span>{entry.isLast ? (liveWorker ? 'latest' : 'final') : ''}</span>
+            </div>
+            <div class="iris-stream-reasoning text-scaled-[12px]" data-stream-reasoning>
+              <ReplyMarkdown text={turn.reasoning} {agentId} streaming={entry.isLast && liveWorker} {onPreview} />
+            </div>
+          {/if}
+
+          {#if showStepsBlock}
+            <div class="iris-stream-section text-scaled-[10px]">
+              <span>Tool calls</span>
+              <span>{turn.steps.length > 0 ? viewport.compact ? 'tap a step' : 'click a step' : 'none yet'}</span>
+            </div>
+            <div class="iris-stream-steps" data-stream-steps>
+              {#if showEarlierHere}
+                <div class="iris-stream-earlier text-scaled-[11px]" data-stream-earlier>
+                  <button
+                    type="button"
+                    class="iris-stream-more iris-focus-ring"
+                    disabled={loadingOlder}
+                    data-stream-load-older
+                    onclick={() => void loadOlder()}
+                  >
+                    {loadingOlder ? 'Reading earlier steps…' : 'Show earlier steps'}
+                  </button>
+                  {#if olderError}
+                    <span role="status" data-stream-older-error>Could not read them: {olderError}</span>
                   {/if}
-                </button>
-                {#if foldOpen}
-                  <div id="stream-fold-{uid}" class="iris-stream-fold-steps" data-stream-fold-steps>
-                    {#each groups.folded as step (step.id)}
-                      {@render stepRow(step)}
-                    {/each}
-                  </div>
-                {/if}
-              </div>
-            {/if}
-            {#each groups.shown as step (step.id)}
-              {@render stepRow(step)}
-            {/each}
-            {#if liveWorker && supported}
-              <div class="iris-stream-step" data-stream-tail>
-                <button
-                  type="button"
-                  class="iris-stream-step-row iris-focus-ring text-scaled-[11.5px]"
-                  aria-expanded={tailOpen}
-                  aria-controls="stream-tail-{uid}"
-                  data-stream-tail-toggle
-                  onclick={toggleTail}
-                >
-                  <span class="iris-stream-spin" data-step-motion aria-hidden="true"></span>
-                  <span class="iris-stream-step-name text-scaled-[11px]">live log</span>
-                  <span class="iris-stream-step-arg">The sub-agent's own output as it runs</span>
-                </button>
-                {#if tailOpen}
-                  <div id="stream-tail-{uid}" class="iris-stream-step-out text-scaled-[11px]" data-stream-tail-text>
-                    {#if tailError}
-                      <!-- Said even over lines read earlier, which would otherwise pass for current. -->
-                      <div class="iris-stream-step-hint iris-stream-step-hint-err" role="status" data-stream-tail-error>
-                        The log could not be read: {tailError}{tail?.available && tail.text
-                          ? '. These are the last lines that were read.'
-                          : ''}
-                      </div>
+                </div>
+              {/if}
+              {#if entry.groups.folded.length > 0}
+                <div class="iris-stream-fold" data-stream-fold>
+                  <button
+                    type="button"
+                    class="iris-stream-fold-row iris-focus-ring text-scaled-[11px]"
+                    aria-expanded={turnFoldOpen}
+                    aria-controls="stream-fold-{uid}-{turn.id}"
+                    data-stream-fold-toggle
+                    onclick={() => toggleFold(turn.id)}
+                  >
+                    <svg class="iris-stream-fold-chevron" viewBox="0 0 12 12" width="9" height="9" aria-hidden="true">
+                      <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span class="iris-stream-fold-text" title={entry.groups.summary} data-stream-fold-summary>{entry.groups.summary}</span>
+                    {#if entry.groups.failed > 0}
+                      <span class="iris-stream-fold-failed" data-stream-fold-failed>{entry.groups.failed} failed</span>
                     {/if}
-                    {#if tail?.available && tail.text}
-                      {#if tail.truncated}
-                        <div class="iris-stream-step-hint">Only the end of the log is shown.</div>
+                  </button>
+                  {#if turnFoldOpen}
+                    <div id="stream-fold-{uid}-{turn.id}" class="iris-stream-fold-steps" data-stream-fold-steps>
+                      {#each entry.groups.folded as step (step.id)}
+                        {@render stepRow(step)}
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+              {#each entry.groups.shown as step (step.id)}
+                {@render stepRow(step)}
+              {/each}
+              {#if entry.isLast && liveWorker && supported}
+                <div class="iris-stream-step" data-stream-tail>
+                  <button
+                    type="button"
+                    class="iris-stream-step-row iris-focus-ring text-scaled-[11.5px]"
+                    aria-expanded={tailOpen}
+                    aria-controls="stream-tail-{uid}"
+                    data-stream-tail-toggle
+                    onclick={toggleTail}
+                  >
+                    <span class="iris-stream-spin" data-step-motion aria-hidden="true"></span>
+                    <span class="iris-stream-step-name text-scaled-[11px]">live log</span>
+                    <span class="iris-stream-step-arg">The sub-agent's own output as it runs</span>
+                  </button>
+                  {#if tailOpen}
+                    <div id="stream-tail-{uid}" class="iris-stream-step-out text-scaled-[11px]" data-stream-tail-text>
+                      {#if tailError}
+                        <!-- Said even over lines read earlier, which would otherwise pass for current. -->
+                        <div class="iris-stream-step-hint iris-stream-step-hint-err" role="status" data-stream-tail-error>
+                          The log could not be read: {tailError}{tail?.available && tail.text
+                            ? '. These are the last lines that were read.'
+                            : ''}
+                        </div>
                       {/if}
-                      <pre>{tail.text}</pre>
-                    {:else if tailError}
-                      <!-- Nothing to show under the error. -->
-                    {:else if tail}
-                      <div class="iris-stream-step-hint">This sub-agent has no live log.</div>
-                    {:else}
-                      <div class="iris-stream-step-hint">Reading the log…</div>
-                    {/if}
-                  </div>
-                {/if}
+                      {#if tail?.available && tail.text}
+                        {#if tail.truncated}
+                          <div class="iris-stream-step-hint">Only the end of the log is shown.</div>
+                        {/if}
+                        <pre>{tail.text}</pre>
+                      {:else if tailError}
+                        <!-- Nothing to show under the error. -->
+                      {:else if tail}
+                        <div class="iris-stream-step-hint">This sub-agent has no live log.</div>
+                      {:else}
+                        <div class="iris-stream-step-hint">Reading the log…</div>
+                      {/if}
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/if}
+
+          {#if entry.isLast}
+            {#if liveWorker}
+              <div class="iris-stream-live text-scaled-[12px]" role="status" data-stream-live>
+                <span class="iris-stream-spin" data-step-motion aria-hidden="true"></span>
+                <span>{liveLine}</span>
+              </div>
+            {:else if turn.output}
+              <div class="iris-stream-section text-scaled-[10px]" data-stream-output-head>
+                <span>Returned output</span><span>{formatSubagentDuration(worker, secondTick.now)}</span>
+              </div>
+              <div class="iris-stream-reply text-scaled-[12.5px]" data-stream-output>
+                <ReplyMarkdown text={turn.output} {agentId} {onPreview} />
+              </div>
+            {:else}
+              <div class="iris-stream-note text-scaled-[11px]" data-stream-no-output>
+                {loading && !messages
+                  ? 'Reading what this sub-agent returned…'
+                  : transcriptMissing
+                    ? 'The gateway has no stored transcript for this sub-agent, so its steps and output cannot be shown.'
+                    : `${subagentStatusLabel(worker.status)} without any output text.`}
               </div>
             {/if}
-          </div>
-        {/if}
-
-        {#if liveWorker}
-          <div class="iris-stream-live text-scaled-[12px]" role="status" data-stream-live>
-            <span class="iris-stream-spin" data-step-motion aria-hidden="true"></span>
-            <span>{liveLine}</span>
-          </div>
-        {:else if view.output}
-          <div class="iris-stream-section text-scaled-[10px]" data-stream-output-head>
-            <span>Returned output</span><span>{formatSubagentDuration(worker, secondTick.now)}</span>
-          </div>
-          <div class="iris-stream-reply text-scaled-[12.5px]" data-stream-output>
-            <ReplyMarkdown text={view.output} {agentId} {onPreview} />
-          </div>
-        {:else}
-          <div class="iris-stream-note text-scaled-[11px]" data-stream-no-output>
-            {loading && !messages
-              ? 'Reading what this sub-agent returned…'
-              : transcriptMissing
-                ? 'The gateway has no stored transcript for this sub-agent, so its steps and output cannot be shown.'
-                : `${subagentStatusLabel(worker.status)} without any output text.`}
-          </div>
-        {/if}
+          {:else if turn.output}
+            <div class="iris-stream-section text-scaled-[10px]" data-stream-turn-output-head>
+              <span>Reply</span><span></span>
+            </div>
+            <div class="iris-stream-reply text-scaled-[12.5px]" data-stream-turn-output>
+              <ReplyMarkdown text={turn.output} {agentId} {onPreview} />
+            </div>
+          {/if}
+        {/each}
       </div>
       </div>
         {#if open && sawLive && !following}
@@ -857,8 +965,8 @@
         {/if}
       </div>
 
-      {#if liveWorker && supported && open}
-        <footer class="iris-stream-foot" data-stream-foot>
+      {#if supported && open}
+        <footer class="iris-stream-foot" data-stream-foot data-stream-foot-mode={liveWorker ? 'steer' : 'reply'}>
           {#if footNotice}
             <div
               class="iris-stream-foot-note iris-stream-foot-note-{footNotice.tone} text-scaled-[11px]"
@@ -872,7 +980,8 @@
             class="iris-stream-foot-row"
             onsubmit={(event) => {
               event.preventDefault();
-              void handleSteer();
+              if (liveWorker) void handleSteer();
+              else void handleReply();
             }}
           >
             <input
@@ -880,30 +989,46 @@
               class="iris-stream-steer text-scaled-[12px]"
               bind:value={steerText}
               bind:this={steerInput}
-              disabled={!worker.acceptingSteer || steering || stopping}
-              placeholder={worker.acceptingSteer
-                ? `Steer ${subagentModelName(worker)}…`
-                : 'Not taking steering yet'}
-              aria-label="Steer this sub-agent"
-              data-stream-steer
+              disabled={liveWorker
+                ? !worker.acceptingSteer || steering || stopping
+                : replying || stopping}
+              placeholder={liveWorker
+                ? worker.acceptingSteer
+                  ? `Steer ${subagentModelName(worker)}…`
+                  : 'Not taking steering yet'
+                : `Reply to ${subagentModelName(worker)}…`}
+              aria-label={liveWorker ? 'Steer this sub-agent' : 'Reply to this sub-agent'}
+              data-stream-steer={liveWorker ? '' : undefined}
+              data-stream-reply={!liveWorker ? '' : undefined}
             />
-            <button
-              type="submit"
-              class="iris-stream-btn iris-focus-ring text-scaled-[11.5px]"
-              disabled={!worker.acceptingSteer || steering || stopping || !steerText.trim()}
-              data-stream-steer-send
-            >
-              {steering ? 'Sending…' : 'Steer'}
-            </button>
-            <button
-              type="button"
-              class="iris-stream-btn iris-stream-btn-stop iris-focus-ring text-scaled-[11.5px]"
-              disabled={stopping}
-              data-stream-stop
-              onclick={() => void handleStop()}
-            >
-              {stopping ? 'Stopping…' : 'Stop'}
-            </button>
+            {#if liveWorker}
+              <button
+                type="submit"
+                class="iris-stream-btn iris-focus-ring text-scaled-[11.5px]"
+                disabled={!worker.acceptingSteer || steering || stopping || !steerText.trim()}
+                data-stream-steer-send
+              >
+                {steering ? 'Sending…' : 'Steer'}
+              </button>
+              <button
+                type="button"
+                class="iris-stream-btn iris-stream-btn-stop iris-focus-ring text-scaled-[11.5px]"
+                disabled={stopping}
+                data-stream-stop
+                onclick={() => void handleStop()}
+              >
+                {stopping ? 'Stopping…' : 'Stop'}
+              </button>
+            {:else}
+              <button
+                type="submit"
+                class="iris-stream-btn iris-stream-btn-reply iris-focus-ring text-scaled-[11.5px]"
+                disabled={replying || stopping || !steerText.trim()}
+                data-stream-reply-send
+              >
+                {replying ? 'Sending…' : 'Reply'}
+              </button>
+            {/if}
           </form>
         </footer>
       {/if}
@@ -1059,6 +1184,12 @@
     font-weight: 400;
     letter-spacing: 0.08em;
     text-transform: uppercase;
+  }
+  .iris-stream-followup {
+    margin-top: 4px;
+  }
+  .iris-stream-followup-steer .iris-stream-task-label {
+    color: var(--warn-ink, var(--accent-ink));
   }
   .iris-stream-task-text {
     overflow-wrap: anywhere;
@@ -1393,6 +1524,14 @@
   .iris-stream-btn-stop:hover:not(:disabled) {
     background: var(--subagent-stream-stop);
     color: var(--err-ink);
+  }
+  .iris-stream-btn-reply:not(:disabled) {
+    background: var(--model-tint-bg, var(--subagent-pill-quiet));
+    color: var(--model-tint-ink, var(--ink));
+  }
+  .iris-stream-btn-reply:hover:not(:disabled) {
+    box-shadow: inset 0 0 0 1px var(--model-tint-edge, var(--glass-hairline));
+    color: var(--ink);
   }
 
   @keyframes iris-stream-spin {

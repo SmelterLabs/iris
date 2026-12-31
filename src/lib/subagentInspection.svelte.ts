@@ -15,7 +15,7 @@ let sessionKey = $state<string | null>(null);
 let inspectedId = $state<string | null>(null);
 
 /** Something asked of the detail view of one worker, from outside that view. */
-export type SubagentCommandKind = 'steer' | 'stop';
+export type SubagentCommandKind = 'steer' | 'reply' | 'stop';
 export interface SubagentCommand {
   subagentId: string;
   kind: SubagentCommandKind;
@@ -45,8 +45,8 @@ export const subagentInspection = {
 
   /**
    * Inspect this worker and ask its detail view for one thing: put the cursor in the steer
-   * field, or ask the worker to stop. The view that shows the worker takes the request
-   * (`takeCommand`); it is dropped when another worker, or none, is inspected instead.
+   * or reply field, or ask the worker to stop. The view that shows the worker takes the
+   * request (`takeCommand`); it is dropped when another worker, or none, is inspected instead.
    */
   request(subagentId: string, kind: SubagentCommandKind): void {
     inspectedId = subagentId;
