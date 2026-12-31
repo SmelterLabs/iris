@@ -160,12 +160,14 @@ export const AGENT_FIXED_NOTE =
 
 export type FolderCertainty = 'confirmed' | 'requested' | 'none';
 
-/** True when the host uses the HTTP API (`LegacyHttpApi`) rather than a native local session link. */
+/** True when the host uses the legacy HTTP API (`LegacyHttpApi`) rather than a native session link. */
 export function isHttpHost(
   host: Pick<HostConfig, 'baseUrl' | 'sessionConnection'> | null | undefined,
 ): boolean {
   if (!host) return false;
-  return host.sessionConnection === 'api' || !isLocalBaseUrl(host.baseUrl);
+  if (host.sessionConnection === 'api') return true;
+  if (host.sessionConnection === 'native') return false;
+  return !isLocalBaseUrl(host.baseUrl);
 }
 
 export interface SessionFolderView {

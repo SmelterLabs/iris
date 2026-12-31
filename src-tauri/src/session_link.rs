@@ -1963,7 +1963,9 @@ impl HostLink {
         {
             self.lock().connecting = true;
         }
-        match self.dial().await {
+        // Box the TLS WebSocket dial future so callers (such as `web_server::dispatch_command`)
+        // do not inline the rustls handshake state machine into their stack frames.
+        match Box::pin(self.dial()).await {
             Ok(conn) => {
                 *slot = Some(Arc::clone(&conn));
                 let mut state = self.lock();

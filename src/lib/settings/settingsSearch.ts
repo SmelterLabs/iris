@@ -125,11 +125,11 @@ export const SETTING_ENTRIES: readonly SettingEntry[] = [
   { section: 'providers', label: 'Not signed in', words: 'sign in api key' },
 
   { section: 'gateways', label: 'Gateway address', words: 'host url port', where: 'Edit a gateway' },
-  { section: 'gateways', label: 'Gateway key', words: 'access token api key password', where: 'Edit a gateway' },
+  { section: 'gateways', label: 'Gateway key', words: 'access token session token api key password', where: 'Edit a gateway' },
   { section: 'gateways', label: 'Hermes home', words: 'folder', where: 'Edit a local gateway · Advanced' },
   { section: 'gateways', label: 'Gateway restart command', where: 'Edit a local gateway · Advanced' },
   { section: 'gateways', label: 'Restart timeout', words: 'gateway seconds', where: 'Edit a local gateway · Advanced' },
-  { section: 'gateways', label: 'Connection mode', words: 'native http api', where: 'Edit a local gateway · Advanced' },
+  { section: 'gateways', label: 'Connection mode', words: 'native https remote webapp http api 9120 8642', where: 'Edit a gateway' },
 
   { section: 'phone-web', label: 'Pair a device', words: 'code qr phone tablet', where: WHEN_ON },
   { section: 'phone-web', label: 'How will you connect?', words: 'private address home network tailscale', where: WHEN_ON },

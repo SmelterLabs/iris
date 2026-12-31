@@ -2129,8 +2129,12 @@ async fn probe_remote_native_connection(
     entered: Option<&str>,
     host_id: Option<&str>,
 ) -> ConnectionTestResult {
-    probe_remote_native_connection_with(client, secrets, cfg, base_url, entered, host_id, None)
-        .await
+    // Box the rustls WebSocket handshake future so callers like `web_server::dispatch_command`
+    // do not absorb its state-machine size into their stack frame.
+    Box::pin(probe_remote_native_connection_with(
+        client, secrets, cfg, base_url, entered, host_id, None,
+    ))
+    .await
 }
 
 pub(crate) async fn probe_remote_native_connection_with(

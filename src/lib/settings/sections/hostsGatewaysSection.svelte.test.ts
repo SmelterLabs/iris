@@ -1167,3 +1167,213 @@ describe('progressive per-host health polling', () => {
     transportMock.isWebBackendRuntime.mockReturnValue(false);
   });
 });
+
+describe('remote native gateway mode (HTTPS)', () => {
+  let rectsSpy: ReturnType<typeof vi.spyOn> | null = null;
+
+  beforeEach(() => {
+    ipc.getHostHealth.mockReset();
+    ipc.getHostsHealth.mockReset();
+    ipc.getHostsHealth.mockResolvedValue([]);
+    ipc.getSessionLinks.mockReset();
+    ipc.getSessionLinks.mockResolvedValue([]);
+    rectsSpy = vi
+      .spyOn(HTMLElement.prototype, 'getClientRects')
+      .mockReturnValue([{ width: 320, height: 240 }] as unknown as DOMRectList);
+  });
+
+  afterEach(() => {
+    rectsSpy?.mockRestore();
+    rectsSpy = null;
+  });
+
+  async function selectMode(id: string, value: 'native' | 'api') {
+    const select = document.getElementById(id) as HTMLSelectElement;
+    expect(select).not.toBeNull();
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+  }
+
+  it('lets the user add a remote host in Native gateway connection (HTTPS) mode and validates HTTPS inline', async () => {
+    const created: HostView = {
+      ...HOST,
+      id: 'host-prod',
+      name: 'Prod Gateway',
+      baseUrl: 'https://prod.example.test:9120',
+      sessionConnection: 'native',
+      tokenSet: true,
+    };
+    commands.getWorkspace.mockResolvedValue({ hosts: [HOST], agents: [], projects: [] });
+    commands.createHost.mockResolvedValue({ hosts: [HOST, created], agents: [], projects: [] });
+    ipc.getHostHealth.mockResolvedValue(healthStatus(HOST));
+    ipc.getSessionLinks.mockResolvedValue([]);
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    button('Add gateway')!.click();
+    await settle();
+    await type('host-new-name', 'Prod Gateway');
+    await type('host-new-url', 'http://prod.example.test:9120');
+
+    // Remote Connection mode selector is visible directly (not hidden in local-only Advanced).
+    expect(document.querySelector('[data-remote-connection-mode]')).not.toBeNull();
+    expect(document.querySelector('[data-gateway-advanced]')).toBeNull();
+
+    // Selecting Remote Native with a plain http:// URL triggers immediate inline HTTPS validation.
+    await selectMode('host-new-remote-connection', 'native');
+    expect(document.body.textContent).toContain('require an https:// address');
+    expect(document.body.textContent).toContain('~/.hermes/webapp/session-token');
+    expect(document.getElementById('host-new-url')?.getAttribute('aria-invalid')).toBe('true');
+
+    // Submitting while plain http:// is blocked without calling createHost.
+    document.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click();
+    await settle();
+    expect(commands.createHost).not.toHaveBeenCalled();
+
+    // Switching to https:// clears the inline error and submits sessionConnection: 'native'.
+    await type('host-new-url', 'https://prod.example.test:9120');
+    expect(document.getElementById('host-new-url')?.getAttribute('aria-invalid')).toBeNull();
+    await type('host-new-token', 'remote-session-tok-123');
+    document.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click();
+    await settle();
+
+    expect(commands.createHost).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Prod Gateway',
+        baseUrl: 'https://prod.example.test:9120',
+        sessionConnection: 'native',
+      }),
+      'remote-session-tok-123',
+    );
+  });
+
+  it('shows webapp troubleshooting hints on 404/405 and served profiles/bridge info on native_ready', async () => {
+    await openEdit({
+      baseUrl: 'https://prod.example.test:9120',
+      sessionConnection: 'native',
+      tokenSet: true,
+    });
+
+    // 404/405 -> native_unsupported_use_http troubleshooting guidance.
+    commands.testHostConnection.mockResolvedValueOnce({
+      outcome: 'native_unsupported_use_http',
+      message: 'Remote gateway returned HTTP 404.',
+      latencyMs: 22,
+      version: null,
+      status: null,
+      tokenChecked: true,
+      transportMode: 'native',
+    });
+    button('Test connection')!.click();
+    await settle();
+    expect(commands.testHostConnection).toHaveBeenCalledWith(
+      'https://prod.example.test:9120',
+      null,
+      'host-remote',
+      { sessionConnection: 'native', hermesHome: null },
+    );
+    const unsupportedBox = document.querySelector('[data-connection-test-result="native_unsupported_use_http"]');
+    expect(unsupportedBox).not.toBeNull();
+    expect(unsupportedBox?.textContent).toContain('Native gateway (HTTPS)');
+    expect(unsupportedBox?.textContent).toContain('webapp.enabled: true');
+    expect(unsupportedBox?.textContent).toContain('HTTP API — older mode (:8642)');
+
+    // Ready -> displays latency, gateway version, profiles, and bridge version.
+    commands.testHostConnection.mockResolvedValueOnce({
+      outcome: 'native_ready',
+      message: 'Remote native gateway connection is ready. Profiles: ops, work. Bridge v0.15.1.',
+      latencyMs: 19,
+      version: '0.14.0',
+      status: 'ok',
+      tokenChecked: true,
+      transportMode: 'native',
+      profiles: ['ops', 'work'],
+      bridgeInstalled: true,
+      bridgeVersion: '0.15.1',
+    });
+    button('Test connection')!.click();
+    await settle();
+    const readyBox = document.querySelector('[data-connection-test-result="native_ready"]');
+    expect(readyBox).not.toBeNull();
+    expect(readyBox?.textContent).toContain('Native connection ready');
+    expect(readyBox?.textContent).toContain('profiles: ops, work');
+    expect(readyBox?.textContent).toContain('bridge v0.15.1');
+  });
+
+  it('displays HTTPS native pill and shared native connection status badge on remote native host cards', async () => {
+    const remoteNativeHost: HostView = {
+      ...HOST,
+      id: 'host-prod',
+      name: 'Prod Remote',
+      baseUrl: 'https://prod.example.test:9120',
+      sessionConnection: 'native',
+      tokenSet: true,
+    };
+    const legacyRemoteHost: HostView = {
+      ...HOST,
+      id: 'host-legacy',
+      name: 'Legacy Remote',
+      baseUrl: 'https://legacy.example.test:8642',
+      sessionConnection: 'auto',
+      tokenSet: true,
+    };
+    commands.getWorkspace.mockResolvedValue({
+      hosts: [remoteNativeHost, legacyRemoteHost],
+      agents: [
+        {
+          id: 'agent-prod-1',
+          hostId: 'host-prod',
+          profile: null,
+          name: 'Prod Default',
+          color: '#6366f1',
+          defaultProject: null,
+        },
+        {
+          id: 'agent-prod-2',
+          hostId: 'host-prod',
+          profile: 'ops',
+          name: 'Prod Ops',
+          color: '#5fd39a',
+          defaultProject: null,
+        },
+        {
+          id: 'agent-legacy-1',
+          hostId: 'host-legacy',
+          profile: null,
+          name: 'Legacy Agent',
+          color: '#ebb565',
+          defaultProject: null,
+        },
+      ],
+      projects: [],
+    });
+    ipc.getHostHealth.mockImplementation(async (id: string) =>
+      healthStatus(id === 'host-prod' ? remoteNativeHost : legacyRemoteHost),
+    );
+    ipc.getSessionLinks.mockResolvedValue([
+      { agentId: 'agent-prod-1', hostId: 'host-prod', mode: 'session', state: 'connected', detail: null },
+      { agentId: 'agent-prod-2', hostId: 'host-prod', mode: 'session', state: 'connected', detail: null },
+      { agentId: 'agent-legacy-1', hostId: 'host-legacy', mode: 'api', state: 'off', detail: null },
+    ]);
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    const prodCard = cardFor('Prod Remote');
+    expect(prodCard.querySelector('[data-host-remote-native-pill="host-prod"]')?.textContent?.trim()).toBe(
+      'HTTPS native',
+    );
+    expect(prodCard.querySelector('[data-session-link]')?.textContent).toContain(
+      'Native connection: connected (1 shared connection for 2 agents)',
+    );
+    expect(prodCard.querySelector('[data-host-token-status="host-prod"]')?.textContent).toContain(
+      'Session token set',
+    );
+
+    const legacyCard = cardFor('Legacy Remote');
+    expect(legacyCard.querySelector('[data-host-remote-native-pill="host-legacy"]')).toBeNull();
+    expect(legacyCard.querySelector('[data-session-link]')).toBeNull();
+  });
+});

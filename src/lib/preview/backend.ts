@@ -333,10 +333,12 @@ function agentHasSubagentFixture(agentId: string): boolean {
 }
 
 function agentUsesNativeSession(agentId: string): boolean {
-  if (!agentHasSubagentFixture(agentId)) return false;
   const agent = state.config.agents.find((a) => a.id === agentId);
   const host = agent ? state.config.hosts.find((h) => h.id === agent.hostId) : null;
-  return host?.sessionConnection !== 'api';
+  if (!host) return false;
+  if (host.sessionConnection === 'native') return true;
+  if (!agentHasSubagentFixture(agentId)) return false;
+  return host.sessionConnection !== 'api';
 }
 
 function freshState(): PreviewState {
@@ -711,7 +713,12 @@ function hostFromInput(input: Args, base: HostConfig): HostConfig {
     gatewayRestartCommand: str(input.gatewayRestartCommand),
     gatewayRestartTimeoutSecs:
       typeof input.gatewayRestartTimeoutSecs === 'number' ? input.gatewayRestartTimeoutSecs : null,
-    sessionConnection: input.sessionConnection === 'api' ? 'api' : 'auto',
+    sessionConnection:
+      input.sessionConnection === 'api'
+        ? 'api'
+        : input.sessionConnection === 'native'
+          ? 'native'
+          : 'auto',
   };
 }
 
@@ -1730,7 +1737,7 @@ const handlers: Record<string, Handler> = {
       state.config.hosts[0] ??
       null;
     const isLocal = Boolean(host && /\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(`${host.baseUrl}/`));
-    const isNative = isLocal && host?.sessionConnection !== 'api';
+    const isNative = isLocal ? host?.sessionConnection !== 'api' : host?.sessionConnection === 'native';
     return {
       hostId: host?.id ?? null,
       hostName: host?.name ?? null,
@@ -2851,16 +2858,34 @@ const handlers: Record<string, Handler> = {
   settings_test_host_connection: ({ baseUrl, sessionConnection }) => {
     const url = str(baseUrl) ?? '';
     const isLocal = /\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(`${url}/`);
-    const isNative = isLocal && sessionConnection !== 'api';
+    const isRemoteNative = !isLocal && sessionConnection === 'native';
+    if (isRemoteNative && !url.trim().toLowerCase().startsWith('https://')) {
+      return {
+        outcome: 'invalid_url',
+        message:
+          'Remote native gateway connections require an https:// address. Use HTTPS or switch this host to HTTP API — older mode (:8642).',
+        latencyMs: null,
+        version: null,
+        status: null,
+        tokenChecked: false,
+        transportMode: 'native',
+      };
+    }
+    const isNative = isLocal ? sessionConnection !== 'api' : isRemoteNative;
     return isNative
       ? {
           outcome: 'native_ready',
-          message: 'Preview mode: native gateway connection simulated. No gateway key is required.',
-          latencyMs: 5,
+          message: isRemoteNative
+            ? 'Preview mode: remote HTTPS native gateway handshake simulated. Profiles: research, writing. Bridge v0.15.1.'
+            : 'Preview mode: native gateway connection simulated. No gateway key is required.',
+          latencyMs: isRemoteNative ? 18 : 5,
           version: PREVIEW_VERSION,
           status: 'ok',
-          tokenChecked: false,
+          tokenChecked: isRemoteNative,
           transportMode: 'native',
+          ...(isRemoteNative
+            ? { profiles: ['research', 'writing'], bridgeInstalled: true, bridgeVersion: '0.15.1' }
+            : {}),
         }
       : {
           outcome: 'healthy',

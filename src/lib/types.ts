@@ -44,10 +44,13 @@ export interface HostConfig {
 }
 
 /**
- * `auto`: over the gateway's own session connection when the gateway runs on this computer,
- * otherwise over the HTTP API. `api`: always over the HTTP API.
+ * `auto`: native session connection for local loopback gateways, HTTP API (`:8642`) for remote
+ * gateways (preserves backward compatibility for existing remote hosts).
+ * `native`: native gateway connection (loopback local tickets on local hosts, or HTTPS
+ * `/api/webapp/socket-ticket` + `wss:///api/ws` on remote hosts).
+ * `api`: always over the older HTTP API (`:8642`).
  */
-export type SessionConnectionMode = 'auto' | 'api';
+export type SessionConnectionMode = 'auto' | 'native' | 'api';
 
 /** How one agent's conversations are run right now (backed by its host's shared connection). */
 export interface SessionLinkStatus {

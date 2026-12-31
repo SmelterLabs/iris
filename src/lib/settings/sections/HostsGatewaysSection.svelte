@@ -43,10 +43,11 @@
     hostFormFrom,
     isBridgeUpdateActive,
     isLocalBaseUrl,
+    isRemoteNativeMode,
     isSameAddress,
     parseCommandError,
     reassignConflict,
-    showsLocalHostFields,
+    remoteNativeHttpsError,
     suggestAgentColor,
     suggestDefaultAgentName,
     toHostInput,
@@ -179,9 +180,24 @@
 
   const hosts = $derived(workspace?.hosts ?? []);
   const agents = $derived(workspace?.agents ?? []);
-  const urlWarning = $derived(baseUrlWarning(form.baseUrl));
-  const localFields = $derived(showsLocalHostFields(form));
-  const formUsesNative = $derived(isLocalBaseUrl(form.baseUrl) && form.sessionConnection !== 'api');
+  const formIsLocal = $derived(isLocalBaseUrl(form.baseUrl));
+  const formUsesLocalNative = $derived(formIsLocal && form.sessionConnection !== 'api');
+  const formUsesRemoteNative = $derived(isRemoteNativeMode(form.baseUrl, form.sessionConnection));
+  const formUsesNative = $derived(formUsesLocalNative || formUsesRemoteNative);
+  const liveHttpsError = $derived(remoteNativeHttpsError(form.baseUrl, form.sessionConnection));
+  const effectiveBaseUrlError = $derived(errors.baseUrl ?? liveHttpsError ?? undefined);
+  const urlWarning = $derived(effectiveBaseUrlError ? null : baseUrlWarning(form.baseUrl));
+  const localAdvancedVisible = $derived(
+    formIsLocal ||
+      Boolean(
+        form.hermesHome.trim() ||
+          form.gatewayRestartCommand.trim() ||
+          form.gatewayRestartTimeoutSecs.trim(),
+      ),
+  );
+  const remoteConnectionChoice = $derived<'native' | 'api'>(
+    form.sessionConnection === 'native' ? 'native' : 'api',
+  );
   const batchOutcomes = $derived(
     evaluateBridgeUpdateBatch(props.bridgeUpdateBatch, Object.values(health)),
   );
@@ -908,17 +924,19 @@
   }
 
   function tokenLabel(host: HostView): { tone: Tone; text: string } | null {
-    const usesNative = host.isLocal && host.sessionConnection !== 'api';
-    if (host.tokenError) return { tone: 'err', text: 'Key unreadable' };
+    const usesLocalNative = host.isLocal && host.sessionConnection !== 'api';
+    const usesRemoteNative = !host.isLocal && host.sessionConnection === 'native';
+    const noun = usesRemoteNative ? 'Session token' : 'Key';
+    if (host.tokenError) return { tone: 'err', text: `${noun} unreadable` };
     if (host.tokenEnvVar) {
       return {
-        tone: host.tokenSet ? 'ok' : usesNative ? 'dim' : 'warn',
-        text: host.tokenSet ? 'Key set (environment)' : 'Key not set (environment)',
+        tone: host.tokenSet ? 'ok' : usesLocalNative ? 'dim' : 'warn',
+        text: host.tokenSet ? `${noun} set (environment)` : `${noun} not set (environment)`,
       };
     }
-    if (host.tokenSet) return { tone: 'ok', text: 'Key set' };
-    if (usesNative) return null;
-    return { tone: 'warn', text: 'Key not set' };
+    if (host.tokenSet) return { tone: 'ok', text: `${noun} set` };
+    if (usesLocalNative) return null;
+    return { tone: 'warn', text: `${noun} not set` };
   }
 </script>
 
@@ -933,19 +951,27 @@
       {testing ? 'Testing…' : 'Test connection'}
     </button>
     <span class="text-xs iris-dim">
-      {formUsesNative
+      {formUsesLocalNative
         ? 'Tests the local native Hermes connection without saving.'
-        : 'Checks the HTTP API address and gateway key above without saving.'}
+        : formUsesRemoteNative
+          ? 'Tests the remote HTTPS native handshake (/api/webapp/socket-ticket and /api/ws) without saving.'
+          : 'Checks the HTTP API address and gateway key above without saving.'}
     </span>
   </div>
   {#if testResult}
     {@const view = describeConnectionTest(testResult)}
     {@const modeLabel =
       testResult.transportMode === 'native'
-        ? 'Native gateway'
+        ? formIsLocal
+          ? 'Native gateway'
+          : 'Native gateway (HTTPS)'
         : testResult.transportMode === 'http'
           ? 'HTTP API'
           : null}
+    {@const showRemoteWebappHint =
+      !formIsLocal &&
+      testResult.outcome === 'native_unsupported_use_http' &&
+      !testResult.message.includes('webapp.enabled: true')}
     <div class="{TINT[view.tone]} rounded-lg px-3 py-2 text-xs" role="status" data-connection-test-result={testResult.outcome}>
       <div class="flex flex-wrap items-center gap-2">
         <span class="font-medium">{view.title}</span>
@@ -956,11 +982,27 @@
         {/if}
       </div>
       <div class="mt-0.5 leading-relaxed">{testResult.message}</div>
-      {#if testResult.latencyMs !== null || testResult.version}
+      {#if showRemoteWebappHint}
+        <div class="mt-1 leading-relaxed opacity-90" data-remote-native-troubleshoot>
+          Enable <span class="font-mono">webapp.enabled: true</span> on the remote Hermes gateway, or switch to
+          <strong class="font-medium">HTTP API — older mode (:8642)</strong>.
+        </div>
+      {/if}
+      {#if testResult.latencyMs !== null || testResult.version || (testResult.profiles && testResult.profiles.length > 0) || testResult.bridgeInstalled != null}
         <div class="mt-0.5 font-mono text-[11px] opacity-80">
           {[
             testResult.latencyMs !== null ? `${testResult.latencyMs} ms` : '',
             testResult.version ? `gateway v${testResult.version}` : '',
+            testResult.profiles && testResult.profiles.length > 0
+              ? `profiles: ${testResult.profiles.join(', ')}`
+              : '',
+            testResult.bridgeInstalled === true
+              ? testResult.bridgeVersion
+                ? `bridge v${testResult.bridgeVersion}`
+                : 'bridge installed'
+              : testResult.bridgeInstalled === false
+                ? 'no bridge'
+                : '',
           ]
             .filter(Boolean)
             .join(' · ')}
@@ -988,9 +1030,11 @@
     <WorkspaceField
       label="Gateway address"
       forId="{idPrefix}-url"
-      error={errors.baseUrl}
+      error={effectiveBaseUrlError}
       warning={urlWarning}
-      hint="Where the Hermes gateway listens, usually port 8642."
+      hint={formUsesRemoteNative
+        ? 'HTTPS address of the remote Hermes webapp listener (default port 9120) or reverse proxy.'
+        : 'Where the Hermes gateway listens (port 9120/HTTPS for native, or port 8642 for HTTP API).'}
     >
       <input
         id="{idPrefix}-url"
@@ -998,15 +1042,43 @@
         spellcheck="false"
         autocapitalize="off"
         class="iris-input w-full px-2.5 py-1.5 font-mono text-[11px]"
-        placeholder="http://127.0.0.1:8642"
-        aria-invalid={errors.baseUrl ? 'true' : undefined}
+        placeholder={formUsesRemoteNative ? 'https://gateway.example.com:9120' : 'http://127.0.0.1:8642'}
+        aria-invalid={effectiveBaseUrlError ? 'true' : undefined}
         bind:value={form.baseUrl}
         oninput={() => clearError('baseUrl')}
       />
     </WorkspaceField>
   </div>
 
-  {#if localFields}
+  {#if !formIsLocal}
+    <div data-remote-connection-mode>
+      <WorkspaceField
+        label="Connection mode"
+        forId="{idPrefix}-remote-connection"
+        hint={formUsesRemoteNative
+          ? 'For modern Hermes gateways with webapp.enabled: true (port 9120 or HTTPS proxy). Unlocks message search, live sub-agents, clarify questions, compaction strip, and auto-continuation. Requires the session token from ~/.hermes/webapp/session-token.'
+          : 'For gateways running only the :8642 HTTP API. Existing remote gateways default here so nothing breaks.'}
+      >
+        <select
+          id="{idPrefix}-remote-connection"
+          class="iris-input w-full px-2.5 py-1.5 text-xs"
+          value={remoteConnectionChoice}
+          onchange={(e) => {
+            const next = e.currentTarget.value as 'native' | 'api';
+            form.sessionConnection = next;
+            clearError('baseUrl');
+            testResult = null;
+            testError = null;
+          }}
+        >
+          <option value="native">Native gateway connection (HTTPS) — recommended</option>
+          <option value="api">HTTP API — older mode (:8642)</option>
+        </select>
+      </WorkspaceField>
+    </div>
+  {/if}
+
+  {#if localAdvancedVisible}
     <AdvancedBlock
       label="Advanced"
       summary="Hermes home, restart, connection"
@@ -1063,24 +1135,27 @@
             />
           </WorkspaceField>
         </div>
-        <WorkspaceField
-          label="Connection mode"
-          forId="{idPrefix}-session-connection"
-          hint="Native mode connects directly to Hermes without the :8642 HTTP API."
-        >
-          <select
-            id="{idPrefix}-session-connection"
-            class="iris-input w-full px-2.5 py-1.5 text-xs"
-            bind:value={form.sessionConnection}
-            onchange={() => {
-              testResult = null;
-              testError = null;
-            }}
+        {#if formIsLocal}
+          <WorkspaceField
+            label="Connection mode"
+            forId="{idPrefix}-session-connection"
+            hint="Native mode connects directly to Hermes without the :8642 HTTP API."
           >
-            <option value="auto">Native gateway connection (recommended)</option>
-            <option value="api">HTTP API — older mode (:8642)</option>
-          </select>
-        </WorkspaceField>
+            <select
+              id="{idPrefix}-session-connection"
+              class="iris-input w-full px-2.5 py-1.5 text-xs"
+              value={form.sessionConnection === 'api' ? 'api' : 'auto'}
+              onchange={(e) => {
+                form.sessionConnection = e.currentTarget.value as 'auto' | 'api';
+                testResult = null;
+                testError = null;
+              }}
+            >
+              <option value="auto">Native gateway connection (recommended)</option>
+              <option value="api">HTTP API — older mode (:8642)</option>
+            </select>
+          </WorkspaceField>
+        {/if}
       </div>
     </AdvancedBlock>
   {/if}
@@ -1175,13 +1250,18 @@
       <div class="text-[13px] font-medium iris-ink">New gateway</div>
       {@render hostFields('host-new')}
       <WorkspaceField
-        label="Gateway key (optional)"
+        label={formUsesRemoteNative ? 'Session token' : 'Gateway key (optional)'}
         forId="host-new-token"
         error={tokenError}
-        hint={credentialStoreAddHint}
+        hint={formUsesRemoteNative
+          ? `Read from ~/.hermes/webapp/session-token on the remote gateway host. ${credentialStoreAddHint}`
+          : credentialStoreAddHint}
       >
         <div class="flex">
-          {@render tokenInputField('host-new-token', 'Paste the gateway key')}
+          {@render tokenInputField(
+            'host-new-token',
+            formUsesRemoteNative ? 'Paste the remote session token' : 'Paste the gateway key',
+          )}
         </div>
       </WorkspaceField>
       {@render testBlock()}
@@ -1222,6 +1302,10 @@
             <span class="truncate text-[13px] font-medium iris-ink">{host.name}</span>
             {#if host.isLocal}
               <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-dim">this computer</span>
+            {:else if host.sessionConnection === 'native'}
+              <span class="iris-pill px-1.5 py-0.5 text-[10px] iris-dim" data-host-remote-native-pill={host.id}>
+                HTTPS native
+              </span>
             {/if}
           </div>
           <div class="mt-1 select-text break-all font-mono text-[11px] iris-muted">{host.baseUrl}</div>
@@ -1563,7 +1647,11 @@
           <div class="space-y-1.5">
             <div class="flex flex-wrap items-center gap-2">
               <label for="host-{host.id}-token" class="text-xs font-medium iris-muted">
-                Gateway key
+                {#if formUsesRemoteNative}
+                  <span>Session token</span>
+                {:else}
+                  <span>Gateway key</span>
+                {/if}
               </label>
               {#if !moved && token}
                 <span class="{TINT[token.tone]} rounded-full px-2 py-0.5 text-[11px]">
@@ -1575,6 +1663,11 @@
                 </span>
               {/if}
             </div>
+            {#if formUsesRemoteNative && !moved}
+              <p class="text-[11px] leading-relaxed iris-dim">
+                From <span class="font-mono iris-muted">~/.hermes/webapp/session-token</span> on the remote gateway host.
+              </p>
+            {/if}
             {#if moved}
               <div class="flex">
                 {@render tokenInputField(`host-${host.id}-token`, 'Paste the gateway key for the new address')}

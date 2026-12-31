@@ -91,14 +91,13 @@ pub(crate) async fn voice_live_inner(
         _ => return Err("Unknown voice request.".to_string()),
     };
     let cfg = state.snapshot_config()?;
-    let (_, host) = cfg
-        .host_for_agent(agent_id)
-        .ok_or_else(|| "This agent no longer exists.".to_string())?;
-    if host.transport_mode() == HostTransportMode::RemoteNative {
-        return Err(
-            "Live voice calls are not yet supported on remote native gateways. Use a gateway on this computer for live voice."
-                .to_string(),
-        );
+    if let Some((_, host)) = cfg.host_for_agent(agent_id) {
+        if host.transport_mode() == HostTransportMode::RemoteNative {
+            return Err(
+                "Live voice calls are not yet supported on remote native gateways. Use a gateway on this computer for live voice."
+                    .to_string(),
+            );
+        }
     }
     let (host_link, profile) = state.links.host_link_for_agent(&cfg, agent_id).ok_or_else(|| {
         "Live voice needs a gateway on this computer that Iris reaches over its session connection."
