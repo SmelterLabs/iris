@@ -1258,4 +1258,49 @@ describe('favorites shared between surfaces', () => {
     expect(onOpenProviders).toHaveBeenCalledTimes(2);
     expect(popover()).toBeNull();
   });
+
+  it('marks peer-discovered models with "seen on another profile" in the list and trigger', async () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    mounted.push(
+      mount(ModelPicker, {
+        target,
+        props: {
+          currentModel: 'alpha-peer',
+          currentProvider: 'provider-alpha',
+          options: {
+            model: 'alpha-large',
+            provider: 'provider-alpha',
+            providers: [
+              provider({
+                slug: 'provider-alpha',
+                name: 'Provider Alpha',
+                isCurrent: true,
+                authenticated: true,
+                models: ['alpha-large', 'alpha-peer'],
+                peerDiscoveredModels: ['alpha-peer'],
+              }),
+            ],
+          },
+          loading: false,
+          favorites: [],
+          onToggleFavorite: () => {},
+          onSelect: () => {},
+        },
+      }),
+    );
+    await settle();
+
+    // Trigger reflects that the selected model was only seen on another profile.
+    expect(target.querySelector('[data-model-picker-peer-tag]')?.textContent).toContain(
+      'seen on another profile',
+    );
+
+    const panel = await openPicker(target);
+    const peerBadge = panel.querySelector('[data-peer-discovered]');
+    expect(peerBadge?.textContent?.trim()).toBe('seen on another profile');
+    // Verified model row does not carry the peer badge.
+    const badges = panel.querySelectorAll('[data-peer-discovered]');
+    expect(badges).toHaveLength(1);
+  });
 });

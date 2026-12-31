@@ -8,6 +8,7 @@
     initiallyExpanded,
     isActiveModel,
     isFavorite,
+    isPeerDiscoveredModel,
     isProviderConnected,
     providerModelEfforts,
     providerModels,
@@ -570,6 +571,7 @@
     allowInheritEffort && reasoningEffort === null ? null : effortInEffect(levels, carried)}
   {@const marked = isActive ? (effort?.current ?? null) : wanted}
   {@const managed = localModelContext && managedModel(localEntries, localModelContext.agentId, row.provider, row.model)}
+  {@const peerOnly = row.available && isPeerDiscoveredModel(options, row.providerSlug, row.model)}
   <div
     class="iris-picker-row {isActive ? 'iris-row-selected' : row.available ? 'iris-row' : ''}"
     data-picker-row
@@ -580,7 +582,11 @@
       data-model-row
       data-current={isActive}
       disabled={saving || localBusy || !!pending || !selectable || (!!localModelContext && !!row.provider?.isUserDefined && (localLoading || localListFailed))}
-      title={!row.available ? 'No longer offered by the gateway' : (blocked?.reason ?? undefined)}
+      title={!row.available
+        ? 'No longer offered by the gateway'
+        : peerOnly
+          ? 'Seen on another profile on this host — choosing it will refresh this profile to verify availability.'
+          : (blocked?.reason ?? undefined)}
       class="iris-picker-row-main iris-focus-ring"
       onclick={() => pick(row.providerSlug, row.model, wanted)}
     >
@@ -591,6 +597,14 @@
         tag={row.tag}
         class={isActive ? 'iris-ink' : row.available ? '' : 'iris-dim line-through'}
       />
+      {#if peerOnly}
+        <span
+          class="iris-pill shrink-0 px-1.5 py-0.5 text-[10px] iris-muted"
+          data-peer-discovered
+        >
+          seen on another profile
+        </span>
+      {/if}
       {#if row.provider?.isUserDefined}
         {@const models = endpointModels[row.providerSlug]}
         {@const status = localModelContext && localLoading ? 'Checking' : localModelContext && localListFailed ? 'Unverified' : managed ? (localBusy ? 'Checking' : managed.status ?? 'Unverified') : models === undefined ? 'Status unavailable' : models.includes(row.model) ? 'Ready' : 'Stopped'}

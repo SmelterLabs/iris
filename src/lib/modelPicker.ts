@@ -5,7 +5,12 @@ import {
   type ModelEfforts,
   type ReasoningEffort,
 } from './reasoningEffort';
-import type { FavoriteModel, ModelOptionsResponse, ModelProviderOption } from './types';
+import type {
+  AgentConfig,
+  FavoriteModel,
+  ModelOptionsResponse,
+  ModelProviderOption,
+} from './types';
 
 /** One provider row in the picker, with the models currently visible under it. */
 export interface ProviderGroup {
@@ -37,10 +42,33 @@ export function providerModels(provider: ModelProviderOption): string[] {
   return [...new Set(pool)];
 }
 
+/** Models directly reported (verified) by this profile, excluding same-host peer discovery hints. */
+export function verifiedProviderModels(provider: ModelProviderOption): string[] {
+  const all = providerModels(provider);
+  if (!provider.peerDiscoveredModels || provider.peerDiscoveredModels.length === 0) return all;
+  const peerOnly = new Set(provider.peerDiscoveredModels);
+  return all.filter((m) => !peerOnly.has(m));
+}
+
+/** True when `modelId` is only present as a peer-profile discovery hint on `providerSlug`. */
+export function isPeerDiscoveredModel(
+  options: ModelOptionsResponse | null | undefined,
+  providerSlug: string | null | undefined,
+  modelId: string | null | undefined,
+): boolean {
+  if (!options || !modelId) return false;
+  if (providerSlug) {
+    const provider = options.providers.find((p) => p.slug === providerSlug);
+    return Boolean(provider?.peerDiscoveredModels?.includes(modelId));
+  }
+  return options.providers.some((p) => p.peerDiscoveredModels?.includes(modelId));
+}
+
 /**
- * Unify connected provider model lists across profiles on the same host so a profile
- * returning a cold static fallback catalog never hides models another profile on the
- * same gateway already warmed.
+ * Derive a display catalog for `target` that includes models discovered by verified sibling
+ * profiles on the same host, without mutating `target` or sibling caches. Every model added
+ * from peers is recorded in `peerDiscoveredModels` so the UI and default resolver know it
+ * has not yet been verified on `target`.
  */
 export function mergeSameHostModelOptions(
   target: ModelOptionsResponse,
@@ -53,7 +81,7 @@ export function mergeSameHostModelOptions(
       if (!isProviderConnected(p) || p.isUserDefined) continue;
       const existing = supersetBySlug.get(p.slug) ?? [];
       const seen = new Set(existing);
-      for (const m of providerModels(p)) {
+      for (const m of verifiedProviderModels(p)) {
         if (!seen.has(m)) {
           seen.add(m);
           existing.push(m);
@@ -67,7 +95,7 @@ export function mergeSameHostModelOptions(
     if (!isProviderConnected(p) || p.isUserDefined) return p;
     const peerModels = supersetBySlug.get(p.slug);
     if (!peerModels || peerModels.length === 0) return p;
-    const current = providerModels(p);
+    const current = verifiedProviderModels(p);
     const seen = new Set(current);
     const additions = peerModels.filter((m) => !seen.has(m));
     if (additions.length === 0) return p;
@@ -80,10 +108,31 @@ export function mergeSameHostModelOptions(
     return {
       ...p,
       models: [...current, ...additions],
+      peerDiscoveredModels: additions,
       capabilities: { ...peerCapabilities, ...(p.capabilities ?? {}) },
     };
   });
   return changed ? { ...target, providers: mergedProviders } : target;
+}
+
+/**
+ * Build the picker catalog for `agentId` from the unpolluted per-profile raw cache:
+ * keeps `rawByAgent` untouched and attaches same-host peer discovery hints on read.
+ */
+export function withSameHostPeerDiscovery(
+  rawByAgent: Readonly<Record<string, ModelOptionsResponse>>,
+  agents: readonly Pick<AgentConfig, 'id' | 'hostId'>[],
+  agentId: string,
+): ModelOptionsResponse | null {
+  const target = rawByAgent[agentId] ?? null;
+  if (!target) return null;
+  const hostId = agents.find((a) => a.id === agentId)?.hostId ?? null;
+  if (!hostId) return target;
+  const peers = agents
+    .filter((a) => a.hostId === hostId && a.id !== agentId)
+    .map((a) => rawByAgent[a.id])
+    .filter((v): v is ModelOptionsResponse => Boolean(v));
+  return mergeSameHostModelOptions(target, peers);
 }
 
 export function isProviderConnected(provider: ModelProviderOption): boolean {

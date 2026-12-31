@@ -160,7 +160,7 @@
     nextWindowStart,
     transcriptKeyFlushAction,
   } from '../turnWindow';
-  import { describeSessionFolder, type FolderChoice } from '../sessionSetup';
+  import { describeSessionFolder, isHttpHost, type FolderChoice } from '../sessionSetup';
   import type {
     ActiveRunState,
     ActivityDetailMode,
@@ -235,6 +235,7 @@
     groupSubagentBatches,
     type AnchoredSubagentBatches,
   } from '../subagentView';
+  import { formatNewChatTarget } from '../newSessionTarget';
   import { formatHostAgent } from '../waitingList';
 
   interface Props {
@@ -1031,7 +1032,15 @@
   const liveApprovalIsStale = $derived(
     !activeRun?.pendingApproval && Boolean(externalApproval) && externalApprovalStale,
   );
-  const folderView = $derived(describeSessionFolder(session, { folderAuto }));
+  const folderView = $derived(
+    describeSessionFolder(session, {
+      folderAuto,
+      httpHost: isHttpHost(sessionHost) || olderApiChat,
+    }),
+  );
+  const newChatTargetLabel = $derived(
+    formatNewChatTarget(session.agentName, hostName, hosts.length),
+  );
 
   // Opening a new session puts the cursor in the composer.
   $effect(() => {
@@ -5200,6 +5209,20 @@
             {#if isRunning}
               {@render stopButton()}
             {:else}
+              {#if session.localOnly && newChatTargetLabel}
+                <span
+                  class="inline-flex max-w-48 items-center gap-1.5 truncate text-scaled-[11px] iris-muted"
+                  title="Starts a new chat on {newChatTargetLabel}"
+                  data-composer-target
+                >
+                  <span
+                    class="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style="background-color: {session.agentColor};"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="truncate">{newChatTargetLabel}</span>
+                </span>
+              {/if}
               <button
                 type="button"
                 disabled={sending || held?.state === 'sending' || attachBusy > 0 || (!draft.trim() && attachments.length === 0)}

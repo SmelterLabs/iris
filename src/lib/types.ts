@@ -913,6 +913,8 @@ export interface ModelProviderOption {
   authenticated: boolean | null;
   models: string[];
   featuredModels: string[];
+  /** Model IDs present only as same-host peer-profile discovery hints (not yet verified on this profile). */
+  peerDiscoveredModels?: string[];
   capabilities?: Record<string, unknown> | null;
   /** How the provider signs in (`api_key`, `oauth_device_code`, ...), when the gateway says. */
   authType?: string | null;

@@ -66,8 +66,8 @@
   let applying = $state(false);
   let applyError = $state<string | null>(null);
   let applyNotice = $state<string | null>(null);
-  /** Host IDs the user explicitly unticked; every eligible other gateway starts ticked. */
-  let untickedHostIds = $state<string[]>([]);
+  /** Host IDs the user explicitly opted into updating; every remote gateway starts unticked. */
+  let tickedHostIds = $state<string[]>([]);
 
   const plan = $derived(
     describeUpdatePlan(check, deployStatus, {
@@ -90,8 +90,12 @@
 
   const selectedGatewayIds = $derived(
     otherGateways.updatable
-      .filter((gw) => !untickedHostIds.includes(gw.hostId))
+      .filter((gw) => tickedHostIds.includes(gw.hostId))
       .map((gw) => gw.hostId),
+  );
+  const allOtherGatewaysSelected = $derived(
+    otherGateways.updatable.length > 0 &&
+      selectedGatewayIds.length === otherGateways.updatable.length,
   );
 
   function fmtVer(raw: string | null | undefined): string | null {
@@ -102,10 +106,14 @@
 
   function toggleGateway(hostId: string, checked: boolean) {
     if (checked) {
-      untickedHostIds = untickedHostIds.filter((id) => id !== hostId);
-    } else if (!untickedHostIds.includes(hostId)) {
-      untickedHostIds = [...untickedHostIds, hostId];
+      if (!tickedHostIds.includes(hostId)) tickedHostIds = [...tickedHostIds, hostId];
+    } else {
+      tickedHostIds = tickedHostIds.filter((id) => id !== hostId);
     }
+  }
+
+  function toggleAllGateways(selectAll: boolean) {
+    tickedHostIds = selectAll ? otherGateways.updatable.map((gw) => gw.hostId) : [];
   }
 
   function openSettingsHosts() {
@@ -135,7 +143,7 @@
     if (open) {
       applyError = null;
       applyNotice = null;
-      untickedHostIds = [];
+      tickedHostIds = [];
     }
   });
 
@@ -267,13 +275,26 @@
 
         {#if !checking && !checkError && (otherGateways.updatable.length > 0 || otherGateways.manualOnly.length > 0)}
           <div class="iris-card-subtle space-y-2 rounded-lg px-3 py-2.5" data-update-other-gateways>
-            <div class="text-[11px] font-medium uppercase tracking-wide iris-muted">
-              Other gateways
+            <div class="flex items-center justify-between gap-2">
+              <div class="text-[11px] font-medium uppercase tracking-wide iris-muted">
+                Other gateways
+              </div>
+              {#if otherGateways.updatable.length > 0}
+                <button
+                  type="button"
+                  class="text-[11px] font-medium underline underline-offset-2 iris-text disabled:opacity-50"
+                  disabled={applying}
+                  data-update-select-all
+                  onclick={() => toggleAllGateways(!allOtherGatewaysSelected)}
+                >
+                  {allOtherGatewaysSelected ? 'Clear all' : 'Select all'}
+                </button>
+              {/if}
             </div>
             {#if otherGateways.updatable.length > 0}
               <div class="space-y-1.5">
                 {#each otherGateways.updatable as gw (gw.hostId)}
-                  {@const checked = !untickedHostIds.includes(gw.hostId)}
+                  {@const checked = tickedHostIds.includes(gw.hostId)}
                   {@const fromV = fmtVer(gw.fromVersion)}
                   {@const toV = fmtVer(gw.toVersion)}
                   <label
@@ -305,8 +326,8 @@
                 {/each}
               </div>
               <p class="text-[11px] leading-relaxed iris-dim">
-                Each ticked gateway waits until none of its agents is working before updating
-                itself. Nothing there is interrupted.
+                Optional: remote gateways are only updated if you tick them. Each ticked gateway
+                waits until none of its agents is working before updating itself.
               </p>
             {/if}
             {#if otherGateways.manualOnly.length > 0}

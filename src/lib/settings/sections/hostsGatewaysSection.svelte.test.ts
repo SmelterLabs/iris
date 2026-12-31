@@ -25,6 +25,11 @@ const ipc = vi.hoisted(() => ({
 const restartGuard = vi.hoisted(() => ({
   confirmGatewayRestart: vi.fn<() => Promise<boolean>>(async () => true),
 }));
+const transportMock = vi.hoisted(() => ({
+  isWebBackendRuntime: vi.fn<() => boolean>(() => false),
+  onEventsMissed: vi.fn(() => () => {}),
+}));
+vi.mock('../../transport', () => transportMock);
 vi.mock('../../ipc', () => ipc);
 vi.mock('../../gatewayRestartGuard.svelte', () => restartGuard);
 vi.mock('../../components/FolderChooser.svelte', () => ({ default: () => {} }));
@@ -1134,5 +1139,31 @@ describe('progressive per-host health polling', () => {
     expect(document.querySelector('[data-host-attach-notice="h-new"]')?.textContent).toContain(
       'Lab Server',
     );
+  });
+
+  it('reflects secrets.json when running on iris-web and system credential store on desktop', async () => {
+    commands.getWorkspace.mockResolvedValue(snapshot());
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockResolvedValue(healthStatus(HOST));
+
+    // Desktop default -> OS keyring wording.
+    transportMock.isWebBackendRuntime.mockReturnValue(false);
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+    expect(document.body.textContent).toContain('system credential store');
+    expect(document.body.textContent).not.toContain('secrets.json');
+    unmount(mounted);
+    mounted = null;
+    document.body.innerHTML = '';
+
+    // Web backend (iris-web) -> secrets.json wording.
+    transportMock.isWebBackendRuntime.mockReturnValue(true);
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+    expect(document.body.textContent).toContain('secrets.json');
+    button('Add gateway')!.click();
+    await settle();
+    expect(document.body.textContent).toContain('Stored in secrets.json');
+    transportMock.isWebBackendRuntime.mockReturnValue(false);
   });
 });

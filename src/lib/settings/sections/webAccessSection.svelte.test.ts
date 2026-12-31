@@ -183,6 +183,10 @@ describe('Settings → Web and mobile access: the switch', () => {
     expect(one('[data-web-access-address]')?.textContent?.trim()).toBe('http://192.0.2.20:8760');
     expect(codeButton()?.textContent?.trim()).toBe('Pair a device');
     expect(devices().textContent).toContain('Choose Pair a device above to add one.');
+    const authorityNote = one('[data-web-access-authority-note]')?.textContent ?? '';
+    expect(authorityNote).toContain('same workspace authority');
+    expect(authorityNote).toContain('unencrypted HTTP');
+    expect(authorityNote).toContain('encrypted HTTPS');
   });
 
   it('turns off and keeps the paired devices in view', async () => {

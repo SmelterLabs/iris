@@ -203,7 +203,7 @@ describe('UpdateDialog companion gateway updates', () => {
     flushSync();
   };
 
-  it('pre-ticks eligible other gateways, lets one be unticked, and hands ticked ids to applyAppUpdate on both installer and git_rebuild paths', async () => {
+  it('defaults other remote gateways to unchecked (opt-in), offers Select all / Clear all, and hands only opted-in ids to applyAppUpdate', async () => {
     vi.mocked(applyAppUpdate).mockReset();
     vi.mocked(applyAppUpdate).mockResolvedValue({
       action: 'installer_launched',
@@ -252,19 +252,63 @@ describe('UpdateDialog companion gateway updates', () => {
     const canaryBox = document.querySelector<HTMLInputElement>(
       '[data-update-gateway-option="host-canary"] input[type="checkbox"]',
     )!;
-    expect(studioBox.checked).toBe(true);
-    expect(canaryBox.checked).toBe(true);
+    const selectAllBtn = document.querySelector<HTMLButtonElement>('[data-update-select-all]')!;
+    // Opt-in: every remote gateway starts unchecked so local updates never implicitly restart remote machines.
+    expect(studioBox.checked).toBe(false);
+    expect(canaryBox.checked).toBe(false);
+    expect(selectAllBtn.textContent?.trim()).toBe('Select all');
     // Local gateway is never offered as a companion tick box.
     expect(document.querySelector('[data-update-gateway-option="host-local"]')).toBeNull();
 
-    // Untick Canary Box and confirm.
-    canaryBox.click();
+    // Select all ticks every eligible remote gateway, then Clear all unticks them.
+    selectAllBtn.click();
     flushSync();
+    expect(studioBox.checked).toBe(true);
+    expect(canaryBox.checked).toBe(true);
+    expect(selectAllBtn.textContent?.trim()).toBe('Clear all');
+
+    selectAllBtn.click();
+    flushSync();
+    expect(studioBox.checked).toBe(false);
+    expect(canaryBox.checked).toBe(false);
+    expect(selectAllBtn.textContent?.trim()).toBe('Select all');
+
+    // Explicitly opt into Studio Server only and confirm.
+    studioBox.click();
+    flushSync();
+    expect(studioBox.checked).toBe(true);
     expect(canaryBox.checked).toBe(false);
 
     await press('Download & Install');
     expect(applyAppUpdate).toHaveBeenCalledWith('stable', ['host-studio']);
     expect(onBatchStarted).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates only local Iris without passing remote gateway ids when none are opted in', async () => {
+    vi.mocked(applyAppUpdate).mockReset();
+    vi.mocked(applyAppUpdate).mockResolvedValue({
+      action: 'rebuilding_app',
+      message: 'Rebuilding…',
+      url: null,
+    });
+
+    const hosts: HostHealthStatus[] = [
+      remoteHost({
+        hostId: 'host-studio',
+        name: 'Studio Server',
+        bridgePlugin: { state: 'current', version: '0.14.0', expectedVersion: '0.14.0', selfUpdateSupported: true },
+      }),
+    ];
+
+    const { onBatchStarted } = await mountDialog({
+      check: { ...CHECK, targetPluginVersion: '0.15.0' },
+      hostStates: hosts,
+      activeRuns: 0,
+    });
+
+    await press('Update & Restart');
+    expect(applyAppUpdate).toHaveBeenCalledWith('main');
+    expect(onBatchStarted).not.toHaveBeenCalled();
   });
 
   it('shows no tick boxes when every other gateway is current or offline, and shows one manual-steps line for a too-old gateway', async () => {

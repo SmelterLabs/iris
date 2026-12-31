@@ -182,17 +182,19 @@
   } from './lib/restartResume';
   import {
     hasColdUnavailableFavorite,
-    mergeSameHostModelOptions,
+    isPeerDiscoveredModel,
     parseFavorites,
     resolvePickerEffort,
     type ModelPickerSelection,
     toggleFavorite,
+    withSameHostPeerDiscovery,
   } from './lib/modelPicker';
   import {
     EMPTY_AGENT_SETTINGS,
     findAgentOverride,
     setAgentDefaultModel,
     parseAgentSettings,
+    peerDiscoveredDefaultCandidate,
     resolveSessionStartModel,
   } from './lib/agentModels';
   import {
@@ -232,6 +234,7 @@
     sessionProjectPath,
     type NewSessionTrigger,
   } from './lib/quickSession';
+  import { resolveNewSessionTarget } from './lib/newSessionTarget';
   import {
     recentSessionFolders,
     startPendingSession,
@@ -921,7 +924,10 @@
   // Per-agent caches for live `/v1/skills` and `/api/model/options`
   let skillsByAgent = $state<Record<string, SkillInfo[]>>({});
   let loadingSkillsByAgent = $state<Record<string, boolean>>({});
+  // Raw per-profile model options cache (never overwritten with merged peer lists).
   let modelOptionsByAgent = $state<Record<string, ModelOptionsResponse>>({});
+  /** Tracks one-shot target-profile verification refreshes when a saved default is peer-discovered. */
+  const peerDefaultVerifyTried = new Set<string>();
   const modelOptionsGeneration = new Map<string, number>();
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
@@ -1481,15 +1487,29 @@
   );
 
   // A new session whose model the user has not decided starts on the default model of the
-  // Agents settings, once its agent's gateway is known to offer it. This runs again when
-  // the agent or the settings change.
+  // Agents settings, once its agent's gateway is known to offer it. If a saved default is
+  // only seen on a peer profile, refresh the target profile first before treating it as verified.
   $effect(() => {
     const pending = selectedPending;
     if (!pending) return;
-    const next = withDefaultModel(
-      pending,
-      startModelFor(pending.agentId, modelOptionsByAgent[pending.agentId] ?? null),
-    );
+    const rawOpts = modelOptionsByAgent[pending.agentId] ?? null;
+    const displayOpts = displayModelOptionsFor(pending.agentId);
+    const agent = bootstrap?.config.agents.find((a) => a.id === pending.agentId) ?? null;
+    if (
+      !pending.modelChosen &&
+      agent &&
+      rawOpts &&
+      displayOpts &&
+      !loadingModelsByAgent[pending.agentId]
+    ) {
+      const peerCand = peerDiscoveredDefaultCandidate(agentSettings, agent, rawOpts, displayOpts);
+      const verifyKey = `${pending.agentId}:${peerCand?.provider ?? ''}:${peerCand?.model ?? ''}`;
+      if (peerCand && !peerDefaultVerifyTried.has(verifyKey)) {
+        peerDefaultVerifyTried.add(verifyKey);
+        untrack(() => void ensureAgentMetadata(pending.agentId, true));
+      }
+    }
+    const next = withDefaultModel(pending, startModelFor(pending.agentId, rawOpts));
     if (next !== pending) untrack(() => updatePending(sessionKey(pending), () => next));
   });
 
@@ -2493,6 +2513,11 @@
     return bootstrap?.config.hosts.find((h) => h.id === hostId)?.name ?? hostId;
   }
 
+  /** Picker view of a profile's models: raw verified list plus non-destructive same-host peer hints. */
+  function displayModelOptionsFor(agentId: string): ModelOptionsResponse | null {
+    return withSameHostPeerDiscovery(modelOptionsByAgent, bootstrap?.config.agents ?? [], agentId);
+  }
+
   function refreshEndpointModels(event: Event) {
     const { agentId, options } = (event as CustomEvent<{ agentId: string; options: ModelOptionsResponse | null }>).detail;
     modelOptionsGeneration.set(agentId, (modelOptionsGeneration.get(agentId) ?? 0) + 1);
@@ -2524,32 +2549,18 @@
       getModelOptions(agentId)
         .then((opts) => {
           if ((modelOptionsGeneration.get(agentId) ?? 0) !== generation) return;
-          const hostId = bootstrap?.config.agents.find((a) => a.id === agentId)?.hostId ?? null;
-          const sameHostAgentIds = hostId
-            ? (bootstrap?.config.agents.filter((a) => a.hostId === hostId).map((a) => a.id) ?? [])
-            : [agentId];
-          const peerOpts = sameHostAgentIds
-            .filter((id) => id !== agentId)
-            .map((id) => modelOptionsByAgent[id])
-            .filter((v): v is ModelOptionsResponse => Boolean(v));
-          const merged = mergeSameHostModelOptions(opts, peerOpts);
-          const nextMap: Record<string, ModelOptionsResponse> = {
+          // Store only this profile's raw verified catalog; never pollute sibling profile caches.
+          modelOptionsByAgent = {
             ...modelOptionsByAgent,
-            [agentId]: merged,
+            [agentId]: opts,
           };
-          for (const siblingId of sameHostAgentIds) {
-            if (siblingId !== agentId && nextMap[siblingId]) {
-              nextMap[siblingId] = mergeSameHostModelOptions(nextMap[siblingId], [merged]);
-            }
-          }
-          modelOptionsByAgent = nextMap;
 
           // If a saved favorite is missing (cold gateway catalog or plugin provider still
           // warming its model list), schedule one quiet refresh once the gateway finishes.
           if (
             !forceModels &&
             favoriteModels.length > 0 &&
-            hasColdUnavailableFavorite(favoriteModels, merged)
+            hasColdUnavailableFavorite(favoriteModels, opts)
           ) {
             setTimeout(() => {
               void ensureAgentMetadata(agentId, true);
@@ -4008,6 +4019,7 @@
     // An agent may now point at another host or profile, so its cached skills and models are stale.
     skillsByAgent = {};
     modelOptionsByAgent = {};
+    peerDefaultVerifyTried.clear();
     metricsBySession = {};
     metricsFetchedAt.clear();
     // A host may have another address, or be gone: what it is being asked now no longer counts.
@@ -5296,8 +5308,9 @@
     const { hosts, agents, projects } = bootstrap.config;
     // Only a session on screen lends its project: one left open behind Crons or Settings does not.
     const shown = sessionInView ? selectedSession : null;
-    const plan = planNewSession({
+    const { plan } = resolveNewSessionTarget({
       trigger,
+      sidebarAgentFilter,
       inView: shown
         ? {
             agentId: shown.agentId,
@@ -5555,11 +5568,27 @@
     let accepted: AcceptedRun;
     try {
       if (!pending.modelChosen && !pending.request.model) {
-        // Sent before the agent's models were known: apply the default model now, so the
-        // first message does not go out on another model than the Agents settings name.
+        // Sent before the agent's models were known (or when a saved default was only seen
+        // on a peer profile): verify the target profile's own catalog before applying it.
         let options: ModelOptionsResponse | null = modelOptionsByAgent[pending.agentId] ?? null;
-        if (!options && hasSavedDefaultModel(pending.agentId)) {
-          options = await getModelOptions(pending.agentId).catch((): ModelOptionsResponse | null => null);
+        const pendingAgentId = pending.agentId;
+        const targetAgent = bootstrap?.config.agents.find((a) => a.id === pendingAgentId) ?? null;
+        const needsPeerVerification = Boolean(
+          targetAgent &&
+            options &&
+            peerDiscoveredDefaultCandidate(
+              agentSettings,
+              targetAgent,
+              options,
+              displayModelOptionsFor(pending.agentId),
+            ),
+        );
+        if ((!options && hasSavedDefaultModel(pending.agentId)) || needsPeerVerification) {
+          const fresh = await getModelOptions(pending.agentId).catch((): ModelOptionsResponse | null => null);
+          if (fresh) {
+            options = fresh;
+            modelOptionsByAgent = { ...modelOptionsByAgent, [pending.agentId]: fresh };
+          }
           // A model or effort picked during the wait is the user's decision and is kept.
           pending = findPending(oldKey) ?? pending;
         }
@@ -5579,7 +5608,7 @@
       if (provider && model) {
         const level =
           resolvePickerEffort(
-            modelOptionsByAgent[pending.agentId] ?? null,
+            displayModelOptionsFor(pending.agentId),
             { provider, model },
             startingEffort(pending, usualEffort),
           )?.current ?? null;
@@ -5960,6 +5989,13 @@
     if (selection && selection.fast === undefined && s.fast != null) {
       const same = selection.provider === s.provider && selection.model === s.model;
       selection = { ...selection, fast: same && s.fast };
+    }
+    if (
+      selection &&
+      isPeerDiscoveredModel(displayModelOptionsFor(s.agentId), selection.provider, selection.model)
+    ) {
+      // Refresh the target profile so Iris verifies whether it actually offers this peer-discovered model.
+      void ensureAgentMetadata(s.agentId, true);
     }
     if (s.localOnly) {
       // Choosing a model is not content: it is kept with the new session and sent on creation.
@@ -6550,7 +6586,7 @@
           attachments={attachmentsBySession[selKey] ?? []}
           skills={skillsByAgent[selectedSession.agentId] ?? []}
           loadingSkills={Boolean(loadingSkillsByAgent[selectedSession.agentId])}
-          modelOptions={modelOptionsByAgent[selectedSession.agentId] ?? null}
+          modelOptions={displayModelOptionsFor(selectedSession.agentId)}
           loadingModelOptions={Boolean(loadingModelsByAgent[selectedSession.agentId])}
           reasoningEffort={selectedSession.localOnly
             ? startingEffort(findPending(selKey), usualEffort)
