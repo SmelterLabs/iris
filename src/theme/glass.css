@@ -1125,6 +1125,19 @@ select optgroup {
   content: 'Folder';
 }
 
+.iris-composer:not(.iris-composer-one-line)
+  [data-composer-setup]
+  > [data-session-folder][data-folder-certainty='requested']
+  [data-folder-requested-badge] {
+  position: absolute;
+  top: calc(3.5px * var(--iris-text-scale, 1));
+  left: calc(46px * var(--iris-text-scale, 1));
+  max-width: calc(100% - 54px * var(--iris-text-scale, 1));
+  padding-block: 0;
+  font-size: calc(9px * var(--iris-text-scale, 1));
+  line-height: 1.25;
+}
+
 .iris-composer:not(.iris-composer-one-line) [data-model-picker-trigger]::before {
   content: 'Model';
 }
@@ -1180,6 +1193,12 @@ select optgroup {
     flex-shrink: 1000000;
     min-width: calc(72px * var(--iris-text-scale, 1));
   }
+
+  .iris-composer:not(.iris-composer-one-line)
+    [data-composer-setup]
+    > [data-session-folder][data-folder-certainty='requested'] {
+    min-width: calc(192px * var(--iris-text-scale, 1));
+  }
 }
 
 /* The cells of a phone: closer together, and 48px for a thumb. */
@@ -1195,6 +1214,15 @@ select optgroup {
     top: 6px;
     left: 8px;
     font-size: 10px;
+  }
+
+  .iris-composer:not(.iris-composer-one-line)
+    [data-composer-setup]
+    > [data-session-folder][data-folder-certainty='requested']
+    [data-folder-requested-badge] {
+    top: 4.5px;
+    left: 42px;
+    max-width: calc(100% - 48px);
   }
 
   .iris-composer:not(.iris-composer-one-line) [data-composer-setup] > [data-model-picker-trigger] {

@@ -22,6 +22,7 @@ import {
   rightRailShowsLabels,
   rightRailTab,
   sidebarFitsBesideRail,
+  visibleRightRailTabs,
 } from './rightRail';
 import { RIGHT_RAIL_TAB_BODIES } from './rightRailTabs';
 
@@ -74,6 +75,22 @@ describe('right rail tabs', () => {
   it('registers bodies only for known tabs', () => {
     const ids = new Set<string>(RIGHT_RAIL_TABS.map((tab) => tab.id));
     for (const id of Object.keys(RIGHT_RAIL_TAB_BODIES)) expect(ids.has(id)).toBe(true);
+  });
+
+  it('omits Terminal from visible tabs when terminal is unavailable and skips it during navigation', () => {
+    const webTabs = visibleRightRailTabs({ terminalAvailable: false });
+    expect(webTabs.map((t) => t.id)).toEqual([
+      'environment',
+      'artifacts',
+      'files',
+      'browser',
+      'changes',
+      'agents',
+    ]);
+    expect(adjacentRightRailTab('files', 1, webTabs)).toBe('browser');
+    expect(adjacentRightRailTab('browser', -1, webTabs)).toBe('files');
+    expect(adjacentRightRailTab('terminal', 1, webTabs)).toBe('environment');
+    expect(visibleRightRailTabs({ terminalAvailable: true })).toEqual(RIGHT_RAIL_TABS);
   });
 });
 

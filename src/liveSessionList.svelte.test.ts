@@ -98,7 +98,7 @@ beforeEach(() => {
   vi.mocked(ipc.listenSessionTurns).mockImplementation(async (fn) => { startElsewhere = fn; return () => {}; });
   vi.mocked(ipc.subscribeRunEvents).mockResolvedValue(undefined);
   vi.mocked(ipc.getRun).mockResolvedValue({ status: 'running' });
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({ approvals: [], coverage: [] });
   vi.mocked(sendTurn).mockResolvedValue({ runId: 'here', status: 'running', inputText: 'Continue', images: [] });
 });
 
@@ -138,7 +138,7 @@ it('leaves the groups alone while another chat waits for an approval Iris does n
     agentId: 'local-root', hostId: 'local', sessionId: 'older-20', runId: null, requestId: 'r1', executionGeneration: null,
     tool: 'terminal', command: 'ls', description: null, reason: null, choices: ['once', 'deny'],
   };
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([pendingApproval]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({ approvals: [pendingApproval], coverage: [] });
   vi.mocked(ipc.listAllSessions).mockImplementation(async () => ({ sessions, errors: [], approvals: [pendingApproval] }));
   await start();
   // A closed group shows its first sessions and the ones that wait for the user.

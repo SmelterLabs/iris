@@ -14,7 +14,7 @@
   } from '../../ipc';
   import { confirmGatewayRestart } from '../../gatewayRestartGuard.svelte';
   import { evaluateBridgeUpdateBatch } from '../../statusBar';
-  import { onEventsMissed } from '../../transport';
+  import { isWebBackendRuntime, onEventsMissed } from '../../transport';
   import type {
     BridgeUpdateJobState,
     BridgeUpdatePlan,
@@ -112,6 +112,14 @@
   let errors = $state<FieldErrors>({});
   let formError = $state<string | null>(null);
   let saving = $state(false);
+
+  const webBackend = isWebBackendRuntime();
+  const credentialStoreNote = webBackend
+    ? "Gateway keys are stored in secrets.json beside Iris's config file (unencrypted; mode 0600 on Unix)."
+    : 'Gateway keys stay in your system credential store.';
+  const credentialStoreAddHint = webBackend
+    ? 'Stored in secrets.json beside the config file when you add the gateway.'
+    : 'Stored in your system credential store when you add the gateway.';
 
   // Write-only: this value is sent to Rust on submit and emptied in the same step.
   let tokenInput = $state('');
@@ -1153,7 +1161,7 @@
 
   <SettingGroup
     title="Gateways"
-    note="Gateway keys stay in your system credential store."
+    note={credentialStoreNote}
     action={addHostAction}
   >
   {#if mode.kind === 'add'}
@@ -1170,7 +1178,7 @@
         label="Gateway key (optional)"
         forId="host-new-token"
         error={tokenError}
-        hint="Stored in your system credential store when you add the gateway."
+        hint={credentialStoreAddHint}
       >
         <div class="flex">
           {@render tokenInputField('host-new-token', 'Paste the gateway key')}

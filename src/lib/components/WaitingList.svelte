@@ -29,6 +29,8 @@
     failed: FailedItem[];
     /** What Iris could not see, one sentence each. */
     notes: string[];
+    /** Partial approval-coverage warning surfaced in the header when any profile failed verification. */
+    coverageWarning?: string | null;
     /** Hosts that do not answer; what vanishes with a host was not necessarily answered. */
     offlineHosts: ReadonlySet<string>;
     /** Resolves to false when the request had already stopped waiting; rejects when it failed. */
@@ -36,6 +38,10 @@
     /** The deadline of an approval passed. */
     onExpire: (chat: ChatTarget, approval: RunApprovalRequest) => void;
     onOpen: (target: FailedItem['target']) => void;
+    /** Re-check approvals and failed jobs across hosts. */
+    onRefresh?: () => void;
+    /** Show a persistent Needs attention header + empty state (when opened explicitly at 0/1 items). */
+    showHeader?: boolean;
     /** Classes of the surface the rows stand on. */
     surface?: string;
     /** Shown while there is nothing to list. */
@@ -48,10 +54,13 @@
     waiting,
     failed,
     notes,
+    coverageWarning = null,
     offlineHosts,
     onAnswer,
     onExpire,
     onOpen,
+    onRefresh,
+    showHeader = false,
     surface = '',
     empty,
     onEmpty,
@@ -98,18 +107,18 @@
   });
 
   $effect(() => {
-    if (rows.length === 0 && failed.length === 0) untrack(() => onEmpty?.());
+    if (rows.length === 0 && failed.length === 0 && !coverageWarning) untrack(() => onEmpty?.());
   });
 
-  const clocked = $derived(waiting.some((item) => item.deadline !== null));
+  const clocked = $derived(waiting.some((item) => !item.stale && item.deadline !== null));
   $effect(() => {
     if (clocked) return holdSecondTick();
   });
   $effect(() => {
     const now = secondTick.now;
     for (const item of waiting) {
-      // While an answer is on its way, the gateway's reply says whether it still counted.
-      if (item.approval && item.deadline !== null && item.deadline <= now && !sending[item.key]) {
+      // While stale or while an answer is on its way, never auto-expire locally.
+      if (!item.stale && item.approval && item.deadline !== null && item.deadline <= now && !sending[item.key]) {
         const { chat, approval } = item;
         untrack(() => onExpire(chat, approval));
       }
@@ -118,7 +127,7 @@
 
   async function answer(item: WaitingItem, choice: 'once' | 'deny') {
     const { key, approval } = item;
-    if (!approval || sending[key] || ended[key] || Date.now() < guardUntil) return;
+    if (!approval || item.stale || sending[key] || ended[key] || Date.now() < guardUntil) return;
     sending[key] = choice;
     delete errors[key];
     try {
@@ -143,10 +152,51 @@
   {/each}
 {/snippet}
 
-{#if rows.length > 0 || failed.length > 0}
+{#snippet coverageBanner()}
+  {#if coverageWarning}
+    <div
+      class="iris-tint-warn flex items-start justify-between gap-2.5 px-4 py-2.5 text-xs"
+      role="status"
+      data-coverage-warning
+    >
+      <span class="flex min-w-0 items-start gap-1.5 [overflow-wrap:anywhere]">
+        <SidebarIcon name="warning" size={13} class="mt-0.5 shrink-0" />
+        <span>{coverageWarning}</span>
+      </span>
+      {#if onRefresh}
+        <button
+          type="button"
+          class="iris-control shrink-0 px-2.5 py-1 text-[11px] font-medium"
+          data-coverage-refresh
+          onclick={onRefresh}
+        >
+          Refresh
+        </button>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#if rows.length > 0 || failed.length > 0 || showHeader}
   <div class={surface} data-waiting-list>
+    {#if showHeader}
+      <div class="iris-hairline-b flex items-center justify-between gap-2 px-4 py-2.5" data-waiting-header>
+        <h2 class="text-xs font-semibold tracking-tight iris-ink">Needs attention</h2>
+        {#if onRefresh}
+          <button
+            type="button"
+            class="iris-control px-2.5 py-1 text-[11px] font-medium"
+            data-waiting-refresh
+            onclick={onRefresh}
+          >
+            Refresh
+          </button>
+        {/if}
+      </div>
+    {/if}
+    {@render coverageBanner()}
     {#if rows.length > 0}
-      <h3 class="px-4 pt-3 text-xs font-medium iris-muted">Waiting for you</h3>
+      <h3 class="px-4 pt-3 text-xs font-medium iris-muted {coverageWarning ? 'iris-hairline-t' : ''}">Waiting for you</h3>
       <ul aria-label="Waiting for you" class="divide-y divide-[var(--glass-hairline)]">
         {#each rows as { item, settled } (item.key)}
           <WaitingRow
@@ -157,12 +207,13 @@
             error={errors[item.key] ?? null}
             onAnswer={(choice) => void answer(item, choice)}
             onOpen={() => onOpen({ chat: item.chat })}
+            {onRefresh}
           />
         {/each}
       </ul>
     {/if}
     {#if failed.length > 0}
-      <h3 class="px-4 pt-3 text-xs font-medium iris-muted {rows.length > 0 ? 'iris-hairline-t' : ''}">Failed</h3>
+      <h3 class="px-4 pt-3 text-xs font-medium iris-muted {rows.length > 0 || coverageWarning ? 'iris-hairline-t' : ''}">Failed</h3>
       <ul aria-label="Failed" class="p-1.5">
         {#each failed as item (item.key)}
           <li>
@@ -191,12 +242,22 @@
         {/each}
       </ul>
     {/if}
+    {#if showHeader && rows.length === 0 && failed.length === 0}
+      <p class="px-4 py-6 text-center text-xs iris-muted" data-waiting-empty>
+        Nothing waiting or failed right now.
+      </p>
+    {/if}
     {#if notes.length > 0}
       <div class="iris-hairline-t space-y-1.5 px-4 py-2.5">{@render noteList()}</div>
     {/if}
   </div>
 {:else}
   {@render empty?.()}
+  {#if coverageWarning}
+    <div class="mx-auto mt-4 max-w-[560px] overflow-hidden rounded-xl">
+      {@render coverageBanner()}
+    </div>
+  {/if}
   {#if notes.length > 0}
     <div class="mt-5 flex flex-col items-center gap-1.5">{@render noteList()}</div>
   {/if}

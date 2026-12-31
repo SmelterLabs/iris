@@ -3,6 +3,8 @@
   import { folderName, type FolderHost, type FolderVerdict } from '../projectFolder';
   import {
     FOLDER_FIXED_NOTE,
+    FOLDER_REQUESTED_LABEL,
+    FOLDER_REQUESTED_NOTE,
     NO_FOLDER_LABEL,
     sameFolder,
     type FolderChoice,
@@ -89,8 +91,10 @@
   });
 
   // The chooser for another folder starts from the session's folder when that is one the
-  // lists above do not offer.
+  // lists above do not offer. Re-evaluates cleanly if the user switches agents/hosts on a draft.
+  const hostId = $derived(host?.id ?? null);
   $effect(() => {
+    void hostId;
     if (!open) return;
     untrack(() => {
       const other = cwd && !folderAuto && !listed(cwd) ? cwd : '';
@@ -99,6 +103,13 @@
       awaitingCheck = null;
     });
   });
+
+  const isRequested = $derived(view.hasFolder && view.certainty === 'requested');
+
+  function folderTriggerClass(base: string): string {
+    if (!isRequested) return base;
+    return `${base.replace(/\bmax-w-40\b/g, 'max-w-[22rem]')} overflow-hidden`;
+  }
 
   function close(restoreFocus: boolean) {
     open = false;
@@ -166,17 +177,29 @@
   <button
     bind:this={triggerEl}
     type="button"
-    class={open ? triggerOpenClass : triggerClass}
+    class={folderTriggerClass(open ? triggerOpenClass : triggerClass)}
     aria-haspopup="dialog"
     aria-expanded={open}
-    aria-label="Project folder: {view.label}. Change folder"
-    title={view.path ?? 'Choose the folder this session works in'}
+    aria-label="Project folder: {view.label}{isRequested ? ` (${FOLDER_REQUESTED_LABEL})` : ''}. Change folder"
+    title={isRequested
+      ? `${view.path ? `${view.path}\n` : ''}${FOLDER_REQUESTED_NOTE}`
+      : (view.path ?? 'Choose the folder this session works in')}
     data-session-folder
     data-has-folder={view.hasFolder}
+    data-folder-certainty={view.certainty}
     onclick={() => (open ? close(false) : (open = true))}
   >
-    <SidebarIcon name="folder" size={12} class="iris-dim" />
+    <SidebarIcon name="folder" size={12} class="shrink-0 iris-dim" />
     <span class="min-w-0 truncate {view.hasFolder ? '' : 'iris-dim'}">{view.label}</span>
+    {#if isRequested}
+      <span
+        class="min-w-0 truncate whitespace-nowrap rounded-full px-1.5 py-0.25 text-scaled-[9.5px] leading-tight italic iris-muted"
+        style="border: 1px dashed var(--glass-hairline-strong);"
+        data-folder-requested-badge
+      >
+        {FOLDER_REQUESTED_LABEL}
+      </span>
+    {/if}
     <span class="shrink-0 text-scaled-[9px] iris-dim" aria-hidden="true">{chevron}</span>
   </button>
 
@@ -184,7 +207,9 @@
     {open}
     anchor={triggerEl}
     title="Project folder"
-    note="Where {agentName} works in this session. It can be changed until the first message is sent."
+    note={isRequested
+      ? `Requested for ${agentName} on an HTTP host. ${FOLDER_REQUESTED_NOTE}`
+      : `Where ${agentName} works in this session. It can be changed until the first message is sent.`}
     onClose={close}
   >
     {#if agentDefault}
@@ -236,6 +261,26 @@
       </section>
     {/snippet}
   </SetupPopover>
+{:else if isRequested}
+  <span
+    class={folderTriggerClass(fixedClass)}
+    title="{view.path ? `${view.path}\n` : ''}{FOLDER_REQUESTED_NOTE}"
+    data-session-folder
+    data-fixed
+    data-has-folder={view.hasFolder}
+    data-folder-certainty="requested"
+  >
+    <SidebarIcon name="folder" size={12} class="shrink-0 iris-dim" />
+    <span class="min-w-0 truncate">{view.label}</span>
+    <span
+      class="min-w-0 truncate whitespace-nowrap rounded-full px-1.5 py-0.25 text-scaled-[9.5px] leading-tight italic iris-muted"
+      style="border: 1px dashed var(--glass-hairline-strong);"
+      data-folder-requested-badge
+    >
+      {FOLDER_REQUESTED_LABEL}
+    </span>
+    <span class="sr-only">Project folder of this session: {FOLDER_REQUESTED_LABEL}. {FOLDER_REQUESTED_NOTE}</span>
+  </span>
 {:else}
   <span
     class={fixedClass}
@@ -243,6 +288,7 @@
     data-session-folder
     data-fixed
     data-has-folder={view.hasFolder}
+    data-folder-certainty={view.certainty}
   >
     <SidebarIcon name="folder" size={12} class="iris-dim" />
     <span class="min-w-0 truncate {view.hasFolder ? '' : 'iris-dim'}">{view.label}</span>

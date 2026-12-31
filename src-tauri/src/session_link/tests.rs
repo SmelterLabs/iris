@@ -4142,3 +4142,157 @@ async fn list_pending_approvals_scoped_falls_back_to_ws_when_bridge_absent() {
     assert_eq!(ws.len(), 1);
     assert_eq!(ws[0].request_id, "req-s-live");
 }
+
+#[tokio::test]
+async fn list_pending_approvals_with_coverage_reports_unavailable_and_current_per_profile() {
+    use crate::gateway::ApprovalCoverageStatus;
+
+    let fake = Fake::start(basic(|method, params| {
+        (method == "plugin.iris-gateway-bridge.approvals").then(|| {
+            let profile = params.get("profile").and_then(Value::as_str).unwrap_or("default");
+            if profile == "default" {
+                Reply::Refuse(json!({ "code": -32000, "message": "gateway busy" }))
+            } else {
+                Reply::Ok(json!({
+                    "approvals": [{
+                        "session_id": "sess-p1",
+                        "request_id": "req-p1",
+                        "execution_generation": 1,
+                        "tool": "terminal",
+                        "command": "ls",
+                        "choices": ["once", "deny"]
+                    }]
+                }))
+            }
+        })
+    }))
+    .await;
+    let (tx, _rx) = broadcast::channel(64);
+    let links = SessionLinks::with_attach(EventEmitter::for_channel(tx), fake.attach());
+    let cfg = two_agent_local_config();
+    let host = links.host_link(&cfg, "host-local").expect("host link");
+    host.ensure_connected().await.expect("connect");
+    let gw = crate::gateway::GatewayClient::new(Arc::new(
+        crate::secrets::MemorySecretStore::new().with_secret("iris:host:http", "test-secret"),
+    ));
+
+    let resp = crate::native_gateway::list_pending_approvals_with_coverage_with(
+        &links, &gw, None, &cfg, None,
+    )
+    .await;
+    assert_eq!(resp.approvals.len(), 1);
+    assert_eq!(resp.approvals[0].agent_id, "agent-beta");
+    assert_eq!(resp.approvals[0].request_id, "req-p1");
+
+    let alpha_cov = resp
+        .coverage
+        .iter()
+        .find(|c| c.agent_id == "agent-alpha")
+        .expect("coverage for failing profile");
+    assert_eq!(alpha_cov.status, ApprovalCoverageStatus::Unavailable);
+    assert!(
+        alpha_cov
+            .detail
+            .as_deref()
+            .is_some_and(|d| !d.trim().is_empty()),
+        "expected failure detail, got {:?}",
+        alpha_cov.detail
+    );
+
+    let beta_cov = resp
+        .coverage
+        .iter()
+        .find(|c| c.agent_id == "agent-beta")
+        .expect("coverage for healthy profile");
+    assert_eq!(beta_cov.status, ApprovalCoverageStatus::Current);
+    assert_eq!(beta_cov.detail, None);
+}
+
+#[tokio::test]
+async fn list_pending_approvals_with_coverage_distinguishes_unsupported_current_and_unavailable_on_http_hosts() {
+    use crate::gateway::ApprovalCoverageStatus;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+
+    let app = axum::Router::new()
+        // Root profile: bridge not installed (404) -> Unsupported
+        .route("/api/iris/approvals", get(|| async { StatusCode::NOT_FOUND }))
+        // Profile "verified-empty": bridge installed, 0 pending -> Current
+        .route(
+            "/p/verified-empty/api/iris/approvals",
+            get(|| async { axum::Json(json!({ "approvals": [] })) }),
+        )
+        // Profile "broken": HTTP 503 -> Unavailable
+        .route(
+            "/p/broken/api/iris/approvals",
+            get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "upstream down") }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let cfg = IrisConfig {
+        hosts: vec![HostConfig {
+            id: "host-http".into(),
+            name: "Remote HTTP".into(),
+            base_url: format!("http://{addr}"),
+            secret_ref: "iris:host:http".into(),
+            hermes_home: None,
+            gateway_restart_command: None,
+            gateway_restart_timeout_secs: None,
+            session_connection: crate::config::SessionConnection::Api,
+        }],
+        agents: vec![
+            AgentConfig {
+                id: "agent-unsupported".into(),
+                host_id: "host-http".into(),
+                profile: None,
+                name: "Primary".into(),
+                color: "#6366f1".into(),
+                default_project: None,
+            },
+            AgentConfig {
+                id: "agent-current".into(),
+                host_id: "host-http".into(),
+                profile: Some("verified-empty".into()),
+                name: "Empty".into(),
+                color: "#10b981".into(),
+                default_project: None,
+            },
+            AgentConfig {
+                id: "agent-unavailable".into(),
+                host_id: "host-http".into(),
+                profile: Some("broken".into()),
+                name: "Broken".into(),
+                color: "#ef4444".into(),
+                default_project: None,
+            },
+        ],
+        ..IrisConfig::default()
+    };
+
+    let (tx, _rx) = broadcast::channel(8);
+    let links = SessionLinks::new(EventEmitter::for_channel(tx));
+    let gw = crate::gateway::GatewayClient::new(Arc::new(
+        crate::secrets::MemorySecretStore::new().with_secret("iris:host:http", "test-secret"),
+    ));
+
+    let resp = crate::native_gateway::list_pending_approvals_with_coverage_with(
+        &links, &gw, None, &cfg, None,
+    )
+    .await;
+    server.abort();
+
+    assert!(resp.approvals.is_empty());
+    let status_of = |id: &str| {
+        resp.coverage
+            .iter()
+            .find(|c| c.agent_id == id)
+            .map(|c| c.status)
+    };
+    assert_eq!(status_of("agent-unsupported"), Some(ApprovalCoverageStatus::Unsupported));
+    assert_eq!(status_of("agent-current"), Some(ApprovalCoverageStatus::Current));
+    assert_eq!(status_of("agent-unavailable"), Some(ApprovalCoverageStatus::Unavailable));
+}

@@ -10,6 +10,8 @@
  * work here says so instead of looking broken.
  */
 import type { FilePreview } from '../artifacts';
+import { applyLocalStatePatch } from '../drafts';
+import { parseLocalSessionState } from '../pendingSessions';
 import type { SessionCompactionEvent } from '../compaction.svelte';
 import type { SubagentEventEnvelope, SubagentRosterRow } from '../subagents';
 import type {
@@ -1513,6 +1515,21 @@ const handlers: Record<string, Handler> = {
     state.localSessionState = clone(args.state ?? null);
     return null;
   },
+  patch_local_session_state: (args) => {
+    const current = parseLocalSessionState(state.localSessionState);
+    const prevRev =
+      state.localSessionState &&
+      typeof state.localSessionState === 'object' &&
+      typeof (state.localSessionState as { revision?: unknown }).revision === 'number'
+        ? ((state.localSessionState as { revision: number }).revision)
+        : 0;
+    const next = applyLocalStatePatch(
+      { ...current, revision: prevRev },
+      clone(record(args.patch)) as unknown as Parameters<typeof applyLocalStatePatch>[1],
+    );
+    state.localSessionState = next;
+    return next.revision ?? 1;
+  },
   get_session_seen: () => clone(state.seen),
   save_session_seen: ({ markers }) => {
     state.seen = clone(record(markers));
@@ -1585,7 +1602,17 @@ const handlers: Record<string, Handler> = {
     const ids = Array.isArray(args.agentIds)
       ? new Set(args.agentIds.filter((v): v is string => typeof v === 'string'))
       : null;
-    return clone(ids ? state.approvals.filter((a) => ids.has(a.agentId)) : state.approvals);
+    const scopedAgents = ids
+      ? state.config.agents.filter((a) => ids.has(a.id))
+      : state.config.agents;
+    return {
+      approvals: clone(ids ? state.approvals.filter((a) => ids.has(a.agentId)) : state.approvals),
+      coverage: scopedAgents.map((a) => ({
+        agentId: a.id,
+        hostId: a.hostId,
+        status: 'current' as const,
+      })),
+    };
   },
   respond_pending_approval: ({ agentId, body }) => {
     const { sessionId, requestId, choice } = record(body);
@@ -1765,6 +1792,9 @@ const handlers: Record<string, Handler> = {
       errors: [],
       health: hostsHealth().find((h) => h.hostId === hostId),
       approvals: clone(state.approvals.filter((a) => a.hostId === hostId)),
+      approvalCoverage: state.config.agents
+        .filter((a) => a.hostId === hostId)
+        .map((a) => ({ agentId: a.id, hostId: a.hostId, status: 'current' as const })),
     };
   },
   create_session: ({ agentId, request }) => {

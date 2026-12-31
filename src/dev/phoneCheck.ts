@@ -266,7 +266,10 @@ const answers: Record<string, Answer> = {
   // The chat on screen is followed live, which brings its sub-agents.
   watch_session: () => true,
   get_restart_resume_state: () => (scenes.has('resume') ? restartResume() : null),
-  list_pending_approvals: (_args, sample) => (scenes.has('calm') ? [] : sample()),
+  list_pending_approvals: async (_args, sample) => {
+    const res = (await sample()) as { approvals: unknown[]; coverage: unknown[] };
+    return scenes.has('calm') ? { approvals: [], coverage: res.coverage ?? [] } : res;
+  },
   list_all_jobs: async (_args, sample) => {
     const answer = (await sample()) as { jobs: JobRecord[] };
     if (scenes.has('calm')) for (const job of answer.jobs) Object.assign(job, { lastStatus: 'ok', lastError: null });

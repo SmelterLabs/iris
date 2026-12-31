@@ -160,7 +160,7 @@
     nextWindowStart,
     transcriptKeyFlushAction,
   } from '../turnWindow';
-  import { describeSessionFolder, type FolderChoice } from '../sessionSetup';
+  import { describeSessionFolder, isHttpHost, type FolderChoice } from '../sessionSetup';
   import type {
     ActiveRunState,
     ActivityDetailMode,
@@ -235,6 +235,8 @@
     groupSubagentBatches,
     type AnchoredSubagentBatches,
   } from '../subagentView';
+  import { formatNewChatTarget } from '../newSessionTarget';
+  import { formatHostAgent } from '../waitingList';
 
   interface Props {
     session: SessionSummary;
@@ -243,6 +245,12 @@
     /** Completed turns not persisted in gateway storage (e.g. slash command replies) for this session. */
     ephemeralTurns?: readonly EphemeralTurn[];
     externalApproval?: RunApprovalRequest | null;
+    /** True when the external approval's profile failed verification on the last refresh. */
+    externalApprovalStale?: boolean;
+    /** Optional error detail explaining why the external approval could not be verified. */
+    externalApprovalStaleDetail?: string | null;
+    /** Re-check pending approvals across hosts. */
+    onRefreshApprovals?: () => void;
     /** An approval from outside this window's runs that no longer takes an answer. */
     expiredExternalApproval?: RunApprovalRequest | null;
     /** The open approval's deadline passed while its card was on screen. */
@@ -442,6 +450,9 @@
     activeRun,
     ephemeralTurns = [],
     externalApproval = null,
+    externalApprovalStale = false,
+    externalApprovalStaleDetail = null,
+    onRefreshApprovals,
     expiredExternalApproval = null,
     onApprovalExpired,
     onDismissApproval,
@@ -1014,7 +1025,22 @@
   const setupEditable = $derived(Boolean(session.localOnly) && !sending);
   const sessionAgent = $derived(agents.find((a) => a.id === session.agentId) ?? null);
   const sessionHost = $derived(hosts.find((h) => h.id === session.hostId) ?? null);
-  const folderView = $derived(describeSessionFolder(session, { folderAuto }));
+  /** Show `host › agent` on approval cards and compact headers whenever multiple hosts exist. */
+  const decisionOrigin = $derived(
+    hosts.length > 1 ? formatHostAgent(hostName, session.agentName) : null,
+  );
+  const liveApprovalIsStale = $derived(
+    !activeRun?.pendingApproval && Boolean(externalApproval) && externalApprovalStale,
+  );
+  const folderView = $derived(
+    describeSessionFolder(session, {
+      folderAuto,
+      httpHost: isHttpHost(sessionHost) || olderApiChat,
+    }),
+  );
+  const newChatTargetLabel = $derived(
+    formatNewChatTarget(session.agentName, hostName, hosts.length),
+  );
 
   // Opening a new session puts the cursor in the composer.
   $effect(() => {
@@ -4049,11 +4075,22 @@
             <!-- A phone has no tooltip and no room for the pills: a tap shows them all. -->
             <button
               type="button"
-              class="iris-focus-ring block min-h-[44px] w-full truncate rounded text-left"
+              class="iris-focus-ring flex min-h-[44px] w-full flex-col justify-center rounded text-left"
               aria-expanded={detailsOpen}
               aria-controls="chat-header-details"
               data-header-title
-              onclick={() => (detailsOpen = !detailsOpen)}>{session.title}</button>
+              onclick={() => (detailsOpen = !detailsOpen)}
+            >
+              <span class="block w-full truncate">{session.title}</span>
+              {#if decisionOrigin}
+                <span
+                  class="block w-full truncate text-[11px] font-normal leading-tight iris-muted"
+                  data-header-compact-origin
+                >
+                  {decisionOrigin}
+                </span>
+              {/if}
+            </button>
           {:else}{session.title}{/if}
         </h1>
       {/if}
@@ -4665,6 +4702,10 @@
             reasoningShown={activityDetail !== 'hidden'}
             mayBeSubagent={subagentRoster?.items.some((item) => isSubagentActive(item.status)) ?? false}
             room={() => (transcriptEl?.clientHeight ?? 0) - 56}
+            origin={decisionOrigin}
+            stale={liveApprovalIsStale}
+            staleDetail={liveApprovalIsStale ? externalApprovalStaleDetail : null}
+            onRefresh={onRefreshApprovals}
             onRespond={handleApprovalResponse}
             onExpire={() => onApprovalExpired?.(card)}
             onDismiss={() => onDismissApproval?.(card)}
@@ -4679,6 +4720,7 @@
         <ApprovalCard
           approval={card}
           submitting={false}
+          origin={decisionOrigin}
           onRespond={async () => {}}
           onDismiss={() => onDismissApproval?.(card)}
         />
@@ -5167,6 +5209,20 @@
             {#if isRunning}
               {@render stopButton()}
             {:else}
+              {#if session.localOnly && newChatTargetLabel}
+                <span
+                  class="inline-flex max-w-48 items-center gap-1.5 truncate text-scaled-[11px] iris-muted"
+                  title="Starts a new chat on {newChatTargetLabel}"
+                  data-composer-target
+                >
+                  <span
+                    class="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style="background-color: {session.agentColor};"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="truncate">{newChatTargetLabel}</span>
+                </span>
+              {/if}
               <button
                 type="button"
                 disabled={sending || held?.state === 'sending' || attachBusy > 0 || (!draft.trim() && attachments.length === 0)}

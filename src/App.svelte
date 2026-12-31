@@ -94,11 +94,12 @@
     listSessionSubagents,
     loadLocalSessionState,
     missedRunEvents,
+    normalizePendingApprovalsResponse,
+    patchLocalSessionState,
     patchSession,
     respondPendingApproval,
     runRestartResume,
     saveAgentSettings,
-    saveLocalSessionState,
     saveNewSessionDefaults,
     saveSessionSeen,
     setActiveSessionHint,
@@ -181,17 +182,19 @@
   } from './lib/restartResume';
   import {
     hasColdUnavailableFavorite,
-    mergeSameHostModelOptions,
+    isPeerDiscoveredModel,
     parseFavorites,
     resolvePickerEffort,
     type ModelPickerSelection,
     toggleFavorite,
+    withSameHostPeerDiscovery,
   } from './lib/modelPicker';
   import {
     EMPTY_AGENT_SETTINGS,
     findAgentOverride,
     setAgentDefaultModel,
     parseAgentSettings,
+    peerDiscoveredDefaultCandidate,
     resolveSessionStartModel,
   } from './lib/agentModels';
   import {
@@ -231,6 +234,7 @@
     sessionProjectPath,
     type NewSessionTrigger,
   } from './lib/quickSession';
+  import { resolveNewSessionTarget } from './lib/newSessionTarget';
   import {
     recentSessionFolders,
     startPendingSession,
@@ -250,10 +254,13 @@
   import {
     failedItems,
     isAwaitingAnswer,
+    mergeApprovalSnapshot,
+    summarizeApprovalCoverage,
     unseenNotes,
     waitingItems,
     type ChatLabel,
     type ChatTarget,
+    type ExternalApprovalRecord,
     type FailedItem,
   } from './lib/waitingList';
   import { pickDroppedFolder } from './lib/projectFolder';
@@ -265,6 +272,19 @@
   import { connectUi } from './lib/uiPreferences';
   import { keepUnchanged, listedRun, overlayRunOnSession, type ListedRun } from './lib/sessionStatus';
   import { inlineMediaCache } from './lib/inlineMedia';
+  import {
+    buildStartupPrunePatch,
+    clearSessionDraft,
+    createExistingDraftStore,
+    createLocalStatePatchQueue,
+    diffLocalSessionState,
+    isExistingSessionKey,
+    isLocalStatePatchEmpty,
+    loadExistingSessionDrafts,
+    mergeRestoredExistingDrafts,
+    pruneExistingSessionDrafts,
+    setSessionDraft,
+  } from './lib/drafts';
   import { isPreviewRuntime, onEventsMissed } from './lib/transport';
   import { applyRemoteRunning, overlayRemoteRunning, remoteRunningPollDelay } from './lib/remoteRunning';
   import {
@@ -407,6 +427,7 @@
     AgentFetchError,
     JobRecord,
     AgentSettings,
+    AgentApprovalCoverage,
     AppBootstrap,
     ChatAttachment,
     CompanionGatewayUpdateBatch,
@@ -422,6 +443,7 @@
     IrisConfig,
     LocalSessionState,
     HiddenProject,
+    PendingApprovalsResponse,
     ProjectConfig,
     ModelNotice,
     ModelOptionsResponse,
@@ -644,13 +666,22 @@
     if ('sidebarWidth' in ui) sidebarWidth = parseSidebarWidth(ui.sidebarWidth);
     if ('sidebarCollapsed' in ui) sidebarCollapsed = ui.sidebarCollapsed === true;
     if ('collapsedGroups' in ui) collapsedGroups = parseCollapsedGroups(ui.collapsedGroups);
+    const allowTerminal = terminalAvailable();
     if ('rightRailOpen' in ui) {
-      railState = initialRailState(parseRightRailOpen(ui.rightRailOpen), parseRightRailTab(ui.rightRailTab));
+      const parsedTab = parseRightRailTab(ui.rightRailTab);
+      railState = initialRailState(
+        parseRightRailOpen(ui.rightRailOpen),
+        !allowTerminal && parsedTab === 'terminal' ? RIGHT_RAIL_DEFAULT_TAB : parsedTab,
+      );
     }
     if ('rightRailWidth' in ui) rightRailWidth = parseRightRailWidth(ui.rightRailWidth);
     if ('rightRailSplit' in ui) rightRailSplit = parseRightRailSplit(ui.rightRailSplit);
     if ('rightRailSecondaryTab' in ui) {
-      rightRailSecondaryTab = parseRightRailSecondaryTab(ui.rightRailSecondaryTab, railState.tab);
+      const parsedSecondary = parseRightRailSecondaryTab(ui.rightRailSecondaryTab, railState.tab);
+      rightRailSecondaryTab =
+        !allowTerminal && parsedSecondary === 'terminal'
+          ? defaultSecondaryRightRailTab(railState.tab)
+          : parsedSecondary;
     }
     if ('environmentHiddenSections' in ui) {
       environmentHiddenSections = parseHiddenEnvironmentSections(ui.environmentHiddenSections);
@@ -853,7 +884,9 @@
   let activeRuns = $state<Record<string, ActiveRunState>>({});
   /** Completed turns that the gateway did not persist to session storage (e.g. slash command replies), by sessionKey. */
   let ephemeralTurnsBySession = $state<Record<string, EphemeralTurn[]>>({});
-  let gatewayApprovals = $state<GatewayPendingApproval[]>([]);
+  let gatewayApprovalRecords = $state<ExternalApprovalRecord[]>([]);
+  /** Per-agent approval verification status from the latest refresh. */
+  let approvalCoverage = $state<Record<string, AgentApprovalCoverage>>({});
   /** The last whole-fleet or per-host listing of approvals failed: the one before it is still shown. */
   let allApprovalsUnread = $state(false);
   let unreadApprovalHosts = $state.raw<ReadonlySet<string>>(new Set());
@@ -913,7 +946,10 @@
   // Per-agent caches for live `/v1/skills` and `/api/model/options`
   let skillsByAgent = $state<Record<string, SkillInfo[]>>({});
   let loadingSkillsByAgent = $state<Record<string, boolean>>({});
+  // Raw per-profile model options cache (never overwritten with merged peer lists).
   let modelOptionsByAgent = $state<Record<string, ModelOptionsResponse>>({});
+  /** Tracks one-shot target-profile verification refreshes when a saved default is peer-discovered. */
+  const peerDefaultVerifyTried = new Set<string>();
   const modelOptionsGeneration = new Map<string, number>();
   let loadingModelsByAgent = $state<Record<string, boolean>>({});
 
@@ -1157,9 +1193,45 @@
     titleRecords: persistedTitleRecords,
     ...(usualEffort ? { usualReasoningEffort: usualEffort } : {}),
   });
-  let savedLocalSessionState = '';
+  let lastSyncedLocalState: LocalSessionState | null = null;
   let lastFlushedLocalSessionState: LocalSessionState | null = null;
   let localStateSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let localStateSaveError = $state<string | null>(null);
+  let draftStorageError = $state<string | null>(null);
+  const persistenceSaveError = $derived(localStateSaveError ?? draftStorageError);
+
+  const localStatePatchQueue = createLocalStatePatchQueue({
+    send: (patch) => patchLocalSessionState(patch),
+    onError: (msg) => {
+      localStateSaveError = msg;
+    },
+  });
+
+  const existingDraftStore = createExistingDraftStore({
+    onError: (msg) => {
+      draftStorageError = msg;
+    },
+  });
+
+  function updateDraft(key: string, text: string) {
+    draftsBySession = setSessionDraft(draftsBySession, key, text);
+    if (isExistingSessionKey(key)) {
+      existingDraftStore.set(key, text);
+    }
+  }
+
+  function clearDraft(key: string) {
+    draftsBySession = clearSessionDraft(draftsBySession, key);
+    if (isExistingSessionKey(key)) {
+      existingDraftStore.clear(key);
+    }
+  }
+
+  function retryLocalPersistence() {
+    existingDraftStore.flush();
+    flushLocalSessionState();
+    void localStatePatchQueue.retry();
+  }
 
   $effect(() => {
     void localSessionState;
@@ -1169,24 +1241,31 @@
   });
 
   function flushLocalSessionState() {
+    existingDraftStore.flush();
     if (localStateSaveTimer) clearTimeout(localStateSaveTimer);
     localStateSaveTimer = null;
     if (!localStateLoaded) return;
     const current = localSessionState;
-    if (current === lastFlushedLocalSessionState) return;
+    if (current === lastFlushedLocalSessionState) {
+      if (localStatePatchQueue.hasPending()) void localStatePatchQueue.retry();
+      return;
+    }
     const snapshot = $state.snapshot(current) as LocalSessionState;
-    const serialized = JSON.stringify(snapshot);
     lastFlushedLocalSessionState = current;
-    if (serialized === savedLocalSessionState) return;
-    const previous = savedLocalSessionState;
-    savedLocalSessionState = serialized;
-    saveLocalSessionState(snapshot).catch(() => {
-      // Quiet by design. Forget that it was saved so the next change tries again.
-      if (savedLocalSessionState === serialized) {
-        savedLocalSessionState = previous;
-        lastFlushedLocalSessionState = null;
-      }
-    });
+    const baseline = lastSyncedLocalState ?? parseLocalSessionState(null);
+    const patch = diffLocalSessionState(baseline, snapshot, Date.now());
+    lastSyncedLocalState = snapshot;
+    if (isLocalStatePatchEmpty(patch)) {
+      if (localStatePatchQueue.hasPending()) void localStatePatchQueue.retry();
+      return;
+    }
+    void localStatePatchQueue.enqueue(patch);
+  }
+
+  function handleVisibilityFlush() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      flushLocalSessionState();
+    }
   }
 
   /** Read the state file and bring back new sessions that still hold a draft or a pin. */
@@ -1197,12 +1276,16 @@
     } catch {
       // Start from an empty state.
     }
-    savedLocalSessionState = JSON.stringify(stored);
     lastFlushedLocalSessionState = null;
     const agentIds = new Set(config.agents.map((a) => a.id));
     const restored = restorePendingSessions(stored.pendingSessions, config.agents);
     pendingSessions = restored.pending;
-    draftsBySession = { ...draftsBySession, ...restored.drafts };
+    const localExistingDrafts = loadExistingSessionDrafts(agentIds);
+    pruneExistingSessionDrafts({ agentIds });
+    draftsBySession = mergeRestoredExistingDrafts(
+      { ...draftsBySession, ...restored.drafts },
+      localExistingDrafts,
+    );
     attachmentsBySession = { ...attachmentsBySession, ...(await restoreDraftAttachments(restored.attachments)) };
     const heldMessages = loadHeldMessages(agentIds);
     const heldChips = await restoreDraftAttachments(
@@ -1220,7 +1303,16 @@
       ),
     );
     usualEffort = parseReasoningEffort(stored.usualReasoningEffort) ?? null;
+    // Snapshot the restored client view as our patch baseline so startup never rewrites or
+    // clobbers unrelated entries saved by another device.
+    lastSyncedLocalState = $state.snapshot(localSessionState) as LocalSessionState;
     localStateLoaded = true;
+    // Remove stored entries we explicitly filtered out at startup (e.g. removed agents) using
+    // a removal-only patch so stale entries do not accumulate in `session-state.json`.
+    const startupPrune = buildStartupPrunePatch(stored, lastSyncedLocalState);
+    if (!isLocalStatePatchEmpty(startupPrune)) {
+      void localStatePatchQueue.enqueue(startupPrune);
+    }
     // Staged files no draft refers to any more (a crash, a discarded draft) are cleared.
     void pruneAttachments([
       ...stagedIdsInUse(attachmentsBySession),
@@ -1473,15 +1565,29 @@
   );
 
   // A new session whose model the user has not decided starts on the default model of the
-  // Agents settings, once its agent's gateway is known to offer it. This runs again when
-  // the agent or the settings change.
+  // Agents settings, once its agent's gateway is known to offer it. If a saved default is
+  // only seen on a peer profile, refresh the target profile first before treating it as verified.
   $effect(() => {
     const pending = selectedPending;
     if (!pending) return;
-    const next = withDefaultModel(
-      pending,
-      startModelFor(pending.agentId, modelOptionsByAgent[pending.agentId] ?? null),
-    );
+    const rawOpts = modelOptionsByAgent[pending.agentId] ?? null;
+    const displayOpts = displayModelOptionsFor(pending.agentId);
+    const agent = bootstrap?.config.agents.find((a) => a.id === pending.agentId) ?? null;
+    if (
+      !pending.modelChosen &&
+      agent &&
+      rawOpts &&
+      displayOpts &&
+      !loadingModelsByAgent[pending.agentId]
+    ) {
+      const peerCand = peerDiscoveredDefaultCandidate(agentSettings, agent, rawOpts, displayOpts);
+      const verifyKey = `${pending.agentId}:${peerCand?.provider ?? ''}:${peerCand?.model ?? ''}`;
+      if (peerCand && !peerDefaultVerifyTried.has(verifyKey)) {
+        peerDefaultVerifyTried.add(verifyKey);
+        untrack(() => void ensureAgentMetadata(pending.agentId, true));
+      }
+    }
+    const next = withDefaultModel(pending, startModelFor(pending.agentId, rawOpts));
     if (next !== pending) untrack(() => updatePending(sessionKey(pending), () => next));
   });
 
@@ -1873,11 +1979,24 @@
     const counts = new Map<string, number>();
     for (const s of list) counts.set(s.agentId, (counts.get(s.agentId) ?? 0) + 1);
     const agentIds = new Set(bootstrap.config.agents.map((a) => a.id));
+    const completeAgentIds = new Set(
+      [...answered].filter((id) => (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT),
+    );
+    const liveKeys = new Set(list.map(sessionKey));
     titleRecords = pruneTitleRecords(titleRecords, {
       agentIds,
-      completeAgentIds: new Set([...answered].filter((id) => (counts.get(id) ?? 0) < SESSION_PAGE_LIMIT)),
-      liveKeys: new Set(list.map(sessionKey)),
+      completeAgentIds,
+      liveKeys,
     });
+    const prunedDraftKeys = pruneExistingSessionDrafts({
+      agentIds,
+      completeAgentIds,
+      liveKeys,
+      excludeKeys: selectedSessionKey ? new Set([selectedSessionKey]) : undefined,
+    });
+    for (const key of prunedDraftKeys) {
+      draftsBySession = clearSessionDraft(draftsBySession, key);
+    }
     for (const key of [...titleBackfillRetry]) {
       const agentId = key.slice(0, key.indexOf(':'));
       if (!answered.has(agentId)) continue;
@@ -2020,12 +2139,12 @@
     return `${item.agentId}:${item.sessionId}:${item.requestId}`;
   }
 
-  /** Stores a fresh gateway listing, noting when each approval in it was first seen. */
-  function setGatewayApprovals(items: GatewayPendingApproval[]) {
+  /** Stores a fresh gateway listing (with per-row stale state), noting when each approval was first seen. */
+  function setGatewayApprovalRecords(records: ExternalApprovalRecord[]) {
     const now = Date.now();
     const listed = new Set<string>();
-    for (const item of items) {
-      const key = externalApprovalKey(item);
+    for (const rec of records) {
+      const key = externalApprovalKey(rec.approval);
       listed.add(key);
       if (!externalApprovalFirstSeen.has(key)) externalApprovalFirstSeen.set(key, now);
     }
@@ -2041,7 +2160,27 @@
       for (const key of stale) delete kept[key];
       closedExternalApprovals = kept;
     }
-    gatewayApprovals = items;
+    gatewayApprovalRecords = records;
+  }
+
+  function applyApprovalMerge(
+    scopeAgentIds: readonly string[],
+    response: PendingApprovalsResponse | null,
+    errorDetail?: string | null,
+  ) {
+    const agents = bootstrap?.config.agents ?? [];
+    const merged = mergeApprovalSnapshot({
+      previousRecords: gatewayApprovalRecords,
+      previousCoverage: approvalCoverage,
+      scopeAgentIds,
+      agents,
+      incomingApprovals: response ? response.approvals : null,
+      incomingCoverage: response ? response.coverage : null,
+      errorDetail: errorDetail ?? null,
+      isClosed: (item) => Boolean(closedExternalApprovals[externalApprovalKey(item)]),
+    });
+    setGatewayApprovalRecords(merged.records);
+    approvalCoverage = merged.coverage;
   }
 
   /**
@@ -2069,15 +2208,24 @@
     };
   }
 
-  const externalApprovalsBySession = $derived.by(() => {
-    const out: Record<string, GatewayPendingApproval> = {};
+  const externalApprovalRecordsBySession = $derived.by(() => {
+    const out: Record<string, ExternalApprovalRecord> = {};
     const seenAt = (item: GatewayPendingApproval) => externalApprovalFirstSeen.get(externalApprovalKey(item)) ?? 0;
-    for (const item of gatewayApprovals) {
+    for (const rec of gatewayApprovalRecords) {
+      const item = rec.approval;
       const key = `${item.agentId}:${item.sessionId}`;
       if (listedRuns[key]?.approvalOpen) continue;
       if (closedExternalApprovals[externalApprovalKey(item)]) continue;
       // The one seen first stays on the card, whatever order a later listing has.
-      if (!out[key] || seenAt(item) < seenAt(out[key])) out[key] = item;
+      if (!out[key] || seenAt(item) < seenAt(out[key].approval)) out[key] = rec;
+    }
+    return out;
+  });
+
+  const externalApprovalsBySession = $derived.by(() => {
+    const out: Record<string, GatewayPendingApproval> = {};
+    for (const [key, rec] of Object.entries(externalApprovalRecordsBySession)) {
+      out[key] = rec.approval;
     }
     return out;
   });
@@ -2085,7 +2233,8 @@
   /** How many listed approvals of each session are open, the one on its card included. */
   const externalApprovalCounts = $derived.by(() => {
     const out: Record<string, number> = {};
-    for (const item of gatewayApprovals) {
+    for (const rec of gatewayApprovalRecords) {
+      const item = rec.approval;
       if (closedExternalApprovals[externalApprovalKey(item)]) continue;
       const key = `${item.agentId}:${item.sessionId}`;
       out[key] = (out[key] ?? 0) + 1;
@@ -2118,19 +2267,29 @@
   /** How the waiting list names a chat, also one that is older than the session list reaches. */
   function chatLabelOf(chat: ChatTarget): ChatLabel {
     const known = sessionsWithLiveStatus.find((s) => s.agentId === chat.agentId && s.id === chat.id);
-    if (known) return known;
+    if (known) return { ...known, hostName: hostNameFor(known.hostId) };
     const agent = bootstrap?.config.agents.find((a) => a.id === chat.agentId);
-    return { title: 'Older chat', agentName: agent?.name ?? chat.agentId, projectName: '', hostId: agent?.hostId ?? '', archived: false };
+    const hostId = agent?.hostId ?? '';
+    return {
+      title: 'Older chat',
+      agentName: agent?.name ?? chat.agentId,
+      projectName: '',
+      hostId,
+      hostName: hostId ? hostNameFor(hostId) : '',
+      archived: false,
+    };
   }
 
   /** Approvals and questions on every host, the soonest deadline first. */
   const waiting = $derived(
     waitingItems(
       Object.values(activeRuns),
-      Object.entries(externalApprovalsBySession).map(([key, item]) => ({
-        chat: { agentId: item.agentId, id: item.sessionId },
-        approval: externalRunApproval(item),
+      Object.entries(externalApprovalRecordsBySession).map(([key, rec]) => ({
+        chat: { agentId: rec.approval.agentId, id: rec.approval.sessionId },
+        approval: externalRunApproval(rec.approval),
         more: externalApprovalCounts[key] - 1,
+        stale: rec.stale,
+        staleDetail: rec.staleDetail ?? null,
       })),
       chatLabelOf,
     ),
@@ -2172,10 +2331,12 @@
 
   // --- The waiting list ------------------------------------------------------------------------
 
-  /** The list over the current chat, at the amber count. */
+  /** The list over the current chat, at the amber count or Needs attention entry. */
   let waitingListOpen = $state(false);
+  /** True when opened explicitly via Needs attention (stays open even at 0/1 items). */
+  let waitingListPinnedOpen = $state(false);
   let waitingCountEl = $state<HTMLButtonElement | null>(null);
-  /** The amber count the list was opened from; it is gone once nothing waits. */
+  /** The button the list was opened from; null when opened from Ctrl+K. */
   let waitingAnchor = $state.raw<HTMLElement | null>(null);
 
   /** The new chat Iris opened by itself, by session key: the waiting list stands under its box. */
@@ -2263,7 +2424,16 @@
   });
 
   const failedWork = $derived(
-    waitingListShown ? failedItems(Object.values(activeRuns), listedJobs, chatLabelOf) : [],
+    waitingListShown ? failedItems(Object.values(activeRuns), listedJobs, chatLabelOf, hostNameFor) : [],
+  );
+  const approvalSummary = $derived(
+    summarizeApprovalCoverage({
+      hosts: bootstrap?.config.hosts ?? [],
+      agents: bootstrap?.config.agents ?? [],
+      health: hostHealth,
+      coverage: approvalCoverage,
+      unread: approvalsUnread,
+    }),
   );
   const waitingNotes = $derived(
     unseenNotes({
@@ -2271,17 +2441,49 @@
       health: hostHealth,
       errors: [...fetchErrors, ...jobErrors],
       loading: !firstLoadDone || !jobsRead,
-      unread: approvalsUnread || jobsUnread,
+      unread: jobsUnread || (approvalsUnread && !approvalSummary.partialWarning),
+      unsupportedNotes: approvalSummary.unsupportedNotes,
     }),
   );
   const offlineHosts = $derived(new Set(hostHealth.filter((h) => !h.online).map((h) => h.hostId)));
+  const failedRunsCount = $derived(
+    Object.values(activeRuns).filter(
+      (r) =>
+        (r.status === 'failed' || r.status === 'interrupted') &&
+        !chatLabelOf({ agentId: r.agentId, id: r.sessionId }).archived,
+    ).length,
+  );
+  const needsAttentionCount = $derived(
+    waitingForUserCount + (waitingListShown ? failedWork.length : failedRunsCount),
+  );
+  const needsAttentionWarning = $derived(
+    Boolean(approvalSummary.partialWarning) || hostHealth.some((h) => !h.online),
+  );
 
   function openWaitingList() {
     if (waiting.length === 1) return jumpToNextApproval();
+    waitingListPinnedOpen = false;
     waitingAnchor = waitingCountEl;
     waitingListOpen = true;
     // What another device answered since the last look goes from the list.
     void refreshAllApprovals();
+  }
+
+  function openNeedsAttention(anchor: HTMLElement | null = null) {
+    if (waitingListOpen && waitingListPinnedOpen && anchor && waitingAnchor === anchor) {
+      waitingListOpen = false;
+      return;
+    }
+    waitingListPinnedOpen = true;
+    waitingAnchor = anchor;
+    waitingListOpen = true;
+    void refreshAllApprovals();
+    if (firstLoadDone) void readJobs();
+  }
+
+  function refreshWaitingList() {
+    void refreshAllApprovals();
+    if (firstLoadDone) void readJobs();
   }
 
   function openFromWaitingList(target: FailedItem['target']) {
@@ -2402,6 +2604,11 @@
     return bootstrap?.config.hosts.find((h) => h.id === hostId)?.name ?? hostId;
   }
 
+  /** Picker view of a profile's models: raw verified list plus non-destructive same-host peer hints. */
+  function displayModelOptionsFor(agentId: string): ModelOptionsResponse | null {
+    return withSameHostPeerDiscovery(modelOptionsByAgent, bootstrap?.config.agents ?? [], agentId);
+  }
+
   function refreshEndpointModels(event: Event) {
     const { agentId, options } = (event as CustomEvent<{ agentId: string; options: ModelOptionsResponse | null }>).detail;
     modelOptionsGeneration.set(agentId, (modelOptionsGeneration.get(agentId) ?? 0) + 1);
@@ -2433,32 +2640,18 @@
       getModelOptions(agentId)
         .then((opts) => {
           if ((modelOptionsGeneration.get(agentId) ?? 0) !== generation) return;
-          const hostId = bootstrap?.config.agents.find((a) => a.id === agentId)?.hostId ?? null;
-          const sameHostAgentIds = hostId
-            ? (bootstrap?.config.agents.filter((a) => a.hostId === hostId).map((a) => a.id) ?? [])
-            : [agentId];
-          const peerOpts = sameHostAgentIds
-            .filter((id) => id !== agentId)
-            .map((id) => modelOptionsByAgent[id])
-            .filter((v): v is ModelOptionsResponse => Boolean(v));
-          const merged = mergeSameHostModelOptions(opts, peerOpts);
-          const nextMap: Record<string, ModelOptionsResponse> = {
+          // Store only this profile's raw verified catalog; never pollute sibling profile caches.
+          modelOptionsByAgent = {
             ...modelOptionsByAgent,
-            [agentId]: merged,
+            [agentId]: opts,
           };
-          for (const siblingId of sameHostAgentIds) {
-            if (siblingId !== agentId && nextMap[siblingId]) {
-              nextMap[siblingId] = mergeSameHostModelOptions(nextMap[siblingId], [merged]);
-            }
-          }
-          modelOptionsByAgent = nextMap;
 
           // If a saved favorite is missing (cold gateway catalog or plugin provider still
           // warming its model list), schedule one quiet refresh once the gateway finishes.
           if (
             !forceModels &&
             favoriteModels.length > 0 &&
-            hasColdUnavailableFavorite(favoriteModels, merged)
+            hasColdUnavailableFavorite(favoriteModels, opts)
           ) {
             setTimeout(() => {
               void ensureAgentMetadata(agentId, true);
@@ -2751,8 +2944,10 @@
   }
 
   /** The approvals the gateways list; null when they could not be read. */
-  const listApprovals = (agentIds?: readonly string[]) =>
-    listPendingApprovals(agentIds).catch(() => null);
+  const listApprovals = (agentIds?: readonly string[]): Promise<PendingApprovalsResponse | null> =>
+    listPendingApprovals(agentIds)
+      .then((res) => normalizePendingApprovalsResponse(res))
+      .catch(() => null);
 
   /** Read gateway-wide approvals and apply them unless superseded by a newer listing. */
   async function refreshAllApprovals() {
@@ -2760,44 +2955,42 @@
     const seq = ++approvalFetchSeq;
     const hostSeq = ++approvalsSeq;
     latestFullApprovalSeq = seq;
-    const items = await listApprovals();
+    const response = await listApprovals();
     if (gen !== hostAsksGen || hostSeq !== approvalsSeq) return;
-    takeApprovals(items, seq);
+    takeApprovals(response, seq);
   }
 
-  /** Take over a whole-fleet listing. When it could not be read, the last one stays. */
-  function takeApprovals(items: GatewayPendingApproval[] | null, seq = ++approvalFetchSeq) {
+  /** Take over a whole-fleet listing. When a profile fails, its previously known rows stay marked stale. */
+  function takeApprovals(response: PendingApprovalsResponse | null, seq = ++approvalFetchSeq) {
     if (seq < latestFullApprovalSeq) return;
     latestFullApprovalSeq = seq;
-    allApprovalsUnread = items === null;
-    if (!items) return;
+    allApprovalsUnread = response === null;
+    const agents = bootstrap?.config.agents ?? [];
+    if (!response) {
+      applyApprovalMerge(
+        agents.map((a) => a.id),
+        null,
+      );
+      return;
+    }
     unreadApprovalHosts = new Set();
     const newerAgents = new Set<string>();
     for (const [agentId, agentSeq] of latestTargetedApprovalSeq) {
       if (agentSeq > seq) newerAgents.add(agentId);
     }
-    if (newerAgents.size === 0) {
-      setGatewayApprovals(items);
-      return;
-    }
-    const kept = gatewayApprovals.filter((item) => newerAgents.has(item.agentId));
-    const fresh = items.filter((item) => !newerAgents.has(item.agentId));
-    setGatewayApprovals([...kept, ...fresh]);
+    const scopeAgentIds = agents.map((a) => a.id).filter((id) => !newerAgents.has(id));
+    applyApprovalMerge(scopeAgentIds, response);
   }
 
-  /** Replace listed approvals for `agentIds` only, keeping other agents' approvals intact. */
+  /** Merge listed approvals and coverage for `agentIds` only, keeping other agents intact. */
   function mergeAgentApprovals(
     agentIds: readonly string[],
-    items: GatewayPendingApproval[] | null,
+    response: PendingApprovalsResponse | null,
   ) {
-    if (!items) {
+    if (!response) {
       allApprovalsUnread = true;
-      return;
     }
-    const scope = new Set(agentIds);
-    const kept = gatewayApprovals.filter((item) => !scope.has(item.agentId));
-    const scoped = items.filter((item) => scope.has(item.agentId));
-    setGatewayApprovals([...kept, ...scoped]);
+    applyApprovalMerge(agentIds, response);
   }
 
   function clearPendingSessionChanges(resetSeq = false) {
@@ -2822,8 +3015,10 @@
     renamedAt.delete(key);
     settleTitle(key);
     setSeenMarkers(forgetSeenMarker(seenMarkers, key));
-    if (gatewayApprovals.some((item) => `${item.agentId}:${item.sessionId}` === key)) {
-      setGatewayApprovals(gatewayApprovals.filter((item) => `${item.agentId}:${item.sessionId}` !== key));
+    if (gatewayApprovalRecords.some((rec) => `${rec.approval.agentId}:${rec.approval.sessionId}` === key)) {
+      setGatewayApprovalRecords(
+        gatewayApprovalRecords.filter((rec) => `${rec.approval.agentId}:${rec.approval.sessionId}` !== key),
+      );
     }
     if (selectedSessionKey === key) selectedSessionKey = null;
   }
@@ -3084,9 +3279,16 @@
     const answered: Promise<void> = askHost(hostId, isCurrent)
       .catch((err) => {
         if (!isCurrent()) return;
-        actionError = err instanceof Error ? err.message : String(err);
+        const message = err instanceof Error ? err.message : String(err);
+        actionError = message;
         if (!unreadApprovalHosts.has(hostId)) {
           unreadApprovalHosts = new Set([...unreadApprovalHosts, hostId]);
+        }
+        const hostAgentIds = (bootstrap?.config.agents ?? [])
+          .filter((a) => a.hostId === hostId)
+          .map((a) => a.id);
+        if (hostAgentIds.length > 0) {
+          applyApprovalMerge(hostAgentIds, null, message);
         }
       })
       .then(() => {
@@ -3124,7 +3326,10 @@
     if (answer.approvals !== undefined) {
       approvalsSeq += 1;
       allApprovalsUnread = false;
-      setGatewayApprovals(withPart(gatewayApprovals, ofHost, answer.approvals));
+      applyApprovalMerge([...ofHost], {
+        approvals: answer.approvals,
+        coverage: answer.approvalCoverage ?? [],
+      });
     }
     // The list was read a moment ago: a session created since, a message counted for a
     // running turn and a name given since are kept (see sessionList.ts). So are the sessions
@@ -3467,7 +3672,7 @@
   function handleEditHeld(key: string) {
     const held = heldBySession[key];
     if (!held || held.state === 'sending') return;
-    draftsBySession = { ...draftsBySession, [key]: joinTexts(held.text, draftsBySession[key] ?? '') };
+    updateDraft(key, joinTexts(held.text, draftsBySession[key] ?? ''));
     patchAttachments(key, (chips) => [
       ...held.attachments,
       ...chips.filter((chip) => !held.attachments.some((h) => h.id === chip.id)),
@@ -3874,9 +4079,12 @@
     setHostFilter(parseHostFilter(hostFilter, config.hosts));
     if (selectedSession && !agentIds.has(selectedSession.agentId)) selectedSessionKey = null;
     sessions = sessions.filter((s) => agentIds.has(s.agentId));
-    if (gatewayApprovals.some((a) => !agentIds.has(a.agentId))) {
-      setGatewayApprovals(gatewayApprovals.filter((a) => agentIds.has(a.agentId)));
+    if (gatewayApprovalRecords.some((rec) => !agentIds.has(rec.approval.agentId))) {
+      setGatewayApprovalRecords(gatewayApprovalRecords.filter((rec) => agentIds.has(rec.approval.agentId)));
     }
+    approvalCoverage = Object.fromEntries(
+      Object.entries(approvalCoverage).filter(([id]) => agentIds.has(id)),
+    );
     for (const id of [...latestTargetedApprovalSeq.keys()]) {
       if (!agentIds.has(id)) latestTargetedApprovalSeq.delete(id);
     }
@@ -3894,7 +4102,7 @@
       if (!agentIds.has(p.agentId)) forgetPending(sessionKey(p));
     }
     fetchErrors = fetchErrors.filter((e) => agentIds.has(e.agentId));
-    setGatewayApprovals(gatewayApprovals.filter((a) => agentIds.has(a.agentId)));
+    setGatewayApprovalRecords(gatewayApprovalRecords.filter((rec) => agentIds.has(rec.approval.agentId)));
     hostHealth = config.hosts.flatMap((host) => {
       const prev = hostHealth.find((h) => h.hostId === host.id);
       return prev ? { ...prev, name: host.name, baseUrl: host.baseUrl } : [];
@@ -3902,6 +4110,7 @@
     // An agent may now point at another host or profile, so its cached skills and models are stale.
     skillsByAgent = {};
     modelOptionsByAgent = {};
+    peerDefaultVerifyTried.clear();
     metricsBySession = {};
     metricsFetchedAt.clear();
     // A host may have another address, or be gone: what it is being asked now no longer counts.
@@ -3966,6 +4175,8 @@
         await restoreLocalSessionState(data.config, localStateReq);
         if (appUnmounted) return;
         window.addEventListener('beforeunload', flushLocalSessionState);
+        window.addEventListener('pagehide', flushLocalSessionState);
+        document.addEventListener('visibilitychange', handleVisibilityFlush);
         const rawSeen = await seenReq;
         if (appUnmounted) return;
         if (rawSeen !== null) {
@@ -4076,7 +4287,10 @@
     window.removeEventListener('iris-endpoints-changed', refreshEndpointModels);
     window.removeEventListener('iris-voice-settings-changed', applyVoiceSettings);
     window.removeEventListener('beforeunload', flushLocalSessionState);
+    window.removeEventListener('pagehide', flushLocalSessionState);
+    document.removeEventListener('visibilitychange', handleVisibilityFlush);
     flushLocalSessionState();
+    existingDraftStore.dispose();
     unlistenRunEvents?.();
     streamCoalescer.destroy();
     unlistenSessionTurns?.();
@@ -4491,10 +4705,7 @@
   function insertIntoComposer(text: string) {
     if (!railSession) return;
     const key = sessionKey(railSession);
-    draftsBySession = {
-      ...draftsBySession,
-      [key]: appendBlockToDraft(draftsBySession[key] ?? '', text),
-    };
+    updateDraft(key, appendBlockToDraft(draftsBySession[key] ?? '', text));
     composerFocusKey = key;
   }
 
@@ -4833,6 +5044,12 @@
     { id: 'app.showSessions', run: () => showView('sessions') },
     { id: 'app.showCrons', run: () => showView('crons') },
     { id: 'app.nextApproval', run: jumpToNextApproval },
+    {
+      id: 'app.needsAttention',
+      label: 'Needs attention',
+      keywords: 'waiting approvals failed jobs coverage alerts',
+      run: () => openNeedsAttention(null),
+    },
     { id: 'app.toggleSidebar', run: toggleSidebar },
     { id: 'app.toggleRightRail', run: toggleRightRail },
     {
@@ -5067,6 +5284,7 @@
       renamedAt.delete(key);
       settleTitle(key);
       dropHeld(key);
+      clearDraft(key);
       streamCoalescer.dropKey(key);
       setSeenMarkers(forgetSeenMarker(seenMarkers, key));
       railState = forgetSandboxUse(railState, key);
@@ -5184,8 +5402,9 @@
     const { hosts, agents, projects } = bootstrap.config;
     // Only a session on screen lends its project: one left open behind Crons or Settings does not.
     const shown = sessionInView ? selectedSession : null;
-    const plan = planNewSession({
+    const { plan } = resolveNewSessionTarget({
       trigger,
+      sidebarAgentFilter,
       inView: shown
         ? {
             agentId: shown.agentId,
@@ -5443,11 +5662,27 @@
     let accepted: AcceptedRun;
     try {
       if (!pending.modelChosen && !pending.request.model) {
-        // Sent before the agent's models were known: apply the default model now, so the
-        // first message does not go out on another model than the Agents settings name.
+        // Sent before the agent's models were known (or when a saved default was only seen
+        // on a peer profile): verify the target profile's own catalog before applying it.
         let options: ModelOptionsResponse | null = modelOptionsByAgent[pending.agentId] ?? null;
-        if (!options && hasSavedDefaultModel(pending.agentId)) {
-          options = await getModelOptions(pending.agentId).catch((): ModelOptionsResponse | null => null);
+        const pendingAgentId = pending.agentId;
+        const targetAgent = bootstrap?.config.agents.find((a) => a.id === pendingAgentId) ?? null;
+        const needsPeerVerification = Boolean(
+          targetAgent &&
+            options &&
+            peerDiscoveredDefaultCandidate(
+              agentSettings,
+              targetAgent,
+              options,
+              displayModelOptionsFor(pending.agentId),
+            ),
+        );
+        if ((!options && hasSavedDefaultModel(pending.agentId)) || needsPeerVerification) {
+          const fresh = await getModelOptions(pending.agentId).catch((): ModelOptionsResponse | null => null);
+          if (fresh) {
+            options = fresh;
+            modelOptionsByAgent = { ...modelOptionsByAgent, [pending.agentId]: fresh };
+          }
           // A model or effort picked during the wait is the user's decision and is kept.
           pending = findPending(oldKey) ?? pending;
         }
@@ -5467,7 +5702,7 @@
       if (provider && model) {
         const level =
           resolvePickerEffort(
-            modelOptionsByAgent[pending.agentId] ?? null,
+            displayModelOptionsFor(pending.agentId),
             { provider, model },
             startingEffort(pending, usualEffort),
           )?.current ?? null;
@@ -5520,7 +5755,7 @@
     // So does the Sandbox tab, when the draft had it open.
     railState = moveSandboxUse(railState, oldKey, newKey);
     forgetPending(oldKey);
-    if (draft) draftsBySession = { ...draftsBySession, [newKey]: draft };
+    if (draft) updateDraft(newKey, draft);
     if (queued?.length) attachmentsBySession = { ...attachmentsBySession, [newKey]: queued };
     createdHereAtMs.set(newKey, Date.now());
     sessions = [real, ...sessions];
@@ -5552,6 +5787,7 @@
     text: string,
     attachments: ChatAttachment[],
     voice?: { context: string; correction: boolean },
+    options?: { restoreDraftOnFailure?: boolean },
   ) {
     if (s.localOnly) return sendFirstTurn(s, text, attachments, voice);
     const nowSec = Math.floor(Date.now() / 1000);
@@ -5569,10 +5805,18 @@
       };
       // Replace the ended/branched parent row in-place so no duplicate ghost session appears
       sessions = [mergedFork, ...sessions.filter((item) => sessionKey(item) !== oldKey)];
+      const forkKey = sessionKey(mergedFork);
+      const carriedDraft = draftsBySession[oldKey] ?? '';
+      existingDraftStore.rekey(oldKey, forkKey, carriedDraft);
+      if (carriedDraft) {
+        draftsBySession = setSessionDraft(clearSessionDraft(draftsBySession, oldKey), forkKey, carriedDraft);
+      } else {
+        draftsBySession = clearSessionDraft(draftsBySession, oldKey);
+      }
       // A voice call that asked for this message stays with the chat it became.
-      if (voiceSessionKey === oldKey) voiceSessionKey = sessionKey(mergedFork);
-      voiceCall.chatRenamed(oldKey, sessionKey(mergedFork));
-      selectedSessionKey = sessionKey(mergedFork);
+      if (voiceSessionKey === oldKey) voiceSessionKey = forkKey;
+      voiceCall.chatRenamed(oldKey, forkKey);
+      selectedSessionKey = forkKey;
       target = mergedFork;
     } else {
       replaceSession({ ...rawOf(target), updatedAt: nowSec });
@@ -5586,6 +5830,18 @@
     } catch (err) {
       // The session connection may have gone; the next message is then sent the other way.
       void refreshSessionLinks();
+      const targetKey = sessionKey(target);
+      // Restore the draft only for composer-originated sends (never for a queued "Send when
+      // done" release or voice turn, which manages its own failure state separately).
+      if (
+        options?.restoreDraftOnFailure &&
+        !voice &&
+        heldBySession[targetKey]?.state !== 'sending' &&
+        selectedSessionKey !== targetKey &&
+        !draftsBySession[targetKey]
+      ) {
+        updateDraft(targetKey, text);
+      }
       throw err;
     }
     const targetKey = sessionKey(target);
@@ -5633,6 +5889,9 @@
         ...(spoken ? { spoken: true } : {}),
       },
     );
+    if (!spoken && (draftsBySession[key] ?? '').trim() === text.trim()) {
+      clearDraft(key);
+    }
     // Events of the turn may have arrived while the steer was on its way.
     streamCoalescer.flushKey(key);
     const latest = activeRuns[key];
@@ -5669,7 +5928,7 @@
       },
       send: async () => {
         await handleSteerTurn(s, text, attachments);
-        if (draftsBySession[key] === typed) draftsBySession = { ...draftsBySession, [key]: '' };
+        if (draftsBySession[key] === typed) clearDraft(key);
         patchAttachments(key, (later) => later.filter((chip) => !attachments.some((sent) => sent.id === chip.id)));
       },
       deny: () => handleApproveTurn(s, approval, 'deny'),
@@ -5762,8 +6021,12 @@
       return !refused || answeredBefore;
     }
 
-    const ext = externalApprovalsBySession[key];
-    if (!ext) return false;
+    const extRec = externalApprovalRecordsBySession[key];
+    if (!extRec) return false;
+    if (extRec.stale) {
+      throw new Error("This approval couldn't be verified on its host. Refresh to check whether it is still waiting.");
+    }
+    const ext = extRec.approval;
     if (ext.requestId !== approval.requestId) throw new ApprovalReplacedError(replaced);
     if (ext.executionGeneration === null) {
       throw new Error('Pending approval is missing execution_generation; refresh and try again.');
@@ -5844,6 +6107,13 @@
     if (selection && selection.fast === undefined && s.fast != null) {
       const same = selection.provider === s.provider && selection.model === s.model;
       selection = { ...selection, fast: same && s.fast };
+    }
+    if (
+      selection &&
+      isPeerDiscoveredModel(displayModelOptionsFor(s.agentId), selection.provider, selection.model)
+    ) {
+      // Refresh the target profile so Iris verifies whether it actually offers this peer-discovered model.
+      void ensureAgentMetadata(s.agentId, true);
     }
     if (s.localOnly) {
       // Choosing a model is not content: it is kept with the new session and sent on creation.
@@ -6040,13 +6310,16 @@
     {waiting}
     failed={failedWork}
     notes={waitingNotes}
+    coverageWarning={approvalSummary.partialWarning}
     {offlineHosts}
     onAnswer={handleApproveTurn}
     onExpire={handleApprovalExpired}
     onOpen={openFromWaitingList}
+    onRefresh={refreshWaitingList}
+    showHeader={waitingListPinnedOpen && !empty}
     {surface}
     {empty}
-    onEmpty={empty ? undefined : () => (waitingListOpen = false)}
+    onEmpty={empty || waitingListPinnedOpen ? undefined : () => (waitingListOpen = false)}
   />
 {/snippet}
 
@@ -6248,6 +6521,43 @@
     }}
   />
 
+  {#if persistenceSaveError}
+    <div
+      role="status"
+      aria-live="polite"
+      data-local-state-save-error
+      data-phone-ui
+      class="iris-tint-warn flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b px-3 py-1.5 text-xs"
+    >
+      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span class="inline-block h-2 w-2 shrink-0 rounded-full bg-amber-400" aria-hidden="true"></span>
+        <span class="font-medium tracking-tight">Couldn't save drafts locally</span>
+        <span class="min-w-0 text-[11px] opacity-85 [overflow-wrap:anywhere]">{persistenceSaveError}</span>
+      </div>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          class="iris-control px-2 py-0.5 text-[11px] font-medium"
+          onclick={retryLocalPersistence}
+        >
+          Retry
+        </button>
+        <button
+          type="button"
+          class="rounded px-1.5 py-0.5 text-[11px] opacity-75 transition-opacity hover:opacity-100"
+          aria-label="Dismiss save warning"
+          title="Dismiss"
+          onclick={() => {
+            localStateSaveError = null;
+            draftStorageError = null;
+          }}
+        >
+          ×
+        </button>
+      </div>
+    </div>
+  {/if}
+
   {#if actionError}
     <div class="iris-tint-err flex items-center justify-between px-3 py-1.5 text-xs" data-phone-ui>
       <span class="min-w-0 [overflow-wrap:anywhere]">{actionError}</span>
@@ -6352,6 +6662,10 @@
         onRemoveProject={removeProjectFromSidebar}
         {hiddenProjects}
         onHideProjects={hideProjectsFromSidebar}
+        onOpenNeedsAttention={openNeedsAttention}
+        {needsAttentionCount}
+        {needsAttentionWarning}
+        needsAttentionOpen={waitingListOpen && waitingListPinnedOpen}
       />
     {:else}
       <aside class="iris-sidebar flex w-full min-w-0 items-center justify-center p-4 text-xs iris-dim">
@@ -6401,6 +6715,9 @@
           externalApproval={externalApprovalsBySession[selKey]
             ? externalRunApproval(externalApprovalsBySession[selKey])
             : null}
+          externalApprovalStale={Boolean(externalApprovalRecordsBySession[selKey]?.stale)}
+          externalApprovalStaleDetail={externalApprovalRecordsBySession[selKey]?.staleDetail ?? null}
+          onRefreshApprovals={refreshWaitingList}
           expiredExternalApproval={expiredExternalBySession[selKey] ?? null}
           onApprovalExpired={(approval) => handleApprovalExpired(selectedSession, approval)}
           onDismissApproval={(approval) => handleDismissApproval(selectedSession, approval)}
@@ -6424,7 +6741,7 @@
           attachments={attachmentsBySession[selKey] ?? []}
           skills={skillsByAgent[selectedSession.agentId] ?? []}
           loadingSkills={Boolean(loadingSkillsByAgent[selectedSession.agentId])}
-          modelOptions={modelOptionsByAgent[selectedSession.agentId] ?? null}
+          modelOptions={displayModelOptionsFor(selectedSession.agentId)}
           loadingModelOptions={Boolean(loadingModelsByAgent[selectedSession.agentId])}
           reasoningEffort={selectedSession.localOnly
             ? startingEffort(findPending(selKey), usualEffort)
@@ -6440,13 +6757,14 @@
           onSelectAgent={(agentId) => handleSelectAgent(selectedSession, agentId)}
           onSelectFolder={(path) => handleSelectFolder(selectedSession, path)}
           onDraftChange={(text) => {
-            draftsBySession = { ...draftsBySession, [selKey]: text };
+            updateDraft(selKey, text);
           }}
           onAttachmentsPatch={patchAttachments}
           dropActive={folderDropZone === 'chat'}
           droppedFiles={chatDrop}
           {railAttachments}
-          onSend={(text, atts) => handleSendTurn(selectedSession, text, atts)}
+          onSend={(text, atts) =>
+            handleSendTurn(selectedSession, text, atts, undefined, { restoreDraftOnFailure: true })}
           onSteer={(text, atts) => handleSteerTurn(selectedSession, text, atts)}
           onDenyAndSend={(approval, text, atts) => handleDenyAndSend(selectedSession, approval, text, atts)}
           onStop={() => handleStopTurn(selectedSession)}
@@ -6503,7 +6821,7 @@
             });
             // The new session is the one in view now; its message starts with the quote.
             if (selectedSessionKey && selectedSessionKey !== from) {
-              draftsBySession = { ...draftsBySession, [selectedSessionKey]: text };
+              updateDraft(selectedSessionKey, text);
             }
           }}
           onForkSession={() => handleFork(selectedSession)}
@@ -6590,6 +6908,7 @@
       split={rightRailSplit}
       secondaryTab={rightRailSecondaryTab}
       maximized={rightRailMaximized}
+      showTerminalTab={terminalAvailable()}
       unloadedTabs={railUnloadedTabs}
       reservedWidth={sidebarCollapsed || sidebarIsDrawer ? 0 : shownSidebarWidth}
       context={{
@@ -6817,7 +7136,7 @@
 
 <DownloadToast />
 
-{#if waitingListOpen && waitingAnchor}
+{#if waitingListOpen}
   <WaitingPopover anchor={waitingAnchor} onClose={() => (waitingListOpen = false)}>
     {@render waitingList('')}
   </WaitingPopover>

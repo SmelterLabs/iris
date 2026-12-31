@@ -132,7 +132,8 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Instant new session** — + New, Ctrl+N, group +, or /new opens a blank chat with the cursor in the message box.
 - **Opening screen** — Iris opens on a new chat, with a conditional **Before you chat** readiness checklist when Hermes is missing, the gateway is unreachable, or no model provider is signed in (hidden completely when healthy), and the waiting list under the message box when something waits or failed.
-- **New chat layout** — a larger message box in the middle, which moves to the bottom with the first message.
+- **New chat layout & unified targeting** — a larger message box in the middle, which moves to the bottom with the first message; `+ New`, `Ctrl+N`, `Ctrl+K`, and phone `+` all resolve the same target agent and display `host › agent` beside **Send** when multiple hosts are configured.
+- **Honest HTTP folder certainty** — folders requested on an HTTP host without gateway confirmation show a dashed **Requested (not confirmed)** badge and tooltip instead of a verified lock icon, re-evaluating cleanly if you switch agents or hosts on a draft.
 - **Saved requests** — keep a sent message for one project or every project; a click fills the box, never sends.
 - **Ideas** — three ready-made requests under the box (switching the folder-oriented starter to a general planning prompt when no folder is selected), which can be hidden.
 - **Empty model picker shortcut** — when zero providers or zero signed-in providers are returned, the model picker offers **Set up a provider** directly to **Settings → Providers & accounts** for that gateway and agent.
@@ -149,7 +150,7 @@ Each entry describes one capability in the current source. Start with the workfl
 
 - **Deferred creation** — a session is created on the gateway only when its first message is sent.
 - **Empty session discard** — leaving an untouched new session removes it without a prompt.
-- **Draft survival** — new sessions with text, attachments or a pin survive restarts.
+- **Draft survival & safe multi-device writes** — new sessions with text, attachments or a pin survive restarts via atomic key-level patches (`patch_local_session_state`) so desktop and paired devices never clobber each other; unsent drafts in existing chats persist device-locally in `localStorage` across reloads and mobile tab eviction (never auto-sent, cleared on send/clear, separate from **Send when done**), with a dismissible warning banner and **Retry** on save failures.
 - **Failed first message** — the text returns to the message box and Iris tries to remove the empty session.
 - **Leftover cleanup** — confirmed-empty sessions from earlier versions are removed once per agent at launch.
 
@@ -198,7 +199,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **First message creates the session** — a new session is created on the gateway with its first message, with its chosen model and reasoning effort applied first.
 - **Fork & Send** — a session started on another surface is forked with full history before sending.
 - **Continue the gateway's own chats** — Hermes terminal and desktop sessions on this computer take a message as they are over the session connection.
-- **Per-session drafts** — typed text and attachments stay with their session when switching.
+- **Per-session drafts** — typed text and attachments stay with their session when switching, and unsent text in existing chats survives reloads and mobile tab eviction device-locally without auto-sending.
 
 ## Write in the composer
 
@@ -305,8 +306,8 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Show the rest** — one button opens the unread part of a long request; the allow buttons take its place once the end was on screen. [Details](docs/conversation.md#approvals)
 - **Approval countdown and expiry** — time left while the agent waits; an approval that ran out turns into an **Approval expired** notice with only Dismiss and stops counting as waiting. [Details](docs/conversation.md#approval-expiry)
 - **Gateway-wide approvals** — approvals from other clients and scheduled jobs appear and can be answered (needs the bridge plugin).
-- **Approval pill and jump** — the top bar counts pending approvals; the pill opens the one waiting session, or the waiting list when there are more. Ctrl+Shift+A goes to the next waiting session each time, soonest deadline first.
-- **Waiting list** — approvals and questions from every host, soonest deadline first, with Deny, Open chat and Approve Once, then failed chats and scheduled jobs with the reason; names hosts it cannot read. [Details](docs/conversation.md#waiting-list)
+- **Approval pill, jump & persistent Needs attention** — the top bar counts pending approvals; the pill opens the one waiting session, or the waiting list when there are more. `Ctrl+Shift+A` goes to the next waiting session each time, soonest deadline first. A persistent **Needs attention** entry in the Sessions sidebar/view menu and `Ctrl+K` opens the Waiting List even at 0 or 1 items.
+- **Waiting list & per-profile coverage** — approvals and questions from every host, soonest deadline first, showing `host › agent` on every row (plus approval cards and compact headers on multi-host setups), with Deny, Open chat and Approve Once, then failed chats and scheduled jobs with the reason; failing per-profile approval reads preserve previously known approvals as **Couldn't verify — Refresh** (actions disabled) with a partial-coverage header warning instead of dropping them, and distinguish HTTP hosts without the bridge plugin as in-chat approvals only. [Details](docs/conversation.md#waiting-list)
 - **Approval notifications** — followed background runs can prompt on the desktop; other approvals update the window title.
 - **Work alerts** — a followed turn that ran two minutes or longer, or failed, raises an alert when its session is not in front; each kind can be turned off in Settings → Appearance, which also explains blocked alerts. [Details](docs/conversation.md#alerts)
 
@@ -537,7 +538,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Send selection to chat** — Selected terminal text is appended to the draft as a fenced code block.
 - **Copy, paste and clear** — `Ctrl+C`/`Ctrl+Shift+C` copy, `Ctrl+V` paste, Clear empties scrollback.
 - **Themed terminal** — Colours and font follow the active Iris theme and system contrast.
-- **Desktop-only guard** — Not available in the web app, so no browser client can open a shell on the server.
+- **Desktop-only guard** — Omitted from the rail tab strip in browsers so web/phone users keep full tab-strip width (shows a desktop-only note only if explicitly requested), and rejected server-side so no browser client can open a shell on the server.
 
 ## Sandbox
 
@@ -588,7 +589,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Local build detection** — distinguish a development reload, a ready executable and a required rebuild.
 - **Bridge synchronization** — detect installed file changes and sync the optional plugin on the local host.
 - **Outdated gateway bridge signal** — when any connected gateway (local or remote) runs a bridge plugin behind the version (or code fingerprint on Main) carried by this Iris build, a quiet **Plugin behind · \<gateway\>** button appears in the status bar (and on **Settings → Status** on a phone) and opens the update dialog / **Settings → Gateways**; hidden when all gateways are current or without the plugin. [Details](docs/transport.md#bridge-plugin-core)
-- **Update other gateways together with Iris** — the Iris update dialog pre-ticks every other connected gateway whose bridge plugin will be behind after the update (for both Stable installers and Main/Stable checkouts, including paired browsers), hands off wait-for-idle updates before Iris restarts without interrupting work or duplicating the local gateway's sync, and reports each gateway's result (**updated**, **waiting**, or **failed and restored**) in the quiet status bar slot once Iris is back. [Details](docs/transport.md#bridge-plugin-core)
+- **Update other gateways together with Iris** — the Iris update dialog lists every other connected gateway whose bridge plugin will be behind after the update unchecked by default (opt-in) with a **Select all / Clear all** toggle (for both Stable installers and Main/Stable checkouts, including paired browsers), hands off wait-for-idle updates before Iris restarts without interrupting work or duplicating the local gateway's sync, and reports each gateway's result (**updated**, **waiting**, or **failed and restored**) in the quiet status bar slot once Iris is back. [Details](docs/transport.md#bridge-plugin-core)
 - **Gateway recovery** — track restart stages and late health recovery without treating degraded status alone as a restart request.
 
 ## Connecting to gateways

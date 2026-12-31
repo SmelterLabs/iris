@@ -179,6 +179,14 @@
     hiddenProjects?: HiddenProject[];
     /** Take folders that are no configured project out of the project-grouped list. */
     onHideProjects?: ((folders: HiddenProject[]) => Promise<void>) | null;
+    /** Open the consolidated Needs attention overlay (even when count is 0 or 1). */
+    onOpenNeedsAttention?: ((anchor: HTMLElement | null) => void) | null;
+    /** Total items currently waiting or failed, for the quiet Needs attention badge. */
+    needsAttentionCount?: number;
+    /** True when approval coverage is incomplete or hosts cannot be verified. */
+    needsAttentionWarning?: boolean;
+    /** Whether the Needs attention overlay is currently open. */
+    needsAttentionOpen?: boolean;
   }
 
   let {
@@ -239,6 +247,10 @@
     onRemoveProject = null,
     hiddenProjects = [],
     onHideProjects = null,
+    onOpenNeedsAttention = null,
+    needsAttentionCount = 0,
+    needsAttentionWarning = false,
+    needsAttentionOpen = false,
   }: Props = $props();
 
   // Rows mark sessions with a background task going. The list of tasks is read for every
@@ -1933,6 +1945,8 @@
     onFoldAll={(collapse) =>
       onCollapsedGroupsChange(setCollapsedGroups(collapsedGroups, foldIds, collapse))}
     onProjectOrderModeChange={chooseProjectOrderMode}
+    {onOpenNeedsAttention}
+    {needsAttentionCount}
     {onRefresh}
   />
 {/snippet}
@@ -2558,4 +2572,37 @@
     {/if}
   </div>
   </div>
+
+  {#if onOpenNeedsAttention}
+    {@const hasAlert = needsAttentionCount > 0 || needsAttentionWarning}
+    <div class="iris-hairline-t shrink-0 px-2 py-1.5">
+      <button
+        type="button"
+        class="iris-row iris-focus-ring flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs pointer-coarse:min-h-10 {hasAlert
+          ? 'iris-text'
+          : 'iris-muted'}"
+        aria-haspopup="dialog"
+        aria-expanded={needsAttentionOpen}
+        data-sidebar-needs-attention
+        onclick={(e) => onOpenNeedsAttention(e.currentTarget)}
+      >
+        {#if hasAlert}
+          <span class="iris-dot-warn-glow h-1.5 w-1.5 shrink-0 rounded-full" aria-hidden="true"></span>
+        {:else}
+          <SidebarIcon name="warning" size={12} class="shrink-0 iris-dim" />
+        {/if}
+        <span class="min-w-0 flex-1 truncate font-medium">Needs attention</span>
+        {#if needsAttentionCount > 0}
+          <span
+            class="iris-tint-warn rounded-full px-1.5 py-0.5 font-mono text-[10.5px] font-medium tabular-nums"
+            data-sidebar-needs-attention-count
+          >
+            {needsAttentionCount}
+          </span>
+        {:else if needsAttentionWarning}
+          <span class="text-[11px] font-medium iris-warn-ink" data-sidebar-needs-attention-warning>Check</span>
+        {/if}
+      </button>
+    </div>
+  {/if}
 </aside>

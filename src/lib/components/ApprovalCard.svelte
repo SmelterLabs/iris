@@ -25,6 +25,14 @@
     mayBeSubagent?: boolean;
     /** Pixels the card may grow by to show more of a long request. */
     room?: () => number;
+    /** `hostName › agentName` shown at decision time when multiple hosts are configured. */
+    origin?: string | null;
+    /** True when the approval's host could not be re-verified on the last refresh. */
+    stale?: boolean;
+    /** Optional error detail explaining why verification failed. */
+    staleDetail?: string | null;
+    /** Re-check whether a stale approval still waits. */
+    onRefresh?: () => void;
     /** Answers `approval`, the request the buttons were drawn for. */
     onRespond: (approval: RunApprovalRequest, choice: string) => Promise<void>;
     /** Called once when the deadline passes while the card is on screen. */
@@ -40,6 +48,10 @@
     reasoningShown = false,
     mayBeSubagent = false,
     room = () => 0,
+    origin = null,
+    stale = false,
+    staleDetail = null,
+    onRefresh,
     onRespond,
     onExpire,
     onDismiss,
@@ -118,15 +130,15 @@
    */
   const expiry = $derived<RunApprovalExpiry | null>(
     approval.expired ??
-      (pastDeadline && !submitting && deadline !== null ? { reason: 'timeout', at: deadline } : null),
+      (!stale && pastDeadline && !submitting && deadline !== null ? { reason: 'timeout', at: deadline } : null),
   );
   const copy = $derived(expiry ? expiredApprovalCopy(approval, expiry) : null);
   const countdown = $derived(
-    !expiry && deadline !== null && showsCountdown(approval) ? formatTimeLeft(deadline - now) : null,
+    !stale && !expiry && deadline !== null && showsCountdown(approval) ? formatTimeLeft(deadline - now) : null,
   );
   const lastMinute = $derived(deadline !== null && deadline - now <= 60_000);
   /** The clock runs only while a live card has a deadline; nothing ticks otherwise. */
-  const ticking = $derived(deadline !== null && !approval.expired && !pastDeadline);
+  const ticking = $derived(!stale && deadline !== null && !approval.expired && !pastDeadline);
 
   $effect(() => {
     if (!ticking) return;
@@ -139,7 +151,7 @@
 
   let reportedFor: string | null | undefined;
   $effect(() => {
-    if (!pastDeadline || approval.expired || submitting) return;
+    if (stale || !pastDeadline || approval.expired || submitting) return;
     const key = approval.requestId ?? `${approval.runId}:${deadline}`;
     if (reportedFor === key) return;
     reportedFor = key;
@@ -189,7 +201,7 @@
   const shownChoices = $derived(orderedChoices.filter((choice) => canAnswer(choice)));
 
   async function handleClick(choice: string) {
-    if (expiry || !canAnswer(choice) || Date.now() - shownAt < CARD_GUARD_MS) return;
+    if (stale || expiry || !canAnswer(choice) || Date.now() - shownAt < CARD_GUARD_MS) return;
     if (choice !== 'deny' && Date.now() - allowShownAt < CARD_GUARD_MS) return;
     activeChoice = choice;
     try {
@@ -275,6 +287,15 @@
       <span class="text-xs font-semibold tracking-tight {expiry ? 'iris-muted' : 'iris-ink'}" data-approval-title>
         {copy ? copy.title : 'Approval required'}
       </span>
+      {#if origin}
+        <span
+          class="iris-pill max-w-full truncate px-2 py-0.5 text-scaled-[10.5px] font-medium iris-text"
+          title={origin}
+          data-approval-origin
+        >
+          {origin}
+        </span>
+      {/if}
       {#if approval.tool}
         <span class="iris-pill px-2 py-0.5 font-mono text-scaled-[10px] iris-muted">
           {approvalLabel(approval.tool)}
@@ -295,6 +316,26 @@
   </div>
 
   <!-- What is asked: read from the request, else the gateway's own description. -->
+  {#if stale && !expiry}
+    <div
+      class="iris-tint-warn mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs"
+      role="status"
+      data-approval-stale
+      title={staleDetail ?? undefined}
+    >
+      <span class="font-medium">Couldn't verify — Refresh to check whether this still waits.</span>
+      {#if onRefresh}
+        <button
+          type="button"
+          class="iris-control px-2.5 py-0.5 text-[11px] font-medium"
+          data-approval-stale-refresh
+          onclick={onRefresh}
+        >
+          Refresh
+        </button>
+      {/if}
+    </div>
+  {/if}
   {#if copy}
     <p class="mt-2 text-xs leading-relaxed iris-muted" data-approval-expired-detail>{copy.detail}</p>
   {:else if summary}
@@ -398,7 +439,7 @@
       {#each shownChoices as choice (choice)}
         <button
           type="button"
-          disabled={submitting}
+          disabled={submitting || stale}
           class="px-3.5 py-1.5 text-xs disabled:opacity-50 compact:flex-1 compact:px-2 compact:text-sm max-md:last:odd:col-span-2 {choice === 'deny' || choice === 'once'
             ? 'compact:min-h-12.5'
             : 'compact:min-h-11'} {choice === 'deny' ? 'mr-auto compact:mr-0' : ''} {buttonStyle(choice)}"

@@ -81,11 +81,13 @@ beforeEach(() => {
   // One answer brings a host's sessions with its state and its approvals.
   vi.mocked(ipc.listAllSessions).mockImplementation(async (_opts, hostId) => {
     const allHealth = await ipc.getHostsHealth();
+    const pending = await ipc.listPendingApprovals();
     return {
       sessions: hostId ? sessions.filter((s) => s.hostId === hostId) : sessions,
       errors: [],
       health: (hostId ? allHealth.find((h) => h.hostId === hostId) : allHealth[0]) ?? allHealth[0],
-      approvals: await ipc.listPendingApprovals(),
+      approvals: hostId ? pending.approvals.filter((a) => a.hostId === hostId) : pending.approvals,
+      approvalCoverage: hostId ? pending.coverage.filter((c) => c.hostId === hostId) : pending.coverage,
     };
   });
   vi.mocked(ipc.getSession).mockImplementation(async (_agent, id) => sessions.find((s) => s.id === id)!);
@@ -97,7 +99,7 @@ beforeEach(() => {
   vi.mocked(ipc.setActiveSessionHint).mockResolvedValue(undefined as never);
   vi.mocked(ipc.approveRun).mockResolvedValue({});
   vi.mocked(ipc.respondPendingApproval).mockResolvedValue({});
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({ approvals: [], coverage: [] });
   vi.mocked(ipc.listAllJobs).mockResolvedValue({ jobs: [], errors: [] });
   vi.mocked(ipc.listAgentJobs).mockResolvedValue([]);
   const missedListeners = new Set<() => void>();
@@ -179,11 +181,14 @@ it('answers the request that was pressed, and never two with a double click', as
 });
 
 it('closes when the last failed job goes by itself', async () => {
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('one', 'ls'), listed('two', 'pwd')]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+    approvals: [listed('one', 'ls'), listed('two', 'pwd')],
+    coverage: [],
+  });
   vi.mocked(ipc.listAgentJobs).mockResolvedValue([failedJob]);
   await start();
   await openList();
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({ approvals: [], coverage: [] });
   missEvents();
   await settle();
   await settle(SETTLED_SHOWN_MS);
@@ -196,11 +201,17 @@ it('closes when the last failed job goes by itself', async () => {
 });
 
 it('reads approvals and jobs again after missed updates', async () => {
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('one', 'ls'), listed('two', 'pwd')]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+    approvals: [listed('one', 'ls'), listed('two', 'pwd')],
+    coverage: [],
+  });
   await start();
   await openList();
   expect(query('[data-failed-item]')).toBeNull();
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('two', 'pwd'), listed('three', 'whoami')]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+    approvals: [listed('two', 'pwd'), listed('three', 'whoami')],
+    coverage: [],
+  });
   vi.mocked(ipc.listAgentJobs).mockResolvedValue([failedJob]);
   missEvents();
   await settle(10_000);
@@ -218,7 +229,10 @@ it('allows a long command only once its end was in view, and denies it from the 
     }),
   ];
   try {
-    vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('one', 'long one'), listed('two', 'long two')]);
+    vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+      approvals: [listed('one', 'long one'), listed('two', 'long two')],
+      coverage: [],
+    });
     await start();
     await openList();
     const button = (row: number, label: string) =>
@@ -273,7 +287,10 @@ it('switches the buttons off when another device answered or the time ran out', 
 });
 
 it('says so when the answer came too late, and when it could not be sent', async () => {
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('one', 'ls'), listed('two', 'pwd')]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+    approvals: [listed('one', 'ls'), listed('two', 'pwd')],
+    coverage: [],
+  });
   await start();
   await openList();
   vi.mocked(ipc.respondPendingApproval).mockRejectedValueOnce(new Error('gateway returned HTTP 503'));
@@ -287,7 +304,10 @@ it('says so when the answer came too late, and when it could not be sent', async
 });
 
 it('closes on Escape and on a press outside, and answers nothing', async () => {
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('one', 'ls'), listed('two', 'pwd')]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+    approvals: [listed('one', 'ls'), listed('two', 'pwd')],
+    coverage: [],
+  });
   await start();
   await openList();
   expect(document.activeElement).toBe(popover());
@@ -338,7 +358,10 @@ it('does not ask an agent for its models over and over when it cannot answer', a
 });
 
 it('lists what waits and failed under the box in place of the ideas, until a new chat is asked for', async () => {
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([listed('one', 'ls -la')]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+    approvals: [listed('one', 'ls -la')],
+    coverage: [],
+  });
   vi.mocked(ipc.listAgentJobs).mockResolvedValue([failedJob]);
   await start();
   expect(opening()!.textContent).toContain('ls -la');
@@ -357,11 +380,14 @@ it('names a host it cannot see and never lets its requests pass as answered', as
   const host = bootstrap.config.hosts[0];
   const health = (online: boolean) => [{ hostId: host.id, name: host.name, online, status: online ? 'ok' : 'offline' } as HostHealthStatus];
   vi.mocked(ipc.getHostsHealth).mockResolvedValue(health(true));
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([{ ...listed('one', 'ls'), hostId: host.id }]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+    approvals: [{ ...listed('one', 'ls'), hostId: host.id }],
+    coverage: [],
+  });
   await start();
   expect(query('[data-waiting-note]')).toBeNull();
   vi.mocked(ipc.getHostsHealth).mockResolvedValue(health(false));
-  vi.mocked(ipc.listPendingApprovals).mockResolvedValue([]);
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({ approvals: [], coverage: [] });
   missEvents();
   await settle();
   expect(query('[data-waiting-note]')!.textContent).toContain(`${host.name} is offline`);
@@ -407,4 +433,215 @@ it('shows a healthy agent failed job immediately while another agent job read is
   await settle();
   expect(opening()!.textContent).toContain('Nightly check');
   expect(query('[data-waiting-note]')!.textContent).toContain('Not everything on Remote Host could be read');
+});
+
+it('preserves stale rows on per-profile approval read failure with disabled actions and header warning', async () => {
+  const baseBootstrap = (await vi.importActual<typeof ipc>('./lib/ipc').then((m) => m.getAppBootstrap())) as AppBootstrap;
+  const twoProfileBootstrap: AppBootstrap = {
+    ...baseBootstrap,
+    config: {
+      ...baseBootstrap.config,
+      agents: [
+        baseBootstrap.config.agents[0],
+        { id: 'local-research', hostId: 'local', profile: 'research', name: 'Research', color: '#10b981', defaultProject: null },
+      ],
+    },
+  };
+  const twoSessions: SessionSummary[] = [
+    sessions[0],
+    { ...sessions[1], id: 'research-1', title: 'Research run', agentId: 'local-research', agentName: 'Research' },
+  ];
+  vi.mocked(ipc.getAppBootstrap).mockResolvedValue(twoProfileBootstrap);
+  vi.mocked(ipc.getHostsHealth).mockResolvedValue([
+    { hostId: 'local', name: 'Local Gateway', online: true, status: 'ok' } as HostHealthStatus,
+  ]);
+  const primaryApproval = listed('one', 'git push origin main');
+  const researchApproval: GatewayPendingApproval = {
+    ...listed('research-1', 'pytest'),
+    agentId: 'local-research',
+  };
+
+  let failPrimary = false;
+  vi.mocked(ipc.listPendingApprovals).mockImplementation(async () =>
+    failPrimary
+      ? {
+          approvals: [researchApproval],
+          coverage: [
+            { agentId: 'local-root', hostId: 'local', status: 'unavailable', detail: 'gateway busy' },
+            { agentId: 'local-research', hostId: 'local', status: 'current' },
+          ],
+        }
+      : {
+          approvals: [primaryApproval, researchApproval],
+          coverage: [
+            { agentId: 'local-root', hostId: 'local', status: 'current' },
+            { agentId: 'local-research', hostId: 'local', status: 'current' },
+          ],
+        },
+  );
+  vi.mocked(ipc.listAllSessions).mockImplementation(async () => {
+    const pending = await ipc.listPendingApprovals();
+    return {
+      sessions: twoSessions,
+      errors: [],
+      health: { hostId: 'local', name: 'Local Gateway', online: true, status: 'ok' } as HostHealthStatus,
+      approvals: pending.approvals,
+      approvalCoverage: pending.coverage,
+    };
+  });
+
+  await start();
+  await openList();
+  expect(items(popover()!)).toHaveLength(2);
+  expect(popover()!.querySelector('[data-coverage-warning]')).toBeNull();
+
+  // Simulate per-profile approval read failure for Primary while Research stays healthy.
+  failPrimary = true;
+  missEvents();
+  await settle();
+
+  const rows = items(popover()!);
+  expect(rows).toHaveLength(2);
+  const staleRow = rows.find((r) => r.textContent!.includes('git push origin main'))!;
+  const freshRow = rows.find((r) => r.textContent!.includes('pytest'))!;
+  expect(staleRow.dataset.stale).toBe('true');
+  expect(staleRow.querySelector('[data-stale-state]')!.textContent).toContain("Couldn't verify");
+  const staleApprove = [...staleRow.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Approve Once')!;
+  const staleDeny = [...staleRow.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Deny')!;
+  expect(staleApprove.disabled).toBe(true);
+  expect(staleDeny.disabled).toBe(true);
+  expect(freshRow.dataset.stale).toBeUndefined();
+  const freshApprove = [...freshRow.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Approve Once')!;
+  expect(freshApprove.disabled).toBe(false);
+  expect(popover()!.querySelector('[data-coverage-warning]')!.textContent).toContain('Local Gateway › Primary');
+
+  // Clicking Refresh once the profile recovers clears stale state and re-enables actions.
+  failPrimary = false;
+  staleRow.querySelector<HTMLButtonElement>('[data-stale-refresh]')!.click();
+  await settle();
+  expect(popover()!.querySelector('[data-coverage-warning]')).toBeNull();
+  const recoveredRow = items(popover()!).find((r) => r.textContent!.includes('git push origin main'))!;
+  expect(recoveredRow.dataset.stale).toBeUndefined();
+  const recoveredApprove = [...recoveredRow.querySelectorAll('button')].find((b) => b.textContent!.trim() === 'Approve Once')!;
+  expect(recoveredApprove.disabled).toBe(false);
+});
+
+it('shows host › agent clearly when two hosts share the same agent name', async () => {
+  const baseBootstrap = (await vi.importActual<typeof ipc>('./lib/ipc').then((m) => m.getAppBootstrap())) as AppBootstrap;
+  const multiBootstrap: AppBootstrap = {
+    ...baseBootstrap,
+    config: {
+      ...baseBootstrap.config,
+      hosts: [
+        { id: 'local', name: 'Workstation', baseUrl: 'http://127.0.0.1:8642', secretRef: 'iris:host:local' },
+        { id: 'lab', name: 'Lab Server', baseUrl: 'http://10.0.0.5:8642', secretRef: 'iris:host:lab' },
+      ],
+      agents: [
+        { id: 'local-root', hostId: 'local', profile: null, name: 'Primary', color: '#6366f1', defaultProject: null },
+        { id: 'lab-root', hostId: 'lab', profile: null, name: 'Primary', color: '#10b981', defaultProject: null },
+      ],
+    },
+  };
+  const multiSessions: SessionSummary[] = [
+    { ...sessions[0], id: 's-local', title: 'Deploy app', hostId: 'local', agentId: 'local-root', agentName: 'Primary' },
+    { ...sessions[1], id: 's-lab', title: 'Deploy app', hostId: 'lab', agentId: 'lab-root', agentName: 'Primary' },
+  ];
+  vi.mocked(ipc.getAppBootstrap).mockResolvedValue(multiBootstrap);
+  vi.mocked(ipc.getHostsHealth).mockResolvedValue([
+    { hostId: 'local', name: 'Workstation', online: true, status: 'ok' } as HostHealthStatus,
+    { hostId: 'lab', name: 'Lab Server', online: true, status: 'ok' } as HostHealthStatus,
+  ]);
+  vi.mocked(ipc.getSession).mockImplementation(async (agentId, id) =>
+    multiSessions.find((s) => s.agentId === agentId && s.id === id)!,
+  );
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+    approvals: [
+      { ...listed('s-local', 'rm -rf /tmp/a'), hostId: 'local', agentId: 'local-root' },
+      { ...listed('s-lab', 'rm -rf /tmp/b'), hostId: 'lab', agentId: 'lab-root' },
+    ],
+    coverage: [
+      { agentId: 'local-root', hostId: 'local', status: 'current' },
+      { agentId: 'lab-root', hostId: 'lab', status: 'current' },
+    ],
+  });
+  vi.mocked(ipc.listAllSessions).mockImplementation(async (_opts, hostId) => {
+    const pending = await ipc.listPendingApprovals();
+    return {
+      sessions: hostId ? multiSessions.filter((s) => s.hostId === hostId) : multiSessions,
+      errors: [],
+      health: { hostId: hostId ?? 'local', name: hostId === 'lab' ? 'Lab Server' : 'Workstation', online: true, status: 'ok' } as HostHealthStatus,
+      approvals: hostId ? pending.approvals.filter((a) => a.hostId === hostId) : pending.approvals,
+      approvalCoverage: hostId ? pending.coverage.filter((c) => c.hostId === hostId) : pending.coverage,
+    };
+  });
+
+  await start();
+  await openList();
+  const origins = [...popover()!.querySelectorAll('[data-waiting-origin]')].map((el) => el.textContent!.trim());
+  expect(origins).toEqual(['Workstation › Primary', 'Lab Server › Primary']);
+
+  // Open the Lab Server chat and verify ApprovalCard also names `Lab Server › Primary`.
+  press(items(popover()!)[1], 'Open chat');
+  await settle();
+  expect(query('[data-approval-origin]')!.textContent!.trim()).toBe('Lab Server › Primary');
+});
+
+it('keeps Needs attention reachable at 0 and 1 items from sidebar, view menu, and Ctrl+K while preserving fast 1-item badge jump', async () => {
+  vi.mocked(ipc.listPendingApprovals).mockResolvedValue({
+    approvals: [],
+    coverage: [{ agentId: 'local-root', hostId: 'local', status: 'unsupported' }],
+  });
+  vi.mocked(ipc.listAgentJobs).mockResolvedValue([failedJob]);
+  await start();
+
+  // At 0 pending approvals, top-bar badge is hidden, but Needs attention is reachable from sidebar.
+  expect(count()).toBeUndefined();
+  query<HTMLButtonElement>('[data-sidebar-needs-attention]')!.click();
+  await settle();
+  expect(popover()).not.toBeNull();
+  expect(popover()!.querySelector('[data-waiting-header]')!.textContent).toContain('Needs attention');
+  expect(popover()!.querySelector('[data-failed-item]')!.textContent).toContain('Nightly check');
+  expect(popover()!.querySelector('[data-waiting-note]')!.textContent).toContain('only in-chat approvals are shown');
+
+  // Close with Escape, then open from the Sessions view menu even with 0 waiting and 0 failed items.
+  vi.mocked(ipc.listAgentJobs).mockResolvedValue([]);
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await settle();
+  expect(popover()).toBeNull();
+
+  query<HTMLButtonElement>('button[aria-label="Grouping, ordering and filters"]')!.click();
+  await settle();
+  query<HTMLButtonElement>('[data-menu-needs-attention]')!.click();
+  await settle();
+  expect(popover()).not.toBeNull();
+  expect(popover()!.querySelector('[data-waiting-empty]')!.textContent).toContain('Nothing waiting or failed');
+
+  // Close, then open via Ctrl+K command palette.
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await settle();
+  expect(popover()).toBeNull();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }));
+  await settle();
+  const searchInput = query<HTMLInputElement>('[data-search-dialog] input')!;
+  searchInput.value = 'needs attention';
+  searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+  searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await settle();
+  expect(popover()).not.toBeNull();
+
+  // With 1 approval pending: top-bar badge still jumps straight to the chat, while sidebar Needs attention opens the overlay.
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await settle();
+  await ask('two', 300);
+  expect(count()!.textContent).toContain('1 Approval Pending');
+  count()!.click();
+  await settle();
+  expect(popover()).toBeNull();
+  expect(openChat()).toBe('two');
+
+  query<HTMLButtonElement>('[data-sidebar-needs-attention]')!.click();
+  await settle();
+  expect(popover()).not.toBeNull();
+  expect(items(popover()!)).toHaveLength(1);
 });

@@ -5,6 +5,7 @@ import App from './App.svelte';
 import * as ipc from './lib/ipc';
 import { onEventsMissed } from './lib/transport';
 import { sendTurn } from './lib/attachmentsIpc';
+import { applyLocalStatePatch } from './lib/drafts';
 import type { LocalSessionState, RunStreamPayload, SessionSummary, TitleResult } from './lib/types';
 
 vi.mock('./lib/transport', { spy: true });
@@ -63,6 +64,7 @@ function expectTitle(title: string) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.useFakeTimers();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
   saved = undefined;
@@ -80,6 +82,10 @@ beforeEach(() => {
   vi.mocked(ipc.listenRunEvents).mockImplementation(async (fn) => { stream = fn; return () => {}; });
   vi.mocked(ipc.loadLocalSessionState).mockImplementation(async () => saved);
   vi.mocked(ipc.saveLocalSessionState).mockImplementation(async (state) => { saved = state; });
+  vi.mocked(ipc.patchLocalSessionState).mockImplementation(async (patch) => {
+    saved = applyLocalStatePatch(saved, patch);
+    return saved.revision ?? 1;
+  });
   vi.mocked(ipc.listAllSessions).mockImplementation(async () => ({ sessions: [{ ...row }], errors: [] }));
   vi.mocked(ipc.getSession).mockImplementation(async () => ({ ...row }));
   vi.mocked(ipc.getSessionMessages).mockImplementation(async () =>
@@ -102,6 +108,7 @@ beforeEach(() => {
 afterEach(async () => {
   await unmount(app);
   document.body.innerHTML = '';
+  localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();

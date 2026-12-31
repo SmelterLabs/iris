@@ -83,9 +83,9 @@ use config::{
 };
 use deploy::{BuildStamps, DeployActionResult, DeployManager, DeployStatus};
 use gateway::{
-    AllJobsResponse, AllSessionsResponse, CreateSessionRequest, GatewayClient,
-    GatewayPendingApproval, HostHealthStatus, JobRecord, ModelOptionsResponse, NormalizedSession,
-    PatchSessionRequest, RespondPendingApprovalRequest, SessionListPage, SessionListQuery,
+    AllJobsResponse, AllSessionsResponse, CreateSessionRequest, GatewayClient, HostHealthStatus,
+    JobRecord, ModelOptionsResponse, NormalizedSession, PatchSessionRequest,
+    PendingApprovalsResponse, RespondPendingApprovalRequest, SessionListPage, SessionListQuery,
     SkillInfo, SseFrame,
 };
 use reqwest::Method;
@@ -640,6 +640,20 @@ fn save_local_session_state(app_state: State<'_, AppState>, state: Value) -> Res
     local_state::save_local_state(
         &local_state::local_state_path(&app_state.config_path),
         &state,
+    )
+    .map_err(|e| format!("Could not save session state: {e}"))
+}
+
+/// Apply a key-level patch to `session-state.json` atomically so concurrent desktop and web
+/// clients never clobber each other's unrelated drafts or metadata. Returns the new revision.
+#[cfg_attr(feature = "desktop", tauri::command)]
+fn patch_local_session_state(
+    app_state: State<'_, AppState>,
+    patch: local_state::LocalStatePatch,
+) -> Result<u64, String> {
+    local_state::patch_local_state(
+        &local_state::local_state_path(&app_state.config_path),
+        &patch,
     )
     .map_err(|e| format!("Could not save session state: {e}"))
 }
@@ -1707,9 +1721,14 @@ fn unsubscribe_run_events(
 async fn list_pending_approvals(
     state: State<'_, AppState>,
     agent_ids: Option<Vec<String>>,
-) -> Result<Vec<GatewayPendingApproval>, String> {
+) -> Result<PendingApprovalsResponse, String> {
     let cfg = state.snapshot_config()?;
-    native_gateway::list_pending_approvals_hybrid_checked(&state, &cfg, agent_ids.as_deref()).await
+    Ok(native_gateway::list_pending_approvals_with_coverage(
+        &state,
+        &cfg,
+        agent_ids.as_deref(),
+    )
+    .await)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -2206,6 +2225,7 @@ pub fn run() {
             save_agent_settings,
             load_local_session_state,
             save_local_session_state,
+            patch_local_session_state,
             remove_project,
             set_host_secret,
             delete_host_secret,

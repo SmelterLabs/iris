@@ -3,6 +3,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App.svelte';
+import { applyLocalStatePatch, writeExistingSessionDraft } from './lib/drafts';
 import * as ipc from './lib/ipc';
 import type { GatewayPushEvent } from './lib/ipc';
 import { listenConfigChanged } from './lib/settings/workspaceIpc';
@@ -73,6 +74,7 @@ const retry = () => document.querySelector<HTMLButtonElement>('button[data-retry
 const waiting = () => [...document.querySelectorAll('header button')].find((b) => /Pending|Waiting/.test(b.textContent!))?.textContent;
 
 beforeEach(async () => {
+  localStorage.clear();
   vi.useFakeTimers();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
   const sample = (await vi.importActual<typeof ipc>('./lib/ipc').then((m) => m.getAppBootstrap())) as AppBootstrap;
@@ -172,27 +174,46 @@ it('asks a host again that came back while an earlier question to it was still o
 
 it('forgets what it knew of vanished chats only for the host that answered', async () => {
   const marker = { updatedAt: 5, messageCount: 2 };
-  const name = { phase: 'settled', title: 'Release notes' };
+  const name = { phase: 'settled' as const, title: 'Release notes' };
+  let persistedLocalState: LocalSessionState = {
+    version: 1,
+    pendingSessions: [],
+    orphanedSessions: [],
+    leftoverCleanupAgents: [],
+    titleRecords: { 'far:gone': name, 'near:gone': name },
+  };
   vi.mocked(ipc.getSessionSeen).mockResolvedValue({ 'far:gone': marker, 'near:gone': marker, 'near:one': marker });
-  vi.mocked(ipc.loadLocalSessionState).mockResolvedValue({ titleRecords: { 'far:gone': name, 'near:gone': name } });
+  writeExistingSessionDraft('far:gone', 'far draft', 10);
+  writeExistingSessionDraft('near:gone', 'near draft', 10);
+  writeExistingSessionDraft('near:one', 'active draft', 10);
+  vi.mocked(ipc.loadLocalSessionState).mockImplementation(async () => structuredClone(persistedLocalState));
+  vi.mocked(ipc.patchLocalSessionState).mockImplementation(async (patch) => {
+    persistedLocalState = applyLocalStatePatch(persistedLocalState, patch);
+    return persistedLocalState.revision ?? 1;
+  });
   await start();
   await reply('host-near', answer('near', [chat('near', 'one')]));
   await settle(5000);
   const seen = () => Object.keys(vi.mocked(ipc.saveSessionSeen).mock.lastCall![0] as SeenMarkers).sort();
-  const names = () => Object.keys((vi.mocked(ipc.saveLocalSessionState).mock.lastCall![0] as LocalSessionState).titleRecords!);
+  const names = () => Object.keys(persistedLocalState.titleRecords ?? {});
   expect(seen()).toEqual(['far:gone', 'near:one']);
   expect(names()).toEqual(['far:gone']);
+  expect(localStorage.getItem('iris.sessionDraft:near:gone')).toBeNull();
+  expect(localStorage.getItem('iris.sessionDraft:near:one')).not.toBeNull();
+  expect(localStorage.getItem('iris.sessionDraft:far:gone')).not.toBeNull();
 
   const saves = vi.mocked(ipc.saveSessionSeen).mock.calls.length;
   await reply('host-far', offline('far'));
   await settle(5000);
   expect(vi.mocked(ipc.saveSessionSeen).mock.calls.length).toBe(saves);
+  expect(localStorage.getItem('iris.sessionDraft:far:gone')).not.toBeNull();
 
   await changed();
   await reply('host-far', answer('far', []));
   await settle(5000);
   expect(seen()).toEqual(['near:one']);
   expect(names()).toEqual([]);
+  expect(localStorage.getItem('iris.sessionDraft:far:gone')).toBeNull();
 });
 
 it('keeps the approvals of a silent host while another one answers', async () => {
@@ -418,16 +439,16 @@ it('keeps unread-approval state for a rejected host when another host answers cl
   expect(waiting()).toContain('2 Approvals Pending');
   expect(document.body.textContent).toContain('gateway down');
 
-  // Open the waiting list popover while keeping listPendingApprovals pending so the unread note is visible.
+  // Open the waiting list popover while keeping listPendingApprovals pending so the partial-coverage warning is visible.
   vi.mocked(ipc.listPendingApprovals).mockImplementation(() => new Promise(() => {}));
   [...document.querySelectorAll<HTMLButtonElement>('header button')].find((b) => /Pending/.test(b.textContent!))!.click();
   await settle();
-  expect(document.body.textContent).toContain('Not everything could be read');
+  expect(document.body.textContent).toContain("Couldn't verify approvals on Far");
 
-  // Recovering host-far clears both the error and the unread-approval notice cleanly.
+  // Recovering host-far clears both the error and the partial-coverage warning cleanly.
   await changed();
   await reply('host-far', answer('far', [chat('far', 'away')], [listed('far', 'away')]));
   await reply('host-near', answer('near', [chat('near', 'one')], [listed('near', 'one')]));
   expect(document.body.textContent).not.toContain('gateway down');
-  expect(document.body.textContent).not.toContain('Not everything could be read');
+  expect(document.body.textContent).not.toContain("Couldn't verify approvals on Far");
 });

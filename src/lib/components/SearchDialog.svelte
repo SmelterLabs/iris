@@ -7,6 +7,7 @@
     chatResults,
     hitAuthor,
     hitRows,
+    isShortcutAction,
     unsearchedNotes,
     type AgentOutcome,
     type ChatResult,
@@ -174,7 +175,7 @@
     } else if (e.key === 'Tab') {
       // The box is the only stop: the arrow keys move through the results.
       e.preventDefault();
-    } else if (actions.some((action) => matchesShortcut(e, action.id))) {
+    } else if (actions.some((action) => isShortcutAction(action) && matchesShortcut(e, action.id))) {
       // The shortcut itself is handled by the window.
       onClose();
     }

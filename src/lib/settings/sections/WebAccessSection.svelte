@@ -256,6 +256,9 @@
 
 {#if info && isOn && !pending}
   <SettingGroup title="Pair a device" data-web-access-pairing>
+    <p class="px-4 pt-3 text-xs leading-relaxed iris-muted" data-web-access-authority-note>
+      Pairing grants the same workspace authority as this computer (sessions, approvals, and settings); home Wi-Fi uses unencrypted HTTP, while Tailscale serves encrypted HTTPS.
+    </p>
     <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3.5">
       <div class="min-w-[12rem] flex-1">
         <p class="text-xs leading-relaxed iris-muted">

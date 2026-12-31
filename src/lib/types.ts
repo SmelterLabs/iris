@@ -607,6 +607,8 @@ export interface PendingSessionRecord {
   agentId: string;
   request: CreateSessionRequest;
   createdAt: number;
+  /** Last modification timestamp in unix ms; used for conflict-safe key merges. */
+  updatedAt?: number;
   draft: string;
   pinned: boolean;
   /** Absent when no level was chosen, which reads as the default level (`reasoningEffort.ts`). */
@@ -620,10 +622,20 @@ export interface PendingSessionRecord {
   modelChosen?: boolean;
 }
 
+/** One persisted unsent draft for an existing gateway session (`<agentId>:<sessionId>`). */
+export interface SessionDraftRecord {
+  text: string;
+  updatedAt: number;
+}
+
 /** Contents of the local session state file next to the config file. */
 export interface LocalSessionState {
   version: number;
+  /** Monotonic revision counter bumped by Rust on atomic patch writes. */
+  revision?: number;
   pendingSessions: PendingSessionRecord[];
+  /** Existing-chat unsent drafts backed up in local state (keyed by `<agentId>:<sessionId>`). */
+  sessionDrafts?: Record<string, SessionDraftRecord>;
   /** Empty sessions Iris created but could not delete yet; retried on a later launch. */
   orphanedSessions: SessionRef[];
   /** Agents whose one-time cleanup of old empty sessions has finished. */
@@ -632,6 +644,21 @@ export interface LocalSessionState {
   titleRecords?: TitleRecords;
   /** The reasoning effort level the user last chose; new sessions start on it. */
   usualReasoningEffort?: string;
+}
+
+/** Key-level delta merged atomically into `session-state.json` by `patch_local_session_state`. */
+export interface LocalStatePatch {
+  upsertPendingSessions?: PendingSessionRecord[];
+  removePendingSessions?: string[];
+  upsertSessionDrafts?: Record<string, SessionDraftRecord>;
+  removeSessionDrafts?: string[];
+  addOrphanedSessions?: SessionRef[];
+  removeOrphanedSessions?: SessionRef[];
+  addLeftoverCleanupAgents?: string[];
+  upsertTitleRecords?: TitleRecords;
+  removeTitleRecords?: string[];
+  /** Present only when updated; `null` clears it, omitted leaves it untouched. */
+  usualReasoningEffort?: string | null;
 }
 
 /** The fallback chain a gateway profile uses now (optional `iris-gateway-bridge` route). */
@@ -855,6 +882,7 @@ export interface AllSessionsResponse {
   /** Of the one host that was asked for; absent when every host was. */
   health?: HostHealthStatus;
   approvals?: GatewayPendingApproval[];
+  approvalCoverage?: AgentApprovalCoverage[];
 }
 
 export interface CreateSessionRequest {
@@ -912,6 +940,8 @@ export interface ModelProviderOption {
   authenticated: boolean | null;
   models: string[];
   featuredModels: string[];
+  /** Model IDs present only as same-host peer-profile discovery hints (not yet verified on this profile). */
+  peerDiscoveredModels?: string[];
   capabilities?: Record<string, unknown> | null;
   /** How the provider signs in (`api_key`, `oauth_device_code`, ...), when the gateway says. */
   authType?: string | null;
@@ -1348,6 +1378,20 @@ export interface RunQuestion {
   timeoutSec: number | null;
   /** Local time in milliseconds the question arrived. */
   askedAt: number;
+}
+
+export type ApprovalCoverageStatus = 'current' | 'stale' | 'unsupported' | 'unavailable';
+
+export interface AgentApprovalCoverage {
+  agentId: string;
+  hostId: string;
+  status: ApprovalCoverageStatus;
+  detail?: string | null;
+}
+
+export interface PendingApprovalsResponse {
+  approvals: GatewayPendingApproval[];
+  coverage: AgentApprovalCoverage[];
 }
 
 export interface GatewayPendingApproval {

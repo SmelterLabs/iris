@@ -16,6 +16,7 @@ import type {
   LocalSessionState,
   PendingSessionRecord,
   ProjectConfig,
+  SessionDraftRecord,
   SessionRef,
   SessionSummary,
 } from './types';
@@ -317,6 +318,26 @@ function parseSessionRefs(raw: unknown): SessionRef[] {
   return refs;
 }
 
+function parseSessionDrafts(raw: unknown): Record<string, SessionDraftRecord> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, SessionDraftRecord> = {};
+  for (const [key, item] of Object.entries(raw as Record<string, unknown>)) {
+    const sep = key.indexOf(':');
+    if (sep <= 0 || sep === key.length - 1) continue;
+    if (key.slice(sep + 1).startsWith(PENDING_ID_PREFIX)) continue;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const text = typeof rec.text === 'string' ? rec.text : '';
+    if (!text.trim()) continue;
+    const updatedAt =
+      typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) && rec.updatedAt >= 0
+        ? rec.updatedAt
+        : 0;
+    result[key] = { text, updatedAt };
+  }
+  return result;
+}
+
 /** Read the stored state defensively: anything malformed is dropped, never thrown. */
 export function parseLocalSessionState(raw: unknown): LocalSessionState {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
@@ -334,11 +355,16 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
       const modelChosen =
         rec.modelChosen === true || (rec.modelChosen === undefined && Boolean(request.model));
       const attachments = parseStoredChips(rec.attachments);
+      const updatedAt =
+        typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) && rec.updatedAt > 0
+          ? rec.updatedAt
+          : undefined;
       pendingSessions.push({
         id,
         agentId,
         request,
         createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : 0,
+        ...(updatedAt !== undefined ? { updatedAt } : {}),
         draft: typeof rec.draft === 'string' ? rec.draft : '',
         pinned: rec.pinned === true,
         ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -350,9 +376,11 @@ export function parseLocalSessionState(raw: unknown): LocalSessionState {
     }
   }
   const usualReasoningEffort = parseReasoningEffort(obj.usualReasoningEffort);
+  const sessionDrafts = parseSessionDrafts(obj.sessionDrafts);
   return {
     version: 1,
     pendingSessions,
+    ...(Object.keys(sessionDrafts).length > 0 ? { sessionDrafts } : {}),
     orphanedSessions: parseSessionRefs(obj.orphanedSessions),
     leftoverCleanupAgents: Array.isArray(obj.leftoverCleanupAgents)
       ? obj.leftoverCleanupAgents.filter((a): a is string => typeof a === 'string' && a !== '')

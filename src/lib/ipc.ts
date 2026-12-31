@@ -42,10 +42,12 @@ import type {
   JobRecord,
   JobRuns,
   LocalSessionState,
+  LocalStatePatch,
   MessageSearchResult,
   ModelOptionsResponse,
   NewSessionDefaults,
   PatchSessionRequest,
+  PendingApprovalsResponse,
   ProjectConfig,
   ProviderAccountPool,
   ProviderAuthSnapshot,
@@ -218,6 +220,12 @@ export async function loadLocalSessionState(): Promise<unknown> {
 export async function saveLocalSessionState(state: LocalSessionState): Promise<void> {
   if (!isTauriRuntime()) return;
   return invokeCommand<void>('save_local_session_state', { state });
+}
+
+/** Apply a key-level patch to `session-state.json` atomically so concurrent devices do not clobber each other. */
+export async function patchLocalSessionState(patch: LocalStatePatch): Promise<number | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCommand<number>('patch_local_session_state', { patch });
 }
 
 /** Seen markers of the unread state, stored beside the config file on this installation. */
@@ -484,14 +492,27 @@ export async function approveRun(
   return invokeCommand<unknown>('approve_run', { agentId, runId, body });
 }
 
+export function normalizePendingApprovalsResponse(
+  raw: PendingApprovalsResponse | GatewayPendingApproval[],
+): PendingApprovalsResponse {
+  if (Array.isArray(raw)) {
+    return { approvals: raw, coverage: [] };
+  }
+  return {
+    approvals: Array.isArray(raw?.approvals) ? raw.approvals : [],
+    coverage: Array.isArray(raw?.coverage) ? raw.coverage : [],
+  };
+}
+
 export async function listPendingApprovals(
   agentIds?: readonly string[],
-): Promise<GatewayPendingApproval[]> {
-  if (!isTauriRuntime()) return [];
-  return invokeCommand<GatewayPendingApproval[]>(
+): Promise<PendingApprovalsResponse> {
+  if (!isTauriRuntime()) return { approvals: [], coverage: [] };
+  const raw = await invokeCommand<PendingApprovalsResponse | GatewayPendingApproval[]>(
     'list_pending_approvals',
     agentIds ? { agentIds: [...agentIds] } : undefined,
   );
+  return normalizePendingApprovalsResponse(raw);
 }
 
 export async function respondPendingApproval(
