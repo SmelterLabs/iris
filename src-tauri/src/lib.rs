@@ -1775,6 +1775,25 @@ async fn restart_local_gateway(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+async fn install_local_bridge_plugin(
+    state: State<'_, AppState>,
+    host_id: Option<String>,
+) -> Result<DeployActionResult, String> {
+    let cfg = state.snapshot_config()?;
+    let resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
+    state
+        .deploy
+        .install_local_bridge_plugin(
+            &cfg,
+            host_id.as_deref(),
+            &state.gateway,
+            &state.links,
+            Some(resume_ctx),
+        )
+        .await
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 async fn list_session_subagents(
     state: State<'_, AppState>,
     agent_id: String,
@@ -2051,6 +2070,7 @@ pub fn run() {
     }
 
     let app_handle_slot = Arc::clone(&state.app_handle);
+    let startup_deploy = Arc::clone(&state.deploy);
     let startup_links = Arc::clone(&state.links);
     let startup_cfg = state.snapshot_config().ok();
     let startup_resume_ctx = restart_resume::RestartResumeContext::from_app_state(&state);
@@ -2061,6 +2081,12 @@ pub fn run() {
         .setup(move |app| {
             if let Ok(mut guard) = app_handle_slot.write() {
                 *guard = Some(app.handle().clone());
+            }
+            {
+                use tauri::Manager;
+                if let Ok(resource_dir) = app.path().resource_dir() {
+                    startup_deploy.set_resource_dir(resource_dir);
+                }
             }
             toasts::register(app.handle());
             // The main window is built here rather than from the config alone so that its
@@ -2216,6 +2242,7 @@ pub fn run() {
             get_deploy_status,
             reload_or_restart_app,
             restart_local_gateway,
+            install_local_bridge_plugin,
             interrupt_gateway_restart,
             dismiss_deploy_error,
             check_app_updates,

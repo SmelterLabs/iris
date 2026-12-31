@@ -199,6 +199,7 @@ const LOCAL_ONLY_COMMANDS = new Set([
 const LOCAL_HOST_DEFAULT_COMMANDS = new Set([
   'get_deploy_status',
   'restart_local_gateway',
+  'install_local_bridge_plugin',
   'interrupt_gateway_restart',
   'check_app_updates',
   'apply_app_update',

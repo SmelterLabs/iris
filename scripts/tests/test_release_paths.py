@@ -161,3 +161,77 @@ def test_plugin_archive_is_deterministic_verified_and_excludes_tests(tmp_path: P
         assert "__init__.py" in names
         assert "bridge_info.py" in names
         assert not any("test" in n for n in names)
+
+
+def test_tauri_conf_bundles_bridge_plugin_runtime_files() -> None:
+    import json
+
+    tauri_conf = json.loads(
+        (build_release.ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
+    )
+    resources = tauri_conf["bundle"]["resources"]
+    assert resources["../plugins/iris-gateway-bridge/*.py"] == "bridge-plugin/"
+    assert resources["../plugins/iris-gateway-bridge/plugin.yaml"] == "bridge-plugin/plugin.yaml"
+    assert resources["../plugins/iris-gateway-bridge/README.md"] == "bridge-plugin/README.md"
+    # The checked-in plugin directory passes the pre-bundle cleanliness check.
+    expected = build_plugin_archive.verify_plugin_source_for_resource_bundling(
+        build_plugin_archive.PLUGIN_SRC
+    )
+    assert len(expected) > 5
+
+
+def test_bundled_plugin_dir_verification_rejects_tests_hidden_and_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = tmp_path / "src-plugin"
+    src.mkdir()
+    (src / "tests").mkdir()
+    (src / "__pycache__").mkdir()
+    for name, body in (
+        ("plugin.yaml", "name: iris-gateway-bridge\nversion: 0.16.0\n"),
+        ("README.md", "# bridge\n"),
+        ("__init__.py", "x = 1\n"),
+        ("bridge_info.py", "VERSION = '0.16.0'\n"),
+    ):
+        (src / name).write_text(body, encoding="utf-8")
+    (src / "tests" / "test_one.py").write_text("assert True\n", encoding="utf-8")
+    (src / "__pycache__" / "init.pyc").write_bytes(b"\x00")
+
+    bundled = tmp_path / "unpacked" / "bridge-plugin"
+    bundled.mkdir(parents=True)
+    for item in build_plugin_archive.plugin_archive_files(src):
+        (bundled / item.name).write_bytes(item.read_bytes())
+
+    names = build_plugin_archive.verify_bundled_plugin_dir(bundled, src)
+    assert names == ["README.md", "__init__.py", "bridge_info.py", "plugin.yaml"]
+
+    # Installer verification passes when unpack produces iris.exe + bridge-plugin/.
+    installer = tmp_path / "Iris_setup.exe"
+    installer.write_bytes(b"fake")
+
+    def fake_unpack(_installer: Path, into: Path) -> None:
+        (into / "iris.exe").write_bytes(b"")
+        out_plugin = into / "bridge-plugin"
+        out_plugin.mkdir()
+        for item in build_plugin_archive.plugin_archive_files(src):
+            (out_plugin / item.name).write_bytes(item.read_bytes())
+
+    monkeypatch.setattr(check, "unpack", fake_unpack)
+    assert build_release.verify_installer_bundled_plugin(installer, src) == names
+
+    # Stray tests/ folder inside bundled resources fails verification.
+    (bundled / "tests").mkdir()
+    with pytest.raises(ValueError, match="non-file entry"):
+        build_plugin_archive.verify_bundled_plugin_dir(bundled, src)
+    (bundled / "tests").rmdir()
+
+    # Hidden file inside bundled resources fails verification.
+    (bundled / ".hidden.py").write_text("bad\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="hidden file"):
+        build_plugin_archive.verify_bundled_plugin_dir(bundled, src)
+    (bundled / ".hidden.py").unlink()
+
+    # Hidden .py file in source fails pre-bundle check so *.py globs cannot sweep it up.
+    (src / ".secret.py").write_text("bad\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unexpected top-level file"):
+        build_plugin_archive.verify_plugin_source_for_resource_bundling(src)

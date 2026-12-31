@@ -4,6 +4,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import type {
   BridgeUpdatePlan,
   BridgeUpdateResponse,
+  DeployActionResult,
   HostHealthStatus,
   SessionLinkStatus,
 } from '../../types';
@@ -14,13 +15,18 @@ const ipc = vi.hoisted(() => ({
   getHostsHealth: vi.fn<() => Promise<HostHealthStatus[]>>(async () => []),
   getSessionLinks: vi.fn<() => Promise<SessionLinkStatus[]>>(async () => []),
   inspectHostBridgeUpdate: vi.fn<(hostId: string) => Promise<BridgeUpdatePlan>>(),
+  installLocalBridgePlugin: vi.fn<(hostId?: string | null) => Promise<DeployActionResult>>(),
   startHostBridgeUpdate: vi.fn<
     (hostId: string, options?: { channel?: string | null; interrupt?: boolean }) => Promise<BridgeUpdateResponse>
   >(),
   interruptHostBridgeUpdate: vi.fn<(hostId: string) => Promise<BridgeUpdateResponse>>(),
   cancelHostBridgeUpdate: vi.fn<(hostId: string) => Promise<BridgeUpdateResponse>>(),
 }));
+const restartGuard = vi.hoisted(() => ({
+  confirmGatewayRestart: vi.fn<() => Promise<boolean>>(async () => true),
+}));
 vi.mock('../../ipc', () => ipc);
+vi.mock('../../gatewayRestartGuard.svelte', () => restartGuard);
 vi.mock('../../components/FolderChooser.svelte', () => ({ default: () => {} }));
 const commands = vi.hoisted(() => ({
   clearHostToken: vi.fn(),
@@ -834,5 +840,137 @@ describe('progressive per-host health polling', () => {
       'Bridge plugin update cancelled',
     );
     expect(document.querySelector('[data-bridge-update-btn="h-wait"]')).not.toBeNull();
+  });
+
+  it('shows one-click Install bridge on local hosts when bundled files are available and guards restart', async () => {
+    const hLocal: HostView = {
+      ...hostView('h-local', 'Local Gateway', 'http://127.0.0.1:8642'),
+      isLocal: true,
+    };
+    commands.getWorkspace.mockResolvedValue({ hosts: [hLocal], agents: [], projects: [] });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockResolvedValue(
+      healthStatus(hLocal, {
+        bridgePlugin: {
+          state: 'not_installed',
+          version: null,
+          expectedVersion: '0.16.0',
+          bundledAvailable: true,
+        },
+      }),
+    );
+    ipc.installLocalBridgePlugin.mockResolvedValue({
+      action: 'restarting_gateway',
+      message: 'Installed iris-gateway-bridge (v0.16.0). Restarting local gateway…',
+    });
+    restartGuard.confirmGatewayRestart.mockReset();
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    const installBtn = document.querySelector<HTMLButtonElement>('[data-bridge-install-btn="h-local"]');
+    expect(installBtn?.textContent?.trim()).toBe('Install bridge');
+    const info = document.querySelector('[data-bridge-install-info="h-local"]')?.textContent ?? '';
+    expect(info).toContain('Optional for chat');
+    expect(info).toContain('folder metadata');
+    expect(info).toContain('account pools');
+    expect(info).toContain('gateway-wide approvals');
+    expect(info).toContain('sub-agent continuation');
+    expect(document.querySelector('[data-bridge-install-instructions="h-local"]')).toBeNull();
+
+    // Cancelling the restart safety guard aborts without installing.
+    restartGuard.confirmGatewayRestart.mockResolvedValueOnce(false);
+    installBtn!.click();
+    await settle();
+    expect(restartGuard.confirmGatewayRestart).toHaveBeenCalledTimes(1);
+    expect(ipc.installLocalBridgePlugin).not.toHaveBeenCalled();
+
+    // Confirming installs and shows the restart status notice.
+    restartGuard.confirmGatewayRestart.mockResolvedValueOnce(true);
+    installBtn!.click();
+    await settle();
+    expect(ipc.installLocalBridgePlugin).toHaveBeenCalledWith('h-local');
+    expect(document.querySelector('[data-bridge-install-notice="h-local"]')?.textContent).toContain(
+      'Installed iris-gateway-bridge (v0.16.0)',
+    );
+
+    // Failures surface an actionable error alert.
+    ipc.installLocalBridgePlugin.mockRejectedValueOnce(
+      'Could not find your Hermes home folder (~/.hermes).',
+    );
+    restartGuard.confirmGatewayRestart.mockResolvedValueOnce(true);
+    installBtn!.click();
+    await settle();
+    expect(document.querySelector('[data-bridge-install-error="h-local"]')?.textContent).toContain(
+      'Could not find your Hermes home folder',
+    );
+  });
+
+  it('shows verified copyable Install instructions and Re-check on remote hosts without bridge', async () => {
+    const hRemote = hostView('h-remote-none', 'Build Server', 'https://build.example.test:8642');
+    const hLocalNoBundle: HostView = {
+      ...hostView('h-local-nobundle', 'Local Server', 'http://127.0.0.1:8642'),
+      isLocal: true,
+    };
+    commands.getWorkspace.mockResolvedValue({
+      hosts: [hRemote, hLocalNoBundle],
+      agents: [],
+      projects: [],
+    });
+    ipc.getSessionLinks.mockResolvedValue([]);
+    ipc.getHostHealth.mockImplementation(async (id: string) =>
+      healthStatus(id === hRemote.id ? hRemote : hLocalNoBundle, {
+        bridgePlugin: {
+          state: 'not_installed',
+          version: null,
+          expectedVersion: '0.16.0',
+          bundledAvailable: id === hRemote.id,
+        },
+      }),
+    );
+
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    mounted = mount(HostsGatewaysSection, { target: document.body, props: {} as never });
+    await settle();
+
+    // Remote host has NO one-click Install button even when bundled files exist locally.
+    expect(document.querySelector('[data-bridge-install-btn="h-remote-none"]')).toBeNull();
+    // Local host without bundled files also falls back to instructions + Re-check.
+    expect(document.querySelector('[data-bridge-install-btn="h-local-nobundle"]')).toBeNull();
+
+    const details = document.querySelector<HTMLDetailsElement>(
+      '[data-bridge-install-instructions="h-remote-none"]',
+    );
+    expect(details).not.toBeNull();
+    expect(details!.open).toBe(false);
+    const cmdText =
+      document.querySelector('[data-bridge-install-cmd="h-remote-none"]')?.textContent ?? '';
+    expect(cmdText).toContain('iris-gateway-bridge.tar.gz');
+    expect(cmdText).toContain('iris-gateway-bridge.tar.gz.sha256');
+    expect(cmdText).toContain('sha256sum -c');
+    expect(cmdText).toContain('hermes plugins enable iris-gateway-bridge && hermes gateway restart');
+
+    // Copying the command writes the verified snippet and updates the button label.
+    const copyBtn = document.querySelector<HTMLButtonElement>(
+      '[data-bridge-copy-cmd="h-remote-none"]',
+    )!;
+    copyBtn.click();
+    await settle();
+    expect(writeText).toHaveBeenCalledWith(cmdText);
+    expect(copyBtn.textContent?.trim()).toBe('Copied');
+
+    // Clicking Re-check forces a fresh host health probe.
+    const callsBefore = ipc.getHostHealth.mock.calls.filter(([id]) => id === hRemote.id).length;
+    document
+      .querySelector<HTMLButtonElement>('[data-bridge-recheck-btn="h-remote-none"]')!
+      .click();
+    await settle();
+    const callsAfter = ipc.getHostHealth.mock.calls.filter(([id]) => id === hRemote.id).length;
+    expect(callsAfter).toBe(callsBefore + 1);
   });
 });

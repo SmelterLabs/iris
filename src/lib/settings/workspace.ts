@@ -420,6 +420,7 @@ export interface HostBridgePluginView {
   selfUpdateSupported: boolean;
   selfUpdateReason: string | null;
   updateState: BridgeUpdateJobState | null;
+  bundledAvailable: boolean;
 }
 
 export interface HostBridgeUpdateView {
@@ -447,6 +448,25 @@ export const MANUAL_BRIDGE_UPDATE_STEPS: readonly string[] = [
   'Replace the files in ~/.hermes/plugins/iris-gateway-bridge/ (and each named profile that uses the plugin).',
   'Restart the gateway on that host (for example: hermes gateway restart).',
 ];
+
+/** Plain-English summary of what installing `iris-gateway-bridge` unlocks. */
+export const BRIDGE_PLUGIN_INSTALL_SUMMARY =
+  'Optional for chat; recommended for full operations. Unlocks local and remote folder metadata, account pools, gateway-wide approvals, and sub-agent continuation.';
+
+export const OFFICIAL_BRIDGE_RELEASE_URL_BASE =
+  'https://github.com/SmelterLabs/iris/releases/latest/download';
+
+/** Verified shell command to install `iris-gateway-bridge` on a remote gateway host. */
+export const REMOTE_BRIDGE_INSTALL_COMMAND = [
+  'tmp=$(mktemp -d) && \\',
+  `curl -fsSL ${OFFICIAL_BRIDGE_RELEASE_URL_BASE}/iris-gateway-bridge.tar.gz -o "$tmp/iris-gateway-bridge.tar.gz" && \\`,
+  `curl -fsSL ${OFFICIAL_BRIDGE_RELEASE_URL_BASE}/iris-gateway-bridge.tar.gz.sha256 -o "$tmp/iris-gateway-bridge.tar.gz.sha256" && \\`,
+  '(cd "$tmp" && (sha256sum -c iris-gateway-bridge.tar.gz.sha256 || shasum -a 256 -c iris-gateway-bridge.tar.gz.sha256)) && \\',
+  'mkdir -p ~/.hermes/plugins && \\',
+  'tar -xzf "$tmp/iris-gateway-bridge.tar.gz" -C ~/.hermes/plugins && \\',
+  'rm -rf "$tmp" && \\',
+  'hermes plugins enable iris-gateway-bridge && hermes gateway restart',
+].join('\n');
 
 export function isBridgeUpdateActive(state: BridgeUpdateJobState | null | undefined): boolean {
   return Boolean(state && ACTIVE_BRIDGE_UPDATE_STATUSES.has(state.status));
@@ -628,9 +648,11 @@ export function describeHostBridgePlugin(
       selfUpdateSupported: false,
       selfUpdateReason: null,
       updateState: null,
+      bundledAvailable: false,
     };
   }
   const bridge = health.bridgePlugin;
+  const bundledAvailable = Boolean(bridge?.bundledAvailable);
   if (!bridge || bridge.state === 'unknown') {
     return {
       state: 'unknown',
@@ -640,6 +662,7 @@ export function describeHostBridgePlugin(
       selfUpdateSupported: false,
       selfUpdateReason: null,
       updateState: null,
+      bundledAvailable,
     };
   }
   const selfUpdateSupported = Boolean(bridge.selfUpdateSupported);
@@ -655,6 +678,7 @@ export function describeHostBridgePlugin(
       selfUpdateSupported: false,
       selfUpdateReason: null,
       updateState: null,
+      bundledAvailable,
     };
   }
   const ver = formatVersionTag(bridge.version);
@@ -670,6 +694,7 @@ export function describeHostBridgePlugin(
       selfUpdateSupported,
       selfUpdateReason,
       updateState,
+      bundledAvailable,
     };
   }
   // Behind
@@ -701,6 +726,7 @@ export function describeHostBridgePlugin(
     selfUpdateSupported,
     selfUpdateReason,
     updateState,
+    bundledAvailable,
   };
 }
 

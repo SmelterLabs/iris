@@ -427,6 +427,8 @@ export interface HostBridgePluginStatus {
   selfUpdateReason?: string | null;
   /** Durable state of the most recent bridge self-update job on this host, if any. */
   updateState?: BridgeUpdateJobState | null;
+  /** True when this Iris build carries bundled bridge files for one-click local install. */
+  bundledAvailable?: boolean;
 }
 
 export interface CompanionGatewayUpdateEntry {
@@ -1498,6 +1500,8 @@ export interface DeployStatus {
   runningExeModifiedSecs: number | null;
   isDevMode: boolean;
   repoAvailable: boolean;
+  /** True when bundled `iris-gateway-bridge` files are available (checkout or packaged resources). */
+  bundledPluginAvailable?: boolean;
   appStale: boolean;
   uiOnlyStale: boolean;
   rustStale: boolean;

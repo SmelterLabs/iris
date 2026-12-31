@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 #[cfg(feature = "desktop")]
 use tauri::AppHandle;
@@ -224,6 +224,9 @@ pub struct DeployStatus {
     pub running_exe_modified_secs: Option<u64>,
     pub is_dev_mode: bool,
     pub repo_available: bool,
+    /// True when bundled `iris-gateway-bridge` files are available (checkout or packaged resources).
+    #[serde(default)]
+    pub bundled_plugin_available: bool,
     pub app_stale: bool,
     pub ui_only_stale: bool,
     pub rust_stale: bool,
@@ -289,6 +292,8 @@ impl DeployRuntimeState {
 pub struct DeployManager {
     stamps: BuildStamps,
     running_exe: Option<PathBuf>,
+    /// Tauri application resource directory (set during desktop startup for packaged builds).
+    resource_dir: RwLock<Option<PathBuf>>,
     process_started_at: SystemTime,
     /// Modification time of this process's own executable image, captured at startup.
     /// It must not be re-read later: once a rebuild moves the running executable aside,
@@ -324,11 +329,38 @@ impl DeployManager {
         Self {
             stamps,
             running_exe,
+            resource_dir: RwLock::new(None),
             process_started_at: SystemTime::now(),
             running_exe_mtime,
             behind_cache: Mutex::new(None),
             runtime: Mutex::new(DeployRuntimeState::default()),
         }
+    }
+
+    pub fn set_resource_dir(&self, dir: PathBuf) {
+        if let Ok(mut guard) = self.resource_dir.write() {
+            *guard = Some(dir);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_resource_dir(self, dir: Option<PathBuf>) -> Self {
+        if let Some(d) = dir {
+            self.set_resource_dir(d);
+        }
+        self
+    }
+
+    /// Resolve the directory carrying `iris-gateway-bridge` runtime files (git checkout in dev
+    /// builds, or bundled Tauri resources in packaged installer builds).
+    pub fn bundled_plugin_dir(&self) -> Option<PathBuf> {
+        let repo_dir = self.effective_repo_dir();
+        let resource_dir = self.resource_dir.read().ok().and_then(|g| g.clone());
+        crate::bridge_plugin::resolve_bundled_plugin_dir(
+            repo_dir.as_deref(),
+            resource_dir.as_deref(),
+            self.running_exe.as_deref(),
+        )
     }
 
     pub fn dismiss_error(&self) {
@@ -563,6 +595,8 @@ impl DeployManager {
     ) -> DeployStatus {
         let stamps = self.stamps.clone();
         let repo_dir = self.effective_repo_dir();
+        let bundled_plugin_dir = self.bundled_plugin_dir();
+        let bundled_plugin_available = bundled_plugin_dir.is_some();
         // Baseline for "newer binary on disk": the running image's own mtime when known.
         let binary_baseline = self.running_exe_mtime.unwrap_or(self.process_started_at);
         let local_host = find_local_host(cfg).cloned();
@@ -594,18 +628,25 @@ impl DeployManager {
             .and_then(|h| resolve_hermes_home(h.hermes_home.as_deref()));
 
         let repo_dir_clone = repo_dir.clone();
+        let bundled_plugin_clone = bundled_plugin_dir.clone();
         let not_installable = PluginInstall::Absent { installable: false };
         let build_sha = stamps.build_sha.clone();
         let cached_behind = self.behind_cache.lock().ok().and_then(|c| c.clone());
         let (repo_shas, binary_newer_on_disk, plugin_install, behind, repo_head_version) =
             tokio::task::spawn_blocking(move || {
+                let plugin_install = match bundled_plugin_clone.as_deref() {
+                    Some(src) => inspect_installed_plugin_from_src(
+                        src,
+                        hermes_home.as_deref(),
+                        hermes_home_explicit,
+                    ),
+                    None => not_installable,
+                };
                 let Some(ref dir) = repo_dir_clone else {
-                    return (RepoShas::default(), false, not_installable, None, None);
+                    return (RepoShas::default(), false, plugin_install, None, None);
                 };
                 let shas = read_repo_shas(dir);
                 let newer_bin = is_release_binary_newer(dir, binary_baseline);
-                let plugin_install =
-                    inspect_installed_plugin(dir, hermes_home.as_deref(), hermes_home_explicit);
                 // Counting commits is one more git call, so it runs only when the head moved.
                 let behind = shas.head_sha.clone().map(|head| match cached_behind {
                     Some((cached_head, count)) if cached_head == head => (head, count),
@@ -659,6 +700,7 @@ impl DeployManager {
                 .map(|d| d.as_secs()),
             is_dev_mode: cfg!(debug_assertions),
             repo_available: repo_dir.is_some(),
+            bundled_plugin_available,
             app_stale: flags.app_stale,
             ui_only_stale: flags.ui_only_stale,
             rust_stale: flags.rust_stale,
@@ -770,7 +812,111 @@ impl DeployManager {
         let local_host = find_local_host(cfg)
             .cloned()
             .ok_or_else(|| "No local Hermes gateway host is configured.".to_string())?;
+        self.start_local_gateway_restart_inner(
+            cfg,
+            local_host,
+            gateway,
+            links,
+            resume_ctx,
+            LocalGatewaySyncMode::SyncBeforeRestart,
+            "Restarting local Hermes gateway…".to_string(),
+        )
+        .await
+    }
 
+    /// Install the bundled `iris-gateway-bridge` plugin into a local gateway's Hermes home,
+    /// enable it in `config.yaml` (without altering `delegation.backend` or unrelated files),
+    /// and trigger a safe local gateway restart (with wait-for-idle protection).
+    pub async fn install_local_bridge_plugin(
+        self: &Arc<Self>,
+        cfg: &IrisConfig,
+        host_id: Option<&str>,
+        gateway: &Arc<GatewayClient>,
+        links: &Arc<SessionLinks>,
+        resume_ctx: Option<RestartResumeContext>,
+    ) -> Result<DeployActionResult, String> {
+        let local_host = match host_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => {
+                let host = cfg
+                    .hosts
+                    .iter()
+                    .find(|h| h.id == id)
+                    .cloned()
+                    .ok_or_else(|| format!("Unknown gateway host '{id}'."))?;
+                if !is_local_base_url(&host.base_url) {
+                    return Err(
+                        "One-click bridge installation is only available for gateways on this computer."
+                            .to_string(),
+                    );
+                }
+                host
+            }
+            None => find_local_host(cfg)
+                .cloned()
+                .ok_or_else(|| "No local Hermes gateway host is configured.".to_string())?,
+        };
+
+        // Refuse to mutate plugin files while a gateway restart is already running.
+        {
+            let rt = self
+                .runtime
+                .lock()
+                .map_err(|_| "deploy state lock poisoned".to_string())?;
+            if rt.gateway_restart.in_flight() {
+                return Ok(DeployActionResult {
+                    action: "already_in_progress".to_string(),
+                    message: "Local gateway restart is already in progress.".to_string(),
+                });
+            }
+            if rt.restart_command_running() {
+                return Err(
+                    "The previous gateway restart command is still running. Wait for it to finish; \
+                     Iris reconnects by itself when /health returns 200."
+                        .to_string(),
+                );
+            }
+        }
+
+        let src_dir = self.bundled_plugin_dir().ok_or_else(|| {
+            "Bundled iris-gateway-bridge plugin files are not available in this Iris installation."
+                .to_string()
+        })?;
+        let hermes_home =
+            resolve_local_hermes_home_for_install(local_host.hermes_home.as_deref())?;
+
+        let summary = tokio::task::spawn_blocking(move || {
+            install_plugin_to_hermes_home(&src_dir, &hermes_home)
+        })
+        .await
+        .map_err(|e| format!("Bridge plugin installation task failed: {e}"))??;
+
+        let version_suffix = summary
+            .plugin_version
+            .as_deref()
+            .map(|v| format!(" (v{v})"))
+            .unwrap_or_default();
+        self.start_local_gateway_restart_inner(
+            cfg,
+            local_host,
+            gateway,
+            links,
+            resume_ctx,
+            LocalGatewaySyncMode::SkipSync,
+            format!("Installed iris-gateway-bridge{version_suffix}. Restarting local gateway…"),
+        )
+        .await
+    }
+
+    async fn start_local_gateway_restart_inner(
+        self: &Arc<Self>,
+        cfg: &IrisConfig,
+        local_host: HostConfig,
+        gateway: &Arc<GatewayClient>,
+        links: &Arc<SessionLinks>,
+        resume_ctx: Option<RestartResumeContext>,
+        sync_mode: LocalGatewaySyncMode,
+        started_message: String,
+    ) -> Result<DeployActionResult, String> {
         // Check in-flight status before capturing so duplicate clicks never overwrite the journal.
         {
             let rt = self
@@ -840,7 +986,10 @@ impl DeployManager {
             rt.last_error = None;
         }
 
-        let repo_dir = self.effective_repo_dir();
+        let bundled_plugin_dir = match sync_mode {
+            LocalGatewaySyncMode::SyncBeforeRestart => self.bundled_plugin_dir(),
+            LocalGatewaySyncMode::SkipSync => None,
+        };
         let mgr = Arc::clone(self);
         let gw = Arc::clone(gateway);
         let links = Arc::clone(links);
@@ -850,8 +999,7 @@ impl DeployManager {
         tokio::spawn(async move {
             let host_for_cmd = local_host.clone();
             let synced = tokio::task::spawn_blocking(move || -> Result<(), String> {
-                if let Some(ref dir) = repo_dir {
-                    let plugin_src = plugin_source_dir(dir);
+                if let Some(plugin_src) = bundled_plugin_dir {
                     let explicit_home =
                         configured_hermes_home(host_for_cmd.hermes_home.as_deref()).is_some();
                     if let Some(hermes_home) =
@@ -1005,7 +1153,7 @@ impl DeployManager {
 
         Ok(DeployActionResult {
             action: "restarting_gateway".to_string(),
-            message: "Restarting local Hermes gateway…".to_string(),
+            message: started_message,
         })
     }
 
@@ -1571,6 +1719,7 @@ pub(crate) fn resolve_hermes_home(configured: Option<&str>) -> Option<PathBuf> {
 
 const BRIDGE_PLUGIN_NAME: &str = "iris-gateway-bridge";
 
+#[cfg(test)]
 fn plugin_source_dir(repo_dir: &Path) -> PathBuf {
     repo_dir.join("plugins").join(BRIDGE_PLUGIN_NAME)
 }
@@ -1605,6 +1754,12 @@ fn named_profile_homes(hermes_home: &Path) -> Vec<PathBuf> {
         .collect();
     homes.sort();
     homes
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalGatewaySyncMode {
+    SyncBeforeRestart,
+    SkipSync,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1965,16 +2120,140 @@ fn enable_delegation_in_config_yaml(config: &str) -> Option<String> {
     Some(join_config_lines(config, &lines))
 }
 
-/// Names of the files a plugin sync copies: top-level, non-hidden regular files.
+/// Remove `plugin_name` from `plugins.disabled` in a Hermes `config.yaml` while preserving
+/// every other key, list item, comment, and line ending untouched.
+fn remove_plugin_from_disabled_in_config_yaml(config_text: &str, plugin_name: &str) -> String {
+    let mut lines: Vec<String> = config_text.lines().map(str::to_owned).collect();
+    let Some(p_idx) = lines.iter().position(|l| {
+        line_indent(l) == 0 && {
+            let clean = strip_yaml_comment(l.trim());
+            clean == "plugins:" || clean.starts_with("plugins: ")
+        }
+    }) else {
+        return config_text.to_string();
+    };
+    let section_end = ((p_idx + 1)..lines.len())
+        .find(|&i| {
+            let t = lines[i].trim();
+            !t.is_empty() && !t.starts_with('#') && line_indent(&lines[i]) == 0
+        })
+        .unwrap_or(lines.len());
+    let child_indent = ((p_idx + 1)..section_end)
+        .find_map(|i| {
+            let t = lines[i].trim();
+            if t.is_empty() || t.starts_with('#') {
+                None
+            } else {
+                Some(line_indent(&lines[i]).max(2))
+            }
+        })
+        .unwrap_or(2);
+    let Some(d_idx) = ((p_idx + 1)..section_end).find(|&i| {
+        let t = lines[i].trim();
+        !t.is_empty()
+            && !t.starts_with('#')
+            && line_indent(&lines[i]) == child_indent
+            && t.starts_with("disabled:")
+    }) else {
+        return config_text.to_string();
+    };
+
+    let d_indent = line_indent(&lines[d_idx]);
+    let rest = strip_yaml_comment(
+        lines[d_idx]
+            .trim()
+            .strip_prefix("disabled:")
+            .unwrap_or(""),
+    )
+    .to_string();
+    if rest.starts_with('[') && rest.ends_with(']') {
+        let prefix = " ".repeat(d_indent);
+        let inner = &rest[1..rest.len() - 1];
+        let kept: Vec<&str> = inner
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty() && unquote_yaml_scalar(item) != plugin_name)
+            .collect();
+        lines[d_idx] = format!("{prefix}disabled: [{}]", kept.join(", "));
+        return join_config_lines(config_text, &lines);
+    }
+
+    let mut to_remove: Vec<usize> = Vec::new();
+    let mut remaining_items = 0usize;
+    for i in (d_idx + 1)..section_end {
+        let t = lines[i].trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let ind = line_indent(&lines[i]);
+        if (ind > d_indent || (ind == d_indent && t.starts_with("- "))) && t.starts_with("- ") {
+            let item = unquote_yaml_scalar(strip_yaml_comment(&t[2..]));
+            if item == plugin_name {
+                to_remove.push(i);
+            } else {
+                remaining_items += 1;
+            }
+        } else if ind <= d_indent {
+            break;
+        }
+    }
+    if to_remove.is_empty() {
+        return config_text.to_string();
+    }
+    for idx in to_remove.into_iter().rev() {
+        lines.remove(idx);
+    }
+    if remaining_items == 0 {
+        let prefix = " ".repeat(d_indent);
+        lines[d_idx] = format!("{prefix}disabled: []");
+    }
+    join_config_lines(config_text, &lines)
+}
+
+/// Enable `plugin_name` in `config.yaml` for an explicit user-triggered install, removing an
+/// earlier root-level `plugins.disabled` entry if present. Never alters `delegation.backend` or
+/// any other unrelated settings.
+fn enable_plugin_in_config_yaml_for_install(config_text: &str, plugin_name: &str) -> String {
+    let cleaned = match plugin_config_state(config_text, plugin_name) {
+        PluginConfigState::Enabled => return config_text.to_string(),
+        PluginConfigState::Disabled => {
+            remove_plugin_from_disabled_in_config_yaml(config_text, plugin_name)
+        }
+        PluginConfigState::Unlisted => config_text.to_string(),
+    };
+    enable_plugin_in_config_yaml(&cleaned, plugin_name)
+        .map(std::borrow::Cow::into_owned)
+        .unwrap_or(cleaned)
+}
+
+/// True when `name` is an allowed top-level non-hidden runtime file of `iris-gateway-bridge`
+/// (`plugin.yaml`, `README.md`, or `[A-Za-z0-9_]+\.py`), matching `build_plugin_archive.py`.
+pub(crate) fn is_bridge_runtime_file_name(name: &str) -> bool {
+    if name.starts_with('.') {
+        return false;
+    }
+    if name == "plugin.yaml" || name == "README.md" {
+        return true;
+    }
+    name.strip_suffix(".py").is_some_and(|stem| {
+        !stem.is_empty()
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
+}
+
+/// Names of the files a plugin sync copies: top-level, non-hidden regular non-symlink runtime
+/// files (`plugin.yaml`, `README.md`, and `[A-Za-z0-9_]+\.py`).
 fn plugin_sync_file_names(src_dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(src_dir) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
         .flatten()
-        .filter(|entry| entry.path().is_file())
+        .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_file()))
         .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-        .filter(|name| !name.starts_with('.'))
+        .filter(|name| is_bridge_runtime_file_name(name))
         .collect();
     names.sort();
     names
@@ -2028,16 +2307,14 @@ fn plugin_files_match(src_dir: &Path, dst_dir: &Path, file_names: &[String]) -> 
     true
 }
 
-/// Compare the installed plugin with the checkout, byte for byte, over exactly the files a
+/// Compare the installed plugin with `src_dir`, byte for byte, over exactly the files a
 /// sync would copy, across the root Hermes home and every non-disabled named profile under
-/// `<hermes_home>/profiles/`. This is the source of truth for plugin staleness: it survives
-/// Iris relaunches and does not depend on which commit the running binary was built from.
-fn inspect_installed_plugin(
-    repo_dir: &Path,
+/// `<hermes_home>/profiles/`.
+fn inspect_installed_plugin_from_src(
+    src_dir: &Path,
     hermes_home: Option<&Path>,
     hermes_home_explicit: bool,
 ) -> PluginInstall {
-    let src_dir = plugin_source_dir(repo_dir);
     let Some(hermes_home) = hermes_home.filter(|_| src_dir.is_dir()) else {
         return PluginInstall::Absent { installable: false };
     };
@@ -2048,8 +2325,8 @@ fn inspect_installed_plugin(
         };
     }
 
-    let file_names = plugin_sync_file_names(&src_dir);
-    if !plugin_files_match(&src_dir, &dst_dir, &file_names) {
+    let file_names = plugin_sync_file_names(src_dir);
+    if !plugin_files_match(src_dir, &dst_dir, &file_names) {
         return PluginInstall::Differs;
     }
 
@@ -2058,7 +2335,7 @@ fn inspect_installed_plugin(
         if state == Some(PluginConfigState::Disabled) {
             continue;
         }
-        if !plugin_files_match(&src_dir, &installed_plugin_dir(&profile_home), &file_names) {
+        if !plugin_files_match(src_dir, &installed_plugin_dir(&profile_home), &file_names) {
             return PluginInstall::Differs;
         }
         if state == Some(PluginConfigState::Unlisted) {
@@ -2066,6 +2343,142 @@ fn inspect_installed_plugin(
         }
     }
     PluginInstall::Matches
+}
+
+/// Compare the installed plugin with the checkout, byte for byte, over exactly the files a
+/// sync would copy, across the root Hermes home and every non-disabled named profile under
+/// `<hermes_home>/profiles/`. This is the source of truth for plugin staleness: it survives
+/// Iris relaunches and does not depend on which commit the running binary was built from.
+#[cfg(test)]
+fn inspect_installed_plugin(
+    repo_dir: &Path,
+    hermes_home: Option<&Path>,
+    hermes_home_explicit: bool,
+) -> PluginInstall {
+    inspect_installed_plugin_from_src(&plugin_source_dir(repo_dir), hermes_home, hermes_home_explicit)
+}
+
+/// Summary of an explicit local `iris-gateway-bridge` installation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalBridgeInstallSummary {
+    pub files_copied: usize,
+    pub profiles_updated: usize,
+    pub plugin_version: Option<String>,
+}
+
+/// Resolve the local Hermes home directory for an explicit bridge plugin install, returning a
+/// clear actionable error when the folder cannot be found.
+pub(crate) fn resolve_local_hermes_home_for_install(
+    configured: Option<&str>,
+) -> Result<PathBuf, String> {
+    if let Some(explicit) = configured_hermes_home(configured) {
+        if explicit.is_dir() {
+            return Ok(explicit);
+        }
+        return Err(format!(
+            "Configured Hermes home folder was not found: {}. Check Hermes home under Settings → Gateways → Edit → Advanced.",
+            explicit.display()
+        ));
+    }
+    let home = directories::BaseDirs::new()
+        .map(|d| d.home_dir().join(".hermes"))
+        .ok_or_else(|| {
+            "Could not determine your home folder to locate ~/.hermes. Set Hermes home under Settings → Gateways → Edit → Advanced."
+                .to_string()
+        })?;
+    if home.is_dir() {
+        Ok(home)
+    } else {
+        Err(
+            "Could not find your Hermes home folder (~/.hermes). Make sure Hermes is initialized on this computer, or set Hermes home under Settings → Gateways → Edit → Advanced."
+                .to_string(),
+        )
+    }
+}
+
+/// Install `iris-gateway-bridge` from `src_dir` into `hermes_home` (and any non-disabled named
+/// profiles) and enable it in `config.yaml`.
+///
+/// Guarantees:
+/// - Never copies `tests/`, `__pycache__/`, hidden files, or symlinks.
+/// - Never overwrites unrelated files in `hermes_home` or other plugins.
+/// - Never touches `config.yaml` beyond enabling `iris-gateway-bridge` (never alters
+///   `delegation.backend` or unrelated settings).
+pub fn install_plugin_to_hermes_home(
+    src_dir: &Path,
+    hermes_home: &Path,
+) -> Result<LocalBridgeInstallSummary, String> {
+    if !crate::bridge_plugin::is_valid_plugin_source_dir(src_dir) {
+        return Err(format!(
+            "Bundled iris-gateway-bridge plugin files are incomplete or missing at {}.",
+            src_dir.display()
+        ));
+    }
+    if !hermes_home.is_dir() {
+        return Err(format!(
+            "Hermes home folder does not exist: {}.",
+            hermes_home.display()
+        ));
+    }
+
+    let plugin_version = fs::read_to_string(src_dir.join("plugin.yaml"))
+        .ok()
+        .and_then(|text| crate::bridge_plugin::parse_plugin_yaml_version(&text));
+    let mut files_copied = sync_plugin_dir(src_dir, &installed_plugin_dir(hermes_home))?;
+    let mut profiles_updated = 1usize;
+
+    // Enable in root config.yaml (creating minimal plugins.enabled only if config.yaml is absent).
+    let root_config_path = hermes_home.join("config.yaml");
+    match fs::read_to_string(&root_config_path) {
+        Ok(current) => {
+            let updated = enable_plugin_in_config_yaml_for_install(&current, BRIDGE_PLUGIN_NAME);
+            if updated != current {
+                fs::write(&root_config_path, updated)
+                    .map_err(|e| format!("Failed updating {}: {e}", root_config_path.display()))?;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let minimal = format!("plugins:\n  enabled:\n    - {BRIDGE_PLUGIN_NAME}\n");
+            fs::write(&root_config_path, minimal)
+                .map_err(|e| format!("Failed creating {}: {e}", root_config_path.display()))?;
+        }
+        Err(e) => {
+            return Err(format!("Failed reading {}: {e}", root_config_path.display()));
+        }
+    }
+
+    // Install into non-disabled named profiles as well, touching config.yaml only to enable the
+    // plugin (never altering delegation.backend or creating missing profile config files).
+    for profile_home in named_profile_homes(hermes_home) {
+        let config_path = profile_home.join("config.yaml");
+        let current = match fs::read_to_string(&config_path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("Failed reading {}: {e}", config_path.display())),
+        };
+        if current
+            .as_deref()
+            .is_some_and(|text| plugin_config_state(text, BRIDGE_PLUGIN_NAME) == PluginConfigState::Disabled)
+        {
+            continue;
+        }
+        files_copied += sync_plugin_dir(src_dir, &installed_plugin_dir(&profile_home))?;
+        profiles_updated += 1;
+        if let Some(current) = current {
+            if let Some(enabled) = enable_plugin_in_config_yaml(&current, BRIDGE_PLUGIN_NAME) {
+                if enabled.as_ref() != current {
+                    fs::write(&config_path, enabled.as_ref())
+                        .map_err(|e| format!("Failed updating {}: {e}", config_path.display()))?;
+                }
+            }
+        }
+    }
+
+    Ok(LocalBridgeInstallSummary {
+        files_copied,
+        profiles_updated,
+        plugin_version,
+    })
 }
 
 /// Sync non-test top-level files of `plugins/iris-gateway-bridge/` to the Hermes plugins directory
@@ -4124,5 +4537,153 @@ mod tests {
             .position(|arg| *arg == "--")
             .expect("cargo args separator");
         assert_eq!(&TAURI_BUILD_ARGS[separator + 1..], &["--bin", "iris"]);
+    }
+
+    fn write_sample_bundled_plugin(dir: &Path) {
+        fs::create_dir_all(dir.join("tests")).unwrap();
+        fs::create_dir_all(dir.join("__pycache__")).unwrap();
+        fs::write(dir.join("plugin.yaml"), "name: iris-gateway-bridge\nversion: 0.16.0\n").unwrap();
+        fs::write(dir.join("README.md"), "# iris-gateway-bridge\n").unwrap();
+        fs::write(dir.join("__init__.py"), "def register(ctx):\n    pass\n").unwrap();
+        fs::write(dir.join("bridge_info.py"), "VERSION = '0.16.0'\n").unwrap();
+        fs::write(dir.join(".hidden.py"), "ignored\n").unwrap();
+        fs::write(dir.join("notes.txt"), "ignored\n").unwrap();
+        fs::write(dir.join("tests").join("test_bridge.py"), "ignored\n").unwrap();
+        fs::write(dir.join("__pycache__").join("init.pyc"), "ignored\n").unwrap();
+    }
+
+    #[test]
+    fn deploy_manager_resolves_bundled_plugin_from_resource_dir_without_checkout() {
+        let tmp = tempdir().unwrap();
+        let resource_root = tmp.path().join("resources");
+        let bundled = resource_root.join(crate::bridge_plugin::BUNDLED_BRIDGE_PLUGIN_RESOURCE_DIR);
+        write_sample_bundled_plugin(&bundled);
+
+        let mgr = DeployManager::new(sample_stamps()).with_resource_dir(Some(resource_root));
+        assert_eq!(mgr.effective_repo_dir(), None);
+        assert_eq!(mgr.bundled_plugin_dir().as_deref(), Some(bundled.as_path()));
+    }
+
+    #[test]
+    fn install_local_bridge_copies_runtime_files_enables_plugin_and_never_touches_delegation() {
+        let tmp = tempdir().unwrap();
+        let bundled = tmp.path().join("bridge-plugin");
+        write_sample_bundled_plugin(&bundled);
+
+        let hermes_home = tmp.path().join("fake-hermes");
+        fs::create_dir_all(hermes_home.join("plugins").join("other-plugin")).unwrap();
+        fs::write(
+            hermes_home.join("plugins").join("other-plugin").join("keep.py"),
+            "untouched = True\n",
+        )
+        .unwrap();
+        let initial_config = "model: demo-model\nplugins:\n  enabled:\n    - other-plugin\n";
+        fs::write(hermes_home.join("config.yaml"), initial_config).unwrap();
+
+        // Named profile `alpha` should get the plugin enabled without modifying delegation.
+        let alpha = hermes_home.join("profiles").join("alpha");
+        fs::create_dir_all(&alpha).unwrap();
+        let alpha_cfg = "model: alpha-model\ndelegation:\n  backend: default\n";
+        fs::write(alpha.join("config.yaml"), alpha_cfg).unwrap();
+
+        // Named profile `beta` explicitly disabled the bridge and must remain untouched.
+        let beta = hermes_home.join("profiles").join("beta");
+        fs::create_dir_all(&beta).unwrap();
+        let beta_cfg = "plugins:\n  disabled:\n    - iris-gateway-bridge\n";
+        fs::write(beta.join("config.yaml"), beta_cfg).unwrap();
+
+        let summary = install_plugin_to_hermes_home(&bundled, &hermes_home).expect("install");
+        assert_eq!(summary.plugin_version.as_deref(), Some("0.16.0"));
+        assert_eq!(summary.profiles_updated, 2);
+        assert_eq!(summary.files_copied, 8); // 4 runtime files x 2 homes
+
+        // Runtime files copied; tests/, __pycache__/, hidden, and non-runtime files excluded.
+        let dst = installed_plugin_dir(&hermes_home);
+        for name in ["plugin.yaml", "README.md", "__init__.py", "bridge_info.py"] {
+            assert!(dst.join(name).is_file(), "missing {name}");
+        }
+        assert!(!dst.join(".hidden.py").exists());
+        assert!(!dst.join("notes.txt").exists());
+        assert!(!dst.join("tests").exists());
+        assert!(!dst.join("__pycache__").exists());
+
+        // Unrelated plugin stays completely untouched.
+        assert_eq!(
+            fs::read_to_string(hermes_home.join("plugins").join("other-plugin").join("keep.py"))
+                .unwrap(),
+            "untouched = True\n"
+        );
+
+        // Root config.yaml enables iris-gateway-bridge and does NOT add delegation.backend.
+        let root_cfg = fs::read_to_string(hermes_home.join("config.yaml")).unwrap();
+        assert_eq!(
+            plugin_config_state(&root_cfg, BRIDGE_PLUGIN_NAME),
+            PluginConfigState::Enabled
+        );
+        assert!(root_cfg.contains("other-plugin"));
+        assert!(!root_cfg.contains("delegation"), "must not inject delegation: {root_cfg}");
+        assert!(!root_cfg.contains("iris_models"), "must not inject iris_models: {root_cfg}");
+
+        // Alpha config.yaml enables iris-gateway-bridge while keeping delegation.backend: default.
+        let alpha_after = fs::read_to_string(alpha.join("config.yaml")).unwrap();
+        assert_eq!(
+            plugin_config_state(&alpha_after, BRIDGE_PLUGIN_NAME),
+            PluginConfigState::Enabled
+        );
+        assert!(alpha_after.contains("backend: default"));
+        assert!(!alpha_after.contains("iris_models"));
+
+        // Beta profile remains disabled and has no bridge files copied.
+        assert_eq!(fs::read_to_string(beta.join("config.yaml")).unwrap(), beta_cfg);
+        assert!(!installed_plugin_dir(&beta).exists());
+    }
+
+    #[test]
+    fn install_local_bridge_creates_minimal_config_when_absent_and_reenables_disabled_root() {
+        let tmp = tempdir().unwrap();
+        let bundled = tmp.path().join("bridge-plugin");
+        write_sample_bundled_plugin(&bundled);
+
+        // Missing config.yaml in root home gets minimal plugins.enabled only.
+        let fresh_home = tmp.path().join("fresh-hermes");
+        fs::create_dir_all(&fresh_home).unwrap();
+        install_plugin_to_hermes_home(&bundled, &fresh_home).expect("install fresh");
+        let created = fs::read_to_string(fresh_home.join("config.yaml")).unwrap();
+        assert_eq!(created, "plugins:\n  enabled:\n    - iris-gateway-bridge\n");
+
+        // Root home with iris-gateway-bridge previously in plugins.disabled gets re-enabled
+        // while keeping other disabled plugins intact.
+        let disabled_home = tmp.path().join("disabled-hermes");
+        fs::create_dir_all(&disabled_home).unwrap();
+        fs::write(
+            disabled_home.join("config.yaml"),
+            "plugins:\n  disabled:\n    - iris-gateway-bridge\n    - other-disabled\n",
+        )
+        .unwrap();
+        install_plugin_to_hermes_home(&bundled, &disabled_home).expect("install over disabled");
+        let updated = fs::read_to_string(disabled_home.join("config.yaml")).unwrap();
+        assert_eq!(
+            plugin_config_state(&updated, BRIDGE_PLUGIN_NAME),
+            PluginConfigState::Enabled
+        );
+        assert!(updated.contains("other-disabled"));
+        assert!(!updated.contains("delegation"));
+    }
+
+    #[test]
+    fn install_local_bridge_fails_clearly_for_missing_hermes_home_or_incomplete_bundle() {
+        let tmp = tempdir().unwrap();
+        let missing_home = tmp.path().join("does-not-exist");
+        let err = resolve_local_hermes_home_for_install(Some(missing_home.to_str().unwrap()))
+            .unwrap_err();
+        assert!(err.contains("Configured Hermes home folder was not found"), "{err}");
+
+        let incomplete = tmp.path().join("incomplete-bundle");
+        fs::create_dir_all(&incomplete).unwrap();
+        fs::write(incomplete.join("plugin.yaml"), "version: 0.16.0\n").unwrap();
+        let real_home = tmp.path().join("real-home");
+        fs::create_dir_all(&real_home).unwrap();
+        let err = install_plugin_to_hermes_home(&incomplete, &real_home).unwrap_err();
+        assert!(err.contains("incomplete or missing"), "{err}");
     }
 }

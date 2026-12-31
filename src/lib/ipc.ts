@@ -856,6 +856,7 @@ export async function getDeployStatus(): Promise<DeployStatus> {
       runningExeModifiedSecs: null,
       isDevMode: true,
       repoAvailable: false,
+      bundledPluginAvailable: false,
       appStale: false,
       uiOnlyStale: false,
       rustStale: false,
@@ -889,6 +890,24 @@ export async function restartLocalGateway(): Promise<DeployActionResult> {
     return { action: 'noop', message: 'Gateway restart requires the native Iris desktop app.' };
   }
   return invokeCommand<DeployActionResult>('restart_local_gateway');
+}
+
+/**
+ * Install the bundled `iris-gateway-bridge` plugin into a local gateway's Hermes home,
+ * enable it in `config.yaml`, and trigger a safe local gateway restart.
+ */
+export async function installLocalBridgePlugin(
+  hostId?: string | null,
+): Promise<DeployActionResult> {
+  if (!isTauriRuntime()) {
+    return {
+      action: 'noop',
+      message: 'Installing the local bridge plugin requires the Iris app or web server.',
+    };
+  }
+  return invokeCommand<DeployActionResult>('install_local_bridge_plugin', {
+    hostId: hostId ?? null,
+  });
 }
 
 /** While a gateway restart waits for live chats, restart at once and interrupt them. */

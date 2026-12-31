@@ -1179,6 +1179,7 @@ const previewHostBridge = (hostId: string) => {
     fingerprintMismatch: false,
     behindAgents: [] as string[],
     agents,
+    bundledAvailable: true,
   };
 };
 
@@ -1604,6 +1605,7 @@ const handlers: Record<string, Handler> = {
     runningExeModifiedSecs: null,
     isDevMode: true,
     repoAvailable: false,
+    bundledPluginAvailable: true,
     appStale: false,
     uiOnlyStale: false,
     rustStale: false,
@@ -1624,6 +1626,20 @@ const handlers: Record<string, Handler> = {
   }),
   reload_or_restart_app: () => ({ action: 'noop', message: 'Preview mode has no app to restart.' }),
   restart_local_gateway: () => ({ action: 'noop', message: 'Preview mode has no gateway to restart.' }),
+  install_local_bridge_plugin: ({ hostId }) => {
+    const id = str(hostId);
+    const host = id
+      ? state.config.hosts.find((h) => h.id === id)
+      : state.config.hosts.find((h) => /\/\/(127\.0\.0\.1|localhost)[:/]/.test(`${h.baseUrl}/`));
+    if (!host) throw new Error('No local Hermes gateway host is configured.');
+    if (!/\/\/(127\.0\.0\.1|localhost)[:/]/.test(`${host.baseUrl}/`)) {
+      throw new Error('One-click bridge installation is only available for gateways on this computer.');
+    }
+    return {
+      action: 'noop',
+      message: `Preview mode: no local gateway to install iris-gateway-bridge onto for ${host.name}.`,
+    };
+  },
   dismiss_deploy_error: () => null,
   check_app_updates: ({ channel }) => NO_UPDATE(channel),
   inspect_host_bridge_update: ({ hostId }) => {

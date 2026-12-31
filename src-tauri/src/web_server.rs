@@ -1532,6 +1532,7 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         // These restart a gateway or update Iris / a gateway's bridge plugin, so they take a paired
         // device even on a server that lets everyone in.
         "restart_local_gateway"
+        | "install_local_bridge_plugin"
         | "interrupt_gateway_restart"
         | "apply_app_update"
         | "start_host_bridge_update"
@@ -1585,6 +1586,9 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
                 .await,
         ),
         "restart_local_gateway" => map_cmd(super::restart_local_gateway(state).await),
+        "install_local_bridge_plugin" => map_cmd(
+            super::install_local_bridge_plugin(state, opt_arg(&args, "hostId")?).await,
+        ),
         "interrupt_gateway_restart" => map_cmd(super::interrupt_gateway_restart(state)),
         "dismiss_deploy_error" => map_cmd(super::dismiss_deploy_error(state)),
         "check_app_updates" => {

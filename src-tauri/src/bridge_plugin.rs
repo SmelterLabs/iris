@@ -8,6 +8,67 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Subdirectory inside Tauri's resource directory carrying the bundled `iris-gateway-bridge`
+/// runtime files in packaged installer builds.
+pub const BUNDLED_BRIDGE_PLUGIN_RESOURCE_DIR: &str = "bridge-plugin";
+
+const REQUIRED_PLUGIN_FILES: &[&str] = &["plugin.yaml", "__init__.py", "bridge_info.py"];
+
+/// True when `dir` is a real directory containing the required top-level non-symlink runtime
+/// files of `iris-gateway-bridge`.
+pub fn is_valid_plugin_source_dir(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    REQUIRED_PLUGIN_FILES.iter().all(|name| {
+        fs::symlink_metadata(dir.join(name)).is_ok_and(|meta| meta.file_type().is_file())
+    })
+}
+
+/// Resolve the directory holding `iris-gateway-bridge` runtime files for this Iris process.
+///
+/// Resolution order:
+/// 1. Checkout source (`<repo_dir>/plugins/iris-gateway-bridge`) when running from a git checkout.
+/// 2. Tauri bundled resource directory (`<resource_dir>/bridge-plugin`) in packaged builds.
+/// 3. Portable/sibling resource fallback next to the running executable (`<exe_dir>/bridge-plugin`,
+///    and `<exe_dir>/../Resources/bridge-plugin` on macOS).
+pub fn resolve_bundled_plugin_dir(
+    repo_dir: Option<&Path>,
+    resource_dir: Option<&Path>,
+    running_exe: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(repo) = repo_dir {
+        let candidate = repo.join("plugins").join("iris-gateway-bridge");
+        if is_valid_plugin_source_dir(&candidate) {
+            return Some(candidate);
+        }
+    }
+    if let Some(res) = resource_dir {
+        let candidate = res.join(BUNDLED_BRIDGE_PLUGIN_RESOURCE_DIR);
+        if is_valid_plugin_source_dir(&candidate) {
+            return Some(candidate);
+        }
+    }
+    if let Some(exe_dir) = running_exe.and_then(Path::parent) {
+        let sibling = exe_dir.join(BUNDLED_BRIDGE_PLUGIN_RESOURCE_DIR);
+        if is_valid_plugin_source_dir(&sibling) {
+            return Some(sibling);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(contents_dir) = exe_dir.parent() {
+            let mac_res = contents_dir
+                .join("Resources")
+                .join(BUNDLED_BRIDGE_PLUGIN_RESOURCE_DIR);
+            if is_valid_plugin_source_dir(&mac_res) {
+                return Some(mac_res);
+            }
+        }
+    }
+    None
+}
 
 /// Version and code fingerprint of `plugins/iris-gateway-bridge` carried by this Iris build.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +89,14 @@ impl BundledBridgePlugin {
                 .trim()
                 .to_ascii_lowercase(),
         }
+    }
+
+    pub fn resolve_source_dir(
+        repo_dir: Option<&Path>,
+        resource_dir: Option<&Path>,
+        running_exe: Option<&Path>,
+    ) -> Option<PathBuf> {
+        resolve_bundled_plugin_dir(repo_dir, resource_dir, running_exe)
     }
 }
 
@@ -125,6 +194,10 @@ pub struct HostBridgePluginStatus {
     /// Durable state of the most recent bridge self-update job on this host, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_state: Option<BridgeUpdateJobState>,
+    /// True when this Iris installation carries bundled `iris-gateway-bridge` files
+    /// that can be installed onto a local gateway without a git checkout.
+    #[serde(default)]
+    pub bundled_available: bool,
 }
 
 impl HostBridgePluginStatus {
@@ -140,6 +213,7 @@ impl HostBridgePluginStatus {
             self_update_supported: false,
             self_update_reason: None,
             update_state: None,
+            bundled_available: false,
         }
     }
 }
@@ -503,6 +577,7 @@ pub fn evaluate_host(
             self_update_supported,
             self_update_reason,
             update_state,
+            bundled_available: false,
         };
     }
 
@@ -521,6 +596,7 @@ pub fn evaluate_host(
             self_update_supported,
             self_update_reason,
             update_state,
+            bundled_available: false,
         };
     }
 
@@ -546,6 +622,7 @@ pub fn evaluate_host(
             self_update_supported,
             self_update_reason,
             update_state,
+            bundled_available: false,
         };
     }
 
@@ -560,6 +637,7 @@ pub fn evaluate_host(
         self_update_supported: false,
         self_update_reason: None,
         update_state: None,
+        bundled_available: false,
     }
 }
 
@@ -775,5 +853,56 @@ mod tests {
                 update_state: None,
             }
         );
+    }
+
+    fn populate_valid_plugin_dir(dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("plugin.yaml"), "name: iris-gateway-bridge\nversion: 0.16.0\n").unwrap();
+        fs::write(dir.join("__init__.py"), "def register(ctx):\n    pass\n").unwrap();
+        fs::write(dir.join("bridge_info.py"), "PLUGIN_VERSION = '0.16.0'\n").unwrap();
+    }
+
+    #[test]
+    fn resolves_bundled_plugin_dir_from_checkout_or_packaged_resources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("checkout");
+        let repo_plugin = repo.join("plugins").join("iris-gateway-bridge");
+        let resource_root = tmp.path().join("installed-app");
+        let resource_plugin = resource_root.join(BUNDLED_BRIDGE_PLUGIN_RESOURCE_DIR);
+        let exe_dir = tmp.path().join("portable");
+        let exe = exe_dir.join("iris.exe");
+        let sibling_plugin = exe_dir.join(BUNDLED_BRIDGE_PLUGIN_RESOURCE_DIR);
+
+        // Missing everywhere -> None.
+        assert_eq!(
+            resolve_bundled_plugin_dir(Some(&repo), Some(&resource_root), Some(&exe)),
+            None
+        );
+
+        // Packaged build with no repo_dir resolves from Tauri resource_dir/bridge-plugin.
+        populate_valid_plugin_dir(&resource_plugin);
+        assert_eq!(
+            resolve_bundled_plugin_dir(None, Some(&resource_root), Some(&exe)).as_deref(),
+            Some(resource_plugin.as_path())
+        );
+
+        // Portable sibling fallback works when neither repo_dir nor resource_dir is set.
+        populate_valid_plugin_dir(&sibling_plugin);
+        assert_eq!(
+            resolve_bundled_plugin_dir(None, None, Some(&exe)).as_deref(),
+            Some(sibling_plugin.as_path())
+        );
+
+        // Dev/checkout build prefers <repo>/plugins/iris-gateway-bridge over packaged resources.
+        populate_valid_plugin_dir(&repo_plugin);
+        assert_eq!(
+            resolve_bundled_plugin_dir(Some(&repo), Some(&resource_root), Some(&exe)).as_deref(),
+            Some(repo_plugin.as_path())
+        );
+
+        // Incomplete resource directory (missing bridge_info.py) is rejected.
+        fs::remove_file(resource_plugin.join("bridge_info.py")).unwrap();
+        assert!(!is_valid_plugin_source_dir(&resource_plugin));
+        assert_eq!(resolve_bundled_plugin_dir(None, Some(&resource_root), None), None);
     }
 }

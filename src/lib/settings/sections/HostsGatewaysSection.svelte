@@ -8,9 +8,11 @@
     getHostsHealth,
     getSessionLinks,
     inspectHostBridgeUpdate,
+    installLocalBridgePlugin,
     interruptHostBridgeUpdate,
     startHostBridgeUpdate,
   } from '../../ipc';
+  import { confirmGatewayRestart } from '../../gatewayRestartGuard.svelte';
   import { evaluateBridgeUpdateBatch } from '../../statusBar';
   import { onEventsMissed } from '../../transport';
   import type {
@@ -24,8 +26,10 @@
   import WorkspaceField from '../WorkspaceField.svelte';
   import type { SettingsSectionProps } from '../types';
   import {
+    BRIDGE_PLUGIN_INSTALL_SUMMARY,
     DEFAULT_RESTART_TIMEOUT_SECS,
     MANUAL_BRIDGE_UPDATE_STEPS,
+    REMOTE_BRIDGE_INSTALL_COMMAND,
     agentsOnHost,
     baseUrlWarning,
     countLabel,
@@ -132,6 +136,16 @@
   let cancellingHostId = $state<string | null>(null);
   let activeUpdateTimer: ReturnType<typeof setInterval> | null = null;
 
+  // One-click local bridge install & remote install instructions state.
+  let installingBridgeHostId = $state<string | null>(null);
+  let hostInstallNotices = $state<Record<string, string>>({});
+  let hostInstallErrors = $state<Record<string, string>>({});
+  let recheckingBridgeHostId = $state<string | null>(null);
+  let copiedInstallHostId = $state<string | null>(null);
+  let copyInstallErrors = $state<Record<string, string>>({});
+  let copiedInstallTimer: ReturnType<typeof setTimeout> | null = null;
+  let localInstallPollTimer: ReturnType<typeof setInterval> | null = null;
+
   let alive = true;
   let nextProbeGen = 0;
   const inFlightHosts = new Set<string>();
@@ -198,6 +212,16 @@
   }
 
   function reconcileUpdateOverride(status: HostHealthStatus) {
+    if (status.bridgePlugin?.state === 'current') {
+      if (status.hostId in hostInstallNotices) {
+        const { [status.hostId]: _dropNotice, ...rest } = hostInstallNotices;
+        hostInstallNotices = rest;
+      }
+      if (status.hostId in hostInstallErrors) {
+        const { [status.hostId]: _dropErr, ...rest } = hostInstallErrors;
+        hostInstallErrors = rest;
+      }
+    }
     const override = hostUpdateOverrides[status.hostId];
     if (!override) return;
     const reported = status.bridgePlugin?.updateState;
@@ -232,6 +256,14 @@
       if (activeUpdateTimer !== null) {
         clearInterval(activeUpdateTimer);
         activeUpdateTimer = null;
+      }
+      if (localInstallPollTimer !== null) {
+        clearInterval(localInstallPollTimer);
+        localInstallPollTimer = null;
+      }
+      if (copiedInstallTimer !== null) {
+        clearTimeout(copiedInstallTimer);
+        copiedInstallTimer = null;
       }
       return;
     }
@@ -367,6 +399,93 @@
     }
   }
 
+  function startPostInstallPolling(hostId: string) {
+    if (localInstallPollTimer !== null) {
+      clearInterval(localInstallPollTimer);
+      localInstallPollTimer = null;
+    }
+    let ticks = 0;
+    localInstallPollTimer = setInterval(() => {
+      ticks += 1;
+      if (!alive || ticks > 24 || health[hostId]?.bridgePlugin?.state === 'current') {
+        if (localInstallPollTimer !== null) {
+          clearInterval(localInstallPollTimer);
+          localInstallPollTimer = null;
+        }
+        return;
+      }
+      if (isOnScreen()) void probeHost(hostId, true);
+    }, 2_500);
+  }
+
+  async function installLocalBridge(host: HostView) {
+    if (installingBridgeHostId) return;
+    const { [host.id]: _dropErr, ...restErrors } = hostInstallErrors;
+    hostInstallErrors = restErrors;
+    const { [host.id]: _dropNotice, ...restNotices } = hostInstallNotices;
+    hostInstallNotices = restNotices;
+
+    const proceed = await confirmGatewayRestart({
+      hostId: host.id,
+      hostName: host.name,
+      actionLabel: 'Install bridge & restart',
+    });
+    if (!proceed || !alive) return;
+
+    installingBridgeHostId = host.id;
+    try {
+      const res = await installLocalBridgePlugin(host.id);
+      if (!alive) return;
+      hostInstallNotices = { ...hostInstallNotices, [host.id]: res.message };
+      void probeHost(host.id, true);
+      if (res.action === 'restarting_gateway' || res.action === 'already_in_progress') {
+        startPostInstallPolling(host.id);
+      }
+    } catch (err) {
+      if (!alive) return;
+      hostInstallErrors = {
+        ...hostInstallErrors,
+        [host.id]: parseCommandError(err).message,
+      };
+    } finally {
+      if (alive && installingBridgeHostId === host.id) installingBridgeHostId = null;
+    }
+  }
+
+  async function recheckBridge(host: HostView) {
+    if (recheckingBridgeHostId === host.id) return;
+    recheckingBridgeHostId = host.id;
+    try {
+      await probeHost(host.id, true);
+    } finally {
+      if (alive && recheckingBridgeHostId === host.id) recheckingBridgeHostId = null;
+    }
+  }
+
+  async function copyRemoteInstallCommand(host: HostView) {
+    const { [host.id]: _dropErr, ...rest } = copyInstallErrors;
+    copyInstallErrors = rest;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard access is unavailable in this browser.');
+      }
+      await navigator.clipboard.writeText(REMOTE_BRIDGE_INSTALL_COMMAND);
+      if (!alive) return;
+      copiedInstallHostId = host.id;
+      if (copiedInstallTimer !== null) clearTimeout(copiedInstallTimer);
+      copiedInstallTimer = setTimeout(() => {
+        if (copiedInstallHostId === host.id) copiedInstallHostId = null;
+        copiedInstallTimer = null;
+      }, 2_000);
+    } catch (err) {
+      if (!alive) return;
+      copyInstallErrors = {
+        ...copyInstallErrors,
+        [host.id]: parseCommandError(err).message,
+      };
+    }
+  }
+
   async function refreshSessionLinks() {
     if (!alive || linksInFlight) return;
     linksInFlight = true;
@@ -497,6 +616,14 @@
       if (activeUpdateTimer !== null) {
         clearInterval(activeUpdateTimer);
         activeUpdateTimer = null;
+      }
+      if (localInstallPollTimer !== null) {
+        clearInterval(localInstallPollTimer);
+        localInstallPollTimer = null;
+      }
+      if (copiedInstallTimer !== null) {
+        clearTimeout(copiedInstallTimer);
+        copiedInstallTimer = null;
       }
       inFlightHosts.clear();
       hostGenerations.clear();
@@ -1018,6 +1145,11 @@
             {@const updateView = describeHostBridgeUpdateState(rawUpdateState)}
             {@const updateActive = Boolean(updateView?.active)}
             {@const hostErr = hostUpdateErrors[host.id]}
+            {@const installNotice = hostInstallNotices[host.id]}
+            {@const installErr = hostInstallErrors[host.id]}
+            {@const copyErr = copyInstallErrors[host.id]}
+            {@const canOneClickInstall =
+              bridge.state === 'not_installed' && host.isLocal && bridge.bundledAvailable}
             <div
               class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] iris-muted"
               data-bridge-plugin
@@ -1027,7 +1159,27 @@
                 <span class="h-1.5 w-1.5 shrink-0 rounded-full {DOT[bridge.tone]}" aria-hidden="true"></span>
                 <span>{bridge.text}</span>
               </span>
-              {#if bridge.state === 'behind' && bridge.selfUpdateSupported && !updateActive}
+              {#if canOneClickInstall}
+                <button
+                  type="button"
+                  class="iris-btn-primary px-2.5 py-0.5 text-[11px] font-medium disabled:opacity-50"
+                  data-bridge-install-btn={host.id}
+                  disabled={installingBridgeHostId !== null}
+                  onclick={() => void installLocalBridge(host)}
+                >
+                  {installingBridgeHostId === host.id ? 'Installing…' : 'Install bridge'}
+                </button>
+              {:else if bridge.state === 'not_installed'}
+                <button
+                  type="button"
+                  class="iris-control px-2 py-0.5 text-[11px] disabled:opacity-50"
+                  data-bridge-recheck-btn={host.id}
+                  disabled={recheckingBridgeHostId === host.id}
+                  onclick={() => void recheckBridge(host)}
+                >
+                  {recheckingBridgeHostId === host.id ? 'Checking…' : 'Re-check'}
+                </button>
+              {:else if bridge.state === 'behind' && bridge.selfUpdateSupported && !updateActive}
                 <button
                   type="button"
                   class="iris-control px-2 py-0.5 text-[11px] font-medium"
@@ -1038,6 +1190,78 @@
                 </button>
               {/if}
             </div>
+            {#if bridge.state === 'not_installed'}
+              <div
+                class="mt-1 break-words text-[11px] leading-relaxed iris-dim"
+                data-bridge-install-info={host.id}
+              >
+                {BRIDGE_PLUGIN_INSTALL_SUMMARY}
+              </div>
+              {#if installNotice}
+                <div
+                  class="iris-tint-ok mt-1.5 rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed"
+                  role="status"
+                  data-bridge-install-notice={host.id}
+                >
+                  {installNotice}
+                </div>
+              {/if}
+              {#if installErr}
+                <div
+                  class="iris-tint-err mt-1.5 rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed"
+                  role="alert"
+                  data-bridge-install-error={host.id}
+                >
+                  {installErr}
+                </div>
+              {/if}
+              {#if !canOneClickInstall}
+                <details
+                  class="iris-card-subtle mt-1.5 rounded-lg text-xs"
+                  data-bridge-install-instructions={host.id}
+                >
+                  <summary class="cursor-pointer select-none px-2.5 py-1.5 text-[11px] font-medium iris-text">
+                    Install instructions
+                  </summary>
+                  <div class="iris-hairline-t space-y-2 px-2.5 py-2">
+                    <p class="text-[11px] leading-relaxed iris-muted">
+                      Run on this gateway host to download the official release archive, verify its
+                      SHA-256 checksum, enable the plugin, and restart Hermes:
+                    </p>
+                    <pre class="iris-input overflow-x-auto whitespace-pre-wrap break-all rounded-md px-2.5 py-2 font-mono text-[10.5px] leading-relaxed iris-text select-text"><code data-bridge-install-cmd={host.id}>{REMOTE_BRIDGE_INSTALL_COMMAND}</code></pre>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        class="iris-control px-2.5 py-1 text-[11px] font-medium"
+                        data-bridge-copy-cmd={host.id}
+                        onclick={() => void copyRemoteInstallCommand(host)}
+                      >
+                        {copiedInstallHostId === host.id ? 'Copied' : 'Copy command'}
+                      </button>
+                      <button
+                        type="button"
+                        class="iris-control px-2.5 py-1 text-[11px] disabled:opacity-50"
+                        data-bridge-recheck-inline-btn={host.id}
+                        disabled={recheckingBridgeHostId === host.id}
+                        onclick={() => void recheckBridge(host)}
+                      >
+                        {recheckingBridgeHostId === host.id ? 'Checking…' : 'Re-check'}
+                      </button>
+                    </div>
+                    {#if copyErr}
+                      <div class="iris-tint-err rounded-md px-2 py-1 text-[11px]" role="alert">
+                        {copyErr}
+                      </div>
+                    {/if}
+                    <p class="text-[11px] leading-relaxed iris-dim">
+                      For named profiles, also run
+                      <span class="font-mono iris-muted">hermes -p &lt;profile&gt; plugins enable iris-gateway-bridge</span>
+                      before restarting.
+                    </p>
+                  </div>
+                </details>
+              {/if}
+            {/if}
             {#if bridge.detail}
               <div class="mt-0.5 break-words text-[11px] leading-relaxed iris-dim" data-bridge-detail>
                 {bridge.detail}
