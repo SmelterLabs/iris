@@ -315,7 +315,7 @@ Desktop and web dispatch `fork_through_message`. A retry of the same cut after a
 
 ## Sub-agents
 
-Over a native session connection (`HostTransportMode::Native`), Iris tracks delegated sub-agents per `(agentId, sessionId)` keyed by `subagentId` (`src/lib/subagents.ts`):
+Over a native session connection (`HostTransportMode::LocalNative` or `HostTransportMode::RemoteNative`), Iris tracks delegated sub-agents per `(agentId, sessionId)` keyed by `subagentId` (`src/lib/subagents.ts`):
 
 - **Live stream:** `src-tauri/src/session_link.rs` emits all six Hermes `subagent.*` events (`spawn_requested`, `start`, `tool`, `thinking`, `progress`, `complete`) on `iris://subagent-event` before gating on an active `admission_id` (so post-turn background workers with `execution={}` are never dropped).
 - **Native RPCs and cold reopen:** `list_session_subagents` (merging live `subagent.list` with historical `plugin.iris-gateway-bridge.subagents_list` lineage rows), `get_subagent_tail`, `get_subagent_transcript` (`session.transcript` with `subagent_id` and `order: "latest"`: the newest page first, with `nextCursor` for the page before it), `steer_subagent`, and `stop_subagent` are wired in `native_gateway.rs`, `lib.rs`, `web_server.rs`, and `src/lib/ipc.ts`, degrading to `supported: false` on Legacy HTTP API hosts.

@@ -1,22 +1,19 @@
-//! Local Hermes gateway client bootstrap and long-lived ticket channel.
+//! Native Hermes gateway client bootstrap and ticket/session-token dialers.
 //!
-//! Implements the six client rules from Hermes's `gateway-ssh-clients.md` contract for
-//! gateways on this computer:
-//! 1. Probe first (`hermes gateway tickets --probe --json`). Once the probe succeeds, never
-//!    fall back silently to the `:8642` HTTP API: surface gateway refusals directly.
-//! 2. In a Windows elevated service session (`windows_service_session: true`), run
-//!    `attach --json` only (never `--start`) and guide the user to start Hermes normally.
-//! 3. Otherwise run `hermes --profile default gateway attach --start --json` on initial
-//!    connect and when re-ensuring a gone owner (bounded to 3 starts per 60 seconds).
-//! 4. Keep one long-lived `hermes --profile default gateway tickets --serve --json` process
-//!    per host and mint `interactive` tickets for the single multiplexed `/api/ws` socket
-//!    (and `native-http` tickets for native HTTP routes on `api_origin`).
-//! 5. Reconnects ask the open `--serve` process for a fresh single-use ticket (~1 ms) instead
-//!    of spawning `hermes` again; only `ticket_unavailable` or a closed pipe re-attaches.
-//! 6. One path per host connection; tickets are credentials and are never logged, stored, or
-//!    repeated in errors.
+//! Supports two isolated native transports behind `HostDialer` / `NativeHostDialer`:
+//! - **Local loopback (`CliHostDialer`):** implements the six client rules from Hermes's
+//!   `gateway-ssh-clients.md` contract (`tickets --probe`, `attach [--start]`, one long-lived
+//!   `tickets --serve --json` process, loopback-only `ws://` + `X-Hermes-Gateway-Ticket`).
+//! - **Remote HTTPS (`RemoteNativeDialer`):** authenticates against a remote Hermes gateway's
+//!   unified HTTPS webapp listener (`webapp.enabled: true`) using the stored OS-keyring session
+//!   token (`X-Hermes-Session-Token`), mints single-use 30 s gateway tickets via
+//!   `POST <base_url>/api/webapp/socket-ticket?socket=gateway`, and dials `wss://<host>/api/ws`
+//!   with `Sec-WebSocket-Protocol: hermes-gateway-v1, hermes-gateway-ticket.<ticket>`.
+//!   Never follows redirects, refuses plain `http://`, and never silently falls back to `:8642`.
 
 use super::{hermes_candidates, loopback_ws_address, AttachFn, AttachTarget, PROTOCOL};
+use crate::gateway_answers::read_body;
+use crate::secrets::SecretStore;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -34,9 +31,14 @@ pub const PROBE_ATTEMPTS: usize = 2;
 pub const ATTACH_TIMEOUT: Duration = Duration::from_secs(90);
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
 pub const TICKET_MINT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 pub const OWNER_RECOVERY_LIMIT: usize = 3;
 pub const OWNER_RECOVERY_WINDOW: Duration = Duration::from_secs(60);
 pub const MAX_TICKET_LINE_BYTES: usize = 64 * 1024;
+
+pub const GATEWAY_TICKET_HEADER: &str = "X-Hermes-Gateway-Ticket";
+pub const SESSION_TOKEN_HEADER: &str = "X-Hermes-Session-Token";
+pub const REMOTE_SOCKET_TICKET_PATH: &str = "/api/webapp/socket-ticket?socket=gateway";
 
 pub const SERVICE_SESSION_NOT_RUNNING: &str =
     "Hermes gateway is not running on this machine. Start Hermes from a normal (non-administrator) window on this machine's desktop.";
@@ -89,17 +91,72 @@ pub enum AttachVerdict {
     },
 }
 
+/// Transport mechanism for a native gateway WebSocket connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeTransportKind {
+    /// Loopback host dialed via `ws://` with local `hermes gateway tickets --serve`.
+    LocalLoopback,
+    /// Remote HTTPS host dialed via `wss://` (rustls TLS) with `X-Hermes-Session-Token`
+    /// and `POST /api/webapp/socket-ticket?socket=gateway`.
+    RemoteHttps,
+}
+
+/// Authentication mechanism attached to `native-http` requests on a native host connection.
+/// Custom `Debug` omits the credential material.
+#[derive(Clone)]
+pub enum NativeHttpAuth {
+    /// Local loopback single-use ticket (`X-Hermes-Gateway-Ticket`).
+    GatewayTicket(String),
+    /// Remote HTTPS session token from the OS credential store (`X-Hermes-Session-Token`).
+    SessionToken(String),
+}
+
+impl NativeHttpAuth {
+    pub fn header_name(&self) -> &'static str {
+        match self {
+            Self::GatewayTicket(_) => GATEWAY_TICKET_HEADER,
+            Self::SessionToken(_) => SESSION_TOKEN_HEADER,
+        }
+    }
+
+    pub fn header_value(&self) -> &str {
+        match self {
+            Self::GatewayTicket(v) | Self::SessionToken(v) => v,
+        }
+    }
+
+    /// Single-use local gateway tickets may be refreshed once if the local gateway restarted;
+    /// remote session tokens rejected with 401/403 are invalid/expired and are not retried.
+    pub fn is_retryable_on_401(&self) -> bool {
+        matches!(self, Self::GatewayTicket(_))
+    }
+
+    pub fn is_session_token(&self) -> bool {
+        matches!(self, Self::SessionToken(_))
+    }
+}
+
+impl std::fmt::Debug for NativeHttpAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::GatewayTicket(_) => f.write_str("NativeHttpAuth::GatewayTicket([redacted])"),
+            Self::SessionToken(_) => f.write_str("NativeHttpAuth::SessionToken([redacted])"),
+        }
+    }
+}
+
 /// One single-use WebSocket dial grant. Custom `Debug` omits the ticket credential.
 #[derive(Clone)]
 pub struct DialGrant {
     pub url: String,
     pub protocols: Vec<String>,
+    pub transport: NativeTransportKind,
     pub api_origin: Option<String>,
     pub instance_id: Option<String>,
     pub code_sha: Option<String>,
-    /// True once `tickets --probe` succeeded for this host (Rule 1: never fall back to `:8642`).
+    /// True once `tickets --probe` succeeded (or for explicit `RemoteNative` hosts): never fall back to `:8642`.
     pub probe_succeeded: bool,
-    /// True when the gateway is serving all host profiles on this one socket (`interactive` ticket).
+    /// True when the gateway is serving all host profiles on this one socket.
     pub multiplexed: bool,
 }
 
@@ -107,6 +164,7 @@ impl std::fmt::Debug for DialGrant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DialGrant")
             .field("url", &self.url)
+            .field("transport", &self.transport)
             .field("api_origin", &self.api_origin)
             .field("instance_id", &self.instance_id)
             .field("probe_succeeded", &self.probe_succeeded)
@@ -115,20 +173,39 @@ impl std::fmt::Debug for DialGrant {
     }
 }
 
-/// One single-use `native-http` ticket grant for `api_origin`. Custom `Debug` omits the ticket.
+/// Authentication grant for one `native-http` call to `api_origin`. Custom `Debug` omits credentials.
 #[derive(Clone)]
 pub struct HttpTicketGrant {
     pub api_origin: String,
-    pub ticket: String,
+    pub auth: NativeHttpAuth,
     pub expires_in: u64,
+}
+
+impl HttpTicketGrant {
+    pub fn gateway_ticket(api_origin: String, ticket: String, expires_in: u64) -> Self {
+        Self {
+            api_origin,
+            auth: NativeHttpAuth::GatewayTicket(ticket),
+            expires_in,
+        }
+    }
+
+    pub fn session_token(api_origin: String, token: String) -> Self {
+        Self {
+            api_origin,
+            auth: NativeHttpAuth::SessionToken(token),
+            expires_in: 0,
+        }
+    }
 }
 
 impl std::fmt::Debug for HttpTicketGrant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpTicketGrant")
             .field("api_origin", &self.api_origin)
+            .field("auth", &self.auth)
             .field("expires_in", &self.expires_in)
-            .finish_non_exhaustive()
+            .finish()
     }
 }
 
@@ -195,6 +272,153 @@ pub fn ws_url_from_api_origin(api_origin: &str) -> Option<String> {
     let ws = format!("ws://{}/api/ws", clean.strip_prefix("http://")?);
     loopback_ws_address(&ws)?;
     Some(ws)
+}
+
+/// Validates a remote native gateway base URL.
+///
+/// Strictly requires `https://` (refuses plain `http://` so remote session tokens are never
+/// transmitted in cleartext), requires a non-empty host, forbids embedded userinfo, query
+/// strings, and fragments, and trims trailing slashes.
+pub fn validate_remote_native_base_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Remote native gateway address is empty.".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| "Remote native gateway address is not a valid URL.".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err(
+            "Remote native gateway connections require an https:// address. Use HTTPS or switch this host to HTTP API (older mode) in Settings → Hosts & gateways."
+                .to_string(),
+        );
+    }
+    if parsed.host_str().map(str::is_empty).unwrap_or(true) {
+        return Err("Remote native gateway address is missing a host name.".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(
+            "Do not put credentials in the gateway URL. Store the session token in the credential store instead."
+                .to_string(),
+        );
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(
+            "Remote native gateway address cannot contain a query string or fragment.".to_string(),
+        );
+    }
+    Ok(trimmed.trim_end_matches('/').to_string())
+}
+
+/// Converts a validated remote `https://` base URL into its `wss://.../api/ws` address.
+pub fn remote_ws_url_from_base_url(base_url: &str) -> Result<String, String> {
+    let clean = validate_remote_native_base_url(base_url)?;
+    let rest = clean.strip_prefix("https://").ok_or_else(|| {
+        "Remote native gateway connections require an https:// address.".to_string()
+    })?;
+    Ok(format!("wss://{rest}/api/ws"))
+}
+
+/// Validates a remote `wss://` WebSocket URL and returns its TCP `host:port` target
+/// (preserving bracketed IPv6 literals and defaulting the port to 443).
+pub fn remote_wss_connect_target(ws_url: &str) -> Result<String, String> {
+    let parsed = reqwest::Url::parse(ws_url.trim())
+        .map_err(|_| "Remote gateway WebSocket URL could not be parsed.".to_string())?;
+    if parsed.scheme() != "wss" {
+        return Err(
+            "Remote native gateway WebSocket connections require a wss:// address.".to_string(),
+        );
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Remote gateway WebSocket URL must not contain credentials.".to_string());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(
+            "Remote gateway WebSocket URL must not contain a query string or fragment.".to_string(),
+        );
+    }
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "Remote gateway WebSocket URL is missing a host name.".to_string())?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    Ok(format!("{host}:{port}"))
+}
+
+/// Parses the JSON body of `POST /api/webapp/socket-ticket?socket=gateway`.
+/// Never repeats the ticket or raw response body in errors.
+pub fn parse_remote_socket_ticket(body: &[u8]) -> Result<(String, u64), String> {
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|_| "Remote gateway returned an unreadable socket ticket response.".to_string())?;
+    let ticket = value
+        .get("ticket")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| "Remote gateway returned an empty socket ticket.".to_string())?;
+    if !ticket
+        .bytes()
+        .all(|b| (0x21..=0x7E).contains(&b) && b != b',' && b != b';')
+    {
+        return Err(
+            "Remote gateway returned a malformed socket ticket that cannot be sent in Sec-WebSocket-Protocol."
+                .to_string(),
+        );
+    }
+    let expires_in = value
+        .get("expires_in")
+        .and_then(Value::as_u64)
+        .unwrap_or(30);
+    Ok((ticket.to_string(), expires_in))
+}
+
+/// Detects TLS certificate/handshake failures in an error chain string.
+pub(crate) fn is_tls_error_message(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("tls")
+        || lower.contains("certificate")
+        || lower.contains("unknownissuer")
+        || lower.contains("invalidcertificate")
+        || lower.contains("self-signed")
+        || lower.contains("handshake")
+        || lower.contains("rustls")
+        || lower.contains("ssl")
+}
+
+/// Classifies a `reqwest` error on a remote native request into a clean `DialError`
+/// without exposing credentials.
+pub(crate) fn classify_reqwest_error(err: &reqwest::Error, context: &str) -> DialError {
+    let mut chain = err.to_string();
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    let mut leaf: Option<String> = None;
+    while let Some(src) = cur {
+        let s = src.to_string();
+        if !chain.contains(&s) {
+            chain.push_str(": ");
+            chain.push_str(&s);
+        }
+        leaf = Some(s);
+        cur = src.source();
+    }
+    if err.is_timeout() {
+        return DialError::Retryable(format!(
+            "Remote gateway timed out ({context})."
+        ));
+    }
+    if is_tls_error_message(&chain) {
+        let detail = leaf.unwrap_or_else(|| "TLS handshake failed".to_string());
+        return DialError::Refused(format!(
+            "TLS verification failed for remote gateway ({context}): {detail}"
+        ));
+    }
+    if err.is_connect() {
+        let detail = leaf.unwrap_or_else(|| "connection failed".to_string());
+        return DialError::Retryable(format!(
+            "Could not connect to remote gateway ({context}): {detail}"
+        ));
+    }
+    let detail = leaf.unwrap_or_else(|| err.to_string());
+    DialError::Retryable(format!(
+        "Remote gateway request failed ({context}): {detail}"
+    ))
 }
 
 fn last_json_object(stdout: &str) -> Option<Value> {
@@ -615,6 +839,19 @@ pub trait HostDialer: Send + Sync {
     fn mint_http(&self, profile: Option<String>) -> MintHttpFuture;
     fn probe_succeeded(&self) -> bool;
     fn invalidate_channel(&self);
+    fn transport_kind(&self) -> NativeTransportKind {
+        NativeTransportKind::LocalLoopback
+    }
+    /// Optional HTTP client override used by `HostLink::native_http` (for `RemoteNative`,
+    /// guarantees `redirect(Policy::none())` and enables test-only TLS roots).
+    fn http_client_override(&self) -> Option<&reqwest::Client> {
+        None
+    }
+    /// Optional WebSocket TLS connector override (production returns `None` so
+    /// `tokio-tungstenite` uses standard rustls + webpki-roots).
+    fn tls_connector(&self) -> Option<tokio_tungstenite::Connector> {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -963,6 +1200,7 @@ impl HostDialer for CliHostDialer {
             Ok(DialGrant {
                 url,
                 protocols,
+                transport: NativeTransportKind::LocalLoopback,
                 api_origin: Some(endpoint.api_origin),
                 instance_id: Some(endpoint.instance_id),
                 code_sha: endpoint.code_sha,
@@ -986,11 +1224,11 @@ impl HostDialer for CliHostDialer {
             .await
             .map_err(|_| DialError::Retryable("Hermes ticket request timed out".into()))?
             .map_err(|_| DialError::Retryable("Hermes ticket task stopped unexpectedly".into()))??;
-            Ok(HttpTicketGrant {
-                api_origin: endpoint.api_origin,
+            Ok(HttpTicketGrant::gateway_ticket(
+                endpoint.api_origin,
                 ticket,
                 expires_in,
-            })
+            ))
         })
     }
 
@@ -1004,6 +1242,251 @@ impl HostDialer for CliHostDialer {
     fn invalidate_channel(&self) {
         if let Ok(mut s) = self.state.lock() {
             s.serve = None;
+        }
+    }
+}
+
+/// Remote HTTPS native gateway dialer.
+///
+/// Authenticates against a remote Hermes gateway running the unified Webapp/HTTPS listener
+/// (`webapp.enabled: true`):
+/// - REST routes (`native-http`) send `X-Hermes-Session-Token: <token>` with no redirects.
+/// - Each WebSocket connect mints a fresh single-use 30 s gateway ticket via
+///   `POST <base_url>/api/webapp/socket-ticket?socket=gateway` and redeems it via
+///   `Sec-WebSocket-Protocol: hermes-gateway-v1, hermes-gateway-ticket.<ticket>` over `wss://`.
+/// - Strictly refuses plain `http://` URLs and redirects, and never falls back to `:8642`.
+pub struct RemoteNativeDialer {
+    base_url: String,
+    secret_ref: String,
+    secrets: Arc<dyn SecretStore>,
+    http: reqwest::Client,
+    #[cfg(test)]
+    test_tls_connector: Option<tokio_tungstenite::Connector>,
+}
+
+impl RemoteNativeDialer {
+    pub fn new(base_url: String, secret_ref: String, secrets: Arc<dyn SecretStore>) -> Self {
+        let http = crate::loopback::configure_client(reqwest::Client::builder())
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(REMOTE_CONNECT_TIMEOUT)
+            .build()
+            .expect("remote native reqwest client builds");
+        Self {
+            base_url,
+            secret_ref,
+            secrets,
+            http,
+            #[cfg(test)]
+            test_tls_connector: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_test_tls(
+        base_url: String,
+        secret_ref: String,
+        secrets: Arc<dyn SecretStore>,
+        http: reqwest::Client,
+        tls_connector: tokio_tungstenite::Connector,
+    ) -> Self {
+        Self {
+            base_url,
+            secret_ref,
+            secrets,
+            http,
+            test_tls_connector: Some(tls_connector),
+        }
+    }
+
+    fn resolve_session_token(
+        secrets: &dyn SecretStore,
+        secret_ref: &str,
+    ) -> Result<String, DialError> {
+        let raw = secrets.get_secret(secret_ref).map_err(|e| {
+            DialError::Refused(format!(
+                "Could not read the remote gateway session token from the credential store ({e})."
+            ))
+        })?;
+        match raw.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+            Some(token) => Ok(token),
+            None => Err(DialError::Refused(
+                "This remote native gateway needs a session token. Save the gateway's session token in Settings → Hosts & gateways."
+                    .to_string(),
+            )),
+        }
+    }
+}
+
+impl HostDialer for RemoteNativeDialer {
+    fn dial_ws(&self) -> DialWsFuture {
+        let base_url = self.base_url.clone();
+        let secret_ref = self.secret_ref.clone();
+        let secrets = Arc::clone(&self.secrets);
+        let http = self.http.clone();
+        Box::pin(async move {
+            let clean_base =
+                validate_remote_native_base_url(&base_url).map_err(DialError::Refused)?;
+            let ws_url =
+                remote_ws_url_from_base_url(&clean_base).map_err(DialError::Refused)?;
+            let token = Self::resolve_session_token(secrets.as_ref(), &secret_ref)?;
+            let ticket_url = format!("{clean_base}{REMOTE_SOCKET_TICKET_PATH}");
+            let req = http
+                .post(&ticket_url)
+                .header(SESSION_TOKEN_HEADER, &token)
+                .timeout(TICKET_MINT_TIMEOUT);
+            let resp = crate::loopback::send(req)
+                .await
+                .map_err(|err| classify_reqwest_error(&err, "POST /api/webapp/socket-ticket"))?;
+
+            let status = resp.status().as_u16();
+            if resp.status().is_redirection() {
+                return Err(DialError::Refused(format!(
+                    "Remote gateway returned an unexpected redirect (HTTP {status}) when minting a session ticket. Redirects are not allowed for remote native connections; configure the final https:// address directly."
+                )));
+            }
+            if matches!(status, 401 | 403) {
+                return Err(DialError::Refused(format!(
+                    "Remote gateway rejected the session token (HTTP {status}). Check or update the session token in Settings → Hosts & gateways."
+                )));
+            }
+            if matches!(status, 404 | 405) {
+                return Err(DialError::Refused(format!(
+                    "Remote gateway does not have the native webapp listener enabled (HTTP {status}). Enable `webapp.enabled: true` on the remote Hermes gateway and point Iris at its HTTPS webapp address, or switch this host to HTTP API (older mode) in Settings → Hosts & gateways."
+                )));
+            }
+            if !(200..300).contains(&status) {
+                if status == 429 || status >= 500 {
+                    return Err(DialError::Retryable(format!(
+                        "Remote gateway is temporarily unavailable while minting a session ticket (HTTP {status})."
+                    )));
+                }
+                return Err(DialError::Refused(format!(
+                    "Remote gateway refused the session ticket request (HTTP {status})."
+                )));
+            }
+
+            let body = read_body(resp, MAX_TICKET_LINE_BYTES)
+                .await
+                .map_err(|_| {
+                    DialError::Refused(
+                        "Remote gateway returned an oversized or unreadable socket ticket response."
+                            .to_string(),
+                    )
+                })?;
+            let (ticket, _expires_in) =
+                parse_remote_socket_ticket(&body).map_err(DialError::Refused)?;
+
+            let protocols = vec![
+                PROTOCOL.to_string(),
+                format!("hermes-gateway-ticket.{ticket}"),
+            ];
+            Ok(DialGrant {
+                url: ws_url,
+                protocols,
+                transport: NativeTransportKind::RemoteHttps,
+                api_origin: Some(clean_base),
+                instance_id: None,
+                code_sha: None,
+                probe_succeeded: true,
+                multiplexed: true,
+            })
+        })
+    }
+
+    fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
+        let base_url = self.base_url.clone();
+        let secret_ref = self.secret_ref.clone();
+        let secrets = Arc::clone(&self.secrets);
+        Box::pin(async move {
+            let clean_base =
+                validate_remote_native_base_url(&base_url).map_err(DialError::Refused)?;
+            let token = Self::resolve_session_token(secrets.as_ref(), &secret_ref)?;
+            Ok(HttpTicketGrant::session_token(clean_base, token))
+        })
+    }
+
+    fn probe_succeeded(&self) -> bool {
+        // Explicit RemoteNative hosts must never silently fall back to :8642 HTTP API.
+        true
+    }
+
+    fn invalidate_channel(&self) {}
+
+    fn transport_kind(&self) -> NativeTransportKind {
+        NativeTransportKind::RemoteHttps
+    }
+
+    fn http_client_override(&self) -> Option<&reqwest::Client> {
+        Some(&self.http)
+    }
+
+    fn tls_connector(&self) -> Option<tokio_tungstenite::Connector> {
+        #[cfg(test)]
+        {
+            self.test_tls_connector.clone()
+        }
+        #[cfg(not(test))]
+        {
+            None
+        }
+    }
+}
+
+/// Clean transport enum uniting the two production native gateway dialers (`LocalNative` and
+/// `RemoteNative`) so `HostLink` runs the exact same JSON-RPC `/api/ws` loop and `native-http`
+/// path for both.
+pub enum NativeHostDialer {
+    Local(CliHostDialer),
+    Remote(RemoteNativeDialer),
+}
+
+impl HostDialer for NativeHostDialer {
+    fn dial_ws(&self) -> DialWsFuture {
+        match self {
+            Self::Local(d) => d.dial_ws(),
+            Self::Remote(d) => d.dial_ws(),
+        }
+    }
+
+    fn mint_http(&self, profile: Option<String>) -> MintHttpFuture {
+        match self {
+            Self::Local(d) => d.mint_http(profile),
+            Self::Remote(d) => d.mint_http(profile),
+        }
+    }
+
+    fn probe_succeeded(&self) -> bool {
+        match self {
+            Self::Local(d) => d.probe_succeeded(),
+            Self::Remote(d) => d.probe_succeeded(),
+        }
+    }
+
+    fn invalidate_channel(&self) {
+        match self {
+            Self::Local(d) => d.invalidate_channel(),
+            Self::Remote(d) => d.invalidate_channel(),
+        }
+    }
+
+    fn transport_kind(&self) -> NativeTransportKind {
+        match self {
+            Self::Local(d) => d.transport_kind(),
+            Self::Remote(d) => d.transport_kind(),
+        }
+    }
+
+    fn http_client_override(&self) -> Option<&reqwest::Client> {
+        match self {
+            Self::Local(d) => d.http_client_override(),
+            Self::Remote(d) => d.http_client_override(),
+        }
+    }
+
+    fn tls_connector(&self) -> Option<tokio_tungstenite::Connector> {
+        match self {
+            Self::Local(d) => d.tls_connector(),
+            Self::Remote(d) => d.tls_connector(),
         }
     }
 }
@@ -1029,6 +1512,7 @@ impl HostDialer for LegacyAttachDialer {
             Ok(DialGrant {
                 url: grant.url,
                 protocols: grant.protocols,
+                transport: NativeTransportKind::LocalLoopback,
                 api_origin: None,
                 instance_id: None,
                 code_sha: None,

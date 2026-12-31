@@ -15,8 +15,10 @@ use crate::private_files::lock_for_change;
 use crate::secrets::SecretStore;
 use crate::session_link::hermes_candidates;
 use crate::session_link::ticket_client::{
-    parse_attach_verdict, parse_probe, parse_serve_hello, parse_ticket_reply, AttachVerdict,
-    HelloVerdict, ProbeOutcome, TicketReply, SERVICE_SESSION_NOT_RUNNING,
+    parse_attach_verdict, parse_probe, parse_remote_socket_ticket, parse_serve_hello,
+    parse_ticket_reply, AttachVerdict, HelloVerdict, ProbeOutcome, TicketReply,
+    MAX_TICKET_LINE_BYTES, REMOTE_SOCKET_TICKET_PATH, SERVICE_SESSION_NOT_RUNNING,
+    SESSION_TOKEN_HEADER,
 };
 use crate::AppState;
 use reqwest::header::AUTHORIZATION;
@@ -374,6 +376,24 @@ fn clean_host_input(
         }
     }
 
+    let session_connection = input
+        .session_connection
+        .as_deref()
+        .map(SessionConnection::parse)
+        .unwrap_or(SessionConnection::Auto);
+
+    if session_connection == SessionConnection::Native
+        && !base_url.is_empty()
+        && !is_local_base_url(&base_url)
+        && !base_url.to_ascii_lowercase().starts_with("https://")
+    {
+        push_field(
+            &mut errors,
+            "baseUrl",
+            "Remote native gateway connections require an https:// address.",
+        );
+    }
+
     if !errors.is_empty() {
         return Err(SettingsError::from_fields(errors));
     }
@@ -383,10 +403,7 @@ fn clean_host_input(
         hermes_home: clean_optional(input.hermes_home.as_deref()),
         gateway_restart_command: clean_optional(input.gateway_restart_command.as_deref()),
         gateway_restart_timeout_secs: input.gateway_restart_timeout_secs,
-        session_connection: match input.session_connection.as_deref().map(str::trim) {
-            Some(value) if value.eq_ignore_ascii_case("api") => SessionConnection::Api,
-            _ => SessionConnection::Auto,
-        },
+        session_connection,
     })
 }
 
@@ -1983,25 +2000,155 @@ pub(crate) async fn test_host_connection_with(
     };
     let saved_host = host_id.and_then(|id| cfg.hosts.iter().find(|h| h.id == id));
     let effective_conn = match session_connection.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(v) if v.eq_ignore_ascii_case("api") => SessionConnection::Api,
-        Some(_) => SessionConnection::Auto,
+        Some(v) => SessionConnection::parse(v),
         None => saved_host
             .map(|h| h.session_connection)
             .unwrap_or(SessionConnection::Auto),
     };
     let env_forces_api = std::env::var("IRIS_SESSION_CONNECTION")
         .is_ok_and(|v| v.trim().eq_ignore_ascii_case("api"));
-    let is_native = effective_conn != SessionConnection::Api
-        && is_local_base_url(&base)
-        && !env_forces_api;
+    let is_local = is_local_base_url(&base);
 
-    if is_native {
+    if !env_forces_api && effective_conn != SessionConnection::Api && is_local {
         let effective_home = clean_optional(hermes_home)
             .or_else(|| saved_host.and_then(|h| clean_optional(h.hermes_home.as_deref())));
         return probe_native_connection_with(client, effective_home.as_deref(), prober).await;
     }
 
+    if !env_forces_api && effective_conn == SessionConnection::Native && !is_local {
+        return probe_remote_native_connection(client, secrets, cfg, &base, entered_token, host_id)
+            .await;
+    }
+
     test_connection(client, secrets, cfg, &base, entered_token, host_id).await
+}
+
+/// Tests a remote native gateway (`https://` + `X-Hermes-Session-Token` +
+/// `POST /api/webapp/socket-ticket?socket=gateway`) without following redirects and without
+/// sending a saved token to a different address.
+async fn probe_remote_native_connection(
+    client: &Client,
+    secrets: &dyn SecretStore,
+    cfg: &IrisConfig,
+    base_url: &str,
+    entered: Option<&str>,
+    host_id: Option<&str>,
+) -> ConnectionTestResult {
+    if !base_url.to_ascii_lowercase().starts_with("https://") {
+        return ConnectionTestResult::with_mode(
+            ConnectionOutcome::InvalidUrl,
+            "Remote native gateway connections require an https:// address. Use HTTPS or switch this host to HTTP API (older mode).",
+            "native",
+        );
+    }
+    let entered = entered.filter(|t| !t.trim().is_empty());
+    let saved = cfg
+        .hosts
+        .iter()
+        .find(|h| entered.is_none() && Some(h.id.as_str()) == host_id)
+        .and_then(|h| Some((h, secrets.get_secret(&h.secret_ref).ok().flatten()?)));
+    let same_address = saved
+        .as_ref()
+        .is_some_and(|(h, _)| canonical_address(&h.base_url) == canonical_address(base_url));
+    let token = match &saved {
+        Some((_, token)) if same_address => Some(token.as_str()),
+        _ => entered,
+    };
+    let Some(token) = token else {
+        let message = if saved.is_some() && !same_address {
+            "The saved session token belongs to the saved address and was not sent. Enter the session token for this address."
+        } else {
+            "This remote native gateway needs a session token."
+        };
+        return ConnectionTestResult::with_mode(ConnectionOutcome::TokenRequired, message, "native");
+    };
+    let ticket_url = format!(
+        "{}{REMOTE_SOCKET_TICKET_PATH}",
+        base_url.trim_end_matches('/')
+    );
+    let req = client
+        .post(&ticket_url)
+        .header(SESSION_TOKEN_HEADER, token);
+    let resp = match crate::loopback::send(req).await {
+        Ok(resp) => resp,
+        Err(err) => {
+            let classified =
+                crate::session_link::ticket_client::classify_reqwest_error(&err, "socket-ticket");
+            let outcome = if matches!(
+                classified,
+                crate::session_link::ticket_client::DialError::Refused(_)
+            ) {
+                ConnectionOutcome::Refused
+            } else {
+                ConnectionOutcome::Unreachable
+            };
+            return ConnectionTestResult::with_mode(outcome, classified.message(), "native");
+        }
+    };
+    let status = resp.status();
+    if status.is_redirection() {
+        return ConnectionTestResult::with_mode(
+            ConnectionOutcome::Refused,
+            format!(
+                "Remote gateway returned an unexpected redirect (HTTP {}). Redirects are not allowed for remote native connections; enter the final https:// address directly.",
+                status.as_u16()
+            ),
+            "native",
+        );
+    }
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        let mut res = ConnectionTestResult::with_mode(
+            ConnectionOutcome::TokenRejected,
+            format!(
+                "Remote gateway rejected the session token (HTTP {}). Check or update the session token.",
+                status.as_u16()
+            ),
+            "native",
+        );
+        res.token_checked = true;
+        return res;
+    }
+    if matches!(status, StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED) {
+        return ConnectionTestResult::with_mode(
+            ConnectionOutcome::NativeUnsupportedUseHttp,
+            format!(
+                "Remote gateway does not have the native webapp listener enabled (HTTP {}). Enable `webapp.enabled: true` on the remote Hermes gateway or switch this host to HTTP API (older mode).",
+                status.as_u16()
+            ),
+            "native",
+        );
+    }
+    if !status.is_success() {
+        return ConnectionTestResult::with_mode(
+            ConnectionOutcome::Refused,
+            format!(
+                "Remote gateway refused the native session ticket request (HTTP {}).",
+                status.as_u16()
+            ),
+            "native",
+        );
+    }
+    match crate::gateway_answers::read_body(resp, MAX_TICKET_LINE_BYTES).await {
+        Ok(bytes) => match parse_remote_socket_ticket(&bytes) {
+            Ok(_) => {
+                let mut res = ConnectionTestResult::with_mode(
+                    ConnectionOutcome::NativeReady,
+                    "Remote native gateway connection is ready.",
+                    "native",
+                );
+                res.token_checked = true;
+                res
+            }
+            Err(reason) => {
+                ConnectionTestResult::with_mode(ConnectionOutcome::Refused, reason, "native")
+            }
+        },
+        Err(_) => ConnectionTestResult::with_mode(
+            ConnectionOutcome::Refused,
+            "Remote gateway returned an unreadable or oversized socket ticket response.",
+            "native",
+        ),
+    }
 }
 
 /// Tests an address for the host `host_id`, or for a new one. With no token entered, the host's
@@ -2174,7 +2321,7 @@ async fn discover_host_profiles(
 
     let mut gateway_profiles: Vec<String> = Vec::new();
     match host.transport_mode() {
-        HostTransportMode::Native => {
+        HostTransportMode::LocalNative | HostTransportMode::RemoteNative => {
             if let Some(host_link) = state.links.host_link(cfg, &host.id) {
                 if let Ok(resp) = host_link
                     .native_http(
@@ -2423,6 +2570,7 @@ pub fn update_host_checked<E>(
         if let Ok(cfg) = current_config(state) {
             forget_host_token(state.gateway.secret_store().as_ref(), &cfg, &before);
         }
+        state.links.invalidate_host(host_id);
         snapshot
     }))
 }
@@ -2448,6 +2596,7 @@ pub fn settings_remove_host(
         if let Ok(cfg) = current_config(&state) {
             forget_host_token(secrets.as_ref(), &cfg, &removed);
         }
+        state.links.invalidate_host(&host_id);
         ((), snapshot)
     })?;
     Ok(snapshot)
@@ -2464,6 +2613,7 @@ pub fn settings_set_host_token(
     let host = find_host(&cfg, &host_id)?;
     require_address(&host, base_url.as_deref())?;
     store_host_token(state.gateway.secret_store().as_ref(), &host, &token)?;
+    state.links.invalidate_host(&host_id);
     state.emit_event(CONFIG_CHANGED_EVENT, &cfg);
     Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
 }
@@ -2485,6 +2635,7 @@ pub fn settings_clear_host_token(
         .secret_store()
         .delete_secret(&host.secret_ref)
         .map_err(|e| SettingsError::general(e.to_string()))?;
+    state.links.invalidate_host(&host_id);
     state.emit_event(CONFIG_CHANGED_EVENT, &cfg);
     Ok(build_snapshot(&cfg, state.gateway.secret_store().as_ref()))
 }

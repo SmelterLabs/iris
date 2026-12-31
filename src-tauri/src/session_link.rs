@@ -21,7 +21,7 @@
 
 pub mod ticket_client;
 
-use crate::config::IrisConfig;
+use crate::config::{HostConfig, HostTransportMode, IrisConfig};
 use crate::deploy::is_local_base_url;
 use crate::gateway::{GatewayError, SseFrame};
 use crate::gateway_answers::{parse_json, read_body, MAX_MESSAGES_BYTES, MAX_SESSION_ID_BYTES};
@@ -32,6 +32,7 @@ use crate::gateway_contract::{
     SessionEventsSinceParams, SessionInterruptParams, SessionListParams, SessionMutateParams,
     SessionResumeParams, SessionStatsParams, SessionSteerParams,
 };
+use crate::secrets::{MemorySecretStore, SecretStore};
 use crate::{EventEmitter, RunStreamPayload};
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
@@ -45,7 +46,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ticket_client::{
-    CliHostDialer, DialError, HostDialer, HttpTicketGrant, LegacyAttachDialer,
+    classify_reqwest_error, is_tls_error_message, remote_wss_connect_target, CliHostDialer,
+    DialError, HostDialer, HttpTicketGrant, LegacyAttachDialer, NativeHostDialer,
+    NativeTransportKind, RemoteNativeDialer,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -1434,9 +1437,36 @@ impl SessionOpLocks {
     }
 }
 
+/// Transport fingerprint for one native `HostLink`. Any change to a host's transport mode,
+/// base URL, credential reference, or Hermes home replaces the cached `HostLink`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostDialSpec {
+    pub host_id: String,
+    pub transport_mode: HostTransportMode,
+    pub base_url: String,
+    pub secret_ref: String,
+    pub hermes_home: Option<String>,
+}
+
+impl HostDialSpec {
+    pub fn from_host(host: &HostConfig) -> Self {
+        Self {
+            host_id: host.id.clone(),
+            transport_mode: host.transport_mode(),
+            base_url: host.base_url.trim().trim_end_matches('/').to_string(),
+            secret_ref: host.secret_ref.clone(),
+            hermes_home: host
+                .hermes_home
+                .clone()
+                .filter(|h| !h.trim().is_empty()),
+        }
+    }
+}
+
 pub struct HostLink {
     host_id: String,
     hermes_home: Option<String>,
+    dial_spec: Option<HostDialSpec>,
     emitter: EventEmitter,
     dialer: Arc<dyn HostDialer>,
     version: String,
@@ -1444,6 +1474,7 @@ pub struct HostLink {
     conn: tokio::sync::Mutex<Option<Arc<Conn>>>,
     ops: SessionOpLocks,
     state: Mutex<HostState>,
+    stopped: AtomicBool,
     ids: AtomicU64,
     conn_ids: AtomicU64,
     /// Optional test override for the installed Hermes OpenRPC contract JSON text.
@@ -1465,6 +1496,7 @@ impl HostLink {
         Self {
             host_id: host_id.to_string(),
             hermes_home,
+            dial_spec: None,
             emitter,
             dialer,
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1476,6 +1508,7 @@ impl HostLink {
             conn: tokio::sync::Mutex::new(None),
             ops: SessionOpLocks::new(),
             state: Mutex::new(HostState::default()),
+            stopped: AtomicBool::new(false),
             ids: AtomicU64::new(1),
             conn_ids: AtomicU64::new(1),
             contract_override: Mutex::new(None),
@@ -1483,6 +1516,39 @@ impl HostLink {
             model_events: Mutex::new(HashMap::new()),
             model_event_seq: AtomicU64::new(0),
         }
+    }
+
+    pub fn with_spec(
+        spec: HostDialSpec,
+        emitter: EventEmitter,
+        dialer: Arc<dyn HostDialer>,
+    ) -> Self {
+        let mut link = Self::new(&spec.host_id, spec.hermes_home.clone(), emitter, dialer);
+        link.dial_spec = Some(spec);
+        link
+    }
+
+    fn matches_spec(&self, spec: &HostDialSpec) -> bool {
+        self.dial_spec.as_ref() == Some(spec)
+    }
+
+    /// Permanently tears down this host link (e.g. when the host URL, token, or transport mode
+    /// changes) and prevents background reconnect attempts from respawning.
+    pub fn shutdown(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.dialer.invalidate_channel();
+        if let Ok(mut slot) = self.conn.try_lock() {
+            if let Some(conn) = slot.take() {
+                conn.fail_all();
+                let _ = conn.tx.send(String::new());
+            }
+        }
+        let mut state = self.lock();
+        state.connected = false;
+        state.connecting = false;
+        state.recovering = false;
+        state.unavailable = None;
+        state.refusal = None;
     }
 
     pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, HostState> {
@@ -1503,6 +1569,11 @@ impl HostLink {
             if let Some(overridden) = slot.as_ref() {
                 return overridden.clone();
             }
+        }
+        // Remote gateways live on another computer; never read this computer's local Hermes
+        // OpenRPC contract file for a remote host.
+        if self.dialer.transport_kind() == NativeTransportKind::RemoteHttps {
+            return None;
         }
         gateway_contract::read_installed_openrpc(self.hermes_home.as_deref())
     }
@@ -1594,9 +1665,11 @@ impl HostLink {
         conn.call(method, params, timeout).await
     }
 
-    /// Sends one ticket-authenticated `native-http` request directly to this local gateway's
-    /// loopback `api_origin` (`X-Hermes-Gateway-Ticket`, NO `Origin` header, never port `:8642`).
-    /// Retries once on HTTP 401 by refreshing the `tickets --serve` channel.
+    /// Sends one authenticated `native-http` request to this host's native gateway origin:
+    /// - `LocalNative`: loopback `api_origin` with `X-Hermes-Gateway-Ticket` (retries once on 401
+    ///   or transport error by refreshing `tickets --serve`).
+    /// - `RemoteNative`: remote `https://` base URL with `X-Hermes-Session-Token` (no redirects,
+    ///   bounded body/timeout, clean 401/403/404/405/TLS error reporting, never touches `:8642`).
     pub async fn native_http(
         self: &Arc<Self>,
         http: &reqwest::Client,
@@ -1607,13 +1680,14 @@ impl HostLink {
         if_none_match: Option<&str>,
         timeout: Duration,
     ) -> Result<NativeHttpResponse, LinkError> {
+        let client = self.dialer.http_client_override().unwrap_or(http);
         for attempt in 0..2 {
             let grant = self.mint_http_ticket(profile).await?;
             let origin = grant.api_origin.trim_end_matches('/');
             let url = format!("{origin}{path_and_query}");
-            let mut req = http
+            let mut req = client
                 .request(method.clone(), &url)
-                .header("X-Hermes-Gateway-Ticket", &grant.ticket)
+                .header(grant.auth.header_name(), grant.auth.header_value())
                 .timeout(timeout);
             if let Some(etag) = if_none_match {
                 req = req.header("If-None-Match", etag);
@@ -1625,11 +1699,22 @@ impl HostLink {
             }
             let resp = match crate::loopback::send(req).await {
                 Ok(resp) => resp,
-                Err(_) if attempt == 0 => {
-                    // Transport error (e.g. gateway restarted on a new ephemeral loopback port):
+                Err(_) if attempt == 0 && grant.auth.is_retryable_on_401() => {
+                    // Transport error (e.g. local gateway restarted on a new ephemeral loopback port):
                     // drop the stale `tickets --serve` channel and re-attach once.
                     self.dialer.invalidate_channel();
                     continue;
+                }
+                Err(err) if grant.auth.is_session_token() => {
+                    return match classify_reqwest_error(&err, path_and_query) {
+                        DialError::Refused(reason) => Err(LinkError::Refused {
+                            reason,
+                            data: json!({ "permanent": true }),
+                        }),
+                        DialError::Retryable(reason) | DialError::Unsupported(reason) => {
+                            Err(LinkError::Other(reason))
+                        }
+                    };
                 }
                 Err(_) => {
                     return Err(LinkError::Other(format!(
@@ -1638,9 +1723,38 @@ impl HostLink {
                 }
             };
             let status = resp.status().as_u16();
-            if status == 401 && attempt == 0 {
+            // HTTP 304 Not Modified is the ETag cache hit response, not a redirect.
+            if resp.status().is_redirection() && status != 304 {
+                return Err(LinkError::Refused {
+                    reason: format!(
+                        "Gateway returned an unexpected redirect (HTTP {status}) ({path_and_query}). Redirects are not allowed for native gateway requests."
+                    ),
+                    data: json!({ "status": status, "permanent": true }),
+                });
+            }
+            if status == 401 && attempt == 0 && grant.auth.is_retryable_on_401() {
                 self.dialer.invalidate_channel();
                 continue;
+            }
+            if grant.auth.is_session_token() {
+                if matches!(status, 401 | 403) {
+                    return Err(LinkError::Refused {
+                        reason: format!(
+                            "Remote gateway rejected the session token (HTTP {status}) ({path_and_query}). Check or update the session token in Settings → Hosts & gateways."
+                        ),
+                        data: json!({ "status": status, "permanent": true }),
+                    });
+                }
+                let is_status_route =
+                    path_and_query == "/api/status" || path_and_query.starts_with("/api/status?");
+                if status == 405 || (status == 404 && is_status_route) {
+                    return Err(LinkError::Refused {
+                        reason: format!(
+                            "Remote gateway does not have the native webapp listener enabled (HTTP {status}) ({path_and_query}). Enable `webapp.enabled: true` on the remote Hermes gateway or switch this host to HTTP API (older mode) in Settings → Hosts & gateways."
+                        ),
+                        data: json!({ "status": status, "permanent": true }),
+                    });
+                }
             }
             let etag = resp
                 .headers()
@@ -1794,8 +1908,8 @@ impl HostLink {
         }
     }
 
-    /// Mints a fresh single-use `native-http` ticket from this host's open `tickets --serve`
-    /// process (ready for Phase 2 native-http requests).
+    /// Mints a fresh single-use `native-http` ticket (for `LocalNative`) or resolves the stored
+    /// session token (for `RemoteNative`).
     pub async fn mint_http_ticket(
         &self,
         profile: Option<&str>,
@@ -1805,7 +1919,11 @@ impl HostLink {
             .await
             .map_err(|err| match err {
                 DialError::Unsupported(m) => LinkError::Unavailable(m),
-                DialError::Refused(m) | DialError::Retryable(m) => LinkError::Refused {
+                DialError::Refused(m) => LinkError::Refused {
+                    reason: m,
+                    data: json!({ "permanent": true }),
+                },
+                DialError::Retryable(m) => LinkError::Refused {
                     reason: m,
                     data: Value::Null,
                 },
@@ -1817,6 +1935,9 @@ impl HostLink {
     }
 
     async fn connection(self: &Arc<Self>) -> Result<Arc<Conn>, LinkError> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err(LinkError::Closed);
+        }
         let mut slot = self.conn.lock().await;
         if let Some(conn) = slot.as_ref() {
             if conn.alive.load(Ordering::SeqCst) {
@@ -1865,20 +1986,17 @@ impl HostLink {
                 state.connected = false;
                 state.connected_at = None;
                 if probe_ok {
-                    // Rule 1: once probe succeeded, never fall back silently to HTTP API.
+                    // Rule 1 / RemoteNative isolation: never fall back silently to HTTP API.
                     state.probe_succeeded = true;
-                    let reason = match &err {
-                        LinkError::Refused { reason, .. } => reason.clone(),
-                        LinkError::Unavailable(reason) => reason.clone(),
-                        other => other.to_string(),
+                    let (reason, data) = match err {
+                        LinkError::Refused { reason, data } => (reason, data),
+                        LinkError::Unavailable(reason) => (reason, Value::Null),
+                        other => (other.to_string(), Value::Null),
                     };
                     state.refusal = Some(reason.clone());
                     state.unavailable =
                         Some((Instant::now() + REFUSAL_RETRY_AFTER, reason.clone()));
-                    Err(LinkError::Refused {
-                        reason,
-                        data: Value::Null,
-                    })
+                    Err(LinkError::Refused { reason, data })
                 } else {
                     let reason = match &err {
                         LinkError::Unavailable(reason) => reason.clone(),
@@ -1895,11 +2013,20 @@ impl HostLink {
     async fn dial(self: &Arc<Self>) -> Result<Arc<Conn>, LinkError> {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         use tokio_tungstenite::tungstenite::http::HeaderValue;
-        use tokio_tungstenite::tungstenite::Message;
+        use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
+        let is_remote = self.dialer.transport_kind() == NativeTransportKind::RemoteHttps;
         let grant = self.dialer.dial_ws().await.map_err(|err| match err {
             DialError::Unsupported(m) => LinkError::Unavailable(m),
-            DialError::Refused(m) | DialError::Retryable(m) => LinkError::Refused {
+            DialError::Refused(m) => LinkError::Refused {
+                reason: m,
+                data: if is_remote {
+                    json!({ "permanent": true })
+                } else {
+                    Value::Null
+                },
+            },
+            DialError::Retryable(m) => LinkError::Refused {
                 reason: m,
                 data: Value::Null,
             },
@@ -1907,30 +2034,70 @@ impl HostLink {
         if grant.probe_succeeded {
             self.lock().probe_succeeded = true;
         }
-        let address = loopback_ws_address(&grant.url).ok_or_else(|| {
-            LinkError::Unavailable("the gateway's session connection is not on this computer".into())
-        })?;
-        let stream = match tokio::time::timeout(
-            Duration::from_secs(8),
-            crate::loopback::connect_loopback(&address),
-        )
-        .await
-        {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(e)) => {
-                // Gateway may have restarted on a new ephemeral port; drop stale ticket channel.
-                self.dialer.invalidate_channel();
-                return Err(LinkError::Unavailable(format!(
-                    "the gateway's session connection could not be reached ({e})"
-                )));
+
+        let (stream, connector) = match grant.transport {
+            NativeTransportKind::LocalLoopback => {
+                let address = loopback_ws_address(&grant.url).ok_or_else(|| {
+                    LinkError::Unavailable(
+                        "the gateway's session connection is not on this computer".into(),
+                    )
+                })?;
+                let stream = match tokio::time::timeout(
+                    Duration::from_secs(8),
+                    crate::loopback::connect_loopback(&address),
+                )
+                .await
+                {
+                    Ok(Ok(stream)) => stream,
+                    Ok(Err(e)) => {
+                        // Gateway may have restarted on a new ephemeral port; drop stale ticket channel.
+                        self.dialer.invalidate_channel();
+                        return Err(LinkError::Unavailable(format!(
+                            "the gateway's session connection could not be reached ({e})"
+                        )));
+                    }
+                    Err(_) => {
+                        self.dialer.invalidate_channel();
+                        return Err(LinkError::Unavailable(
+                            "the gateway's session connection did not answer".into(),
+                        ));
+                    }
+                };
+                (stream, Some(tokio_tungstenite::Connector::Plain))
             }
-            Err(_) => {
-                self.dialer.invalidate_channel();
-                return Err(LinkError::Unavailable(
-                    "the gateway's session connection did not answer".into(),
-                ));
+            NativeTransportKind::RemoteHttps => {
+                let target = remote_wss_connect_target(&grant.url).map_err(|reason| {
+                    LinkError::Refused {
+                        reason,
+                        data: json!({ "permanent": true }),
+                    }
+                })?;
+                let stream = match tokio::time::timeout(
+                    Duration::from_secs(8),
+                    tokio::net::TcpStream::connect(&target),
+                )
+                .await
+                {
+                    Ok(Ok(stream)) => stream,
+                    Ok(Err(e)) => {
+                        return Err(LinkError::Refused {
+                            reason: format!(
+                                "Could not connect to remote gateway WebSocket ({e})."
+                            ),
+                            data: Value::Null,
+                        });
+                    }
+                    Err(_) => {
+                        return Err(LinkError::Refused {
+                            reason: "Remote gateway WebSocket did not answer in time.".into(),
+                            data: Value::Null,
+                        });
+                    }
+                };
+                (stream, self.dialer.tls_connector())
             }
         };
+
         let _ = stream.set_nodelay(true);
         let mut request = grant
             .url
@@ -1945,25 +2112,93 @@ impl HostLink {
         request
             .headers_mut()
             .insert("Sec-WebSocket-Protocol", offered);
+
         let (socket, response) = match tokio::time::timeout(
             WS_OPEN_TIMEOUT,
-            tokio_tungstenite::client_async_with_config(request, stream, None),
+            tokio_tungstenite::client_async_tls_with_config(request, stream, None, connector),
         )
         .await
         {
             Ok(Ok(pair)) => pair,
-            Ok(Err(_)) => {
-                // Handshake refused (e.g. 401 from a freshly restarted gateway instance).
+            Ok(Err(ws_err)) => {
                 self.dialer.invalidate_channel();
+                if grant.transport == NativeTransportKind::RemoteHttps {
+                    return Err(match ws_err {
+                        WsError::Http(resp) => {
+                            let status = resp.status().as_u16();
+                            if resp.status().is_redirection() {
+                                LinkError::Refused {
+                                    reason: format!(
+                                        "Remote gateway returned an unexpected redirect (HTTP {status}) on /api/ws. Redirects are not allowed for remote native connections."
+                                    ),
+                                    data: json!({ "status": status, "permanent": true }),
+                                }
+                            } else if matches!(status, 401 | 403) {
+                                LinkError::Refused {
+                                    reason: format!(
+                                        "Remote gateway rejected the WebSocket ticket (HTTP {status}). Check or update the session token in Settings → Hosts & gateways."
+                                    ),
+                                    data: json!({ "status": status, "permanent": true }),
+                                }
+                            } else if matches!(status, 404 | 405) {
+                                LinkError::Refused {
+                                    reason: format!(
+                                        "Remote gateway WebSocket endpoint /api/ws is unavailable (HTTP {status}). Enable `webapp.enabled: true` on the remote Hermes gateway or switch this host to HTTP API (older mode) in Settings → Hosts & gateways."
+                                    ),
+                                    data: json!({ "status": status, "permanent": true }),
+                                }
+                            } else {
+                                LinkError::Refused {
+                                    reason: format!(
+                                        "Remote gateway refused the WebSocket handshake (HTTP {status})."
+                                    ),
+                                    data: json!({ "status": status }),
+                                }
+                            }
+                        }
+                        WsError::Tls(tls_err) => LinkError::Refused {
+                            reason: format!(
+                                "TLS verification failed while connecting to remote gateway WebSocket: {tls_err}"
+                            ),
+                            data: json!({ "permanent": true }),
+                        },
+                        other => {
+                            let msg = other.to_string();
+                            if is_tls_error_message(&msg) {
+                                LinkError::Refused {
+                                    reason: format!(
+                                        "TLS verification failed while connecting to remote gateway WebSocket: {msg}"
+                                    ),
+                                    data: json!({ "permanent": true }),
+                                }
+                            } else {
+                                LinkError::Refused {
+                                    reason: format!(
+                                        "Remote gateway WebSocket handshake failed ({msg})."
+                                    ),
+                                    data: Value::Null,
+                                }
+                            }
+                        }
+                    });
+                }
                 return Err(LinkError::Unavailable(
                     "the gateway refused the session connection".into(),
                 ));
             }
             Err(_) => {
                 self.dialer.invalidate_channel();
-                return Err(LinkError::Unavailable(
-                    "the gateway did not accept the session connection in time".into(),
-                ));
+                return Err(if grant.transport == NativeTransportKind::RemoteHttps {
+                    LinkError::Refused {
+                        reason: "Remote gateway did not accept the WebSocket handshake in time."
+                            .into(),
+                        data: Value::Null,
+                    }
+                } else {
+                    LinkError::Unavailable(
+                        "the gateway did not accept the session connection in time".into(),
+                    )
+                });
             }
         };
         let chosen = response
@@ -2749,7 +2984,10 @@ impl HostLink {
                 state.runs.values().any(|r| !r.status.is_terminal()) || !state.watched.is_empty();
             // Any host that passed the native probe also recovers while idle so gateway push
             // events (`sessions.changed`, `cron.changed`) stay alive across gateway restarts.
-            if (busy || state.probe_succeeded) && !state.recovering {
+            if !self.stopped.load(Ordering::SeqCst)
+                && (busy || state.probe_succeeded)
+                && !state.recovering
+            {
                 state.recovering = true;
                 true
             } else {
@@ -2762,13 +3000,18 @@ impl HostLink {
         }
     }
 
-    /// Reconnects using a fresh ticket from the open `tickets --serve` process with full-jitter
+    /// Reconnects using a fresh ticket (from `tickets --serve` for local hosts or
+    /// `POST /api/webapp/socket-ticket?socket=gateway` for remote hosts) with full-jitter
     /// exponential backoff, then re-subscribes watched sessions and reconciles unfinished turns.
     async fn recover(self: Arc<Self>) {
         let mut connected_conn: Option<Arc<Conn>> = None;
         let mut unfinished: Vec<(String, String, Option<String>)> = Vec::new();
         let mut watched: Vec<(String, Option<String>, String)> = Vec::new();
         for _ in 0..RECOVER_ATTEMPTS {
+            if self.stopped.load(Ordering::SeqCst) {
+                self.lock().recovering = false;
+                return;
+            }
             let attempt = {
                 let mut state = self.lock();
                 let current = state.reconnect_attempts;
@@ -2785,28 +3028,46 @@ impl HostLink {
             )
             .max(10);
             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-            if let Ok(conn) = self.connection().await {
-                let mut state = self.lock();
-                if conn.alive.load(Ordering::SeqCst) {
-                    state.recovering = false;
-                    unfinished = state
-                        .runs
-                        .iter()
-                        .filter(|(_, r)| !r.status.is_terminal())
-                        .map(|(admission, r)| {
-                            let prof = state
-                                .sessions
-                                .get(&SessionKey::new(&r.agent_id, &r.session_id))
-                                .and_then(|t| t.profile.clone());
-                            (admission.clone(), r.agent_id.clone(), prof)
-                        })
-                        .collect();
-                    watched = state.watched.iter().cloned().collect();
-                    connected_conn = Some(conn);
+            if self.stopped.load(Ordering::SeqCst) {
+                self.lock().recovering = false;
+                return;
+            }
+            match self.connection().await {
+                Ok(conn) => {
+                    let mut state = self.lock();
+                    if conn.alive.load(Ordering::SeqCst) {
+                        state.recovering = false;
+                        unfinished = state
+                            .runs
+                            .iter()
+                            .filter(|(_, r)| !r.status.is_terminal())
+                            .map(|(admission, r)| {
+                                let prof = state
+                                    .sessions
+                                    .get(&SessionKey::new(&r.agent_id, &r.session_id))
+                                    .and_then(|t| t.profile.clone());
+                                (admission.clone(), r.agent_id.clone(), prof)
+                            })
+                            .collect();
+                        watched = state.watched.iter().cloned().collect();
+                        connected_conn = Some(conn);
+                        break;
+                    }
+                    // Socket dropped between dial() and taking state lock while recovering == true;
+                    // on_disconnect skipped spawning a replacement task, so keep retrying in this loop.
+                }
+                Err(LinkError::Refused { data, .. })
+                    if data.get("permanent").and_then(Value::as_bool) == Some(true) =>
+                {
+                    // Permanent auth/config refusal (e.g. 401/403/404/405/plain http/TLS error):
+                    // stop retrying so we don't hammer the remote gateway.
                     break;
                 }
-                // Socket dropped between dial() and taking state lock while recovering == true;
-                // on_disconnect skipped spawning a replacement task, so keep retrying in this loop.
+                Err(LinkError::Closed) => {
+                    self.lock().recovering = false;
+                    return;
+                }
+                Err(_) => {}
             }
         }
         let Some(conn) = connected_conn else {
@@ -4766,15 +5027,16 @@ impl AgentLink {
 }
 
 // ---------------------------------------------------------------------------------------
-// SessionLinks: registry of ONE HostLink per local host
+// SessionLinks: registry of ONE HostLink per native host (LocalNative or RemoteNative)
 // ---------------------------------------------------------------------------------------
 
 pub type HostDialerFactory = Arc<dyn Fn(&str, Option<String>) -> Arc<dyn HostDialer> + Send + Sync>;
+pub type HostSpecDialerFactory = Arc<dyn Fn(&HostDialSpec) -> Arc<dyn HostDialer> + Send + Sync>;
 
 pub struct SessionLinks {
     emitter: EventEmitter,
-    dialer_factory: HostDialerFactory,
-    /// One shared `HostLink` per local `host_id`.
+    dialer_factory: HostSpecDialerFactory,
+    /// One shared `HostLink` per native `host_id` (`LocalNative` or `RemoteNative`).
     hosts: Mutex<HashMap<String, Arc<HostLink>>>,
     /// Known `(agent_id -> (host_id, profile))` registered via `link()` for running-session checks.
     agents: Mutex<HashMap<String, (String, Option<String>)>>,
@@ -4784,13 +5046,32 @@ pub struct SessionLinks {
 
 impl SessionLinks {
     pub fn new(emitter: EventEmitter) -> Self {
-        let factory: HostDialerFactory = Arc::new(|_host_id, hermes_home| {
-            Arc::new(CliHostDialer::new(hermes_home))
-        });
-        Self::with_dialer_factory(emitter, factory)
+        Self::with_secrets(emitter, Arc::new(MemorySecretStore::new()))
     }
 
-    pub fn with_dialer_factory(emitter: EventEmitter, dialer_factory: HostDialerFactory) -> Self {
+    pub fn with_secrets(emitter: EventEmitter, secrets: Arc<dyn SecretStore>) -> Self {
+        let factory: HostSpecDialerFactory = Arc::new(move |spec: &HostDialSpec| {
+            let dialer = match spec.transport_mode {
+                HostTransportMode::RemoteNative => NativeHostDialer::Remote(
+                    RemoteNativeDialer::new(
+                        spec.base_url.clone(),
+                        spec.secret_ref.clone(),
+                        Arc::clone(&secrets),
+                    ),
+                ),
+                HostTransportMode::LocalNative | HostTransportMode::LegacyHttpApi => {
+                    NativeHostDialer::Local(CliHostDialer::new(spec.hermes_home.clone()))
+                }
+            };
+            Arc::new(dialer)
+        });
+        Self::with_spec_dialer_factory(emitter, factory)
+    }
+
+    pub fn with_spec_dialer_factory(
+        emitter: EventEmitter,
+        dialer_factory: HostSpecDialerFactory,
+    ) -> Self {
         Self {
             emitter,
             dialer_factory,
@@ -4798,6 +5079,13 @@ impl SessionLinks {
             agents: Mutex::new(HashMap::new()),
             routes: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn with_dialer_factory(emitter: EventEmitter, dialer_factory: HostDialerFactory) -> Self {
+        let spec_factory: HostSpecDialerFactory = Arc::new(move |spec: &HostDialSpec| {
+            (dialer_factory)(&spec.host_id, spec.hermes_home.clone())
+        });
+        Self::with_spec_dialer_factory(emitter, spec_factory)
     }
 
     pub fn with_attach(emitter: EventEmitter, attach: AttachFn) -> Self {
@@ -4813,8 +5101,21 @@ impl SessionLinks {
         Self::with_dialer_factory(emitter, factory)
     }
 
-    /// The agent's attach target when its conversations may run over the session connection:
-    /// its gateway is on this computer and the host is not set to the HTTP API.
+    /// Tears down and removes any cached `HostLink` for `host_id` (for example after editing a
+    /// host's URL, transport mode, or session token in Settings).
+    pub fn invalidate_host(&self, host_id: &str) {
+        let removed = self
+            .hosts
+            .lock()
+            .ok()
+            .and_then(|mut hosts| hosts.remove(host_id));
+        if let Some(link) = removed {
+            link.shutdown();
+        }
+    }
+
+    /// The agent's attach target when its conversations run over a native session connection
+    /// (`LocalNative` or `RemoteNative`). Returns `None` for `LegacyHttpApi` hosts.
     pub fn target(cfg: &IrisConfig, agent_id: &str) -> Option<AttachTarget> {
         let (agent, host) = cfg.host_for_agent(agent_id)?;
         if host.uses_legacy_http_api() {
@@ -4832,40 +5133,41 @@ impl SessionLinks {
         })
     }
 
-    fn host_link_for(&self, host_id: &str, hermes_home: Option<String>) -> Arc<HostLink> {
+    fn host_link_for_host(&self, host: &HostConfig) -> Arc<HostLink> {
+        let spec = HostDialSpec::from_host(host);
         let mut hosts = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(existing) = hosts.get(host_id) {
-            if existing.hermes_home == hermes_home {
+        if let Some(existing) = hosts.get(&host.id) {
+            if existing.matches_spec(&spec) {
                 return Arc::clone(existing);
             }
+            existing.shutdown();
         }
-        let dialer = (self.dialer_factory)(host_id, hermes_home.clone());
-        let host_link = Arc::new(HostLink::new(
-            host_id,
-            hermes_home,
-            self.emitter.clone(),
-            dialer,
-        ));
-        hosts.insert(host_id.to_string(), Arc::clone(&host_link));
+        let dialer = (self.dialer_factory)(&spec);
+        let host_link = Arc::new(HostLink::with_spec(spec, self.emitter.clone(), dialer));
+        hosts.insert(host.id.clone(), Arc::clone(&host_link));
         host_link
     }
 
-    /// Returns the shared `HostLink` for a local host (creating it if needed).
+    /// Returns the shared `HostLink` for a native host (`LocalNative` or `RemoteNative`),
+    /// creating it if needed. Returns `None` for `LegacyHttpApi` hosts.
     pub fn host_link(&self, cfg: &IrisConfig, host_id: &str) -> Option<Arc<HostLink>> {
         let host = cfg.hosts.iter().find(|h| h.id == host_id)?;
         if host.uses_legacy_http_api() {
             return None;
         }
-        let hermes_home = host.hermes_home.clone().filter(|h| !h.trim().is_empty());
-        Some(self.host_link_for(&host.id, hermes_home))
+        Some(self.host_link_for_host(host))
     }
 
-    /// Starts warming each local host's single shared connection in the background immediately at
-    /// Iris startup so the first message does not wait for a `hermes` command.
+    /// Starts warming each native host's single shared connection in the background immediately at
+    /// Iris startup so the first message does not wait for initial connection setup.
+    /// Each host runs in its own task so a failure on one host never stalls another.
     pub fn warm_local_hosts(self: &Arc<Self>, cfg: &IrisConfig) {
         let mut seen_hosts: HashSet<String> = HashSet::new();
         for agent in &cfg.agents {
             let Some(target) = Self::target(cfg, &agent.id) else {
+                continue;
+            };
+            let Some((_, host_cfg)) = cfg.host_for_agent(&agent.id) else {
                 continue;
             };
             if let Ok(mut reg) = self.agents.lock() {
@@ -4877,7 +5179,7 @@ impl SessionLinks {
             if !seen_hosts.insert(agent.host_id.clone()) {
                 continue;
             }
-            let host = self.host_link_for(&agent.host_id, target.hermes_home);
+            let host = self.host_link_for_host(host_cfg);
             tokio::spawn(async move {
                 let _ = host.ensure_connected().await;
             });
@@ -4889,7 +5191,7 @@ impl SessionLinks {
     pub fn link(&self, cfg: &IrisConfig, agent_id: &str) -> Option<Arc<AgentLink>> {
         let target = Self::target(cfg, agent_id)?;
         let (agent, host) = cfg.host_for_agent(agent_id)?;
-        let host_link = self.host_link_for(&host.id, target.hermes_home);
+        let host_link = self.host_link_for_host(host);
         if let Ok(mut reg) = self.agents.lock() {
             reg.insert(
                 agent.id.clone(),
@@ -5010,7 +5312,7 @@ impl SessionLinks {
         hosts.iter().flat_map(|host| host.announced_turns()).collect()
     }
 
-    /// Returns the shared `HostLink` and optional named profile for a local agent.
+    /// Returns the shared `HostLink` and optional named profile for a native agent.
     pub fn host_link_for_agent(
         &self,
         cfg: &IrisConfig,
@@ -5018,7 +5320,7 @@ impl SessionLinks {
     ) -> Option<(Arc<HostLink>, Option<String>)> {
         let target = Self::target(cfg, agent_id)?;
         let (agent, host) = cfg.host_for_agent(agent_id)?;
-        let host_link = self.host_link_for(&host.id, target.hermes_home);
+        let host_link = self.host_link_for_host(host);
         if let Ok(mut reg) = self.agents.lock() {
             reg.insert(
                 agent.id.clone(),
@@ -5267,3 +5569,6 @@ pub fn get_session_links(state: State<'_, AppState>) -> Result<Vec<LinkStatus>, 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod remote_tests;

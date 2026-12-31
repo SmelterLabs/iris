@@ -1065,6 +1065,7 @@ impl ticket_client::HostDialer for MockTicketDialer {
             Ok(ticket_client::DialGrant {
                 url,
                 protocols: vec![PROTOCOL.to_string(), format!("hermes-gateway-ticket.t-{n}")],
+                transport: ticket_client::NativeTransportKind::LocalLoopback,
                 api_origin: Some("http://127.0.0.1:54405".to_string()),
                 instance_id: Some("inst-1".to_string()),
                 code_sha: None,
@@ -1078,11 +1079,11 @@ impl ticket_client::HostDialer for MockTicketDialer {
         let ticket_mints = Arc::clone(&self.ticket_mints);
         Box::pin(async move {
             let n = ticket_mints.fetch_add(1, Ordering::SeqCst) + 1;
-            Ok(ticket_client::HttpTicketGrant {
-                api_origin: "http://127.0.0.1:54405".to_string(),
-                ticket: format!("http-{n}"),
-                expires_in: 30,
-            })
+            Ok(ticket_client::HttpTicketGrant::gateway_ticket(
+                "http://127.0.0.1:54405".to_string(),
+                format!("http-{n}"),
+                30,
+            ))
         })
     }
 
@@ -1492,11 +1493,11 @@ async fn native_http_uses_single_use_ticket_omits_origin_caches_etag_304_and_ret
             let mints = Arc::clone(&self.mints);
             Box::pin(async move {
                 let n = mints.fetch_add(1, Ordering::SeqCst) + 1;
-                Ok(ticket_client::HttpTicketGrant {
-                    api_origin: origin,
-                    ticket: format!("t-{n}"),
-                    expires_in: 30,
-                })
+                Ok(ticket_client::HttpTicketGrant::gateway_ticket(
+                    origin,
+                    format!("t-{n}"),
+                    30,
+                ))
             })
         }
         fn probe_succeeded(&self) -> bool {
@@ -1810,6 +1811,7 @@ async fn gateway_restart_on_new_port_invalidates_stale_ticket_channel_and_recove
                 Ok(DialGrant {
                     url,
                     protocols: vec![PROTOCOL.to_string(), "hermes-ticket.fresh".to_string()],
+                    transport: ticket_client::NativeTransportKind::LocalLoopback,
                     api_origin: None,
                     instance_id: None,
                     code_sha: None,
@@ -1826,11 +1828,11 @@ async fn gateway_restart_on_new_port_invalidates_stale_ticket_channel_and_recove
                 self.http2_origin.clone()
             };
             Box::pin(async move {
-                Ok(HttpTicketGrant {
-                    api_origin: origin,
-                    ticket: "http-ticket-restart".to_string(),
-                    expires_in: 60,
-                })
+                Ok(HttpTicketGrant::gateway_ticket(
+                    origin,
+                    "http-ticket-restart".to_string(),
+                    60,
+                ))
             })
         }
 
@@ -1971,6 +1973,7 @@ async fn gateway_update_draining_refusal_and_contract_drift_recover_cleanly() {
                 Ok(DialGrant {
                     url,
                     protocols: vec![PROTOCOL.to_string(), "hermes-ticket.updated".to_string()],
+                    transport: ticket_client::NativeTransportKind::LocalLoopback,
                     api_origin: None,
                     instance_id: None,
                     code_sha: None,
@@ -3054,6 +3057,7 @@ fn state_over(dir: &tempfile::TempDir, fake: &Fake, origin: String) -> crate::Ap
                 Ok(DialGrant {
                     url,
                     protocols: vec![PROTOCOL.to_string(), "hermes-ticket.test".to_string()],
+                    transport: ticket_client::NativeTransportKind::LocalLoopback,
                     api_origin: None,
                     instance_id: None,
                     code_sha: None,
@@ -3065,7 +3069,7 @@ fn state_over(dir: &tempfile::TempDir, fake: &Fake, origin: String) -> crate::Ap
         fn mint_http(&self, _profile: Option<String>) -> MintHttpFuture {
             let api_origin = self.origin.clone();
             Box::pin(async move {
-                Ok(ticket_client::HttpTicketGrant { api_origin, ticket: "t-1".into(), expires_in: 30 })
+                Ok(ticket_client::HttpTicketGrant::gateway_ticket(api_origin, "t-1".into(), 30))
             })
         }
         fn probe_succeeded(&self) -> bool {
