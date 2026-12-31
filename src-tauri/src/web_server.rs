@@ -1268,6 +1268,14 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
             workspace_settings::settings_list_host_profiles(state, req_arg(&args, "hostId")?)
                 .await,
         ),
+        "get_connection_readiness" => map_cmd(
+            crate::diagnostics::get_connection_readiness(
+                state,
+                opt_arg(&args, "hostId")?,
+                opt_arg(&args, "agentId")?,
+            )
+            .await,
+        ),
         "settings_create_agent" => map_settings(workspace_settings::settings_create_agent(
             state,
             req_arg(&args, "input")?,

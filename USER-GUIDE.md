@@ -223,11 +223,13 @@ Under the message box of a new chat you find your saved requests and three ideas
 
 - **Save a request:** in the desktop app, right-click a message you sent (on a phone or tablet, tap **⋮** under it), select **Save request**, then **this project only** or **Every project**. Iris asks each time. Only the text is saved, up to 20,000 characters, without attachments. The **Saved** row appears once there is something in it. In a browser on a computer the message keeps the browser's own menu, so save requests in the desktop app or on a phone; they show up everywhere.
 - **Rename, reorder or remove:** open the **⋮** menu on a saved request. A new name changes only the label, not the text. Removing asks first.
-- **Ideas:** **Hide** turns them off. To see them again, turn on **Show ideas** under **Settings → Chat**.
+- **Ideas:** **Hide** turns them off. To see them again, turn on **Show ideas** under **Settings → Chat**. When no project or folder is selected, the first idea switches from exploring a folder to planning a task or answering a question.
 
 ### When Iris opens
 
-Iris opens on a new chat, ready to type. When something waits for you or has failed, [the waiting list](#the-waiting-list) is under the message box in place of the saved requests and ideas; select **+ New** to see those. The chat gets its row in the sidebar once you type something.
+Iris opens on a new chat, ready to type. If your active gateway is not ready yet — Hermes is missing on this computer, the local or remote gateway is stopped or unreachable, or no model provider is signed in — a collapsible **Before you chat** checklist appears under the message box with one-click fixes (**Hermes install docs** and **Add a remote gateway instead**, **Start gateway**, **Older Hermes? Switch to HTTP API (:8642)** when native tickets are unsupported, **Open Providers & accounts**, and an optional **Install bridge** step when connected without the plugin). When everything is healthy, nothing appears. When the model picker has no signed-in providers yet, it also offers **Set up a provider** to jump straight to **Settings → Providers & accounts**.
+
+When something waits for you or has failed, [the waiting list](#the-waiting-list) is under the message box in place of the saved requests and ideas; select **+ New** to see those. The chat gets its row in the sidebar once you type something.
 
 ### Empty new sessions
 

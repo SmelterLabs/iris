@@ -1626,6 +1626,37 @@ const handlers: Record<string, Handler> = {
   }),
   reload_or_restart_app: () => ({ action: 'noop', message: 'Preview mode has no app to restart.' }),
   restart_local_gateway: () => ({ action: 'noop', message: 'Preview mode has no gateway to restart.' }),
+  get_connection_readiness: ({ hostId, agentId }) => {
+    const pickedAgent =
+      (agentId ? state.config.agents.find((a) => a.id === str(agentId)) : null) ??
+      (hostId ? state.config.agents.find((a) => a.hostId === str(hostId)) : null) ??
+      state.config.agents[0] ??
+      null;
+    const host =
+      (pickedAgent ? state.config.hosts.find((h) => h.id === pickedAgent.hostId) : null) ??
+      (hostId ? state.config.hosts.find((h) => h.id === str(hostId)) : null) ??
+      state.config.hosts[0] ??
+      null;
+    const isLocal = Boolean(host && /\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(`${host.baseUrl}/`));
+    const isNative = isLocal && host?.sessionConnection !== 'api';
+    return {
+      hostId: host?.id ?? null,
+      hostName: host?.name ?? null,
+      agentId: pickedAgent?.id ?? null,
+      isLocal,
+      transportMode: !host ? 'none' : isNative ? 'native' : 'http',
+      hermesInstalled: isLocal ? true : null,
+      gatewayRunning: Boolean(host),
+      connected: Boolean(host),
+      nativeUnsupported: false,
+      authFailed: false,
+      modelReady: Boolean(host),
+      bridgeStatus: 'current',
+      bundledBridgeAvailable: true,
+      canStartLocalGateway: false,
+      canSwitchToHttp: false,
+    };
+  },
   install_local_bridge_plugin: ({ hostId }) => {
     const id = str(hostId);
     const host = id

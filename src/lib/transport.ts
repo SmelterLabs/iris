@@ -198,6 +198,7 @@ const LOCAL_ONLY_COMMANDS = new Set([
 /** Commands that target the local/default gateway when `agentId` is omitted or null. */
 const LOCAL_HOST_DEFAULT_COMMANDS = new Set([
   'get_deploy_status',
+  'get_connection_readiness',
   'restart_local_gateway',
   'install_local_bridge_plugin',
   'interrupt_gateway_restart',
@@ -256,6 +257,7 @@ const BACKGROUND_READ_COMMANDS = new Set([
   'get_host_gpus',
   'get_title_capabilities',
   'get_deploy_status',
+  'get_connection_readiness',
   'check_app_updates',
   'get_session_metrics',
   'get_session_model_events',

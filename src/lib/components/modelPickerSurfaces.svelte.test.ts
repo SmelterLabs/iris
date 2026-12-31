@@ -1198,4 +1198,64 @@ describe('favorites shared between surfaces', () => {
     expect(again.querySelector('section[aria-label="Favorites"]')).toBeNull();
     expect(again.textContent).toContain('Star a model to keep it at the top.');
   });
+
+  it('offers Set up a provider when zero providers or zero signed-in providers are returned', async () => {
+    const onOpenProviders = vi.fn();
+    const emptyTarget = document.createElement('div');
+    const unconnectedTarget = document.createElement('div');
+    document.body.append(emptyTarget, unconnectedTarget);
+    mounted.push(
+      mount(ModelPicker, {
+        target: emptyTarget,
+        props: {
+          currentModel: null,
+          currentProvider: null,
+          options: { model: null, provider: null, providers: [] },
+          loading: false,
+          favorites: [],
+          onOpenProviders,
+          onToggleFavorite: () => {},
+          onSelect: () => {},
+        },
+      }),
+      mount(ModelPicker, {
+        target: unconnectedTarget,
+        props: {
+          currentModel: null,
+          currentProvider: null,
+          options: {
+            model: null,
+            provider: null,
+            providers: [
+              provider({
+                slug: 'provider-offline',
+                name: 'Provider Offline',
+                authenticated: false,
+                models: ['offline-one'],
+              }),
+            ],
+          },
+          loading: false,
+          favorites: [],
+          onOpenProviders,
+          onToggleFavorite: () => {},
+          onSelect: () => {},
+        },
+      }),
+    );
+    await settle();
+
+    const emptyPanel = await openPicker(emptyTarget);
+    emptyPanel.querySelector<HTMLButtonElement>('[data-picker-setup-provider]')!.click();
+    flushSync();
+    expect(onOpenProviders).toHaveBeenCalledTimes(1);
+    expect(popover()).toBeNull();
+
+    const unconnectedPanel = await openPicker(unconnectedTarget);
+    expect(unconnectedPanel.textContent).toContain('No providers signed in yet.');
+    unconnectedPanel.querySelector<HTMLButtonElement>('[data-picker-setup-provider]')!.click();
+    flushSync();
+    expect(onOpenProviders).toHaveBeenCalledTimes(2);
+    expect(popover()).toBeNull();
+  });
 });

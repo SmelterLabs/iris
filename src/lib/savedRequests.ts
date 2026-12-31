@@ -36,6 +36,17 @@ export const IDEAS: readonly Idea[] = [
   },
 ];
 
+/** First starter idea when a new chat has no project or folder selected. */
+export const FOLDERLESS_IDEA: Idea = {
+  label: 'Help me plan a task or answer a question',
+  text: 'Help me plan a task or answer a question: ',
+};
+
+/** Starter ideas tailored to whether the new chat has a folder selected. */
+export function ideasForChat(hasFolder: boolean): readonly Idea[] {
+  return hasFolder ? IDEAS : [FOLDERLESS_IDEA, ...IDEAS.slice(1)];
+}
+
 /** Read the stored list; a row that is not a request is left out. */
 export function parseSavedRequests(value: unknown): SavedRequest[] {
   if (!Array.isArray(value)) return [];

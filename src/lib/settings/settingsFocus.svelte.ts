@@ -14,11 +14,13 @@ const pending = $state<{
   agentId: string | null;
   agentTab: AgentPageTab;
   addAgentHostId: string | null;
+  providersTarget: { hostId: string; agentId: string | null } | null;
 }>({
   projectId: null,
   agentId: null,
   agentTab: 'models',
   addAgentHostId: null,
+  providersTarget: null,
 });
 
 export const settingsFocus = {
@@ -69,5 +71,20 @@ export const settingsFocus = {
     const id = pending.addAgentHostId;
     pending.addAgentHostId = null;
     return id;
+  },
+
+  /** Gateway/agent to preselect when opening Settings → Providers & accounts. */
+  get providersTarget(): { hostId: string; agentId: string | null } | null {
+    return pending.providersTarget;
+  },
+
+  openProviders(hostId: string, agentId?: string | null): void {
+    pending.providersTarget = hostId ? { hostId, agentId: agentId || null } : null;
+  },
+
+  takeProviders(): { hostId: string; agentId: string | null } | null {
+    const target = pending.providersTarget;
+    pending.providersTarget = null;
+    return target;
   },
 };

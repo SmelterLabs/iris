@@ -131,10 +131,11 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](docs/sessions.md#starting-a-new-session)
 
 - **Instant new session** — + New, Ctrl+N, group +, or /new opens a blank chat with the cursor in the message box.
-- **Opening screen** — Iris opens on a new chat, with the waiting list under the message box when something waits or failed.
+- **Opening screen** — Iris opens on a new chat, with a conditional **Before you chat** readiness checklist when Hermes is missing, the gateway is unreachable, or no model provider is signed in (hidden completely when healthy), and the waiting list under the message box when something waits or failed.
 - **New chat layout** — a larger message box in the middle, which moves to the bottom with the first message.
 - **Saved requests** — keep a sent message for one project or every project; a click fills the box, never sends.
-- **Ideas** — three ready-made requests under the box, which can be hidden.
+- **Ideas** — three ready-made requests under the box (switching the folder-oriented starter to a general planning prompt when no folder is selected), which can be hidden.
+- **Empty model picker shortcut** — when zero providers or zero signed-in providers are returned, the model picker offers **Set up a provider** directly to **Settings → Providers & accounts** for that gateway and agent.
 - **New session defaults** — **Start with agent** (joining gateway and agent) and **Start in project** in **Settings → Chat**, with automatic choices if a saved entry is missing.
 - **Project and agent choice** — the project acted on or in view, and that project's agent, by fixed rules.
 - **Reuse untouched session** — asking again in an empty new session for the same project returns to it.

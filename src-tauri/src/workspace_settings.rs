@@ -1145,7 +1145,7 @@ impl ConnectionTestResult {
         Self::with_mode(outcome, message, "http")
     }
 
-    fn with_mode(
+    pub(crate) fn with_mode(
         outcome: ConnectionOutcome,
         message: impl Into<String>,
         transport_mode: &str,
@@ -1413,7 +1413,7 @@ pub(crate) trait NativeConnectionProber: Send + Sync {
     ) -> Result<NativeTicketHandshake, String>;
 }
 
-struct CliNativeConnectionProber;
+pub(crate) struct CliNativeConnectionProber;
 
 impl CliNativeConnectionProber {
     fn run_cli(
@@ -1918,7 +1918,7 @@ async fn test_connection(
 
 /// Follows no redirects, like the clients of `GatewayClient`, so an address that Iris could not
 /// use afterwards is not reported as healthy.
-fn probe_client() -> Client {
+pub(crate) fn probe_client() -> Client {
     crate::loopback::configure_client(Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(4))

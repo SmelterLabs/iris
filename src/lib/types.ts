@@ -375,6 +375,29 @@ export interface AppBootstrap {
 
 export type BridgePluginState = 'current' | 'behind' | 'not_installed' | 'unknown';
 
+/** Fast read-only readiness snapshot for the active/default gateway and agent. */
+export interface ConnectionReadiness {
+  hostId: string | null;
+  hostName: string | null;
+  agentId: string | null;
+  isLocal: boolean;
+  transportMode: 'native' | 'http' | 'none';
+  /** Whether local `hermes` CLI / Hermes home was found; null when not applicable (remote-only). */
+  hermesInstalled: boolean | null;
+  gatewayRunning: boolean;
+  connected: boolean;
+  nativeUnsupported: boolean;
+  authFailed: boolean;
+  modelReady: boolean;
+  bridgeStatus: BridgePluginState;
+  bundledBridgeAvailable: boolean;
+  canStartLocalGateway: boolean;
+  canSwitchToHttp: boolean;
+  hermesDetail?: string | null;
+  gatewayDetail?: string | null;
+  modelDetail?: string | null;
+}
+
 export type BridgeUpdateJobStatus =
   | 'idle'
   | 'queued'

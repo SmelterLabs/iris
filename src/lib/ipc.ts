@@ -22,6 +22,7 @@ import type {
   BridgeUpdatePlan,
   BridgeUpdateResponse,
   CompanionGatewayUpdateBatch,
+  ConnectionReadiness,
   ComputerUseRouteConfig,
   CreateSessionRequest,
   CustomEndpointRequest,
@@ -883,6 +884,19 @@ export async function reloadOrRestartApp(): Promise<DeployActionResult> {
     return { action: 'reload_webview', message: 'Reloading browser preview…' };
   }
   return invokeCommand<DeployActionResult>('reload_or_restart_app');
+}
+
+/**
+ * Fast read-only readiness probe for the active or default gateway and agent.
+ */
+export async function getConnectionReadiness(
+  hostId?: string | null,
+  agentId?: string | null,
+): Promise<ConnectionReadiness> {
+  return invokeCommand<ConnectionReadiness>('get_connection_readiness', {
+    hostId: hostId ?? null,
+    agentId: agentId ?? null,
+  });
 }
 
 export async function restartLocalGateway(): Promise<DeployActionResult> {

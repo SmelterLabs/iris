@@ -22,6 +22,7 @@
   import ProviderRow from '../providers/ProviderRow.svelte';
   import { joinProviderAccounts } from '../providerAccounts';
   import { defaultAgentForHost } from '../providerAuth';
+  import { settingsFocus } from '../settingsFocus.svelte';
   import type { SettingsSectionProps } from '../types';
 
   /**
@@ -279,6 +280,21 @@
       if (!destroyed) accountBusyKey = null;
     }
   }
+
+  // Apply one-shot host/agent focus requests (for example from the readiness checklist or model picker).
+  $effect(() => {
+    const focus = settingsFocus.providersTarget;
+    if (!focus) return;
+    if (!hosts.some((h) => h.id === focus.hostId)) return;
+    untrack(() => {
+      const target = settingsFocus.takeProviders();
+      if (!target) return;
+      selectedHostId = target.hostId;
+      if (target.agentId && agents.some((a) => a.id === target.agentId && a.hostId === target.hostId)) {
+        agentByHost = { ...agentByHost, [target.hostId]: target.agentId };
+      }
+    });
+  });
 
   // Keep selectedHostId valid as the configured gateway list changes.
   $effect(() => {

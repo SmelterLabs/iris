@@ -20,6 +20,7 @@ pub mod browser_leftovers;
 pub mod config;
 pub mod deep_link;
 pub mod deploy;
+pub mod diagnostics;
 #[cfg(feature = "desktop")]
 pub mod downloads;
 pub mod folders;
@@ -2240,6 +2241,7 @@ pub fn run() {
             subscribe_run_events,
             unsubscribe_run_events,
             get_deploy_status,
+            diagnostics::get_connection_readiness,
             reload_or_restart_app,
             restart_local_gateway,
             install_local_bridge_plugin,

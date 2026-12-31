@@ -166,6 +166,7 @@
     ActivityDetailMode,
     AgentConfig,
     ChatAttachment,
+    ConnectionReadiness,
     DelegationRoutingResponse,
     FavoriteModel,
     HostCapabilities,
@@ -203,6 +204,7 @@
   import ModelMentionPill from './ModelMentionPill.svelte';
   import MessageTime from './MessageTime.svelte';
   import MessageUsage from './MessageUsage.svelte';
+  import ConnectionChecklist from './ConnectionChecklist.svelte';
   import NewChatExtras from './NewChatExtras.svelte';
   import ProjectFilePicker from './ProjectFilePicker.svelte';
   import AttachUrlDialog from './AttachUrlDialog.svelte';
@@ -416,6 +418,21 @@
     /** Whether a new chat shows the ready-made ideas. */
     showIdeas?: boolean;
     onHideIdeas?: () => void;
+    /** Open Settings → Providers & accounts for a host/agent (used by empty model picker & checklist). */
+    onOpenProviders?: ((hostId: string | null, agentId: string | null) => void) | null;
+    /** Optional readiness snapshot shown only on an empty new chat when required checks fail. */
+    connectionReadiness?: ConnectionReadiness | null;
+    checkingReadiness?: boolean;
+    readinessBusyAction?: 'start' | 'http' | 'bridge' | null;
+    readinessActionError?: string | null;
+    readinessDismissed?: boolean;
+    onRetryReadiness?: (() => void) | null;
+    onStartLocalGateway?: (() => void) | null;
+    onSwitchHostToHttp?: (() => void) | null;
+    onOpenGateways?: (() => void) | null;
+    onInstallLocalBridge?: ((hostId: string) => void) | null;
+    onOpenHermesDocs?: ((url: string) => void) | null;
+    onDismissReadiness?: (() => void) | null;
   }
 
   let {
@@ -506,6 +523,19 @@
     onSavedRequestsChange = null,
     showIdeas = false,
     onHideIdeas = () => {},
+    onOpenProviders = null,
+    connectionReadiness = null,
+    checkingReadiness = false,
+    readinessBusyAction = null,
+    readinessActionError = null,
+    readinessDismissed = false,
+    onRetryReadiness = null,
+    onStartLocalGateway = null,
+    onSwitchHostToHttp = null,
+    onOpenGateways = null,
+    onInstallLocalBridge = null,
+    onOpenHermesDocs = null,
+    onDismissReadiness = null,
   }: Props = $props();
 
   /** Finished job tool calls of the live turn: each one may have created or changed a job. */
@@ -5027,6 +5057,7 @@
               focusOnClose={() => composerField}
               onClose={() => (modelError = null)}
               onRefresh={onRefreshModels}
+              onOpenProviders={onOpenProviders ? () => onOpenProviders(session.hostId, session.agentId) : null}
               onToggleFavorite={(fav) => void handleToggleFavorite(fav)}
               onSelect={handleModelSelection}
             />
@@ -5150,10 +5181,28 @@
     <!-- Takes the space left below; in a short window it scrolls and the box stays in view. -->
     <div class="iris-chat-static-gutter min-h-0 flex-[65_1_auto] overflow-y-auto compact:shrink-[9999]" data-new-chat-extras>
       <div class="iris-chat-column pb-4 pt-1">
+        {#if connectionReadiness}
+          <ConnectionChecklist
+            readiness={connectionReadiness}
+            checking={checkingReadiness}
+            busyAction={readinessBusyAction}
+            actionError={readinessActionError}
+            dismissed={readinessDismissed}
+            onRetry={() => onRetryReadiness?.()}
+            onStartGateway={onStartLocalGateway}
+            onSwitchToHttp={onSwitchHostToHttp}
+            onOpenGateways={() => onOpenGateways?.()}
+            onOpenProviders={(hostId, agentId) => onOpenProviders?.(hostId, agentId)}
+            onInstallBridge={onInstallLocalBridge}
+            onOpenHermesDocs={onOpenHermesDocs}
+            onDismiss={() => onDismissReadiness?.()}
+          />
+        {/if}
         {#snippet extras()}
           <NewChatExtras
             requests={offeredRequests}
             {showIdeas}
+            hasFolder={sessionFolder !== null}
             onFill={fillComposer}
             onChange={async (update) => void (await changeRequests(update))}
             {onHideIdeas}
