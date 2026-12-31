@@ -616,6 +616,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Background recovery on phones and tablets** — The event stream is replaced after the page was frozen, went silent or changed network. A page that missed updates, also because it was too slow for them, reads them again, so a running reply has no gaps. [Details](docs/transport.md#catching-up-after-missed-events)
 - **Desktop-only features explained** — Terminal and desktop rebuilds require the native app.
 - **Attachments from a browser** — a phone, tablet or other browser attaches its own photos and files through the device's picker, paste or drop; each is sent to the server and then handled like any other attachment.
+- **Standalone Preview mode & static public demo** — runs Iris in-browser against in-memory sample data (two hosts, three agents, transcripts, approvals, sub-agents, schedules, diffs and files) with a top-bar **Preview mode** guide popover offering one-click interactive demos and a GitHub Releases download link; builds as a subpath-safe static site via `pnpm run build:demo` (`VITE_BASE_PATH`, `VITE_IRIS_FORCE_PREVIEW=1`) without probing `/api/health` or registering a service worker, and deploys automatically to GitHub Pages. [Details](TECHNICAL-GUIDE.md#standalone-preview-mode) · [Transport](docs/transport.md#standalone-preview-mode)
 
 ## Extending a gateway with the bridge plugin
 

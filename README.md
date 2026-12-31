@@ -6,6 +6,8 @@ Built for people with Hermes agents on more than one computer or project. Iris i
 
 ![Example Iris desktop workspace](docs/images/iris-hero.png)
 
+> **[Try the live demo →](https://smelterlabs.github.io/iris/)** — runs directly in your browser on sample data with no install, gateway, or account required. Open the **Preview mode** badge in the top bar for one-click guided demos.
+
 ## How it works
 
 Iris is a client, not a bundled model or agent server. Your Hermes gateways run the agents, tools, transcripts, model providers, and scheduled jobs; Iris brings every local and remote host together in one desktop window using your system webview (Tauri 2 + Svelte 5).
@@ -68,6 +70,8 @@ Iris is a client, not a bundled model or agent server. Your Hermes gateways run 
 See the [changelog](CHANGELOG.md) and [Releases](https://github.com/SmelterLabs/iris/releases) for full v0.7.0 notes and earlier releases.
 
 ## Install and first steps
+
+Want to click around first? **[Try the live demo](https://smelterlabs.github.io/iris/)** in your browser — it runs on sample data with no install, gateway, or account required.
 
 1. Have a running local [Hermes Agent](https://hermes-agent.nousresearch.com/docs) gateway (native connection works out of the box), or a remote Hermes gateway's base address and gateway key. A model must be available on the gateway to get a reply.
 2. On Windows, download **Iris_0.7.0_x64-setup.exe** from [Releases](https://github.com/SmelterLabs/iris/releases) and run it — or click **Update available** inside an existing Iris install. Want Iris on your phone too? Once it runs on your computer, see [Use your own Iris from a phone or tablet](USER-GUIDE.md#use-your-own-iris-from-a-phone-or-tablet). Using someone else's `iris-web` server instead? Open the private address its operator gave you.

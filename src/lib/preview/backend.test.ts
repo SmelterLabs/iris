@@ -828,4 +828,183 @@ describe('the Preview mode backend', () => {
     const sessions = await listSessions();
     expect(sessions.some((s) => isOlderApiChat(s, connectionAgents))).toBe(false);
   });
+
+  it('loads all major demo screens without missing-command warnings or unhandled rejections', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+    try {
+      const boot = await call<AppBootstrap>('get_app_bootstrap');
+      const sessions = await listSessions();
+      const dark = sessions.find((s) => s.id === 'session-dark-mode')!;
+
+      // Switching sessions across all hosts and agents
+      for (const session of sessions) {
+        await call('get_session_messages', { agentId: session.agentId, sessionId: session.id, limit: 200 });
+        await call('get_session_metrics', { agentId: session.agentId, sessionId: session.id });
+        await call('get_session_model_events', { agentId: session.agentId, sessionId: session.id });
+        await call('list_session_subagents', { agentId: session.agentId, sessionId: session.id });
+        await call('list_background_tasks', { agentId: session.agentId, sessionId: session.id, includeExited: true });
+      }
+
+      // Waiting List & multi-host Approvals
+      const approvals = await call<{ approvals: Array<{ hostId: string }> }>('list_pending_approvals');
+      expect(new Set(approvals.approvals.map((a) => a.hostId)).size).toBeGreaterThanOrEqual(2);
+
+      // Schedules & run history
+      const jobs = await call<AllJobsResponse>('list_all_jobs');
+      expect(jobs.jobs.length).toBeGreaterThan(0);
+      await call<JobRuns>('list_job_runs', { agentId: jobs.jobs[0].agentId, jobId: jobs.jobs[0].id });
+
+      // Files, Changes, Diff & Artifacts preview
+      await call('list_workspace_dir', { agentId: dark.agentId, path: '/workspace/demo-app' });
+      await call('workspace_git_status', { agentId: dark.agentId, path: '/workspace/demo-app' });
+      const changes = await call<{ status: string; files: Array<{ path: string }> }>('get_session_changes', {
+        agentId: dark.agentId,
+        cwd: '/workspace/demo-app',
+      });
+      expect(changes.status).toBe('ok');
+      const diff = await call<{ status: string; diff: string | null }>('get_session_change_diff', {
+        agentId: dark.agentId,
+        root: '/workspace/demo-app',
+        path: 'src/theme.ts',
+      });
+      expect(diff.status).toBe('ok');
+      expect(diff.diff).toContain('ThemeChoice');
+      await call('preview_workspace_file', {
+        agentId: dark.agentId,
+        path: 'src/theme.ts',
+        base: '/workspace/demo-app',
+      });
+      await call('get_project_note', { projectId: 'demo-app' });
+
+      // Agents & Compare (>= 2 sub-agents on session-dark-mode)
+      const subagents = await call<{ subagents: Array<{ subagentId: string }> }>('list_session_subagents', {
+        agentId: dark.agentId,
+        sessionId: dark.id,
+      });
+      expect(subagents.subagents.length).toBeGreaterThanOrEqual(2);
+      for (const worker of subagents.subagents) {
+        await call('get_subagent_transcript', {
+          agentId: dark.agentId,
+          sessionId: dark.id,
+          subagentId: worker.subagentId,
+        });
+        await call('get_subagent_tail', {
+          agentId: dark.agentId,
+          sessionId: dark.id,
+          subagentId: worker.subagentId,
+        });
+      }
+
+      // Settings (all browser sections including Updates & about)
+      await call('settings_get_workspace');
+      await call('get_provider_auth', { agentId: dark.agentId });
+      await call('get_agent_models_bundle', { agentIds: boot.config.agents.map((a) => a.id) });
+      await call('custom_endpoints', { agentId: dark.agentId, request: { action: 'list' } });
+      await call('local_model_runtime', { agentId: dark.agentId, request: { action: 'list' } });
+      await call('voice_live', { agentId: dark.agentId, action: 'status' });
+      await call('sandboxes_list');
+      await call('check_app_updates', { channel: 'stable' });
+      await call('get_deploy_status');
+      expect(await call('browser_leftovers')).toBeNull();
+      expect(await call('browser_leftovers_delete')).toBeNull();
+      expect(await call('interrupt_gateway_restart')).toMatchObject({ action: 'noop' });
+      expect(await call('list_announced_turns')).toEqual([]);
+      expect(await call('answer_run_question', { agentId: dark.agentId, runId: 'r1', body: {} })).toEqual({ ok: true });
+
+      // Search (Ctrl+K)
+      for (const agent of boot.config.agents) {
+        await call('search_messages', { agentId: agent.id, query: 'dark mode' });
+      }
+      await call('search_project_files', { agentId: dark.agentId, root: '/workspace/demo-app', query: 'theme' });
+
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('accounts for every invokeCommand call in src so demo screens never silently reject', async () => {
+    interface NodeFsLike {
+      readFileSync: (path: URL, encoding: 'utf8') => string;
+      readdirSync: (path: URL, options: { withFileTypes: true }) => Array<{
+        name: string;
+        isDirectory: () => boolean;
+      }>;
+    }
+    const fsModuleId = 'node:fs';
+    const fs = (await import(/* @vite-ignore */ fsModuleId)) as NodeFsLike;
+    const srcRoot = new URL('../../', import.meta.url);
+    const invoked = new Set<string>();
+    const invokePattern = /invokeCommand(?:<[^>]*>)?\(\s*['"]([a-z0-9_]+)['"]/g;
+
+    const walk = (dir: URL) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          if (entry.name === 'preview') continue;
+          walk(new URL(`${entry.name}/`, dir));
+          continue;
+        }
+        if (
+          (!entry.name.endsWith('.ts') && !entry.name.endsWith('.svelte')) ||
+          entry.name.includes('.test.')
+        ) {
+          continue;
+        }
+        const text = fs.readFileSync(new URL(entry.name, dir), 'utf8');
+        for (const match of text.matchAll(invokePattern)) {
+          invoked.add(match[1]);
+        }
+      }
+    };
+    walk(srcRoot);
+
+    // Commands intentionally omitted from Preview mode because they are desktop-only,
+    // gated off by Preview capabilities, or only used on web SSE reconnects.
+    const intentionallyUnavailableInPreview = new Set([
+      // Desktop-only (gated on isTauriRuntime())
+      'attachments_capture',
+      'attachments_capture_targets',
+      'attachments_read_clipboard',
+      'attachments_stage_paths',
+      'get_web_access',
+      'open_config_folder',
+      'open_local_media',
+      'open_page_in_browser',
+      'open_web_link',
+      'open_workspace_folder',
+      'reveal_download',
+      'save_text_file',
+      'set_web_access',
+      'show_main_window',
+      'show_toast',
+      'toast_access',
+      'web_access_new_code',
+      'web_access_remove_devices',
+      'web_access_remove_private_address',
+      'web_access_rename_device',
+      'web_access_set_start_at_login',
+      'web_access_set_up_private_address',
+      'withdraw_toasts',
+      // Browser upload/staging (disabled when attachments_capabilities.uploads === false)
+      'attachments_preview',
+      'attachments_stage_text',
+      'attachments_upload',
+      // Provider login/key writes (disabled in previewProviderAuth())
+      'cancel_provider_login',
+      'poll_provider_login',
+      'set_provider_api_key',
+      'start_provider_login',
+      // Delegation backend switch (disabled when get_delegation_routing.supported === false)
+      'set_delegation_backend',
+      // Web SSE reconnect catch-up (Preview opens no EventSource)
+      'missed_run_events',
+    ]);
+
+    const handled = new Set(previewCommandNames());
+    const unaccounted = [...invoked]
+      .filter((cmd) => !handled.has(cmd) && !intentionallyUnavailableInPreview.has(cmd))
+      .sort();
+    expect(unaccounted).toEqual([]);
+  });
 });
