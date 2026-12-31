@@ -697,6 +697,15 @@ describe('describeHostBridgePlugin', () => {
       title: 'Updated bridge plugin to v0.15.0',
     });
 
+    // Files in place, but the gateway still runs the code from before: not finished.
+    const inPlace = { status: 'updated', toVersion: '0.16.0', message: 'Bridge plugin is already up to date (v0.16.0).' };
+    expect(describeHostBridgeUpdateState(inPlace, 0, '0.15.1')).toMatchObject({
+      tone: 'warn',
+      title: 'Restart this gateway to finish updating to v0.16.0',
+      detail: 'The new plugin files are in place, but the gateway is still running v0.15.1.',
+    });
+    expect(describeHostBridgeUpdateState(inPlace, 0, '0.16.0')).toMatchObject({ tone: 'ok' });
+
     // A result that needs nothing from the user clears after ten minutes; a failure stays.
     const at = (status: string, now: number) =>
       describeHostBridgeUpdateState({ status, updatedAt: 1_000 }, now);

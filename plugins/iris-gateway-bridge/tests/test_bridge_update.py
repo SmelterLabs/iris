@@ -3351,3 +3351,54 @@ def test_rollback_verifies_restored_gateway_even_after_nonzero_restart_exit(tmp_
     assert "MARKER = 'v15-restored-ok'" in (root_plugin / "__init__.py").read_text(encoding="utf-8")
 
 
+def test_files_already_in_place_still_restart_a_gateway_that_runs_older_code(tmp_path):
+    """Someone copied the new files in, but the gateway still runs the code from before."""
+    mod = _load_mod()
+    new_files = _valid_plugin_files("0.16.0", "v16")
+    _, root_plugin = _seed_hermes_home(tmp_path, version="0.16.0", marker="v16")
+    archive, sha = _make_stable_archive(new_files)
+    release = "https://github.com/SmelterLabs/iris/releases/download/v0.8.0/"
+    release_json = json.dumps(
+        {
+            "tag_name": "v0.8.0",
+            "assets": [
+                {"name": name, "browser_download_url": release + name}
+                for name in (mod.ARCHIVE_ASSET_NAME, mod.CHECKSUM_ASSET_NAME)
+            ],
+        }
+    ).encode("utf-8")
+
+    def fetcher(url: str, _max: int) -> bytes:
+        if url.endswith("/releases/latest"):
+            return release_json
+        return f"{sha}  {mod.ARCHIVE_ASSET_NAME}\n".encode("utf-8") if url.endswith(".sha256") else archive
+
+    spawned: list[Path] = []
+
+    def start():
+        return mod.start_bridge_update(
+            {"channel": "stable"},
+            plugin_dir=root_plugin,
+            fetcher=fetcher,
+            hermes_finder=lambda: "/usr/bin/hermes",
+            detach_checker=lambda: (True, None),
+            cgroup_unit_fn=lambda: None,
+            worker_spawner=lambda p: (spawned.append(p), os.getpid())[1],
+            busy_counter=lambda: (0, 0),
+        )
+
+    # The running code is what was loaded at start, here the version before.
+    mod.PLUGIN_DIR = root_plugin
+    mod._BRIDGE_INFO._LOADED_VERSION = "0.16.0"
+    mod._BRIDGE_INFO._LOADED_FINGERPRINT = mod._BRIDGE_INFO.compute_code_fingerprint(root_plugin)
+    status, resp = start()
+    assert (status, resp.get("already_up_to_date"), spawned) == (200, True, [])
+
+    mod._BRIDGE_INFO._LOADED_VERSION = "0.15.1"
+    mod._BRIDGE_INFO._LOADED_FINGERPRINT = "0" * 64
+    status, resp = start()
+    assert status == 202
+    assert "already_up_to_date" not in resp
+    assert len(spawned) == 1
+    state = json.loads(spawned[0].read_text(encoding="utf-8"))
+    assert (state["from_version"], state["to_version"]) == ("0.15.1", "0.16.0")

@@ -1015,7 +1015,7 @@
           {/if}
           {#if bridge}
             {@const rawUpdateState = effectiveUpdateStateFor(host.id)}
-            {@const updateView = describeHostBridgeUpdateState(rawUpdateState)}
+            {@const updateView = describeHostBridgeUpdateState(rawUpdateState, undefined, health[host.id]?.bridgePlugin?.version ?? null)}
             {@const updateActive = Boolean(updateView?.active)}
             {@const hostErr = hostUpdateErrors[host.id]}
             <div
