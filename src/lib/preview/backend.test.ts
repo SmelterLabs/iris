@@ -906,7 +906,11 @@ describe('the Preview mode backend', () => {
       await call('sandboxes_list');
       await call('check_app_updates', { channel: 'stable' });
       await call('get_deploy_status');
-      await call('browser_leftovers');
+      expect(await call('browser_leftovers')).toBeNull();
+      expect(await call('browser_leftovers_delete')).toBeNull();
+      expect(await call('interrupt_gateway_restart')).toMatchObject({ action: 'noop' });
+      expect(await call('list_announced_turns')).toEqual([]);
+      expect(await call('answer_run_question', { agentId: dark.agentId, runId: 'r1', body: {} })).toEqual({ ok: true });
 
       // Search (Ctrl+K)
       for (const agent of boot.config.agents) {
@@ -918,5 +922,89 @@ describe('the Preview mode backend', () => {
     } finally {
       info.mockRestore();
     }
+  });
+
+  it('accounts for every invokeCommand call in src so demo screens never silently reject', async () => {
+    interface NodeFsLike {
+      readFileSync: (path: URL, encoding: 'utf8') => string;
+      readdirSync: (path: URL, options: { withFileTypes: true }) => Array<{
+        name: string;
+        isDirectory: () => boolean;
+      }>;
+    }
+    const fsModuleId = 'node:fs';
+    const fs = (await import(/* @vite-ignore */ fsModuleId)) as NodeFsLike;
+    const srcRoot = new URL('../../', import.meta.url);
+    const invoked = new Set<string>();
+    const invokePattern = /invokeCommand(?:<[^>]*>)?\(\s*['"]([a-z0-9_]+)['"]/g;
+
+    const walk = (dir: URL) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          if (entry.name === 'preview') continue;
+          walk(new URL(`${entry.name}/`, dir));
+          continue;
+        }
+        if (
+          (!entry.name.endsWith('.ts') && !entry.name.endsWith('.svelte')) ||
+          entry.name.includes('.test.')
+        ) {
+          continue;
+        }
+        const text = fs.readFileSync(new URL(entry.name, dir), 'utf8');
+        for (const match of text.matchAll(invokePattern)) {
+          invoked.add(match[1]);
+        }
+      }
+    };
+    walk(srcRoot);
+
+    // Commands intentionally omitted from Preview mode because they are desktop-only,
+    // gated off by Preview capabilities, or only used on web SSE reconnects.
+    const intentionallyUnavailableInPreview = new Set([
+      // Desktop-only (gated on isTauriRuntime())
+      'attachments_capture',
+      'attachments_capture_targets',
+      'attachments_read_clipboard',
+      'attachments_stage_paths',
+      'get_web_access',
+      'open_config_folder',
+      'open_local_media',
+      'open_page_in_browser',
+      'open_web_link',
+      'open_workspace_folder',
+      'reveal_download',
+      'save_text_file',
+      'set_web_access',
+      'show_main_window',
+      'show_toast',
+      'toast_access',
+      'web_access_new_code',
+      'web_access_remove_devices',
+      'web_access_remove_private_address',
+      'web_access_rename_device',
+      'web_access_set_start_at_login',
+      'web_access_set_up_private_address',
+      'withdraw_toasts',
+      // Browser upload/staging (disabled when attachments_capabilities.uploads === false)
+      'attachments_preview',
+      'attachments_stage_text',
+      'attachments_upload',
+      // Provider login/key writes (disabled in previewProviderAuth())
+      'cancel_provider_login',
+      'poll_provider_login',
+      'set_provider_api_key',
+      'start_provider_login',
+      // Delegation backend switch (disabled when get_delegation_routing.supported === false)
+      'set_delegation_backend',
+      // Web SSE reconnect catch-up (Preview opens no EventSource)
+      'missed_run_events',
+    ]);
+
+    const handled = new Set(previewCommandNames());
+    const unaccounted = [...invoked]
+      .filter((cmd) => !handled.has(cmd) && !intentionallyUnavailableInPreview.has(cmd))
+      .sort();
+    expect(unaccounted).toEqual([]);
   });
 });
