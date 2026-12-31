@@ -58,9 +58,9 @@ const NO_GEMINI = {
   credentials: { subscription: false, api_key: false },
 };
 
-/** What the button is given for a gateway reporting `engines`, after the user picked `pick`. */
-function engines(reported: Record<string, unknown>, pick: CallEngine | null = null, mode = 'gpt-live') {
-  return engineChoices(parseVoiceLiveStatus({ ok: true, mode, engines: reported }), pick);
+/** What the button is given for a gateway reporting `engines`, set to call on `mode`. */
+function engines(reported: Record<string, unknown>, mode = 'gpt-live') {
+  return engineChoices(parseVoiceLiveStatus({ ok: true, mode, engines: reported }));
 }
 
 let mounted: ReturnType<typeof mount> | null = null;
@@ -91,6 +91,11 @@ afterEach(() => {
 const startButton = () => document.querySelector<HTMLButtonElement>('[data-voice-start]');
 const menuRows = () => [...document.querySelectorAll<HTMLButtonElement>('[data-context-menu] [role="menuitem"]')];
 
+function rightClick() {
+  startButton()?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  flushSync();
+}
+
 function press(row: HTMLButtonElement | undefined) {
   row?.click();
   flushSync();
@@ -115,10 +120,22 @@ describe('VoiceControl', () => {
     expect(startButton()?.title).toBe('GPT-Live is not set up on this host: no OpenAI credential.');
   });
 
-  it('offers the engines when more than one is ready, and starts the call on the one chosen', () => {
+  it('starts on the engine set in Settings when several are ready, without asking', () => {
+    const onStart = vi.fn();
+    const both = { 'gpt-live': GPT, 'grok-live': GROK };
+    show({ call: new VoiceCall(host), engines: engines(both, 'grok-live'), onStart });
+    expect(startButton()?.title).toBe(
+      "Talk to this chat with Grok Voice on your SuperGrok sign-in, using your plan's allowance. Right-click for other engines",
+    );
+    press(startButton() ?? undefined);
+    expect(onStart).toHaveBeenCalledExactlyOnceWith('grok-live');
+    expect(menuRows()).toEqual([]);
+  });
+
+  it('lists the ready engines on a right-click, and starts the call on the one chosen', () => {
     const onStart = vi.fn();
     show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': GPT, 'grok-live': GROK }), onStart });
-    press(startButton() ?? undefined);
+    rightClick();
     expect(onStart).not.toHaveBeenCalled();
     expect(menuRows().map((row) => row.textContent?.trim())).toEqual([
       'GPT-Live · ChatGPT subscription',
@@ -165,7 +182,7 @@ describe('VoiceControl', () => {
       engines: engines({ 'gpt-live': GPT, 'grok-live': GROK, 'gemini-live': GEMINI }),
       onStart,
     });
-    press(startButton() ?? undefined);
+    rightClick();
     expect(menuRows().map((row) => row.textContent?.trim())).toEqual([
       'GPT-Live · ChatGPT subscription',
       'Grok Voice · SuperGrok sign-in',
@@ -208,7 +225,7 @@ describe('VoiceControl', () => {
   it('names an engine that is ready without a named credential by its name alone', () => {
     const ready = { ...GPT, source: null };
     show({ call: new VoiceCall(host), engines: engines({ 'gpt-live': ready, 'grok-live': { ...GROK, source: null } }) });
-    press(startButton() ?? undefined);
+    rightClick();
     expect(menuRows().map((row) => row.textContent?.trim())).toEqual(['GPT-Live', 'Grok Voice']);
   });
 

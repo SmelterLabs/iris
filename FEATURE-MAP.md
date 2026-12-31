@@ -320,7 +320,7 @@ Each entry describes one capability in the current source. Start with the workfl
 [Technical details](TECHNICAL-GUIDE.md#live-voice) · [Call loop and tests](src/lib/voice/call.svelte.ts)
 
 - **Voice call** — talk to the open chat through Hermes' GPT-Live, Grok Voice or Gemini Live engine, on the host's sign-in or API key (Gemini Live: API key only).
-- **Engine choice** — with more than one engine set up the microphone button lists them with their credentials; right-click shows the list at any time, with the reason beside an engine that is not set up.
+- **Engine choice** — the voice button calls on the engine set in the agent's Voice settings; right-click lists every engine with its credential, or the reason it is not set up, for one call on another.
 - **Voice settings** — **Settings → Agents → \<agent\> → Voice** shows each engine's readiness, credential, model and voice for that agent (with a single voice picker and preview), and stores the engine, voice and credential preference in the agent's Hermes profile.
 - **Platforms** — Windows, macOS and paired browsers (**Phone & web** / `iris-web`, over HTTPS or `localhost`) ask for the microphone on the first call; Linux asks nothing and offers GPT-Live only where the system webview has WebRTC, with the reason shown otherwise.
 - **Refused microphone** — after a Block on Windows, **Try again** in the call's note forgets the answer and asks once more.

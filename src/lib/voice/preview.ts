@@ -18,8 +18,9 @@ import { decodeServerEvent, encodeClientEvent, parseWireProtocol } from './wire'
 export const PREVIEW_LINE = 'Hi there, this is how I sound.'
 /** How long the sample plays once the voice is heard. */
 export const PREVIEW_MS = 2_500
-/** Give up when no voice was heard this long after the preview started (the session request included). */
-export const PREVIEW_SILENCE_LIMIT_MS = 25_000
+/** Give up when no voice was heard this long after the gateway opened the session. Opening one can
+ *  itself take a while; that request has its own time limit. */
+export const PREVIEW_SILENCE_LIMIT_MS = 20_000
 
 /** What the model-voiced engines are told: a line to say, not a conversation to hold. */
 const PREVIEW_INSTRUCTION = `[System] This is a short voice preview, not a conversation. Say exactly this line and nothing else, and do not call a tool: "${PREVIEW_LINE}"`
@@ -36,10 +37,20 @@ interface PreviewRun {
   readonly ended: boolean
   /** Run `step` when the preview ends (at once when it already has). */
   onTeardown(step: () => void): void
+  /** The gateway opened the session: the voice has `PREVIEW_SILENCE_LIMIT_MS` to be heard. */
+  opened(): void
   /** The voice is audible: start the sample's clock. */
   heard(): void
   finish(): void
   fail(message: string): void
+}
+
+/** Ask the gateway for the preview's session. */
+async function openSession<T>(run: PreviewRun, agentId: string, body: Record<string, unknown>): Promise<T> {
+  const answer = await voiceLive<T>(agentId, 'session', body)
+  run.opened()
+
+  return answer
 }
 
 type Opener = (run: PreviewRun, agentId: string, voice: string) => Promise<void>
@@ -51,7 +62,9 @@ function closeSocket(socket: WebSocket): void {
   socket.close()
 }
 
-/** GPT-Live: a WebRTC peer with a silent outbound track; the line goes as commentary. */
+/** GPT-Live: a WebRTC peer with a silent outbound track; the line goes as commentary. The Live API
+ *  reads commentary aloud; on the ChatGPT sign-in a bare line with no conversation around it is
+ *  usually taken in without a word, so there the voice is asked to say it. */
 const openGptLive: Opener = async (run, agentId) => {
   if (typeof RTCPeerConnection === 'undefined') {
     throw new Error("GPT-Live needs WebRTC, which this system's webview does not have.")
@@ -148,7 +161,8 @@ const openGptLive: Opener = async (run, agentId) => {
   const say = (eventId = 'preview_say') => {
     if (events.readyState === 'open') {
       said = true
-      send({ content: PREVIEW_LINE, delegation_id: null, event_id: eventId, type: 'session.commentary.append' })
+      const content = protocol === 'frameless_bidi' ? PREVIEW_INSTRUCTION : PREVIEW_LINE
+      send({ content, delegation_id: null, event_id: eventId, type: 'session.commentary.append' })
     }
   }
 
@@ -206,11 +220,11 @@ const openGptLive: Opener = async (run, agentId) => {
     return
   }
 
-  const answer = await voiceLive<{ protocol?: string; release_id?: string; transport?: { sdp?: string } }>(
-    agentId,
-    'session',
-    { engine: 'gpt-live', history: [], sdp }
-  )
+  const answer = await openSession<{ protocol?: string; release_id?: string; transport?: { sdp?: string } }>(run, agentId, {
+    engine: 'gpt-live',
+    history: [],
+    sdp
+  })
   const releaseId = answer?.release_id
 
   // A session on Nous credits is billed until the gateway ends it, also when the preview already stopped.
@@ -263,11 +277,10 @@ function watchSocket(run: PreviewRun, socket: WebSocket, label: string): void {
 
 /** Grok Voice: the gateway's `session.update` with the chosen voice, then the line said verbatim. */
 const openGrokVoice: Opener = async (run, agentId, voice) => {
-  const grant = await voiceLive<{ session_update?: Record<string, unknown>; token?: string; url?: string }>(
-    agentId,
-    'session',
-    { engine: 'grok-live', history: [] }
-  )
+  const grant = await openSession<{ session_update?: Record<string, unknown>; token?: string; url?: string }>(run, agentId, {
+    engine: 'grok-live',
+    history: []
+  })
 
   if (run.ended) {
     return
@@ -318,7 +331,7 @@ const openGrokVoice: Opener = async (run, agentId, voice) => {
 
 /** Gemini Live: a token minted for the chosen voice; the line is asked for as text. */
 const openGeminiLive: Opener = async (run, agentId, voice) => {
-  const grant = await voiceLive<{ model?: string; token?: string; ws_url?: string }>(agentId, 'session', {
+  const grant = await openSession<{ model?: string; token?: string; ws_url?: string }>(run, agentId, {
     engine: 'gemini-live',
     history: [],
     voice
@@ -376,6 +389,7 @@ export function playVoicePreview(agentId: string, engine: CallEngine, voice: str
   const teardown: Array<() => void> = []
   let ended = false
   let heard = false
+  let silence: number | undefined
   let settle: (error?: Error) => void = () => undefined
   const done = new Promise<void>((resolve, reject) => {
     settle = error => (error ? reject(error) : resolve())
@@ -387,6 +401,7 @@ export function playVoicePreview(agentId: string, engine: CallEngine, voice: str
     }
 
     ended = true
+    window.clearTimeout(silence)
 
     // Last opened, first closed: a data channel before its peer, a player before its context.
     for (const step of teardown.splice(0).reverse()) {
@@ -413,11 +428,14 @@ export function playVoicePreview(agentId: string, engine: CallEngine, voice: str
       const timer = window.setTimeout(() => end(), PREVIEW_MS)
       teardown.push(() => window.clearTimeout(timer))
     },
-    onTeardown: step => (ended ? step() : teardown.push(step))
+    onTeardown: step => (ended ? step() : teardown.push(step)),
+    opened: () => {
+      if (!ended) {
+        silence = window.setTimeout(() => run.fail('The voice did not answer in time.'), PREVIEW_SILENCE_LIMIT_MS)
+      }
+    }
   }
 
-  const silence = window.setTimeout(() => run.fail('The voice did not answer in time.'), PREVIEW_SILENCE_LIMIT_MS)
-  teardown.push(() => window.clearTimeout(silence))
   // The gateway's refusals arrive as plain strings.
   OPENERS[engine](run, agentId, voice).catch((error: unknown) =>
     run.fail(error instanceof Error ? error.message : String(error))

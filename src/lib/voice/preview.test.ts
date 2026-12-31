@@ -216,6 +216,22 @@ describe('voice preview', () => {
     expect(FakeSocket.opened).toHaveLength(0)
   })
 
+  it('a session slow to open does not use up the time the voice has to answer', async () => {
+    let grant: (value: unknown) => void = () => undefined
+    transport.invokeCommand.mockReturnValue(new Promise(resolve => (grant = resolve)))
+    const { outcome } = start('gemini-live', 'Kore')
+    vi.advanceTimersByTime(PREVIEW_SILENCE_LIMIT_MS + 10_000)
+    await flush()
+    expect(outcome.ended).toBe(false)
+
+    grant({ model: 'm', ok: true, token: 't', ws_url: 'wss://live.example.test/socket' })
+    await flush()
+    expect(FakeSocket.opened).toHaveLength(1)
+    vi.advanceTimersByTime(PREVIEW_SILENCE_LIMIT_MS)
+    await flush()
+    expect(outcome.error?.message).toBe('The voice did not answer in time.')
+  })
+
   it('gives up when the voice never speaks', async () => {
     transport.invokeCommand.mockResolvedValue({ model: 'm', ok: true, token: 't', ws_url: 'wss://live.example.test/socket' })
     const { outcome } = start('gemini-live', 'Kore')
@@ -237,7 +253,8 @@ describe('voice preview', () => {
     expect(transport.invokeCommand).not.toHaveBeenCalled()
   })
 
-  it('GPT-Live: a silent track and the offer go to the gateway, the line goes as commentary, a Nous session is released', async () => {
+  /** A scripted WebRTC peer, its data channel, and a gateway that answers the offer with `session`. */
+  function gptLivePeer(session: Record<string, unknown>) {
     const channel = {
       listeners: {} as Record<string, (event: { data?: unknown }) => void>,
       readyState: 'connecting',
@@ -270,8 +287,31 @@ describe('voice preview', () => {
       })
     )
     transport.invokeCommand.mockImplementation(async (_command: string, args: { action: string }) =>
-      args.action === 'session' ? { ok: true, release_id: 'nous-1', transport: { sdp: 'answer', type: 'answer' } } : { ok: true }
+      args.action === 'session' ? { ok: true, transport: { sdp: 'answer', type: 'answer' }, ...session } : { ok: true }
     )
+    return { channel, peer }
+  }
+
+  it('GPT-Live on the ChatGPT sign-in: the voice is asked to say the line, not only handed it', async () => {
+    const { channel } = gptLivePeer({ protocol: 'frameless_bidi' })
+    const { onPlaying, preview } = start('gpt-live', 'sol')
+    await flush()
+    channel.readyState = 'open'
+    channel.listeners.open({})
+    channel.listeners.message({ data: JSON.stringify({ type: 'session.started' }) })
+
+    expect(channel.sent).toHaveLength(1)
+    expect(channel.sent[0]).toMatchObject({ channel: 'speakable', type: 'session.context.append' })
+    const [{ text }] = channel.sent[0].content as Array<{ text: string }>
+    expect(text).toContain(`Say exactly this line and nothing else, and do not call a tool: "${PREVIEW_LINE}"`)
+
+    channel.listeners.message({ data: JSON.stringify({ item: { text: 'Hi there' }, type: 'output_transcript.added' }) })
+    expect(onPlaying).toHaveBeenCalledTimes(1)
+    preview.stop()
+  })
+
+  it('GPT-Live: a silent track and the offer go to the gateway, the line goes as commentary, a Nous session is released', async () => {
+    const { channel, peer } = gptLivePeer({ release_id: 'nous-1' })
     const { outcome, preview } = start('gpt-live', 'cedar')
     await flush()
 

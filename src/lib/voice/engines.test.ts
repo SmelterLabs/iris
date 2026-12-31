@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { CALL_ENGINES, type CallEngine, engineChoices } from './engines'
+import { CALL_ENGINES, engineChoices } from './engines'
 import { parseVoiceLiveStatus } from './types'
 
 const READY = { auth: 'auto', available: true, credentials: { api_key: false, subscription: true }, reason: null }
@@ -21,8 +21,8 @@ const MISSING = {
   source: null
 }
 
-function choose(mode: string, engines: Record<string, unknown>, pick: CallEngine | null = null) {
-  return engineChoices(parseVoiceLiveStatus({ engines, mode, ok: true }), pick)
+function choose(mode: string, engines: Record<string, unknown>) {
+  return engineChoices(parseVoiceLiveStatus({ engines, mode, ok: true }))
 }
 
 // The test page has no WebRTC of its own; these tests stand for a webview that has it.
@@ -68,13 +68,6 @@ describe('engineChoices', () => {
     expect(choose('chained', { 'gpt-live': READY, 'grok-live': READY }).chosen?.engine).toBe('gpt-live')
   })
 
-  it('keeps the pick of the user for the next call while that engine is ready', () => {
-    const engines = { 'gpt-live': READY, 'grok-live': READY }
-
-    expect(choose('gpt-live', engines, 'grok-live').chosen?.engine).toBe('grok-live')
-    expect(choose('gpt-live', { ...engines, 'grok-live': MISSING }, 'grok-live').chosen?.engine).toBe('gpt-live')
-  })
-
   it('carries the reason of an engine that is not set up, and still names one when none is ready', () => {
     const { choices, chosen } = choose('gpt-live', { 'gpt-live': MISSING, 'grok-live': MISSING })
 
@@ -100,10 +93,8 @@ describe('engineChoices', () => {
     ])
     expect(choices[2].reason).toBe(NO_GEMINI_KEY.reason)
     expect(chosen?.engine).toBe('gpt-live')
-    // Resolved by the gateway or picked by the user, an engine without its key is never the call's.
-    expect(choose('gemini-live', { 'gemini-live': NO_GEMINI_KEY, 'grok-live': READY }, 'gemini-live').chosen?.engine).toBe(
-      'grok-live'
-    )
+    // An engine without its key is never the call's, also when the gateway resolved it.
+    expect(choose('gemini-live', { 'gemini-live': NO_GEMINI_KEY, 'grok-live': READY }).chosen?.engine).toBe('grok-live')
   })
 
   it('knows when a call starts on the subscription sign-in', () => {
@@ -119,7 +110,7 @@ describe('engineChoices', () => {
   it('offers GPT-Live as unavailable in a webview without WebRTC, and calls on Grok Voice instead', () => {
     vi.stubGlobal('RTCPeerConnection', undefined)
 
-    const { choices, chosen } = choose('gpt-live', { 'gpt-live': READY, 'grok-live': READY }, 'gpt-live')
+    const { choices, chosen } = choose('gpt-live', { 'gpt-live': READY, 'grok-live': READY })
 
     expect(choices.map(choice => [choice.engine, choice.available, choice.webviewLimit, choice.reason])).toEqual([
       ['gpt-live', false, true, "GPT-Live needs WebRTC, which this system's webview does not have"],

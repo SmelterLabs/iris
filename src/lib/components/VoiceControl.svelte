@@ -1,10 +1,10 @@
 <script lang="ts">
   /**
    * The composer's voice button. Idle, it starts a live voice call in this chat; during a call it
-   * becomes the call's state, a mute switch and a hang-up button. With one engine ready a click
-   * starts the call; with more, it offers them, and a right-click always does.
+   * becomes the call's state, a mute switch and a hang-up button. A click calls on the engine set
+   * in the agent's Voice settings; a right-click lists every engine, for one call on another.
    */
-  import { menuTarget, openContextMenu, type MenuItem } from '../contextMenu.svelte';
+  import { menuTarget, type MenuItem } from '../contextMenu.svelte';
   import type { VoiceCall, VoiceCallStatus } from '../voice/call.svelte';
   import type { CallEngine, EngineChoice } from '../voice/engines';
   import { modelDisplayName, modelTooltip } from '../modelDisplay';
@@ -81,21 +81,8 @@
     });
   }
 
-  function handleStart(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
-    if (ready.length === 1) {
-      onStart(ready[0].engine);
-      return;
-    }
-    const rect = event.currentTarget.getBoundingClientRect();
-    openContextMenu({
-      // From the button's top corner; the menu keeps itself inside the window.
-      x: Math.round(rect.left),
-      y: Math.round(rect.top) - 4,
-      label: 'Voice engine',
-      items: engineMenu(),
-      viaKeyboard: event.detail === 0,
-      opener: event.currentTarget,
-    });
+  function handleStart() {
+    if (engines.chosen) onStart(engines.chosen.engine);
   }
 </script>
 
@@ -155,18 +142,14 @@
     class="iris-pill inline-flex h-6 w-6 shrink-0 items-center justify-center disabled:opacity-40 compact:h-11 compact:w-11"
     disabled={unavailable !== null}
     aria-label="Start a voice call"
-    aria-haspopup={ready.length > 1 ? 'menu' : undefined}
     title={unavailable ??
-      (ready.length > 1
-        ? 'Talk to this chat: choose a voice engine'
-        : `Talk to this chat with ${paidBy(engines.chosen)}`)}
+      `Talk to this chat with ${paidBy(engines.chosen)}${ready.length > 1 ? '. Right-click for other engines' : ''}`}
     onclick={handleStart}
     use:menuTarget={{ label: 'Voice engine', exclusive: true, items: engineMenu }}
     data-voice-start
   >
     <svg viewBox="0 0 16 16" class="h-3.5 w-3.5 compact:h-5 compact:w-5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
-      <rect x="5.75" y="1.75" width="4.5" height="8" rx="2.25" />
-      <path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.25" />
+      <path d="M2 7v2M5 4.75v6.5M8 2v12M11 4.75v6.5M14 7v2" />
     </svg>
   </button>
 {/if}

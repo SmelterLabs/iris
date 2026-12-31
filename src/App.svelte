@@ -995,21 +995,15 @@
       if (!voiceCall.active) voiceCall.notice = null;
     });
   });
-  /** The engine the user last started a call on; it is offered first until the app closes. */
-  let voiceEnginePick = $state<CallEngine | null>(null);
-  /** Settings → Voice stored a choice: the button shows the new status. An earlier pick gives
-   *  way when the engine was chosen there, or when the choice moved the engine Hermes resolves
-   *  (a credential preference under Automatic). */
+  /** The agent's Voice settings stored a choice: the voice button follows the new status. */
   function applyVoiceSettings(event: Event) {
-    const { agentId, key, status } = (
-      event as CustomEvent<{ agentId: string; key: string; status: VoiceLiveStatus | null }>
+    const { agentId, status } = (
+      event as CustomEvent<{ agentId: string; status: VoiceLiveStatus | null }>
     ).detail;
-    if (key === 'voice.voice_chat_mode' || voiceStatusByAgent[agentId]?.mode !== status?.mode) voiceEnginePick = null;
     voiceStatusByAgent = { ...voiceStatusByAgent, [agentId]: status };
   }
   function startVoiceCall(s: SessionSummary, engine: CallEngine) {
     voiceSessionKey = sessionKey(s);
-    voiceEnginePick = engine;
     void voiceCall.start(engine);
   }
   /** Agents whose gateway is known to take attachments with a steer. Unknown means no. */
@@ -1431,7 +1425,7 @@
   /** The call and the engines the open chat's gateway reports; null when it offers no live voice. */
   const chatVoice = $derived.by(() => {
     const status = voiceAgentId ? voiceStatusByAgent[voiceAgentId] : null;
-    return status ? { call: voiceCall, engines: engineChoices(status, voiceEnginePick) } : null;
+    return status ? { call: voiceCall, engines: engineChoices(status) } : null;
   });
   $effect(() => {
     void selectedSessionKey;

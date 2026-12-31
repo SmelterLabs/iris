@@ -2310,7 +2310,7 @@ const handlers: Record<string, Handler> = {
   get_provider_auth: () => previewProviderAuth(),
   // A browser keeps its own answer to the microphone prompt: nothing to reset.
   reset_microphone_permission: () => null,
-  // Live voice as Settings → Voice and the microphone button read it: a profile with a ChatGPT
+  // Live voice as Settings → Voice and the voice button read it: a profile with a ChatGPT
   // sign-in and no API key. The stored choices are kept; a call cannot be placed.
   voice_live: ({ agentId, action, body }) => {
     const stored = state.voiceSettings.get(String(agentId)) ?? {};
