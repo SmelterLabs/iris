@@ -1083,3 +1083,95 @@ def test_chunked_upload_reserves_in_steps_instead_of_rescanning_every_chunk(uplo
     assert _body(resp)["size"] == 32 * at.UPLOAD_CHUNK_BYTES
     # 1 scan in _prepare_and_reserve_upload + 1 step reservation (covers 8 MiB) + 1 final exact check.
     assert scans <= 4, f"expected step-wise reservation, saw {scans} folder scans"
+
+
+def test_upload_reclaims_only_needed_oldest_finished_uploads_and_spares_protected_files(
+    uploads, monkeypatch
+):
+    monkeypatch.setattr(at, "MAX_UPLOAD_STORAGE_BYTES", 100)
+    monkeypatch.setattr(at, "MAX_UPLOAD_FILES", 4)
+    uploads.mkdir(parents=True)
+
+    now = time.time()
+    oldest = uploads / "iris_000000000001_oldest.txt"
+    middle = uploads / "iris_000000000002_middle.txt"
+    recent = uploads / "iris_000000000003_recent.txt"
+    active_part = uploads / "iris_000000000004.part"
+    foreign = uploads / "notes.txt"
+
+    oldest.write_bytes(b"1" * 30)
+    middle.write_bytes(b"2" * 30)
+    recent.write_bytes(b"3" * 20)
+    active_part.write_bytes(b"4" * 10)
+    foreign.write_bytes(b"f" * 200)
+
+    os.utime(oldest, (now - 1800, now - 1800))       # 30 min old (reclaimable)
+    os.utime(middle, (now - 1200, now - 1200))       # 20 min old (reclaimable)
+    os.utime(recent, (now - 30, now - 30))           # 30 s old (within 5 min grace)
+    os.utime(active_part, (now - 2400, now - 2400))  # .part (still uploading, never evicted)
+    os.utime(foreign, (now - 2400, now - 2400))      # not an Iris upload
+
+    # Current iris usage: 90 bytes across 4 files. A 35-byte upload needs <= 65 bytes and <= 3 files.
+    # Reclaiming `oldest` alone (30 bytes) suffices, so `middle` must stay.
+    resp = _call(at.handle_upload, FakeRequest([b"n" * 35], name="fresh.txt", content_length=35))
+    assert resp.status == 201
+    fresh = Path(_body(resp)["path"])
+    assert not oldest.exists()
+    assert middle.exists()
+    assert recent.exists()
+    assert active_part.exists()
+    assert foreign.exists()
+    assert fresh.exists()
+
+    # Now usage is middle(30) + recent(20) + active_part(10) + fresh(35) = 95 bytes.
+    # Requesting 50 bytes can only reclaim `middle` (leaving 65 + 50 = 115 > 100), because `recent`
+    # and `fresh` are within the grace period and `active_part` is still uploading -> 507.
+    refused = _call(at.handle_upload, FakeRequest([b"z" * 50], name="big.txt", content_length=50))
+    assert refused.status == 507
+    err = _body(refused)["error"]
+    assert err["code"] == "storage_quota_exceeded"
+    assert "remove" not in err["message"].lower()
+    assert recent.exists()
+    assert fresh.exists()
+    assert active_part.exists()
+    assert foreign.exists()
+
+
+def test_gateway_already_over_limit_accepts_next_upload_and_streaming_reclaims_mid_upload(
+    uploads, monkeypatch
+):
+    monkeypatch.setattr(at, "MAX_UPLOAD_STORAGE_BYTES", 100)
+    monkeypatch.setattr(at, "MAX_UPLOAD_FILES", 3)
+    uploads.mkdir(parents=True)
+
+    # Pre-populate over both limits (5 files, 150 bytes total), all older than grace but < 14 days.
+    now = time.time()
+    existing = []
+    for idx in range(5):
+        p = uploads / f"iris_{idx:012d}_old{idx}.txt"
+        p.write_bytes(b"x" * 30)
+        age = (5 - idx) * 600  # 50m, 40m, 30m, 20m, 10m old
+        os.utime(p, (now - age, now - age))
+        existing.append(p)
+
+    # Next upload (25 bytes) must succeed by removing only the 3 oldest files (leaving 2*30 + 25 = 85B, 3 files).
+    first = _call(at.handle_upload, FakeRequest([b"a" * 25], name="after-upgrade.txt", content_length=25))
+    assert first.status == 201
+    first_path = Path(_body(first)["path"])
+    assert not existing[0].exists()
+    assert not existing[1].exists()
+    assert not existing[2].exists()
+    assert existing[3].exists()
+    assert existing[4].exists()
+    assert first_path.exists()
+
+    # Age `first_path` past the grace period too, then stream a chunked 60-byte upload (no content_length)
+    # so `_reserve_upload_bytes` hits the byte quota mid-stream and reclaims oldest finished uploads.
+    os.utime(first_path, (now - 400, now - 400))
+    streamed = _call(at.handle_upload, FakeRequest([b"s" * 20, b"s" * 40], name="streamed.bin"))
+    assert streamed.status == 201
+    assert _body(streamed)["size"] == 60
+    assert Path(_body(streamed)["path"]).exists()
+    assert not existing[3].exists()
+    assert not existing[4].exists()
+    assert first_path.exists()

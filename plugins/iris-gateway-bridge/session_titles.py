@@ -210,7 +210,7 @@ _TITLE_LIMITER = _TitleLimiter()
 _PROFILE_ROUTE_RE = re.compile(r"^/p/([^/]+)/")
 
 
-def _profile_key(request: Any) -> str:
+def _profile_key(request: Any = None) -> str:
     """Identify the active Hermes profile for per-profile rate/concurrency limiting."""
     try:
         from hermes_constants import get_hermes_home
@@ -622,6 +622,25 @@ async def generate_title(hermes: HermesAccess, payload: Any) -> dict[str, Any]:
     }
 
 
+async def generate_title_limited(
+    hermes: Optional[HermesAccess],
+    payload: Any,
+    *,
+    request: Any = None,
+) -> dict[str, Any]:
+    """Run ``generate_title`` under the shared per-profile concurrency and rate limit.
+
+    Used by both the HTTP ``POST /api/iris/titles`` route and the WS ``plugin-rpc-v1``
+    ``title_generate`` handler so live connections share the exact same limits.
+    """
+    profile = _profile_key(request)
+    _TITLE_LIMITER.acquire(profile)
+    try:
+        return await generate_title(hermes or HermesAccess(), payload)
+    finally:
+        _TITLE_LIMITER.release(profile)
+
+
 # --------------------------------------------------------------------------- HTTP handlers
 
 
@@ -673,25 +692,17 @@ async def handle_capabilities(adapter: Any, request: Any, hermes: Optional[Herme
 async def handle_generate(adapter: Any, request: Any, hermes: Optional[HermesAccess] = None) -> Any:
     if (denied := _denied(adapter, request)) is not None:
         return denied
-    profile = _profile_key(request)
     try:
-        _TITLE_LIMITER.acquire(profile)
+        payload = await request.json()
+    except Exception:
+        return _error("The request body must be JSON.", 400, "invalid_request")
+    try:
+        return _json(await generate_title_limited(hermes, payload, request=request))
     except TitleError as exc:
         return _error(exc.message, exc.status, exc.code, headers=exc.headers)
-    try:
-        try:
-            payload = await request.json()
-        except Exception:
-            return _error("The request body must be JSON.", 400, "invalid_request")
-        try:
-            return _json(await generate_title(hermes or HermesAccess(), payload))
-        except TitleError as exc:
-            return _error(exc.message, exc.status, exc.code, headers=exc.headers)
-        except Exception as exc:
-            logger.warning("iris-gateway-bridge: title route failed: %s", type(exc).__name__)
-            return _error("The title request failed.", 500, "title_failed")
-    finally:
-        _TITLE_LIMITER.release(profile)
+    except Exception as exc:
+        logger.warning("iris-gateway-bridge: title route failed: %s", type(exc).__name__)
+        return _error("The title request failed.", 500, "title_failed")
 
 
 ROUTES: tuple[tuple[str, str, Callable[..., Any]], ...] = (

@@ -107,6 +107,9 @@ UPLOAD_TEMP_SUFFIX = ".part"
 MAX_NAME_LENGTH = 120
 FALLBACK_NAME = "file"
 UPLOAD_MAX_AGE_SECONDS = 14 * 24 * 60 * 60
+# Matches Iris's own attachment store grace period so a recently uploaded file is not evicted
+# out from under an active agent turn when storage fills.
+UPLOAD_RECLAIM_GRACE_SECONDS = 5 * 60
 
 MAX_PATH_LENGTH = 4096
 DEFAULT_SEARCH_LIMIT = 200
@@ -281,31 +284,103 @@ def _folder_usage(folder: str, exclude_token: Optional[str] = None) -> tuple[int
 
 def _quota_exceeded() -> AttachmentError:
     return AttachmentError(
-        "Attachment storage is full. Remove some attachments and try again.",
+        "Attachment storage on this host is full while recent uploads are still in use. Wait a few minutes for older uploads to clear automatically and try again.",
         507,
         "storage_quota_exceeded",
     )
 
 
-def _prepare_and_reserve_upload(folder: str, token: str, required_bytes: int) -> None:
-    """Create ``folder``, prune expired uploads, and reserve quota for ``token``."""
-    os.makedirs(folder, exist_ok=True)
-    norm = _norm_folder(folder)
-    with _QUOTA_LOCK:
+def _reclaim_finished_uploads(
+    folder: str,
+    used_bytes: int,
+    used_files: int,
+    required_bytes: int,
+) -> None:
+    """Evict the oldest finished ``iris_*`` uploads past ``UPLOAD_RECLAIM_GRACE_SECONDS``.
+
+    Stops as soon as ``required_bytes`` and one additional file fit within the quota. Never
+    removes files younger than the grace period, in-progress ``.part`` uploads, or non-Iris files.
+    """
+    now = time.time()
+    candidates: list[tuple[float, int, str]] = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if not entry.name.startswith(UPLOAD_PREFIX):
+                        continue
+                    if entry.name.endswith(UPLOAD_TEMP_SUFFIX):
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                    if now - st.st_mtime < UPLOAD_RECLAIM_GRACE_SECONDS:
+                        continue
+                    candidates.append((st.st_mtime, st.st_size, entry.path))
+                except OSError:
+                    continue
+    except OSError:
+        return
+
+    candidates.sort(key=lambda item: item[0])
+    for _mtime, size, path in candidates:
+        if used_files + 1 <= MAX_UPLOAD_FILES and used_bytes + required_bytes <= MAX_UPLOAD_STORAGE_BYTES:
+            break
+        try:
+            os.unlink(path)
+        except OSError:
+            continue
+        used_bytes = max(0, used_bytes - size)
+        used_files = max(0, used_files - 1)
+
+
+def _ensure_quota_space(
+    folder: str,
+    token: str,
+    required_bytes: int,
+    *,
+    sweep_first: bool,
+) -> tuple[int, int]:
+    """Ensure ``required_bytes`` and one file fit under ``_QUOTA_LOCK``, reclaiming oldest finished
+    uploads past ``UPLOAD_RECLAIM_GRACE_SECONDS`` before raising 507."""
+    if sweep_first:
         try:
             sweep_old_uploads(folder)
         except Exception:  # cleanup never fails an upload
             pass
+    used_bytes, used_files = _folder_usage(folder, exclude_token=token)
+    if used_files + 1 <= MAX_UPLOAD_FILES and used_bytes + required_bytes <= MAX_UPLOAD_STORAGE_BYTES:
+        return used_bytes, used_files
+    if not sweep_first:
+        try:
+            sweep_old_uploads(folder)
+        except Exception:
+            pass
         used_bytes, used_files = _folder_usage(folder, exclude_token=token)
-        if used_files + 1 > MAX_UPLOAD_FILES or used_bytes + required_bytes > MAX_UPLOAD_STORAGE_BYTES:
-            raise _quota_exceeded()
+        if used_files + 1 <= MAX_UPLOAD_FILES and used_bytes + required_bytes <= MAX_UPLOAD_STORAGE_BYTES:
+            return used_bytes, used_files
+    _reclaim_finished_uploads(folder, used_bytes, used_files, required_bytes)
+    used_bytes, used_files = _folder_usage(folder, exclude_token=token)
+    if used_files + 1 > MAX_UPLOAD_FILES or used_bytes + required_bytes > MAX_UPLOAD_STORAGE_BYTES:
+        raise _quota_exceeded()
+    return used_bytes, used_files
+
+
+def _prepare_and_reserve_upload(folder: str, token: str, required_bytes: int) -> None:
+    """Create ``folder``, prune expired uploads, reclaim oldest finished uploads if needed, and
+    reserve quota for ``token``."""
+    os.makedirs(folder, exist_ok=True)
+    norm = _norm_folder(folder)
+    with _QUOTA_LOCK:
+        _ensure_quota_space(folder, token, required_bytes, sweep_first=True)
         _IN_FLIGHT_UPLOADS[token] = (norm, required_bytes)
 
 
 def _reserve_upload_bytes(
     folder: str, token: str, bytes_so_far: int, *, exact: bool = False
 ) -> int:
-    """Ensure ``bytes_so_far`` fits within ``MAX_UPLOAD_STORAGE_BYTES``, pruning expired uploads first.
+    """Ensure ``bytes_so_far`` fits within ``MAX_UPLOAD_STORAGE_BYTES``, reclaiming expired and
+    oldest finished uploads past the grace period before failing.
 
     Returns the new reservation watermark. Unless ``exact`` is True, reserves ahead in
     ``UPLOAD_RESERVE_STEP_BYTES`` increments (capped to remaining space and a small slice of the
@@ -313,15 +388,7 @@ def _reserve_upload_bytes(
     """
     norm = _norm_folder(folder)
     with _QUOTA_LOCK:
-        used_bytes, used_files = _folder_usage(folder, exclude_token=token)
-        if used_files + 1 > MAX_UPLOAD_FILES or used_bytes + bytes_so_far > MAX_UPLOAD_STORAGE_BYTES:
-            try:
-                sweep_old_uploads(folder)
-            except Exception:
-                pass
-            used_bytes, used_files = _folder_usage(folder, exclude_token=token)
-            if used_files + 1 > MAX_UPLOAD_FILES or used_bytes + bytes_so_far > MAX_UPLOAD_STORAGE_BYTES:
-                raise _quota_exceeded()
+        used_bytes, _used_files = _ensure_quota_space(folder, token, bytes_so_far, sweep_first=False)
         if exact:
             new_reserved = bytes_so_far
         else:

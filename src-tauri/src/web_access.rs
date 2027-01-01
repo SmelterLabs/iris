@@ -694,6 +694,17 @@ mod tests {
         hold_ports(1).await[0].local_addr().unwrap().port()
     }
 
+    async fn start_near(access: &WebAccess, asked: u16, router: impl FnOnce(u16) -> Router) -> u16 {
+        match access.start(LOCAL, from(asked), None, router).await {
+            WebAccessStatus::On { port } => port,
+            other => panic!("expected WebAccess to start near port {asked}, got {other:?}"),
+        }
+    }
+
+    async fn start_on(access: &WebAccess, router: impl FnOnce(u16) -> Router) -> u16 {
+        start_near(access, free_port().await, router).await
+    }
+
     async fn ping(port: u16) -> Result<String, reqwest::Error> {
         reqwest::get(format!("http://127.0.0.1:{port}/ping")).await?.text().await
     }
@@ -719,12 +730,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn start_helper_uses_reported_port_when_initial_candidate_is_taken() {
+        let held = hold_ports(1).await;
+        let taken = held[0].local_addr().unwrap().port();
+        let access = WebAccess::default();
+        let port = start_near(&access, taken, |_| router()).await;
+        assert_ne!(port, taken);
+        assert_eq!(access.status(), WebAccessStatus::On { port });
+        assert_eq!(ping(port).await.unwrap(), "pong");
+        access.stop().await;
+    }
+
+    #[tokio::test]
     async fn starts_serves_and_stops_closing_the_port() {
         let access = WebAccess::default();
         assert_eq!(access.status(), WebAccessStatus::Off);
-        let port = free_port().await;
-
-        assert_eq!(access.start(LOCAL, from(port), None, |_| router()).await, WebAccessStatus::On { port });
+        let port = start_on(&access, |_| router()).await;
+        assert_eq!(access.status(), WebAccessStatus::On { port });
         assert_eq!(ping(port).await.unwrap(), "pong");
 
         access.stop().await;
@@ -741,9 +763,9 @@ mod tests {
         access.stop().await;
         assert_eq!(access.status(), WebAccessStatus::Off);
 
-        let port = free_port().await;
+        let port = start_on(&access, |_| router()).await;
         let on = WebAccessStatus::On { port };
-        assert_eq!(access.start(LOCAL, from(port), None, |_| router()).await, on);
+        assert_eq!(access.status(), on);
         // Neither the same port again nor another one moves a server that is on.
         assert_eq!(access.start(LOCAL, from(port), None, |_| router()).await, on);
         assert_eq!(access.start(LOCAL, from(free_port().await), None, |_| router()).await, on);
@@ -867,8 +889,7 @@ mod tests {
             }),
         );
         let access = WebAccess::default();
-        let port = free_port().await;
-        access.start(LOCAL, from(port), None, |_| endless).await;
+        let port = start_on(&access, |_| endless).await;
 
         let mut stream = reqwest::get(format!("http://127.0.0.1:{port}/stream"))
             .await
@@ -920,8 +941,7 @@ mod tests {
                     next.run(request)
                 }));
             let access = WebAccess::default();
-            let port = free_port().await;
-            assert_eq!(access.start(LOCAL, from(port), None, |_| router).await, WebAccessStatus::On { port });
+            let port = start_on(&access, |_| router).await;
             Self { access, port, turn, arrivals, waiting, done }
         }
 

@@ -1099,3 +1099,88 @@ def test_subagent_continue_fails_closed_when_session_routing_cannot_bind(tmp_pat
     assert r_standin["subagent_id"] == "sub-2"
     assert "routing" in r_standin["reason"].lower()
     assert dispatched == []
+
+
+def test_title_generate_rpc_shares_rate_and_concurrency_limits_with_http(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    import time
+
+    plugin_rpc, _, _ = _load_plugin_pkg()
+    session_titles = sys.modules["iris_gateway_bridge_rpc_test.session_titles"]
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(session_titles, "MAX_CONCURRENT_TITLES", 1)
+    monkeypatch.setattr(session_titles, "MAX_TITLES_PER_WINDOW", 2)
+    monkeypatch.setattr(session_titles, "TITLE_RATE_WINDOW_SECONDS", 60.0)
+    session_titles._TITLE_LIMITER.reset()
+
+    delay = 0.0
+
+    class FakeHermes:
+        def call_llm(self):
+            def _call(**_kwargs):
+                if delay:
+                    time.sleep(delay)
+                return types.SimpleNamespace(
+                    choices=[types.SimpleNamespace(message=types.SimpleNamespace(content="Refactor cache layer"))],
+                    model="alpha-mini",
+                    usage={"prompt_tokens": 50, "completion_tokens": 5},
+                )
+
+            return _call
+
+        def model_catalog(self):
+            return []
+
+    class OpenAdapter:
+        def _check_auth(self, _request):
+            return None
+
+    class FakeHttpRequest:
+        def __init__(self, body):
+            self._body = body
+            self.path = session_titles.ROUTE_PATH
+
+        async def json(self):
+            return self._body
+
+    monkeypatch.setattr(session_titles, "HermesAccess", lambda: FakeHermes())
+    payload = {"messages": [{"role": "user", "text": "Please refactor the cache layer"}]}
+
+    async def scenario():
+        nonlocal delay
+        # 1. Concurrency cap: while one RPC title call is in flight, both a second RPC call and
+        # an HTTP title request on the same profile are rejected with 429.
+        delay = 0.15
+        in_flight = asyncio.create_task(plugin_rpc.rpc_title_generate(payload))
+        await asyncio.sleep(0.03)
+
+        with pytest.raises(session_titles.TitleError) as rpc_exc:
+            await plugin_rpc.rpc_title_generate(payload)
+        assert rpc_exc.value.status == 429
+        assert rpc_exc.value.code == "rate_limited"
+
+        http_blocked = await session_titles.handle_generate(OpenAdapter(), FakeHttpRequest(payload))
+        assert http_blocked.status == 429
+        assert json.loads(http_blocked.text)["error"]["code"] == "rate_limited"
+
+        first = await in_flight
+        assert first["title"] == "Refactor cache layer"
+
+        # 2. Shared sliding-window cap: 1st request used via RPC, 2nd succeeds via HTTP (2/2),
+        # and a 3rd via RPC is rejected with 429.
+        delay = 0.0
+        second = await session_titles.handle_generate(OpenAdapter(), FakeHttpRequest(payload))
+        assert second.status == 200
+        assert json.loads(second.text)["title"] == "Refactor cache layer"
+
+        with pytest.raises(session_titles.TitleError) as window_exc:
+            await plugin_rpc.rpc_title_generate(payload)
+        assert window_exc.value.status == 429
+        assert window_exc.value.code == "rate_limited"
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        session_titles._TITLE_LIMITER.reset()
