@@ -1604,7 +1604,6 @@ const handlers: Record<string, Handler> = {
   },
   take_pending_deep_link: () => null,
   check_host_secret: () => true,
-  set_host_secret: () => true,
   open_external_url: ({ url }) => {
     if (typeof window !== 'undefined' && typeof url === 'string') {
       window.open(url, '_blank', 'noopener,noreferrer');

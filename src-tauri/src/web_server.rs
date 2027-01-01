@@ -957,14 +957,6 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         "remove_project" => {
             map_cmd(super::remove_project(state, req_arg(&args, "projectId")?))
         }
-        "set_host_secret" => map_cmd(super::set_host_secret(
-            state,
-            req_arg(&args, "hostId")?,
-            req_arg(&args, "secretValue")?,
-        )),
-        "delete_host_secret" => {
-            map_cmd(super::delete_host_secret(state, req_arg(&args, "hostId")?))
-        }
         "check_host_secret" => {
             map_cmd(super::check_host_secret(state, req_arg(&args, "hostId")?))
         }
@@ -1923,6 +1915,15 @@ async fn dispatch_command(ctx: &WebContext, name: &str, args: Value, paired: boo
         "run_restart_resume" => map_cmd(restart_resume::run_restart_resume(state).await),
         "get_diagnostics_summary" => map_cmd(crate::get_diagnostics_summary(state)),
 
+        // Legacy host-secret commands are not exposed over HTTP; clients use
+        // `settings_set_host_token` and `settings_clear_host_token` instead.
+        "set_host_secret" | "delete_host_secret" => Err((
+            StatusCode::NOT_IMPLEMENTED,
+            format!(
+                "'{name}' is not available over HTTP. Use settings_set_host_token or settings_clear_host_token instead."
+            ),
+        )),
+
         // Desktop-only commands return a clear message when invoked from a browser. The
         // clipboard, native dialogs, local PTY shells, open windows, and the screen belong
         // to the computer Iris runs on, so a browser gets none of them.
@@ -2076,6 +2077,34 @@ mod tests {
                 .map_or(0, |entries| entries.count())
                 == 0
         );
+
+        // Legacy host-secret commands are not exposed over HTTP; clients use settings_*_host_token.
+        let set_secret = client
+            .post(format!("{base}/api/cmd/set_host_secret"))
+            .json(&json!({ "hostId": "host-local", "secretValue": "demo-token-value" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(set_secret.status(), reqwest::StatusCode::NOT_IMPLEMENTED);
+        let set_err = set_secret.json::<Value>().await.unwrap()["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(set_err.contains("settings_set_host_token"), "{set_err}");
+        assert!(!cfg_path.with_file_name("secrets.json").exists());
+
+        let del_secret = client
+            .post(format!("{base}/api/cmd/delete_host_secret"))
+            .json(&json!({ "hostId": "host-local" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_secret.status(), reqwest::StatusCode::NOT_IMPLEMENTED);
+        let del_err = del_secret.json::<Value>().await.unwrap()["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(del_err.contains("settings_clear_host_token"), "{del_err}");
 
         // A browser can ask for the sessions of one host, as the desktop window does.
         let one_host = client
@@ -3828,6 +3857,23 @@ mod frontend_tests {
             assert!(names.contains(&quoted), "{command}");
             assert_eq!(dispatcher.matches(&quoted).count(), 1, "{command}");
             assert!(!dispatcher.contains(&format!("attachment_commands::{command}(")), "{command}");
+        }
+    }
+
+    #[test]
+    fn legacy_host_secret_commands_are_not_dispatched_over_http() {
+        let source = include_str!("web_server.rs");
+        let dispatcher = &source[source.find("async fn dispatch_command").unwrap()
+            ..source.find("pub fn resolve_dist_dir").unwrap()];
+        let legacy_arm = &dispatcher[dispatcher.find("\"set_host_secret\"").unwrap()..];
+        let (names, answer) = legacy_arm.split_once("=>").unwrap();
+        assert!(answer.trim_start().starts_with("Err(("));
+        assert!(answer[..answer.find("format!").unwrap()].contains("StatusCode::NOT_IMPLEMENTED"));
+        for command in ["set_host_secret", "delete_host_secret"] {
+            let quoted = format!("\"{command}\"");
+            assert!(names.contains(&quoted), "{command}");
+            assert_eq!(dispatcher.matches(&quoted).count(), 1, "{command}");
+            assert!(!dispatcher.contains(&format!("super::{command}(")), "{command}");
         }
     }
 

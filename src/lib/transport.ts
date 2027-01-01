@@ -192,8 +192,6 @@ const MAX_TOTAL_GATEWAY_INFLIGHT = 5;
 
 /** Commands that carry `hostId`/`agentId` only as a local config or state key (no gateway I/O). */
 const LOCAL_ONLY_COMMANDS = new Set([
-  'set_host_secret',
-  'delete_host_secret',
   'check_host_secret',
   'settings_update_host',
   'settings_remove_host',

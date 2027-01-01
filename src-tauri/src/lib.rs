@@ -708,6 +708,7 @@ fn show_started_folder(state: &AppState, session: &NormalizedSession) {
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 fn set_host_secret(
     state: State<'_, AppState>,
     host_id: String,
@@ -732,6 +733,7 @@ fn set_host_secret(
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 fn delete_host_secret(state: State<'_, AppState>, host_id: String) -> Result<(), String> {
     let cfg = state.snapshot_config()?;
     let host = cfg

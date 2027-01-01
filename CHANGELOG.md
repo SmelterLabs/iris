@@ -11,6 +11,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Hermes update note:** a quiet **Hermes update available** appears in the status bar when a connected gateway's Hermes has an update, and **Settings → Gateways** names the command that installs it. Gateways on the HTTP API need the bridge plugin `0.17.0`. Hide it with a right-click on the bar.
 - **New voice model note:** when Hermes moves a voice engine to another model, a line such as **GPT Live now uses 1.2** says so once, by the voice button and in the agent's **Voice** settings.
 - **Gemini Live model:** choose any Live model Google offers your key in the agent's **Voice** settings, or keep following Hermes.
+- **Explicit proxy trust flag (`iris-web --trust-proxy`):** Loopback `X-Forwarded-For` headers are now ignored by default and honored only when `--trust-proxy` is passed on `iris-web`, or automatically in desktop **Phone & web** while a private-address forwarder is active.
+
+### Changed
+
+- **Web server & attachment hardening:**
+  - Restricted `attachments_stage_paths` to the native desktop app (`501` over HTTP; browsers upload via `/api/attachments/upload`), rejected direct Windows UNC and network-share paths during staging, and enforced full sensitive-file rules across attachment staging, preview, and upload.
+  - Added staged upload storage quotas (1 GiB / 500 files, pruning expired files before returning `507`) and per-client concurrency and rate limits (`429`) on attachment uploads in both Iris and the companion gateway bridge plugin.
+  - Added per-device (or per-client under `--no-pairing`) concurrency and rate limits (`429`) on AI-triggering web commands (`send_turn`, `start_run`, live voice sessions, session title generation, and scheduled job runs), and added profile model-catalog validation (`400 invalid_model`) and per-profile burst limits (`429`) to `POST /api/iris/titles` in the bridge plugin.
+  - Hardened usage-source and sandbox URL probes with DNS-pinned destination checks and hop-by-hop redirect validation that block cloud-metadata and link-local addresses while keeping loopback, LAN, and private-network destinations working, with generic HTTP error categories.
+  - Removed legacy `set_host_secret` and `delete_host_secret` routes from the HTTP web server (`501`); web clients use `settings_set_host_token` and `settings_clear_host_token`.
 
 ### Fixed
 
