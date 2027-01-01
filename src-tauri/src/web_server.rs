@@ -3428,6 +3428,135 @@ mod tests {
 
         server.abort();
     }
+
+    #[tokio::test]
+    async fn usage_source_and_sandbox_probes_block_metadata_ssrf_and_keep_errors_generic_over_http() {
+        use tokio::io::AsyncReadExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let router = build_router(WebContext::from_headless(app_state, att_state), None, None, Vec::new());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        // A local loopback server that redirects to AWS/GCP cloud metadata.
+        let redir_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redir_addr = redir_listener.local_addr().unwrap();
+        let redir_server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = redir_listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        // A legitimate local loopback server returning usage JSON and an embeddable page.
+        let ok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok_addr = ok_listener.local_addr().unwrap();
+        let ok_server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = ok_listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let body = r#"{"providers":[{"provider":"p","accounts":[{"label":"One"}]}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = reqwest::Client::new();
+        let cmd = |name: &str, body: Value| {
+            client
+                .post(format!("http://{addr}/api/cmd/{name}"))
+                .json(&body)
+                .send()
+        };
+
+        // 1. check_usage_source blocks link-local/metadata IPs and allows live loopback.
+        for blocked in ["http://169.254.169.254/latest/meta-data/", "http://[fe80::1]/usage"] {
+            let resp = cmd("check_usage_source", json!({ "url": blocked })).await.unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST, "{blocked}");
+            let msg = resp.json::<Value>().await.unwrap()["error"].as_str().unwrap().to_string();
+            assert!(msg.contains("not allowed"), "{blocked}: {msg}");
+        }
+        let ok_usage = cmd("check_usage_source", json!({ "url": format!("http://{ok_addr}/usage") })).await.unwrap();
+        assert_eq!(ok_usage.status(), reqwest::StatusCode::OK);
+        assert_eq!(ok_usage.json::<Value>().await.unwrap(), json!(1));
+
+        // 2. save_ui_preferences validates usageSource consistently and keeps config unchanged on refusal.
+        let before = std::fs::read_to_string(&cfg_path).unwrap();
+        for blocked in ["http://169.254.169.254/latest/meta-data/", "http://[fe80::1]/", "file:///etc/hosts"] {
+            let resp = cmd("save_ui_preferences", json!({ "ui": { "usageSource": blocked } })).await.unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST, "{blocked}");
+        }
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), before);
+        let saved = cmd(
+            "save_ui_preferences",
+            json!({ "ui": { "usageSource": format!("http://{ok_addr}/usage") } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.status(), reqwest::StatusCode::OK);
+
+        // 3. sandboxes_test_connection blocks direct metadata IPs, blocks redirects to metadata IPs,
+        // keeps closed-port errors generic, and allows live loopback.
+        let direct_meta = cmd("sandboxes_test_connection", json!({ "url": "http://169.254.169.254/" }))
+            .await
+            .unwrap();
+        assert_eq!(direct_meta.status(), reqwest::StatusCode::OK);
+        assert_eq!(direct_meta.json::<Value>().await.unwrap()["outcome"], "invalid_url");
+
+        let redir_meta = cmd(
+            "sandboxes_test_connection",
+            json!({ "url": format!("http://{redir_addr}/") }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(redir_meta.status(), reqwest::StatusCode::OK);
+        assert_eq!(redir_meta.json::<Value>().await.unwrap()["outcome"], "invalid_url");
+
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+        let closed_probe: Value = cmd(
+            "sandboxes_test_connection",
+            json!({ "url": format!("http://{closed_addr}/") }),
+        )
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(closed_probe["outcome"], "unreachable");
+        let closed_msg = closed_probe["message"].as_str().unwrap();
+        assert!(!closed_msg.contains("os error") && !closed_msg.contains("10061"), "{closed_msg}");
+
+        let ok_probe: Value = cmd(
+            "sandboxes_test_connection",
+            json!({ "url": format!("http://{ok_addr}/") }),
+        )
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(ok_probe["outcome"], "reachable");
+
+        server.abort();
+        redir_server.abort();
+        ok_server.abort();
+    }
 }
 
 #[cfg(test)]

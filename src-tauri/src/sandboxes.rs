@@ -11,8 +11,8 @@ use crate::config::{IrisConfig, SandboxConfig, SandboxDisplayMode};
 use crate::workspace_settings::{apply_and_save, unique_id, FieldError, SettingsError};
 use crate::AppState;
 use crate::IrisState as State;
-use reqwest::header::{HeaderMap, CONTENT_SECURITY_POLICY, X_FRAME_OPTIONS};
-use reqwest::{Client, Url};
+use reqwest::header::{HeaderMap, CONTENT_SECURITY_POLICY, LOCATION, X_FRAME_OPTIONS};
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -67,6 +67,16 @@ pub fn validate_sandbox_url(raw: &str) -> Result<String, String> {
                 .to_string(),
         );
     }
+    crate::loopback::validate_probe_url_host(&url).map_err(|err| match err {
+        crate::loopback::ProbeTargetError::InvalidUrl(msg) => msg,
+        crate::loopback::ProbeTargetError::BlockedAddress(_) => {
+            "This address is not allowed for a sandbox.".to_string()
+        }
+        crate::loopback::ProbeTargetError::ResolveFailed
+        | crate::loopback::ProbeTargetError::ConnectionRefused => {
+            "Could not connect to this address.".to_string()
+        }
+    })?;
     Ok(url.to_string())
 }
 
@@ -602,15 +612,7 @@ impl SandboxProbeResult {
     }
 }
 
-fn probe_client(accept_invalid_certs: bool) -> Client {
-    crate::loopback::configure_client(Client::builder())
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(8))
-        .danger_accept_invalid_certs(accept_invalid_certs)
-        .user_agent("Iris sandbox connection test")
-        .build()
-        .expect("reqwest client builds")
-}
+const MAX_PROBE_REDIRECTS: usize = 5;
 
 fn header_values(headers: &HeaderMap, name: reqwest::header::HeaderName) -> Vec<String> {
     headers
@@ -623,60 +625,161 @@ fn header_values(headers: &HeaderMap, name: reqwest::header::HeaderName) -> Vec<
 
 fn describe_unreachable(err: &reqwest::Error) -> String {
     if err.is_timeout() {
-        return "Nothing answered at this address in time. Check that the sandbox is running and that this computer can reach it.".to_string();
-    }
-    let mut cause: Option<String> = None;
-    let mut current = std::error::Error::source(err);
-    while let Some(src) = current {
-        cause = Some(src.to_string());
-        current = src.source();
-    }
-    match cause {
-        Some(cause) => format!(
-            "Could not connect: {cause}. Check the address and port, and that the sandbox is running."
-        ),
-        None => "Could not connect. Check the address and port, and that the sandbox is running."
-            .to_string(),
+        "Nothing answered at this address in time. Check that the sandbox is running and that this computer can reach it.".to_string()
+    } else if err.is_connect() {
+        "Could not connect to this address. Check the address and port, and that the sandbox is running.".to_string()
+    } else {
+        "The sandbox could not be reached. Check the address and that the sandbox is running.".to_string()
     }
 }
 
+async fn send_probe_hop(
+    url: &Url,
+    addrs: Vec<std::net::SocketAddr>,
+    accept_invalid_certs: bool,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let client = crate::loopback::pinned_probe_client(
+        url,
+        addrs,
+        Duration::from_secs(4),
+        Duration::from_secs(8),
+        accept_invalid_certs,
+        Some("Iris sandbox connection test"),
+    )?;
+    client.get(url.clone()).send().await
+}
+
 /// Test a sandbox address without saving anything: is it reachable, and may it be shown in a
-/// frame? Redirects are followed and the headers of the final response decide. The response
-/// body is not read.
+/// frame? Redirects are followed hop-by-hop with scheme and DNS-pinned IP validation on every
+/// hop, and the headers of the final response decide. The response body is not read.
 pub async fn probe_sandbox(raw_url: &str, embedder_origin: Option<&str>) -> SandboxProbeResult {
-    let url = match validate_sandbox_url(raw_url) {
+    let normalized = match validate_sandbox_url(raw_url) {
         Ok(url) => url,
         Err(message) => {
             return SandboxProbeResult::failed(SandboxProbeOutcome::InvalidUrl, message, None)
         }
     };
-    let started = Instant::now();
-    let mut untrusted_certificate = false;
-    let response = match crate::loopback::send(probe_client(false).get(&url)).await {
-        Ok(response) => response,
-        Err(first) => {
-            // An HTTPS address that only answers once certificate checks are off has a
-            // certificate this computer does not trust. Nothing is sent but the request line.
-            let retry = if url.starts_with("https://") && !first.is_timeout() {
-                crate::loopback::send(probe_client(true).get(&url)).await.ok()
-            } else {
-                None
-            };
-            match retry {
-                Some(response) => {
-                    untrusted_certificate = true;
-                    response
-                }
-                None => {
-                    return SandboxProbeResult::failed(
-                        SandboxProbeOutcome::Unreachable,
-                        describe_unreachable(&first),
-                        Some(url),
-                    )
-                }
-            }
+    let mut current = match Url::parse(&normalized) {
+        Ok(url) => url,
+        Err(_) => {
+            return SandboxProbeResult::failed(
+                SandboxProbeOutcome::InvalidUrl,
+                "Enter a full address that starts with http:// or https://.",
+                None,
+            )
         }
     };
+    let started = Instant::now();
+    let mut untrusted_certificate = false;
+    let mut hop = 0usize;
+
+    let response = loop {
+        let addrs = match crate::loopback::resolve_probe_addrs(&current).await {
+            Ok(addrs) => addrs,
+            Err(crate::loopback::ProbeTargetError::BlockedAddress(_)) => {
+                let message = if hop == 0 {
+                    "This address is not allowed for a sandbox."
+                } else {
+                    "The sandbox redirected to an address that is not allowed."
+                };
+                return SandboxProbeResult::failed(
+                    SandboxProbeOutcome::InvalidUrl,
+                    message,
+                    if hop == 0 { None } else { Some(normalized) },
+                );
+            }
+            Err(crate::loopback::ProbeTargetError::InvalidUrl(message)) => {
+                return SandboxProbeResult::failed(
+                    SandboxProbeOutcome::InvalidUrl,
+                    message,
+                    if hop == 0 { None } else { Some(normalized) },
+                );
+            }
+            Err(crate::loopback::ProbeTargetError::ResolveFailed) => {
+                return SandboxProbeResult::failed(
+                    SandboxProbeOutcome::Unreachable,
+                    "Could not resolve this host name. Check the address and your network connection.",
+                    Some(normalized),
+                );
+            }
+            Err(crate::loopback::ProbeTargetError::ConnectionRefused) => {
+                return SandboxProbeResult::failed(
+                    SandboxProbeOutcome::Unreachable,
+                    "Could not connect to this address. Check the address and port, and that the sandbox is running.",
+                    Some(normalized),
+                );
+            }
+        };
+
+        let response = match send_probe_hop(&current, addrs.clone(), untrusted_certificate).await {
+            Ok(response) => response,
+            Err(first) => {
+                // An HTTPS address that only answers once certificate checks are off has a
+                // certificate this computer does not trust. Nothing is sent but the request line.
+                let retry = if !untrusted_certificate
+                    && current.scheme() == "https"
+                    && !first.is_timeout()
+                {
+                    send_probe_hop(&current, addrs, true).await.ok()
+                } else {
+                    None
+                };
+                match retry {
+                    Some(response) => {
+                        untrusted_certificate = true;
+                        response
+                    }
+                    None => {
+                        return SandboxProbeResult::failed(
+                            SandboxProbeOutcome::Unreachable,
+                            describe_unreachable(&first),
+                            Some(normalized),
+                        )
+                    }
+                }
+            }
+        };
+
+        if response.status().is_redirection() {
+            if let Some(location) = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                if hop >= MAX_PROBE_REDIRECTS {
+                    return SandboxProbeResult::failed(
+                        SandboxProbeOutcome::Unreachable,
+                        "The sandbox redirected too many times. Check the address.",
+                        Some(normalized),
+                    );
+                }
+                let next = match current.join(location) {
+                    Ok(next) => next,
+                    Err(_) => {
+                        return SandboxProbeResult::failed(
+                            SandboxProbeOutcome::InvalidUrl,
+                            "The sandbox redirected to an address that is not allowed.",
+                            Some(normalized),
+                        )
+                    }
+                };
+                if validate_sandbox_url(next.as_str()).is_err() {
+                    return SandboxProbeResult::failed(
+                        SandboxProbeOutcome::InvalidUrl,
+                        "The sandbox redirected to an address that is not allowed.",
+                        Some(normalized),
+                    );
+                }
+                current = next;
+                hop += 1;
+                continue;
+            }
+        }
+        break response;
+    };
+    let url = normalized;
     let latency_ms = started.elapsed().as_millis() as u64;
     let status = response.status();
     if status.is_server_error() {
@@ -1309,5 +1412,67 @@ mod tests {
         let result = probe_sandbox("file:///workspace/demo-app/index.html", IRIS).await;
         assert_eq!(result.outcome, SandboxProbeOutcome::InvalidUrl);
         assert_eq!(result.url, None);
+    }
+
+    #[tokio::test]
+    async fn the_probe_blocks_metadata_and_link_local_direct_and_redirect_targets_with_generic_errors() {
+        // Direct link-local, metadata, unspecified, and multicast targets are refused without connecting.
+        for blocked in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://2852039166/latest/meta-data/",
+            "http://[fe80::1]/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://0.0.0.0:6901/",
+            "http://[::]:6901/",
+            "http://224.0.0.1/",
+            "http://metadata.google.internal/",
+        ] {
+            let result = probe_sandbox(blocked, IRIS).await;
+            assert_eq!(result.outcome, SandboxProbeOutcome::InvalidUrl, "{blocked}");
+            assert!(result.message.contains("not allowed"), "{blocked}: {}", result.message);
+        }
+
+        // Loopback, RFC1918 LAN, and CGNAT/private-network URLs remain accepted by URL validation.
+        for allowed in [
+            "http://127.0.0.1:6901/",
+            "http://[::1]:6901/",
+            "http://192.168.1.50:6901/",
+            "http://10.0.0.5:6901/",
+            "http://172.16.1.10:6901/",
+            "http://100.64.1.2:6901/",
+        ] {
+            assert!(validate_sandbox_url(allowed).is_ok(), "{allowed} must be allowed");
+        }
+
+        // A live server redirecting to a metadata/link-local IP or non-http(s) scheme is blocked.
+        for target in [
+            "Location: http://169.254.169.254/latest/meta-data/\r\n",
+            "Location: http://[fe80::1]/\r\n",
+            "Location: http://0.0.0.0/\r\n",
+            "Location: file:///etc/hosts\r\n",
+        ] {
+            let redirector = spawn_page("302 Found", target).await;
+            let result = probe_sandbox(&redirector, IRIS).await;
+            assert_eq!(result.outcome, SandboxProbeOutcome::InvalidUrl, "{target}");
+            assert!(result.message.contains("redirected to an address that is not allowed"), "{target}: {}", result.message);
+        }
+
+        // A safe redirect between two loopback pages still works and reads final headers.
+        let final_page = spawn_page("200 OK", "X-Frame-Options: DENY\r\n").await;
+        let final_header: &'static str = Box::leak(format!("Location: {final_page}\r\n").into_boxed_str());
+        let redirector = spawn_page("302 Found", final_header).await;
+        let result = probe_sandbox(&redirector, IRIS).await;
+        assert_eq!(result.outcome, SandboxProbeOutcome::Reachable);
+        assert_eq!(result.reason, Some(FrameReason::XFrameOptionsDeny));
+
+        // Unreachable errors stay generic and never expose raw OS/socket error text.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = listener.local_addr().unwrap();
+        drop(listener);
+        let unreachable = probe_sandbox(&format!("http://{closed_addr}/"), IRIS).await;
+        assert_eq!(unreachable.outcome, SandboxProbeOutcome::Unreachable);
+        assert!(!unreachable.message.contains("os error"), "{}", unreachable.message);
+        assert!(!unreachable.message.contains("10061"), "{}", unreachable.message);
+        assert!(!unreachable.message.contains("tcp connect"), "{}", unreachable.message);
     }
 }

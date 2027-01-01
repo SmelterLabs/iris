@@ -158,6 +158,36 @@ async fn gateway_usage(
 
 const SOURCE_TIMEOUT: Duration = Duration::from_secs(5);
 const SOURCE_MAX_BYTES: usize = 256 * 1024;
+const SOURCE_MAX_URL_CHARS: usize = 2048;
+
+/// Validate a usage-source URL consistently across `save_ui_preferences`, `check_usage_source`,
+/// and `get_account_usage`. An empty string clears the configured source.
+pub fn validate_usage_source_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.chars().count() > SOURCE_MAX_URL_CHARS
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("Enter a valid http:// or https:// address.".to_string());
+    }
+    let url = reqwest::Url::parse(trimmed)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .ok_or_else(|| "Enter an address that starts with http:// or https://.".to_string())?;
+    crate::loopback::validate_probe_url_host(&url).map_err(|err| match err {
+        crate::loopback::ProbeTargetError::InvalidUrl(msg) => msg,
+        crate::loopback::ProbeTargetError::BlockedAddress(_) => {
+            "This address is not allowed for a usage source.".to_string()
+        }
+        crate::loopback::ProbeTargetError::ResolveFailed
+        | crate::loopback::ProbeTargetError::ConnectionRefused => {
+            "The usage source does not answer.".to_string()
+        }
+    })?;
+    Ok(trimmed.to_string())
+}
 
 #[derive(Debug, Deserialize)]
 struct SourceAnswer {
@@ -298,15 +328,31 @@ fn merge_source(gateway: Vec<ProviderUsage>, source: Vec<SourceProvider>) -> Vec
 }
 
 async fn read_source(url: &str) -> Result<Vec<SourceProvider>, String> {
-    let url = reqwest::Url::parse(url)
-        .ok()
-        .filter(|url| matches!(url.scheme(), "http" | "https"))
-        .ok_or("Enter an address that starts with http:// or https://.")?;
-    let client = reqwest::Client::builder()
-        .timeout(SOURCE_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "This address cannot be read.")?;
+    let validated = validate_usage_source_url(url)?;
+    if validated.is_empty() {
+        return Err("Enter an address that starts with http:// or https://.".to_string());
+    }
+    let url = reqwest::Url::parse(&validated)
+        .map_err(|_| "Enter an address that starts with http:// or https://.".to_string())?;
+    let addrs = crate::loopback::resolve_probe_addrs(&url).await.map_err(|err| match err {
+        crate::loopback::ProbeTargetError::InvalidUrl(msg) => msg,
+        crate::loopback::ProbeTargetError::BlockedAddress(_) => {
+            "This address is not allowed for a usage source.".to_string()
+        }
+        crate::loopback::ProbeTargetError::ResolveFailed
+        | crate::loopback::ProbeTargetError::ConnectionRefused => {
+            "The usage source does not answer.".to_string()
+        }
+    })?;
+    let client = crate::loopback::pinned_probe_client(
+        &url,
+        addrs,
+        SOURCE_TIMEOUT,
+        SOURCE_TIMEOUT,
+        false,
+        None,
+    )
+    .map_err(|_| "This address cannot be read.")?;
     // The address may hold a key: errors name what went wrong, never the address.
     let mut resp = client.get(url).send().await.map_err(|err| {
         if err.is_timeout() { "The usage source did not answer in time." } else { "The usage source does not answer." }
@@ -496,5 +542,39 @@ mod tests {
             assert!(error.contains(words), "{error}");
         }
         assert!(check_usage_source("file:///etc/hosts".into()).await.unwrap_err().contains("http://"));
+    }
+
+    #[tokio::test]
+    async fn blocks_metadata_and_link_local_usage_sources_while_allowing_loopback_lan_and_cgnat() {
+        for blocked in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://2852039166/latest/meta-data/",
+            "http://[fe80::1]/usage",
+            "http://[::ffff:169.254.169.254]/usage",
+            "http://0.0.0.0:8080/usage",
+            "http://[::]:8080/usage",
+            "http://224.0.0.1/usage",
+            "http://metadata.google.internal/computeMetadata/v1/",
+        ] {
+            let err = validate_usage_source_url(blocked).unwrap_err();
+            assert!(err.contains("not allowed"), "{blocked}: {err}");
+            let check_err = check_usage_source(blocked.into()).await.unwrap_err();
+            assert!(check_err.contains("not allowed"), "{blocked}: {check_err}");
+            assert!(!check_err.contains(blocked), "error must not echo URL: {check_err}");
+        }
+
+        // Empty clears the setting; loopback, LAN, and CGNAT/private-network URLs remain valid.
+        assert_eq!(validate_usage_source_url("   ").unwrap(), "");
+        for allowed in [
+            "http://127.0.0.1:8787/usage",
+            "http://[::1]:8787/usage",
+            "http://localhost:8787/usage?token=demo",
+            "http://192.168.1.50:8787/usage",
+            "http://10.0.0.5:8787/usage",
+            "http://100.64.0.10:8787/usage",
+            "https://usage.example.com/feed",
+        ] {
+            assert_eq!(validate_usage_source_url(allowed).unwrap(), allowed);
+        }
     }
 }

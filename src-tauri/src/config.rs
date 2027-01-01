@@ -545,6 +545,7 @@ impl UiPreferences {
         let Value::Object(patch) = patch else {
             return Err("Interface preferences must be an object of settings.".to_string());
         };
+        let validates_usage_source = patch.contains_key("usageSource");
         let mut merged = serde_json::to_value(self).expect("ui preferences serialize");
         merged
             .as_object_mut()
@@ -552,6 +553,9 @@ impl UiPreferences {
             .extend(patch);
         let mut ui: UiPreferences = serde_json::from_value(merged)
             .map_err(|e| format!("Iris could not read the interface preferences: {e}"))?;
+        if validates_usage_source {
+            ui.usage_source = crate::account_usage::validate_usage_source_url(&ui.usage_source)?;
+        }
         if ui.normalize_smart_folders() != 0 {
             return Err("Each Smart Folder needs a unique ID, a name and a title prefix.".to_string());
         }
@@ -2988,5 +2992,35 @@ mod tests {
         cfg.ui.muted_alerts = vec!["finished".to_string()];
         save_config(&path, &cfg).expect("save config");
         assert_eq!(load_or_init_config(&path).expect("load config").ui.muted_alerts, ["finished"]);
+    }
+
+    #[test]
+    fn patching_ui_preferences_validates_usage_source_url() {
+        let base = UiPreferences::default();
+        for blocked in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fe80::1]/usage",
+            "http://0.0.0.0:8080/usage",
+            "http://[::]:8080/usage",
+            "file:///etc/hosts",
+        ] {
+            assert!(
+                base.patched(serde_json::json!({ "usageSource": blocked })).is_err(),
+                "{blocked} must be refused"
+            );
+        }
+        for allowed in [
+            "",
+            "http://127.0.0.1:8787/usage",
+            "http://[::1]:8787/usage",
+            "http://192.168.1.50:8787/usage",
+            "http://100.64.0.10:8787/usage",
+            "https://usage.example.com/feed",
+        ] {
+            let patched = base
+                .patched(serde_json::json!({ "usageSource": allowed }))
+                .unwrap_or_else(|e| panic!("{allowed} should be allowed: {e}"));
+            assert_eq!(patched.usage_source, allowed);
+        }
     }
 }
