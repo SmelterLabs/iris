@@ -3456,9 +3456,9 @@
     const hasFiles =
       data.files.length > 0 ||
       Array.from(data.items).some((item) => item.kind === 'file') ||
-      // Of files copied in a Linux file manager the webview gives only the paths, as text. Rust
-      // can tell them from a path that was copied as text, and then returns that text.
-      (!inBrowser && data.getData('text/plain').trim().split(/\r?\n/).every((line) => /^\/[^/]+\/./.test(line)));
+      // Of files copied in a Linux file manager the webview says only that there are addresses,
+      // and withholds them. A copied web link has its text too.
+      (!inBrowser && data.types.includes('text/uri-list') && !data.getData('text/plain') && !data.getData('text/uri-list'));
     if (hasFiles) {
       e.preventDefault();
       composerError = null;

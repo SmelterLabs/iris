@@ -532,8 +532,10 @@ describe('the composer', () => {
     Object.defineProperty(paste, 'clipboardData', {
       value: {
         files: [],
+        // What WebKitGTK was seen to give.
         items: [{ kind: 'string' }],
-        getData: (type: string) => (type === 'text/plain' ? '/workspace/a.txt' : ''),
+        types: ['text/uri-list'],
+        getData: () => '',
       },
     });
     q('textarea')!.dispatchEvent(paste);
@@ -718,7 +720,7 @@ describe('the composer', () => {
     const paste = (data: { files?: unknown[]; items?: unknown[]; text?: string }) => {
       const event = new Event('paste', { bubbles: true, cancelable: true });
       Object.defineProperty(event, 'clipboardData', {
-        value: { files: data.files ?? [], items: data.items ?? [], getData: () => data.text ?? '' },
+        value: { files: data.files ?? [], items: data.items ?? [], types: ['text/plain'], getData: () => data.text ?? '' },
       });
       textarea.dispatchEvent(event);
       return event;
