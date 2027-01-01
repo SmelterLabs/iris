@@ -295,7 +295,7 @@ These routes (also under `/p/<profile>`) let Iris attach files to a message for 
 Uploads:
 
 - Files are stored in `<HERMES_HOME>/attachments` (the profile's home under `/p/<profile>`) as `iris_<random>_<name>`. Only the last segment of the caller's name is used, without control characters or `\ / : * ? " < > |`, cut to 120 characters. The name never selects a folder.
-- A file may be up to 256 MB (`too_large`, 413, above that). An empty body is refused (`empty_upload`), as is a missing name (`invalid_name`).
+- A file may be up to 256 MB (`too_large`, 413, above that). An empty body is refused (`empty_upload`), as is a missing name (`invalid_name`). Each upload folder is capped at 1 GiB total and 500 files (`storage_quota_exceeded`, 507, after pruning expired uploads), and per-client upload concurrency and rate limits return `429` (`rate_limited`).
 - The body is read as a stream into a temporary file that is renamed when complete, so a large file is not held in memory and an interrupted upload leaves nothing behind.
 - The gateway refuses a request that declares more than 10 MB in `Content-Length`. Send larger files with chunked transfer encoding, as Iris does.
 - Only a file directly inside the upload folder whose name starts with `iris_` can be deleted; any other path is refused (`not_an_upload`).

@@ -239,8 +239,10 @@ impl Inner {
 
 /// Carried by every command `guard` let through for a paired device that is signed in. One
 /// without it comes from a server without pairing.
-#[derive(Clone, Copy)]
-pub struct PairedDevice;
+#[derive(Clone, Debug)]
+pub struct PairedDevice {
+    pub id: String,
+}
 
 /// The device a valid key belongs to.
 pub struct Access {
@@ -881,7 +883,7 @@ pub async fn guard(State(auth): State<Arc<DeviceAuth>>, mut request: Request, ne
         if !auth.has_session(&access.id, &request) {
             return sign_in::not_signed_in();
         }
-        request.extensions_mut().insert(PairedDevice);
+        request.extensions_mut().insert(PairedDevice { id: access.id.clone() });
     }
 
     let response = if path == DEVICE_ROUTE {

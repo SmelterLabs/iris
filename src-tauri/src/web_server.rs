@@ -7,11 +7,12 @@
 //! inside Rust.
 
 use crate::attachment_commands::{self, AttachmentState};
+use crate::attachments::STORAGE_QUOTA_EXCEEDED_CODE;
 use crate::missed_events::EVENTS_MISSED_EVENT;
 use crate::web_auth::{DeviceAuth, PairedDevice};
 use crate::{account_pool, agent_models, folders, provider_auth, restart_resume, running_sessions, sandboxes, session_link, session_metrics, session_seen, session_titles, voice, workspace_settings, AppState, IrisState};
 use axum::body::Body;
-use axum::extract::{Path as AxumPath, Query, State as AxumState};
+use axum::extract::{ConnectInfo, Path as AxumPath, Query, State as AxumState};
 use axum::http::{header, Extensions, HeaderMap, HeaderValue, StatusCode, Version};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -21,12 +22,13 @@ use futures_util::stream::Stream;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
@@ -118,12 +120,31 @@ pub fn build_router(
     devices: Option<Arc<DeviceAuth>>,
     own_names: Vec<String>,
 ) -> Router {
+    build_router_with_upload_limiter(
+        ctx,
+        frontend,
+        devices,
+        own_names,
+        Arc::new(UploadLimiter::default()),
+    )
+}
+
+fn build_router_with_upload_limiter(
+    ctx: WebContext,
+    frontend: Option<Frontend>,
+    devices: Option<Arc<DeviceAuth>>,
+    own_names: Vec<String>,
+    upload_limiter: Arc<UploadLimiter>,
+) -> Router {
     let router = Router::new()
         .merge(ctx.app_state().media.router("/api/media/{token}"))
         .route("/api/health", get(handle_health))
         .route("/api/events", get(handle_events))
         .route("/api/cmd/{name}", post(handle_command).layer(compression()))
-        .route(UPLOAD_ROUTE, post(handle_attachment_upload))
+        .route(
+            UPLOAD_ROUTE,
+            post(handle_attachment_upload).layer(Extension(upload_limiter)),
+        )
         .with_state(ctx);
     let router = match frontend {
         Some(frontend) => router.merge(frontend_router(frontend)),
@@ -430,9 +451,130 @@ pub const UPLOAD_ROUTE: &str = "/api/attachments/upload";
 /// Largest file a browser may send. The same ceiling as the bridge plugin's default for the
 /// next hop, from this computer to an agent's host.
 pub const MAX_DEVICE_UPLOAD_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum simultaneous device uploads allowed from a single client.
+pub const MAX_CONCURRENT_UPLOADS_PER_CLIENT: usize = 4;
+/// Maximum device uploads accepted from a single client inside `UPLOAD_RATE_WINDOW`.
+pub const MAX_UPLOADS_PER_CLIENT_WINDOW: usize = 30;
+/// Sliding window duration for the per-client upload rate limit.
+pub const UPLOAD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The one body type the upload route takes. It is not a type a web form can send, so a page
 /// of another site cannot post here without a preflight, which this server never grants.
 const UPLOAD_CONTENT_TYPE: &str = "application/octet-stream";
+
+#[derive(Default)]
+struct ClientUploadState {
+    active: usize,
+    recent: VecDeque<Instant>,
+}
+
+/// Per-client concurrency and sliding-window rate limiter for `POST /api/attachments/upload`.
+struct UploadLimiter {
+    max_concurrent: usize,
+    max_per_window: usize,
+    window: Duration,
+    clients: Mutex<HashMap<String, ClientUploadState>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum UploadLimitError {
+    TooManyConcurrent,
+    RateExceeded { retry_after_secs: u64 },
+}
+
+struct UploadPermit {
+    limiter: Arc<UploadLimiter>,
+    client: String,
+}
+
+impl Drop for UploadPermit {
+    fn drop(&mut self) {
+        let mut clients = self.limiter.clients.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(state) = clients.get_mut(&self.client) {
+            state.active = state.active.saturating_sub(1);
+            if state.active == 0 && state.recent.is_empty() {
+                clients.remove(&self.client);
+            }
+        }
+    }
+}
+
+impl Default for UploadLimiter {
+    fn default() -> Self {
+        Self::new(
+            MAX_CONCURRENT_UPLOADS_PER_CLIENT,
+            MAX_UPLOADS_PER_CLIENT_WINDOW,
+            UPLOAD_RATE_WINDOW,
+        )
+    }
+}
+
+impl UploadLimiter {
+    fn new(max_concurrent: usize, max_per_window: usize, window: Duration) -> Self {
+        Self {
+            max_concurrent,
+            max_per_window,
+            window,
+            clients: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn acquire(self: &Arc<Self>, client: &str, now: Instant) -> Result<UploadPermit, UploadLimitError> {
+        let mut clients = self.clients.lock().unwrap_or_else(|p| p.into_inner());
+        // Periodically drop idle clients so long-running servers do not accumulate keys.
+        if clients.len() > 64 {
+            clients.retain(|_, state| {
+                while state.recent.front().is_some_and(|t| now.saturating_duration_since(*t) >= self.window) {
+                    state.recent.pop_front();
+                }
+                state.active > 0 || !state.recent.is_empty()
+            });
+        }
+        let state = clients.entry(client.to_string()).or_default();
+        while state.recent.front().is_some_and(|t| now.saturating_duration_since(*t) >= self.window) {
+            state.recent.pop_front();
+        }
+        if state.active >= self.max_concurrent {
+            return Err(UploadLimitError::TooManyConcurrent);
+        }
+        if state.recent.len() >= self.max_per_window {
+            let oldest = state.recent.front().copied().unwrap_or(now);
+            let wait = self.window.saturating_sub(now.saturating_duration_since(oldest));
+            let retry_after_secs = wait.as_secs().max(1);
+            return Err(UploadLimitError::RateExceeded { retry_after_secs });
+        }
+        state.active += 1;
+        state.recent.push_back(now);
+        Ok(UploadPermit {
+            limiter: Arc::clone(self),
+            client: client.to_string(),
+        })
+    }
+}
+
+fn upload_client_key(
+    paired: Option<&PairedDevice>,
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+) -> String {
+    if let Some(device) = paired {
+        return format!("device:{}", device.id);
+    }
+    if let Some(addr) = peer {
+        let ip = addr.ip();
+        let forwarded = ip
+            .is_loopback()
+            .then(|| {
+                headers
+                    .get("x-forwarded-for")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.rsplit(',').next())
+                    .and_then(|v| v.trim().parse::<IpAddr>().ok())
+            })
+            .flatten();
+        return format!("ip:{}", forwarded.unwrap_or(ip));
+    }
+    "ip:unknown".to_string()
+}
 
 #[derive(Deserialize)]
 struct UploadQuery {
@@ -443,6 +585,13 @@ struct UploadQuery {
 
 fn upload_error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
+}
+
+fn upload_rate_limit_error(retry_after_secs: u64, message: &str) -> Response {
+    let mut resp = upload_error(StatusCode::TOO_MANY_REQUESTS, message);
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_secs));
+    resp
 }
 
 /// Removes the file of an upload that ends early, also when the request is dropped where it
@@ -465,10 +614,34 @@ impl Drop for UnfinishedUpload<'_> {
 /// is previewed, uploaded to a remote agent host and sent by the ordinary commands.
 async fn handle_attachment_upload(
     AxumState(ctx): AxumState<WebContext>,
+    Extension(limiter): Extension<Arc<UploadLimiter>>,
+    paired: Option<Extension<PairedDevice>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Query(query): Query<UploadQuery>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    let client_key = upload_client_key(
+        paired.as_ref().map(|Extension(d)| d),
+        peer.map(|Extension(ConnectInfo(addr))| addr),
+        &headers,
+    );
+    let _permit = match limiter.acquire(&client_key, Instant::now()) {
+        Ok(permit) => permit,
+        Err(UploadLimitError::TooManyConcurrent) => {
+            return upload_rate_limit_error(
+                5,
+                "Too many uploads are already in progress. Wait for one to finish and try again.",
+            );
+        }
+        Err(UploadLimitError::RateExceeded { retry_after_secs }) => {
+            return upload_rate_limit_error(
+                retry_after_secs,
+                "Too many uploads in a short time. Wait a moment and try again.",
+            );
+        }
+    };
+
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -498,9 +671,14 @@ async fn handle_attachment_upload(
     }
 
     let store = std::sync::Arc::clone(&ctx.attachment_state().store);
-    let (id, path) = match store.begin_upload() {
-        Ok(started) => started,
-        Err(message) => return upload_error(StatusCode::INTERNAL_SERVER_ERROR, message),
+    let start_store = Arc::clone(&store);
+    let (id, path) = match tokio::task::spawn_blocking(move || start_store.begin_upload(declared)).await {
+        Ok(Ok(started)) => started,
+        Ok(Err(err)) if err.code == STORAGE_QUOTA_EXCEEDED_CODE => {
+            return upload_error(StatusCode::INSUFFICIENT_STORAGE, err.message);
+        }
+        Ok(Err(err)) => return upload_error(StatusCode::INTERNAL_SERVER_ERROR, err.message),
+        Err(e) => return upload_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
     // Declared before the file, so the file is closed by the time it is removed.
     let unfinished = UnfinishedUpload { store: &store, id: &id };
@@ -514,6 +692,7 @@ async fn handle_attachment_upload(
             )
         }
     };
+    let mut reserved = declared.unwrap_or(0);
     let mut received: u64 = 0;
     let mut stream = body.into_data_stream();
     let mut failure: Option<Response> = None;
@@ -529,6 +708,25 @@ async fn handle_attachment_upload(
         if received > MAX_DEVICE_UPLOAD_BYTES {
             failure = Some(too_large());
             break;
+        }
+        if received > reserved {
+            let check_store = Arc::clone(&store);
+            let check_id = id.clone();
+            match tokio::task::spawn_blocking(move || check_store.reserve_upload_bytes(&check_id, received)).await {
+                Ok(Ok(())) => reserved = received,
+                Ok(Err(err)) if err.code == STORAGE_QUOTA_EXCEEDED_CODE => {
+                    failure = Some(upload_error(StatusCode::INSUFFICIENT_STORAGE, err.message));
+                    break;
+                }
+                Ok(Err(err)) => {
+                    failure = Some(upload_error(StatusCode::INTERNAL_SERVER_ERROR, err.message));
+                    break;
+                }
+                Err(e) => {
+                    failure = Some(upload_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
+                    break;
+                }
+            }
         }
         if let Err(e) = file.write_all(&chunk).await {
             failure = Some(upload_error(
@@ -562,6 +760,9 @@ async fn handle_attachment_upload(
             resp.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             resp
+        }
+        Ok(Err(err)) if err.code == STORAGE_QUOTA_EXCEEDED_CODE => {
+            upload_error(StatusCode::INSUFFICIENT_STORAGE, err.message)
         }
         Ok(Err(err)) => upload_error(StatusCode::BAD_REQUEST, err.message),
         Err(e) => upload_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -3116,6 +3317,117 @@ mod tests {
         fast_server.abort();
         hung_server.abort();
     }
+
+    #[tokio::test]
+    async fn upload_route_enforces_storage_quotas_507_and_rate_concurrency_limits_429() {
+        use tokio::io::AsyncReadExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::from_store(
+            crate::attachments::AttachmentStore::with_limits(
+                cfg_path.with_file_name("attachments"),
+                32,
+                2,
+            ),
+        ));
+        let store = Arc::clone(&att_state.store);
+        let limiter = Arc::new(UploadLimiter::new(1, 3, Duration::from_secs(60)));
+        let router = build_router_with_upload_limiter(
+            WebContext::from_headless(app_state, att_state),
+            None,
+            None,
+            Vec::new(),
+            limiter,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}{UPLOAD_ROUTE}");
+        let staged_files = || std::fs::read_dir(store.dir()).map(|d| d.count()).unwrap_or(0);
+
+        // 1. First upload (20 bytes) succeeds (20/32 bytes used, 1/2 files used).
+        let ok = client
+            .post(&url)
+            .query(&[("name", "a.txt")])
+            .header("content-type", UPLOAD_CONTENT_TYPE)
+            .body("01234567890123456789")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), reqwest::StatusCode::OK);
+        assert_eq!(staged_files(), 2);
+
+        // 2. Second upload (20 bytes, total 40 > 32) returns 507 Insufficient Storage and leaves no partial file.
+        let over_bytes = client
+            .post(&url)
+            .query(&[("name", "b.txt")])
+            .header("content-type", UPLOAD_CONTENT_TYPE)
+            .body("01234567890123456789")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(over_bytes.status(), reqwest::StatusCode::INSUFFICIENT_STORAGE);
+        assert_eq!(staged_files(), 2);
+
+        // 3. Concurrency limit (max_concurrent = 1): hold one slow upload open, second returns 429.
+        let mut held = tokio::net::TcpStream::connect(addr).await.unwrap();
+        held.write_all(
+            format!(
+                "POST {UPLOAD_ROUTE}?name=slow.txt HTTP/1.1\r\nHost: {addr}\r\nContent-Type: {UPLOAD_CONTENT_TYPE}\r\nContent-Length: 10\r\n\r\n12345"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while staged_files() != 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("slow upload started writing");
+
+        let concurrent = client
+            .post(&url)
+            .query(&[("name", "dup.txt")])
+            .header("content-type", UPLOAD_CONTENT_TYPE)
+            .body("hi")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(concurrent.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        assert!(concurrent.headers().contains_key("retry-after"));
+
+        // Finish the held upload so its concurrency slot is released (this was request #3 in window).
+        held.write_all(b"67890").await.unwrap();
+        let mut held_resp = vec![0u8; 512];
+        let n = held.read(&mut held_resp).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&held_resp[..n]).starts_with("HTTP/1.1 200"),
+            "{}",
+            String::from_utf8_lossy(&held_resp[..n])
+        );
+        drop(held);
+
+        // 4. Rate limit (max_per_window = 3): the 4th upload in the window returns 429 Too Many Requests.
+        let rate_limited = client
+            .post(&url)
+            .query(&[("name", "fourth.txt")])
+            .header("content-type", UPLOAD_CONTENT_TYPE)
+            .body("x")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rate_limited.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+        assert!(rate_limited.headers().contains_key("retry-after"));
+
+        server.abort();
+    }
 }
 
 #[cfg(test)]
@@ -3415,5 +3727,40 @@ mod frontend_tests {
         for path in ["/", "/index.html", "/sw.js", "/manifest.webmanifest", "/sessions/any-route", "/assetsfoo.js"] {
             assert_eq!(static_cache_control(path), "no-cache", "{path}");
         }
+    }
+
+    #[test]
+    fn upload_limiter_enforces_per_client_concurrency_and_rate_limits() {
+        let limiter = Arc::new(UploadLimiter::new(2, 3, Duration::from_secs(60)));
+        let t0 = Instant::now();
+
+        let p1 = limiter.acquire("device:alpha", t0).unwrap();
+        let p2 = limiter.acquire("device:alpha", t0 + Duration::from_secs(1)).unwrap();
+        // 3rd simultaneous upload from same client hits concurrency limit.
+        assert_eq!(
+            limiter.acquire("device:alpha", t0 + Duration::from_secs(2)).err(),
+            Some(UploadLimitError::TooManyConcurrent)
+        );
+        // Another client is tracked independently.
+        let other = limiter.acquire("device:beta", t0 + Duration::from_secs(2)).unwrap();
+        drop(other);
+
+        // Dropping a permit frees the concurrency slot, allowing the 3rd upload in the window.
+        drop(p1);
+        let p3 = limiter.acquire("device:alpha", t0 + Duration::from_secs(3)).unwrap();
+        drop(p2);
+        drop(p3);
+
+        // 4th upload within 60s hits the rate limit with a non-zero retry-after.
+        match limiter.acquire("device:alpha", t0 + Duration::from_secs(10)).err() {
+            Some(UploadLimitError::RateExceeded { retry_after_secs }) => {
+                assert!(retry_after_secs >= 50 && retry_after_secs <= 60, "{retry_after_secs}");
+            }
+            other => panic!("expected RateExceeded, got {other:?}"),
+        }
+
+        // Once the window elapses, uploads succeed again.
+        let p4 = limiter.acquire("device:alpha", t0 + Duration::from_secs(61)).unwrap();
+        drop(p4);
     }
 }

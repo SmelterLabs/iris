@@ -43,7 +43,10 @@ pub struct AttachmentState {
 
 impl AttachmentState {
     pub fn beside_config(config_path: &Path) -> Self {
-        let store = AttachmentStore::beside_config(config_path);
+        Self::from_store(AttachmentStore::beside_config(config_path))
+    }
+
+    pub fn from_store(store: AttachmentStore) -> Self {
         let sent = SentImageCache::new(store.dir());
         Self {
             store: Arc::new(store),

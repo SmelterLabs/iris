@@ -52,13 +52,25 @@ class FakeContent:
 
 
 class FakeRequest:
-    def __init__(self, chunks=(), fail_with=None, content_length=None, **query):
+    def __init__(self, chunks=(), fail_with=None, content_length=None, remote=None, **query):
         self.query = query
         self.content = FakeContent(chunks, fail_with)
         self.content_length = content_length
+        self.remote = remote
 
     async def read(self):  # the handlers must stream instead
         raise AssertionError("the upload body must not be read in one piece")
+
+
+@pytest.fixture(autouse=True)
+def _reset_upload_limits():
+    at._UPLOAD_LIMITER.reset()
+    with at._QUOTA_LOCK:
+        at._IN_FLIGHT_UPLOADS.clear()
+    yield
+    at._UPLOAD_LIMITER.reset()
+    with at._QUOTA_LOCK:
+        at._IN_FLIGHT_UPLOADS.clear()
 
 
 class OpenAdapter:
@@ -947,3 +959,108 @@ def test_a_picture_shorter_than_its_header_is_checked_at_the_end(pictures):
     short_text = _call(at.handle_upload, FakeRequest([b"hi"], name="a.png", kind="picture"))
     assert short_text.status == 400 and _body(short_text)["error"]["code"] == "not_a_picture"
     assert [p.name for p in pictures.iterdir()] == [Path(_body(tiny_jpeg)["path"]).name]
+
+
+# --------------------------------------------------------------------------- quotas and rate limits
+
+
+def test_upload_enforces_storage_byte_and_file_quotas_and_cleans_up_partials(uploads, monkeypatch):
+    monkeypatch.setattr(at, "MAX_UPLOAD_STORAGE_BYTES", 50)
+    monkeypatch.setattr(at, "MAX_UPLOAD_FILES", 2)
+
+    first = _call(at.handle_upload, FakeRequest([b"a" * 30], name="a.txt", content_length=30))
+    assert first.status == 201
+
+    # Declared content_length exceeding remaining byte quota -> 507 before writing any temp file.
+    over_declared = _call(at.handle_upload, FakeRequest([b"b" * 25], name="b.txt", content_length=25))
+    assert over_declared.status == 507
+    assert _body(over_declared)["error"]["code"] == "storage_quota_exceeded"
+    assert len(list(uploads.iterdir())) == 1
+
+    # Chunked upload without content_length exceeding byte quota mid-stream -> 507 and partial .part removed.
+    over_streamed = _call(at.handle_upload, FakeRequest([b"c" * 10, b"c" * 15], name="c.txt"))
+    assert over_streamed.status == 507
+    assert _body(over_streamed)["error"]["code"] == "storage_quota_exceeded"
+    assert len(list(uploads.iterdir())) == 1
+
+    # A 15-byte upload fits (45/50 bytes, 2/2 files).
+    second = _call(at.handle_upload, FakeRequest([b"d" * 15], name="d.txt"))
+    assert second.status == 201
+
+    # A third upload hits MAX_UPLOAD_FILES (2) -> 507 and leaves no partial file.
+    over_files = _call(at.handle_upload, FakeRequest([b"e"], name="e.txt"))
+    assert over_files.status == 507
+    assert _body(over_files)["error"]["code"] == "storage_quota_exceeded"
+    assert len(list(uploads.iterdir())) == 2
+
+
+def test_upload_prunes_expired_files_before_rejecting_on_quota(uploads, monkeypatch):
+    monkeypatch.setattr(at, "MAX_UPLOAD_STORAGE_BYTES", 40)
+    monkeypatch.setattr(at, "MAX_UPLOAD_FILES", 1)
+
+    old_resp = _call(at.handle_upload, FakeRequest([b"x" * 35], name="old.txt"))
+    assert old_resp.status == 201
+    old_path = Path(_body(old_resp)["path"])
+
+    # While fresh, another upload is rejected with 507.
+    refused = _call(at.handle_upload, FakeRequest([b"y" * 35], name="new.txt"))
+    assert refused.status == 507
+
+    # Once aged past UPLOAD_MAX_AGE_SECONDS, the expired file is pruned so the new upload succeeds.
+    expired = time.time() - at.UPLOAD_MAX_AGE_SECONDS - 60
+    os.utime(old_path, (expired, expired))
+    accepted = _call(at.handle_upload, FakeRequest([b"y" * 35], name="new.txt"))
+    assert accepted.status == 201
+    assert not old_path.exists()
+    assert Path(_body(accepted)["path"]).exists()
+
+
+def test_upload_enforces_rate_and_concurrency_limits_429(uploads, monkeypatch):
+    monkeypatch.setattr(at, "MAX_CONCURRENT_UPLOADS", 1)
+    monkeypatch.setattr(at, "MAX_UPLOADS_PER_WINDOW", 2)
+    monkeypatch.setattr(at, "UPLOAD_RATE_WINDOW_SECONDS", 60.0)
+
+    # Concurrency limit: hold one upload mid-stream while another from the same client arrives.
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class BlockingContent:
+        def iter_chunked(self, _size):
+            async def _stream():
+                yield b"part1"
+                started.set()
+                await release.wait()
+                yield b"part2"
+
+            return _stream()
+
+    class BlockingRequest:
+        def __init__(self, remote: str, name: str):
+            self.query = {"name": name}
+            self.content = BlockingContent()
+            self.content_length = 10
+            self.remote = remote
+
+    async def run_concurrency():
+        adapter = OpenAdapter()
+        task1 = asyncio.create_task(at.handle_upload(adapter, BlockingRequest("192.0.2.10", "first.txt")))
+        await started.wait()
+        # Second concurrent upload from same client gets 429.
+        blocked = await at.handle_upload(adapter, FakeRequest([b"x"], name="dup.txt", remote="192.0.2.10"))
+        assert blocked.status == 429
+        assert _body(blocked)["error"]["code"] == "rate_limited"
+        # A different client is not blocked by the first client's concurrency slot.
+        other = await at.handle_upload(adapter, FakeRequest([b"ok"], name="other.txt", remote="192.0.2.20"))
+        assert other.status == 201
+        release.set()
+        first_res = await task1
+        assert first_res.status == 201
+
+    _run(run_concurrency())
+
+    # Second upload for 192.0.2.10 succeeds (2/2 in window); third hits 429 rate limit.
+    second = _call(at.handle_upload, FakeRequest([b"ok"], name="second.txt", remote="192.0.2.10"))
+    assert second.status == 201
+    third = _call(at.handle_upload, FakeRequest([b"no"], name="third.txt", remote="192.0.2.10"))
+    assert third.status == 429
+    assert _body(third)["error"]["code"] == "rate_limited"

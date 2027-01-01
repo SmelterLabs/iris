@@ -275,7 +275,7 @@ mod unix_tests {
 
         let store = crate::attachments::AttachmentStore::beside_config(&config_path);
         store.stage_bytes("note.txt", b"pasted text", "paste").unwrap();
-        let (_, upload) = store.begin_upload().unwrap();
+        let (_, upload) = store.begin_upload(None).unwrap();
         write_options().open(&upload).unwrap();
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(8, 6).write_to(&mut png, image::ImageFormat::Png).unwrap();
