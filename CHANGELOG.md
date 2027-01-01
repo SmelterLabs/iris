@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **Install bridge and Restart gateway** work when Iris was opened from a Linux menu or the macOS Dock, where the `hermes` command is not on the app's path. A restart that fails replaces "Restarting" with its reason.
+- **A quick gateway restart is recognised.** Where Hermes does not run as a service, Iris showed "Stopping gateway" for five minutes, then reported a failure and refused the next restart, although the gateway was back.
 - **Alerts on Linux** can be shown; the permission was always refused.
 - **Pasting a file copied in a Linux file manager** attaches it instead of inserting its path.
 - **Compare workers** no longer shows a shortened answer as the whole one while it is still loading.
