@@ -223,6 +223,81 @@ describe('AgentVoiceTab', () => {
     expect(() => rowOf('Grok Voice')).toThrow();
   });
 
+  it('offers the Live models Google lists for Gemini, with the Hermes default stored as no choice', async () => {
+    const gemini = (model: string) => {
+      const status = wireStatus();
+      Object.assign(status.engines['gemini-live'], { available: true, source: 'Gemini API key', model });
+      return status;
+    };
+    let model = 'gemini-3.8-live';
+    transport.invokeCommand.mockImplementation(async (_cmd: string, args: { action: string; body: { value: string } }) => {
+      if (args.action === 'gemini-models') {
+        return {
+          ok: true,
+          default: 'gemini-3.8-live',
+          models: [{ id: 'gemini-3.8-live', label: 'Gemini 3.8 Live' }, { id: 'gemini-3.9-live', label: 'Gemini 3.9 Live' }],
+        };
+      }
+      if (args.action === 'configure') model = args.body.value || 'gemini-3.8-live';
+      return gemini(model);
+    });
+    await show({ ...ALPHA, id: 'agent-gemini', hostId: 'host-gemini' });
+    expect(transport.invokeCommand).not.toHaveBeenCalledWith('voice_live', expect.objectContaining({ action: 'gemini-models' }));
+    await openTab('gemini-live');
+
+    const select = () => rowOf('Model').querySelector('select')!;
+    expect([...select().options].map((o) => [o.value, o.textContent])).toEqual([
+      ['', 'Hermes default (Gemini 3.8 Live)'],
+      ['gemini-3.9-live', 'Gemini 3.9 Live'],
+    ]);
+    expect(select().value).toBe('');
+    for (const value of ['gemini-3.9-live', '']) {
+      pickVoice(select(), value);
+      await settle();
+      expect(transport.invokeCommand).toHaveBeenCalledWith('voice_live', {
+        action: 'configure', agentId: 'agent-gemini', body: { key: 'voice.gemini_live.model', value },
+      });
+      expect(select().value).toBe(value);
+    }
+    // The user's own choice is no news.
+    expect(panel().querySelector('[data-voice-model-note]')).toBeNull();
+  });
+
+  it('offers no model choice when the gateway cannot list them, and uses the sign-in voices for any GPT-Live version', async () => {
+    const status = wireStatus();
+    Object.assign(status.engines['gemini-live'], { available: true });
+    status.engines['gpt-live'].model = 'gpt-live-1.2-codex';
+    transport.invokeCommand.mockImplementation(async (_cmd: string, args: { action: string }) => {
+      if (args.action === 'gemini-models') throw new Error('HTTP 404');
+      return status;
+    });
+    await show();
+    expect([...panel().querySelector('select')!.options].map((o) => o.value)).toContain('juniper');
+    await openTab('gemini-live');
+    expect(() => rowOf('Model')).toThrow();
+  });
+
+  it('says once that an engine has a new voice model', async () => {
+    localStorage.clear();
+    const status = wireStatus();
+    const answer = (model: string) => {
+      status.engines['gpt-live'].model = model;
+      transport.invokeCommand.mockResolvedValue(structuredClone(status));
+    };
+    const agent = { ...ALPHA, id: 'agent-news', hostId: 'host-news' };
+    answer('gpt-live-1.1');
+    await show(agent);
+    expect(target.querySelector('[data-voice-model-note]')).toBeNull();
+    answer('gpt-live-1.2');
+    await unmount(mounted.pop()!);
+    await show(agent);
+    const note = panel().querySelector<HTMLElement>('[data-voice-model-note="gpt-live"]')!;
+    expect(note.textContent).toContain('GPT Live now uses 1.2');
+    button(note, 'Dismiss').click();
+    await settle();
+    expect(target.querySelector('[data-voice-model-note]')).toBeNull();
+  });
+
   it('opens one engine at a time without changing the default, with its reason and setup links', async () => {
     transport.invokeCommand.mockResolvedValue(wireStatus());
     await show();

@@ -325,6 +325,8 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Voice call** — talk to the open chat through Hermes' GPT-Live, Grok Voice or Gemini Live engine, on the host's sign-in or API key (Gemini Live: API key only).
 - **Engine choice** — the voice button calls on the engine set in the agent's Voice settings; right-click lists every engine with its credential, or the reason it is not set up, for one call on another.
 - **Voice settings** — **Settings → Agents → \<agent\> → Voice** shows each engine's readiness, credential, model and voice for that agent (with a single voice picker and preview), and stores the engine, voice and credential preference in the agent's Hermes profile.
+- **Gemini Live model** — choose among the Live models Google offers the profile's key, or follow Hermes.
+- **New voice model** — a one-time line says when Hermes moved an engine to another voice model. [Checks](src/lib/voice/modelNews.svelte.test.ts)
 - **Platforms** — Windows, macOS and paired browsers (**Phone & web** / `iris-web`, over HTTPS or `localhost`) ask for the microphone on the first call; Linux asks nothing and offers GPT-Live only where the system webview has WebRTC, with the reason shown otherwise.
 - **Refused microphone** — after a Block on Windows, **Try again** in the call's note forgets the answer and asks once more.
 - **Hand-off** — what you ask for becomes a normal turn in your words; the reply is read back, long ones from their start.
@@ -592,6 +594,7 @@ Each entry describes one capability in the current source. Start with the workfl
 - **Bridge synchronization** — detect installed file changes and sync the optional plugin on the local host.
 - **Outdated gateway bridge signal** — when any connected gateway (local or remote) runs a bridge plugin behind the version (or code fingerprint on Main) carried by this Iris build, a quiet **Plugin behind · \<gateway\>** button appears in the status bar (and on **Settings → Status** on a phone) and opens the update dialog / **Settings → Gateways**; hidden when all gateways are current or without the plugin. [Details](docs/transport.md#bridge-plugin-core)
 - **Update other gateways together with Iris** — the Iris update dialog lists every other connected gateway whose bridge plugin will be behind after the update unchecked by default (opt-in) with a **Select all / Clear all** toggle (for both Stable installers and Main/Stable checkouts, including paired browsers), hands off wait-for-idle updates before Iris restarts without interrupting work or duplicating the local gateway's sync, and reports each gateway's result (**updated**, **waiting**, or **failed and restored**) in the quiet status bar slot once Iris is back. [Details](docs/transport.md#bridge-plugin-core)
+- **Hermes update note** — a quiet **Hermes update available** in the status bar and on **Settings → Gateways** when a connected gateway's own Hermes reports one, with the command that installs it. [Checks](src/lib/hermesUpdates.svelte.test.ts)
 - **Gateway recovery** — track restart stages and late health recovery without treating degraded status alone as a restart request.
 
 ## Connecting to gateways

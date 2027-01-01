@@ -1051,7 +1051,7 @@ export function describeBridgeUpdate(
 
 /**
  * The items a user can take off the bar (right-click on the bar), with the name the menu
- * shows for each. The update marker is not among them: it is the way to an update.
+ * shows for each. Iris's own update marker is not among them: it is the way to an update.
  * The choice is saved as `ui.statusBarHiddenItems` in the config file. An id that is no
  * longer an item of the bar (`context`, now the ring in the composer) is dropped on read.
  */
@@ -1063,6 +1063,7 @@ export const HIDEABLE_STATUS_ITEMS: ReadonlyArray<{ id: string; label: string; t
   { id: 'gpu', label: 'GPU status', title: 'GPU status' },
   { id: 'account-usage', label: 'account usage', title: 'Account usage' },
   { id: 'behind', label: 'commits behind', title: 'Commits behind' },
+  { id: 'hermes-update', label: 'Hermes update note', title: 'Hermes update note' },
   { id: 'hermes-version', label: 'Hermes version', title: 'Hermes version' },
   { id: 'version', label: 'Iris version', title: 'Iris version' },
 ];
@@ -1100,12 +1101,14 @@ export function usageFiguresText(segments: readonly StatusSegment[]): string {
 export const COLLAPSE_STEPS: ReadonlyArray<readonly [id: string, mode: Exclude<SegmentMode, 'full'>]> = [
   ['version', 'compact'],
   ['hermes-version', 'hidden'],
+  ['hermes-update', 'compact'],
   ['cache', 'compact'],
   ['messages', 'hidden'],
   ['gpu', 'compact'],
   ['behind', 'hidden'],
   ['rate', 'hidden'],
   ['turn-tokens', 'hidden'],
+  ['hermes-update', 'hidden'],
   ['bridge-update', 'compact'],
   ['update', 'compact'],
   ['cache', 'hidden'],

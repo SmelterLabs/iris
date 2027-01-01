@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Hermes update note:** a quiet **Hermes update available** appears in the status bar when a connected gateway's Hermes has an update, and **Settings → Gateways** names the command that installs it. Gateways on the HTTP API need the bridge plugin `0.17.0`. Hide it with a right-click on the bar.
+- **New voice model note:** when Hermes moves a voice engine to another model, a line such as **GPT Live now uses 1.2** says so once, by the voice button and in the agent's **Voice** settings.
+- **Gemini Live model:** choose any Live model Google offers your key in the agent's **Voice** settings, or keep following Hermes.
+
+### Fixed
+
+- **Voice settings** listed the wrong voices for GPT-Live on a ChatGPT sign-in when Hermes used a model newer than 1.1.
+
 ## [0.8.1] - 2027-01-01
 
 ### Changed

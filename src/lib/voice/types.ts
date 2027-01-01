@@ -278,10 +278,11 @@ export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLi
 }
 
 /** One live-voice request to the gateway of `agentId`'s host, for that agent's profile.
- *  `configure` stores one `voice` setting of the profile: `{ key, value }`. */
+ *  `configure` stores one `voice` setting of the profile: `{ key, value }`. `gemini-models` lists the
+ *  Live models Google offers the profile's key. */
 export function voiceLive<T>(
   agentId: string,
-  action: 'configure' | 'release' | 'session' | 'status',
+  action: 'configure' | 'gemini-models' | 'release' | 'session' | 'status',
   body?: unknown
 ): Promise<T> {
   return invokeCommand<T>('voice_live', { action, agentId, body: body ?? null })
@@ -293,6 +294,23 @@ export async function fetchVoiceLiveStatus(agentId: string): Promise<null | Voic
     const response = await voiceLive<{ ok: boolean } & Record<string, unknown>>(agentId, 'status')
 
     return response?.ok ? parseVoiceLiveStatus(response) : null
+  } catch {
+    return null
+  }
+}
+
+export interface GeminiLiveModels {
+  models: Array<{ id: string; label: string }>
+  /** The model Hermes uses when the profile names none. */
+  default: string
+}
+
+/** The Gemini Live models the agent can choose from; null when its gateway cannot list them. */
+export async function fetchGeminiLiveModels(agentId: string): Promise<GeminiLiveModels | null> {
+  try {
+    const answer = await voiceLive<GeminiLiveModels>(agentId, 'gemini-models')
+
+    return answer?.default && answer.models.length > 0 ? answer : null
   } catch {
     return null
   }

@@ -37,6 +37,7 @@
     TurnRate,
     UpdateCheckResult,
   } from '../types';
+  import { describeHermesUpdates, hermesUpdates } from '../hermesUpdates.svelte';
   import LabIcon from './LabIcon.svelte';
   import StatusBarIcon from './StatusBarIcon.svelte';
 
@@ -263,6 +264,7 @@
     }
     list.push(gpuSegment);
     list.push(
+      describeHermesUpdates(hostStates, hermesUpdates.byHost),
       describeBridgeUpdate(hostStates, bridgeUpdateBatch),
       describeUpdate(deployStatus, updateCheck),
       describeBehind(deployStatus, updateCheck),
@@ -463,6 +465,7 @@
 {#if asPage}
   {@const update = allSegments.find((segment) => segment.id === 'update')}
   {@const bridgeUpdate = allSegments.find((segment) => segment.id === 'bridge-update')}
+  {@const hermesUpdate = allSegments.find((segment) => segment.id === 'hermes-update')}
   <div class="space-y-3" data-status-page>
     {#if update}
       <button type="button" class="iris-btn-primary w-full px-4 py-2 text-sm" data-segment="update" onclick={onOpenUpdate}>
@@ -486,6 +489,17 @@
             Open Settings → Gateways to inspect the installed bridge plugin.
           {/if}
         </div>
+      </button>
+    {/if}
+    {#if hermesUpdate}
+      <button
+        type="button"
+        class="iris-control w-full rounded-lg px-4 py-2 text-left text-xs leading-relaxed"
+        data-segment="hermes-update"
+        onclick={() => onOpenSection?.('hosts')}
+      >
+        <div class="font-medium">{hermesUpdate.label}</div>
+        <div class="mt-0.5 opacity-85">{hermesUpdate.tooltip.split('\n').slice(1, -1).join(' · ')}</div>
       </button>
     {/if}
 
@@ -578,7 +592,7 @@
 
     {#snippet versions()}
       <div class="iris-status-rows">
-        {#each allSegments.filter((segment) => segment.side === 'right' && segment.id !== 'update' && segment.id !== 'bridge-update' && segment.id !== 'gpu') as segment (segment.id)}
+        {#each allSegments.filter((segment) => segment.side === 'right' && !['update', 'bridge-update', 'hermes-update', 'gpu'].includes(segment.id)) as segment (segment.id)}
           {@render pageRow(segment)}
         {/each}
       </div>
