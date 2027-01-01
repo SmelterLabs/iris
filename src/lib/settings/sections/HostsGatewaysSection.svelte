@@ -431,38 +431,35 @@
     }
   }
 
+  function stopPostInstallPolling() {
+    if (localInstallPollTimer !== null) clearInterval(localInstallPollTimer);
+    localInstallPollTimer = null;
+  }
+
+  /** Follow the restart after an install to its end, which can take as long as its chats do. */
   function startPostInstallPolling(hostId: string) {
-    if (localInstallPollTimer !== null) {
-      clearInterval(localInstallPollTimer);
-      localInstallPollTimer = null;
-    }
+    stopPostInstallPolling();
     let ticks = 0;
-    localInstallPollTimer = setInterval(() => {
+    const timer = setInterval(async () => {
       ticks += 1;
-      if (!alive || ticks > 24 || health[hostId]?.bridgePlugin?.state === 'current') {
-        if (localInstallPollTimer !== null) {
-          clearInterval(localInstallPollTimer);
-          localInstallPollTimer = null;
-        }
-        return;
-      }
+      if (health[hostId]?.bridgePlugin?.state === 'current') return stopPostInstallPolling();
       if (isOnScreen()) void probeHost(hostId, true);
-      void reportFailedRestart(hostId);
+      const status = await getDeployStatus().catch(() => null);
+      if (!alive || timer !== localInstallPollTimer || status?.restartingGateway) return;
+      if (status?.lastError) showFailedRestart(hostId, status.lastError);
+      if (status?.lastError || ticks > 24) stopPostInstallPolling();
     }, 2_500);
+    localInstallPollTimer = timer;
   }
 
   /** Put the reason in place of "Restarting" when the restart after an install failed. */
-  async function reportFailedRestart(hostId: string) {
-    const status = await getDeployStatus().catch(() => null);
-    if (!alive || !status?.lastError || status.restartingGateway || !(hostId in hostInstallNotices)) return;
+  function showFailedRestart(hostId: string, reason: string) {
     const { [hostId]: _restarting, ...rest } = hostInstallNotices;
     hostInstallNotices = rest;
     hostInstallErrors = {
       ...hostInstallErrors,
-      [hostId]: `The bridge is installed, but the gateway did not restart: ${status.lastError}`,
+      [hostId]: `The bridge is installed, but the gateway did not restart: ${reason}`,
     };
-    if (localInstallPollTimer !== null) clearInterval(localInstallPollTimer);
-    localInstallPollTimer = null;
   }
 
   async function installLocalBridge(host: HostView) {
@@ -483,11 +480,16 @@
     try {
       const res = await installLocalBridgePlugin(host.id);
       if (!alive) return;
+      if (res.action === 'already_in_progress') {
+        hostInstallErrors = {
+          ...hostInstallErrors,
+          [host.id]: `The bridge was not installed. ${res.message} Try again when it is done.`,
+        };
+        return;
+      }
       hostInstallNotices = { ...hostInstallNotices, [host.id]: res.message };
       void probeHost(host.id, true);
-      if (res.action === 'restarting_gateway' || res.action === 'already_in_progress') {
-        startPostInstallPolling(host.id);
-      }
+      if (res.action === 'restarting_gateway') startPostInstallPolling(host.id);
     } catch (err) {
       if (!alive) return;
       hostInstallErrors = {
@@ -664,10 +666,7 @@
         clearInterval(activeUpdateTimer);
         activeUpdateTimer = null;
       }
-      if (localInstallPollTimer !== null) {
-        clearInterval(localInstallPollTimer);
-        localInstallPollTimer = null;
-      }
+      stopPostInstallPolling();
       if (copiedInstallTimer !== null) {
         clearTimeout(copiedInstallTimer);
         copiedInstallTimer = null;

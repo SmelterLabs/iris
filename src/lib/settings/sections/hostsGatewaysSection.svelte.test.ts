@@ -915,6 +915,16 @@ describe('progressive per-host health polling', () => {
     }, 4000);
     expect(document.querySelector('[data-bridge-install-notice="h-local"]')).toBeNull();
 
+    // Another restart was under way: nothing was installed, and that is said.
+    ipc.installLocalBridgePlugin.mockResolvedValueOnce({
+      action: 'already_in_progress',
+      message: 'Local gateway restart is already in progress.',
+    });
+    document.querySelector<HTMLButtonElement>('[data-bridge-install-btn="h-local"]')!.click();
+    await settle();
+    expect(document.querySelector('[data-bridge-install-error="h-local"]')?.textContent).toContain('was not installed');
+    expect(document.querySelector('[data-bridge-install-notice="h-local"]')).toBeNull();
+
     // Failures surface an actionable error alert.
     ipc.installLocalBridgePlugin.mockRejectedValueOnce(
       'Could not find your Hermes home folder (~/.hermes).',

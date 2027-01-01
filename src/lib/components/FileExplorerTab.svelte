@@ -156,10 +156,18 @@
   }
 
   /** Read again what is on screen: the root, every expanded folder and the git status. */
+  /** Asked for while one was under way, which may have listed a folder before it changed. */
+  let refreshAgain = false;
+
   async function refresh() {
     const folder = root;
-    if (!folder || !agentId || refreshing) return;
+    if (!folder || !agentId) return;
+    if (refreshing) {
+      refreshAgain = true;
+      return;
+    }
     refreshing = true;
+    refreshAgain = false;
     const owner = generation;
     const paths = foldersToRefresh(folder, nodes, expanded);
     // Collapsed folders are read again the next time they are expanded.
@@ -169,6 +177,7 @@
     await Promise.all([...paths.map((path) => loadFolder(path)), loadGit()]);
     if (owner === generation) refreshing = false;
     if (query) runFilter(query);
+    if (refreshAgain && !refreshing) void refresh();
   }
 
   $effect(() => {

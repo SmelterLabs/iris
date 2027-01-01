@@ -272,6 +272,9 @@ struct DeployRuntimeState {
     gateway_restart: GatewayRestartState,
     /// The most recent restart command launched by Iris; it is never killed.
     restart_command: Option<SharedCommandState>,
+    /// That command is Hermes's own, which goes on as the gateway where no service runs it.
+    /// A command of the user is waited for.
+    restart_command_may_serve: bool,
     /// Live sessions Hermes named when it last refused the restart, while Iris waits.
     restart_live_sessions: Option<u32>,
     /// Whether the waiting restart may be rerun with the interrupt flag (default command only).
@@ -288,6 +291,14 @@ impl DeployRuntimeState {
             .as_ref()
             .and_then(|c| c.lock().ok().map(|st| *st == CommandState::Running))
             .unwrap_or(false)
+    }
+
+    /// The gateway is healthy and no restart is in flight: a command that may have become the
+    /// gateway is not waited for, or it would block every later restart.
+    fn release_serving_command(&mut self) {
+        if self.restart_command_may_serve && !self.gateway_restart.in_flight() {
+            self.restart_command = None;
+        }
     }
 }
 
@@ -398,12 +409,12 @@ impl DeployManager {
     fn finish_restart(&self, outcome: RestartOutcome) {
         if let Ok(mut rt) = self.runtime.lock() {
             let started_at = rt.gateway_restart.started_at().unwrap_or_else(Instant::now);
-            if outcome == RestartOutcome::Succeeded {
-                // Nothing is left to wait for, even if the command goes on as the gateway.
-                rt.restart_command = None;
-            }
+            let succeeded = outcome == RestartOutcome::Succeeded;
             let (state, error) = state_after_outcome(outcome, started_at);
             rt.gateway_restart = state;
+            if succeeded {
+                rt.release_serving_command();
+            }
             if error.is_some() {
                 rt.last_error = error;
             }
@@ -625,6 +636,9 @@ impl DeployManager {
             match self.runtime.lock() {
                 Ok(mut rt) => {
                     rt.gateway_restart = rt.gateway_restart.reconciled_with(local_probe);
+                    if local_probe == Some(GatewayProbe::Healthy) {
+                        rt.release_serving_command();
+                    }
                     let waiting = rt.gateway_restart.stage() == Some(RestartStage::WaitingForIdle);
                     (
                         rt.building_app,
@@ -1062,7 +1076,15 @@ impl DeployManager {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
             let can_interrupt = custom_command.is_none();
-            let old_pid = crate::native_gateway::gateway_pid(&links, &gw, &cfg, &local_host.id).await;
+            // A command of the user may go on after it has started the new gateway, so only
+            // Hermes's own is over as soon as another process answers.
+            let old_pid = if custom_command.is_none() {
+                crate::native_gateway::probe_gateway_process(&links, &gw, &cfg, &local_host.id)
+                    .await
+                    .1
+            } else {
+                None
+            };
             let mut waiting_since: Option<Instant> = None;
 
             let outcome = loop {
@@ -1089,6 +1111,7 @@ impl DeployManager {
                 };
                 if let Ok(mut rt) = mgr.runtime.lock() {
                     rt.restart_command = Some(Arc::clone(&command));
+                    rt.restart_command_may_serve = custom_command.is_none();
                 }
 
                 // Each attempt gets the full budget from the moment it is launched.
@@ -1100,21 +1123,18 @@ impl DeployManager {
                 let attempt = drive_restart_wait(
                     RestartWait::new(budget, GATEWAY_RESTART_SETTLE),
                     move || async move {
-                        let health = crate::native_gateway::probe_host_health_live(
+                        let (health, pid) = crate::native_gateway::probe_gateway_process(
                             links_ref, gw_ref, cfg_ref, host_id,
                         )
                         .await;
-                        let probe = classify_gateway_health(&health);
-                        if probe == GatewayProbe::Healthy && old_pid.is_some() {
-                            let pid = crate::native_gateway::gateway_pid(
-                                links_ref, gw_ref, cfg_ref, host_id,
-                            )
-                            .await;
-                            if pid.is_some() && pid != old_pid {
-                                return GatewayProbe::Replaced;
+                        match classify_gateway_health(&health) {
+                            GatewayProbe::Healthy
+                                if old_pid.is_some() && pid.is_some() && pid != old_pid =>
+                            {
+                                GatewayProbe::Replaced
                             }
+                            probe => probe,
                         }
-                        probe
                     },
                     || {
                         command
@@ -3778,6 +3798,31 @@ mod tests {
         assert!(rt.restart_command_running());
         rt.restart_command = Some(Arc::new(Mutex::new(CommandState::Succeeded)));
         assert!(!rt.restart_command_running());
+    }
+
+    #[test]
+    fn only_hermes_own_command_stops_blocking_once_the_gateway_is_back() {
+        let started_at = Instant::now();
+        let running = || Some(Arc::new(Mutex::new(CommandState::Running)));
+        for own in [true, false] {
+            let mgr = DeployManager::new(sample_stamps());
+            {
+                let mut rt = mgr.runtime.lock().unwrap();
+                rt.restart_command = running();
+                rt.restart_command_may_serve = own;
+                rt.gateway_restart = GatewayRestartState::StillStarting { started_at };
+                // Still starting: nothing may be launched beside it.
+                rt.release_serving_command();
+                assert!(rt.restart_command_running());
+                // Slow, but back: what a status poll does.
+                rt.gateway_restart = rt.gateway_restart.reconciled_with(Some(GatewayProbe::Healthy));
+                rt.release_serving_command();
+                assert_eq!(rt.restart_command_running(), !own);
+                rt.restart_command = running();
+            }
+            mgr.finish_restart(RestartOutcome::Succeeded);
+            assert_eq!(mgr.runtime.lock().unwrap().restart_command_running(), !own);
+        }
     }
 
     fn wait_for_command(state: &SharedCommandState) -> CommandState {
