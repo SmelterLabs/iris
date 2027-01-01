@@ -1064,3 +1064,22 @@ def test_upload_enforces_rate_and_concurrency_limits_429(uploads, monkeypatch):
     third = _call(at.handle_upload, FakeRequest([b"no"], name="third.txt", remote="192.0.2.10"))
     assert third.status == 429
     assert _body(third)["error"]["code"] == "rate_limited"
+
+
+def test_chunked_upload_reserves_in_steps_instead_of_rescanning_every_chunk(uploads, monkeypatch):
+    scans = 0
+    real_usage = at._folder_usage
+
+    def counting_usage(folder, exclude_token=None):
+        nonlocal scans
+        scans += 1
+        return real_usage(folder, exclude_token=exclude_token)
+
+    monkeypatch.setattr(at, "_folder_usage", counting_usage)
+    # 32 chunks of 64 KiB = 2 MiB chunked upload (no content_length).
+    chunks = [b"a" * at.UPLOAD_CHUNK_BYTES for _ in range(32)]
+    resp = _call(at.handle_upload, FakeRequest(chunks, name="report.pdf"))
+    assert resp.status == 201
+    assert _body(resp)["size"] == 32 * at.UPLOAD_CHUNK_BYTES
+    # 1 scan in _prepare_and_reserve_upload + 1 step reservation (covers 8 MiB) + 1 final exact check.
+    assert scans <= 4, f"expected step-wise reservation, saw {scans} folder scans"

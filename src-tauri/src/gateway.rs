@@ -678,6 +678,10 @@ const MAX_STREAM_BYTES: usize = 128 * 1024 * 1024;
 const STREAM_EVENT_BYTES: usize = 256;
 /// How long a gateway may take to open the stream of a run's events.
 const STREAM_OPEN_DEADLINE: Duration = Duration::from_secs(60);
+/// Maximum simultaneous attachment uploads Iris sends to one gateway host. Strictly below the
+/// companion bridge plugin's `MAX_CONCURRENT_UPLOADS` (4) so attaching up to 20 files at once
+/// queues smoothly instead of hitting HTTP 429.
+const MAX_PARALLEL_HOST_UPLOADS: usize = 3;
 
 pub struct GatewayClient {
     http: Client,
@@ -696,6 +700,8 @@ pub struct GatewayClient {
     /// Per run followed over `/v1/runs/{id}/events` (`<agentId>:<runId>`), the number of the
     /// last event sent on to the clients.
     run_positions: Mutex<HashMap<String, i64>>,
+    /// Per-host concurrency semaphores for bridge attachment uploads (`normalized base_url`).
+    upload_semaphores: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
 }
 
 impl GatewayClient {
@@ -774,7 +780,23 @@ impl GatewayClient {
             session_cwds_path,
             session_models: SessionModelStore::load(session_models_path),
             run_positions: Mutex::default(),
+            upload_semaphores: Mutex::default(),
         }
+    }
+
+    async fn acquire_upload_slot(&self, host_base_url: &str) -> tokio::sync::OwnedSemaphorePermit {
+        let sem = {
+            let mut map = self
+                .upload_semaphores
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let key = host_base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+            Arc::clone(
+                map.entry(key)
+                    .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(MAX_PARALLEL_HOST_UPLOADS))),
+            )
+        };
+        sem.acquire_owned().await.expect("upload semaphore is never closed")
     }
 
     /// Normalizes a gateway session and lays the model chosen for it in Iris over the model
@@ -1029,6 +1051,7 @@ impl GatewayClient {
             session_cwds_path: None,
             session_models: SessionModelStore::load(None),
             run_positions: Mutex::new(HashMap::new()),
+            upload_semaphores: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1936,6 +1959,7 @@ impl GatewayClient {
     ) -> Result<(u16, Value), GatewayError> {
         let (host, url, owned_query) =
             self.resolve_agent_raw_target(cfg, agent_id, path, query)?;
+        let _upload_slot = self.acquire_upload_slot(&host.base_url).await;
         let resp = crate::loopback::send(
             self.authed_request(&self.stream_http, Method::PUT, &url, host)?
                 .query(&owned_query)

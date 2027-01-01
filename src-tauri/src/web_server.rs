@@ -668,19 +668,6 @@ fn rate_limit_error(retry_after_secs: u64, message: &str) -> Response {
     resp
 }
 
-/// Removes the file of an upload that ends early, also when the request is dropped where it
-/// waits: its browser went away, its device was removed, or the server was stopped.
-struct UnfinishedUpload<'a> {
-    store: &'a crate::attachments::AttachmentStore,
-    id: &'a str,
-}
-
-impl Drop for UnfinishedUpload<'_> {
-    fn drop(&mut self) {
-        self.store.abandon_upload(self.id);
-    }
-}
-
 /// `POST /api/attachments/upload?name=<file name>&source=<where from>` with the file as the
 /// raw body: stages a file of the browser's device beside the server's config, as a clipboard
 /// picture is staged in the desktop app, and answers with its `StagedAttachment`. The body is
@@ -728,6 +715,15 @@ async fn handle_attachment_upload(
             format!("Send the file as {UPLOAD_CONTENT_TYPE}."),
         );
     }
+    if crate::attachments::refuses_upload_name(&query.name) {
+        return upload_error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "\"{}\" could not be attached: Iris does not attach files that usually hold passwords or keys.",
+                query.name
+            ),
+        );
+    }
     let too_large = || {
         upload_error(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -748,7 +744,9 @@ async fn handle_attachment_upload(
 
     let store = std::sync::Arc::clone(&ctx.attachment_state().store);
     let start_store = Arc::clone(&store);
-    let (id, path) = match tokio::task::spawn_blocking(move || start_store.begin_upload(declared)).await {
+    // `reservation` is declared before `file` so `file` closes before Drop removes the temp file,
+    // and if the handler is dropped while `begin_upload` runs, the dropped guard cleans up too.
+    let reservation = match tokio::task::spawn_blocking(move || start_store.begin_upload(declared)).await {
         Ok(Ok(started)) => started,
         Ok(Err(err)) if err.code == STORAGE_QUOTA_EXCEEDED_CODE => {
             return upload_error(StatusCode::INSUFFICIENT_STORAGE, err.message);
@@ -756,10 +754,8 @@ async fn handle_attachment_upload(
         Ok(Err(err)) => return upload_error(StatusCode::INTERNAL_SERVER_ERROR, err.message),
         Err(e) => return upload_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    // Declared before the file, so the file is closed by the time it is removed.
-    let unfinished = UnfinishedUpload { store: &store, id: &id };
     let options = tokio::fs::OpenOptions::from(crate::private_files::write_options());
-    let mut file = match options.open(&path).await {
+    let mut file = match options.open(reservation.path()).await {
         Ok(file) => file,
         Err(e) => {
             return upload_error(
@@ -768,7 +764,7 @@ async fn handle_attachment_upload(
             )
         }
     };
-    let mut reserved = declared.unwrap_or(0);
+    let mut reserved = reservation.reserved_bytes();
     let mut received: u64 = 0;
     let mut stream = body.into_data_stream();
     let mut failure: Option<Response> = None;
@@ -787,9 +783,9 @@ async fn handle_attachment_upload(
         }
         if received > reserved {
             let check_store = Arc::clone(&store);
-            let check_id = id.clone();
+            let check_id = reservation.id().to_string();
             match tokio::task::spawn_blocking(move || check_store.reserve_upload_bytes(&check_id, received)).await {
-                Ok(Ok(())) => reserved = received,
+                Ok(Ok(next_reserved)) => reserved = next_reserved,
                 Ok(Err(err)) if err.code == STORAGE_QUOTA_EXCEEDED_CODE => {
                     failure = Some(upload_error(StatusCode::INSUFFICIENT_STORAGE, err.message));
                     break;
@@ -824,12 +820,10 @@ async fn handle_attachment_upload(
     if let Some(response) = failure {
         return response;
     }
-    // All of it arrived: the file stays.
-    std::mem::forget(unfinished);
 
     let name = query.name;
     let source = query.source.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "upload".to_string());
-    let staged = tokio::task::spawn_blocking(move || store.finish_upload(&id, &name, &source)).await;
+    let staged = tokio::task::spawn_blocking(move || reservation.finish(&name, &source)).await;
     match staged {
         Ok(Ok(staged)) => {
             let mut resp = Json(staged).into_response();
@@ -3421,6 +3415,63 @@ mod tests {
         server.abort();
         fast_server.abort();
         hung_server.abort();
+    }
+
+    #[tokio::test]
+    async fn upload_route_rejects_secret_file_names_400_and_leaves_no_files_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let app_state = Arc::new(AppState::load_headless(Some(cfg_path.clone())).unwrap());
+        let att_state = Arc::new(AttachmentState::beside_config(&cfg_path));
+        let store = Arc::clone(&att_state.store);
+        let router = build_router(
+            WebContext::from_headless(app_state, att_state),
+            None,
+            None,
+            Vec::new(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}{UPLOAD_ROUTE}");
+        let staged_files = || std::fs::read_dir(store.dir()).map(|d| d.count()).unwrap_or(0);
+
+        for secret_name in [".env", ".env.local", "id_rsa", "server.pem", ".ssh/config"] {
+            let refused = client
+                .post(&url)
+                .query(&[("name", secret_name)])
+                .header("content-type", UPLOAD_CONTENT_TYPE)
+                .body("SECRET_VALUE=demo")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST, "{secret_name}");
+            let err = refused.json::<Value>().await.unwrap()["error"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(err.contains("passwords or keys"), "{secret_name}: {err}");
+            assert_eq!(staged_files(), 0, "no bytes written for {secret_name}");
+        }
+
+        // Normal non-secret file still uploads cleanly.
+        let ok = client
+            .post(&url)
+            .query(&[("name", "notes.txt")])
+            .header("content-type", UPLOAD_CONTENT_TYPE)
+            .body("hello world")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), reqwest::StatusCode::OK);
+        let staged: Value = ok.json().await.unwrap();
+        assert_eq!(staged["name"], "notes.txt");
+        assert_eq!(staged_files(), 2);
+
+        server.abort();
     }
 
     #[tokio::test]

@@ -17,7 +17,7 @@
 
 use crate::local_links;
 use crate::private_files;
-use crate::secret_files::{is_direct_network_path, open_attached, SecretRule};
+use crate::secret_files::{is_direct_network_path, names_secret, open_attached, SecretRule};
 use base64::Engine;
 use image::{DynamicImage, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ use std::fs;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const ATTACHMENTS_DIR_NAME: &str = "attachments";
@@ -344,6 +344,66 @@ pub fn clean_file_name(raw: &str, fallback: &str) -> String {
     }
 }
 
+/// Minimum step when advancing streaming upload byte reservations so large chunked uploads do
+/// not rescan the attachments directory for every chunk.
+const UPLOAD_RESERVE_STEP_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Whether a client-supplied attachment/upload name matches sensitive-file rules (checked on both
+/// the raw name sent by the caller and the cleaned display name).
+pub(crate) fn refuses_upload_name(raw_name: &str) -> bool {
+    let cleaned = clean_file_name(raw_name, "attachment");
+    names_secret(Path::new(raw_name)) || names_secret(Path::new(&cleaned))
+}
+
+/// RAII guard for an in-flight streaming upload created by `AttachmentStore::begin_upload`.
+///
+/// Dropping the guard without calling `finish` (including when a blocking task completes after a
+/// disconnected HTTP handler has already been dropped) releases its reservation in `in_flight`
+/// and deletes any partial `.bin` file on disk.
+pub struct UploadReservation {
+    store: Arc<AttachmentStore>,
+    id: String,
+    path: PathBuf,
+    reserved: u64,
+    finished: bool,
+}
+
+impl UploadReservation {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn reserved_bytes(&self) -> u64 {
+        self.reserved
+    }
+
+    /// Reserve additional bytes for this in-flight upload (e.g. chunked without `Content-Length`).
+    /// Returns the updated reservation watermark.
+    pub fn reserve_bytes(&mut self, bytes_so_far: u64) -> Result<u64, StageError> {
+        let next = self.store.reserve_upload_bytes(&self.id, bytes_so_far)?;
+        self.reserved = next;
+        Ok(next)
+    }
+
+    /// Stage the uploaded file once all bytes have been written and closed.
+    pub fn finish(mut self, name: &str, source: &str) -> Result<StagedAttachment, StageError> {
+        self.finished = true;
+        self.store.finish_upload(&self.id, name, source)
+    }
+}
+
+impl Drop for UploadReservation {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.store.abandon_upload(&self.id);
+        }
+    }
+}
+
 pub struct AttachmentStore {
     dir: PathBuf,
     counter: AtomicU64,
@@ -423,12 +483,81 @@ impl AttachmentStore {
             name,
             path,
             STORAGE_QUOTA_EXCEEDED_CODE,
-            "Attachment storage is full. Remove some staged attachments and try again.",
+            "Attachment storage is full. Send or remove some staged attachments and try again; previously sent copies are freed automatically.",
         )
     }
 
-    /// Check byte and file-count quotas while holding `in_flight`. Prunes expired/orphaned
-    /// attachments before rejecting so stale entries never block new uploads.
+    /// Reclaim space without deleting live staged records (which may still be referenced by saved
+    /// drafts or held messages). Removes expired unreferenced `.bin` files first, then evicts
+    /// remaining handed-over `.bin` files oldest-modified first until the new attachment fits.
+    fn reclaim_for_quota_locked(
+        &self,
+        in_flight: &HashMap<String, u64>,
+        exclude_id: Option<&str>,
+        add_bytes: u64,
+        add_files: usize,
+    ) {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        let now = SystemTime::now();
+        let mut live_records: HashSet<String> = HashSet::new();
+        let mut bin_files: Vec<(String, SystemTime)> = Vec::new();
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else { continue };
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            if let Some(id) = name.strip_suffix(".json").filter(|id| is_safe_id(id)) {
+                live_records.insert(id.to_string());
+            } else if let Some(id) = name.strip_suffix(".bin").filter(|id| is_safe_id(id)) {
+                let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+                bin_files.push((id.to_string(), mtime));
+            }
+        }
+        let mut unreferenced: Vec<(String, SystemTime)> = bin_files
+            .into_iter()
+            .filter(|(id, _)| {
+                !live_records.contains(id)
+                    && !in_flight.contains_key(id)
+                    && exclude_id != Some(id.as_str())
+            })
+            .collect();
+        unreferenced.sort_by_key(|(_, mtime)| *mtime);
+
+        let fits = || {
+            let (used_bytes, used_files) = self.storage_usage(in_flight, exclude_id);
+            used_bytes.saturating_add(add_bytes) <= self.max_storage_bytes
+                && used_files.saturating_add(add_files) <= self.max_files
+        };
+
+        // Phase 1: remove expired unreferenced `.bin` files (>= HANDED_OVER_AGE).
+        let mut remaining = Vec::new();
+        for (id, mtime) in unreferenced {
+            let elapsed = now.duration_since(mtime).unwrap_or(Duration::ZERO);
+            if elapsed >= HANDED_OVER_AGE {
+                let _ = fs::remove_file(self.data_path(&id));
+            } else {
+                remaining.push((id, mtime));
+            }
+        }
+        if fits() {
+            return;
+        }
+
+        // Phase 2: evict remaining handed-over `.bin` files oldest-first until space fits.
+        for (id, _) in remaining {
+            let _ = fs::remove_file(self.data_path(&id));
+            if fits() {
+                break;
+            }
+        }
+    }
+
+    /// Check byte and file-count quotas while holding `in_flight`. Reclaims unreferenced /
+    /// handed-over `.bin` files before rejecting, while never deleting live staged records.
     fn check_quota_locked(
         &self,
         in_flight: &HashMap<String, u64>,
@@ -437,19 +566,19 @@ impl AttachmentStore {
         add_files: usize,
         name: &str,
         path: Option<&Path>,
-    ) -> Result<(), StageError> {
+    ) -> Result<u64, StageError> {
         let fits = |(used_bytes, used_files): (u64, usize)| {
             used_bytes.saturating_add(add_bytes) <= self.max_storage_bytes
                 && used_files.saturating_add(add_files) <= self.max_files
         };
-        if fits(self.storage_usage(in_flight, exclude_id)) {
-            return Ok(());
+        let usage = self.storage_usage(in_flight, exclude_id);
+        if fits(usage) {
+            return Ok(usage.0);
         }
-        // Keep active in-flight upload IDs out of pruning while sweeping expired records/orphans.
-        let keep: HashSet<String> = in_flight.keys().cloned().collect();
-        self.prune(&keep);
-        if fits(self.storage_usage(in_flight, exclude_id)) {
-            return Ok(());
+        self.reclaim_for_quota_locked(in_flight, exclude_id, add_bytes, add_files);
+        let usage = self.storage_usage(in_flight, exclude_id);
+        if fits(usage) {
+            return Ok(usage.0);
         }
         Err(Self::quota_error(name, path))
     }
@@ -616,9 +745,10 @@ impl AttachmentStore {
 
     /// Where the bytes of an upload from another device are written as they arrive (the web
     /// server streams a browser's file here). Enforces storage byte and file-count quotas
-    /// (pruning expired/orphaned files before rejecting). Follow with `finish_upload` or
-    /// `abandon_upload`.
-    pub fn begin_upload(&self, expected_bytes: Option<u64>) -> Result<(String, PathBuf), StageError> {
+    /// (reclaiming unreferenced/handed-over files before rejecting) and returns an RAII
+    /// `UploadReservation` that automatically releases the reservation and deletes any partial
+    /// file if dropped before `finish`.
+    pub fn begin_upload(self: &Arc<Self>, expected_bytes: Option<u64>) -> Result<UploadReservation, StageError> {
         let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
         let reserve = expected_bytes.unwrap_or(1);
         self.check_quota_locked(&in_flight, None, reserve, 1, "attachment", None)?;
@@ -627,26 +757,42 @@ impl AttachmentStore {
         })?;
         let id = self.new_id();
         let path = self.data_path(&id);
-        in_flight.insert(id.clone(), expected_bytes.unwrap_or(0));
-        Ok((id, path))
+        let initial_reserved = expected_bytes.unwrap_or(0);
+        in_flight.insert(id.clone(), initial_reserved);
+        Ok(UploadReservation {
+            store: Arc::clone(self),
+            id,
+            path,
+            reserved: initial_reserved,
+            finished: false,
+        })
     }
 
-    /// Reserve bytes for an in-flight streaming upload (e.g. chunked without `Content-Length`).
-    /// Prunes expired/orphaned files before rejecting if the storage byte quota would be exceeded.
-    pub fn reserve_upload_bytes(&self, id: &str, bytes_so_far: u64) -> Result<(), StageError> {
+    /// Reserve bytes for an active in-flight streaming upload (e.g. chunked without
+    /// `Content-Length`). Never inserts a new reservation for an abandoned or unknown upload.
+    pub fn reserve_upload_bytes(&self, id: &str, bytes_so_far: u64) -> Result<u64, StageError> {
         if !is_safe_id(id) {
             return Err(StageError::new("attachment", None, "staging_failed", "This upload is not valid."));
         }
         let mut in_flight = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
-        self.check_quota_locked(&in_flight, Some(id), bytes_so_far, 1, "attachment", None)?;
-        in_flight.insert(id.to_string(), bytes_so_far);
-        Ok(())
+        if !in_flight.contains_key(id) {
+            return Err(StageError::new("attachment", None, "staging_failed", "This upload is no longer active."));
+        }
+        let used_bytes = self.check_quota_locked(&in_flight, Some(id), bytes_so_far, 1, "attachment", None)?;
+        let step = UPLOAD_RESERVE_STEP_BYTES.min(self.max_storage_bytes / 16);
+        let available = self.max_storage_bytes.saturating_sub(used_bytes);
+        let next_reserved = bytes_so_far.saturating_add(step).min(available).max(bytes_so_far);
+        if let Some(entry) = in_flight.get_mut(id) {
+            *entry = next_reserved;
+        }
+        Ok(next_reserved)
     }
 
     /// Stage the file `begin_upload` named, once all of it is written. Iris owns it, as it owns
     /// a clipboard picture. A file that cannot be staged is removed.
     pub fn finish_upload(&self, id: &str, name: &str, source: &str) -> Result<StagedAttachment, StageError> {
-        let name = clean_file_name(name, "attachment");
+        let raw_name = name;
+        let name = clean_file_name(raw_name, "attachment");
         let path = self.data_path(id);
         if !is_safe_id(id) {
             return Err(StageError::new(&name, None, "staging_failed", "This upload is not valid."));
@@ -657,6 +803,17 @@ impl AttachmentStore {
             let _ = fs::remove_file(&path);
             err
         };
+        if refuses_upload_name(raw_name) {
+            return Err(fail(
+                &mut in_flight,
+                StageError::new(
+                    &name,
+                    None,
+                    "unreadable",
+                    format!("\"{name}\" could not be attached: Iris does not attach files that usually hold passwords or keys."),
+                ),
+            ));
+        }
         let actual_size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         if actual_size == 0 {
             return Err(fail(
@@ -1103,11 +1260,12 @@ mod tests {
     #[test]
     fn an_upload_from_another_device_is_staged_as_a_file_iris_owns() {
         let dir = tempdir().unwrap();
-        let store = AttachmentStore::new(dir.path().join("attachments"));
+        let store = Arc::new(AttachmentStore::new(dir.path().join("attachments")));
 
-        let (id, path) = store.begin_upload(None).unwrap();
+        let res = store.begin_upload(None).unwrap();
+        let (id, path) = (res.id().to_string(), res.path().to_path_buf());
         fs::write(&path, png_bytes(8, 6, 255)).unwrap();
-        let staged = store.finish_upload(&id, "C:\\Users\\alex\\Camera/IMG 0042.png", "device").unwrap();
+        let staged = res.finish("C:\\Users\\alex\\Camera/IMG 0042.png", "device").unwrap();
         assert_eq!(staged.id, id);
         assert_eq!(staged.name, "IMG 0042.png");
         assert_eq!(staged.kind, AttachmentKind::Image);
@@ -1119,16 +1277,20 @@ mod tests {
         assert!(!path.exists());
 
         // An empty upload is refused and leaves nothing behind.
-        let (id, path) = store.begin_upload(None).unwrap();
+        let res = store.begin_upload(None).unwrap();
+        let (id, path) = (res.id().to_string(), res.path().to_path_buf());
         fs::write(&path, b"").unwrap();
-        assert_eq!(store.finish_upload(&id, "empty.txt", "device").unwrap_err().code, "empty");
+        assert_eq!(res.finish("empty.txt", "device").unwrap_err().code, "empty");
         assert!(!path.exists());
         assert!(store.get(&id).is_none());
 
-        // So is one that stopped part of the way.
-        let (id, path) = store.begin_upload(None).unwrap();
-        fs::write(&path, b"half").unwrap();
-        store.abandon_upload(&id);
+        // So is one that stopped part of the way (dropped reservation cleans up automatically).
+        let path = {
+            let res = store.begin_upload(None).unwrap();
+            let path = res.path().to_path_buf();
+            fs::write(&path, b"half").unwrap();
+            path
+        };
         assert!(!path.exists());
         assert!(store.finish_upload("../outside", "x.txt", "device").is_err());
     }
@@ -1348,9 +1510,28 @@ mod tests {
     }
 
     #[test]
-    fn storage_byte_and_file_quotas_prune_expired_files_before_rejecting_and_clean_up_partials() {
+    fn refuses_upload_name_catches_raw_and_cleaned_secret_names() {
+        for secret in [
+            ".env",
+            ".env.local",
+            "id_rsa",
+            "server.pem",
+            ".ssh/config",
+            ".aws/credentials",
+            "folder/.env",
+            ".env ",
+        ] {
+            assert!(refuses_upload_name(secret), "{secret} should be refused");
+        }
+        for allowed in ["notes.txt", "report.pdf", "photo.png", "readme.md"] {
+            assert!(!refuses_upload_name(allowed), "{allowed} should be allowed");
+        }
+    }
+
+    #[test]
+    fn storage_byte_and_file_quotas_preserve_live_drafts_reclaim_handed_over_and_release_dropped_reservations() {
         let dir = tempdir().unwrap();
-        let store = AttachmentStore::with_limits(dir.path().join("attachments"), 100, 2);
+        let store = Arc::new(AttachmentStore::with_limits(dir.path().join("attachments"), 100, 2));
 
         // First two uploads fit within both byte (100) and file (2) limits.
         let first = store.stage_bytes("a.txt", &[b'a'; 60], "paste").unwrap();
@@ -1358,7 +1539,7 @@ mod tests {
 
         // A third file exceeds the file-count limit (2) and fails with storage_quota_exceeded.
         assert_eq!(
-            store.begin_upload(Some(5)).unwrap_err().code,
+            store.begin_upload(Some(5)).err().unwrap().code,
             STORAGE_QUOTA_EXCEEDED_CODE
         );
         assert_eq!(
@@ -1372,39 +1553,70 @@ mod tests {
             STORAGE_QUOTA_EXCEEDED_CODE
         );
 
+        // Live staged records (such as saved drafts older than 24h) MUST survive quota pressure.
+        let old_draft_age = ORPHAN_AGE + Duration::from_secs(3600);
+        age_file(&store.meta_path(&first.id), old_draft_age);
+        age_file(&store.data_path(&first.id), old_draft_age);
+        assert_eq!(
+            store.begin_upload(Some(5)).err().unwrap().code,
+            STORAGE_QUOTA_EXCEEDED_CODE
+        );
+        assert!(store.get(&first.id).is_some(), "live draft record must survive quota-triggered prune");
+        assert!(store.data_path(&first.id).exists());
+
         // Discarding one frees a file slot, leaving 60 bytes used (40 remaining).
         store.discard(&second.id);
         assert_eq!(
-            store.begin_upload(Some(50)).unwrap_err().code,
+            store.begin_upload(Some(50)).err().unwrap().code,
             STORAGE_QUOTA_EXCEEDED_CODE
         );
 
-        // A chunked upload (unknown length) that grows past the remaining 40 bytes is rejected
-        // by reserve_upload_bytes and finish_upload cleans up its partial .bin file.
-        let (id, part_path) = store.begin_upload(None).unwrap();
+        // Dropping an UploadReservation releases its reservation and removes any partial .bin file;
+        // a late reserve_upload_bytes on an abandoned id must fail and never re-insert it.
+        let dropped_id = {
+            let res = store.begin_upload(Some(35)).unwrap();
+            let id = res.id().to_string();
+            fs::write(res.path(), &[b'p'; 10]).unwrap();
+            assert_eq!(
+                store.begin_upload(Some(10)).err().unwrap().code,
+                STORAGE_QUOTA_EXCEEDED_CODE
+            );
+            id
+        };
+        assert!(!store.data_path(&dropped_id).exists(), "dropped reservation must delete partial .bin");
+        assert!(store.reserve_upload_bytes(&dropped_id, 10).is_err());
+        // Quota is fully freed again after the drop (no leaked reservation).
+        let mut res = store.begin_upload(None).unwrap();
+        let part_path = res.path().to_path_buf();
         fs::write(&part_path, &[b'x'; 50]).unwrap();
         assert_eq!(
-            store.reserve_upload_bytes(&id, 50).unwrap_err().code,
+            res.reserve_bytes(50).unwrap_err().code,
             STORAGE_QUOTA_EXCEEDED_CODE
         );
         assert_eq!(
-            store.finish_upload(&id, "big.bin", "device").unwrap_err().code,
+            res.finish("big.bin", "device").unwrap_err().code,
             STORAGE_QUOTA_EXCEEDED_CODE
         );
         assert!(!part_path.exists(), "partial temp file must be cleaned up on quota failure");
-        assert!(store.get(&id).is_none());
 
-        // Aging the first attachment past ORPHAN_AGE lets automatic pruning reclaim its space
-        // before rejecting, so a 90-byte upload succeeds.
-        let expired = ORPHAN_AGE + Duration::from_secs(60);
-        age_file(&store.meta_path(&first.id), expired);
-        age_file(&store.data_path(&first.id), expired);
+        // Handed-over `.bin` files (no `.json` record after `release(id, true)`) are reclaimed
+        // oldest-first when space is needed, even before HANDED_OVER_AGE, so sent local files never
+        // permanently wedge new attachments.
+        store.release(&first.id, true);
+        assert!(store.get(&first.id).is_none());
+        assert!(store.data_path(&first.id).exists());
+        let handed_newer = store.stage_bytes("newer.txt", &[b'n'; 30], "upload").unwrap();
+        store.release(&handed_newer.id, true);
+        age_file(&store.data_path(&first.id), Duration::from_secs(600));
+        age_file(&store.data_path(&handed_newer.id), Duration::from_secs(60));
 
-        let (id2, path2) = store.begin_upload(Some(90)).unwrap();
-        assert!(store.get(&first.id).is_none(), "expired attachment was pruned");
-        assert!(!store.data_path(&first.id).exists());
-        fs::write(&path2, &[b'z'; 90]).unwrap();
-        let staged = store.finish_upload(&id2, "fresh.bin", "device").unwrap();
-        assert_eq!(staged.size, 90);
+        // 90 bytes handed-over (60 older + 30 newer): requesting 65 bytes evicts the older 60-byte
+        // handed-over copy first and keeps the newer 30-byte copy (30 + 65 = 95 <= 100).
+        let res2 = store.begin_upload(Some(65)).unwrap();
+        assert!(!store.data_path(&first.id).exists(), "oldest handed-over copy reclaimed first");
+        assert!(store.data_path(&handed_newer.id).exists(), "newer handed-over copy kept while it fits");
+        fs::write(res2.path(), &[b'z'; 65]).unwrap();
+        let staged = res2.finish("fresh.bin", "device").unwrap();
+        assert_eq!(staged.size, 65);
     }
 }

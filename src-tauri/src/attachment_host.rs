@@ -569,6 +569,101 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn parallel_uploads_above_bridge_limit_queue_cleanly_and_all_succeed() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path().join("attachments"));
+        let staged: Vec<_> = (0..8)
+            .map(|i| {
+                store
+                    .stage_bytes(&format!("doc-{i}.pdf"), format!("%PDF-1.7 file {i}").as_bytes(), "drop")
+                    .unwrap()
+            })
+            .collect();
+
+        // Mock bridge enforcing MAX_CONCURRENT = 4 (rejecting >4 simultaneous uploads with 429).
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let in_flight_srv = Arc::clone(&in_flight);
+        let max_srv = Arc::clone(&max_in_flight);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                let in_flight = Arc::clone(&in_flight_srv);
+                let max_seen = Arc::clone(&max_srv);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let Ok(n) = socket.read(&mut chunk).await else { return };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(end) = find(&buf, b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+                            if head.to_ascii_lowercase().contains("transfer-encoding: chunked")
+                                && decode_chunked(&buf[end + 4..]).is_none()
+                            {
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                    let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_seen.fetch_max(current, Ordering::SeqCst);
+                    // Hold briefly so concurrent callers overlap.
+                    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                    let (status, body) = if current > 4 {
+                        ("429 Too Many Requests", r#"{"error":{"code":"rate_limited","message":"Too many uploads"}}"#)
+                    } else {
+                        ("201 Created", r#"{"path":"/srv/hermes/attachments/iris_ok_doc.pdf","name":"doc.pdf","size":16}"#)
+                    };
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let (client, cfg) = setup(&base_url, TOKEN);
+        let client = Arc::new(client);
+        let cfg = Arc::new(cfg);
+
+        // Launch 8 parallel file uploads + 2 parallel steer pictures (10 total > bridge limit 4).
+        let mut tasks = Vec::new();
+        for item in staged {
+            let (c, cfg) = (Arc::clone(&client), Arc::clone(&cfg));
+            tasks.push(tokio::spawn(async move {
+                upload_file(&c, &cfg, "agent-alpha", &item, |_| {}).await
+            }));
+        }
+        for i in 0..2 {
+            let (c, cfg) = (Arc::clone(&client), Arc::clone(&cfg));
+            tasks.push(tokio::spawn(async move {
+                upload_picture(&c, &cfg, "agent-alpha", &format!("shot-{i}.png"), vec![1, 2, 3]).await
+            }));
+        }
+
+        for task in tasks {
+            let res = task.await.unwrap();
+            assert!(res.is_ok(), "all parallel uploads should queue and succeed: {res:?}");
+        }
+        assert!(
+            max_in_flight.load(Ordering::SeqCst) <= 3,
+            "client semaphore should keep concurrent uploads <= 3 (saw {})",
+            max_in_flight.load(Ordering::SeqCst)
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn an_unsent_upload_is_removed_from_the_host() {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let (client, cfg) = setup(&spawn_gateway("bridge", Arc::clone(&seen)).await, TOKEN);

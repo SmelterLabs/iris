@@ -96,6 +96,9 @@ MAX_CONCURRENT_UPLOADS = 4
 MAX_UPLOADS_PER_WINDOW = 30
 UPLOAD_RATE_WINDOW_SECONDS = 60.0
 UPLOAD_CHUNK_BYTES = 65536
+# Advance streaming quota reservations in 8 MiB steps so large chunked uploads do not rescan the
+# upload folder for every 64 KiB chunk.
+UPLOAD_RESERVE_STEP_BYTES = 8 * 1024 * 1024
 UPLOAD_FOLDER_NAME = "attachments"
 PICTURE_FOLDER = ("cache", "iris-pictures")
 PICTURE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
@@ -299,8 +302,15 @@ def _prepare_and_reserve_upload(folder: str, token: str, required_bytes: int) ->
         _IN_FLIGHT_UPLOADS[token] = (norm, required_bytes)
 
 
-def _reserve_upload_bytes(folder: str, token: str, bytes_so_far: int) -> None:
-    """Ensure ``bytes_so_far`` fits within ``MAX_UPLOAD_STORAGE_BYTES``, pruning expired uploads first."""
+def _reserve_upload_bytes(
+    folder: str, token: str, bytes_so_far: int, *, exact: bool = False
+) -> int:
+    """Ensure ``bytes_so_far`` fits within ``MAX_UPLOAD_STORAGE_BYTES``, pruning expired uploads first.
+
+    Returns the new reservation watermark. Unless ``exact`` is True, reserves ahead in
+    ``UPLOAD_RESERVE_STEP_BYTES`` increments (capped to remaining space and a small slice of the
+    total quota) so streaming chunked uploads avoid rescanning ``folder`` on every 64 KiB chunk.
+    """
     norm = _norm_folder(folder)
     with _QUOTA_LOCK:
         used_bytes, used_files = _folder_usage(folder, exclude_token=token)
@@ -312,7 +322,14 @@ def _reserve_upload_bytes(folder: str, token: str, bytes_so_far: int) -> None:
             used_bytes, used_files = _folder_usage(folder, exclude_token=token)
             if used_files + 1 > MAX_UPLOAD_FILES or used_bytes + bytes_so_far > MAX_UPLOAD_STORAGE_BYTES:
                 raise _quota_exceeded()
-        _IN_FLIGHT_UPLOADS[token] = (norm, bytes_so_far)
+        if exact:
+            new_reserved = bytes_so_far
+        else:
+            step = min(UPLOAD_RESERVE_STEP_BYTES, MAX_UPLOAD_STORAGE_BYTES // 16)
+            available = max(bytes_so_far, MAX_UPLOAD_STORAGE_BYTES - used_bytes)
+            new_reserved = min(MAX_UPLOAD_BYTES, available, bytes_so_far + step)
+        _IN_FLIGHT_UPLOADS[token] = (norm, new_reserved)
+        return new_reserved
 
 
 def _release_upload_reservation(token: str) -> None:
@@ -952,13 +969,14 @@ async def handle_upload(adapter: Any, request: Any) -> Any:
             if size > MAX_UPLOAD_BYTES:
                 raise _too_large()
             if size > reserved:
-                await asyncio.to_thread(_reserve_upload_bytes, folder, token, size)
-                reserved = size
+                reserved = await asyncio.to_thread(_reserve_upload_bytes, folder, token, size)
             await asyncio.to_thread(handle.write, chunk)
         if size == 0:
             raise AttachmentError("The uploaded file is empty.", 400, "empty_upload")
         if picture and len(head) < PICTURE_HEAD_BYTES and not _looks_like_picture(head):
             raise not_a_picture
+        # Final exact quota check once the full upload size is known.
+        await asyncio.to_thread(_reserve_upload_bytes, folder, token, size, exact=True)
         await asyncio.to_thread(handle.close)
         handle = None
         await asyncio.to_thread(os.replace, temp_path, final_path)
