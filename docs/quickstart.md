@@ -4,13 +4,29 @@ Get from download to your first conversation in five minutes. For the full refer
 
 ## Before you start
 
-- **Platform:** Published desktop installers currently target **Windows (x64)**. You can open your desktop Iris from any phone, tablet, or browser via **Phone & web**, or run the headless `iris-web` server on Linux/macOS/Windows built from source.
+- **Platform:** Windows (x64), or the beta for **Mac** (Apple Silicon, macOS 13.3 or later) and **Linux** (x64, Ubuntu 24.04 or Debian 13 and later). You can open your desktop Iris from any phone, tablet, or browser via **Phone & web**, or run the headless `iris-web` server on Linux/macOS/Windows built from source.
 - **Hermes Agent:** Iris is a client, not a bundled agent or model server. Have [Hermes Agent](https://hermes-agent.nousresearch.com/docs) installed and running locally or on a remote machine, with at least one model provider configured.
 
 ## 1. Install Iris
 
-1. Download **Iris_\<version\>_x64-setup.exe** from [GitHub Releases](https://github.com/SmelterLabs/iris/releases/latest) and run it.
-2. Launch **Iris**. A fresh installation starts with **Local Gateway** and a **Primary** agent already configured.
+Download the file for your computer from [GitHub Releases](https://github.com/SmelterLabs/iris/releases/latest). Iris is not registered with Microsoft or Apple, so Windows and macOS ask you to confirm the first start.
+
+**Windows** — `Iris_<version>_x64-setup.exe`
+
+1. Run it. If Windows shows **Windows protected your PC**, choose **More info**, then **Run anyway**.
+
+**Mac (beta)** — `Iris_<version>_aarch64.dmg`
+
+1. Open the `.dmg` and drag **Iris** to **Applications**.
+2. Open Iris. macOS says it could not verify it: choose **Done**, not **Move to Trash**.
+3. Open **System Settings → Privacy & Security**, scroll down to **Security**, choose **Open Anyway** and enter your password. You do this once per download.
+
+**Linux (beta)** — one of two files
+
+- `Iris_<version>_amd64.deb`: install it with `sudo apt install ./Iris_<version>_amd64.deb`.
+- `Iris_<version>_amd64.AppImage`: make it executable (`chmod +x`) and run it.
+
+A fresh installation starts with **Local Gateway** and a **Primary** agent already configured.
 
 ## 2. Connect a gateway
 
@@ -38,7 +54,7 @@ Get from download to your first conversation in five minutes. For the full refer
 
 ## 4. Open Iris on your phone or tablet (optional)
 
-1. On your Windows desktop, open **Settings → Phone & web** and turn it on.
+1. On your computer, open **Settings → Phone & web** and turn it on.
 2. Click **Set up private address** (recommended if Tailscale is installed) or use your home Wi-Fi address.
 3. Click **Pair a device**, scan the QR code or enter the six-digit code on your phone, and add the page to your Home Screen.
 
